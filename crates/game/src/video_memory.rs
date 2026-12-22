@@ -199,6 +199,9 @@ struct Budget {
     cap: Option<u64>,
     /// Whether the render device traces rays, which raises the reserve.
     rays: bool,
+    /// Whether the cap was learned from a refusal on a card that reports no
+    /// budget (`learned_budget`), so that each later refusal sets it again.
+    learned: bool,
     last: Option<Reading>,
     /// The bytes of the textures made since `last` was read.
     since: u64,
@@ -288,6 +291,36 @@ static REFUSALS: AtomicU64 = AtomicU64::new(0);
 static EVICTIONS: AtomicU64 = AtomicU64::new(0);
 static PROMOTED: AtomicU64 = AtomicU64::new(0);
 
+/// The render device of a run whose card reports no budget, and whether it
+/// traces rays. The first refusal by the driver sets a budget from it
+/// (`learned_budget`).
+static UNMEASURED: Mutex<Option<(wgpu::Device, bool)>> = Mutex::new(None);
+
+/// The least memory wgpu must have allocated for a refusal to set a learned
+/// budget. A refusal with less in use is taken as one allocation that is too
+/// large for the card, not as a full card.
+const LEARN_FLOOR: u64 = 512 * MIB;
+
+/// A budget for a card that reports none, learned from a refusal. The memory
+/// that wgpu had allocated when the driver refused is taken as the card's
+/// budget, and wgpu's own count is read as the use from then on. Textures
+/// are then made smaller before the driver refuses them, and reduced
+/// textures are made whole again only while the count leaves room for them.
+/// `None` when wgpu keeps no count on this backend, or had less than
+/// `LEARN_FLOOR` allocated.
+fn learned_budget(device: &wgpu::Device, rays: bool) -> Option<Budget> {
+    let allocated = device.generate_allocator_report()?.total_allocated_bytes;
+    (allocated >= LEARN_FLOOR).then(|| Budget {
+        source: Source::Allocator(device.clone()),
+        cap: Some(allocated),
+        rays,
+        learned: true,
+        last: None,
+        since: 0,
+        pending: HashMap::new(),
+    })
+}
+
 /// A texture the renderer made smaller than its image.
 #[derive(Clone, Copy, Debug)]
 pub struct Reduced {
@@ -364,14 +397,38 @@ fn not_fitted() {
 
 /// Notes that the driver refused an allocation, so that the pressure is
 /// `Emergency` for the next `EMERGENCY_FRAMES` frames and the budget is read
-/// again at once. The renderer calls it for every refusal it catches, and
-/// the render error handler for one that reached the program (`crash`).
+/// again at once. On a card that reports no budget, the first refusal sets
+/// a learned budget (`learned_budget`), and each later one sets its cap
+/// again. The renderer calls it for every refusal it catches, and the render
+/// error handler for one that reached the program (`crash`).
 pub fn record_refusal() {
     REFUSALS.fetch_add(1, Ordering::Relaxed);
     REFUSED_AT.store(FRAME.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     TRIM.store(true, Ordering::Relaxed);
-    if let Some(budget) = lock().as_mut() {
+    let mut guard = lock();
+    if let Some(budget) = guard.as_mut() {
+        if budget.learned
+            && let Source::Allocator(device) = &budget.source
+            && let Some(report) = device.generate_allocator_report()
+        {
+            budget.cap = Some(report.total_allocated_bytes.max(LEARN_FLOOR));
+        }
         budget.last = None;
+        return;
+    }
+    let learned = UNMEASURED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|(device, rays)| learned_budget(device, *rays));
+    if let Some(budget) = learned {
+        info!(
+            target: "video_memory",
+            "the driver refused an allocation with {} MiB in use, so that is the video memory budget from now on",
+            budget.cap.unwrap_or(0) / MIB
+        );
+        *guard = Some(budget);
+        bevy::render::texture::set_texture_room(Some(room));
     }
 }
 
@@ -786,16 +843,18 @@ fn start(device: Res<RenderDevice>, info: Res<RenderAdapterInfo>) {
     let Some(source) = source(&device, &info, cap.is_some()) else {
         info!(
             target: "video_memory",
-            "{} reports no video memory budget, so only its driver decides whether a texture fits",
+            "{} reports no video memory budget, so only its driver decides whether a texture fits until it first refuses one",
             info.name
         );
         bevy::render::texture::set_texture_room(None);
+        *UNMEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some((device, rays));
         return;
     };
     let mut budget = Budget {
         source,
         cap,
         rays,
+        learned: false,
         last: None,
         since: 0,
         pending: HashMap::new(),
@@ -878,6 +937,7 @@ pub fn install_test_budget(budget: u64, rays: bool) -> TestBudget {
         source: Source::Fixed(budget),
         cap: None,
         rays,
+        learned: false,
         last: None,
         since: 0,
         pending: HashMap::new(),
@@ -959,7 +1019,65 @@ pub fn authority_probes() -> sim::probe::Checks {
             spare_probe(),
         ),
         ("a short run of refusals is forgiven", forgive_probe()),
+        (
+            "a refusal sets a budget on a card without one",
+            learned_probe(),
+        ),
     ]
+}
+
+/// On a card that reports no budget, wgpu allocates five buffers of 128 MiB,
+/// and the driver then refuses an allocation. The refusal sets a budget of
+/// what wgpu had allocated, at least 640 MiB. A texture of 1 MiB then no
+/// longer fits, because the reserve is taken off the budget and the five
+/// buffers already use more than the rest.
+#[cfg(feature = "probes")]
+fn learned_probe() -> Result<String, String> {
+    ProbeDevice::with(None, |probe| {
+        let buffers: Vec<wgpu::Buffer> = (0..5)
+            .map(|_| {
+                probe.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("learned budget probe"),
+                    size: 128 * MIB,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        if probe.device.generate_allocator_report().is_none() {
+            return Ok(format!(
+                "{}: wgpu keeps no count of its allocations on this backend, so no budget is learned",
+                probe.name
+            ));
+        }
+        let kept = lock().take();
+        let kept_device = UNMEASURED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace((probe.device.clone(), false));
+        record_refusal();
+        let learned = lock()
+            .as_ref()
+            .map(|budget| (budget.learned, budget.cap.unwrap_or(0)));
+        let fits = room(MIB);
+        *lock() = kept;
+        *UNMEASURED.lock().unwrap_or_else(PoisonError::into_inner) = kept_device;
+        bevy::render::texture::set_texture_room(None);
+        REFUSED_AT.store(0, Ordering::Relaxed);
+        TRIM.store(false, Ordering::Relaxed);
+        drop(buffers);
+        sim::probe::check(
+            learned.is_some_and(|(learned, cap)| learned && cap >= 640 * MIB) && !fits,
+            format!(
+                "{}: the budget after a refusal with five 128 MiB buffers is {}, a 1 MiB texture fits {fits}",
+                probe.name,
+                learned.map_or_else(
+                    || "not set".to_string(),
+                    |(_, cap)| format!("{} MiB", cap / MIB)
+                ),
+            ),
+        )
+    })
 }
 
 /// The reserve is 10% of the budget, at least 256 MiB (384 MiB with ray

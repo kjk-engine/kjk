@@ -258,14 +258,27 @@ pub(crate) fn enforce_vram_pressure(
     }
 }
 
+/// Whether a departing area is still torn down. Its textures are freed
+/// meanwhile, so no texture is made smaller or whole again until then.
+fn departing(
+    active: &ActiveScenes,
+    teardown: Option<&crate::cell_streamer::CellTeardownQueue>,
+) -> bool {
+    active.has_pending_teardowns() || teardown.is_some_and(|queue| !queue.is_empty())
+}
+
 /// The frames that must pass after the last refusal or reduction before a
 /// reduced texture is made whole again.
 const PROMOTE_COOLDOWN_FRAMES: u64 = 30;
 /// The free memory that a texture made whole again must leave, above its own
 /// size, so that it is not reduced again soon after.
 const PROMOTE_MARGIN: u64 = 128 << 20;
-/// The most textures made whole again in one frame.
-const PROMOTE_PER_FRAME: usize = 2;
+/// The texture bytes made whole again in one frame. In a frame where any
+/// texture comes back, at least one comes back, even a larger one, so a
+/// 21 MiB texture still comes back at one texture per frame.
+const PROMOTE_BYTES_PER_FRAME: u64 = 4 << 20;
+/// The most decodes of whole textures that run at once.
+const WHOLE_DECODES: usize = 2;
 /// The smallest side of a texture that `demote_largest` makes smaller. A
 /// texture made smaller so keeps at least 256 texels on each side, as the
 /// renderer's own reduction does (`SMALLEST_SIDE_UNDER_BUDGET`).
@@ -441,10 +454,9 @@ impl WholeDecodes {
     }
 
     /// Starts to decode the texture `name` of the image `id`, unless
-    /// `PROMOTE_PER_FRAME` decodes already run or this one already runs.
+    /// `WHOLE_DECODES` decodes already run or this one already runs.
     fn start(&mut self, id: AssetId<Image>, resolver: &Arc<Resolver>, name: &str) {
-        if self.running.len() >= PROMOTE_PER_FRAME || self.running.iter().any(|(run, _)| *run == id)
-        {
+        if self.running.len() >= WHOLE_DECODES || self.running.iter().any(|(run, _)| *run == id) {
             return;
         }
         let resolver = Arc::clone(resolver);
@@ -455,20 +467,41 @@ impl WholeDecodes {
     }
 }
 
-/// Makes reduced textures whole again when memory is free. It waits for
-/// normal pressure, for `PROMOTE_COOLDOWN_FRAMES` frames after the last
+/// The room in which reduced textures may be made whole again in frame
+/// `now`, when `last` was the frame of the last refusal or reduction: the
+/// headroom under normal pressure, once `PROMOTE_COOLDOWN_FRAMES` frames have
+/// passed. `None` while the run has no budget. On a card that reports none,
+/// nothing tells whether a whole texture fits, so each texture made whole
+/// was refused and reduced again, over and over.
+pub fn promote_room(now: u64, last: u64) -> Option<u64> {
+    (video_memory::active()
+        && video_memory::pressure() == Pressure::Normal
+        && now >= last + PROMOTE_COOLDOWN_FRAMES)
+        .then(video_memory::headroom)
+}
+
+/// Makes reduced textures whole again when memory is free. It waits for a
+/// budget, for normal pressure, for `PROMOTE_COOLDOWN_FRAMES` frames after the last
 /// refusal or reduction, and for room for the whole texture plus
 /// `PROMOTE_MARGIN`, because the renderer makes the whole texture before it
-/// drops the reduced one. The smallest textures come back first, at most
-/// `PROMOTE_PER_FRAME` in a frame. When the decoded texture cache no longer
-/// has a texture's pixels, a background thread decodes them again, and the
-/// texture comes back in a later frame.
+/// drops the reduced one. It also waits while a departing area is torn
+/// down, because that area's textures would be thrown away soon after. The
+/// smallest textures come back first, at most `PROMOTE_BYTES_PER_FRAME` of
+/// them in a frame. When the decoded texture cache no longer has a texture's
+/// pixels, a background thread decodes them again, and the texture comes
+/// back in a later frame. A texture without a stock key, or whose pixels
+/// could not be read again, stays reduced until its area loads again, and
+/// the system does no other work while only such textures are left.
 pub(crate) fn promote_reduced(
     mut reduced: ResMut<ReducedTextures>,
     mut keys: ResMut<ReducedKeys>,
     mut images: ResMut<Assets<Image>>,
     mut ledger: ResMut<CellVramLedger>,
     swap: Option<Res<SceneSwap>>,
+    (active, teardown): (
+        Res<ActiveScenes>,
+        Option<Res<crate::cell_streamer::CellTeardownQueue>>,
+    ),
     mut decodes: Local<WholeDecodes>,
 ) {
     if reduced.0.is_empty() {
@@ -476,10 +509,11 @@ pub(crate) fn promote_reduced(
         return;
     }
     decodes.collect(&reduced);
-    if video_memory::pressure() != Pressure::Normal {
+    let promotable =
+        |id: &AssetId<Image>| keys.0.get(id).is_some_and(is_stock) && !decodes.failed.contains(id);
+    if !reduced.0.keys().any(promotable) || departing(&active, teardown.as_deref()) {
         return;
     }
-    let now = video_memory::frame();
     let last = reduced
         .0
         .values()
@@ -487,9 +521,9 @@ pub(crate) fn promote_reduced(
         .max()
         .unwrap_or(0)
         .max(video_memory::last_refusal_frame());
-    if now < last + PROMOTE_COOLDOWN_FRAMES {
+    let Some(mut room) = promote_room(video_memory::frame(), last) else {
         return;
-    }
+    };
     let Some(resolver) = swap.as_ref().and_then(|swap| swap.resolver.clone()) else {
         return;
     };
@@ -498,6 +532,7 @@ pub(crate) fn promote_reduced(
     let mut order: Vec<(usize, AssetId<Image>)> = reduced
         .0
         .iter()
+        .filter(|(id, _)| promotable(id))
         .map(|(&id, entry)| (entry.full_bytes, id))
         .collect();
     order.sort_unstable();
@@ -508,18 +543,14 @@ pub(crate) fn promote_reduced(
         ledger: &mut ledger,
         resolver: &resolver,
     };
-    let mut room = video_memory::headroom();
-    let mut promoted = 0;
+    let mut uploaded = 0;
     for (full_bytes, id) in order {
-        if promoted == PROMOTE_PER_FRAME || room < full_bytes as u64 + margin {
+        if uploaded >= PROMOTE_BYTES_PER_FRAME || room < full_bytes as u64 + margin {
             break;
         }
         let Some(key) = textures.keys.0.get(&id).cloned() else {
             continue;
         };
-        if !is_stock(&key) || decodes.failed.contains(&id) {
-            continue;
-        }
         let pixels = (decodes.ready.remove(&id))
             .or_else(|| kjk_game::viewer::cached_texture(&resolver, &key.name));
         let Some(pixels) = pixels else {
@@ -533,7 +564,7 @@ pub(crate) fn promote_reduced(
         let bytes = textures.replace(id, image);
         textures.reduced.0.remove(&id);
         room = room.saturating_sub(bytes as u64);
-        promoted += 1;
+        uploaded += bytes as u64;
         video_memory::note_promoted();
         debug!(target: "video_memory", "made a reduced texture whole again, {} KiB", bytes >> 10);
     }
@@ -608,10 +639,36 @@ pub fn probes() -> sim::probe::Checks {
         ),
         ("a reduced texture leaves the pool", reduced_probe()),
         (
+            "a reduced texture is made whole only under a budget",
+            promote_probe(),
+        ),
+        (
             "refused ray structures turn ray queries off",
             crate::ray_structures::refused_structures_probe(),
         ),
     ]
+}
+
+/// Without a budget, no reduced texture is made whole again, however long
+/// ago the last refusal was. Under a test budget of 2 GiB with 1000 MiB in
+/// use, reduced textures are made whole in the 792 MiB left under the usable
+/// limit, but only 30 frames after the last refusal or reduction.
+#[cfg(feature = "probes")]
+fn promote_probe() -> Result<String, String> {
+    let without = promote_room(1000, 0);
+    let _budget = video_memory::install_test_budget(2048 * MIB as u64, false);
+    video_memory::set_test_used(1000 * MIB as u64);
+    video_memory::track(None, None);
+    let soon = promote_room(1010, 1000);
+    let later = promote_room(1030, 1000);
+    sim::probe::check(
+        without.is_none() && soon.is_none() && later == Some(792 * MIB as u64),
+        format!(
+            "room without a budget {without:?}, 10 frames after a reduction {soon:?}, 30 frames \
+             after {:?} MiB (wanted 792)",
+            later.map(|room| room / MIB as u64)
+        ),
+    )
 }
 
 #[cfg(feature = "probes")]
