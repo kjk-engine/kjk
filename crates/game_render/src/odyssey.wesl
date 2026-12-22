@@ -348,6 +348,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPAQUE_WATER
     | SHORE_WATER | SHADOWED | HAS_PBR_RM | OPAQUE_SURFACE;
 
+// How strongly the suns mirror in a surface. Dry sand's lit ripples shine
+// less. The grains' own glints are added apart from it.
+@if(SAND_RELIEF) const SUN_SHINE: f32 = 0.70;
+@if(!SAND_RELIEF) const SUN_SHINE: f32 = 1.0;
+
 fn finish_surface(
     in: VertexOutput,
     lit: vec3<f32>,
@@ -3093,14 +3098,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     }
 }
-                    rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis);
+                    rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis) * SUN_SHINE;
                 }
                 if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
 @if(SAND_RELIEF) {
                     // The second sun lights the grains' facets too.
                     rt_spec += probe_list.sun2_colour.rgb * (ground_sparkle(view_dir, probe_list.sun2_way.xyz, shade_normal) * smoothstep(0.90,0.998,rt_sun2_vis * rt_vis));
 }
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis);
+                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * rt_vis) * SUN_SHINE;
                 }
             }
             var rt_ibl = vec3<f32>(0.0);
@@ -3159,7 +3164,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let beam2 = pow(max(0.0,-dot(across_sky,normalize(probe_list.sun2_way.xz+vec2<f32>(0.00001)))),24.0);
             let h1 = safe_normalize(view_dir+probe_list.sun_way.xyz,sand_land.xyz);
             let h2 = safe_normalize(view_dir+probe_list.sun2_way.xyz,sand_land.xyz);
-            let n = normalize(mix(sand_land.xyz,in.world_normal,0.72));
+            // A crest's own slope counts little, or its lip is drawn as a white line.
+            let n = normalize(mix(sand_land.xyz,in.world_normal,0.40));
             // Broad reflection from the unresolved distribution of facets.
             let lobe1 = pow(max(0.0,dot(n,h1)),15.0);
             let lobe2 = pow(max(0.0,dot(n,h2)),15.0);
@@ -3191,9 +3197,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             colour *= 1.0 + slip*vec3<f32>(0.49,0.68,0.81)*clamp(fold,-0.21,0.26);
             // Combine narrow facet flashes and the unresolved field of glints.
             // Keep the grazing sheen strongest in the basin between dunes.
-            let sunlit = beam*(0.32+1.25*skim)*(0.30+0.93*sand_summit)
+            let sunlit = beam*(0.32+1.25*skim)*(0.42+0.55*sand_summit)
                 * (1.0-0.85*slope_cut)*rt_vis*sand_lit.y;
-            colour += vec3<f32>(0.69,0.45,0.20)*sunlit
+            colour += vec3<f32>(0.55,0.36,0.16)*sunlit
                 * (1.0-smoothstep(42.0,85.0,distance_m));
 }
             if sand_air > 0.0 {

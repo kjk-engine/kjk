@@ -36,6 +36,9 @@ const SOLE_REACH_M: f32 = 0.25;
 // How far up and down the wind from a sole's centre the sand is read to
 // know whether the boot broke a crest from its windward or its lee side.
 const SOLE_WIND_M: f32 = 0.055;
+// The least distance to each side over which the sand's slope is taken, in
+// metres.
+const SLOPE_M: f32 = 0.004;
 
 // The face of the floor under the pixel before the trace, as the main
 // pass found it (`sand_bed`): the light reads the ripples' tilt from it.
@@ -274,14 +277,35 @@ fn sand_resolved(p: vec2<f32>) -> f32 {
     let high = max(view.world_position.y - sand_eye_floor, 0.15);
     let run = pixel * length(vec2<f32>(range, high)) / high;
     let across = max(run * abs(dot(away, wind)) / range, pixel);
-    return 1.0 - smoothstep(0.019, 0.054, across);
+    return 1.0 - smoothstep(0.015, 0.044, across);
+}
+
+// How much of a ripple's steep side one pixel covers at the world point `p`
+// seen from above: 0 up close, 1 where a pixel is nearly as wide as the side.
+fn sand_coarse(p: vec2<f32>) -> f32 {
+    let range = max(distance(p, view.world_position.xz), 0.01);
+    let high = max(view.world_position.y - sand_eye_floor, 0.15);
+    let pixel = range * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    return smoothstep(0.004, 0.018, pixel * length(vec2<f32>(range, high)) / high);
 }
 
 // The sand's normal at a world point seen from above, over the face `n`.
-// Where a pixel covers whole ripples it eases into the normal of the swell.
+// The slope is taken over the ground that the pixel covers, or a crest far
+// from the camera flickers between its lit and its shaded side. Where a pixel
+// covers whole ripples it eases into the normal of the swell.
 fn sand_normal(p: vec2<f32>, n: vec3<f32>) -> vec3<f32> {
-    let d = vec2<f32>(0.006, 0.0);
-    let slope = vec3<f32>(sand_at(p - d) - sand_at(p + d), 0.0, sand_at(p - d.yx) - sand_at(p + d.yx)) / 0.012;
+    let away = p - view.world_position.xz;
+    let range = max(length(away), 0.01);
+    let pixel = range * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    let high = max(view.world_position.y - sand_eye_floor, 0.15);
+    let run = pixel * length(vec2<f32>(range, high)) / high;
+    let ahead = away / range;
+    let aside = vec2<f32>(-ahead.y, ahead.x);
+    let da = clamp(0.5 * run, SLOPE_M, 0.030);
+    let ds = clamp(0.5 * pixel, SLOPE_M, 0.030);
+    let ga = (sand_at(p - ahead * da) - sand_at(p + ahead * da)) / (2.0 * da);
+    let gs = (sand_at(p - aside * ds) - sand_at(p + aside * ds)) / (2.0 * ds);
+    let slope = vec3<f32>(ga * ahead.x + gs * aside.x, 0.0, ga * ahead.y + gs * aside.y);
     let wide = vec2<f32>(0.16, 0.0);
     let game = vec2<f32>(p.x, -p.y);
     let broad = vec3<f32>(sand_swell(game - wide) - sand_swell(game + wide), 0.0,
@@ -377,12 +401,20 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let hollow = max(pocket, smoothstep(0.001, 0.013, cut));
     // A compact slip face reflects less direct light than a loose back.
     // Keep the traced sun shadows independent of this material response.
-    let slip = smoothstep(0.135, 0.255, -grade) * smoothstep(0.017 * s, 0.024 * s, surface);
+    // Its edge is crisp up close. Where a pixel covers more of the ripple the
+    // edge widens with it, or crests flicker between light and shade.
+    let coarse = sand_coarse(at);
+    let slip = smoothstep(mix(0.135, 0.02, coarse), mix(0.255, 0.62, coarse), -grade)
+        * smoothstep(mix(0.017, 0.010, coarse) * s, mix(0.024, 0.032, coarse) * s, surface);
     let response = mix(lee * shoulder, slip, ground.sand_spill.w);
     // Past a few metres a lee face is thinner than a pixel. Its shade eases
     // off there, or it breaks into dashes.
     let near_face = 1.0 - 0.75*smoothstep(7.0,16.0,range);
-    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face;
+    // No sun reaches the lee of a ripple that lies in a swell's own shade.
+    let rel = vec2<f32>(at.x, -at.y) - ground.sand_field.xy;
+    let flow = normalize(ground.hex_look.zw);
+    let sheltered_by = select(0.0, sand_form(vec2<f32>(dot(rel, flow), dot(rel, vec2<f32>(-flow.y, flow.x)))).z, ground.sand_shape.w > 0.0);
+    let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face * (1.0 - 0.7 * sheltered_by);
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
     let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);

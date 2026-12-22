@@ -600,7 +600,13 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let tall = max(ground.sand_shape.x,0.001);
     let form = sand_form(local);
     let keep = select(1.0, form.y, ground.sand_shape.w > 0.0);
-    let bare_field = sand_deposit(local)*vec3<f32>(1.0/tall,1.0,1.0);
+    // Read the ripple over the ground that the pixel covers. A crest far from
+    // the camera would flicker between its lit and its shaded side.
+    let reach_long = select(dy, dx, dot(dx, dx) > dot(dy, dy));
+    let reach_side = 0.33 * vec2<f32>(dot(reach_long, wind), dot(reach_long, side));
+    let spread = reach_side * min(1.0, 0.022 / max(length(reach_side), 0.0001));
+    let bare_field = (sand_deposit(local) + sand_deposit(local + spread) + sand_deposit(local - spread))
+        * vec3<f32>(1.0/tall,1.0,1.0) / 3.0;
     let deposit = vec3<f32>(mix(0.0215,bare_field.x,keep),bare_field.yz*keep);
     // Opposite sides of the same crest have opposite slopes but
     // the same transport direction. Average their gradient products.
@@ -625,7 +631,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let lee = 1.0-smoothstep(-0.65,0.14,facing);
     let hill = smoothstep(0.060,0.159,incline)*(1.0-traced);
     let floor_share = 1.0-hill;
-    let resolve = (1.0 - smoothstep(0.023,0.060,span))*floor_share;
+    let resolve = (1.0 - smoothstep(0.018,0.048,span))*floor_share;
     // Pigment follows the actual cut surface at a footprint. Use the
     // unattenuated deposit before depth starts to fall toward zero, or
     // a dark trough appears all around the camera at the trace boundary.
@@ -669,12 +675,17 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let pressed = lifted*max(smoothstep(0.14,0.42,whole-crest),1.0-smoothstep(0.0,0.007,crest));
     let kept = 1.0 - pressed;
     let sharp = floor_share*(1.0-smoothstep(0.030,0.105,span));
-    let slipped = smoothstep(0.05,0.42,-deposit.y)*sharp*kept
+    // On the shaded side of a swell no sun reaches the ripples' lee, so they
+    // darken it less there.
+    let far_edge = smoothstep(0.004,0.018,length(reach_long));
+    let slipped = smoothstep(0.05,mix(0.46,0.80,far_edge),-deposit.y)*sharp*kept*(1.0-0.60*form.z)
         + 0.40*smoothstep(0.02,0.30,-broad.y)*drift;
     let hollow = smoothstep(0.0,0.010,0.0205-deposit.x)*resolve*kept;
-    // Grains in shade lose their contrast, so the shade keeps a clean edge.
-    grain = mix(grain, ground_tone, 0.60*slipped);
-    grain *= (1.0 - vec3<f32>(0.36,0.43,0.51)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
+    // In shade the light comes from the whole sky and off the lit sand around
+    // it, so grains there show less of their own tone and of their tilt.
+    let shaded = select(0.0, smoothstep(0.02, 0.80, form.z), ground.sand_shape.w > 0.0);
+    grain = mix(grain, ground_tone, max(0.40*slipped, 0.50*shaded));
+    grain *= (1.0 - vec3<f32>(0.25,0.32,0.39)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
     // A boot turns up the darker, coarser sand under the pale skin.
     grain *= 1.0 - vec3<f32>(0.13,0.17,0.22)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
@@ -769,7 +780,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
         + 0.55*drift*broad.yz + deposit.yz*(1.0-traced)*resolve*0.69;
     let slope = wind * (grade.x+swell_grade.x) + side * (grade.y+swell_grade.y+wake.y) + uphill_grade;
     let facet = nr.rg * 2.0 - 1.0;
-    let n = normalize(vec3<f32>(facet * ground.sand_grain.y + 1.7 * (1.0 - slipped) * grains_at.yz - slope, 1.0));
+    let n = normalize(vec3<f32>(facet * ground.sand_grain.y * (1.0 - 0.55 * shaded) + 1.7 * (1.0 - max(slipped, 0.68 * shaded)) * grains_at.yz - slope, 1.0));
     // Dry sand stays matte: a crest may be lighter than the ground around it
     // but its colour never washes out to cream.
     let bare = max(mean * ground.sand_colour.rgb, vec3<f32>(0.001));
