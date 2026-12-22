@@ -1325,8 +1325,11 @@ impl SharedImages {
                 })
                 .flatten();
             // The image may have been made outside the pool (`image`), so
-            // the pool may not know it.
-            if let Some(pkey) = &pkey {
+            // the pool may not know it. Its key is kept only then.
+            let known = pool
+                .as_deref()
+                .is_some_and(|pool| pool.key_of(handle.id()).is_some());
+            if let Some(pkey) = pkey.as_ref().filter(|_| !known) {
                 crate::vram_pool::record_unpooled_image(handle.id(), pkey.clone());
             }
             return (handle, bytes, pkey);
