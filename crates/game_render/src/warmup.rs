@@ -991,7 +991,7 @@ fn finish(
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of. A rendering system in a crate of its own names its
 /// own (`SystemCrate::vertex_attributes`).
-pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
+pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1000,6 +1000,8 @@ pub(crate) const ATTRIBUTES: [(&str, MeshVertexAttribute); 8] = [
     ("joints", Mesh::ATTRIBUTE_JOINT_INDEX),
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
     ("dangly", kjk_game::dangly::SLOT),
+    ("wind_reach", kjk_game::cloth_wind::REACH_ATTRIBUTE),
+    ("wind_tilt", kjk_game::cloth_wind::TILT_ATTRIBUTE),
 ];
 
 const TOPOLOGIES: [(&str, PrimitiveTopology); 5] = [

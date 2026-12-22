@@ -285,6 +285,7 @@ const PREPASS_SHADER: Handle<Shader> = crate::shaders::ODYSSEY_PREPASS.handle();
 const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
 const FALL_BODY_SHADER: Handle<Shader> = crate::shaders::FALL_BODY.handle();
 const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
+const CLOTH_WIND_SHADER: Handle<Shader> = crate::shaders::CLOTH_WIND.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = crate::shaders::NOWHERE.handle();
@@ -479,6 +480,7 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::shaders::DANGLY.load(app);
         crate::shaders::FALL_BODY.load(app);
         crate::shaders::CLOTH.load(app);
+        crate::shaders::CLOTH_WIND.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);
         let _ = app
@@ -4267,6 +4269,8 @@ fn swayed(
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else if kjk_game::cloth_wind::attributes(descriptor, layout)? {
+        descriptor.vertex.shader = CLOTH_WIND_SHADER;
     }
     Ok(())
 }

@@ -31,6 +31,9 @@
 //! sculpt. A packed mod also keeps the limit of 32 MiB for each of its
 //! files (`vfs::kjkm`), so a bigger file works only in a mod folder.
 //!
+//! An added mesh may carry how the area's wind moves it (`cloth_wind`), in
+//! two attributes of its own. Only drawing reads them (`cloth_winds`).
+//!
 //! An added mesh may name a lightmap that no mesh of the room's own model
 //! names (`new_lightmaps`), such as a ground that had none. The game files
 //! hold no picture of it, so only a bake can light it. A room with such a
@@ -44,6 +47,7 @@ use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
+use crate::cloth_wind::ClothWind;
 
 /// The most triangles one replacement file may hold.
 pub const MOST_TRIANGLES: usize = 2_000_000;
@@ -56,9 +60,9 @@ const MOST_BYTES: u64 = MOST_TRIANGLES as u64 * 160;
 /// changed.
 type Built = (Vec<Option<std::time::SystemTime>>, Option<Drawn>);
 
-/// A replacement's meshes, and the generated trunks among them by the same
-/// index.
-type Drawn = (Arc<Vec<MeshIr>>, Arc<Vec<Option<Trunk>>>);
+/// A replacement's meshes, and by the same index the generated trunks among
+/// them and how the wind moves them.
+type Drawn = (Arc<Vec<MeshIr>>, Arc<Vec<Option<Trunk>>>, Arc<Vec<Option<ClothWind>>>);
 
 /// A tree trunk that a generator made, as its mesh's extras (`kjk_trunk`)
 /// and its corners (`_KJK_RISE_M`) describe it. The bark reads its texture
@@ -187,13 +191,26 @@ impl Trunk {
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// one of its files changes, so the loader thread can build it first.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, true).map(|(meshes, _)| meshes)
+    built(area_data, ir, is_room, true).map(|(meshes, ..)| meshes)
+}
+
+/// How the wind moves the meshes that `draw_meshes` (with `baked`) or
+/// `unbaked_meshes` gives for `ir`, by the same index. `None` when it moves
+/// none of them.
+pub fn cloth_winds(
+    area_data: &AreaData,
+    ir: &ModelIr,
+    is_room: bool,
+    baked: bool,
+) -> Option<Arc<Vec<Option<ClothWind>>>> {
+    let (.., winds) = built(area_data, ir, is_room, baked)?;
+    winds.iter().any(Option::is_some).then_some(winds)
 }
 
 /// The generated trunks among the meshes `draw_meshes` gives for room `ir`,
 /// by the same index, or `None` when it has none.
 pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Option<Trunk>>>> {
-    let (_, trunks) = built(area_data, ir, true, true)?;
+    let (_, trunks, _) = built(area_data, ir, true, true)?;
     trunks.iter().any(Option::is_some).then_some(trunks)
 }
 
@@ -202,7 +219,7 @@ pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Op
 /// own file alone. A room's parts never apply there, so Classic lighting
 /// draws a room as KOTOR did, or as its own file says.
 pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, false).map(|(meshes, _)| meshes)
+    built(area_data, ir, is_room, false).map(|(meshes, ..)| meshes)
 }
 
 /// The meshes of room or model `ir` from its files, with the room's parts
@@ -239,14 +256,14 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
-    let result = fit.done().map(|(meshes, trunks)| {
+    let result = fit.done().map(|(meshes, trunks, winds)| {
         info!(
             "replacement: the {kind} {} draws {} meshes from {}",
             ir.name,
             meshes.len(),
             fitted.join(", ")
         );
-        (Arc::new(meshes), Arc::new(trunks))
+        (Arc::new(meshes), Arc::new(trunks), Arc::new(winds))
     });
     if result.is_none() {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
@@ -337,6 +354,8 @@ struct Fit<'a> {
     added: Vec<MeshIr>,
     /// The generated trunks among `own` and among `added`, by index.
     trunks: (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
+    /// How the wind moves the meshes `added`, by index.
+    winds: Vec<Option<ClothWind>>,
     /// The file that replaced or hid each of the model's own meshes.
     by: HashMap<usize, String>,
     /// How many files fitted.
@@ -350,19 +369,23 @@ impl<'a> Fit<'a> {
             own: ir.meshes.clone(),
             added: Vec::new(),
             trunks: (vec![None; ir.meshes.len()], Vec::new()),
+            winds: Vec::new(),
             by: HashMap::new(),
             fitted: 0,
         }
     }
 
-    /// The meshes drawn and the generated trunks among them, or `None` when
-    /// no file fitted.
-    fn done(self) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>)> {
+    /// The meshes drawn, the generated trunks among them and how the wind
+    /// moves them, or `None` when no file fitted.
+    #[allow(clippy::type_complexity)]
+    fn done(self) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>, Vec<Option<ClothWind>>)> {
         let mut out = self.own;
+        let mut winds = vec![None; out.len()];
+        winds.extend(self.winds);
         out.extend(self.added);
         let (mut trunks, added) = self.trunks;
         trunks.extend(added);
-        (self.fitted > 0).then_some((out, trunks))
+        (self.fitted > 0).then_some((out, trunks, winds))
     }
 
     /// The name of the node of mesh `mesh`.
@@ -376,7 +399,8 @@ impl<'a> Fit<'a> {
         let mut own = self.own.clone();
         let mut added = self.added.clone();
         let mut trunks = self.trunks.clone();
-        let slots = fit_file(self.ir, bytes, (&mut own, &mut added), &mut trunks)?;
+        let mut winds = self.winds.clone();
+        let slots = fit_file(self.ir, bytes, (&mut own, &mut added), &mut trunks, &mut winds)?;
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
         // gives a changed mesh back as it was is not reported either.
@@ -396,6 +420,7 @@ impl<'a> Fit<'a> {
         self.own = own;
         self.added = added;
         self.trunks = trunks;
+        self.winds = winds;
         self.fitted += 1;
         Ok(())
     }
@@ -420,18 +445,22 @@ fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
 /// `kjk_index` takes the place of its mesh in `own`, and each with
 /// `kjk_add` goes on the end of `added`. Gives the indices of the meshes
 /// of `own` it replaced or hid. A generated trunk's facts go in `trunks`,
-/// by the same index as its mesh.
+/// by the same index as its mesh. How the wind moves each mesh of `added`
+/// goes on the end of `winds`.
 fn fit_file(
     ir: &ModelIr,
     bytes: &[u8],
     (own, added): (&mut [MeshIr], &mut Vec<MeshIr>),
     trunks: &mut (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
+    winds: &mut Vec<Option<ClothWind>>,
 ) -> Result<Vec<usize>, String> {
-    use crate::model_glb::{read_glb, transform_dir, transform_point};
+    use crate::model_glb::{read_fours, read_glb, transform_dir, transform_point};
     use asset_odyssey::model::invert_rigid;
-    let mut glb = read_glb(bytes)?;
-    glb.retain(|g| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
-    let triangles: usize = glb.iter().map(|g| g.indices.len() / 3).sum();
+    let fours = |key| read_fours(bytes, key).map(Vec::into_iter);
+    let blown = fours(crate::cloth_wind::REACH)?.zip(fours(crate::cloth_wind::TILT)?);
+    let mut glb: Vec<_> = read_glb(bytes)?.into_iter().zip(blown).collect();
+    glb.retain(|(g, _)| g.extras["kjk_walkmesh"].as_bool() != Some(true) && g.name != "WALKMESH");
+    let triangles: usize = glb.iter().map(|(g, _)| g.indices.len() / 3).sum();
     if triangles > MOST_TRIANGLES {
         return Err(format!(
             "the file holds {triangles} triangles, and a replacement file may hold at most {MOST_TRIANGLES}"
@@ -439,7 +468,8 @@ fn fit_file(
     }
     let mut slots = Vec::new();
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    for g in &glb {
+    for (g, blown) in glb {
+        let g = &g;
         let n = g.positions.len();
         if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
             return Err(format!("{}: bad indices", g.name));
@@ -517,6 +547,9 @@ fn fit_file(
             mesh.uv_scroll = None;
             added.push(mesh);
             trunks.1.push(Trunk::of(g, &inv)?);
+            // Only the way is turned, not the length.
+            let turned = |v: [f32; 3]| [0, 1, 2].map(|r| (0..3).map(|c| inv[r][c] * v[c]).sum());
+            winds.push(ClothWind::read(&g.name, n, blown, turned)?);
         } else {
             own[slot] = mesh;
             trunks.0[slot] = Trunk::of(g, &inv)?;

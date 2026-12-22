@@ -342,6 +342,27 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     Ok(out)
 }
 
+/// The attribute `key` of every mesh primitive of a `.glb`, in the order of
+/// `read_glb`, for an attribute of four numbers for each corner. Empty for a
+/// primitive without it.
+pub fn read_fours(bytes: &[u8], key: &str) -> Result<Vec<Vec<[f32; 4]>>, String> {
+    let json_len = u32_at(bytes, 12)? as usize;
+    let text = bytes.get(20..20 + json_len).ok_or("glb: truncated JSON")?;
+    let doc: Value = serde_json::from_slice(text).map_err(|e| format!("glb: {e}"))?;
+    let bin = bytes.get(20 + json_len + 8..).unwrap_or(&[]);
+    let mut out = Vec::new();
+    for mesh in doc["meshes"].as_array().into_iter().flatten() {
+        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+            let numbers = match prim["attributes"][key].as_u64() {
+                Some(index) => read_accessor(&doc, bin, index as usize, 4)?,
+                None => Vec::new(),
+            };
+            out.push(numbers.as_chunks::<4>().0.iter().map(|c| c.map(|v| v as f32)).collect());
+        }
+    }
+    Ok(out)
+}
+
 /// Applies a row-major matrix to a point.
 pub fn transform_point(m: &Matrix, p: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])

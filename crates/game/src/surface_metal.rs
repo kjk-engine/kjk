@@ -40,6 +40,13 @@
 //! # rock takes, and any other area gives none.
 //! bounce = [0.42, 0.27, 0.145]
 //!
+//! # Optional: cloth that moves in the area's wind. Only meshes that carry
+//! # their own movement take it (`cloth_wind`), and nothing moves without
+//! # this table.
+//! [metal.wind]
+//! # The mesh's movements are multiplied by this (from 0 to 4, default 1).
+//! strength = 1.0
+//!
 //! [metal.paint]
 //! # Next to the file: its colour, and its height in alpha.
 //! picture = "crawler/paint.png"
@@ -125,11 +132,20 @@ pub(crate) struct MetalToml {
     #[serde(default)]
     bounce: Option<[f32; 3]>,
     #[serde(default)]
+    wind: Option<WindToml>,
+    #[serde(default)]
     paint: Option<CloseToml>,
     #[serde(default)]
     steel: Option<CloseToml>,
     #[serde(default)]
     rust: Option<CloseToml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindToml {
+    #[serde(default = "one")]
+    strength: f32,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +210,9 @@ pub struct Metal {
     pub sharpness: f32,
     pub reflect: f32,
     pub bounce: Option<[f32; 3]>,
+    /// How strongly the wind moves its cloth (`cloth_wind`). 0 without a
+    /// `[metal.wind]` table.
+    pub wind: f32,
     /// The paint's, the steel's and the rust's close-ups.
     pub close: [Option<CloseUp>; 3],
 }
@@ -212,6 +231,10 @@ impl MetalToml {
         }
         if (self.bounce.iter().flatten()).any(|v| !v.is_finite() || *v < 0.0) {
             return Err(format!("metal `{name}`: `bounce` is three numbers of 0 or more"));
+        }
+        let wind = self.wind.map_or(0.0, |wind| wind.strength);
+        if !(0.0..=4.0).contains(&wind) {
+            return Err(format!("metal `{name}`: the wind's `strength` is from 0 to 4"));
         }
         let close = |kind: &str, close: Option<CloseToml>| -> Result<Option<CloseUp>, String> {
             let Some(c) = close else { return Ok(None) };
@@ -241,6 +264,7 @@ impl MetalToml {
             sharpness: self.sharpness.clamp(1.0, 32.0),
             reflect: self.reflect.clamp(0.0, 4.0),
             bounce: self.bounce,
+            wind,
             close,
             name,
         })
@@ -471,9 +495,15 @@ impl AreaMetals {
             .rposition(|m| m.metal.textures.iter().any(|t| t.eq_ignore_ascii_case(texture)))
     }
 
-    /// What the spawn of the scene reads: each slot's textures.
-    fn textures(&self) -> Vec<&[String]> {
-        self.metals.iter().map(|m| m.metal.textures.as_slice()).collect()
+    /// How strongly the wind moves the cloth of `texture`, 0 for a texture
+    /// that is no cloth of an entry with a `[metal.wind]` table.
+    pub fn wind_of(&self, texture: Option<&str>) -> f32 {
+        self.slot_of(texture).map_or(0.0, |slot| self.metals[slot].metal.wind)
+    }
+
+    /// What the spawn of the scene reads: each slot's textures and wind.
+    fn spawned(&self) -> Vec<(&[String], f32)> {
+        self.metals.iter().map(|m| (m.metal.textures.as_slice(), m.metal.wind)).collect()
     }
 }
 
@@ -498,8 +528,8 @@ fn update_metals(
             Ok(metals) => {
                 let held = loaded.builds.shared::<AreaMetals>();
                 let fresh = AreaMetals::load(metals, held.as_deref());
-                let before = held.as_ref().map_or_else(Vec::new, |held| held.textures());
-                respawn = before != fresh.textures();
+                let before = held.as_ref().map_or_else(Vec::new, |held| held.spawned());
+                respawn = before != fresh.spawned();
                 loaded.builds.insert(Arc::new(fresh));
             }
             Err(why) => warn!("metal: {why}, so the metals are kept as they were"),

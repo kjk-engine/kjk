@@ -119,6 +119,7 @@ impl Plugin for ScenePlugin {
                 crate::own_fx::OwnFxPlugin,
                 kjk_game::dangly::DanglyPlugin,
                 kjk_game::wind::WindPlugin,
+                kjk_game::cloth_wind::ClothWindPlugin,
                 crate::weather::WeatherPlugin,
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
@@ -1135,6 +1136,9 @@ pub(crate) struct Spawner<'t> {
     pub keep_lit: bool,
     /// Whether the part being spawned keeps its data so.
     keep_part: bool,
+    /// How the wind moves the part being spawned, and how strongly
+    /// (`cloth_wind`).
+    wind_part: Option<(kjk_game::cloth_wind::ClothWind, f32)>,
     /// The part being spawned when its light comes from the bake: its index
     /// among the model's meshes, and whether it is a room's light per
     /// corner.
@@ -1422,6 +1426,7 @@ impl<'t> Spawner<'t> {
             light_meshes: BakedLightMeshes::default(),
             keep_lit: false,
             keep_part: false,
+            wind_part: None,
             lit_part: None,
             merge_prop: false,
             room_referenced: false,
@@ -1776,6 +1781,12 @@ impl<'t> Spawner<'t> {
         let trunks = (self.area_data.as_deref())
             .filter(|_| is_room && self.area.baked && replaced.is_some())
             .and_then(|area_data| kjk_game::replacement::generated_trunks(area_data, &placed.ir));
+        // How the wind moves its cloth (`cloth_wind`).
+        let winds = (self.area_data.as_deref())
+            .filter(|_| is_room && replaced.is_some() && kjk_game::cloth_wind::enabled())
+            .and_then(|area_data| {
+                kjk_game::replacement::cloth_winds(area_data, &placed.ir, true, self.area.baked)
+            });
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
             crate::room_flat_light::light(&placed.ir, draw, trunks.as_deref().map(Vec::as_slice), self.irs)
         } else {
@@ -1905,7 +1916,14 @@ impl<'t> Spawner<'t> {
                 .and(self.dunes.as_ref())
                 .and_then(|area| area.ground.dunes.as_ref()?.air_m)
                 .map(|air| to_game().inverse().transform_vector3(Vec3::Z * air));
-            let merge = ((room_merge || prop_merge) && air.is_none()).then(|| StaticMerge {
+            let blown = (self.metals.as_deref())
+                .map_or(0.0, |metals| metals.wind_of(part.texture.as_deref()));
+            self.wind_part = (winds.as_ref())
+                .filter(|_| blown > 0.0)
+                .and_then(|winds| winds.get(part_index)?.clone())
+                .map(|wind| (wind, blown));
+            let still = air.is_none() && self.wind_part.is_none();
+            let merge = ((room_merge || prop_merge) && still).then(|| StaticMerge {
                 part_index,
                 lit,
                 dynamic: &dyn_nodes,
@@ -3016,6 +3034,14 @@ impl<'t> Spawner<'t> {
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
             tally.vertex_lit += 1;
         }
+        let mut blown = None;
+        if let Some((wind, strength)) = self.wind_part.take()
+            && skinned.is_none()
+            && part.dangly.is_none()
+            && wind.insert(&mut base_mesh, strength)
+        {
+            blown = wind.bounds(&part.positions, strength);
+        }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
             base_mesh.insert_attribute(
@@ -3059,7 +3085,7 @@ impl<'t> Spawner<'t> {
             None => vec![(base_mesh, false)],
         };
         let mut out = Vec::with_capacity(sub_meshes.len());
-        let cacheable_base = part.dangly.is_none() && light.is_none();
+        let cacheable_base = part.dangly.is_none() && light.is_none() && blown.is_none();
         for (mut mesh, is_split_head) in sub_meshes {
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
@@ -3152,6 +3178,13 @@ impl<'t> Spawner<'t> {
                 commands
                     .entity(child)
                     .insert(kjk_game::light_probes::Unowned);
+            }
+            if let Some(bounds) = blown {
+                commands.entity(child).insert((
+                    kjk_game::cloth_wind::InWind,
+                    bounds,
+                    bevy::camera::visibility::NoAutoAabb,
+                ));
             }
             if let Some(dangly) = &part.dangly {
                 if let Some(slotted) = slotted {
