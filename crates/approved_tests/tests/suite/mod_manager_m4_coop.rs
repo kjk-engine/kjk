@@ -135,9 +135,21 @@ struct Lobby {
 impl Lobby {
     /// The lobby of a host with Jedi Academy and with both lists of mods.
     fn open(guests: impl IntoIterator<Item = Credentials>) -> Lobby {
-        let mut server = Server::lobby(config(credentials("host", WITH, None)));
-        server.set_ja_assets(true);
-        server.set_other_side(Some(credentials("host", WITHOUT, None)));
+        let [with, without] = [WITH, WITHOUT].map(|mods| credentials("host", mods, None));
+        Lobby::of_host(true, with, Some(without), guests)
+    }
+
+    /// The lobby of a host that opens it with or without Jedi Academy
+    /// (`ja_assets`) and plays `own`. After a switch the host plays `other`.
+    fn of_host(
+        ja_assets: bool,
+        own: Credentials,
+        other: Option<Credentials>,
+        guests: impl IntoIterator<Item = Credentials>,
+    ) -> Lobby {
+        let mut server = Server::lobby(config(own));
+        server.set_ja_assets(ja_assets);
+        server.set_other_side(other);
         let clients = (guests.into_iter().enumerate())
             .map(|(at, guest)| {
                 let client_config = ClientConfig {
@@ -255,6 +267,26 @@ fn a_lobby_switches_between_the_two_lists_of_the_host() {
     }
 }
 
+/// The guest names its client-only mods again when the lobby changes which of
+/// them the guest plays. The host hears each new list once.
+#[test]
+fn the_lobby_hears_which_client_only_mods_a_guest_plays() {
+    let mut lobby = Lobby::open([credentials("guest", WITH, Some((false, WITHOUT)))]);
+    let lists: [&[&str]; 5] = [&["look"], &["look"], &["look", "hud"], &[], &[]];
+    let owned = |list: &[&str]| -> Vec<String> { list.iter().map(|id| id.to_string()).collect() };
+    for list in lists {
+        lobby.clients[0].1.set_client_mods(&owned(list));
+        lobby.pump();
+    }
+    let heard: Vec<Vec<String>> = (lobby.events.iter())
+        .filter_map(|event| match event {
+            ServerEvent::LobbyClientMods { mods, .. } => Some(mods.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heard, [lists[0], lists[2], lists[3]].map(owned));
+}
+
 /// A guest with profiles of both games sends three lists of mods beside its
 /// own. They fit the packet that asks to join.
 #[test]
@@ -340,7 +372,10 @@ fn a_refusal_of_the_second_list_says_what_differs() {
 mod game {
     use std::sync::Arc;
 
-    use kjk_game::net_join::{HostSession, JoinWay, ProfileMods, checked, join_ways, way_for};
+    use kjk_game::lobby_host::{sides, summarize};
+    use kjk_game::net_join::{
+        HostSession, JoinWay, ProfileMods, checked, join_ways, lobby_client_mods, way_for,
+    };
     use kjk_game::play::{self, Guest};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::stage::SessionAssets;
@@ -352,22 +387,27 @@ mod game {
     use super::super::mod_manager_m4::game::{empty_jedi_academy, options, profile};
     use super::*;
 
+    /// The state of Jedi Academy in a session with it (`on`) or without it.
+    fn state(on: bool) -> JediAcademy {
+        if on {
+            JediAcademy::On
+        } else {
+            JediAcademy::Off
+        }
+    }
+
     /// Both lists of `profile`, the one that the profile asks for first. The
     /// first digest is for its files with Jedi Academy and the second one is
     /// for its files without it.
     fn lists(temp: &Temp, profile: Profile, digests: [u8; 2]) -> Vec<ProfileMods> {
         let own = LoadedProfile::from_profile_here(profile, Some(&temp.0), JediAcademy::On);
         let own = Arc::new(own.expect("loads the profile"));
-        let states = if own.jedi_academy.is_on() {
-            [JediAcademy::On, JediAcademy::Off]
-        } else {
-            [JediAcademy::Off, JediAcademy::On]
-        };
-        states
+        let on = own.jedi_academy.is_on();
+        [on, !on]
             .into_iter()
-            .map(|state| {
-                let loaded = own.with_jedi_academy(state).expect("solves the mods");
-                let mut data = tsl((digests[usize::from(!state.is_on())], 0, false));
+            .map(|on| {
+                let loaded = (own.with_jedi_academy(state(on))).expect("solves the mods");
+                let mut data = tsl((digests[usize::from(!on)], 0, false));
                 data.game = loaded.profile.game.key().into();
                 ProfileMods {
                     client_mods: loaded.client_only_mods(),
@@ -434,20 +474,20 @@ mod game {
                         .collect();
                     let expected: &[&str] = if session { &["sabers"] } else { &[] };
                     assert_eq!(loads, expected, "{own:?} {session} {announced:?}");
-                    // A host without a game did not compare the second list,
-                    // so that list may not have other rules or a client-only
-                    // mod that the host does not allow.
-                    let agrees = announced.is_some() || way == took;
+                    // The guest plays only what the host compared. A list
+                    // beside the way that the host took may not get other
+                    // rules, and no list may get a client-only mod that the
+                    // host does not allow.
                     let mut other = ways.clone();
                     other[way].rules = modded_rules();
-                    assert_eq!(checked(&other, way, &plays, took), agrees);
+                    assert_eq!(checked(&other, way, &plays, took), way == took);
                     let mut other = ways.clone();
                     other[way].client_mods = vec!["look".into()];
                     let strict = HostSession {
                         allow_client_mods: false,
                         ..plays
                     };
-                    assert_eq!(checked(&other, way, &strict, took), agrees);
+                    assert!(!checked(&other, way, &strict, took));
                 }
                 // A host with other files refuses every way.
                 let stranger = Credentials {
@@ -455,6 +495,141 @@ mod game {
                     ..host
                 };
                 assert_eq!(accepted(&ways, &stranger, session), None);
+            }
+        }
+    }
+
+    /// A list of mods without a second one, with the client-only mods
+    /// `client_mods`.
+    fn single(temp: &Temp, game: Game, digest: u8, client_mods: &[&str]) -> ProfileMods {
+        ProfileMods {
+            client_mods: client_mods.iter().map(|id| id.to_string()).collect(),
+            ..lists(temp, Profile::stock("Test", game), [digest; 2]).remove(0)
+        }
+    }
+
+    /// Second review, findings 1 and 4: the guest plays only mods that the
+    /// host compared for its own game. The mods of the guest's profile of the
+    /// other game never count. The host plays KOTOR II without mods.
+    #[test]
+    fn a_guest_plays_only_mods_that_the_host_compared() {
+        approved_tests::init_stage_plugins();
+        let temp = Temp::new("coop-compared");
+        let stock = || tsl((2, 0, false));
+        // The guest's profile turns Jedi Academy off. Its mod that needs Jedi
+        // Academy changes the files of the game.
+        let sabers = || {
+            let profile = profile(&temp.0, &[("sabers", JA_ASSETS)], Some(false));
+            lists(&temp, profile, [1, 2])
+        };
+        let look = || vec![single(&temp, Game::Kotor1, 8, &["look"])];
+        // Each case: the guest's profiles, whether the host plays with Jedi
+        // Academy, the way that the host takes, the way that the guest would
+        // play, and whether the guest can play it.
+        let cases = [
+            ("paused mod, with", vec![sabers()], true, 2, 1, false),
+            ("paused mod, without", vec![sabers()], false, 0, 0, true),
+            ("other game, with", vec![look()], true, 0, 1, true),
+            ("other game, without", vec![look()], false, 0, 1, true),
+            ("both, without", vec![look(), sabers()], false, 0, 1, true),
+            ("both, with", vec![look(), sabers()], true, 3, 2, false),
+        ];
+        for (case, profiles, session, took, plays, agrees) in cases {
+            let ways = join_ways(&profiles, vec![stock()]);
+            let host = Credentials {
+                rules_edition: rules::RuleBook::defaults().handshake_edition(),
+                ..credentials("host", (2, 0, false), None)
+            };
+            assert_eq!(accepted(&ways, &host, session), Some(took), "{case}");
+            let host = HostSession {
+                game: Some(Game::Kotor2),
+                ja_assets: session,
+                allow_client_mods: true,
+            };
+            assert_eq!(way_for(&ways, &host, took), plays, "{case}");
+            assert_eq!(checked(&ways, plays, &host, took), agrees, "{case}");
+        }
+    }
+
+    /// Second review, finding 2: a host with Jedi Academy can switch its lobby
+    /// to Classic KOTOR, also when no mod of the host needs Jedi Academy. A
+    /// guest who fits only the session without Jedi Academy can join before
+    /// the switch.
+    #[test]
+    fn a_host_without_jedi_academy_mods_shows_both_sessions() {
+        approved_tests::init_stage_plugins();
+        let temp = Temp::new("coop-sides");
+        let hosts = [
+            None,
+            Some(profile(&temp.0, &[("look", "")], None)),
+            Some(profile(&temp.0, &[("sabers", JA_ASSETS)], None)),
+        ];
+        for (at, host) in hosts.into_iter().enumerate() {
+            let host = host.map(|profile| {
+                let loaded =
+                    LoadedProfile::from_profile_here(profile, Some(&temp.0), JediAcademy::On);
+                Arc::new(loaded.expect("loads the profile"))
+            });
+            for ja_assets in [true, false] {
+                let side = |loaded: Option<&LoadedProfile>| {
+                    let sabers = loaded.is_some_and(|loaded| {
+                        (loaded.solved_mods.iter()).any(|solved| solved.manifest.id == "sabers")
+                    });
+                    Ok(credentials(
+                        "host",
+                        if sabers { WITH } else { WITHOUT },
+                        None,
+                    ))
+                };
+                // A host without Jedi Academy has only the second list.
+                let host = (host.as_ref())
+                    .map(|loaded| loaded.with_jedi_academy(state(ja_assets)))
+                    .transpose()
+                    .expect("solves the mods");
+                let (own, other) = sides(host.as_ref(), ja_assets, side).expect("the sides");
+                let guest = credentials("guest", (9, 5, false), Some((false, WITHOUT)));
+                let mut lobby = Lobby::of_host(ja_assets, own, other, [guest]);
+                assert_eq!(lobby.joined().len(), 1, "host {at}, {ja_assets}");
+                assert_eq!(lobby.refused().len(), usize::from(ja_assets));
+                lobby.server.switch_lobby(false);
+                assert!(lobby.refused().is_empty(), "host {at}, {ja_assets}");
+            }
+        }
+    }
+
+    /// Second review, finding 9: the lobby shows the client-only mods that
+    /// the guest plays in the lobby's own session. The host may have taken
+    /// the mods of the guest's other game.
+    #[test]
+    fn the_lobby_shows_the_client_only_mods_of_its_session() {
+        use session::lobby::{Collision, Lobby};
+        approved_tests::init_stage_plugins();
+        let temp = Temp::new("coop-names");
+        let mut sabers = lists(
+            &temp,
+            profile(&temp.0, &[("sabers", JA_ASSETS)], None),
+            [1, 2],
+        );
+        sabers[0].client_mods = vec!["sabers".into()];
+        let k1 = vec![single(&temp, Game::Kotor1, 8, &["look"])];
+        let ways = join_ways(&[k1, sabers], vec![tsl((1, 0, false))]);
+        // The lobby has no game while the host is choosing a save.
+        let cases: [(Option<Game>, bool, &[&str]); 5] = [
+            (None, true, &[]),
+            (Some(Game::Kotor1), true, &["look"]),
+            (Some(Game::Kotor1), false, &["look"]),
+            (Some(Game::Kotor2), true, &["sabers"]),
+            (Some(Game::Kotor2), false, &[]),
+        ];
+        for (game, ja_assets, names) in cases {
+            let mut lobby = Lobby::new("host".into(), "ja".into(), Collision::default());
+            lobby.summary = game.map(|game| summarize(None, None, None, game, None).0);
+            lobby.ja_assets = ja_assets;
+            for accepted in 0..ways.len() {
+                let found = lobby_client_mods(&ways, &lobby, accepted);
+                let found = found.map(|mods| mods.iter().map(String::as_str).collect::<Vec<_>>());
+                let names = game.map(|_| names.to_vec());
+                assert_eq!(found, names, "{game:?} {ja_assets} {accepted}");
             }
         }
     }

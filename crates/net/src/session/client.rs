@@ -148,6 +148,7 @@ pub struct ClientConfig {
     pub rules: Arc<sim::RuleBook>,
     /// Client-only mod display IDs sent over the reliable stream after join
     /// so the host's lobby can display them without inflating `Connect`.
+    /// [`Client::set_client_mods`] changes them.
     pub client_mod_names: Vec<String>,
     /// How long each handshake waits for the host before it gives up
     /// (`handshake::GIVE_UP_US` by default). A join by code waits longer.
@@ -1584,6 +1585,17 @@ impl Client {
     /// Sets this player's Ready mark in the host's lobby.
     pub fn ready(&mut self, on: bool) {
         self.send_lobby(&Message::Ready(on));
+    }
+
+    /// Tells the host's lobby which client-only mods this player has in the
+    /// session that the lobby is set to. It sends nothing when the lobby
+    /// already knows them.
+    pub fn set_client_mods(&mut self, mods: &[String]) {
+        if self.config.client_mod_names == mods {
+            return;
+        }
+        self.config.client_mod_names = mods.to_vec();
+        self.send_lobby(&Message::ClientMods(mods.to_vec()));
     }
 
     fn send_lobby(&mut self, message: &Message<'_>) {

@@ -307,16 +307,32 @@ pub fn connect_with_rules_and_client_mods(
     rules: Arc<rules::RuleBook>,
     client_mods: Vec<String>,
 ) -> Result<Joining, String> {
-    connect_once(
-        host,
-        credentials,
-        key,
-        conditions,
-        remember,
+    let way = JoinWay {
         rules,
-        &client_mods,
-    )
-    .map_err(|failed| failure_text(host, failed, &client_mods))
+        client_mods,
+        ..JoinWay::plain(credentials.games.clone())
+    };
+    let offer = Offer {
+        ways: std::slice::from_ref(&way),
+        tried: 0,
+    };
+    connect_once(host, credentials, key, conditions, remember, offer)
+        .map_err(|failed| failure_text(host, failed, &way.client_mods))
+}
+
+/// What one join attempt offers the host.
+#[derive(Clone, Copy)]
+struct Offer<'a> {
+    /// Every way to join the host.
+    ways: &'a [JoinWay],
+    /// The number of the way that this attempt tries.
+    tried: usize,
+}
+
+impl<'a> Offer<'a> {
+    fn way(self) -> &'a JoinWay {
+        &self.ways[self.tried]
+    }
 }
 
 /// One join, with the seat token kept for `host` when there is one.
@@ -326,8 +342,7 @@ fn connect_once(
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
     remember: bool,
-    rules: Arc<rules::RuleBook>,
-    client_mods: &[String],
+    offer: Offer<'_>,
 ) -> Result<Joining, Attempt> {
     // Ephemeral join codes are not persisted in `seats.json` (avoids token
     // collisions on recycled codes and repeated `/join` calls on retry).
@@ -338,22 +353,14 @@ fn connect_once(
         None
     };
     let joined = match kept {
-        Some(token) => match with_token(
-            host,
-            token,
-            &credentials,
-            key,
-            conditions,
-            Arc::clone(&rules),
-            client_mods,
-        ) {
+        Some(token) => match with_token(host, token, &credentials, key, conditions, offer) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse)) => {
                 info!(target: "net", "the seat's kept token is in use: joining as a new player");
-                attempt(host, credentials, key, conditions, rules, client_mods)
+                attempt(host, credentials, key, conditions, offer)
             }
             joined => joined,
         },
-        None => attempt(host, credentials, key, conditions, rules, client_mods),
+        None => attempt(host, credentials, key, conditions, offer),
     };
     let joining = joined?;
     if remember_host && let Some(token) = joining.client().token() {
@@ -405,11 +412,11 @@ impl JoinWay {
         (self.data.iter().find(|data| data.game == game)).map(|data| data.digest)
     }
 
-    /// Whether a host sees the two ways as the same. That is when they have
-    /// the same rules and the same client-only mods.
-    pub fn same(&self, other: &JoinWay) -> bool {
-        self.rules.handshake_edition() == other.rules.handshake_edition()
-            && self.client_mods == other.client_mods
+    /// The digest that another way sends for this way's mods of `game`, in a
+    /// session with Jedi Academy (`ja_assets`) or without it.
+    fn mods_digest(&self, game: vfs::Game, ja_assets: bool) -> Option<[u8; 32]> {
+        let data = (self.data.iter()).find(|data| data.game == game.key())?;
+        Some(mods_entry(data, ja_assets, &self.rules, &self.client_mods).digest)
     }
 
     /// Whether a session with Jedi Academy (`ja_assets`) or without it can
@@ -429,15 +436,28 @@ pub struct ProfileMods {
 }
 
 impl ProfileMods {
-    /// What the guest sends of these mods when it joins with other mods
-    /// (`GameFingerprint::of_mods`).
+    /// What the guest sends of these mods when it joins with other mods.
     fn entry(&self, ja_assets: bool) -> Option<net::handshake::GameFingerprint> {
-        Some(self.data.as_ref()?.of_mods(
-            ja_assets,
-            self.loaded.rules.handshake_edition(),
-            !self.client_mods.is_empty(),
-        ))
+        let data = self.data.as_ref()?;
+        let entry = mods_entry(data, ja_assets, &self.loaded.rules, &self.client_mods);
+        Some(entry)
     }
+}
+
+/// What a guest sends of a list of mods beside its own mods
+/// (`GameFingerprint::of_mods`). `data` is the fingerprint of the game with
+/// the mods.
+fn mods_entry(
+    data: &net::handshake::GameFingerprint,
+    ja_assets: bool,
+    rules: &rules::RuleBook,
+    client_mods: &[String],
+) -> net::handshake::GameFingerprint {
+    data.of_mods(
+        ja_assets,
+        rules.handshake_edition(),
+        !client_mods.is_empty(),
+    )
 }
 
 /// The ways to join a host with `profiles`, and then the way without a
@@ -546,26 +566,47 @@ pub fn way_for(ways: &[JoinWay], host: &HostSession, accepted: usize) -> usize {
 /// Whether `host` agrees with the mods of the way at `playing`, when it took
 /// the way at `accepted`.
 ///
-/// A host with a game compared the list for its own session, when the way at
-/// `accepted` sent that list beside its own mods. A host without a game
-/// compared only the rules and the client-only mods of the way at `accepted`,
-/// so the rules of `playing` must be the same rules.
+/// The way at `accepted` can send the list of mods for the host's session
+/// beside its own mods. The host then compared that list, so `playing` must
+/// be that list. Otherwise the host compared the way's own mods. `playing`
+/// must then have the same files of the host's game and the same rules. In
+/// both cases it can have client-only mods only when the host allows them.
+/// The files and the client-only mods of another game never count.
 pub fn checked(ways: &[JoinWay], playing: usize, host: &HostSession, accepted: usize) -> bool {
-    use net::handshake::GameFingerprint;
     let (Some(playing), Some(accepted)) = (ways.get(playing), ways.get(accepted)) else {
         return false;
     };
-    let agrees = match host.game {
-        Some(game) => {
-            let name = GameFingerprint::mods_name(game.key(), host.ja_assets);
-            playing.game == Some(game) && accepted.digest(&name).is_some()
+    let allowed = host.allow_client_mods || playing.client_mods.is_empty();
+    if !allowed || !playing.fits(host.ja_assets) {
+        return false;
+    }
+    if let Some(game) = host.game {
+        let name = net::handshake::GameFingerprint::mods_name(game.key(), host.ja_assets);
+        if let Some(compared) = accepted.digest(&name) {
+            return playing.mods_digest(game, host.ja_assets) == Some(compared);
         }
-        None => {
-            playing.rules.handshake_edition() == accepted.rules.handshake_edition()
-                && (host.allow_client_mods || playing.client_mods.is_empty())
+        if playing.digest(game.key()) != accepted.digest(game.key()) {
+            return false;
         }
+    }
+    playing.rules.handshake_edition() == accepted.rules.handshake_edition()
+}
+
+/// The client-only mods that the guest plays in the session that `lobby` is
+/// set to, when the host took the way at `accepted`. It is `None` while the
+/// host is choosing a save, because the lobby then has no game.
+pub fn lobby_client_mods<'a>(
+    ways: &'a [JoinWay],
+    lobby: &session::lobby::Lobby,
+    accepted: usize,
+) -> Option<&'a [String]> {
+    let host = HostSession {
+        game: Some(crate::lobby_host::install_of(lobby.summary.as_ref()?.game)),
+        ja_assets: lobby.ja_assets,
+        allow_client_mods: lobby.allow_client_mods,
     };
-    playing.fits(host.ja_assets) && (agrees || playing.same(accepted))
+    let way = ways.get(way_for(ways, &host, accepted))?;
+    Some(&way.client_mods)
 }
 
 /// Joins `host` with the first of `ways`. When the host refuses a way for
@@ -585,15 +626,8 @@ pub fn connect_with_ways(
         let way = ways
             .get(tried)
             .ok_or_else(|| "there is no way to join".to_string())?;
-        let failed = match connect_once(
-            host,
-            credentials(way),
-            key,
-            conditions,
-            remember,
-            Arc::clone(&way.rules),
-            &way.client_mods,
-        ) {
+        let offer = Offer { ways, tried };
+        let failed = match connect_once(host, credentials(way), key, conditions, remember, offer) {
             Ok(joining) => return Ok((joining, tried)),
             Err(failed) => failed,
         };
@@ -621,8 +655,7 @@ fn with_token(
     credentials: &net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
-    rules: Arc<rules::RuleBook>,
-    client_mods: &[String],
+    offer: Offer<'_>,
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let patience = Duration::from_micros(net::link::TIMEOUT_US);
@@ -632,14 +665,7 @@ fn with_token(
             reconnect: Some(token),
             ..credentials.clone()
         };
-        match attempt(
-            host,
-            credentials,
-            key,
-            conditions,
-            Arc::clone(&rules),
-            client_mods,
-        ) {
+        match attempt(host, credentials, key, conditions, offer) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse))
                 if started.elapsed() < patience =>
             {
@@ -670,10 +696,9 @@ fn attempt(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
-    rules: Arc<rules::RuleBook>,
-    client_mods: &[String],
+    offer: Offer<'_>,
 ) -> Result<Joining, Attempt> {
-    let joined = attempt_through_lobby(host, credentials, key, conditions, rules, client_mods);
+    let joined = attempt_through_lobby(host, credentials, key, conditions, offer);
     crate::lobby_guest::ended();
     joined
 }
@@ -684,9 +709,9 @@ fn attempt_through_lobby(
     credentials: net::handshake::Credentials,
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
-    rules: Arc<rules::RuleBook>,
-    client_mods: &[String],
+    offer: Offer<'_>,
 ) -> Result<Joining, Attempt> {
+    let way = offer.way();
     let clock = crate::solo::clock();
     let socket = socket_for(host, clock.clone())?;
     // The wait starts once the socket is open: a join by code first talks
@@ -711,8 +736,8 @@ fn attempt_through_lobby(
             rebase_on: net::session::client::RebaseOn::Thread,
             rebase_every_us: net::session::client::REBASE_EVERY_US,
             rebuild_beside: true,
-            rules: Arc::clone(&rules),
-            client_mod_names: client_mods.to_vec(),
+            rules: Arc::clone(&way.rules),
+            client_mod_names: way.client_mods.clone(),
             give_up_us: give_up.as_micros() as u64,
             ..ClientConfig::default()
         },
@@ -739,6 +764,11 @@ fn attempt_through_lobby(
             match event {
                 ClientEvent::LobbyState { slot, lobby } => {
                     in_lobby = true;
+                    // The host may have taken the mods of another game, and
+                    // it may have switched the lobby since.
+                    if let Some(mods) = lobby_client_mods(offer.ways, &lobby, offer.tried) {
+                        client.set_client_mods(mods);
+                    }
                     crate::lobby_guest::received(slot, *lobby);
                 }
                 ClientEvent::Starting => {
@@ -779,7 +809,7 @@ fn attempt_through_lobby(
                         epoch,
                         allow_client_mods,
                         ja_assets,
-                        rules: Arc::clone(&rules),
+                        rules: Arc::clone(&way.rules),
                         plan_delay: Duration::ZERO,
                         recv_buffer,
                     });

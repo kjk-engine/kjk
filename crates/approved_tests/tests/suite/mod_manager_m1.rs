@@ -1453,7 +1453,7 @@ pub(crate) mod game_profiles {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use kjk_game::net_join::{HostSession, JoinWay, next_way, way_for};
+    use kjk_game::net_join::{HostSession, JoinWay, checked, next_way, way_for};
     use kjk_game::profile::LoadedProfile;
     use kjk_game::session_flow::RunContext;
     use mod_manager::issues::{self, DigestCache};
@@ -1617,8 +1617,8 @@ pub(crate) mod game_profiles {
         let accepted = next_way(&only_tsl, 0, &editions).expect("the plain way");
         let playing = way_for(&only_tsl, &host(Game::Kotor1), accepted);
         assert_eq!(playing, 1);
-        assert!(only_tsl[playing].same(&only_tsl[accepted]));
-        assert!(!tsl.same(&plain));
+        assert!(checked(&only_tsl, playing, &host(Game::Kotor1), accepted));
+        assert!(!checked(&only_tsl, 0, &host(Game::Kotor1), accepted));
     }
 
     /// Review finding 7: the game loads a profile with a broken `mod.toml`

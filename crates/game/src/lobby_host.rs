@@ -75,8 +75,7 @@ pub struct LobbyHost {
     /// The host's mods in the session that the lobby is set to.
     mods: HostMods,
     /// The host's mods for the other choice about Jedi Academy
-    /// (`Lobby::ja_assets`). It is `None` when the choice does not change
-    /// them, or when the host cannot choose.
+    /// (`Lobby::ja_assets`). It is `None` when the host cannot choose.
     other_mods: Option<HostMods>,
     /// The names of the guests who have other mods than the host in the
     /// session that the lobby is set to.
@@ -85,12 +84,21 @@ pub struct LobbyHost {
 
 /// The mods of the host's profile in a session with Jedi Academy, or in one
 /// without it, where the mods that need it pause.
+#[derive(Clone)]
 struct HostMods {
     /// The client-only mods that the lobby shows for the host.
     client_only: Vec<String>,
     /// Prepared Phase 4.7 co-op lobby sync catalog for this host's active
     /// profile (after running the section 5.10 copied-room check).
     sync_plan: Option<crate::mod_sync::HostSyncPlan>,
+}
+
+/// The install of the game that the lobby names `game`.
+pub(crate) fn install_of(game: Game) -> Install {
+    match game {
+        Game::K1 => Install::Kotor1,
+        Game::Tsl => Install::Kotor2,
+    }
 }
 
 /// The game a save is of: its meta's word, else the game of the module it
@@ -397,12 +405,36 @@ pub fn open(
     open_with_profile(discovery, chosen, port, None, &empty, true, status)
 }
 
-/// Like [`open`], staging `profile` (for runtime rules and client-only mod
-/// metadata) and enforcing `allow_client_mods` on joining players.
+/// What a host with `profile` plays in the session that its lobby opens
+/// with, and in the session that the host can switch the lobby to. `side`
+/// makes one of them from the profile's mods there. `ja_assets` says whether
+/// the lobby opens with Jedi Academy. Without Jedi Academy the host cannot
+/// switch, and the second one is `None`.
 ///
-/// A host whose profile has a mod that needs Jedi Academy has two lists of
-/// mods, one with Jedi Academy and one without it. The lobby knows both, so
-/// the host can switch it to Classic KOTOR and back.
+/// A profile with a mod that needs Jedi Academy has one list of mods with
+/// Jedi Academy and one without it. Any other host plays the same mods in
+/// both sessions. The lobby gets both sessions of such a host too, because a
+/// guest can have two lists of mods of which only one fits.
+pub fn sides<T: Clone>(
+    profile: Option<&Arc<LoadedProfile>>,
+    ja_assets: bool,
+    side: impl Fn(Option<&LoadedProfile>) -> Result<T, String>,
+) -> Result<(T, Option<T>), String> {
+    let open = side(profile.map(Arc::as_ref))?;
+    if !ja_assets {
+        return Ok((open, None));
+    }
+    let other = match profile.filter(|loaded| loaded.needs_jedi_academy) {
+        Some(loaded) => side(Some(&*loaded.with_jedi_academy(JediAcademy::Off)?))?,
+        None => open.clone(),
+    };
+    Ok((open, Some(other)))
+}
+
+/// Like [`open`], staging `profile` (for runtime rules and client-only mod
+/// metadata) and enforcing `allow_client_mods` on joining players. The lobby
+/// knows both [`sides`] of the host, so the host can switch it to Classic
+/// KOTOR and back.
 pub fn open_with_profile(
     discovery: &vfs::Discovery,
     chosen: Chosen,
@@ -413,10 +445,6 @@ pub fn open_with_profile(
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
     let host_has_ja = host_has_jedi_academy(discovery, profile.map(Arc::as_ref));
-    let classic = profile
-        .filter(|loaded| host_has_ja && loaded.needs_jedi_academy)
-        .map(|loaded| loaded.with_jedi_academy(JediAcademy::Off))
-        .transpose()?;
     // Open the lobby with the KOTOR campaign install alone so guests without
     // Jedi Academy can join. JA credentials are enforced at `Server::begin`
     // only when the host starts in a Real-Time + Classic session.
@@ -443,11 +471,8 @@ pub fn open_with_profile(
         .with_combat_modes(combat_modes.mode_versions());
         Ok((credentials, mods))
     };
-    let (credentials, mods) = mods_of(profile.map(Arc::as_ref))?;
-    let (other_side, other_mods) = match &classic {
-        Some(classic) => mods_of(Some(classic)).map(|(side, mods)| (Some(side), Some(mods)))?,
-        None => (None, None),
-    };
+    let ((credentials, mods), other) = sides(profile, host_has_ja, mods_of)?;
+    let (other_side, other_mods) = other.unzip();
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
@@ -655,6 +680,7 @@ impl LobbyHost {
                 info!(target: "lobby", slot, name, has_ja, ?playing, "a player joined the lobby");
             }
             Event::LobbyClientMods { slot, mods } => {
+                info!(target: "lobby", slot, ?mods, "a player named their client-only mods");
                 self.lobby.set_client_mods(slot, mods);
             }
             Event::LobbyLeft { slot } => {
@@ -855,10 +881,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
     let save = summary.map(|summary| LobbySaveView {
         name: summary.save.clone(),
         area: summary.area.clone(),
-        game: Some(match summary.game {
-            Game::K1 => Install::Kotor1,
-            Game::Tsl => Install::Kotor2,
-        }),
+        game: Some(install_of(summary.game)),
         saved: crate::save_view::date(summary.saved),
         party: std::iter::once(summary.hero.clone())
             .chain(

@@ -695,7 +695,7 @@ pub struct Server {
     ja_assets: bool,
     /// The host's credentials for the other value of `ja_assets`, while the
     /// host can still switch its co-op lobby (`switch_lobby`). It is `None`
-    /// when the host has the same mods with Jedi Academy and without it.
+    /// when the host has no Jedi Academy and so cannot switch.
     other_side: Option<Credentials>,
 }
 
