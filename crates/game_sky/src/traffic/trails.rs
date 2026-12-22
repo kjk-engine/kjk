@@ -157,7 +157,7 @@ fn points(
         let along = (step as f64 / (STEPS - 1) as f64).powf(1.4);
         let left = seconds - along * trail.length / speed;
         // The air rounds a corner off while it stirs.
-        let stirred = 0.06 * along * trail.length / speed;
+        let stirred = (0.02 * (6.0 * along).min(1.0) + 0.09 * along) * trail.length / speed;
         let was = [-stirred, 0.0, stirred].map(|by| place(lane, index, ship, left + by));
         let there = closes || was.iter().all(|(.., then)| then.floor() == round);
         let middle = 0.25 * was[0].0 + 0.5 * was[1].0 + 0.25 * was[2].0;
