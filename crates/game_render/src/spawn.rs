@@ -2704,12 +2704,13 @@ impl<'t> Spawner<'t> {
                         None
                     };
                     let built_bound = built.and_then(|material| {
-                        let wear = lightmap.and_then(|name| {
+                        let key = lightmap.map(|name| {
                             let suffix = kjk_game::material_maps::WEAR_SUFFIX;
-                            let companion = kjk_game::material_maps::companion_key(name, suffix);
-                            textures.get(companion.as_str()).cloned()
+                            kjk_game::material_maps::companion_key(name, suffix)
                         });
-                        crate::built_material::BuiltBound::new(self.built_places?, material, wear)
+                        let wear = key.as_deref().and_then(|key| textures.get(key).cloned());
+                        let places = self.built_places?;
+                        crate::built_material::BuiltBound::new(places, material, key, wear)
                     });
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", kjk_game::viewer::DIR_LIGHTMAP_SUFFIX);
@@ -3771,6 +3772,9 @@ pub(crate) fn spawn_scene(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.area_data.clone());
     if let Some(places) = built_places.as_deref_mut() {
+        // The spawn takes the wear maps from the area's textures, which hold
+        // those read again.
+        places.wear.clear();
         places.renew(
             loaded.builds.get::<kjk_game::surface_built::AreaBuilt>(),
             kjk_game::surface_built::sandy(loaded),

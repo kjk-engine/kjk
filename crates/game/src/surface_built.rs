@@ -98,7 +98,7 @@
 //! (`PictureArray`). The load says how much memory the area's materials take
 //! (`AreaBuilt::report`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -772,6 +772,10 @@ pub struct BuiltPlace {
 #[derive(Resource, Default)]
 pub struct BuiltPlaces {
     pub places: Vec<BuiltPlace>,
+    /// The wear maps read again since the scene was spawned, by their key in
+    /// the area's textures (`material_maps::companion_key`). None for a map
+    /// whose files are gone.
+    pub wear: BTreeMap<String, Option<Handle<Image>>>,
     arrays: Vec<(Arc<PictureArray>, Handle<Image>)>,
 }
 
@@ -830,7 +834,7 @@ pub fn sandy(scene: &crate::viewer::LoadedScene) -> bool {
 }
 
 /// When a redo asks (`redo::AreaUploads`), reads the area's entries again,
-/// and the pictures whose files changed.
+/// and the pictures and wear maps whose files changed.
 fn redo_built(
     mut scene: ResMut<crate::scene::SceneContent>,
     mut places: ResMut<BuiltPlaces>,
@@ -854,6 +858,19 @@ fn redo_built(
         return;
     }
     let fresh = Arc::new(AreaBuilt::load(entries, held.as_deref()));
+    for key in crate::viewer::WearMaps::reload(loaded) {
+        let map = loaded.textures.get(&key);
+        let handle = map.map(|map| loaded.images.renew(&key, map, &mut images));
+        info!(
+            "built: the wear map {key} {}",
+            if handle.is_some() {
+                "is read again"
+            } else {
+                "is gone"
+            }
+        );
+        places.wear.insert(key, handle);
+    }
     fresh.report(crate::material_maps::wear_maps(&loaded.textures));
     let before = held.as_ref().map_or_else(Vec::new, |held| held.spawned());
     let respawn = before != fresh.spawned();

@@ -46,6 +46,8 @@ A wear map says where one building is worn, stained and dusty. It belongs to a l
 
 0 is no wear and 255 is full wear. A layer that the material does not have shows no wear. A mesh whose light picture has no wear map is drawn without wear. The map must have an alpha channel with some texel under 255, because edges would otherwise be worn everywhere. kjk ignores a map without one and says so in the log. A TPC with DXT5 compression suits it well.
 
+kjk Studio shows a changed wear map in the drawn area at once, without drawing the area again.
+
 A wear map must be made again when the building's light picture is laid out again.
 
 ## Tuning an area with a look file

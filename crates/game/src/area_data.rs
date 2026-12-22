@@ -540,6 +540,28 @@ impl AreaData {
         paths
     }
 
+    /// This data with the mods' model and texture files listed as they are
+    /// on disk now.
+    pub(crate) fn with_files_now(&self) -> AreaData {
+        AreaData {
+            model_files: ModelFilesPart::read(&self.mods, &self.area),
+            ..self.clone()
+        }
+    }
+
+    /// The files of the texture `name` (in lower case) in the mods'
+    /// `override/` folders, with the TXI that goes with it, each with its
+    /// size and time. Empty when no mod folder has one.
+    pub(crate) fn texture_files(&self, name: &str) -> Vec<crate::surface_walls::PictureStamp> {
+        (["tga", "tpc", "txi"].iter())
+            .filter_map(|kind| self.model_files.files.get(&format!("{name}.{kind}")))
+            .map(|file| {
+                let stamp = file.modified.map(|modified| (file.size, modified));
+                (file.path.clone(), stamp)
+            })
+            .collect()
+    }
+
     /// `resolver` with a layer that serves the mods' model and texture files
     /// as they are now (`model_files`), above the mods' own `override/`
     /// layers. Those layers hold each file as it was when the resolver was
