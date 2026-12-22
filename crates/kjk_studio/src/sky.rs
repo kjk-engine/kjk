@@ -398,7 +398,8 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
     });
     egui::Window::new("Sky")
         .open(&mut open)
-        .default_width(400.0)
+        .default_pos([330.0, 90.0])
+        .default_size([440.0, 640.0])
         .show(ctx, |ui| {
             let (sky, source, unsaved, has_soft_light) = match &opened {
                 Ok(opened) => opened,
@@ -412,9 +413,6 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
                 |source| format!("From {source}"),
             );
             ui.label(egui::RichText::new(from).small().weak());
-            for problem in &problems {
-                ui.colored_label(egui::Color32::from_rgb(255, 110, 110), problem);
-            }
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(*unsaved, egui::Button::new("Save sky"))
@@ -431,7 +429,15 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
                     asked = Some("revert");
                 }
             });
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            // Below the controls and always there, so that a problem that comes
+            // up during a drag does not move the slider from the pointer.
+            egui::Panel::bottom("sky problems").show(ui, |ui| {
+                for problem in &problems {
+                    ui.colored_label(egui::Color32::from_rgb(255, 110, 110), problem);
+                }
+            });
+            ui.spacing_mut().slider_width = 180.0;
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 lights(ui, &mut changes, sky);
                 egui::CollapsingHeader::new("Soft light").show(ui, |ui| {
                     grid(ui, "sky soft light", |ui| {
@@ -533,9 +539,9 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                             "size_deg",
                             "Disc size",
                             light.size_deg,
-                            0.0..=10.0,
-                            true,
-                            "How wide its disc is seen, in degrees. The Earth's sun is 0.53.",
+                            0.0..=8.0,
+                            false,
+                            "How wide its disc is seen, in degrees. The halo and the glow grow with it. The Earth's sun is 0.53.",
                         ),
                         (
                             "brightness",
@@ -554,12 +560,12 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                             "The tight halo at the disc's edge, against the disc.",
                         ),
                         (
-                            "halo_deg",
+                            "halo_widths",
                             "Halo width",
-                            light.halo_deg,
+                            light.halo_widths,
                             0.05..=10.0,
                             true,
-                            "How far from the disc's edge the halo falls to a third, in degrees.",
+                            "How far from the disc's edge the halo falls to a third, in widths of the disc.",
                         ),
                         (
                             "glow",
@@ -570,12 +576,12 @@ fn lights(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
                             "The wide glow around the disc, against the disc.",
                         ),
                         (
-                            "glow_deg",
+                            "glow_widths",
                             "Glow width",
-                            light.glow_deg,
+                            light.glow_widths,
                             0.05..=30.0,
                             true,
-                            "How far from the disc's middle the glow falls to half, in degrees.",
+                            "How far from the disc's middle the glow falls to half, in widths of the disc.",
                         ),
                     ] {
                         slider(

@@ -173,9 +173,9 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
             light.disc(sun.colour).extend(0.0),
             Vec4::new(
                 light.halo as f32,
-                (light.halo_deg as f32).to_radians(),
+                (light.halo_widths as f32 * 2.0 * half).max(1e-5),
                 light.glow as f32,
-                (light.glow_deg as f32).to_radians(),
+                (light.glow_widths as f32 * 2.0 * half).max(1e-5),
             ),
             half,
         )

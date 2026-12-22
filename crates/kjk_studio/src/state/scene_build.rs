@@ -1502,7 +1502,7 @@ pub(crate) fn apply_area_change(
 }
 
 /// Keeps what of the sky file the shown bake was not made for, for the
-/// Problems panel, and says it when it changes.
+/// Problems panel, and says it once when the bake stops fitting.
 pub(crate) fn watch_bake_sky(
     mut state: ResMut<EditorState>,
     scene: Option<Res<SceneContent>>,
@@ -1517,7 +1517,7 @@ pub(crate) fn watch_bake_sky(
     if state.bake_misfit == misfit {
         return;
     }
-    if let Some(why) = &misfit {
+    if let (Some(why), None) = (&misfit, &state.bake_misfit) {
         state.say(format!(
             "The bake no longer fits the area's sky: {why}. Bake the lighting again."
         ));

@@ -32,13 +32,14 @@ pub struct Light {
     /// the hue of the light.
     pub disc_colour: Option<[f64; 3]>,
     /// How bright the tight halo at the disc's edge is against the disc, and
-    /// how far from the edge it falls to a third, in degrees.
+    /// how far from the edge it falls to a third, in widths of the disc. So a
+    /// larger disc has a larger halo.
     pub halo: f64,
-    pub halo_deg: f64,
+    pub halo_widths: f64,
     /// How bright the wide glow around the disc is against the disc, and how
-    /// far from the middle it falls to half, in degrees.
+    /// far from the middle it falls to half, in widths of the disc.
     pub glow: f64,
-    pub glow_deg: f64,
+    pub glow_widths: f64,
 }
 
 impl Light {
@@ -308,9 +309,9 @@ impl Sky {
             brightness: 0.0,
             disc_colour: None,
             halo: 0.0,
-            halo_deg: 1.0,
+            halo_widths: 1.0,
             glow: 0.0,
-            glow_deg: 1.0,
+            glow_widths: 1.0,
         };
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
@@ -526,9 +527,9 @@ fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
         brightness: 40.0,
         disc_colour: None,
         halo: 0.0,
-        halo_deg: 0.5,
+        halo_widths: 0.5,
         glow: 0.02,
-        glow_deg: 1.0,
+        glow_widths: 2.0,
     };
     keys.number("size_deg", &mut light.size_deg, 0.0..=60.0)?;
     keys.number("brightness", &mut light.brightness, 0.0..=1000.0)?;
@@ -538,9 +539,9 @@ fn light(table: &Table, key: &str, moon: bool) -> Result<Light, String> {
         light.disc_colour = Some(own);
     }
     keys.number("halo", &mut light.halo, 0.0..=1.0)?;
-    keys.number("halo_deg", &mut light.halo_deg, 0.01..=30.0)?;
+    keys.number("halo_widths", &mut light.halo_widths, 0.01..=20.0)?;
     keys.number("glow", &mut light.glow, 0.0..=1.0)?;
-    keys.number("glow_deg", &mut light.glow_deg, 0.01..=60.0)?;
+    keys.number("glow_widths", &mut light.glow_widths, 0.01..=40.0)?;
     keys.done()?;
     Ok(light)
 }

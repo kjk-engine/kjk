@@ -32,13 +32,13 @@ replaces = ["m18aa_05a"]
 [[sun]]
 toward = [0.444, -0.289, 0.848]
 colour = [0.743, 0.662, 0.532]
-size_deg = 1.1                       # how wide its disc is seen, in degrees
+size_deg = 1.1                       # how wide its disc is seen, in degrees; its light on the ground stays
 brightness = 40.0                    # the disc against its light on a surface
 disc_colour = [1.0, 0.97, 0.9]       # the disc and its glare, or the hue of `colour` without it
 halo = 0.03                          # the tight halo at the disc's edge, against the disc
-halo_deg = 0.5                       # how far from the edge the halo falls to a third
+halo_widths = 0.5                    # how far from the edge the halo falls to a third, in widths of the disc
 glow = 0.02                          # the wide glow around the disc, against the disc
-glow_deg = 1.0                       # how far from the middle the glow falls to half
+glow_widths = 2.0                    # how far from the middle the glow falls to half, in widths of the disc
 
 [air]
 gas = 1.0                            # the gas that makes a sky blue
