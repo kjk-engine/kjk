@@ -359,6 +359,8 @@ pub struct EditorState {
     pub(crate) show_levels: bool,
     /// Whether the Sky window is shown, and its changes (`sky`).
     pub(crate) show_sky: bool,
+    pub(crate) show_far_haze: bool,
+    pub(crate) far_haze: Option<crate::far_haze::Draft>,
     pub(crate) sky_draft: Option<crate::sky::SkyDraft>,
     pub(crate) sky_lanes: crate::sky::lanes::Chosen,
     pub(crate) suns_now: kjk_game::sky_now::Suns,
@@ -682,6 +684,8 @@ impl EditorState {
             room_measures: None,
             show_levels: false,
             show_sky: false,
+            show_far_haze: false,
+            far_haze: None,
             sky_draft: None,
             sky_lanes: Default::default(),
             suns_now: Default::default(),
@@ -835,6 +839,10 @@ impl EditorState {
                 .sky_draft
                 .as_ref()
                 .is_some_and(crate::sky::SkyDraft::unsaved)
+            || self
+                .far_haze
+                .as_ref()
+                .is_some_and(crate::far_haze::Draft::unsaved)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is

@@ -3,11 +3,22 @@
 // haze is the one that the area's own surfaces take
 // (`kjk::lighting::fog_share`), in the colour of the calculated sky.
 
-import bevy_pbr::render::forward_io::VertexOutput;
+//
+// Hot air bends only this land. Its vertices waver (`shimmer`), so nothing
+// near the eye can move or smear. The prepass moves them in the same way and
+// writes how far each one went, which TAA and the upscalers need.
+
+import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
-import kjk::lighting::fog_share;
-import kjk::sky_air::view_uv;
-import kjk::tone::{decode_22, encode_22};
+import bevy_pbr::render::view_transformations::position_world_to_clip;
+@if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(PREPASS_PIPELINE) import bevy_render::globals::Globals;
+@if(!PREPASS_PIPELINE) import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
+@if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::globals;
+@if(!PREPASS_PIPELINE) import kjk::lighting::fog_share;
+@if(!PREPASS_PIPELINE) import kjk::sky_air::view_uv;
+@if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
 
 struct Land {
     // The way toward each sun (Bevy space), and its linear light on a surface
@@ -34,12 +45,103 @@ struct Land {
     plain: vec4<f32>,
     // rgb the plain's own colour (linear), w how much of the haze rock takes.
     ground: vec4<f32>,
+    // How the haze drifts and the hot air wavers (`distance_file::Drift`,
+    // `Shimmer`). x how uneven the haze is, y how fast its veils go in metres
+    // a second, z how far things waver in pixels of a screen 1080 high, w how
+    // fast.
+    air: vec4<f32>,
+    // x how bright the strip under far things gets, y how fast the veils
+    // change.
+    more_air: vec4<f32>,
     // rgb the beds of rock from the lowest up (stored levels), w the height
     // of each one's upper end over the plain.
     beds: array<vec4<f32>, 6>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
+@if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
+
+// Two smooth fields of random numbers from 0 to 1.
+fn noises(p: vec3<f32>) -> vec2<f32> {
+    let cell = floor(p);
+    let f = p - cell;
+    let t = f * f * (3.0 - 2.0 * f);
+    let i = vec3<i32>(cell);
+    let low = mix(
+        mix(corner(i), corner(i + vec3<i32>(1, 0, 0)), t.x),
+        mix(corner(i + vec3<i32>(0, 1, 0)), corner(i + vec3<i32>(1, 1, 0)), t.x),
+        t.y,
+    );
+    let high = mix(
+        mix(corner(i + vec3<i32>(0, 0, 1)), corner(i + vec3<i32>(1, 0, 1)), t.x),
+        mix(corner(i + vec3<i32>(0, 1, 1)), corner(i + vec3<i32>(1, 1, 1)), t.x),
+        t.y,
+    );
+    return mix(low, high, t.z);
+}
+
+fn corner(i: vec3<i32>) -> vec2<f32> {
+    var h = (bitcast<u32>(i.x) * 0x9e3779b1u) ^ (bitcast<u32>(i.y) * 0x85ebca77u) ^ (bitcast<u32>(i.z) * 0xc2b2ae3du);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return vec2<f32>(f32(h & 0xffffu), f32(h >> 16u)) / 65535.0;
+}
+
+// One pixel of a screen 1080 high through the game's camera, in radians.
+const PIXEL: f32 = 0.00118;
+
+// Where the hot air shows the place `at` from `eye`. It moves most low on the
+// horizon, and not at all close by or high up.
+fn shimmer(at: vec3<f32>, eye: vec3<f32>, time: f32) -> vec3<f32> {
+    let from_eye = at - eye;
+    let away = length(from_eye.xz);
+    let high = from_eye.y / max(away, 1.0);
+    let much = land.air.z * smoothstep(1500.0, 2700.0, away) * (1.0 - smoothstep(-0.002, 0.030, high));
+    if much <= 0.0 {
+        return at;
+    }
+    let way = at.xz / max(length(at.xz), 1.0);
+    let rises = time * land.air.w;
+    // Broad slow waves and small quick ones, which rise at speeds of their own.
+    let broad = noises(vec3<f32>(way * 34.0, high * 90.0 - 1.3 * rises)) - 0.5;
+    let small = noises(vec3<f32>(way * 85.0 + 31.0, high * 230.0 - 2.9 * rises)) - 0.5;
+    // Most of the noise lies within 0.25 of its middle.
+    let moved = clamp(2.6 * broad + 1.7 * small, vec2<f32>(-1.0), vec2<f32>(1.0)) * much * away * PIXEL;
+    let aside = vec3<f32>(-from_eye.z, 0.0, from_eye.x) / max(away, 1.0);
+    return at + aside * moved.x + vec3<f32>(0.0, 0.75 * moved.y, 0.0);
+}
+
+@vertex
+fn vertex(packed: Vertex) -> VertexOutput {
+    let vertex = decompress_vertex(packed, packed.instance_index);
+    var out: VertexOutput;
+    let world_from_local = mesh_functions::get_world_from_local(packed.instance_index);
+    let at = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    let seen = shimmer(at.xyz, view.world_position, globals.time);
+    out.position = position_world_to_clip(seen);
+@if(PREPASS_PIPELINE)
+    out.world_position = vec4<f32>(seen, 1.0);
+@if(!PREPASS_PIPELINE)
+    out.world_position = at;
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, packed.instance_index);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+    let last_view = previous_view_uniforms.view_from_world;
+    let turn = mat3x3<f32>(last_view[0].xyz, last_view[1].xyz, last_view[2].xyz);
+    let last_eye = -(transpose(turn) * last_view[3].xyz);
+    out.previous_world_position = vec4<f32>(shimmer(at.xyz, last_eye, globals.time - globals.delta_time), 1.0);
+}
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = packed.instance_index;
+    return out;
+}
+
+@if(!PREPASS_PIPELINE) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sky_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var sky_sampler: sampler;
 
@@ -85,6 +187,19 @@ fn ribs(at: vec2<f32>, across: f32, pixel: f32) -> vec3<f32> {
     return vec3<f32>(vec2<f32>(x - here, z - here) / 0.12 * shown, mix(0.5, min(here * 1.6, 1.0), shown));
 }
 
+// How thick the dust is at a place, from 0 to 1. Three layers go with the wind
+// at speeds of their own and change as they go, so that no pattern slides past
+// as one piece.
+fn veils(run: f32, across: f32, height: f32) -> f32 {
+    let time = globals.time;
+    let gone = land.air.y * time;
+    let turns = land.more_air.y * time;
+    let broad = noises(vec3<f32>((run - 0.6 * gone) / 1500.0, across / 800.0, 0.020 * turns)).x;
+    let middle = noises(vec3<f32>((run - 1.3 * gone) / 560.0, across / 240.0, height / 52.0 + 0.045 * turns)).x;
+    let small = noises(vec3<f32>((run - 2.2 * gone) / 210.0, (across + 0.3 * gone) / 95.0, 0.090 * turns - height / 27.0)).x;
+    return smoothstep(0.26, 0.74, 0.34 * broad + 0.40 * middle + 0.26 * small);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let at = in.world_position.xyz;
@@ -95,6 +210,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let grazing = max(dot(normal, -from_eye / distance), 0.25);
     let pixel = distance * 0.0012 / sqrt(grazing);
     let stone = in.color.a;
+    var takes = 1.0;
+@if(VERTEX_UVS_A)
+    takes = in.uv.x;
     let sand = 1.0 - stone;
     // Along the wind and across it, on the ground (Bevy space: z is -north).
     let blows = vec2<f32>(cos(land.sand.w), -sin(land.sand.w));
@@ -149,11 +267,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     light += land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up);
     let colour = albedo * light;
 
-    let low = exp(-max(at.y - land.plain.x, 0.0) / max(land.horizon.w, 1.0));
+    let over_plain = max(at.y - land.plain.x, 0.0);
+    var dust_high = max(land.horizon.w, 1.0);
+    var dust = 0.0;
+    if land.air.x > 0.0 {
+        let thick = veils(run, across, at.y);
+        dust_high *= mix(1.0, 0.40 + 1.35 * thick, land.air.x);
+        dust = 0.34 * land.air.x * thick * smoothstep(450.0, 1900.0, distance) * exp(-over_plain / 60.0);
+    }
+    let low = exp(-over_plain / dust_high);
     let far = smoothstep(land.horizon.y, land.horizon.z, distance);
     let on_horizon = land.horizon.x * far * low;
-    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x)));
-    let amount = 1.0 - (1.0 - share) * (1.0 - on_horizon);
+    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x))) * takes;
+    let amount = 1.0 - (1.0 - share) * (1.0 - on_horizon) * (1.0 - dust);
     // The haze has the area's own colour close by, and that of the sky just
     // over the horizon far away.
     var haze = land.fog_color.rgb;
@@ -163,9 +289,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let sky = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
         haze = mix(haze, encode_22(clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0))), smoothstep(land.plain.y, land.plain.z, distance));
     }
-    let seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
+    var seen = mix(encode_22(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0))), haze, amount);
+    if land.more_air.x > 0.0 && land.air.z > 0.0 {
+        // Now and then the hot air mirrors the sky under far things.
+        let way = from_eye.xz / distance;
+        let time = globals.time * land.air.w;
+        let comes = smoothstep(0.50, 0.74, noises(vec3<f32>(way * 9.0, 0.085 * time)).x);
+        let ragged = 0.6 + 0.8 * noises(vec3<f32>(way * 60.0, 0.6 * time)).y;
+        let strip = smoothstep(3200.0, 4800.0, distance) * exp(-over_plain / 11.0);
+        seen = mix(seen, min(haze * 1.10 + 0.05, vec3<f32>(1.0)), min(land.more_air.x * comes * ragged * strip, 1.0));
+    }
     if land.soft.w > 0.5 {
         return vec4<f32>(decode_22(seen), 1.0);
     }
     return vec4<f32>(seen, 1.0);
+}
 }

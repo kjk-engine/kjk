@@ -164,6 +164,8 @@ pub fn menu(ui: &mut egui::Ui, state: &mut EditorState) {
         if check.clicked() {
             state.pending_commands.push("distance check".into());
         }
+        ui.checkbox(&mut state.show_far_haze, "Far haze")
+            .on_hover_text("The haze on far rock, the drifting dust and the hot air.");
         ui.separator();
         for path in state
             .distance

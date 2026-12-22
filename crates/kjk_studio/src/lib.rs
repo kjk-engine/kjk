@@ -18,6 +18,7 @@ mod conversations;
 mod details;
 mod distance;
 mod elsewhere;
+mod far_haze;
 mod file;
 mod gizmos;
 mod items;

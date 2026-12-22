@@ -14,6 +14,7 @@ use toml_edit::{DocumentMut, Item, Table};
 
 pub mod flash;
 pub mod flight;
+pub mod ship_model;
 pub mod traffic;
 
 /// The shader and the bake have room for two lights with shadows.

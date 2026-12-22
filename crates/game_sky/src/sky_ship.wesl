@@ -15,7 +15,8 @@ struct Ship {
     was_at: vec4<f32>,
     was_turn: vec4<f32>,
     // x its glint, y the farthest corner from its middle (metres), z how much
-    // of it is there.
+    // of it is there, w 1 for a mod's own model and 2 when that has a lighter
+    // version.
     more: vec4<f32>,
 }
 
@@ -45,13 +46,16 @@ struct Varyings {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) was_world: vec3<f32>,
-    // How much it is metal, and how much of it is there.
-    @location(4) @interpolate(flat) metal: vec2<f32>,
+    // How much it is metal, how much of it is there, and 1 when the texture's
+    // alpha says how much is metal.
+    @location(4) @interpolate(flat) metal: vec3<f32>,
 }
 
 // The shortest a ship is drawn, in pixels, so that the raster does not lose
 // it from frame to frame.
 const LEAST_PX: f32 = 2.5;
+// Below this length in pixels a ship is drawn as its lighter version.
+const FAR_PX: f32 = 26.0;
 
 fn turned(by: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + 2.0 * cross(by.xyz, cross(by.xyz, v) + by.w * v);
@@ -64,16 +68,21 @@ fn vertex(
     @location(2) uv: vec2<f32>,
     @location(3) index: u32,
 ) -> Varyings {
-    let ship = ships[min(index, arrayLength(&ships) - 1u)];
+    let ship = ships[min(index & 0x7fffffffu, arrayLength(&ships) - 1u)];
     var out: Varyings;
     let far = length(ship.at.xyz - view.world_position);
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
     let long = 2.0 * ship.more.y * ship.at.w;
+    if ship.more.w > 1.5 && (index >> 31u) != select(0u, 1u, long < FAR_PX * pixel) {
+        // The version that is not shown has no size.
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
     let grown = max(LEAST_PX * pixel / max(long, 1e-3), 1.0);
     let size = ship.at.w * select(1.0, grown, long > 0.0);
     out.world = ship.at.xyz + turned(ship.turn, at * size);
     out.was_world = ship.was_at.xyz + turned(ship.was_turn, at * size);
-    out.metal = vec2<f32>(0.75 * min(ship.more.x, 1.0), ship.more.z);
+    out.metal = vec3<f32>(0.75 * min(ship.more.x, 1.0), ship.more.z, min(ship.more.w, 1.0));
     out.normal = turned(ship.turn, normal);
     out.uv = uv;
     out.position = position_world_to_clip(out.world);
@@ -106,7 +115,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     let lit = light.sun1.rgb * max(dot(normal, light.way1.xyz), 0.0)
         + light.sun2.rgb * max(dot(normal, light.way2.xyz), 0.0)
         + mix(light.ground.rgb, light.soft.rgb, 0.5 + 0.5 * normal.y);
-    let own = decode_22(textureSample(colour_tex, colour_sampler, in.uv).rgb);
+    let picture = textureSample(colour_tex, colour_sampler, in.uv);
+    let own = decode_22(picture.rgb);
+    let metal = mix(in.metal.x, picture.a, in.metal.z);
     let to_ship = in.world - view.world_position;
     let far = length(to_ship);
     let way = to_ship / far;
@@ -118,7 +129,7 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     if light.air.w > 0.5 {
         around = textureSampleLevel(sky_tex, sky_sampler, view_uv(mirrored), 0.0).rgb;
     }
-    var colour = mix(own * lit, bare * around, in.metal.x);
+    var colour = mix(own * lit, bare * around, metal);
     if light.air.w > 0.5 {
         let behind = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
         colour = mix(behind, colour, exp(-light.air.rgb * far) * in.metal.y);

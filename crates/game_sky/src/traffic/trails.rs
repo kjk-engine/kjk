@@ -290,7 +290,10 @@ fn mirrored(faces: &[(Vec3, f32)], (at, turn): (Vec3, Quat), eye: Vec3, suns: &S
             .map(|(way, area)| {
                 // Beckmann's lobe. It has no long tails, which on a large ship
                 // would be as bright as the flash itself.
-                let square = way.dot(middle).max(1e-3).powi(2);
+                let square = way.dot(middle).max(0.0).powi(2);
+                if square < 0.97 {
+                    return 0.0;
+                }
                 area * (-(1.0 - square) / (square * a2)).exp() / (a2 * square * square)
             })
             .sum();

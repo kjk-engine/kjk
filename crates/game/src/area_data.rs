@@ -347,6 +347,12 @@ impl AreaData {
         self.sky.sky.clone()
     }
 
+    /// The mods' own ships that the sky file's lanes name
+    /// (`ships/<name>.glb`, `sky_file::ship_model`), by name.
+    pub fn ships(&self) -> &BTreeMap<String, crate::sky_file::ship_model::ShipModel> {
+        &self.sky.ships
+    }
+
     /// The area's sky file on disk or in its packed mod, and its text.
     pub fn sky_file(&self) -> Option<&ModFileRef> {
         self.sky.file.as_ref()
@@ -1073,6 +1079,7 @@ impl Part for LookPart {
 struct SkyPart {
     file: Option<ModFileRef>,
     sky: Option<Arc<crate::sky_file::Sky>>,
+    ships: Arc<BTreeMap<String, crate::sky_file::ship_model::ShipModel>>,
     print: u64,
     problem: Option<String>,
 }
@@ -1100,9 +1107,32 @@ impl Part for SkyPart {
             Ok(sky) => (Some(Arc::new(sky)), None),
             Err(why) => (None, Some(format!("sky file {}: {why}", file.label()))),
         };
+        let mut problem = problem;
+        let mut ships = BTreeMap::new();
+        let kinds = sky.iter().flat_map(|sky: &Arc<crate::sky_file::Sky>| &sky.traffic.kinds);
+        for name in kinds.filter_map(|kind| kind.model.as_ref()) {
+            if name.contains('/') || ships.contains_key(name) {
+                continue;
+            }
+            let Some(file) = latest_file(mods, "ships", name, "glb") else {
+                problem = Some(format!("no mod has the ship ships/{name}.glb"));
+                continue;
+            };
+            let read = file.read_up_to(64 << 20).and_then(|bytes| {
+                bytes.hash(&mut hasher);
+                crate::sky_file::ship_model::ShipModel::read(&bytes)
+            });
+            match read {
+                Ok(ship) => {
+                    ships.insert(name.clone(), ship);
+                }
+                Err(why) => problem = Some(format!("the ship {}: {why}", file.label())),
+            }
+        }
         SkyPart {
             file: Some(file),
             sky,
+            ships: Arc::new(ships),
             print: hasher.finish(),
             problem,
         }

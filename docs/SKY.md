@@ -100,7 +100,7 @@ glint = 1.0                          # how strongly its metal reflects the sky a
 
 [[lane]]
 name = "to the port"
-ships = ["freighter"]                # the kinds that take turns
+ships = ["freighter"]                # the kinds; the lane's ships take them in turn, so two kinds need a `count` of 2
 points = [[15000, 7000, 1500], [3200, 2300, 420], [-500, 900, 45]]
 speed = 190.0                        # metres a second; below 0 they fly the other way
 end_speed = 70.0                     # what it slows down or speeds up to, evenly
@@ -132,6 +132,11 @@ For every lane:
 - `vary_spacing`, `vary_speed`, `vary_size` and `vary_radius` make the ships of a lane uneven, each as a share from 0 to 1. `vary_height` does so in metres. All are 0 by default.
 
 **A ship** is a `model`, a glowing streak, or both.
+
+A `model` is one of these:
+
+- A name such as `"hauler"`. The game then reads `ships/hauler.glb` from the mod. The nose is +Y, up is +Z, and one unit is a metre at `size = 1`. Each mesh needs normals, UVs and a material that is named after its texture. A mesh whose extras have `far = true` belongs to a lighter version, which the game draws while the ship is less than 26 pixels long. The texture's alpha says how much of the surface is bare metal, from 0 for paint to 1 for a mirror.
+- Meshes of one of the area's rooms, as `room/node+node`. `kjk sky-ships` writes such models.
 
 | Key | Default | What it sets |
 |---|---|---|
