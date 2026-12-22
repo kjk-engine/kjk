@@ -285,6 +285,7 @@ const PREPASS_SHADER: Handle<Shader> = crate::shaders::ODYSSEY_PREPASS.handle();
 const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
 const FALL_BODY_SHADER: Handle<Shader> = crate::shaders::FALL_BODY.handle();
 const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
+const CLOTH_WIND_SHADER: Handle<Shader> = crate::shaders::CLOTH_WIND.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = crate::shaders::NOWHERE.handle();
@@ -479,6 +480,7 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::shaders::DANGLY.load(app);
         crate::shaders::FALL_BODY.load(app);
         crate::shaders::CLOTH.load(app);
+        crate::shaders::CLOTH_WIND.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);
         let _ = app
@@ -2554,6 +2556,7 @@ impl OdysseyMaterial {
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
+            metal: self.metal.is_some() && !self.ground,
         }
     }
 
@@ -2638,6 +2641,9 @@ impl OdysseyMaterial {
             }));
         }
         mat.slot_tint = spec.slot_tint;
+        if spec.metal {
+            mat.metal = Some(0);
+        }
         mat
     }
 
@@ -3859,6 +3865,8 @@ pub(crate) struct WarmupSpec {
     pub wet: bool,
     /// The material is tinted through its animated slot (`SLOT_TINT`).
     pub slot_tint: bool,
+    /// The material has the close-ups of a metal or a cloth (`METAL_SURFACE`).
+    pub metal: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -4262,13 +4270,33 @@ pub fn blend(surface: Surface) -> Option<BlendState> {
 fn swayed(
     descriptor: &mut RenderPipelineDescriptor,
     layout: &MeshVertexBufferLayoutRef,
-) -> Result<(), SpecializedMeshPipelineError> {
+) -> Result<bool, SpecializedMeshPipelineError> {
     if kjk_game::dangly::slot_attribute(descriptor, layout)? {
         descriptor.vertex.shader = DANGLY_SHADER;
     } else if kjk_game::dangly::cloth_attribute(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_SHADER;
+    } else if kjk_game::cloth_wind::attributes(descriptor, layout)? {
+        descriptor.vertex.shader = CLOTH_WIND_SHADER;
+    } else {
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Leaves the texture coordinates and the vertex colours out of a solid
+/// surface's prepass. Its fragment stage reads neither, as nothing of it is
+/// cut away by its texture. Passed on, they are a third of what the vertex
+/// stage writes for each vertex, and a GPU that draws in tiles (Apple's)
+/// keeps all of it in memory until the pass is drawn.
+fn slim_prepass(descriptor: &mut RenderPipelineDescriptor) {
+    let unread = |def: &ShaderDefVal| {
+        let name = shader_def_name(def);
+        name.starts_with("VERTEX_UVS") || name == "VERTEX_COLORS"
+    };
+    descriptor.vertex.shader_defs.retain(|def| !unread(def));
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.retain(|def| !unread(def));
+    }
 }
 
 fn list_shader(key: OdysseyKey) -> Handle<Shader> {
@@ -4494,8 +4522,12 @@ impl Material for OdysseyMaterial {
             descriptor.primitive.cull_mode = cull_mode;
             if key.particles {
                 descriptor.vertex.shader = list_shader(key);
-            } else {
-                swayed(descriptor, layout)?;
+            } else if !swayed(descriptor, layout)?
+                && !key.cut
+                && !key.motion_only
+                && kjk_game::render_options::slim_prepass_enabled()
+            {
+                slim_prepass(descriptor);
             }
             // Traced sand writes the depth of the point it traced, so even a
             // prepass of depth alone runs its fragment stage.
