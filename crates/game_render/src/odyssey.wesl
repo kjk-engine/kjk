@@ -3875,12 +3875,13 @@ fn sand_kept_point(in: VertexOutput, bed: vec3<f32>, risen: vec3<f32>, depth: f3
         sand_hidden = depth > in.position.z * 1.0002;
         return face;
     }
-    let ndc = (in.position.xy - view.viewport.xy) / view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let clip = view.world_from_clip * vec4<f32>(ndc, depth, 1.0);
-    let found = clip.xyz / clip.w;
+    // Both points lie on one line from the eye, and a depth is one over the
+    // distance. This holds at any size the scene is drawn at.
+    let along = in.position.z / depth;
     let toward = view.world_position - face;
+    let found = view.world_position - toward * along;
     let far = length(toward);
-    let near = far - distance(found, view.world_position);
+    let near = far * (1.0 - along);
     let most = 0.17 * far / max(dot(bed, toward) / max(0.2, bed.y) - dot(risen.yz, toward.xz), 0.001);
     if near < -0.05 || near > 1.5 * most + 0.05 {
         sand_hidden = true;
