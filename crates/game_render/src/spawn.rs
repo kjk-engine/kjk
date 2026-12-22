@@ -1209,8 +1209,10 @@ pub(crate) struct Spawner<'t> {
     /// trunk meshes it names. None without one.
     pub(crate) bark: Option<std::sync::Arc<kjk_game::surface_bark::AreaBark>>,
     pub(crate) falls: Vec<(String, usize, f32)>,
-    /// The area's metals and cloth (`kjk_game::surface_metal`).
-    pub(crate) metals: Option<std::sync::Arc<kjk_game::surface_metal::AreaMetals>>,
+    /// The area's built materials (`kjk_game::surface_built`), and their
+    /// places on the graphics card.
+    pub(crate) built: Option<std::sync::Arc<kjk_game::surface_built::AreaBuilt>>,
+    pub(crate) built_places: Option<&'t kjk_game::surface_built::BuiltPlaces>,
     /// Where each fall lands (Bevy space), and how far round it the water
     /// heaves (`refined_for_falls`).
     pub(crate) fall_feet: Vec<(Vec3, f32)>,
@@ -1473,7 +1475,8 @@ impl<'t> Spawner<'t> {
             fall_bodies: Vec::new(),
             water: None,
             bark: None,
-            metals: None,
+            built: None,
+            built_places: None,
             wall_shapes: None,
             floor_shapes: None,
             stones: None,
@@ -1971,8 +1974,8 @@ impl<'t> Spawner<'t> {
                 .and(self.dunes.as_ref())
                 .and_then(|area| area.ground.dunes.as_ref()?.air_m)
                 .map(|air| to_game().inverse().transform_vector3(Vec3::Z * air));
-            let blown = (self.metals.as_deref())
-                .map_or(0.0, |metals| metals.wind_of(part.texture.as_deref()));
+            let blown = (self.built.as_deref())
+                .map_or(0.0, |built| built.wind_of(part.texture.as_deref()));
             self.wind_part = (winds.as_ref())
                 .filter(|_| blown > 0.0)
                 .and_then(|winds| winds.get(part_index)?.clone())
@@ -2257,12 +2260,12 @@ impl<'t> Spawner<'t> {
         let strip = is_room
             && (self.strips.iter())
                 .any(|pattern| kjk_game::hanging::glob_match(pattern, node_name(placed, part)));
-        let metal = (self.metals.as_deref())
+        let built = (self.built.as_deref())
             .filter(|_| is_room && !barked)
-            .and_then(|metals| metals.slot_of(part.texture.as_deref()));
+            .and_then(|built| built.material_of(part.texture.as_deref()));
         let walled = is_room
             && !barked
-            && metal.is_none()
+            && built.is_none()
             && kjk_game::surface_walls::takes(
                 &self.walls,
                 &self.walls_except,
@@ -2586,7 +2589,7 @@ impl<'t> Spawner<'t> {
         bits[10] |= u32::from(character) << 10;
         bits[10] |= u32::from(barked) << 8;
         bits[10] |= u32::from(walled) << 9;
-        bits[10] |= u32::from(metal.is_some()) << 11;
+        bits[10] |= u32::from(built.is_some()) << 11;
         bits[10] |= u32::from(light.is_some()) << 4;
         // A prop's glow that stands in for the room's light
         // (`Placed::room_glow`) takes a material of its own too.
@@ -2700,6 +2703,14 @@ impl<'t> Spawner<'t> {
                     } else {
                         None
                     };
+                    let built_bound = built.and_then(|material| {
+                        let wear = lightmap.and_then(|name| {
+                            let suffix = kjk_game::material_maps::WEAR_SUFFIX;
+                            let companion = kjk_game::material_maps::companion_key(name, suffix);
+                            textures.get(companion.as_str()).cloned()
+                        });
+                        crate::built_material::BuiltBound::new(self.built_places?, material, wear)
+                    });
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", kjk_game::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
@@ -2777,7 +2788,7 @@ impl<'t> Spawner<'t> {
                     .sand_relief(self.dunes.as_ref().is_some_and(|g| g.ground.sand.is_some()))
                     .wall(walled)
                     .bark(barked)
-                    .metal(metal)
+                    .built(built_bound)
                     .own_surface(
                         self.stones.is_some()
                             && texture.is_some_and(kjk_game::ground_stones::GroundStones::is_piece),
@@ -3726,10 +3737,11 @@ pub(crate) fn spawn_scene(
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
-    (mut scene_textures, mut light_meshes, keep_lit): (
+    (mut scene_textures, mut light_meshes, keep_lit, mut built_places): (
         ResMut<SceneTextures>,
         ResMut<BakedLightMeshes>,
         Option<Res<KeepBakeLitMeshes>>,
+        Option<ResMut<kjk_game::surface_built::BuiltPlaces>>,
     ),
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
@@ -3758,6 +3770,14 @@ pub(crate) fn spawn_scene(
         .area_data
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.area_data.clone());
+    if let Some(places) = built_places.as_deref_mut() {
+        places.renew(
+            loaded.builds.get::<kjk_game::surface_built::AreaBuilt>(),
+            kjk_game::surface_built::sandy(loaded),
+            images,
+            stores.buffers,
+        );
+    }
     let mut spawner = Spawner::sharing(
         &loaded.textures,
         loaded.area_light(),
@@ -3816,7 +3836,8 @@ pub(crate) fn spawn_scene(
         spawner.dunes = loaded.ground.clone().filter(|g| g.ground.sand_wind != [0.0; 2]);
     }
     spawner.stones = loaded.builds.shared::<kjk_game::ground_stones::GroundStones>();
-    spawner.metals = loaded.builds.shared::<kjk_game::surface_metal::AreaMetals>();
+    spawner.built = loaded.builds.shared::<kjk_game::surface_built::AreaBuilt>();
+    spawner.built_places = built_places.as_deref();
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
         spawner.walls_except = walls.rock.except.clone();

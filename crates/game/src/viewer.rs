@@ -1101,7 +1101,7 @@ static MODEL_FX: Mutex<LruCache<ModelFxKey, Arc<ModelFx>>> = Mutex::new(LruCache
 static TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
     Mutex::new(LruCache::new(1024, 192 * 1024 * 1024));
 
-fn texture_byte_size(tex: &TextureIr) -> usize {
+pub(crate) fn texture_byte_size(tex: &TextureIr) -> usize {
     tex.mips.iter().map(Vec::len).sum::<usize>()
         + tex.faces.iter().flatten().map(Vec::len).sum::<usize>()
         + tex.frame_mips.iter().flatten().map(Vec::len).sum::<usize>()
@@ -5516,13 +5516,48 @@ pub fn module_scene_with(
     if let Some(stones) = stones {
         scene.builds.insert(Arc::new(stones));
     }
-    match area_data.metals() {
-        Ok(metals) if metals.is_empty() => {}
-        Ok(metals) => scene.builds.insert(Arc::new(crate::surface_metal::AreaMetals::load(metals, None))),
-        Err(why) => bevy::log::warn!("metal: {why}, so no metal is drawn"),
+    match area_data.built() {
+        Ok(entries) if entries.is_empty() => {}
+        Ok(entries) => {
+            let built = crate::surface_built::AreaBuilt::load(entries, None);
+            load_wear_maps(&mut scene, resolver);
+            built.report(crate::material_maps::wear_maps(&scene.textures));
+            scene.builds.insert(Arc::new(built));
+            laps.lap("built surfaces");
+        }
+        Err(why) => bevy::log::warn!("built: {why}, so no built material is drawn"),
     }
     crate::area_builds::run(&mut scene, game, &mut laps);
     Ok(scene)
+}
+
+/// Loads the wear map (`material_maps::WEAR_SUFFIX`) of each light picture
+/// of `scene`'s rooms, when a mod's override folder holds it.
+fn load_wear_maps(scene: &mut LoadedScene, resolver: &Resolver) {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for index in scene.rooms.iter().filter_map(|room| room.model) {
+        let ir = &scene.models[index].ir;
+        let drawn = crate::replacement::draw_meshes(&scene.area_data, ir, true);
+        let meshes = drawn.as_ref().map_or(&ir.meshes, |drawn| drawn.as_ref());
+        names.extend(
+            (meshes.iter().filter_map(|mesh| mesh.lightmap.as_ref())).map(|name| name.to_ascii_lowercase()),
+        );
+    }
+    let suffix = crate::material_maps::WEAR_SUFFIX;
+    names.retain(|name| resolver.mod_only_texture(&format!("{name}{suffix}")));
+    let names: Vec<String> = names.into_iter().collect();
+    let read = par_map(&names, |name| companion_texture(resolver, &format!("{name}{suffix}")));
+    for (name, map) in names.into_iter().zip(read) {
+        let Some(mut map) = map else { continue };
+        if !map.facts.alpha {
+            warn!(
+                "wear map {name}{suffix} has no alpha channel, or one that is full everywhere. Its alpha says where edges are worn, so the map is not used"
+            );
+            continue;
+        }
+        map.facts.clamp = true;
+        scene.textures.insert(crate::material_maps::companion_key(&name, suffix), map);
+    }
 }
 
 /// The ground's pieces of `area_data`'s area (`ground_stones`), when it has
