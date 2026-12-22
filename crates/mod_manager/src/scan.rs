@@ -7,8 +7,9 @@
 //! `<kjk>/mods/cache/scans/<slug>.json`, with the revision and the profile
 //! digest of the check. Every health line then counts those issues too, so
 //! that `list`, `status` and the replies never say `Ready` while a patcher
-//! fails. When the profile changed after the check, the health line says so,
-//! and the stored issues count only for the mods that did not change.
+//! fails. When the profile changed after the check, `install_check` of the
+//! health is `old`, and the stored issues count only for the mods that did
+//! not change.
 
 use std::collections::{BTreeMap, BTreeSet};
 

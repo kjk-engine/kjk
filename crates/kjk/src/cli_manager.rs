@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use mod_manager::bus::DEFAULT_ACTOR;
 use mod_manager::checker::SharedChecks;
-use mod_manager::issues::{self, DigestCache, Issue};
+use mod_manager::issues::{self, DigestCache, Health, Issue};
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
@@ -602,6 +602,17 @@ fn apply(flags: &Flags, profile: Option<&Path>, commands: Vec<ModCommand>) -> Ex
     finish(flags, answer, reply_text)
 }
 
+/// `text`, and a line that asks the player to run the full check when the
+/// last one of the active profile of `game` is old or missing.
+fn with_check_note(text: String, health: &Health, game: &str) -> String {
+    match health.check_note() {
+        Some(note) => {
+            format!("{text}\n{note} Run kjk mod issues --game {game} to check them now.")
+        }
+        None => text,
+    }
+}
+
 fn reply_text(reply: &Reply) -> String {
     let mut lines = Vec::new();
     if let Some(waiting) = &reply.pending {
@@ -701,7 +712,8 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     .iter()
                     .map(|game| match (&game.active, &game.name, &game.health) {
                         (Some(slug), Some(name), Some(health)) => {
-                            format!("{}: {name} ({slug}). {}", game.game, health.line)
+                            let line = format!("{}: {name} ({slug}). {}", game.game, health.line);
+                            with_check_note(line, health, game.game)
                         }
                         _ => format!("{}: no active profile", game.game),
                     })
@@ -762,7 +774,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     }
                     lines.push(line);
                 }
-                lines.join("\n")
+                with_check_note(lines.join("\n"), &listing.health, listing.game)
             })
         }
         C::Inspect { path, flags } => {

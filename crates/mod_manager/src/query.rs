@@ -596,9 +596,13 @@ pub fn report(service: &Service, target: &Target) -> Result<String> {
     let listing = list(service, target)?;
     let history = history(&service.paths, 10)?;
     let mut out = format!(
-        "# kjk mods report\n\nProfile: {} ({}), {}. Revision {}. {}\n\n## Mods\n\n",
+        "# kjk mods report\n\nProfile: {} ({}), {}. Revision {}. {}.\n",
         listing.name, listing.profile, listing.game, listing.rev, listing.health.line
     );
+    if let Some(note) = listing.health.check_note() {
+        out.push_str(&format!("{note}\n"));
+    }
+    out.push_str("\n## Mods\n\n");
     for (n, row) in listing.mods.iter().enumerate() {
         out.push_str(&format!(
             "{}. {} ({}){}{}\n",

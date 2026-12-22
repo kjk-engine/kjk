@@ -278,9 +278,10 @@ impl Health {
         Health::checked(issues, cant_start, InstallCheck::NotNeeded, None)
     }
 
-    /// The health of `issues`. The line ends with a note when the last check
-    /// with the game install is old (`last full check at revision 12`) or
-    /// missing (`no full check yet`).
+    /// The health of `issues`. The line has the state and the counts, such
+    /// as `Ready · 2 warnings · 1 paused`. `check` and `check_rev` say how
+    /// old the last check with the game install is, and the line leaves them
+    /// out ([`Health::check_note`]).
     pub fn checked(
         issues: &[Issue],
         cant_start: bool,
@@ -305,13 +306,6 @@ impl Health {
         if !paused.is_empty() {
             line.push_str(&format!(" · {} paused", paused.len()));
         }
-        match (check, check_rev) {
-            (InstallCheck::Old, Some(rev)) => {
-                line.push_str(&format!(" · last full check at revision {rev}"));
-            }
-            (InstallCheck::Missing, _) => line.push_str(" · no full check yet"),
-            _ => {}
-        }
         Health {
             state,
             problems,
@@ -320,6 +314,16 @@ impl Health {
             install_check: check,
             install_check_rev: check_rev,
             line,
+        }
+    }
+
+    /// A sentence for the player when the last full check is old or missing.
+    /// The terminal shows it beside the line.
+    pub fn check_note(&self) -> Option<&'static str> {
+        match self.install_check {
+            InstallCheck::Old => Some("The mods changed after the last full check."),
+            InstallCheck::Missing => Some("kjk has not run the full check of these mods yet."),
+            InstallCheck::Current | InstallCheck::NotNeeded => None,
         }
     }
 }

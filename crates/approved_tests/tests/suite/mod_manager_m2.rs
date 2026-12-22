@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use mod_manager::access::{self, Access, Caller, Change, Mode};
 use mod_manager::checker::SharedChecks;
-use mod_manager::issues::{self, Issue, Replaced};
+use mod_manager::issues::{self, InstallCheck, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
 use mod_manager::pending::{self, Reason, Status};
 use mod_manager::scan::Checks;
@@ -1094,8 +1094,6 @@ fn mcp_refuses_requests_that_it_cannot_serve() {
     assert_eq!(refused["structuredContent"]["error_code"], "AI_PAUSED");
 }
 
-/// Each change tool builds its command from its arguments. A dry run shows
-/// that without a change.
 #[test]
 fn mcp_change_tools_take_their_arguments() {
     let kjk = kjk("m2-mcp-args");
@@ -1236,17 +1234,21 @@ fn failed_patcher(layer: &str) -> Issue {
 }
 
 fn health_line(kjk: &Kjk) -> String {
-    query::list(&kjk.service, &kjk.request(Vec::new()).target)
-        .expect("lists")
-        .health
-        .line
+    listing(kjk).health.line
+}
+
+/// How old the last full check is, and the revision that it checked.
+fn install_check(kjk: &Kjk) -> (InstallCheck, Option<u64>) {
+    let health = listing(kjk).health;
+    (health.install_check, health.install_check_rev)
 }
 
 #[test]
 fn the_health_line_counts_the_last_full_check() {
     let kjk = with_alpha("m2-health");
     let target = kjk.request(Vec::new()).target;
-    assert_eq!(health_line(&kjk), "Ready · no full check yet");
+    assert_eq!(health_line(&kjk), "Ready");
+    assert_eq!(install_check(&kjk), (InstallCheck::Missing, None));
     let check = Found(vec![failed_patcher("alpha")]);
     let found = query::issues(&kjk.service, &target, Some(&check as &dyn Checks)).expect("checks");
     assert_eq!(found.len(), 1);
@@ -1264,18 +1266,25 @@ fn the_health_line_counts_the_last_full_check() {
         live_json(&kjk)["profiles"]["default-tsl"]["health"]["paused"],
         json!(["alpha"])
     );
-    // A change to another mod keeps alpha's problem, and the line says that
-    // the check is older than the profile.
+    assert_eq!(
+        install_check(&kjk),
+        (InstallCheck::Current, Some(checked_at))
+    );
+    assert_eq!(listing(&kjk).health.check_note(), None);
+    // A change to another mod keeps alpha's problem. The check is then older
+    // than the profile, which the line leaves out.
     let reply = kjk.add("beta");
-    let old = format!("Ready · 1 paused · last full check at revision {checked_at}");
-    assert_eq!(reply.health.map(|health| health.line), Some(old.clone()));
-    assert_eq!(health_line(&kjk), old);
+    let line = reply.health.map(|health| health.line);
+    assert_eq!(line.as_deref(), Some("Ready · 1 paused"));
+    assert_eq!(health_line(&kjk), "Ready · 1 paused");
+    assert_eq!(install_check(&kjk), (InstallCheck::Old, Some(checked_at)));
+    assert_eq!(
+        listing(&kjk).health.check_note(),
+        Some("The mods changed after the last full check.")
+    );
     // When alpha changes, its stored problem no longer counts.
     kjk.run(vec![disable("alpha")]);
-    assert_eq!(
-        health_line(&kjk),
-        format!("Ready · last full check at revision {checked_at}")
-    );
+    assert_eq!(health_line(&kjk), "Ready");
     // A quick check keeps the stored one.
     let quick = query::issues(&kjk.service, &target, None).expect("checks");
     assert!(quick.is_empty());
