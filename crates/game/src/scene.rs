@@ -95,6 +95,11 @@ const EYE_ROOM_MARGIN: f32 = 0.5;
 pub struct Culling {
     /// Each room's model's corners, lowest and highest; `None` without one.
     bounds: Vec<Option<(Vec3, Vec3)>>,
+    /// Each room's box as it is drawn: `bounds`, grown to hold the meshes
+    /// a mod replaces or adds. Only whether a room can be seen is decided
+    /// by it. A mod's room can span the whole area, so a camera, an object
+    /// or a light would count as inside it nearly everywhere.
+    drawn: Vec<Option<(Vec3, Vec3)>>,
     shown: Vec<bool>,
     /// The rooms the VIS and the fog pick, before the occlusion queries
     /// (`room_queries`) leave out those hidden behind walls.
@@ -134,6 +139,7 @@ impl Culling {
         let bounds = room_bounds(loaded);
         Culling {
             fight: crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds),
+            drawn: bounds.clone(),
             bounds,
             shown: Vec::new(),
             picked: Vec::new(),
@@ -146,6 +152,19 @@ impl Culling {
     /// Each room's model's corners, lowest and highest; `None` without one.
     pub fn bounds(&self) -> &[Option<(Vec3, Vec3)>] {
         &self.bounds
+    }
+
+    /// Each room's box (game space) with every mesh drawn for it, a mod's
+    /// too; `None` for a room that draws nothing.
+    pub fn drawn_bounds(&self) -> &[Option<(Vec3, Vec3)>] {
+        &self.drawn
+    }
+
+    /// Grows the drawn box of room `room` to hold `span` (game space).
+    pub fn grow_drawn(&mut self, room: usize, span: (Vec3, Vec3)) {
+        if let Some(drawn) = self.drawn.get_mut(room) {
+            *drawn = Some(drawn.map_or(span, |drawn| join(drawn, span)));
+        }
     }
 
     /// The box (game space) that holds every room of `rooms` but those
@@ -267,7 +286,7 @@ impl Culling {
         room: usize,
     ) -> bool {
         let near = || {
-            self.bounds
+            self.drawn
                 .get(room)
                 .copied()
                 .flatten()
@@ -337,18 +356,32 @@ pub fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     })
 }
 
-/// The corners of a placed model's meshes, lowest and highest (game space).
-fn model_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
-    let frame = placement(placed);
-    span(placed.ir.meshes.iter().flat_map(|mesh| {
-        let node = frame * to_mat4(&placed.ir.nodes[mesh.node].world);
-        mesh.positions
-            .iter()
-            .map(move |p| node.transform_point3(Vec3::from_array(*p)))
-    }))
+/// The box that holds both boxes, each its lowest and highest corner.
+pub fn join((low, high): (Vec3, Vec3), (lower, higher): (Vec3, Vec3)) -> (Vec3, Vec3) {
+    (low.min(lower), high.max(higher))
 }
 
-/// The bounds of each room of `loaded` (game space).
+/// The lowest and the highest corner (game space) of a mesh at `positions`,
+/// drawn on node `node` of `placed`.
+pub fn mesh_bounds(
+    placed: &crate::viewer::Placed,
+    node: usize,
+    positions: &[[f32; 3]],
+) -> Option<(Vec3, Vec3)> {
+    let node = placement(placed) * to_mat4(&placed.ir.nodes[node].world);
+    span((positions.iter()).map(|p| node.transform_point3(Vec3::from_array(*p))))
+}
+
+/// The corners of a placed model's own meshes, lowest and highest (game
+/// space).
+fn model_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
+    (placed.ir.meshes.iter())
+        .filter_map(|mesh| mesh_bounds(placed, mesh.node, &mesh.positions))
+        .reduce(join)
+}
+
+/// The bounds of each room of `loaded` (game space), from the game's own
+/// model alone. `Culling::drawn_bounds` also holds what a mod draws.
 pub fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Vec3, Vec3)>> {
     (loaded.rooms.iter())
         .map(|room| {

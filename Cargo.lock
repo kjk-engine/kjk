@@ -4153,6 +4153,7 @@ dependencies = [
  "lz4_flex",
  "main_shader",
  "map_build",
+ "record",
  "rules",
  "serde_json",
  "session",
