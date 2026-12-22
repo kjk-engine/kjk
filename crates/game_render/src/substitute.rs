@@ -667,7 +667,8 @@ pub(crate) fn copy_probe() -> Result<String, String> {
 
 /// A material that another system makes anew while it is drawn as a
 /// substitute, as the switch between Classic and Enhanced lighting does,
-/// keeps what that system gave it. The substitute is forgotten.
+/// keeps what that system gave it. The substitute is forgotten at once,
+/// also while its own pairs are not compiled yet.
 #[cfg(feature = "probes")]
 pub(crate) fn made_anew_probe() -> Result<String, String> {
     let (head, _) = probe_head(HEAD)?;
@@ -690,12 +691,15 @@ pub(crate) fn made_anew_probe() -> Result<String, String> {
     if let Some(mut material) = assets.get_mut(&handle) {
         *material = anew.clone();
     }
-    substitutes.put_back(&mut assets, |_| true);
+    substitutes.put_back(&mut assets, |_| false);
     let surface = assets.get(&handle).map(|material| material.surface);
-    if surface != Some(anew.surface) || !substitutes.0.is_empty() {
+    if surface != Some(anew.surface) {
         return Err(format!(
             "the material made anew is drawn as {surface:?}, not as it was made"
         ));
+    }
+    if !substitutes.0.is_empty() {
+        return Err("the substitute of the material made anew is still remembered".into());
     }
     Ok("the material made anew keeps its new look, and its substitute is forgotten".into())
 }
