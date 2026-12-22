@@ -27,7 +27,9 @@ use crate::{Error, ErrorCode, Result, scan, store, untrusted};
 /// How many folder entries `explain` reads in one mod, at most.
 const WALK_LIMIT: usize = 50_000;
 
-/// How many copies of the issue's files `explain` lists, at most.
+/// How many copies of the issue's files `explain` lists, at most. Each mod
+/// of the issue can have the same number of them, so that kjk compares the
+/// same files of every mod.
 pub const COPY_LIMIT: usize = 64;
 
 /// What kjk can prove about one issue.
@@ -103,21 +105,39 @@ pub fn explain(
         })
         .collect();
     let wanted: BTreeSet<String> = files.iter().map(|file| file_name(file)).collect();
+    let room = (COPY_LIMIT / named.len().max(1)).max(1);
+    let compared: BTreeSet<String> = files
+        .iter()
+        .take(room)
+        .map(|file| file_name(file))
+        .collect();
     let mut copies = Vec::new();
+    let mut stopped = false;
     let mut edits = Vec::new();
     for (_, layer) in &named {
         let Some(root) = layer.path.as_ref().map(|path| base.join(path)) else {
             continue;
         };
-        if !wanted.is_empty() && root.is_dir() {
-            let room = COPY_LIMIT - copies.len();
-            copies.extend(copies_in(&layer.name, &root, &wanted, room));
+        if !compared.is_empty() && root.is_dir() {
+            let (found, more) = copies_in(&layer.name, &root, &compared, room);
+            copies.extend(found);
+            stopped |= more;
         }
         if layer.kind == LayerKind::TslPatch {
             edits.push(patch_edits(layer, &root, &wanted));
         }
     }
-    let facts = facts(&profile, &layers, &wanted, &copies);
+    let named_files = if file.is_some() { 1 } else { issue.files.len() };
+    let facts = facts(
+        &profile,
+        &layers,
+        &Compared {
+            named: named_files,
+            files: compared.len(),
+            copies: &copies,
+            stopped,
+        },
+    );
     Ok(Explanation {
         profile: slug,
         code: issue.code,
@@ -217,21 +237,28 @@ impl FileCopy {
 }
 
 /// The files in the folder `root` and its subfolders whose names, in lower
-/// case, are in `wanted`, at most `room` of them. Links are not followed, so
-/// a mod cannot point kjk at files outside it.
-fn copies_in(layer: &str, root: &Path, wanted: &BTreeSet<String>, room: usize) -> Vec<FileCopy> {
+/// case, are in `wanted`, at most `room` of them, and whether kjk stopped
+/// before it read them all. Links are not followed, so a mod cannot point
+/// kjk at files outside it.
+fn copies_in(
+    layer: &str,
+    root: &Path,
+    wanted: &BTreeSet<String>,
+    room: usize,
+) -> (Vec<FileCopy>, bool) {
     let mut found: Vec<FileCopy> = Vec::new();
     let mut seen = 0;
+    let mut stopped = false;
     let mut folders: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
+    'folders: while let Some(folder) = folders.pop() {
         let Ok(dir) = std::fs::read_dir(&folder) else {
             continue;
         };
         for entry in dir.flatten() {
             seen += 1;
-            if seen > WALK_LIMIT || found.len() >= room {
-                found.sort_by(|a, b| a.path.cmp(&b.path));
-                return found;
+            if seen > WALK_LIMIT {
+                stopped = true;
+                break 'folders;
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -242,6 +269,10 @@ fn copies_in(layer: &str, root: &Path, wanted: &BTreeSet<String>, room: usize) -
             } else if kind.is_file()
                 && wanted.contains(&entry.file_name().to_string_lossy().to_ascii_lowercase())
             {
+                if found.len() == room {
+                    stopped = true;
+                    break 'folders;
+                }
                 let relative = path.strip_prefix(root).unwrap_or(&path);
                 found.push(FileCopy {
                     layer: layer.to_string(),
@@ -253,7 +284,7 @@ fn copies_in(layer: &str, root: &Path, wanted: &BTreeSet<String>, room: usize) -
         }
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
-    found
+    (found, stopped)
 }
 
 /// The BLAKE3 digest of the file `path`, as hex.
@@ -424,15 +455,20 @@ fn gff_edits(ini: &patcher::IniDoc, name: &str, section: Option<&patcher::IniSec
     json!({ "file": name, "sets": set, "adds": added })
 }
 
+/// The files that kjk compared for one answer.
+struct Compared<'a> {
+    /// How many files the answer covers.
+    named: usize,
+    /// How many of them kjk looked for in the mods' folders.
+    files: usize,
+    copies: &'a [FileCopy],
+    /// Whether a mod has more copies than kjk lists.
+    stopped: bool,
+}
+
 /// Plain sentences from the facts. They say what loads later and whether
-/// the copies differ. They never say which copy is right. `wanted` are the
-/// names of the files that the answer covers, in lower case.
-fn facts(
-    profile: &Profile,
-    layers: &[LayerFact],
-    wanted: &BTreeSet<String>,
-    copies: &[FileCopy],
-) -> Vec<String> {
+/// the copies differ. They never say which copy is right.
+fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<String> {
     let mut facts = Vec::new();
     let total = profile.layers.len();
     for layer in layers {
@@ -456,12 +492,12 @@ fn facts(
     }
     // The number of copies of each file, and its different contents.
     let mut found: BTreeMap<String, (usize, BTreeSet<&str>)> = BTreeMap::new();
-    for copy in copies {
+    for copy in compared.copies {
         let each = found.entry(file_name(&copy.path)).or_default();
         each.0 += 1;
         each.1.extend(copy.blake3.as_deref());
     }
-    if wanted.len() == 1 {
+    if compared.named == 1 {
         let (n, digests) = found.values().next().map_or((0, 0), |(n, d)| (*n, d.len()));
         match (n, digests) {
             (0, _) => facts.push(
@@ -471,13 +507,19 @@ fn facts(
             (n, d) if n > 1 => facts.push(format!("The {n} copies of the file have {d} different contents.")),
             _ => {}
         }
-    } else if wanted.len() > 1 {
-        facts.push(format!("The issue names {} files.", wanted.len()));
+    } else if compared.named > 1 {
+        facts.push(format!("The issue names {} files.", compared.named));
+        if compared.files < compared.named {
+            facts.push(format!(
+                "kjk compared only the first {} of these files. Ask about one file to compare its copies.",
+                compared.files
+            ));
+        }
         facts.push(format!(
             "kjk found copies of {} of these files in the mods' folders.",
             found.len()
         ));
-        if found.len() < wanted.len() {
+        if found.len() < compared.files {
             facts.push(
                 "A .kjkmod archive or a patcher's output can have the other files.".to_string(),
             );
@@ -500,9 +542,10 @@ fn facts(
             ));
         }
     }
-    if copies.len() >= COPY_LIMIT {
+    if compared.stopped {
         facts.push(format!(
-            "kjk stopped after {COPY_LIMIT} copies, so the real numbers of copies can be higher."
+            "kjk stopped after {} copies, so the real numbers of copies can be higher.",
+            compared.copies.len()
         ));
     }
     facts

@@ -1899,6 +1899,46 @@ fn a_slower_full_check_keeps_the_newer_one() {
     }
 }
 
+/// `explain` compares the same files of both mods, also when a warning has
+/// more files than it can list.
+#[test]
+fn explain_compares_both_mods_of_a_large_warning() {
+    let kjk = kjk("m2-explain-large");
+    let files: Vec<String> = (0..150).map(|n| format!("file{n:03}.2da")).collect();
+    for name in ["alpha", "beta"] {
+        for file in &files {
+            write_files(
+                &kjk.download(name).join("override"),
+                &[(file.as_str(), name.as_bytes())],
+            );
+        }
+        kjk.add(name);
+    }
+    let pair = ["alpha".to_string(), "beta".to_string()];
+    let mut warning = Issue::new("M202", String::new(), pair.to_vec());
+    warning.files = files;
+    let target = kjk.request(Vec::new()).target;
+    let check = Found(vec![warning]);
+    query::issues(&kjk.service, &target, Some(&check as &dyn Checks)).expect("checks");
+    let found = explain::explain(&kjk.service, &target, "M202", &pair, None).expect("explains");
+    let copies = (found.untrusted_metadata["copies"].as_array()).expect("copies");
+    let of = |name: &str| -> Vec<&str> {
+        (copies.iter())
+            .filter(|copy| copy["mod"] == name)
+            .filter_map(|copy| copy["path"].as_str())
+            .collect()
+    };
+    assert_eq!(of("alpha").len(), explain::COPY_LIMIT / 2);
+    assert_eq!(of("alpha"), of("beta"));
+    let facts = found.facts.join(" ");
+    for fact in [
+        "The issue names 150 files.",
+        "32 of these files have copies with different contents.",
+    ] {
+        assert!(facts.contains(fact), "{fact}: {facts}");
+    }
+}
+
 #[test]
 fn live_json_waits_for_a_change_to_end() {
     let kjk = with_alpha("m2-live-lock");
