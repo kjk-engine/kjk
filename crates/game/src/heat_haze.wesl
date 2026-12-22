@@ -26,6 +26,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fade = 1.0;
 }
     let mask = textureSampleBias(art, art_sampler, uv, view.mip_bias).a;
+    if dune == 2u {
+        let across = 1.0 - abs(uv.x * 2.0 - 1.0);
+        let up = 1.0 - uv.y;
+        let hot = smoothstep(0.0, 0.7, across) * smoothstep(0.0, 0.15, up) * (1.0 - smoothstep(0.35, 1.0, up));
+        if hot < 0.01 { discard; }
+        let p = in.world_position.xyz;
+        let t = globals.time;
+        let y = p.y * 5.0 - t * 14.0;
+        let side = (p.x + p.z) * 4.0;
+        let curl = sin(side * 1.3 + t * 3.1) + sin(side * 2.7 - y * 0.6);
+        let bend = vec2<f32>(sin(y + curl), 0.5 * cos(y * 0.7 + curl * 1.4)) * hot
+            * min(0.05 / max(length(p - view.world_position), 1.0), 0.004);
+        return vec4<f32>(frame_at(on_frame(in.position.xy) + bend).rgb, 1.0);
+    }
     if dune != 0u {
         let ray = in.world_position.xyz - view.world_position;
         let dist = length(ray);

@@ -45,7 +45,7 @@ use kjk_game::prepasses::{
 };
 use kjk_game::scene::game_to_bevy;
 
-use crate::file::{AreaFires, Sheet, Volume};
+use crate::file::{AreaFires, Place, Sheet, Volume};
 use crate::{CanDraw, FiresNow};
 
 const NOISE: u32 = 64;
@@ -132,6 +132,7 @@ struct FireParams {
     across: Vec4,
     smoke_texel: Vec4,
     light_texel: Vec4,
+    move_texel: Vec4,
     smoke: Vec4,
     sun1_way: Vec4,
     sun1: Vec4,
@@ -145,17 +146,26 @@ struct FireParams {
     half: Vec4,
 }
 
-/// A volume on the graphics card.
-struct Loaded {
-    views: [TextureView; 4],
-    params: UniformBuffer<FireParams>,
+/// What `fires.wesl` reads of a swarm of embers (`Embers`).
+#[derive(Clone, Default, ShaderType)]
+struct EmberParams {
+    at: Vec4,
+    wind: Vec4,
+    colour: Vec4,
+    motion: Vec4,
+    bounds: Vec4,
+    half: Vec4,
 }
 
 /// The volumes of the fires drawn now.
 #[derive(Resource, Default)]
 struct OnCard {
     of: Option<Arc<AreaFires>>,
-    volumes: Vec<Loaded>,
+    /// Each volume's smoke, movement, light and blocks.
+    volumes: Vec<[TextureView; 4]>,
+    /// What each place draws with, by its number.
+    params: Vec<UniformBuffer<FireParams>>,
+    embers: Vec<UniformBuffer<EmberParams>>,
     noise: Option<TextureView>,
 }
 
@@ -165,6 +175,8 @@ struct Pipeline {
     lay_layout: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
     march: CachedRenderPipelineId,
+    ember_layout: BindGroupLayoutDescriptor,
+    ember: CachedRenderPipelineId,
     lay: HashMap<TextureFormat, CachedRenderPipelineId>,
     smooth: Sampler,
     repeat: Sampler,
@@ -259,6 +271,45 @@ fn init(
         }),
         ..default()
     });
+    let ember_layout = BindGroupLayoutDescriptor::new(
+        "fires_embers",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer::<EmberParams>(false),
+                texture_depth_2d(),
+            ),
+        ),
+    );
+    let defs = vec![ShaderDefVal::from("FIRES_EMBERS")];
+    let ember = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("fires_embers".into()),
+        layout: vec![ember_layout.clone()],
+        vertex: VertexState {
+            constants: Vec::new(),
+            shader: shader(),
+            shader_defs: defs.clone(),
+            entry_point: Some("speck_vertex".into()),
+            buffers: Vec::new(),
+        },
+        fragment: Some(FragmentState {
+            constants: Vec::new(),
+            shader: shader(),
+            shader_defs: defs,
+            entry_point: Some("speck".into()),
+            targets: vec![Some(ColorTargetState {
+                format: TextureFormat::Rgba16Float,
+                blend: over(BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::SrcAlpha,
+                    operation: BlendOperation::Add,
+                }),
+                write_mask: ColorWrites::ALL,
+            })],
+        }),
+        ..default()
+    });
     let linear = |mode: AddressMode| {
         device.create_sampler(&SamplerDescriptor {
             label: Some("fires"),
@@ -275,6 +326,8 @@ fn init(
         lay_layout,
         fullscreen: fullscreen.clone(),
         march,
+        ember_layout,
+        ember,
         lay: HashMap::new(),
         smooth: linear(AddressMode::ClampToEdge),
         repeat: linear(AddressMode::Repeat),
@@ -336,16 +389,12 @@ fn upload(
         .iter()
         .map(|volume| {
             let mut at = 0;
-            let views = volume.sheets.map(|s| {
+            volume.sheets.map(|s| {
                 let end = at + s.bytes() as usize;
                 let view = sheet(&s, &volume.bytes[at..end]);
                 at = end;
                 view
-            });
-            Loaded {
-                views,
-                params: UniformBuffer::from(FireParams::default()),
-            }
+            })
         })
         .collect();
     card.noise = Some(put(
@@ -423,7 +472,7 @@ fn prepare(
                 fragment: Some(FragmentState {
                     constants: Vec::new(),
                     shader: shader(),
-                    shader_defs: Vec::new(),
+                    shader_defs: vec![ShaderDefVal::from("FIRES_LAY")],
                     entry_point: Some("lay".into()),
                     targets: vec![Some(ColorTargetState {
                         format,
@@ -443,11 +492,11 @@ fn prepare(
 }
 
 /// Turns the world (Bevy space) into cells of the volume's box.
-fn cells_from_world(volume: &Volume) -> Mat4 {
+fn cells_from_world(volume: &Volume, place: &Place) -> Mat4 {
     let turn = Mat4::from_rotation_z(-volume.turn.y.atan2(volume.turn.x));
-    Mat4::from_scale(Vec3::splat(1.0 / volume.cell))
+    Mat4::from_scale(Vec3::splat(1.0 / (volume.cell * place.scale)))
         * turn
-        * Mat4::from_translation(-volume.corner)
+        * Mat4::from_translation(-(place.at + volume.corner * place.scale))
         * Mat4::from_quat(game_to_bevy().inverse())
 }
 
@@ -483,9 +532,17 @@ fn covered(clip_from_cells: Mat4, cells: Vec3) -> Option<[Vec2; 2]> {
 }
 
 /// What a frame draws of a volume.
-fn params(volume: &Volume, now: &FiresNow, turned: Mat4, frame: u32) -> FireParams {
-    let look = &volume.look;
-    let [smoke, _, light, blocks] = volume.sheets;
+fn params(
+    (volume, place): (&Volume, &Place),
+    now: &FiresNow,
+    turned: Mat4,
+    frame: u32,
+) -> FireParams {
+    let look = &place.look;
+    // A larger fire of the same shape moves more slowly, and its smoke lets as
+    // much light through as the small one's.
+    let (cell, fps) = (volume.cell * place.scale, volume.fps / place.scale.sqrt());
+    let [smoke, moves, light, blocks] = volume.sheets;
     let spin = Mat4::from_rotation_z(-volume.turn.y.atan2(volume.turn.x));
     let sun = |n: usize| {
         let (way, colour) = now.suns[n];
@@ -495,38 +552,39 @@ fn params(volume: &Volume, now: &FiresNow, turned: Mat4, frame: u32) -> FirePara
         )
     };
     let ((sun1_way, sun1), (sun2_way, sun2)) = (sun(0), sun(1));
-    let playing = (now.clock * volume.fps).rem_euclid(volume.frames as f32);
+    let fog_range = if look.fogged {
+        now.fog_range
+    } else {
+        Vec2::ZERO
+    };
+    let playing = ((now.clock + place.delay) * fps).rem_euclid(volume.frames as f32);
     FireParams {
         cells_from_world: turned,
-        cells: volume.cells.as_vec3().extend(volume.cell),
+        cells: volume.cells.as_vec3().extend(cell),
         play: Vec4::new(
             volume.frames as f32,
             playing.min(volume.frames as f32 - 0.001),
-            volume.fps,
-            volume.thick * look.thicker,
+            fps,
+            volume.thick * look.thicker / place.scale,
         ),
         across: Vec4::new(
             smoke.across as f32,
             light.across as f32,
             blocks.across as f32,
-            volume.fastest,
+            volume.fastest * place.scale.sqrt(),
         ),
-        smoke_texel: (1.0 / smoke.size.as_vec3()).extend(0.0),
+        smoke_texel: (1.0 / smoke.size.as_vec3()).extend(moves.across as f32),
         light_texel: (1.0 / light.size.as_vec3()).extend(0.0),
+        move_texel: (1.0 / moves.size.as_vec3()).extend(0.0),
         smoke: look.smoke.extend(look.flame),
         sun1_way,
         sun1,
         sun2_way,
         sun2,
         sky: look.sky.extend(look.detail),
-        glow: look.glow.extend(look.detail_m / volume.cell),
+        glow: look.glow.extend(look.detail_m / cell),
         fog_colour: now.fog_colour.extend(0.0),
-        fog: Vec4::new(
-            now.fog_range.x,
-            now.fog_range.y,
-            now.clock,
-            (frame % 4096) as f32,
-        ),
+        fog: fog_range.extend(now.clock).extend((frame % 4096) as f32),
         ..default()
     }
 }
@@ -570,8 +628,9 @@ fn pass(
     let (Some(pipeline), Some(fires)) = (pipeline, &now.fires) else {
         return;
     };
-    let (Some(march), Some(lay)) = (
+    let (Some(march), Some(ember), Some(lay)) = (
         compiled.render(&cache, pipeline.march),
+        compiled.render(&cache, pipeline.ember),
         compiled.render(&cache, lay.0),
     ) else {
         return;
@@ -590,17 +649,17 @@ fn pass(
     let world_from_view = extracted.world_from_view.to_matrix();
     let clip_from_world = extracted.clip_from_view * world_from_view.inverse();
     let eye = extracted.world_from_view.translation();
-    let mut drawn: Vec<(usize, f32, Mat4, [Vec2; 2])> = fires
-        .volumes
+    let mut drawn: Vec<(usize, f32, Mat4, [Vec2; 2])> = now
+        .places
         .iter()
-        .take(card.volumes.len())
         .enumerate()
-        .filter_map(|(n, volume)| {
-            let turned = cells_from_world(volume);
+        .filter_map(|(n, place)| {
+            let volume = fires.volumes.get(place.volume)?;
+            let turned = cells_from_world(volume, place);
             let cells = volume.cells.as_vec3();
             let area = covered(clip_from_world * turned.inverse(), cells)?;
             let at = turned.transform_point3(eye);
-            let near = at.distance(at.clamp(Vec3::ZERO, cells)) * volume.cell;
+            let near = at.distance(at.clamp(Vec3::ZERO, cells)) * volume.cell * place.scale;
             Some((n, near, turned, area))
         })
         .collect();
@@ -628,14 +687,25 @@ fn pass(
     }
 
     let card = &mut *card;
+    if card.volumes.len() < fires.volumes.len() {
+        return;
+    }
+    card.params.resize_with(now.places.len(), || {
+        UniformBuffer::from(FireParams::default())
+    });
     let Some(noise) = &card.noise else {
         return;
     };
     let depth_view = &depth.texture.default_view;
     let mut groups: Vec<BindGroup> = Vec::with_capacity(drawn.len());
     for (n, _, turned, _) in &drawn {
-        let loaded = &mut card.volumes[*n];
-        let mut fire = params(&fires.volumes[*n], &now, *turned, frame.0);
+        let place = &now.places[*n];
+        let mut fire = params(
+            (&fires.volumes[place.volume], place),
+            &now,
+            *turned,
+            frame.0,
+        );
         fire.bounds = Vec4::new(
             corner.x as f32,
             corner.y as f32,
@@ -643,12 +713,13 @@ fn pass(
             size.y as f32,
         );
         fire.half = Vec4::new(half_size.x as f32, half_size.y as f32, 0.0, 0.0);
-        loaded.params.set(fire);
-        loaded.params.write_buffer(&device, &queue);
-        let Some(fire) = loaded.params.binding() else {
+        let params = &mut card.params[*n];
+        params.set(fire);
+        params.write_buffer(&device, &queue);
+        let Some(fire) = params.binding() else {
             return;
         };
-        let [smoke, moves, light, blocks] = &loaded.views;
+        let [smoke, moves, light, blocks] = &card.volumes[place.volume];
         groups.push(device.create_bind_group(
             "fires_march",
             &cache.get_bind_group_layout(&pipeline.march_layout),
@@ -666,7 +737,39 @@ fn pass(
             )),
         ));
     }
-    let Some(fire) = card.volumes[drawn[0].0].params.binding() else {
+    // Embers fly near the volumes, so they are drawn only where one is.
+    card.embers.resize_with(fires.embers.len(), || {
+        UniformBuffer::from(EmberParams::default())
+    });
+    let mut swarms: Vec<(BindGroup, u32)> = Vec::with_capacity(fires.embers.len());
+    for (swarm, params) in fires.embers.iter().zip(&mut card.embers) {
+        params.set(EmberParams {
+            at: (game_to_bevy() * swarm.at).extend(swarm.radius),
+            wind: now.wind.extend(swarm.rise),
+            colour: swarm.colour.extend(swarm.opacity),
+            motion: Vec4::new(swarm.life, swarm.spread, swarm.size, now.clock),
+            bounds: Vec4::new(
+                corner.x as f32,
+                corner.y as f32,
+                size.x as f32,
+                size.y as f32,
+            ),
+            half: Vec4::new(half_size.x as f32, half_size.y as f32, 0.0, 0.0),
+        });
+        params.write_buffer(&device, &queue);
+        let Some(params) = params.binding() else {
+            return;
+        };
+        swarms.push((
+            device.create_bind_group(
+                "fires_embers",
+                &cache.get_bind_group_layout(&pipeline.ember_layout),
+                &BindGroupEntries::sequential((view_binding.clone(), params, depth_view)),
+            ),
+            swarm.count,
+        ));
+    }
+    let Some(fire) = card.params[drawn[0].0].binding() else {
         return;
     };
     let lay_group = device.create_bind_group(
@@ -721,6 +824,13 @@ fn pass(
         for group in &groups {
             pass.set_bind_group(0, group, &[offset.offset]);
             pass.draw(0..36, 0..1);
+        }
+        if !swarms.is_empty() {
+            pass.set_pipeline(ember);
+        }
+        for (group, count) in &swarms {
+            pass.set_bind_group(0, group, &[offset.offset]);
+            pass.draw(0..6, 0..*count);
         }
     }
     {

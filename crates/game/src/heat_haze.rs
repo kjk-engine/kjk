@@ -393,7 +393,8 @@ pub struct HeatHazeMaterial {
     #[texture(0)]
     #[sampler(1)]
     art: Option<Handle<Image>>,
-    /// 1 for the hot air over a dune (`DuneAir`), which needs no art.
+    /// 1 for the hot air over a dune (`DuneAir`) and 2 for the hot air over a
+    /// fire (`over_fire`). Neither needs art.
     #[uniform(2)]
     dune: u32,
 }
@@ -401,6 +402,11 @@ pub struct HeatHazeMaterial {
 impl HeatHazeMaterial {
     pub fn new(art: Option<Handle<Image>>) -> HeatHazeMaterial {
         HeatHazeMaterial { art, dune: 0 }
+    }
+
+    /// The hot air over a fire, on a card whose foot stands in the flames.
+    pub fn over_fire() -> HeatHazeMaterial {
+        HeatHazeMaterial { art: None, dune: 2 }
     }
 }
 

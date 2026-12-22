@@ -17,15 +17,17 @@ use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
 use game_render::water_falls::ReplacedEmitters;
 use kjk_game::area_builds::AreaBuilder;
+use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{GpuLight, LIGHT_COMBAT};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{FireLights, SceneContent, game_to_bevy};
+use kjk_game::scene::{FireLights, SceneContent, SceneEntity, game_to_bevy};
 use kjk_game::viewer::LoadedScene;
 
 mod draw;
 mod file;
 
-use file::{AreaFires, Glow};
+use file::{AreaFires, Glow, Place};
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
     &[kjk_game::system_shader!("fires.wesl")];
@@ -57,7 +59,11 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
 #[extract_app(bevy::render::RenderApp)]
 struct FiresNow {
     fires: Option<Arc<AreaFires>>,
+    places: Vec<Place>,
+    glows: Vec<Glow>,
     clock: f32,
+    /// The area's wind in Bevy space, metres a second.
+    wind: Vec3,
     /// The way toward each sun and its colour, in the area's own space.
     suns: [(Vec3, Vec3); 2],
     fog_colour: Vec3,
@@ -84,9 +90,20 @@ impl Plugin for FiresPlugin {
                 (
                     follow.after(kjk_game::scene::SceneSpawn).run_if(changed),
                     tick,
+                    hang_air,
+                    face,
                 )
                     .chain(),
             );
+        #[cfg(feature = "disk-shaders")]
+        app.add_systems(
+            Update,
+            follow_file
+                .before(tick)
+                .run_if(bevy::time::common_conditions::on_real_timer(
+                    std::time::Duration::from_millis(500),
+                )),
+        );
         draw::add(app);
     }
 }
@@ -131,19 +148,58 @@ fn follow(
             next.suns[1] = (to_game * way.normalize_or_zero(), colour);
         }
         if let Some(fog) = scene.fog.as_ref() {
-            next.fog_colour = Vec3::from_array(fog.color).max(Vec3::ZERO).powf(2.2);
+            next.fog_colour = Vec3::from_array(fog.color);
             next.fog_range = Vec2::new(fog.near, fog.far);
         }
         info!(
-            "fires: {} volumes, suns {:?}",
+            "fires: {} places of {} volumes, suns {:?}",
+            fires.places.len(),
             fires.volumes.len(),
             next.suns
         );
+        if let Some(wind) = scene
+            .look
+            .as_deref()
+            .and_then(|look| look.table.get("weather"))
+            .and_then(|weather| weather.as_table())
+            .and_then(|weather| kjk_game::look_file::vec2(weather, "wind"))
+        {
+            next.wind = game_to_bevy() * Vec3::new(wind[0], wind[1], 0.0);
+        }
+        next.places = fires.places.clone();
+        next.glows = fires.glows.clone();
         next.fires = Some(fires);
     } else {
         lights.set_if_neq(FireLights::default());
     }
     *now = next;
+}
+
+/// Takes up the looks and lights of the fires file again when it is saved.
+/// Only a development build does.
+#[cfg(feature = "disk-shaders")]
+fn follow_file(mut now: ResMut<FiresNow>, mut seen: Local<Option<std::time::SystemTime>>) {
+    let Some(fires) = now.fires.clone() else {
+        *seen = None;
+        return;
+    };
+    let saved = std::fs::metadata(&fires.path)
+        .and_then(|m| m.modified())
+        .ok();
+    if *seen == saved {
+        return;
+    }
+    if seen.is_some() {
+        match file::again(&fires.path, &fires) {
+            Ok((places, glows)) => {
+                info!("fires: the file's looks are taken up again");
+                now.places = places;
+                now.glows = glows;
+            }
+            Err(why) => warn!("fires: {why}"),
+        }
+    }
+    *seen = saved;
 }
 
 /// Moves the fires' clock on and lets their light waver.
@@ -152,22 +208,81 @@ fn tick(
     mut now: ResMut<FiresNow>,
     mut lights: ResMut<FireLights>,
 ) {
-    let Some(fires) = now.fires.clone() else {
+    if now.fires.is_none() {
         return;
-    };
+    }
     let clock = kjk_game::scene::animation_seconds(&time, &held);
     if now.clock != clock {
         now.clock = clock;
     }
     let to_bevy = game_to_bevy();
     lights.set_if_neq(FireLights(
-        fires
-            .glows
+        now.glows
             .iter()
             .enumerate()
             .map(|(n, glow)| light(glow, to_bevy * glow.at, clock + n as f32 * 13.7))
             .collect(),
     ));
+}
+
+/// The hot air over a fire, a card that `face` turns to the camera. What it
+/// bends is the scene behind it, not itself, so it shows no card.
+#[derive(Component)]
+struct HotAir;
+
+/// Hangs the hot air over the fires drawn now.
+fn hang_air(
+    now: Res<FiresNow>,
+    hung: Query<Entity, With<HotAir>>,
+    mut hung_for: Local<Option<Arc<AreaFires>>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<HeatHazeMaterial>>,
+    mut commands: Commands,
+) {
+    let same = match (&now.fires, &*hung_for) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) && hung.iter().count() == a.shimmers.len(),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    for entity in &hung {
+        commands.entity(entity).despawn();
+    }
+    hung_for.clone_from(&now.fires);
+    let Some(fires) = &now.fires else {
+        return;
+    };
+    let material = materials.add(HeatHazeMaterial::over_fire());
+    for air in &fires.shimmers {
+        let middle = game_to_bevy() * air.at + Vec3::Y * air.height * 0.5;
+        commands.spawn((
+            Mesh3d(meshes.add(Rectangle::new(air.width, air.height))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(middle),
+            bevy::light::NotShadowCaster,
+            SceneEntity,
+            HotAir,
+        ));
+    }
+}
+
+/// Turns the hot air's cards to the camera, upright.
+fn face(
+    cameras: Query<&Transform, (SceneCamera, Without<HotAir>)>,
+    mut cards: Query<&mut Transform, With<HotAir>>,
+) {
+    let Some(eye) = cameras.iter().next().map(|t| t.translation) else {
+        return;
+    };
+    for mut card in &mut cards {
+        let away = (eye - card.translation) * Vec3::new(1.0, 0.0, 1.0);
+        let turned = Quat::from_rotation_y(away.x.atan2(away.z));
+        if card.rotation.angle_between(turned) > 0.002 {
+            card.rotation = turned;
+        }
+    }
 }
 
 fn light(glow: &Glow, at: Vec3, clock: f32) -> GpuLight {

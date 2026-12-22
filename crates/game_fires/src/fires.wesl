@@ -8,6 +8,20 @@
 
 import bevy_render::view::View;
 
+// Glowing specks or soot that the hot air carries off.
+struct Embers {
+    // xyz where they rise from (Bevy space), w the radius.
+    at: vec4<f32>,
+    // xyz the wind, w how fast they rise (metres a second).
+    wind: vec4<f32>,
+    // rgb their colour, w how much they hide.
+    colour: vec4<f32>,
+    // x their life, y how far they swirl, z their size, w the clock.
+    motion: vec4<f32>,
+    bounds: vec4<f32>,
+    half: vec4<f32>,
+}
+
 struct Fire {
     // Turns the world (Bevy space) into cells of the box.
     cells_from_world: mat4x4<f32>,
@@ -18,9 +32,11 @@ struct Fire {
     // How many frames lie side by side in the smoke, the light and the blocks,
     // and the fastest movement (metres a second).
     across: vec4<f32>,
-    // One over the size of the smoke's, the light's and the noise's pictures.
+    // One over the size of the smoke's, the light's and the movement's
+    // pictures, and in the first's w the movement's frames side by side.
     smoke_texel: vec4<f32>,
     light_texel: vec4<f32>,
+    move_texel: vec4<f32>,
     // rgb the share of light the smoke throws back, w the flames' brightness.
     smoke: vec4<f32>,
     // xyz the way toward a sun in the box, w unused. Then its colour.
@@ -42,7 +58,11 @@ struct Fire {
 }
 
 @group(0) @binding(0) var<uniform> view: View;
+@if(FIRES_EMBERS) {
+@group(0) @binding(1) var<uniform> embers: Embers;
+} @else {
 @group(0) @binding(1) var<uniform> fire: Fire;
+}
 @group(0) @binding(2) var depth_tex: texture_depth_2d;
 @if(FIRES_MARCH) {
 @group(0) @binding(3) var smoke_tex: texture_3d<f32>;
@@ -52,7 +72,8 @@ struct Fire {
 @group(0) @binding(7) var noise_tex: texture_3d<f32>;
 @group(0) @binding(8) var smooth_sampler: sampler;
 @group(0) @binding(9) var noise_sampler: sampler;
-} @else {
+}
+@if(FIRES_LAY) {
 @group(0) @binding(3) var half_tex: texture_2d<f32>;
 }
 
@@ -72,7 +93,77 @@ fn scene_z(pixel: vec2<f32>) -> f32 {
 
 // The full picture's pixel whose depth a half-size pixel took.
 fn full_pixel(small: vec2<f32>) -> vec2<f32> {
+@if(FIRES_EMBERS) {
+    return embers.bounds.xy + floor(small * embers.bounds.zw / embers.half.xy);
+} @else {
     return fire.bounds.xy + floor(small * fire.bounds.zw / fire.half.xy);
+}
+}
+
+@if(FIRES_EMBERS) {
+struct Speck {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) corner: vec2<f32>,
+    @location(1) @interpolate(flat) colour: vec4<f32>,
+    // How far away it is along the view's axis.
+    @location(2) @interpolate(flat) depth: f32,
+}
+
+fn random3(n: u32) -> vec3<f32> {
+    var v = vec3<u32>(n, n * 747796405u + 2891336453u, n ^ 2654435769u) * 1664525u + 1013904223u;
+    v += v.yzx * v.zxy;
+    v ^= v >> vec3<u32>(16u);
+    v += v.yzx * v.zxy;
+    return vec3<f32>(v & vec3<u32>(0xffffu)) / 65535.0;
+}
+
+@vertex
+fn speck_vertex(@builtin(vertex_index) n: u32, @builtin(instance_index) id: u32) -> Speck {
+    var out: Speck;
+    let life = embers.motion.x;
+    let first = random3(id * 31u + 7u);
+    let turns = embers.motion.w / life + first.x;
+    let r = random3(id * 977u + u32(floor(turns)) * 7919u);
+    let share = fract(turns);
+    let age = share * life * (0.6 + 0.4 * first.y);
+    // The gas is fast at the fire and slows as it cools and the wind takes it.
+    let climb = embers.wind.w * (0.6 + 0.8 * r.z) * (1.0 - exp(-age * 0.55)) / 0.55;
+    let angle = r.x * 6.2831853;
+    let born = vec3<f32>(cos(angle), 0.0, sin(angle)) * sqrt(r.y) * embers.at.w;
+    let sway = age * 1.9 + first.z * 40.0;
+    let swirl = vec3<f32>(sin(sway * 1.3) + 0.5 * sin(sway * 3.1), 0.6 * sin(sway * 2.3), cos(sway * 1.1) + 0.5 * cos(sway * 2.7))
+        * embers.motion.y * min(age * 0.6, 1.0);
+    let world = embers.at.xyz + born + swirl + vec3<f32>(0.0, climb, 0.0)
+        + embers.wind.xyz * max(age - 0.8, 0.0);
+    let to_eye = view.world_position - world;
+    let away = max(length(to_eye), 0.1);
+    let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), to_eye) + vec3<f32>(1e-4, 0.0, 0.0));
+    let up = cross(to_eye / away, right);
+    var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    out.corner = corners[min(n, 5u)];
+    // A speck smaller than a pixel is drawn a pixel wide and that much fainter.
+    let size = embers.motion.z * (0.5 + first.z) * 0.5;
+    let pixel = 0.9 * away / (view.clip_from_view[1][1] * embers.half.y);
+    let wide = max(size, pixel);
+    let share_of_pixel = min(size / wide, 1.0);
+    let faint = share_of_pixel * share_of_pixel * (1.0 - smoothstep(45.0, 160.0, away) * 0.8);
+    let glimmer = 0.7 + 0.3 * sin(embers.motion.w * (9.0 + 8.0 * first.y) + first.x * 60.0);
+    let fade = smoothstep(0.0, 0.06, share) * (1.0 - smoothstep(0.45, 1.0, share));
+    out.colour = vec4<f32>(embers.colour.rgb * glimmer, embers.colour.w) * (fade * faint);
+    out.clip = view.clip_from_world * vec4<f32>(world + (right * out.corner.x + up * out.corner.y) * wide, 1.0);
+    out.depth = out.clip.w;
+    return out;
+}
+
+@fragment
+fn speck(in: Speck) -> @location(0) vec4<f32> {
+    let round = saturate(1.0 - dot(in.corner, in.corner));
+    if round <= 0.0 || scene_z(full_pixel(floor(in.clip.xy))) < in.depth - 0.1 {
+        discard;
+    }
+    return vec4<f32>(in.colour.rgb * round, 1.0 - in.colour.w * round);
+}
 }
 
 @if(FIRES_MARCH) {
@@ -120,12 +211,14 @@ fn flame_colour(h: f32) -> vec3<f32> {
     let edge = vec3<f32>(1.0, 0.10, 0.008);
     let body = vec3<f32>(1.0, 0.33, 0.045);
     let core = vec3<f32>(1.0, 0.68, 0.24);
-    return mix(mix(edge, body, smoothstep(0.1, 0.45, h)), core, smoothstep(0.45, 0.95, h));
+    return mix(mix(edge, body, smoothstep(0.1, 0.45, h)), core, smoothstep(0.72, 1.0, h));
 }
 
 struct Gas {
     smoke: f32,
     flame: f32,
+    // How much light the finer billows let into their creases.
+    open: f32,
 }
 
 // The smoke and the flames at `p` (cells), between the frame before and the
@@ -133,9 +226,8 @@ struct Gas {
 // moves instead of fading out in one place and in at another.
 fn gas_at(p: vec3<f32>, a: f32, b: f32, share: f32, eye_cells: f32) -> Gas {
     let size = fire.cells.xyz;
-    let small = floor(size * 0.5);
     let m = textureSampleLevel(move_tex, smooth_sampler,
-        in_sheet(p * 0.5, small, a, fire.across.y, fire.light_texel.xyz), 0.0).xyz;
+        in_sheet(p * 0.25, size * 0.25, a, fire.smoke_texel.w, fire.move_texel.xyz), 0.0).xyz;
     let speed = (m - vec3<f32>(0.50196)) * 2.0 * fire.across.w / fire.cells.w;
     let between = 1.0 / fire.play.z;
     let first = textureSampleLevel(smoke_tex, smooth_sampler,
@@ -146,10 +238,22 @@ fn gas_at(p: vec3<f32>, a: f32, b: f32, share: f32, eye_cells: f32) -> Gas {
     var gas: Gas;
     gas.flame = g.y;
     gas.smoke = g.x * g.x;
+    gas.open = 1.0;
     if gas.smoke < 0.0006 && gas.flame < 0.01 {
         gas.smoke = 0.0;
         gas.flame = 0.0;
         return gas;
+    }
+    // The box ends where the simulation did. Over its last quarter toward the
+    // top, the lee side and the two flanks, large slow eddies tear the smoke
+    // open and what is left thins out, so that no side of the box shows.
+    let room = min(min((size.x - p.x) / size.x, (size.z - p.z) / size.z) * 4.0,
+        min(p.y, size.y - p.y) / size.y * 6.0);
+    if room < 1.0 {
+        let q = (p - vec3<f32>(fire.fog.z * 3.0, 0.0, fire.fog.z * 4.0)) / 88.0;
+        let eddy = textureSampleLevel(noise_tex, noise_sampler, q, 0.0).x;
+        let left = smoothstep(0.0, 0.45, saturate(room) - eddy * 0.75);
+        gas.smoke *= left * saturate(room * 1.6);
     }
     // The finer billows ride along with the gas for a moment and are then
     // taken anew, one set fading in as the other fades out.
@@ -165,9 +269,15 @@ fn gas_at(p: vec3<f32>, a: f32, b: f32, share: f32, eye_cells: f32) -> Gas {
         let n1 = textureSampleLevel(noise_tex, noise_sampler, q1 * 0.25, 0.0).x;
         let n2 = textureSampleLevel(noise_tex, noise_sampler, q2 * 0.25, 0.0).x;
         let n = mix(n1, n2, abs(2.0 * t1 - 1.0));
-        let cut = fire.sky.w * near * n;
-        gas.smoke = max(gas.smoke - cut * exp(-5.0 * gas.smoke) * 0.35, 0.0) * (1.0 + 0.5 * cut);
-        gas.flame = max(gas.flame - cut * 0.5 * (1.0 - gas.flame), 0.0);
+        let cut = fire.sky.w * near;
+        gas.smoke = max(gas.smoke * (1.0 + cut * (1.0 - 2.3 * n)) - 0.006 * cut, 0.0);
+        gas.open = 1.0 - saturate(cut) * smoothstep(0.25, 0.65, n) * 0.75;
+        if gas.flame > 0.0 {
+            // A flame's edge is torn finer than smoke's, in streaks along its way.
+            let lick = vec3<f32>(q1.x, q1.y, q1.z * 0.45) * 1.1;
+            let fine = textureSampleLevel(noise_tex, noise_sampler, lick, 0.0).x;
+            gas.flame = max(gas.flame - cut * (n * 0.5 + fine * 0.55) * (1.15 - gas.flame), 0.0);
+        }
     }
     return gas;
 }
@@ -210,6 +320,7 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let cos2 = dot(box_way, fire.sun2_way.xyz);
     let sun1 = fire.sun1.rgb * (0.75 + 0.25 * scattered(cos1, 0.55));
     let sun2 = fire.sun2.rgb * (0.75 + 0.25 * scattered(cos2, 0.55));
+    let between_suns = normalize(fire.sun1_way.xyz + fire.sun2_way.xyz + vec3<f32>(0.0, 0.0, 1e-4));
     let flicker = 1.0 + 0.3 * waver(fire.fog.z);
 
     let jitter = interleaved(small, f32(u32(fire.fog.w) % 64u));
@@ -241,11 +352,18 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
                 in_sheet(p * 0.5, half_cells, b, fire.across.y, fire.light_texel.xyz), 0.0);
             var l = mix(l0, l1, share);
             l = l * l;
-            let light = sun1 * l.x + sun2 * l.y + fire.sky.rgb * l.z + fire.glow.rgb * (l.w * flicker);
             let sigma = gas.smoke * fire.play.w;
+            // The baked light is too coarse for a billow's own shadow, so the
+            // smoke a little nearer the suns shades it.
+            let toward = p + between_suns * (1.1 / fire.cells.w);
+            let shading = textureSampleLevel(smoke_tex, smooth_sampler,
+                in_sheet(toward, fire.cells.xyz, a, fire.across.x, fire.smoke_texel.xyz), 0.0).x;
+            let relief = exp(-shading * shading * fire.play.w * 0.9) * gas.open;
+            let light = (sun1 * l.x + sun2 * l.y) * relief + fire.sky.rgb * (l.z * gas.open)
+                + fire.glow.rgb * (l.w * flicker * gas.open);
             let gone = 1.0 - exp(-sigma * step);
             var out = fire.smoke.rgb * light * gone;
-            out += flame_colour(gas.flame) * (fire.smoke.w * gas.flame * gas.flame * step);
+            out += flame_colour(gas.flame) * (fire.smoke.w * gas.flame * gas.flame * (0.3 + 1.4 * gas.flame) * step);
             sum += through * out;
             let w = through * (gone + gas.flame * 0.2);
             weight += w;
@@ -261,11 +379,16 @@ fn march(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     through = saturate((through - 0.015) / 0.985);
     if fire.fog.y > fire.fog.x {
         let fog = saturate((depth / weight - fire.fog.x) / (fire.fog.y - fire.fog.x));
-        sum = mix(sum, fire.fog_colour.rgb * (1.0 - through), fog);
+        // The main shader mixes its fog in the display's curve, not in light.
+        let whole = max(1.0 - through, 1e-3);
+        let own = pow(clamp(sum / whole, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        let over = max(sum - vec3<f32>(whole), vec3<f32>(0.0)) * (1.0 - fog);
+        sum = pow(mix(own, fire.fog_colour.rgb, fog), vec3<f32>(2.2)) * whole + over;
     }
     return vec4<f32>(min(sum, vec3<f32>(600.0)), through);
 }
-} @else {
+}
+@if(FIRES_LAY) {
 @fragment
 fn lay(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let spot = (position.xy - fire.bounds.xy) * fire.half.xy / fire.bounds.zw - vec2<f32>(0.5);

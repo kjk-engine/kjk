@@ -2,8 +2,11 @@
 //! volumes it names. The latest mod in the load order that has the file wins.
 //!
 //! `[[volume]]` is one burning place: `file` names its volume beside the
-//! fires file, and the other keys set how it is drawn (`Look`). `[[light]]`
-//! is the light a fire throws on what stands round it. `[replace]` lists the
+//! fires file, and the other keys set how it is drawn (`Look`). A volume made
+//! for no place of its own also takes `at`, `scale` and `delay`, so many small
+//! fires share one file. `[[light]]` is the light a fire throws on what stands
+//! round it, `[[embers]]` are glowing specks or soot in the wind, and
+//! `[[shimmer]]` is hot air. `[replace]` lists the
 //! KOTOR emitters that the fires take the place of: the `room` that holds
 //! them and the names of their `nodes`. Places are in the area's space, in
 //! metres.
@@ -13,13 +16,13 @@
 //! each place, and which blocks of the box are empty.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::viewer::LoadedScene;
 
-const MAGIC: &[u8; 8] = b"KJKVOL02";
+const MAGIC: &[u8; 8] = b"KJKVOL03";
 const WORDS: usize = 16;
 const NUMBERS: usize = 12;
 
@@ -35,7 +38,6 @@ pub struct Sheet {
 
 /// A volume's file as read.
 pub struct Volume {
-    pub look: Look,
     /// The box's size in cells.
     pub cells: UVec3,
     pub frames: u32,
@@ -69,6 +71,9 @@ pub struct Look {
     pub detail: f32,
     pub detail_m: f32,
     pub thicker: f32,
+    /// Whether the area's distance fog lies over it. KOTOR's own smoke takes
+    /// none, and neither do models whose header does not ask for it.
+    pub fogged: bool,
 }
 
 /// A light that a fire throws.
@@ -81,9 +86,52 @@ pub struct Glow {
     pub waver: f32,
 }
 
+/// One burning place: a volume, where it stands and how it is drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    /// Which of the area's volumes it plays.
+    pub volume: usize,
+    pub at: Vec3,
+    pub scale: f32,
+    /// How many seconds it runs ahead of the others, so that no two fires of
+    /// one file move alike.
+    pub delay: f32,
+    pub look: Look,
+}
+
+/// Specks that the hot air carries off.
+#[derive(Clone, Debug)]
+pub struct Embers {
+    pub at: Vec3,
+    pub radius: f32,
+    pub count: u32,
+    pub life: f32,
+    pub rise: f32,
+    /// How far they swirl off their way (metres).
+    pub spread: f32,
+    pub size: f32,
+    pub colour: Vec3,
+    pub opacity: f32,
+}
+
+/// Hot air over a fire, from `at` upward (metres).
+#[derive(Clone, Copy, Debug)]
+pub struct Shimmer {
+    pub at: Vec3,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// An area's fires.
 pub struct AreaFires {
+    /// The fires file they were read from.
+    pub path: PathBuf,
+    /// The names of the volumes' files, in the order of `volumes`.
+    pub names: Vec<String>,
     pub volumes: Vec<Volume>,
+    pub places: Vec<Place>,
+    pub embers: Vec<Embers>,
+    pub shimmers: Vec<Shimmer>,
     pub glows: Vec<Glow>,
     /// The emitters they take the place of, by model and node.
     pub replaced: BTreeSet<(usize, String)>,
@@ -106,20 +154,38 @@ pub fn read(scene: &LoadedScene) -> Option<AreaFires> {
     }
 }
 
-fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
+fn document(path: &Path) -> Result<toml_edit::DocumentMut, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let document: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
-    let table = document.as_table();
-    let tables = |key: &str| {
-        table
-            .get(key)
-            .and_then(|v| v.as_array_of_tables())
-            .into_iter()
-            .flat_map(|array| array.iter())
-    };
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut volumes = Vec::new();
-    for entry in tables("volume") {
+    text.parse().map_err(|e| format!("{e}"))
+}
+
+fn tables<'a>(
+    document: &'a toml_edit::DocumentMut,
+    key: &str,
+) -> impl Iterator<Item = &'a toml_edit::Table> {
+    document
+        .get(key)
+        .and_then(|v| v.as_array_of_tables())
+        .into_iter()
+        .flat_map(|array| array.iter())
+}
+
+/// The places and the lights of the file at `path`, when it names the files
+/// that `fires` holds, in the same order.
+pub fn again(path: &Path, fires: &AreaFires) -> Result<(Vec<Place>, Vec<Glow>), String> {
+    let document = document(path)?;
+    let (names, places) = places(&document)?;
+    if names != fires.names {
+        return Err("another volume needs the area to load again".into());
+    }
+    Ok((places, glows(&document)))
+}
+
+/// The files the volumes name, each once, and where they are played.
+fn places(document: &toml_edit::DocumentMut) -> Result<(Vec<String>, Vec<Place>), String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut places = Vec::new();
+    for entry in tables(document, "volume") {
         let name = entry
             .get("file")
             .and_then(|v| v.as_str())
@@ -127,10 +193,54 @@ fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
         if name.contains(['/', '\\']) {
             return Err(format!("the volume {name} is not beside the fires file"));
         }
-        let bytes = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
-        volumes.push(volume(look(entry), bytes).map_err(|e| format!("{name}: {e}"))?);
+        let volume = names.iter().position(|n| n == name).unwrap_or_else(|| {
+            names.push(name.to_string());
+            names.len() - 1
+        });
+        places.push(Place {
+            volume,
+            at: vec3(entry, "at").map_or(Vec3::ZERO, Vec3::from_array),
+            scale: number(entry, "scale").unwrap_or(1.0).clamp(0.05, 20.0),
+            delay: number(entry, "delay").unwrap_or(0.0),
+            look: look(entry),
+        });
     }
-    let glows = tables("light")
+    Ok((names, places))
+}
+
+fn embers(document: &toml_edit::DocumentMut) -> Vec<Embers> {
+    tables(document, "embers")
+        .filter_map(|entry| {
+            let get = |key: &str, or: f32| number(entry, key).unwrap_or(or).max(0.0);
+            Some(Embers {
+                at: Vec3::from_array(vec3(entry, "at")?),
+                radius: get("radius", 1.0),
+                count: get("count", 30.0).min(400.0) as u32,
+                life: get("life", 4.0).max(0.1),
+                rise: get("rise", 4.0),
+                spread: get("spread", 1.5),
+                size: get("size", 0.04),
+                colour: Vec3::from_array(vec3(entry, "colour").unwrap_or([6.0, 1.8, 0.3])),
+                opacity: get("opacity", 0.9).min(1.0),
+            })
+        })
+        .collect()
+}
+
+fn shimmers(document: &toml_edit::DocumentMut) -> Vec<Shimmer> {
+    tables(document, "shimmer")
+        .filter_map(|entry| {
+            Some(Shimmer {
+                at: Vec3::from_array(vec3(entry, "at")?),
+                width: number(entry, "width").unwrap_or(2.0).max(0.1),
+                height: number(entry, "height").unwrap_or(4.0).max(0.1),
+            })
+        })
+        .collect()
+}
+
+fn glows(document: &toml_edit::DocumentMut) -> Vec<Glow> {
+    tables(document, "light")
         .filter_map(|entry| {
             Some(Glow {
                 at: Vec3::from_array(vec3(entry, "at")?),
@@ -140,9 +250,22 @@ fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
                 waver: number(entry, "waver").unwrap_or(0.3),
             })
         })
-        .collect();
+        .collect()
+}
+
+fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
+    let document = document(path)?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let (names, places) = places(&document)?;
+    let volumes = names
+        .iter()
+        .map(|name| {
+            let bytes = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            volume(bytes).map_err(|e| format!("{name}: {e}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut replaced = BTreeSet::new();
-    if let Some(replace) = table.get("replace").and_then(|v| v.as_table()) {
+    if let Some(replace) = document.get("replace").and_then(|v| v.as_table()) {
         let room = replace.get("room").and_then(|v| v.as_str()).unwrap_or("");
         let nodes: Vec<&str> = replace
             .get("nodes")
@@ -172,8 +295,13 @@ fn parse(path: &Path, scene: &LoadedScene) -> Result<AreaFires, String> {
         }
     }
     Ok(AreaFires {
+        path: path.to_path_buf(),
         volumes,
-        glows,
+        names,
+        places,
+        embers: embers(&document),
+        shimmers: shimmers(&document),
+        glows: glows(&document),
         replaced,
     })
 }
@@ -190,10 +318,14 @@ fn look(entry: &toml_edit::Table) -> Look {
         detail: get("detail", 0.4),
         detail_m: get("detail_m", 2.0).max(0.05),
         thicker: get("thicker", 1.0),
+        fogged: entry
+            .get("fogged")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     }
 }
 
-fn volume(look: Look, mut bytes: Vec<u8>) -> Result<Volume, String> {
+fn volume(mut bytes: Vec<u8>) -> Result<Volume, String> {
     let head = MAGIC.len() + (WORDS + NUMBERS) * 4;
     if bytes.len() < head || &bytes[..MAGIC.len()] != MAGIC {
         return Err("not a volume of this version".into());
@@ -214,7 +346,7 @@ fn volume(look: Look, mut bytes: Vec<u8>) -> Result<Volume, String> {
     };
     let sheets = [
         sheet(w[4], w[5], cells.z, w[6], w[10]),
-        sheet(w[7], w[8], cells.z / 2, w[9], 4),
+        sheet(w[14], w[15], cells.z / 4, w[14] / (cells.x / 4).max(1), 4),
         sheet(w[7], w[8], cells.z / 2, w[9], 4),
         sheet(w[11], w[12], cells.z.div_ceil(8), w[13], 1),
     ];
@@ -232,7 +364,6 @@ fn volume(look: Look, mut bytes: Vec<u8>) -> Result<Volume, String> {
     }
     bytes.drain(..head);
     Ok(Volume {
-        look,
         cells,
         frames: w[3],
         corner: Vec3::new(f[0], f[1], f[2]),
