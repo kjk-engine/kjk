@@ -134,6 +134,9 @@ pub struct Shape {
     /// The part of the way round that has it, in degrees counterclockwise
     /// from east, from the middle of the area. All of it without this.
     pub arc: Option<[f32; 2]>,
+    /// Parts of the way round that it leaves free, in the same degrees.
+    #[serde(default)]
+    pub gaps: Vec<[f32; 2]>,
     /// The colour of its sand, rock or ground. The land's own without it.
     pub colour: Option<[f32; 3]>,
 }
@@ -151,6 +154,13 @@ pub struct Landmark {
     #[serde(default)]
     pub turn: f32,
     pub colour: [f32; 3],
+    /// The colours of the model's materials by name. The rest has `colour`.
+    #[serde(default)]
+    pub parts: std::collections::BTreeMap<String, [f32; 3]>,
+    /// How much of the haze it takes, from 0 to 1, over what lies on the
+    /// horizon.
+    #[serde(default = "whole")]
+    pub haze: f32,
     /// Whether it shows the layers of the land's rock.
     #[serde(default)]
     pub layers: bool,
@@ -198,6 +208,53 @@ pub struct Haze {
     /// thing gets lost. Only the land has it.
     #[serde(default)]
     pub horizon: Horizon,
+    #[serde(default)]
+    pub drift: Drift,
+    #[serde(default)]
+    pub shimmer: Shimmer,
+}
+
+/// Veils of dust that drift with the wind over the plain and along the feet
+/// of the rock, and thin and thicken as they go.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Drift {
+    /// How uneven the veils make the haze, from 0 to 1. 0 turns them off.
+    pub strength: f32,
+    /// How fast they go, as a multiple of the wind.
+    pub speed: f32,
+}
+
+impl Default for Drift {
+    fn default() -> Drift {
+        Drift {
+            strength: 0.0,
+            speed: 1.0,
+        }
+    }
+}
+
+/// Hot air over the plain, in which far things low on the horizon waver. Only
+/// the land and its landmarks bend.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Shimmer {
+    /// How far they move at most, in pixels of a screen 1080 pixels high. 0
+    /// turns it off.
+    pub strength: f32,
+    pub speed: f32,
+    /// How bright the strip under a far thing gets now and then, from 0 to 1.
+    pub mirage: f32,
+}
+
+impl Default for Shimmer {
+    fn default() -> Shimmer {
+        Shimmer {
+            strength: 0.0,
+            speed: 1.0,
+            mirage: 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]

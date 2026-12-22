@@ -77,6 +77,8 @@ struct AreaLand {
     sand: Vec4,
     /// How strong the wind's streaks are.
     streaks: f32,
+    /// How fast the area's wind blows, in metres a second.
+    wind: f32,
     /// The plain's colour (linear), which throws light back at the rock.
     ground: Vec3,
     beds: [Vec4; distance_file::MOST_BEDS],
@@ -154,6 +156,9 @@ fn make(
             );
             piece.normals.extend(mesh.normals.iter().map(turned));
             piece.indices.extend(mesh.indices.iter().map(|i| i + first));
+            let [r, g, b] = *mark.parts.get(&mesh.material).unwrap_or(&mark.colour);
+            let colour = [r, g, b, f32::from(u8::from(mark.layers))];
+            piece.colours.resize(piece.positions.len(), colour);
         }
         if piece.normals.len() != piece.positions.len() {
             return Err(format!(
@@ -161,8 +166,7 @@ fn make(
                 path.display()
             ));
         }
-        let [r, g, b] = mark.colour;
-        piece.colours = vec![[r, g, b, f32::from(u8::from(mark.layers))]; piece.positions.len()];
+        piece.haze = Some(mark.haze);
         pieces.push(piece);
     }
     let triangles: usize = pieces.iter().map(|piece| piece.indices.len() / 3).sum();
@@ -171,17 +175,21 @@ fn make(
         file.landmarks.len(),
         started.elapsed().as_millis()
     );
-    let blows = Vec2::from_array(land.ripples.wind).to_angle();
+    let wind = (scene.look.as_deref())
+        .and_then(|look| look.table.get("weather"))
+        .and_then(|weather| kjk_game::look_file::vec2(weather.as_table()?, "wind"))
+        .map_or(Vec2::from_array(land.ripples.wind), Vec2::from_array);
     Ok(AreaLand {
         pieces,
         sand: Vec4::new(
             land.ripples.length_m[0].max(0.5),
             land.ripples.length_m[1].max(0.5),
             land.ripples.steep,
-            blows,
+            wind.to_angle(),
         ),
         plain: land.base_m,
         streaks: land.ripples.streaks,
+        wind: wind.length(),
         ground: Vec3::from_array(land.colour).powf(kjk_game::stored_fill::GAMMA),
         beds: std::array::from_fn(|n| {
             let beds = &land.layers.beds;
@@ -207,6 +215,8 @@ struct LandParams {
     horizon: Vec4,
     plain: Vec4,
     ground: Vec4,
+    air: Vec4,
+    more_air: Vec4,
     beds: [Vec4; distance_file::MOST_BEDS],
 }
 
@@ -220,6 +230,16 @@ struct LandMaterial {
 }
 
 impl Material for LandMaterial {
+    fn vertex_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADERS[0].handle())
+    }
+
+    /// The hot air moves the land's vertices, so the prepass has to move them
+    /// too, and to say how far they went since the last frame.
+    fn prepass_vertex_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADERS[0].handle())
+    }
+
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(SHADERS[0].handle())
     }
@@ -233,6 +253,15 @@ impl Material for LandMaterial {
 struct FarLand;
 
 fn mesh_of(piece: &land::Piece) -> Mesh {
+    let mut mesh = plain_mesh_of(piece);
+    if let Some(haze) = piece.haze {
+        let every = vec![[haze, 0.0]; piece.positions.len()];
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, every);
+    }
+    mesh
+}
+
+fn plain_mesh_of(piece: &land::Piece) -> Mesh {
     // The scene's root turns game space into Bevy's.
     let plain = |all: &[Vec3]| -> Vec<[f32; 3]> { all.iter().map(Vec3::to_array).collect() };
     Mesh::new(
@@ -319,6 +348,7 @@ fn follow(
     let sky_m = fog
         .and_then(|fog| fog.haze)
         .map_or([300.0, 2500.0], |haze| haze.sky_m);
+    let air = (fog.and_then(|fog| fog.haze)).map(|haze| (haze.drift, haze.shimmer));
     let Some(land) = scene.0.builds.get::<AreaLand>() else {
         return;
     };
@@ -358,6 +388,17 @@ fn follow(
         ground: land
             .ground
             .extend(fog.and_then(|fog| fog.haze).map_or(1.0, |haze| haze.rock)),
+        air: air.map_or(Vec4::ZERO, |(drift, shimmer)| {
+            Vec4::new(
+                drift.strength.clamp(0.0, 1.0),
+                drift.speed * land.wind,
+                shimmer.strength.max(0.0),
+                shimmer.speed,
+            )
+        }),
+        more_air: air.map_or(Vec4::ZERO, |(drift, shimmer)| {
+            Vec4::new(shimmer.mirage.clamp(0.0, 1.0), drift.speed, 0.0, 0.0)
+        }),
         beds: land.beds,
     };
     for (material, mut visibility) in &mut lands {
