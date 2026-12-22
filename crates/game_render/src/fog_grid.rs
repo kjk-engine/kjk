@@ -1000,9 +1000,13 @@ fn prepare(
     >,
     beam_frame: Res<crate::fog_beams::FogBeamFrame>,
     queries: Option<Res<kjk_game::render_options::RayQueries>>,
-    mut grids: ResMut<ViewGrids>,
+    (live_views, mut grids): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        ResMut<ViewGrids>,
+    ),
     mut air_ready: Local<bool>,
 ) {
+    kjk_game::view_cache::prune(&mut grids.0, live_views.as_deref());
     if !frame.active() {
         // An area without a grid lets the grids' textures go.
         if !grids.0.is_empty() {

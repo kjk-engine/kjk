@@ -249,9 +249,11 @@ fn sharpen(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSharpenCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, sharpen, id, ui, has_video_grade) = view.into_inner();
     if sharpen.strength <= 0.0 || crate::render_options::overdraw_debug() != 0 {
         return;
