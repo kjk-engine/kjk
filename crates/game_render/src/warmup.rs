@@ -62,7 +62,7 @@ use crate::material::{OdysseyMaterial, WarmupSpec};
 use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
-use crate::substitute::{PipelineWatch, Substitutes};
+use crate::substitute::{Outcome, PipelineWatch, Substitutes};
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::made::{Forecast, Foreseen};
 use kjk_game::pipelines::{
@@ -1536,14 +1536,17 @@ const SHOWN_AFTER: Duration = Duration::from_secs(30);
 /// The stand-ins that draw pairs after a scene's warm-up: the pairs of the
 /// creatures made in play, of the materials drawn as substitutes and of the
 /// foreseen creatures (`show_when_compiled`), and the pairs of a hidden
-/// neighbouring cell (`warm_dormant`). It holds each pair with its stand-ins, the camera
-/// pipeline key they are drawn for, and the render frame in which the
-/// latest of them were spawned.
+/// neighbouring cell (`warm_dormant`). It holds each pair with its
+/// stand-ins, the camera pipeline key they are drawn for, and the pairs
+/// whose pipelines failed to compile for that key.
 #[derive(Resource, Default)]
 pub(crate) struct HeldStandIns {
     drawn: Vec<Drawn>,
     camera_key: Option<kjk_game::scene_camera::CameraPipelineKey>,
-    frame: u64,
+    /// The pairs with a pipeline that failed to compile or was stuck
+    /// (`PipelineWatch`). They are not drawn again for the same camera
+    /// key, and a material that waits for one keeps its substitute.
+    failed: HashSet<String>,
 }
 
 /// A pair drawn by stand-ins (`HeldStandIns`), and whether its pipelines
@@ -1572,13 +1575,20 @@ impl HeldStandIns {
         if self.camera_key == Some(key) {
             return;
         }
+        self.despawn(commands, watch);
+        self.camera_key = Some(key);
+    }
+
+    /// Despawns every stand-in and forgets every pair, the failed ones too.
+    fn despawn(&mut self, commands: &mut Commands, watch: &PipelineWatch) {
         for drawn in self.drawn.drain(..) {
             watch.forget(&drawn.stand_ins);
             for entity in drawn.stand_ins {
                 commands.entity(entity).try_despawn();
             }
         }
-        self.camera_key = Some(key);
+        self.failed.clear();
+        self.camera_key = None;
     }
 
     /// Moves each pair that `urgent` names from the background lane into
@@ -1595,7 +1605,7 @@ impl HeldStandIns {
     }
 
     /// Draws `pair` with stand-ins (`spawn`), in the background lane or the
-    /// urgent one, unless it is drawn already.
+    /// urgent one, unless it is drawn already or failed to compile.
     fn draw(
         &mut self,
         commands: &mut Commands,
@@ -1603,7 +1613,7 @@ impl HeldStandIns {
         watch: &PipelineWatch,
         spawn: impl FnOnce(&mut Commands, &str) -> Vec<Entity>,
     ) {
-        if self.drawing(&pair) {
+        if self.drawing(&pair) || self.failed.contains(&pair) {
             return;
         }
         info!(
@@ -1626,26 +1636,24 @@ impl HeldStandIns {
         });
     }
 
-    /// Counts each pair as compiled once the main pass pipelines of its
-    /// stand-ins are (`PipelineWatch`). A pair in the urgent lane also
-    /// counts once the render world has drawn all of them and gone quiet, as
-    /// a warm-up's stand-ins do (`finish`). The pair's stand-ins then go. A
-    /// pair whose pipeline compiles in 19 seconds does not hold back one
-    /// that compiles in 1 second.
-    fn settle(
-        &mut self,
-        commands: &mut Commands,
-        (compiled, watch): (&Compiled, &PipelineWatch),
-        warmed: &mut WarmedSet,
-    ) {
+    /// Counts each pair as compiled once the main pass and prepass
+    /// pipelines of its stand-ins are (`PipelineWatch`), and nothing else
+    /// does. A pair with a pipeline that failed to compile or was stuck
+    /// does not count, and it is not drawn again for the same camera key.
+    /// The pair's stand-ins then go. A pair whose pipeline compiles in 19
+    /// seconds does not hold back one that compiles in 1 second.
+    fn settle(&mut self, commands: &mut Commands, watch: &PipelineWatch, warmed: &mut WarmedSet) {
         if self.drawn.is_empty() {
             return;
         }
-        let quiet = compiled.frames() >= self.frame + 2 && compiled.quiet_frames() >= 1;
-        let done: Vec<Drawn> = self
+        let done: Vec<(Drawn, Outcome)> = self
             .drawn
             .extract_if(.., |drawn| {
-                (quiet && !drawn.background) || watch.compiled(&drawn.stand_ins)
+                watch.outcome(&drawn.stand_ins) != Outcome::Waiting
+            })
+            .map(|drawn| {
+                let outcome = watch.outcome(&drawn.stand_ins);
+                (drawn, outcome)
             })
             .collect();
         if done.is_empty() {
@@ -1656,8 +1664,17 @@ impl HeldStandIns {
             warmed.camera_key = self.camera_key;
             warmed.scene_warmed = false;
         }
-        for drawn in done {
-            warmed.lines.insert(drawn.pair);
+        for (drawn, outcome) in done {
+            if outcome == Outcome::Compiled {
+                warmed.lines.insert(drawn.pair);
+            } else {
+                warn!(
+                    target: "pipelines",
+                    pair = %drawn.pair,
+                    "a pair made in play failed to compile; a mesh that waits for it keeps its substitute"
+                );
+                self.failed.insert(drawn.pair);
+            }
             watch.forget(&drawn.stand_ins);
             for entity in drawn.stand_ins {
                 commands.entity(entity).try_despawn();
@@ -1841,12 +1858,7 @@ fn show_when_compiled(
     mut meshes: ResMut<Assets<Mesh>>,
     mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut materials: WarmMaterials,
-    (shapes, compiled, warmup, watch): (
-        Option<Res<Shapes>>,
-        Option<Res<Compiled>>,
-        Option<Res<Warmup>>,
-        Res<PipelineWatch>,
-    ),
+    (shapes, warmup, watch): (Option<Res<Shapes>>, Option<Res<Warmup>>, Res<PipelineWatch>),
     features: kjk_game::scene_camera::SceneCameraFeatures,
     (mut warmed, mut drawing, mut substitutes): (
         ResMut<WarmedSet>,
@@ -1867,14 +1879,26 @@ fn show_when_compiled(
     (over, module): (Option<Res<OverCharactersList>>, Option<Res<WarmupModule>>),
     (mut foreseen, mut forecast): (Query<(Entity, &mut Foreseen)>, Option<ResMut<Forecast>>),
 ) {
-    let (Some(shapes), Some(compiled)) = (shapes, compiled) else {
+    let Some(shapes) = shapes else {
         return;
     };
-    drawing.settle(&mut commands, (&compiled, &watch), &mut warmed);
+    if drawing.drawn.is_empty() && substitutes.is_empty() && held.is_empty() && foreseen.is_empty()
+    {
+        return;
+    }
+    drawing.settle(&mut commands, &watch, &mut warmed);
     let camera_key = features.pipeline_key();
     let warm_camera = warmed.camera_key == Some(camera_key);
     let warm = |pair: &str| warm_camera && warmed.lines.contains(pair);
     substitutes.put_back(&mut materials.odyssey, warm);
+    // A pair that failed to compile for this camera key is not drawn
+    // again, and a material that waits for it keeps its substitute.
+    let failed: Vec<String> = if drawing.camera_key == Some(camera_key) {
+        drawing.failed.iter().cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let wanted = |pair: &String| !warm(pair) && !failed.contains(pair);
     // A material drawn as a substitute waits for its own pairs. A new
     // camera pipeline key, such as a switch of the lighting, makes them
     // new, and they are drawn again. The pairs a mesh on screen or a
@@ -1885,7 +1909,7 @@ fn show_when_compiled(
         &mut urgent,
         substitutes
             .waiting()
-            .filter(|pair| !warm(pair))
+            .filter(|&pair| wanted(pair))
             .cloned()
             .collect(),
     );
@@ -1927,7 +1951,7 @@ fn show_when_compiled(
             let own_lines: Vec<&String> = own.iter().flat_map(|mesh| &mesh.lines).collect();
             let (mine, extras): (Vec<String>, Vec<String>) = pairs
                 .into_iter()
-                .filter(|pair| !warm(pair))
+                .filter(wanted)
                 .partition(|pair| own_lines.contains(&pair));
             add_missing(&mut urgent, mine);
             add_missing(&mut later, extras);
@@ -1977,10 +2001,7 @@ fn show_when_compiled(
             remember_pairs(module, &pairs);
         }
         if !scene_warming {
-            add_missing(
-                &mut later,
-                pairs.into_iter().filter(|pair| !warm(pair)).collect(),
-            );
+            add_missing(&mut later, pairs.into_iter().filter(wanted).collect());
         }
         commands.entity(staging).try_despawn();
         if let Some(forecast) = forecast.as_deref_mut() {
@@ -2008,7 +2029,6 @@ fn show_when_compiled(
             )
         });
     }
-    drawing.frame = compiled.frames();
 }
 
 /// Draws in the background lane the pairs of the meshes that World
@@ -2241,16 +2261,33 @@ struct PrewarmInstallSeen(Option<Instant>);
 
 /// Aborts any in-flight pipeline warm-up or pre-warm when leaving a session
 /// in-process. Compiled pipelines in `WarmedSet` remain valid for the process
-/// and are preserved.
+/// and are preserved. The stand-ins drawn after a warm-up go too
+/// (`HeldStandIns`), and so do the materials drawn as substitutes and the
+/// forecast's read under way, with every pair the render world was asked
+/// about. A pipeline still being compiled for them in the background lane
+/// stays there (`lanes`).
 pub(crate) fn abort(world: &mut World) {
     world.remove_resource::<PrewarmQueue>();
     world.remove_resource::<WarmingUp>();
+    world.remove_resource::<Forecast>();
+    let mut stand_ins = Vec::new();
     if let Some(warmup) = world.remove_resource::<Warmup>() {
-        for entity in warmup.stand_ins {
-            if let Ok(entity) = world.get_entity_mut(entity) {
-                entity.despawn();
-            }
+        stand_ins.extend(warmup.stand_ins);
+    }
+    if let Some(mut drawing) = world.get_resource_mut::<HeldStandIns>() {
+        let drawing = std::mem::take(&mut *drawing);
+        stand_ins.extend(drawing.drawn.into_iter().flat_map(|drawn| drawn.stand_ins));
+    }
+    for entity in stand_ins {
+        if let Ok(entity) = world.get_entity_mut(entity) {
+            entity.despawn();
         }
+    }
+    if let Some(watch) = world.get_resource::<PipelineWatch>() {
+        watch.clear();
+    }
+    if let Some(mut substitutes) = world.get_resource_mut::<Substitutes>() {
+        substitutes.clear();
     }
     if let Some(compiled) = world.get_resource::<Compiled>() {
         compiled.note_warmed(false);
@@ -2598,47 +2635,66 @@ pub(crate) fn held_probe() -> Result<String, String> {
     Ok(seen.join("; "))
 }
 
-/// A stand-in's pair counts as compiled once the main pass pipeline of the
-/// stand-in is (`HeldStandIns::settle`), while another stand-in's pipeline
-/// still compiles. Only the stand-ins of the compiled pair go.
+/// A stand-in's pair counts as compiled once all the pipelines of the
+/// stand-in are (`HeldStandIns::settle`), while another stand-in's pipeline
+/// still compiles. A pair whose pipeline failed does not count. Its
+/// stand-in goes, and the pair is not drawn again. Only the stand-ins of
+/// the compiled and the failed pairs go.
 #[cfg(feature = "probes")]
 pub(crate) fn settle_probe() -> Result<String, String> {
     let mut world = World::new();
-    let quick = world.spawn_empty().id();
-    let slow = world.spawn_empty().id();
+    let [quick, slow, broken] = [(); 3].map(|()| world.spawn_empty().id());
     let watch = PipelineWatch::default();
-    watch.ask(&[quick, slow]);
-    watch.mark_compiled_for_probe(quick);
+    watch.ask(&[quick, slow, broken]);
+    watch.mark_for_probe(quick, Outcome::Compiled);
+    watch.mark_for_probe(broken, Outcome::Failed);
     let drawn = |pair: &str, stand_in: Entity| Drawn {
         pair: pair.into(),
         stand_ins: vec![stand_in],
         background: false,
     };
     let mut drawing = HeldStandIns {
-        drawn: vec![drawn("body", quick), drawn("head", slow)],
-        camera_key: None,
-        frame: 0,
+        drawn: vec![
+            drawn("body", quick),
+            drawn("head", slow),
+            drawn("eyes", broken),
+        ],
+        ..HeldStandIns::default()
     };
     let mut warmed = WarmedSet::default();
+    let mut queue = bevy::ecs::world::CommandQueue::default();
     {
-        let mut queue = bevy::ecs::world::CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &world);
-        drawing.settle(&mut commands, (&Compiled::default(), &watch), &mut warmed);
-        queue.apply(&mut world);
+        drawing.settle(&mut commands, &watch, &mut warmed);
     }
+    queue.apply(&mut world);
     let warm: Vec<&String> = warmed.lines.iter().collect();
     if warm != [&"body".to_string()] {
         return Err(format!(
             "the pairs counted as compiled are {warm:?}, not the body's"
         ));
     }
-    if world.get_entity(quick).is_ok() || world.get_entity(slow).is_err() {
-        return Err("the stand-ins that went are not the compiled pair's".into());
+    let gone = |entity: Entity| world.get_entity(entity).is_err();
+    if !gone(quick) || !gone(broken) || gone(slow) {
+        return Err("the stand-ins that went are not the compiled and the failed pairs'".into());
     }
-    if !drawing.drawing("head") || drawing.drawing("body") {
-        return Err("the head's pair is no longer drawn, or the body's still is".into());
+    if !drawing.drawing("head") || drawing.drawing("body") || drawing.drawing("eyes") {
+        return Err("the head's pair is no longer drawn, or another pair still is".into());
     }
-    Ok("the body's pair is compiled and its stand-in gone, the head's is still drawn".into())
+    {
+        let mut commands = Commands::new(&mut queue, &world);
+        drawing.draw(
+            &mut commands,
+            ("eyes".into(), false),
+            &watch,
+            |commands, _| vec![commands.spawn_empty().id()],
+        );
+    }
+    queue.apply(&mut world);
+    if drawing.drawing("eyes") {
+        return Err("the pair that failed to compile is drawn again".into());
+    }
+    Ok("the body's pair is compiled and its stand-in gone, the eyes' failed and is not drawn again, the head's is still drawn".into())
 }
 
 /// A creature shown after it waited (`show`) hangs under the scene's root,

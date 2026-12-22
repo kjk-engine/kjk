@@ -428,15 +428,19 @@ pub fn probes() -> sim::probe::Checks {
             crate::warmup::held_probe(),
         ),
         (
-            "a pair drawn by a stand-in counts as compiled once the stand-in's main pass pipeline is",
+            "a pair drawn by a stand-in counts as compiled once all the stand-in's pipelines are, and a failed one is not drawn again",
             crate::warmup::settle_probe(),
+        ),
+        (
+            "a stand-in waits for its prepass pipeline too, fails with a refused one, and is stuck only after 30 seconds",
+            crate::substitute::watch_probe(),
         ),
         (
             "a mesh made in play is drawn as the nearest substitute whose pipelines are compiled",
             crate::substitute::substitute_probe(),
         ),
         (
-            "a pipeline only background stand-ins draw with is created in the background lane",
+            "a pipeline only background stand-ins draw with is created in the background lane, and stays there while queued",
             crate::lanes::lane_probe(),
         ),
         (

@@ -18,9 +18,11 @@
 //!
 //! The material is changed in place, so every system that holds its
 //! handle keeps the handle. Stand-ins meanwhile compile the material's own
-//! pipelines (`warmup::show_when_compiled`). Once the main pass of each of
-//! them is compiled (`PipelineWatch`), the material gets back what the
-//! substitute replaced, and the mesh is drawn with its own pipelines.
+//! pipelines (`warmup::show_when_compiled`). Once the main pass and prepass
+//! pipelines of each of them are compiled (`PipelineWatch`), the material
+//! gets back what the substitute replaced, and the mesh is drawn with its
+//! own pipelines. A material whose own pipelines fail to compile keeps its
+//! substitute.
 //!
 //! A motion proxy (`motion_proxy`) follows its mesh's material. A
 //! substitute with a blended opaque surface is chosen only when its proxy's
@@ -30,31 +32,56 @@
 //! out of the prepass until its main pass can draw it (`prepass_wait`), so
 //! no part of it ever shows as the fog colour.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use bevy::pbr::SpecializedMaterialPipelineCache;
+use bevy::pbr::{SpecializedMaterialPipelineCache, SpecializedPrepassMaterialPipelineCache};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::render::render_resource::PipelineCache;
+use bevy::render::render_resource::{CachedPipelineState, CachedRenderPipelineId, PipelineCache};
 use bevy::render::sync_world::MainEntity;
-use bevy::render::view::ExtractedView;
+use bevy::render::view::{ExtractedView, ExtractedWindow, RetainedViewEntity};
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::shader::ShaderCacheError;
+use bevy::window::PrimaryWindow;
+use kjk_game::pipelines::Compiled;
 
 use crate::material::{OdysseyMaterial, Substitute};
 use crate::warmup::own_lines;
 
-/// Which of the meshes the main world asks about have their main pass
-/// pipelines compiled, in every view that draws them. The main world asks
-/// about the stand-ins that compile a creature's pairs, and the render
-/// world answers each frame (`report`).
+/// Which of the stand-ins the main world asks about have all their
+/// pipelines compiled, in every view that draws them, and which have a
+/// pipeline that failed to compile or is stuck. The main world asks about
+/// the stand-ins that compile a creature's pairs, and the render world
+/// answers each frame (`report`).
 #[derive(Resource, Clone, Default)]
-pub(crate) struct PipelineWatch(Arc<Mutex<Watched>>);
+pub(crate) struct PipelineWatch(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    /// Whether any stand-in is asked about. `report` does not lock
+    /// `watched` in a frame when none is.
+    asking: AtomicBool,
+    watched: Mutex<Watched>,
+}
 
 #[derive(Default)]
 struct Watched {
     asked: HashSet<Entity>,
     compiled: HashSet<Entity>,
+    failed: HashSet<Entity>,
+}
+
+/// What became of the pipelines of a pair's stand-ins (`PipelineWatch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Some of them are still compiling, or no view draws a stand-in yet.
+    Waiting,
+    /// All of them are compiled, the main pass and the prepass ones.
+    Compiled,
+    /// One of them failed to compile, or it was stuck (`STUCK`).
+    Failed,
 }
 
 impl PipelineWatch {
@@ -70,11 +97,22 @@ impl PipelineWatch {
     }
 
     fn lock(&self) -> MutexGuard<'_, Watched> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_asking(&self, watched: &Watched) {
+        self.0
+            .asking
+            .store(!watched.asked.is_empty(), Ordering::Relaxed);
     }
 
     pub(crate) fn ask(&self, entities: &[Entity]) {
-        self.lock().asked.extend(entities.iter().copied());
+        let mut watched = self.lock();
+        watched.asked.extend(entities.iter().copied());
+        self.note_asking(&watched);
     }
 
     pub(crate) fn forget(&self, entities: &[Entity]) {
@@ -82,51 +120,265 @@ impl PipelineWatch {
         for entity in entities {
             watched.asked.remove(entity);
             watched.compiled.remove(entity);
+            watched.failed.remove(entity);
+        }
+        self.note_asking(&watched);
+    }
+
+    /// Forgets every stand-in, as when a session ends (`warmup::abort`).
+    pub(crate) fn clear(&self) {
+        let mut watched = self.lock();
+        *watched = Watched::default();
+        self.note_asking(&watched);
+    }
+
+    /// What became of the pipelines of all of `entities`.
+    pub(crate) fn outcome(&self, entities: &[Entity]) -> Outcome {
+        let watched = self.lock();
+        if entities
+            .iter()
+            .any(|entity| watched.failed.contains(entity))
+        {
+            Outcome::Failed
+        } else if entities
+            .iter()
+            .all(|entity| watched.compiled.contains(entity))
+        {
+            Outcome::Compiled
+        } else {
+            Outcome::Waiting
         }
     }
 
-    /// Whether the main pass pipelines of all of `entities` are compiled.
-    pub(crate) fn compiled(&self, entities: &[Entity]) -> bool {
-        let watched = self.lock();
-        entities
-            .iter()
-            .all(|entity| watched.compiled.contains(entity))
-    }
-
-    /// Marks `entity` compiled, as the render world would.
+    /// Marks `entity` as the render world would.
     #[cfg(feature = "probes")]
-    pub(crate) fn mark_compiled_for_probe(&self, entity: Entity) {
-        self.lock().compiled.insert(entity);
+    pub(crate) fn mark_for_probe(&self, entity: Entity, outcome: Outcome) {
+        let mut watched = self.lock();
+        let marked = match outcome {
+            Outcome::Waiting => return,
+            Outcome::Compiled => &mut watched.compiled,
+            Outcome::Failed => &mut watched.failed,
+        };
+        marked.insert(entity);
     }
 }
 
-/// Marks each mesh asked about whose main pass pipeline is compiled in
-/// every view that has one for it. A mesh no view has a pipeline for yet
-/// is not marked.
+/// How long the stand-ins wait while no pipeline at all gets compiled,
+/// outside the time the window is minimized, before a stand-in with a
+/// pipeline still compiling counts as stuck. It is the time after which
+/// the game counts a compiling pipeline as stuck too
+/// (`pipelines::STUCK_COMPILING`). A pipeline that compiles for long while
+/// others are compiled meanwhile, as on a cold driver cache, is not stuck.
+const STUCK: Duration = Duration::from_secs(30);
+
+/// Where a pipeline is on its way to being compiled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// It waits in the queue for its turn, as a pipeline of the background
+    /// lane does while urgent ones start (`lanes`).
+    Queued,
+    /// It is being compiled, or its shader is still loading.
+    Compiling,
+    Ready,
+    /// It failed to compile.
+    Failed,
+}
+
+/// The stage of a pipeline in `state`. Bevy tries a pipeline whose shader
+/// is not loaded yet again, and so does kjk one whose link an edit
+/// overtook, so those errors count as compiling.
+fn stage(state: &CachedPipelineState) -> Stage {
+    match state {
+        CachedPipelineState::Queued => Stage::Queued,
+        CachedPipelineState::Creating(_)
+        | CachedPipelineState::Err(
+            ShaderCacheError::ShaderNotLoaded(_)
+            | ShaderCacheError::ShaderImportNotYetAvailable
+            | ShaderCacheError::LinkOvertaken,
+        ) => Stage::Compiling,
+        CachedPipelineState::Ok(_) => Stage::Ready,
+        CachedPipelineState::Err(_) => Stage::Failed,
+    }
+}
+
+/// Where a stand-in is, from the stages of its pipelines in every view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    /// No view draws it yet, or one of its pipelines is compiling.
+    Compiling,
+    /// Its pipelines that are not ready wait in the queue for their turn.
+    Queued,
+    Ready,
+    Failed,
+}
+
+fn progress(stages: impl IntoIterator<Item = Stage>) -> Progress {
+    let (mut any, mut compiling, mut queued) = (false, false, false);
+    for stage in stages {
+        any = true;
+        match stage {
+            Stage::Failed => return Progress::Failed,
+            Stage::Compiling => compiling = true,
+            Stage::Queued => queued = true,
+            Stage::Ready => {}
+        }
+    }
+    if !any || compiling {
+        Progress::Compiling
+    } else if queued {
+        Progress::Queued
+    } else {
+        Progress::Ready
+    }
+}
+
+/// The main pass and prepass pipelines that `views` draw `entity` with. A
+/// motion proxy's main pass draws nothing, and its prepass pipeline is the
+/// one that writes its depth and motion (`OdysseyMaterial::motion_only`),
+/// so both count. A blended surface has no prepass pipeline.
+fn pipelines_of<'a>(
+    entity: MainEntity,
+    views: &'a [RetainedViewEntity],
+    (main, prepass): (
+        Option<&'a SpecializedMaterialPipelineCache>,
+        Option<&'a SpecializedPrepassMaterialPipelineCache>,
+    ),
+) -> impl Iterator<Item = CachedRenderPipelineId> + 'a {
+    views.iter().flat_map(move |view| {
+        let main = main.and_then(|main| main.get(view)?.get(&entity).copied());
+        let prepass =
+            prepass.and_then(|prepass| prepass.get(view)?.get(&entity).map(|&(_, id, _)| id));
+        main.into_iter().chain(prepass)
+    })
+}
+
+/// The time the stand-ins have waited while no pipeline got compiled
+/// (`STUCK`), and what tells that one did: the count of compiled urgent
+/// pipelines (`Compiled::ready`), and the stand-ins' pipelines not ready
+/// the frame before.
+#[derive(Default)]
+struct Stall {
+    waited: Duration,
+    last: Option<Instant>,
+    ready: usize,
+    pending: HashSet<CachedRenderPipelineId>,
+}
+
+impl Stall {
+    /// Adds `elapsed` to the time waited, unless the window is minimized,
+    /// or starts it again when a pipeline got compiled (`compiled`).
+    /// Returns whether the stand-ins have waited `STUCK` or longer.
+    fn wait(&mut self, elapsed: Duration, compiled: bool, minimized: bool) -> bool {
+        if compiled {
+            self.waited = Duration::ZERO;
+        } else if !minimized {
+            self.waited += elapsed;
+        }
+        self.waited >= STUCK
+    }
+}
+
+impl Watched {
+    /// Marks each stand-in asked about whose pipelines (`pipelines`) are
+    /// all compiled, and each with a pipeline that failed. A stand-in with
+    /// a pipeline still compiling counts as failed when the stand-ins are
+    /// `stuck`. Returns the stand-ins' pipelines not ready yet.
+    fn answer<I: Iterator<Item = CachedRenderPipelineId>>(
+        &mut self,
+        pipelines: impl Fn(MainEntity) -> I,
+        stage_of: impl Fn(CachedRenderPipelineId) -> Stage,
+        stuck: bool,
+    ) -> HashSet<CachedRenderPipelineId> {
+        let Watched {
+            asked,
+            compiled,
+            failed,
+        } = self;
+        let mut pending = HashSet::new();
+        for &entity in asked.iter() {
+            if compiled.contains(&entity) || failed.contains(&entity) {
+                continue;
+            }
+            let ids: Vec<CachedRenderPipelineId> = pipelines(MainEntity::from(entity)).collect();
+            let stages: Vec<Stage> = ids.iter().map(|&id| stage_of(id)).collect();
+            match progress(stages.iter().copied()) {
+                Progress::Ready => {
+                    compiled.insert(entity);
+                }
+                Progress::Failed => {
+                    warn!(
+                        target: "pipelines",
+                        "a stand-in's pipeline failed to compile, so its pair does not count as compiled"
+                    );
+                    failed.insert(entity);
+                }
+                Progress::Compiling if stuck => {
+                    warn!(
+                        target: "pipelines",
+                        "a stand-in's pipeline is stuck, so its pair does not count as compiled"
+                    );
+                    failed.insert(entity);
+                }
+                Progress::Compiling | Progress::Queued => pending.extend(
+                    ids.iter()
+                        .zip(&stages)
+                        .filter(|&(_, &stage)| stage != Stage::Ready)
+                        .map(|(&id, _)| id),
+                ),
+            }
+        }
+        pending
+    }
+}
+
+/// Marks each stand-in asked about whose main pass and prepass pipelines
+/// are compiled in every view that has one for it, and each with a
+/// pipeline that failed or is stuck (`STUCK`). A stand-in no view has a
+/// pipeline for yet is not marked.
+#[allow(clippy::type_complexity)]
 fn report(
     watch: Res<PipelineWatch>,
     views: Query<&ExtractedView>,
-    main: Option<Res<SpecializedMaterialPipelineCache>>,
-    cache: Res<PipelineCache>,
+    (main, prepass): (
+        Option<Res<SpecializedMaterialPipelineCache>>,
+        Option<Res<SpecializedPrepassMaterialPipelineCache>>,
+    ),
+    (cache, compiled): (Res<PipelineCache>, Option<Res<Compiled>>),
+    windows: Query<&ExtractedWindow, With<PrimaryWindow>>,
+    (mut stall, mut retained): (Local<Stall>, Local<Vec<RetainedViewEntity>>),
 ) {
-    let Some(main) = main else {
+    let now = Instant::now();
+    let elapsed = stall
+        .last
+        .replace(now)
+        .map_or(Duration::ZERO, |then| now - then);
+    if !watch.0.asking.load(Ordering::Relaxed) {
+        stall.waited = Duration::ZERO;
+        stall.pending.clear();
         return;
-    };
-    let mut watched = watch.lock();
-    let Watched { asked, compiled } = &mut *watched;
-    for &entity in asked.iter() {
-        if compiled.contains(&entity) {
-            continue;
-        }
-        let key = MainEntity::from(entity);
-        let mut pipelines = views
+    }
+    let ready = compiled.as_deref().map_or(0, Compiled::ready);
+    let got_compiled = ready != stall.ready
+        || stall
+            .pending
             .iter()
-            .filter_map(|view| main.get(&view.retained_view_entity)?.get(&key).copied())
-            .peekable();
-        if pipelines.peek().is_some() && pipelines.all(|id| cache.get_render_pipeline(id).is_some())
-        {
-            compiled.insert(entity);
-        }
+            .any(|&id| stage(cache.get_render_pipeline_state(id)) == Stage::Ready);
+    stall.ready = ready;
+    let minimized = windows
+        .iter()
+        .any(|window| window.physical_width == 0 || window.physical_height == 0);
+    let stuck = stall.wait(elapsed, got_compiled, minimized);
+    retained.clear();
+    retained.extend(views.iter().map(|view| view.retained_view_entity));
+    let caches = (main.as_deref(), prepass.as_deref());
+    let mut watched = watch.lock();
+    stall.pending = watched.answer(
+        |entity| pipelines_of(entity, &retained, caches),
+        |id| stage(cache.get_render_pipeline_state(id)),
+        stuck,
+    );
+    if stuck {
+        stall.waited = Duration::ZERO;
     }
 }
 
@@ -222,6 +474,16 @@ impl Substitutes {
     /// The pairs the materials drawn as substitutes wait for.
     pub(crate) fn waiting(&self) -> impl Iterator<Item = &String> {
         self.0.values().flat_map(|substituted| &substituted.lines)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Forgets every material drawn as a substitute, as when a session ends
+    /// (`warmup::abort`). The session's materials go with its scene.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -461,4 +723,108 @@ pub(crate) fn wet_plain_probe() -> Result<String, String> {
         ));
     }
     Ok("the plain substitute of a wet head keeps the weather and is dry".into())
+}
+
+/// A stand-in counts as compiled only once its prepass pipeline is
+/// compiled too, as a motion proxy's must be, whose main pass draws
+/// nothing (`pipelines_of`). A blended stand-in has no prepass pipeline. A
+/// stand-in with a pipeline that failed counts as failed, and one whose
+/// shader is still loading waits. The stand-ins count as stuck only after
+/// 30 seconds without any pipeline compiled, and the time the window is
+/// minimized does not count.
+#[cfg(feature = "probes")]
+pub(crate) fn watch_probe() -> Result<String, String> {
+    use bevy::pbr::{
+        SpecializedMaterialViewPipelineCache, SpecializedPrepassMaterialViewPipelineCache,
+    };
+    use bevy::render::render_phase::DrawFunctionId;
+
+    let entity = |n: u32| Entity::from_raw_u32(n).ok_or(format!("entity {n}"));
+    let [proxy, body, camera] = [entity(1)?, entity(2)?, entity(3)?];
+    let id = CachedRenderPipelineId::new;
+    let view = RetainedViewEntity::new(MainEntity::from(camera), None, 0);
+    let mut main = SpecializedMaterialPipelineCache::default();
+    let mut main_view = SpecializedMaterialViewPipelineCache::default();
+    main_view.insert(MainEntity::from(proxy), id(1));
+    main_view.insert(MainEntity::from(body), id(3));
+    main.insert(view, main_view);
+    let mut prepass = SpecializedPrepassMaterialPipelineCache::default();
+    let mut prepass_view = SpecializedPrepassMaterialViewPipelineCache::default();
+    prepass_view.insert(
+        MainEntity::from(proxy),
+        (Default::default(), id(2), DrawFunctionId(0)),
+    );
+    prepass.insert(view, prepass_view);
+    let views = [view];
+    let caches = (Some(&main), Some(&prepass));
+    let answer = |watched: &mut Watched, stages: &HashMap<CachedRenderPipelineId, Stage>| {
+        watched.answer(
+            |entity| pipelines_of(entity, &views, caches),
+            |pipeline| stages.get(&pipeline).copied().unwrap_or(Stage::Queued),
+            false,
+        )
+    };
+    let mut watched = Watched::default();
+    watched.asked.extend([proxy, body]);
+    let mut stages: HashMap<CachedRenderPipelineId, Stage> = [
+        (id(1), Stage::Ready),
+        (id(2), Stage::Compiling),
+        (id(3), Stage::Ready),
+    ]
+    .into_iter()
+    .collect();
+    let pending = answer(&mut watched, &stages);
+    if watched.compiled.contains(&proxy) || !watched.compiled.contains(&body) {
+        return Err(
+            "the motion proxy counts as compiled while its prepass pipeline compiles, or the blended body does not count".into(),
+        );
+    }
+    if !pending.contains(&id(2)) {
+        return Err("the proxy's prepass pipeline is not among the pipelines waited for".into());
+    }
+    let loading = [
+        ShaderCacheError::LinkOvertaken,
+        ShaderCacheError::ShaderImportNotYetAvailable,
+    ];
+    if loading
+        .into_iter()
+        .any(|error| stage(&CachedPipelineState::Err(error)) != Stage::Compiling)
+        || stage(&CachedPipelineState::Queued) != Stage::Queued
+    {
+        return Err("a pipeline tried again or queued has the wrong stage".into());
+    }
+    let refused = CachedPipelineState::Err(ShaderCacheError::CreatePipeline("refused".into()));
+    stages.insert(id(2), stage(&refused));
+    answer(&mut watched, &stages);
+    if !watched.failed.contains(&proxy) || watched.compiled.contains(&proxy) {
+        return Err(
+            "the proxy whose prepass pipeline the driver refused does not count as failed".into(),
+        );
+    }
+    let second = Duration::from_secs;
+    let mut stall = Stall::default();
+    let waits = [
+        (
+            "a minute minimized",
+            stall.wait(second(60), false, true),
+            false,
+        ),
+        ("20 seconds", stall.wait(second(20), false, false), false),
+        (
+            "20 seconds with a pipeline compiled",
+            stall.wait(second(20), true, false),
+            false,
+        ),
+        (
+            "31 seconds more",
+            stall.wait(second(31), false, false),
+            true,
+        ),
+    ];
+    for (what, stuck, want) in waits {
+        if stuck != want {
+            return Err(format!("after {what}, stuck is {stuck}, not {want}"));
+        }
+    }
+    Ok("the proxy waits for its prepass pipeline and fails with it, the blended body counts as compiled, and the stand-ins are stuck only after 30 seconds without a pipeline compiled".into())
 }
