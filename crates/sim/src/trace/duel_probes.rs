@@ -1055,6 +1055,107 @@ fn kicked() -> Result<String, String> {
     )
 }
 
+/// Seat 0, a `kind` fighter under the Advanced rules, holds block, kicks
+/// (its Stamina full) with block still held (the pad's kick through the block, LB kept
+/// down), and keeps block held after: it kicks, holds no block while the
+/// kick plays, and holds the block again once the kick is over, with no
+/// new press of block.
+fn kick_while_blocking(kind: &str) -> Result<String, String> {
+    use crate::motion::anim::is_kick;
+    // The Stamina full as the kick starts: a held block drains it, and a
+    // kick needs 40 (`meter::can_kick`).
+    let ticks = play(&duel_of(
+        "advanced",
+        [kind, "medium"],
+        "",
+        &format!(
+            "tick 150 h0=block\nduel 0 points={}\ntick 1 h0=block+kick\ntick 300 h0=block",
+            rules::duel::meters::POINTS_MAX
+        ),
+    ))?;
+    let kicking: Vec<bool> = ticks
+        .iter()
+        .map(|tick| {
+            tick.own(Seat(0))
+                .and_then(|entity| entity.player)
+                .is_some_and(|ps| is_kick(ps.legs.anim) || is_kick(ps.torso.anim))
+        })
+        .collect();
+    let blocking: Vec<bool> = ticks
+        .iter()
+        .map(|tick| {
+            tick.own(Seat(0))
+                .and_then(|entity| entity.fighter)
+                .is_some_and(|f| f.saber.duel.block_held)
+        })
+        .collect();
+    let first = kicking.iter().position(|on| *on);
+    let last = kicking.iter().rposition(|on| *on);
+    let before = first.is_some_and(|at| at > 0 && blocking[at - 1]);
+    let during = first
+        .zip(last)
+        .is_some_and(|(from, to)| (from..=to).all(|at| !blocking[at]));
+    let back = last.and_then(|to| blocking[to + 1..].iter().position(|on| *on));
+    let kept = blocking.last().copied().unwrap_or(false);
+    check(
+        before && during && back.is_some() && kept,
+        format!(
+            "{kind}: blocking before the kick {before}; kick ticks {first:?} to {last:?}, no \
+             block while it plays {during}; block back {back:?} ticks after it, still held at \
+             the end {kept}"
+        ),
+    )
+}
+
+/// Seat 0, a `medium` saber fighter under the Advanced rules, holds block
+/// and casts Force Push (`spells.2da` row 23) from the bar, as a pad's LB
+/// chord does now that no LB chord lets go of the block, with block still
+/// held (`kept`) or let go with the cast (not `kept`). Kept, it holds no
+/// block while its hand is out for the power and holds it again once that
+/// is over, with no new press of block. Let go, it never blocks again.
+fn power_while_blocking(kept: bool) -> Result<String, String> {
+    let after = if kept { " h0=block" } else { "" };
+    let ticks = play(&duel_of(
+        "advanced",
+        ["medium powers=23", "medium"],
+        "module 10",
+        &format!("tick 150 h0=block\ntick 1 h0=block b0=force p0=23\ntick 300{after}"),
+    ))?;
+    let fighter = fighters(&ticks, 0);
+    let fp = (
+        fighter.first().ok_or("no ticks")?.fp,
+        fighter.last().ok_or("no ticks")?.fp,
+    );
+    let blocking: Vec<bool> = fighter.iter().map(|f| f.saber.duel.block_held).collect();
+    let cast = fp.1 < fp.0;
+    let before = blocking.iter().take(150).any(|on| *on);
+    let dropped = blocking
+        .iter()
+        .skip(150)
+        .position(|on| !on)
+        .map(|at| at + 150);
+    let back = dropped.and_then(|from| {
+        blocking[from..]
+            .iter()
+            .position(|on| *on)
+            .map(|at| at + from)
+    });
+    let kept_at_end = blocking.last().copied().unwrap_or(false);
+    let ok = if kept {
+        cast && before && dropped.is_some() && back.is_some() && kept_at_end
+    } else {
+        cast && before && back.is_none() && !kept_at_end
+    };
+    check(
+        ok,
+        format!(
+            "block {} through the cast: Force {fp:?}, blocking before {before}; no block from \
+             tick {dropped:?}, back at {back:?}, held at the end {kept_at_end}",
+            if kept { "kept" } else { "let go" }
+        ),
+    )
+}
+
 /// How many hundredths of a hit point seat 1 (400 points at first) loses to one forward kick of
 /// seat 0, a bare-handed fighter with `kicker`'s scenario keys, under the
 /// Advanced rules.
@@ -2392,6 +2493,13 @@ pub fn probes() -> Checks {
         ("led_companion_blocks", led_companion_blocks()),
         ("led_companion_keeps_style", led_companion_keeps_style()),
         ("kick_floors", kicked()),
+        ("kick_while_blocking", kick_while_blocking("medium")),
+        (
+            "kick_while_blocking_vibroblade",
+            kick_while_blocking("vibroblade"),
+        ),
+        ("power_while_blocking", power_while_blocking(true)),
+        ("power_then_block_let_go", power_while_blocking(false)),
         ("split_kick_slowed", split_kick_slowed()),
         (
             "unarmed_kick_adds_strength_and_feat",

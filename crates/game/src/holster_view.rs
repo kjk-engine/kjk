@@ -155,6 +155,19 @@ enum Asked {
 }
 
 impl Key {
+    /// A press that is a hold already (a held pad chord's,
+    /// `pad::Actions::holster_hold`): with the weapon out, the next step puts
+    /// it away, however soon the key is let go. With it away, the press
+    /// draws it as any press does.
+    fn held_press(&mut self, away: bool) {
+        if !away && self.down_s.is_none() {
+            *self = Key {
+                down_s: Some(HOLD_S),
+                done: false,
+            };
+        }
+    }
+
     /// Steps the key by `dt` seconds. `pressed` is a press this frame,
     /// `down` whether the key is down now, and `away` whether the weapon is
     /// put away now.
@@ -295,6 +308,12 @@ fn holster(
             low.key = self::Key::default();
         } else {
             let keys = (actions.pressed(Key::Holster), actions.held(Key::Holster));
+            // A press from a held pad chord is a hold already
+            // (`Actions::holster_hold`): with the weapon out, it puts it away
+            // this frame. With it away, the press draws it, as any does.
+            if actions.holster_hold {
+                low.key.held_press(away);
+            }
             match low.key.step(keys, away, time.delta_secs()) {
                 Some(Asked::Holster) => {
                     info!(target: "weapons", "holster");
@@ -375,6 +394,17 @@ pub fn probes() -> sim::probe::Checks {
     let draw_low = run(&frames(40), true);
     // A press let go in the same frame is a tap too.
     let quick = run(&[(true, false)], false);
+    // A held chord's press puts the weapon away at once, let go the next
+    // frame; with the weapon away it draws.
+    let chord = |away: bool| {
+        let mut key = Key::default();
+        key.held_press(away);
+        [press, up]
+            .iter()
+            .filter_map(|&keys| key.step(keys, away, dt))
+            .collect::<Vec<_>>()
+    };
+    let (chord_out, chord_away) = (chord(false), chord(true));
     // What a tap does with the player's low ready on, with the gun lowered
     // by itself, and with neither: the low ready after it, and whether it
     // raised the weapon.
@@ -388,6 +418,8 @@ pub fn probes() -> sim::probe::Checks {
         && draw == [Asked::DrawLow]
         && draw_low == [Asked::DrawLow]
         && quick == [Asked::Toggle]
+        && chord_out == [Asked::Holster]
+        && chord_away == [Asked::DrawLow]
         && taps == [(false, true), (false, true), (true, false)];
     vec![(
         "holster key",
@@ -396,7 +428,8 @@ pub fn probes() -> sim::probe::Checks {
             format!(
                 "a tap {tap:?}; a hold of {HOLD_S} s {hold:?}; with the weapon away a tap \
                  {draw:?} and a hold {draw_low:?}; a press let go at once {quick:?}; a tap \
-                 in the low ready, lowered by itself and up {taps:?}"
+                 in the low ready, lowered by itself and up {taps:?}; a held chord's press with the \
+                 weapon out {chord_out:?} and away {chord_away:?}"
             ),
         ),
     )]

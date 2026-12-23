@@ -14,6 +14,8 @@ use crate::layout_files::Tokens;
 use crate::paint::{ControlState, Painter};
 
 pub mod datapad;
+pub mod pad_diagram;
+pub mod pad_shapes;
 pub(crate) mod radial_wheel;
 mod scroll;
 pub mod slider;
@@ -103,8 +105,9 @@ pub struct Opt {
 }
 
 /// Every component, by name.
-pub const ALL: [&dyn Component; 5] = [
+pub const ALL: [&dyn Component; 6] = [
     &datapad::Datapad,
+    &pad_diagram::PadDiagram,
     &radial_wheel::RadialWheel,
     &scroll::Scroll,
     &slider::Slider,

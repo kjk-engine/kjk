@@ -27,8 +27,12 @@
 //! angle turned, and it stops at the arc's first and last items.
 //!
 //! The mouse wheel also steps through the arc. On a controller, RB held is
-//! the wheel's key, LB steps on by one item, and nothing steps back. With no arc open and more
-//! than 28 entries, the same steps turn the ring by one entry.
+//! the wheel's key, and Previous power and Next power (the D-pad's up and
+//! down by default, and LB and LT, `pad::WHEEL_ONLY`, `pad::PAD_MORE`) step
+//! back and on by one item, and the wheel's own Previous and Next
+//! interaction (its left and right) swap the target's interaction. LB
+//! blocks there only where none of those is bound to it. With no arc open and
+//! more than 28 entries, the same steps turn the ring by one entry.
 //!
 //! The pointer starts at the wheel's centre, and a small dot shows where it
 //! is. While the pointer is in the centre (closer than
@@ -68,10 +72,11 @@ use ui::screens::wheel::{
 };
 
 use kjk_game::hud_api::{
-    ActionWheelState, Actions, ActiveModeCapabilities, ActiveRules, BarUse, BarUsed,
+    ActionWheelState, Actions, ActiveModeCapabilities, ActiveRules, BarUse, BarUsed, GunMode,
     KeyAction as Key, MouseFeel, MovieShowing as Showing, Outgoing, OwnSeat, PadMap, PadSampled,
     Picked, PresentedSnapshot, ReplyInput, SceneSwap, Targeted, Ui, UiStepped,
-    WheelReleased as Released, body_sheet, item_icon, wheel_badges, wheel_turned,
+    WheelReleased as Released, body_sheet, item_icon, map_now, wheel_badges, wheel_badges_held,
+    wheel_turned,
 };
 
 use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry, bar_icon, bar_name, laid_kit};
@@ -98,6 +103,10 @@ const PICK_WAIT: f32 = 0.5;
 /// pad's own dead middle) leaves the pointer in the wheel's centre, where
 /// nothing is highlighted.
 pub const STICK_CENTRE: f32 = 0.3;
+/// How long after the wheel's Next character a change of the body played
+/// keeps the wheel open (seconds): the game takes the lead a few frames
+/// later (`Wheel::led`).
+const LED_WAIT: f32 = 1.0;
 
 /// The wheel's state, from frame to frame.
 #[derive(Resource, Debug, Default)]
@@ -121,8 +130,8 @@ pub struct Wheel {
     /// The right stick set the pointer last.
     by_stick: bool,
     /// Where the right stick's turns along the arc count from. It is the
-    /// pointer's bearing when the stick reached the arc, or when LB last
-    /// stepped (degrees), and the arc item chosen then. None while the
+    /// pointer's bearing when the stick reached the arc, or when a step
+    /// (`Frame::steps`) last moved it (degrees), and the arc item chosen then. None while the
     /// pointer is out of the arc or the mouse moved it last.
     anchor: Option<(f32, usize)>,
     /// How long the right stick has rested in its middle (seconds).
@@ -134,6 +143,19 @@ pub struct Wheel {
     queue: VecDeque<Due>,
     /// What a run's commands do with the wheel (`script`).
     scripted: Scripted,
+    /// How many times its steps (`Frame::steps`: the D-pad, LB and LT on a
+    /// controller) have landed the highlight on a power it was not on: the
+    /// pad's tick follows it (`pad::WHEEL_STEPPED`).
+    pub landed: u32,
+    /// Seconds left in which the body the seat plays may change with the
+    /// wheel kept open: the wheel's Next character (`pad::WHEEL_ONLY`) asked
+    /// to lead through the next party member, and the change comes a few
+    /// frames later, once the game has taken it. Any other change of body
+    /// (a click on a portrait, a death) closes the wheel as before.
+    pub(crate) led: f32,
+    /// The power each body last used from the wheel, which the wheel
+    /// highlights as it opens on that body after Next character.
+    last: Vec<(SimId, Content)>,
 }
 
 /// What a run's commands do with the wheel. A headless run reads no
@@ -159,13 +181,17 @@ pub struct Frame<'a> {
     pub mouse: Vec2,
     /// The right stick, rested, from 0 to 1 each way (y up).
     pub stick: Vec2,
-    /// The mouse wheel's notches and LB's presses. A step on is positive.
+    /// The mouse wheel's notches and the presses of Previous and Next power
+    /// (`pad::Actions::wheel_step`). A step on is positive.
     pub steps: i32,
     /// For each list entry, how many items its arc has and which of them
     /// the character uses now. An entry with no arc has (0, 0).
     pub arcs: &'a [(usize, usize)],
     /// Each list entry's group (`sim::combat::bar::Group`).
     pub groups: &'a [u8],
+    /// The list entry the body last used from the wheel (`Wheel::last`),
+    /// where it is in the list.
+    pub start: Option<usize>,
     /// Seconds of real time since the last frame.
     pub seconds: f32,
 }
@@ -297,6 +323,23 @@ impl Wheel {
         if blocked {
             self.queue.clear();
         }
+        let led = self.led > 0.0;
+        self.led = (self.led - frame.seconds).max(0.0);
+        if self.open && !blocked && frame.held && led && alive != self.body {
+            // Next character: the wheel stays open on the new body's powers,
+            // on the one it last used, as a step lands.
+            *self = Wheel {
+                open: true,
+                body: alive,
+                queue: std::mem::take(&mut self.queue),
+                scripted: std::mem::take(&mut self.scripted),
+                landed: self.landed.wrapping_add(1),
+                last: std::mem::take(&mut self.last),
+                ..Wheel::default()
+            };
+            self.land_on(frame);
+            return None;
+        }
         if self.open && (blocked || alive != self.body) {
             self.open = false;
             self.cancelled = frame.held;
@@ -316,6 +359,8 @@ impl Wheel {
                 body: alive,
                 queue: std::mem::take(&mut self.queue),
                 scripted: std::mem::take(&mut self.scripted),
+                landed: self.landed,
+                last: std::mem::take(&mut self.last),
                 ..Wheel::default()
             };
         }
@@ -323,6 +368,27 @@ impl Wheel {
             self.steer(frame);
         }
         None
+    }
+
+    /// Highlights the entry the body last used (`Frame::start`), the pointer
+    /// on it as a step puts it, so that it stays until the mouse or the
+    /// stick moves. Nothing is highlighted where it used none.
+    fn land_on(&mut self, frame: &Frame) {
+        let entries = frame.arcs.len();
+        let Some(at) = frame.start.filter(|at| *at < entries) else {
+            return;
+        };
+        if entries > RING_SHOWN {
+            self.first = at;
+        }
+        let ring = Ring::shown(&frame.groups[..entries.min(frame.groups.len())], self.first);
+        let Some(angle) = ring_slot(at, self.first, entries).and_then(|slot| ring.angles.get(slot))
+        else {
+            return;
+        };
+        let angle = angle.to_radians();
+        self.pointer = Vec2::new(angle.sin(), angle.cos()) * ring.radius;
+        self.highlight(Some(at), frame.arcs);
     }
 
     /// How many items the highlighted entry's arc has.
@@ -420,6 +486,7 @@ impl Wheel {
         if frame.steps == 0 {
             return;
         }
+        let was = (self.at, self.arc_at);
         if let Some(at) = self.arc_at.filter(|_| items >= 2) {
             let at = (at as i32 + frame.steps).rem_euclid(items as i32) as usize;
             self.arc_at = Some(at);
@@ -431,6 +498,22 @@ impl Wheel {
             self.first = (self.first as i32 + frame.steps).rem_euclid(entries as i32) as usize;
             let picked = slot.map(|slot| (self.first + slot) % entries);
             self.highlight(picked, frame.arcs);
+        } else if !ring.angles.is_empty() {
+            // A ring that shows every entry: the steps move the highlight
+            // round it, Next power clockwise, from the top where none is
+            // highlighted, and the pointer to the entry stepped to, on the
+            // ring, so that it keeps it until the mouse or the stick moves.
+            let shown = ring.angles.len() as i32;
+            let from = slot.map_or(i32::from(frame.steps < 0) - 1, |slot| slot as i32);
+            let to = (from + frame.steps).rem_euclid(shown) as usize;
+            let angle = ring.angles[to].to_radians();
+            self.pointer = Vec2::new(angle.sin(), angle.cos()) * ring.radius;
+            self.by_stick = false;
+            self.anchor = None;
+            self.highlight(Some((self.first + to) % entries), frame.arcs);
+        }
+        if (self.at, self.arc_at) != was {
+            self.landed = self.landed.wrapping_add(1);
         }
     }
 }
@@ -780,6 +863,7 @@ pub(crate) fn steer(
     let sync = |wheel: &Wheel, state: &mut Option<ResMut<ActionWheelState>>| {
         if let Some(state) = state.as_deref_mut() {
             state.open = wheel.open;
+            state.landed = wheel.landed;
         }
     };
     if mode_caps
@@ -843,6 +927,24 @@ pub(crate) fn steer(
             .as_ref()
             .map_or(0, |actions| i32::from(actions.wheel_step))
         + std::mem::take(&mut wheel.scripted.steps);
+    // The wheel's Next character asks to lead through the next member
+    // (`leader_view`), and the wheel stays open on them once the game has
+    // taken it (`Wheel::led`).
+    if wheel.open
+        && actions
+            .as_ref()
+            .is_some_and(|actions| actions.pressed(Key::WheelNextCharacter))
+    {
+        wheel.led = LED_WAIT;
+    }
+    let start = body.and_then(|(id, _)| {
+        let (_, used) = wheel.last.iter().find(|(body, _)| *body == id)?;
+        listed
+            .as_ref()?
+            .list
+            .iter()
+            .position(|content| content == used)
+    });
     let frame = Frame {
         held,
         screen: ui.is_some_and(|ui| ui.stack.is_open()),
@@ -854,6 +956,7 @@ pub(crate) fn steer(
         steps,
         arcs: &arcs,
         groups: &groups,
+        start,
         seconds: time.delta_secs(),
     };
     if !wheel.open {
@@ -868,6 +971,10 @@ pub(crate) fn steer(
         return;
     };
     let foe = crate::bar_view::foe(targeted.as_deref(), snapshot);
+    if let (Some((id, _)), Some((content, _))) = (body, listed.release(release)) {
+        wheel.last.retain(|(body, _)| *body != id);
+        wheel.last.push((id, content));
+    }
     let due = with_bar(snapshot, own.0, &swap.level, |means, rules| {
         let (content, pick) = listed.release(release)?;
         let target = crate::bar_view::cast_target(rules, content, foe, means.me.0);
@@ -1039,9 +1146,10 @@ pub(crate) fn show(
         Option<Res<SceneSwap>>,
         Option<Res<Picking>>,
     ),
-    (actions, pad_map, mut facts, active): (
+    (actions, pad_map, gun, mut facts, active): (
         Option<Res<Actions>>,
         Option<Res<PadMap>>,
+        Option<Res<GunMode>>,
         ResMut<console::DumpFacts>,
         Option<Res<ActiveRules>>,
     ),
@@ -1081,6 +1189,9 @@ pub(crate) fn show(
         let listed = Listed::new(snapshot, (means, rules), level, picking.as_deref());
         entries(ui, &wheel, &listed, means)
     });
+    // The steps' badges name the buttons that step it now, with a gun in
+    // hand its "With guns" bindings (`pad::map_now`).
+    let map_now = map_now(pad_map.as_deref(), gun.is_some_and(|gun| gun.0));
     ui.vm.wheel = shown.map(|(entries, arc)| ui::vm::WheelView {
         entries,
         first: wheel.first,
@@ -1089,7 +1200,8 @@ pub(crate) fn show(
         arc,
         pointer: wheel.pointer.into(),
         stick_in_arc: wheel.by_stick && wheel.in_arc,
-        bumpers: wheel_badges(actions.as_deref(), pad_map.as_deref()),
+        bumpers: wheel_badges(actions.as_deref(), map_now.as_deref()),
+        bumpers_held: wheel_badges_held(map_now.as_deref()),
     });
 }
 

@@ -26,13 +26,10 @@ pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
-pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
-pub const PRESS_KEY: &str =
-    "Press a key or mouse button. Press Escape to cancel, or Backspace to unbind it.";
 pub const NOW_ON: &str = "Now:";
 pub const UNBOUND: &str = "-";
-pub const KEYS_TITLE: &str = "Keyboard and Mouse";
+pub const KEYS_TITLE: &str = "Mouse and Keyboard";
 pub const PAD_TITLE: &str = "Controller";
 pub const LOOK_SPEED: &str = "Look Speed";
 pub const INVERT_LOOK: &str = "Invert look";
@@ -209,6 +206,7 @@ pub const COLLISION_RESTRICTED: &str = "Collision: Restricted";
 pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
 pub const CONTROLLER_HELP: &str = "Controller settings.";
+pub const KEYS_HELP: &str = "Mouse settings and key bindings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
@@ -225,6 +223,9 @@ pub const AIM_ASSIST_HELP: &str = "Aim assist only applies to a controller. It n
 pub const AIM_ASSIST_TUNING: &str = "Aim Assist Tuning";
 pub const TOGGLE_CROUCH: &str = "Toggle crouch";
 pub const TOGGLE_CROUCH_HELP: &str = "ON: The controller's Crouch button (B by default) crouches when pressed and stands when pressed again. A jump also stands the character up. Pressed while running, it rolls, as a tap of the button does when this is off.\n\nOFF: The character crouches only while the button is held, the default.\n\nOn the keyboard both are always there: Crouch (hold) on the left Ctrl and Crouch (toggle) on C.";
+/// The controller page's line at the foot of its help, whatever is described.
+pub const TAKES_EFFECT_NOW: &str = "Changes take effect immediately.";
+pub const PAD_TYPE_HELP: &str = "Which controller's buttons the game shows: the drawing on the Layout tab and every button prompt.\n\nAutomatic follows the controller in use, and shows Xbox's when it cannot tell which controller that is.\n\nOnly the names and pictures change: every action stays on the same button.";
 pub const AIM_APPLIES: &str = "Aim assist applies to";
 pub const AIM_APPLIES_ALL: &str = "All";
 pub const AIM_APPLIES_BOTH: &str = "Blaster + Force";
@@ -296,6 +297,11 @@ pub const AIM_POINT: &str = "Aim point";
 pub const AIM_POINT_HELP: &str = "Where on an enemy aim assist aims, from the chest to the head. The default is the chest. When the reticle is already on the enemy's head, aim assist aims at the head.";
 pub const AIM_DEBUG: &str = "Show aim assist debug";
 pub const AIM_DEBUG_HELP: &str = "Draws what aim assist works with, for testing. The inner cone is yellow and the outer cone is blue. The line of sight to the enemy aim assist helps with is green, and the enemy's body is red.";
+pub const HOLD_TIME_HELP: &str = "How long a controller button must be held before its hold binding acts, such as RB held for the power wheel: 25 ms to 500 ms.
+
+A shorter time makes holds act sooner, but a slow click may count as a hold. A longer time leaves more room for a click, but holds take longer to act.
+
+Default: 200 ms.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers, as a share of its travel from its middle: 0% to 100%. At 100% the stick does not move the view or the character at all.\n\nA worn stick that drifts on its own needs a larger dead zone. 0% takes every movement of the stick, however small: the view may drift, or your character creep, if a stick does not rest exactly in its middle.\n\nDefault: 13%.";
 pub const GRAPHICS: &str = "Graphics";
 pub const GAMMA: &str = "Gamma";
@@ -636,6 +642,8 @@ pub const SOLO_TITLE: &str = "Single Player";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";
+pub const YES: &str = "Yes";
+pub const NO: &str = "No";
 pub const SELECT: &str = "Select";
 pub const TABS: &str = "Tabs";
 pub const MENU: &str = "Menu";

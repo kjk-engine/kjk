@@ -857,6 +857,74 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
     })]
 }
 
+/// A question box's answers (`ListView::bar_while_scrolls`, as
+/// `screens::pad_unsaved` sets them) show no scroll bar, arrows or thumb
+/// while they all fit, and the bar while they do not. A list to pick
+/// from without it shows its bar at all times, as before.
+pub(super) fn question_bar() -> Vec<Check> {
+    use fmt_odyssey::gui::Image;
+    let mut fake = Fake::new();
+    let picture = |name: &str| Image {
+        image: name.into(),
+        ..Image::default()
+    };
+    let mut list = button("LB_MESSAGE", [0, 0, 100, 120], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(Control {
+        kind: Kind::Label,
+        ..button("PROTOITEM", [0, 0, 100, 20], b"")
+    }));
+    list.scrollbar = Some(Box::new(Control {
+        kind: Kind::ScrollBar,
+        border: Some(frame("c")),
+        dir: Some(picture("arrow")),
+        thumb: Some(picture("thumb")),
+        ..button("SCROLLBAR", [100, 0, 16, 120], b"")
+    }));
+    let mut painter = Painter::new(&mut fake, Palette::k1());
+    let mut drawn = |rows: usize, quiet: bool| {
+        let state = ControlState {
+            list: Some(crate::paint::ListView {
+                rows: (0..rows)
+                    .map(|_| crate::paint::Row {
+                        text: b"Answer".to_vec(),
+                        ..crate::paint::Row::default()
+                    })
+                    .collect(),
+                fit: true,
+                pick: true,
+                bar_while_scrolls: quiet,
+                ..crate::paint::ListView::default()
+            }),
+            ..ControlState::default()
+        };
+        let mut out = DrawList::default();
+        painter.control(&list, &state, &mut out);
+        out
+    };
+    let outs = [drawn(3, true), drawn(30, true), drawn(3, false)];
+    let parts: Vec<usize> = (outs.iter())
+        .map(|out| {
+            (out.quads.iter())
+                .filter(|quad| {
+                    matches!(fake.named(quad.texture).as_deref(), Some("arrow" | "thumb"))
+                })
+                .count()
+        })
+        .collect();
+    vec![check(
+        "question_box_bar",
+        expect(
+            &format!(
+                "arrows and thumb drawn: a short question's {}, a long one's {}, an always-barred list's {}",
+                parts[0], parts[1], parts[2]
+            ),
+            parts[0] == 0 && parts[1] == 3 && parts[2] == 3,
+        )
+        .map(|()| "a question box shows its scroll bar only while its answers scroll".into()),
+    )]
+}
+
 /// A list box with a frame and a scroll bar inside its box at the right
 /// (`Painter::list_frame`, `Painter::list`):
 /// - the list's frame stops 1 before the bar's place, so the bar stands

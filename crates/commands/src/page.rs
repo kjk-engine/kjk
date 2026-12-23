@@ -28,7 +28,7 @@ pub fn markdown() -> String {
          Commands marked **Cheat.** always work on Debug Mode and combat test\n\
          maps. In normal play they require cheats to be enabled:\n\
          \n\
-         - **Solo:** enabled when Console is bound in Key Mapping, or when\n\
+         - **Solo:** enabled when Console is bound in Mouse and Keyboard, or when\n\
            running with `--cmds` or `KJK_CONSOLE=1`.\n\
          - **Co-op:** set by the host in the lobby (`Cheats`: `Off`,\n\
            `Host only` [default], or `All players`). `warp` and `load` are\n\

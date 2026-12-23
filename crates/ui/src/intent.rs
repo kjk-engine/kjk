@@ -375,6 +375,10 @@ pub enum Intent {
     OpenFor(&'static str, String),
     /// Close the top screen for the named one (the menu bar's tabs).
     Swap(&'static str),
+    /// Close the top screen for the named one, for something
+    /// (`pad_bindings` for `next_feat`): the controller menu's tabs
+    /// showing an action on the other (`pad_menu::show`).
+    SwapFor(&'static str, String),
     /// Close every screen.
     CloseAll,
     /// What the player chose in this visit to the menus, kept until the

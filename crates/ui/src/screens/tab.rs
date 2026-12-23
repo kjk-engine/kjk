@@ -105,6 +105,8 @@ pub trait Page: Send + Sync {
     fn pointer(&mut self, _pointer: Pointer<'_>, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
     /// The right stick's sideways push for `dt` seconds (`Screen::stick`).
     fn stick(&mut self, _turn: f32, _dt: f32, _vm: &ViewModel) {}
+    /// Its own animations moved on by `dt` seconds (`Screen::animate`).
+    fn animate(&mut self, _dt: f32) {}
     /// Its layout once shaped, in KOTOR 2's 800 × 600 frame before the
     /// stack stretches it to the window (`Screen::fit_read`).
     fn fit_read(&mut self, _gui: &Gui) {}
@@ -277,6 +279,10 @@ impl<P: Page> Screen for Tab<P> {
 
     fn stick(&mut self, turn: f32, dt: f32, vm: &ViewModel) {
         self.page.stick(turn, dt, vm);
+    }
+
+    fn animate(&mut self, dt: f32, _: Option<&str>) {
+        self.page.animate(dt);
     }
 
     fn fit_read(&mut self, gui: &mut Gui, _: &mut dyn Textures, _: Source) {

@@ -1,0 +1,397 @@
+# The Layout tab of the controller menu: the controller presets. It keeps
+# the key mapping's page: its title, its bars, its tabs and its box. At the
+# top of the box the preset's name stands between two arrows that step to
+# the next preset. Under it are what the preset is for and a drawing of a
+# controller with every button's function.
+# The screen crates/ui/src/screens/pad_presets.rs names it as
+# "kjk:pad_presets". docs/UI-LAYOUTS.md describes the format.
+layout = "pad_presets"
+frame = [800, 600]
+
+[root]
+like = "optkeymapping"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optkeymapping:LBL_Title"
+text = "Controller"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optkeymapping:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optkeymapping:LBL_BAR2"
+
+# The controller menu's three tabs, where the key mapping has its own
+# (crates/ui/src/screens/pad_menu.rs). The bumpers step through them.
+[[control]]
+tag = "BTN_Filter_Move"
+part = "optkeymapping:BTN_Filter_Move"
+text = "Layout"
+move_to = { left = "none", right = "BTN_Filter_Game", up = "none", down = "BTN_PREV" }
+
+[[control]]
+tag = "BTN_Filter_Game"
+part = "optkeymapping:BTN_Filter_Game"
+text = "Bindings"
+move_to = { left = "BTN_Filter_Move", right = "BTN_Filter_Mini", up = "none", down = "BTN_PREV" }
+
+[[control]]
+tag = "BTN_Filter_Mini"
+part = "optkeymapping:BTN_Filter_Mini"
+text = "Settings"
+move_to = { left = "BTN_Filter_Game", right = "none", up = "none", down = "BTN_NEXT" }
+
+[[control]]
+tag = "LBL_BOX"
+part = "optkeymapping:LST_EventList"
+kind = "panel"
+
+# The triggers step the presets too, and show beside the arrows while a
+# controller plays.
+[[control]]
+tag = "LBL_PROMPT_PREV"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "label"
+left = 238
+top = 145
+width = 30
+height = 20
+text = ""
+prompt = "LeftTrigger2"
+
+[[control]]
+tag = "BTN_PREV"
+part = "portcust:BTN_ARRL"
+left = 274
+top = 144
+width = 11
+height = 22
+move_to = { left = "none", right = "BTN_NEXT", up = "BTN_Filter_Move", down = "none" }
+
+[[control]]
+tag = "LBL_NAME"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "label"
+left = 290
+top = 144
+width = 220
+height = 22
+text = ""
+align = "centre middle"
+
+[[control]]
+tag = "BTN_NEXT"
+part = "portcust:BTN_ARRR"
+left = 515
+top = 144
+width = 11
+height = 22
+move_to = { left = "BTN_PREV", right = "none", up = "BTN_Filter_Mini", down = "none" }
+
+[[control]]
+tag = "LBL_PROMPT_NEXT"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "label"
+left = 532
+top = 145
+width = 30
+height = 20
+text = ""
+prompt = "RightTrigger2"
+
+# Says when the preset shown is the one in use, and marks the empty slot.
+[[control]]
+tag = "LBL_USE"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "label"
+left = 580
+top = 144
+width = 126
+height = 22
+text = "In use"
+align = "right middle"
+
+[[control]]
+tag = "LBL_DESC"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "label"
+left = 98
+top = 172
+width = 605
+height = 26
+text = ""
+font = "font.sentences"
+align = "centre top"
+
+[[control]]
+tag = "PAD_DIAGRAM"
+kind = "panel"
+left = 92
+top = 200
+width = 617
+height = 292
+component = "pad_diagram"
+options = { font = "font.body" }
+
+# A button over each callout's words, which the screen puts in place
+# (crates/ui/src/screens/pad_presets.rs). The keys, the pad and the pointer
+# move among them, and pressing one opens the panel that edits its button.
+# The drawing lights the callout of the one with the focus.
+[[control]]
+tag = "BTN_PAD_LeftTrigger2"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_LeftTrigger"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_LeftThumb"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_DPadUp"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_DPadLeft"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_DPadDown"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_DPadRight"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_RightTrigger2"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_RightTrigger"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_North"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_West"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_East"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_South"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_RightThumb"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_Select"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+[[control]]
+tag = "BTN_PAD_Start"
+kind = "button"
+left = 92
+top = 200
+width = 10
+height = 10
+pulse = false
+
+# The panel that edits a button, which the screen puts beside the button's
+# callout: its frame, its heading, the rows of the ways the button is
+# pressed, and the picker's actions with its words under them.
+[[control]]
+tag = "LBL_EDIT_BOX"
+part = "optkeymapping:LST_EventList"
+kind = "panel"
+left = 92
+top = 200
+width = 232
+height = 120
+
+[[control]]
+tag = "LST_EDIT_HEAD"
+part = "optkeymapping:LST_EventList"
+left = 98
+top = 206
+width = 220
+height = 22
+row_height = 22
+
+[[control]]
+tag = "LST_EDIT"
+part = "optkeymapping:LST_EventList"
+left = 98
+top = 234
+width = 220
+height = 88
+row_height = 22
+
+[[control]]
+tag = "LST_PICK"
+part = "optkeymapping:LST_EventList"
+left = 98
+top = 234
+width = 220
+height = 110
+row_height = 22
+
+[[control]]
+tag = "LST_EDIT_NOTE"
+part = "optkeymapping:LST_EventList"
+left = 98
+top = 344
+width = 220
+height = 44
+row_height = 18
+
+[[control]]
+tag = "LBL_BAR3"
+part = "optkeymapping:LBL_BAR3"
+
+[[control]]
+tag = "BTN_BACK"
+part = "optkeymapping:BTN_Cancel"
+text = "Back"
+move_to = { left = "none", right = "BTN_APPLY", up = "none", down = "none" }
+
+[[control]]
+tag = "BTN_APPLY"
+part = "optkeymapping:BTN_Accept"
+text = "Apply preset"
+move_to = { left = "BTN_BACK", right = "BTN_SAVENEW", up = "none", down = "none" }
+
+# Save as new, after Save, with a custom preset's edits not yet saved
+# alone. The screen puts it in place.
+[[control]]
+tag = "BTN_SAVENEW"
+part = "optkeymapping:BTN_Default"
+text = "Save as new"
+move_to = { left = "BTN_APPLY", right = "BTN_DEFAULT", up = "none", down = "none" }
+
+# Default, after Apply, as the Bindings tab has it: hidden on an empty
+# slot's page. The screen puts it in place.
+[[control]]
+tag = "BTN_DEFAULT"
+part = "optkeymapping:BTN_Default"
+text = "Default"
+move_to = { left = "BTN_SAVENEW", right = "BTN_DELETE", up = "none", down = "none" }
+
+# Shown on a saved custom preset's page alone.
+[[control]]
+tag = "BTN_DELETE"
+part = "optkeymapping:BTN_Default"
+text = "Delete preset"
+move_to = { left = "BTN_DEFAULT", right = "BTN_RENAME", up = "none", down = "none" }
+
+# Shown on a saved custom preset's page alone, after Delete. The screen puts
+# it in place.
+[[control]]
+tag = "BTN_RENAME"
+part = "optkeymapping:BTN_Default"
+text = "Rename"
+move_to = { left = "BTN_DELETE", right = "none", up = "none", down = "none" }
+
+# The controller type, at the page's foot where the pad's hints stand, shown
+# while the keys play (the pad's hints name it while a pad plays). Its words
+# stand on the hint bar's band (the screen's `key_hints`), whose room it
+# covers: 14 in from each side, its 22 rows at the foot. A click steps it;
+# it never takes the focus.
+[[control]]
+tag = "BTN_PADTYPE"
+part = "optkeymapping:BTN_Filter_Game"
+kind = "button"
+left = 14
+top = 578
+width = 772
+height = 22
+text = ""
+align = "right middle"
+pulse = false

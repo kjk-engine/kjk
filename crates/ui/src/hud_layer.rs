@@ -145,6 +145,14 @@ struct Placed {
     /// How many action slots the HUD shows. The frame round the row is as
     /// wide as they are (`hud::bar_extra`).
     slots: usize,
+    /// How far a controller's two sets of slots are through swapping
+    /// (`HudView::set_swap`), in thousandths: placed afresh each frame of
+    /// a swap, and kept while the sets rest.
+    swap: u16,
+    /// Whether a controller reaches any slot of the second set (5 to 8):
+    /// slots 9 and 10 stand after it, or after the main set where it is
+    /// left out (`hud::two_sets`).
+    second: bool,
     /// Which of the Form slot and the feat slot the HUD shows, inside the
     /// frame after the slots (`hud::EXTRA`).
     extras: [bool; 2],
@@ -363,6 +371,15 @@ pub(crate) fn event_at(
     hit_test_event(gui, &vm.bus, point, kind).and_then(Click::from_action)
 }
 
+/// How far down the screen a long hold's ring stands (`Hud::layer`), of
+/// the HUD's height: over the crosshair, clear of the character and the
+/// target block.
+const LONG_HOLD_DOWN: f32 = 0.4;
+/// How far down the window the follow line of a watching seat sits
+/// (`ViewModel::follow_prompt`): its middle, under the screen's middle and
+/// over the HUD's bottom row.
+const FOLLOW_DOWN: f32 = 0.8;
+
 /// Inputs for drawing combat markers into a HUD draw list.
 pub(crate) struct CombatMarkers<'a> {
     pub frame_at: (i32, i32),
@@ -514,6 +531,13 @@ impl Hud {
             target_top: target_top(vm),
             cross: vm.pad_playing,
             slots: vm.hud.as_ref().map_or(0, |hud| hud.bar.len()),
+            swap: vm.hud.as_ref().map_or(0, |hud| {
+                (hud.set_swap.clamp(0.0, 1.0) * 1000.0).round() as u16
+            }),
+            second: vm.hud.as_ref().is_some_and(|hud| {
+                (hud.bar.iter().skip(hud::CROSS_SLOTS).take(hud::CROSS_SLOTS))
+                    .any(|slot| !slot.unreached)
+            }),
             extras: (vm.hud.as_ref())
                 .map_or([false; 2], |hud| hud.extra().map(|slot| slot.is_some())),
             classic: hud::classic(vm),
@@ -534,7 +558,11 @@ impl Hud {
             hud::solo_beside_portrait(&mut gui);
         }
         if from.cross {
-            hud::bar_cross(&mut gui);
+            hud::bar_cross(
+                &mut gui,
+                f32::from(from.swap) / 1000.0,
+                (from.slots, from.second),
+            );
         }
         let (width, height) = gui.frame();
         let placed = PlacedHud {
@@ -1062,6 +1090,35 @@ impl Hud {
                     include_dot: false,
                     banner,
                 },
+                &mut out,
+            );
+        }
+        // A long hold under way on a pad (Quick load's): its ring under
+        // the middle of the screen, over the HUD as kept.
+        if !banner
+            && let Some(held) = vm.long_hold.as_ref()
+            && let Some((gui, source, _)) = self.layout()
+        {
+            let frame_at = hud::fitted(gui, window);
+            let (wide, tall) = (frame_at.0 as f32, frame_at.1 as f32);
+            let source = *source;
+            frame.painter(source).long_hold(
+                (&vm.pad_kind, &held.buttons),
+                (&held.words, held.progress),
+                ([wide / 2.0, tall * LONG_HOLD_DOWN], (tall / 600.0).max(1.0)),
+                &mut out,
+            );
+        }
+        if !banner
+            && let Some(follow) = vm.follow_prompt.as_ref()
+            && let Some((gui, source, _)) = self.layout()
+        {
+            let frame_at = hud::fitted(gui, window);
+            let (wide, tall) = (frame_at.0 as f32, frame_at.1 as f32);
+            let source = *source;
+            frame.painter(source).follow_prompt(
+                (&vm.pad_kind, follow),
+                ([wide / 2.0, tall * FOLLOW_DOWN], (tall / 600.0).max(1.0)),
                 &mut out,
             );
         }

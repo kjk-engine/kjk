@@ -10,9 +10,10 @@ use crate::draw::{DrawList, TextureId};
 use crate::paint::{Painter, Palette, rect_of};
 use crate::screens::floaty::{OverheadArt, bars};
 use crate::screens::hud::{
-    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, banner, bar_extra, busy,
-    busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at, floated, known, place,
-    portrait_at, solo_at, solo_beside_portrait, state, to_top, watch_at,
+    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, banner, bar_cross,
+    bar_extra, busy, busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at,
+    floated, known, label_spot, place, portrait_at, solo_at, solo_beside_portrait, state, to_top,
+    watch_at,
 };
 use crate::vm::{
     Bar, BarSlot, Busy, CallsView, DuelBars, EffectIcon, HudView, KeyLabel, MemberView,
@@ -648,6 +649,7 @@ pub(super) fn action_bar() -> Vec<Check> {
                     lit,
                     kinds: 0,
                     fire: None,
+                    unreached: false,
                 }
             })
             .collect()
@@ -849,6 +851,8 @@ pub(super) fn all() -> Vec<Check> {
             poisoned: false,
             duel: None,
             classic_bar: Vec::new(),
+            set_swap: 0.0,
+            set_lit: [0.0; 2],
         }),
         party: vec![MemberView {
             may_level: true,
@@ -1517,5 +1521,157 @@ pub(super) fn floating_block() -> Vec<Check> {
                 && unknown == Some((3, 41)),
         )
         .map(|()| format!("centred over the point at {:?}", front[0])),
+    )]
+}
+
+/// The frames of the controller HUD's small set of action slots are
+/// dimmer than the large set's (`SMALL_SET_RIM`), and through the swap
+/// each set's frames follow its progress: half way, both sets' frames are
+/// half way between. Slots 9 and 10, always small, are always as dim.
+/// The keys keep every frame as it is.
+pub(super) fn small_set_rims() -> Vec<Check> {
+    use crate::screens::hud::SMALL_SET_RIM;
+    let vm = |swap: f32, pad: bool| ViewModel {
+        pad_playing: pad,
+        hud: Some(HudView {
+            bar: vec![BarSlot::default(); 10],
+            set_swap: swap,
+            ..HudView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let rim = |slot: usize, vm: &ViewModel| {
+        state(&button(&format!("BTN_ACTION{slot}"), [0, 0, 1, 1], b""), vm)
+            .look
+            .rim
+    };
+    let rest = vm(0.0, true);
+    let swapped = vm(1.0, true);
+    let half = vm(0.5, true);
+    let keys = vm(0.0, false);
+    let middle = 1.0 - (1.0 - SMALL_SET_RIM) / 2.0;
+    let near = |got: Option<f32>, want: f32| got.is_some_and(|got| (got - want).abs() < 1e-4);
+    let seen = [0, 4, 8, 9].map(|slot| (rim(slot, &rest), rim(slot, &swapped), rim(slot, &half)));
+    let keys_seen = [0, 4].map(|slot| rim(slot, &keys));
+    vec![check(
+        "hud_small_set_rims",
+        expect(
+            &format!("slots 1, 5, 9 and 10 at rest, swapped and half way: {seen:?}; on the keys {keys_seen:?}"),
+            rim(0, &rest).is_none()
+                && near(rim(4, &rest), SMALL_SET_RIM)
+                && near(rim(0, &swapped), SMALL_SET_RIM)
+                && rim(4, &swapped).is_none()
+                && near(rim(0, &half), middle)
+                && near(rim(4, &half), middle)
+                && [&rest, &swapped, &half]
+                    .iter()
+                    .all(|vm| near(rim(8, vm), SMALL_SET_RIM) && near(rim(9, vm), SMALL_SET_RIM))
+                && keys_seen == [None, None]
+                && rim(8, &keys).is_none(),
+        )
+        .map(|()| "the small set's frames are dimmer and follow the swap, and slots 9 and 10 are as dim".into()),
+    )]
+}
+
+/// A small slot's picture fits inside its frame's edge (`fit_inside`):
+/// one reaching over the edge is scaled down about its middle, keeping its
+/// shape, and one already inside is kept as it is.
+pub(super) fn small_art_fits() -> Vec<Check> {
+    use crate::screens::hud::fit_inside;
+    let rect = |left, top, width, height| Rect {
+        left,
+        top,
+        width,
+        height,
+    };
+    let frame = rect(100, 100, 24, 40);
+    let over = fit_inside(rect(100, 110, 24, 24), frame, 3.0);
+    let inside = rect(104, 110, 16, 16);
+    let kept = fit_inside(inside, frame, 3.0);
+    let within = |r: Rect| {
+        r.left >= 103 && r.top >= 103 && r.left + r.width <= 121 && r.top + r.height <= 137
+    };
+    vec![check(
+        "hud_small_art_fits",
+        expect(
+            &format!("spilling {over:?}, inside {kept:?}"),
+            within(over) && over.width == over.height && kept == inside,
+        )
+        .map(|()| "a small slot's picture is scaled to stand inside its frame".into()),
+    )]
+}
+
+/// The label over an action slot (`label_spot`) on a controller's crosses
+/// (`bar_cross`): over the slot fired, in whichever set stands large, at
+/// rest and swapped, and over slots 9 and 10, it covers no slot, as just
+/// over the slot it would (the A slot's label lay over the X and B slots
+/// beside it); it stands over the slot's own column, under the layout's
+/// top. On the keyboard's row it stands just over its slot.
+pub(super) fn action_label_spot() -> Vec<Check> {
+    let controls = (0..6)
+        .flat_map(|n| {
+            let left = 100 + 40 * n;
+            [
+                button(&format!("BTN_ACTION{n}"), [left, 500, 36, 60], b""),
+                button(&format!("LBL_ACTION{n}"), [left + 3, 515, 30, 30], b""),
+            ]
+        })
+        .collect();
+    let mut row = root(800, 600, controls);
+    bar_extra(&mut row, 10, [false; 2]);
+    let hud = HudView {
+        bar: vec![BarSlot::default(); 10],
+        ..HudView::default()
+    };
+    let size = [150.0, 24.0];
+    let rect = |gui: &Gui, nth: usize| gui.find(&format!("BTN_ACTION{nth}")).map(rect_of);
+    let crosses = |[x, y, w, h]: [f32; 4], [l, t, wide, tall]: [f32; 4]| {
+        x < l + wide && l < x + w && y < t + tall && t < y + h
+    };
+    let mut wrong = Vec::new();
+    let mut covered_before = Vec::new();
+    for swap in [0.0, 1.0] {
+        let mut gui = row.clone();
+        bar_cross(&mut gui, swap, (10, true));
+        for nth in 0..10 {
+            let Some(slot) = rect(&gui, nth) else {
+                wrong.push(format!("slot {nth} missing"));
+                continue;
+            };
+            let [left, top] = label_spot(&gui, (&hud, true), nth, size);
+            let label = [left, top, size[0], size[1]];
+            let under: Vec<usize> = (0..10)
+                .filter(|at| rect(&gui, *at).is_some_and(|other| crosses(label, other)))
+                .collect();
+            let over_column = left < slot[0] + slot[2] && slot[0] < left + size[0];
+            if !under.is_empty() || !over_column || top < 0.0 || top + size[1] > slot[1] {
+                wrong.push(format!(
+                    "swap {swap} slot {nth}: {label:?} covers {under:?}"
+                ));
+            }
+            // The large set's A slot (slot 1 at rest, slot 5 swapped):
+            // just over it the label lay over its neighbours.
+            if nth == if swap == 0.0 { 0 } else { 4 } {
+                let [l, t] = label_spot(&gui, (&hud, false), nth, size);
+                let label = [l, t, size[0], size[1]];
+                covered_before.extend(
+                    (0..10).filter(|at| rect(&gui, *at).is_some_and(|o| crosses(label, o))),
+                );
+            }
+        }
+    }
+    let keyboard = rect(&row, 2).map(|[x, y, w, _]| {
+        let [left, top] = label_spot(&row, (&hud, false), 2, size);
+        (left + size[0] / 2.0 - (x + w / 2.0)).abs() < 1.0 && (top + size[1] - y + 4.0).abs() < 1.0
+    });
+    vec![check(
+        "hud_action_label_spot",
+        expect(
+            &format!("wrong {wrong:?}, before {covered_before:?}, keyboard {keyboard:?}"),
+            wrong.is_empty() && !covered_before.is_empty() && keyboard == Some(true),
+        )
+        .map(|()| {
+            "a controller's slot label stands over its slot and covers no slot, at rest and swapped; the keyboard's just over its slot".into()
+        }),
     )]
 }

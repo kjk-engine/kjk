@@ -44,12 +44,30 @@ pub struct KeyRow {
     pub label: String,
     /// The key's name (`KeyW`).
     pub key: String,
+    /// A controller action.s other buttons beside `key`, its second and
+    /// third (`key_mapping::MAX_BUTTONS`), in order: none where it has one.
+    /// The settings keep them all in one, joined with commas
+    /// (`pad.saber_style = DPadDown,RightThumb`).
+    pub more: Vec<String>,
     /// A movement key (the key mapping's first filter), else the game's.
     pub movement: bool,
     /// The actions that may keep the same binding (their moments never
     /// meet, or a screen takes one of them): a rebinding swaps with any
     /// other on it.
     pub shares: Vec<String>,
+    /// Its "With guns" bindings as the settings keep them: None where it
+    /// has none, else the bindings it has besides `key` with a gun, joined
+    /// with commas (`key_mapping::PAD_GUN_PREFIX`, `GUN_SEPARATOR`).
+    pub gun: Option<String>,
+    /// The bindings it acts on with a gun where those are others than
+    /// `key`, joined with commas, its own first where it keeps it: empty
+    /// where another's "With guns" binding takes its binding (that wins).
+    /// None where it acts on `key` alone with a gun too.
+    pub gun_key: Option<String>,
+    /// A row `key_mapping::gun_rows` adds for an action's second or more
+    /// binding with a gun, which the lists do not show.
+    #[serde(skip)]
+    pub also: bool,
 }
 
 /// An item in an open container: a stack of what is alike (as KOTOR's
@@ -849,9 +867,13 @@ pub struct WheelView {
     pub pointer: [f32; 2],
     /// The stick selects arc items relative to where it entered the arc.
     pub stick_in_arc: bool,
-    /// While a controller plays, the bumpers that turn the ring back and
-    /// on (LB and RB), drawn as that controller's buttons.
+    /// While a controller plays, the buttons of Previous power and Next
+    /// power, which turn the ring back and on, drawn as that controller's
+    /// buttons (empty for one with none).
     pub bumpers: Option<[String; 2]>,
+    /// Whether each of `bumpers` is held, not clicked: the wheel says
+    /// "Hold" under it.
+    pub bumpers_held: [bool; 2],
 }
 
 /// An action bar slot as the HUD draws it.
@@ -882,6 +904,10 @@ pub struct BarSlot {
     /// while a blaster is in hand: the slot's own key (at its top) moves on
     /// to the next feat attack, and this one fires the feat attack shown.
     pub fire: Option<KeyLabel>,
+    /// While a controller plays, no binding of the controller's reaches
+    /// the slot (`game::pad::PadMap::reaches`): the HUD and the action bar
+    /// setup page leave it out, and keep what it holds.
+    pub unreached: bool,
 }
 
 /// The action bar setup screen (`screens::action_bar::ActionBar`): the bar of
@@ -909,6 +935,48 @@ pub struct BarSetupView {
     pub items: Vec<(crate::intent::BarContent, WheelEntry)>,
 }
 
+/// A long hold under way (`ViewModel::long_hold`): the chord's buttons by
+/// their settings names, the modifier first (`LeftTrigger`, `Start`), the
+/// action's name, and how far the hold has gone, 0 to 1.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LongHoldView {
+    pub buttons: Vec<String>,
+    pub words: Vec<u8>,
+    pub progress: f32,
+}
+
+/// While the seat watches (spectating), the line that teaches how to
+/// switch whom the camera follows (`hud_layer`'s, `Painter::follow_prompt`):
+/// "[D-pad left] Previous   Following: Bastila   Next [D-pad right]".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FollowPromptView {
+    /// Whom the camera follows.
+    pub name: Vec<u8>,
+    /// Follow previous's side, then Follow's (next).
+    pub sides: [FollowSide; 2],
+}
+
+/// A side of the follow line (`FollowPromptView`): what switches that way.
+/// A side with neither buttons nor a key is not drawn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FollowSide {
+    /// The buttons of its action's chord as the settings name them
+    /// (`DPadLeft`; the chord modifier first), with a pad playing: drawn as
+    /// the pictures of the pad's kind (`pad_kind`).
+    pub buttons: Vec<String>,
+    /// Its chord is a hold: "(hold)" is written after its buttons, as the
+    /// HUD's other prompts and the Bindings list name a hold.
+    pub held: bool,
+    /// Its key's name (`N`), with the keys playing.
+    pub key: Vec<u8>,
+    /// How lit it is just after a press, 1 to 0, as a pager's side is
+    /// (`paint::PRESSED`).
+    pub pressed: f32,
+}
+
 /// What KOTOR's HUD shows of the player in play.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -919,9 +987,18 @@ pub struct HudView {
     pub portrait: Option<String>,
     /// The action bar's slots, left to right. While the keyboard is in
     /// use there are six, and more when a slot after the sixth holds
-    /// something, up to that slot. While a controller is in use there are
-    /// four.
+    /// something, up to that slot. While a controller is in use, the slots
+    /// up to the last one its bindings reach (eight by default), those it
+    /// does not reach among them marked so (`BarSlot::unreached`).
     pub bar: Vec<BarSlot>,
+    /// How far a controller's two sets of slots are through swapping
+    /// (`screens::hud::two_sets`), eased: 0 at rest, the main set (slots 1
+    /// to 4) whole; 1 swapped, the second set (5 to 8) whole.
+    pub set_swap: f32,
+    /// How lit each of a controller's two sets of slots is (0 to 1), easing
+    /// (`screens::hud::HUD_CHORD_LIT`): the main set while the chord
+    /// modifier is held, the second set while Second set is.
+    pub set_lit: [f32; 2],
     /// The words over a bar slot, fading. They name the item that the slot
     /// moved on to. The tuple holds the slot, the words and their opacity.
     pub bar_label: Option<(usize, Vec<u8>, f32)>,
@@ -1893,6 +1970,22 @@ impl Default for ModSettingKind {
     }
 }
 
+/// How a save on the controller menu went (`ViewModel::pad_saved`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PadSaved {
+    /// A custom preset's edits into it.
+    To,
+    /// A built-in preset's edits, or bindings of no preset, into an empty
+    /// slot.
+    As,
+    /// A custom preset's edits into an empty slot (Save as new).
+    New,
+    /// Into a slot that held a preset, over it (the save box).
+    Over,
+    /// Mouse and Keyboard's bindings and mouse settings, by its Save.
+    Keys,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
@@ -1931,14 +2024,86 @@ pub struct ViewModel {
     /// keeps the rules it started with. None in the main menu.
     pub session_rules: Option<String>,
     pub keys: Vec<KeyRow>,
+    /// The keyboard's and the mouse's bindings as the defaults have them,
+    /// for Mouse and Keyboard's Default and its rows' colours.
+    pub key_defaults: Vec<KeyRow>,
+    /// The mouse's settings as the defaults have them (`mouse.sensitivity`,
+    /// `camera.invert`), for Mouse and Keyboard's Settings tab's Default.
+    pub mouse_defaults: Vec<(String, String)>,
     /// The pad's bindings (`key` a chord's name, `LB+South`; empty unbound),
     /// on the key mapping's controller tab.
     pub pad_keys: Vec<KeyRow>,
     /// Each pad button's name as the pad played with last names it
     /// (`South` as `A` or `Cross`), and that pad's kind as its icons are
-    /// named (`xbox`, `playstation`, `nintendo`, `deck`; `icons`).
+    /// named (`xbox`, `playstation`, `ps4`, `nintendo`, `deck`, `steam`;
+    /// `icons`). The kind is the one the controller type setting chooses
+    /// (`screens::options::PAD_TYPE`), else the pad's own.
     pub pad_names: Vec<(String, String)>,
     pub pad_kind: String,
+    /// The kind the pad played with last says it is, whatever the
+    /// controller type setting chooses (`icons::Kind::key`; `xbox` until a
+    /// pad plays, and where a pad says nothing of itself). The Layout page
+    /// names it while the setting is Automatic.
+    pub pad_detected: String,
+    /// The controller preset the pad's bindings match (`default`,
+    /// `quick_saber_style`; `key_mapping::PAD_PRESETS`), or the saved custom
+    /// preset they match (`custom_1`), or empty when they match none.
+    pub pad_preset: String,
+    /// Every preset the pad's bindings match, by its settings name, built-in
+    /// ones first and then saved ones in their slots' order. `pad_preset`
+    /// is the first. Two presets hold the same bindings when the player
+    /// saved the bindings of a built-in preset, or saved the same bindings
+    /// into two slots.
+    pub pad_matched: Vec<String>,
+    /// The controller preset the bindings in use come from: the one they
+    /// match, else the one they last matched before a binding was
+    /// changed, else Default. The presets screen shows the bindings in use
+    /// on this preset's page while they match none.
+    pub pad_base: String,
+    /// Each controller preset by its settings name, in the presets screen's
+    /// order, with the rows `pad_keys` would hold with that preset applied
+    /// (`screens::pad_presets`).
+    pub pad_presets: Vec<(String, Vec<KeyRow>)>,
+    /// The rows of each custom preset the player saved, in order: the
+    /// first is Custom #1 (`key_mapping::custom_name`).
+    pub pad_customs: Vec<Vec<KeyRow>>,
+    /// The name the player gave each custom preset's slot, in order, empty
+    /// where it has none and is shown by its slot's name ("Custom #2",
+    /// `key_mapping::custom_title`).
+    pub pad_custom_names: Vec<String>,
+    /// The controller's bindings match no preset and are not as they were
+    /// when the controller menu opened, or were last saved or applied: the
+    /// menu asks whether to save them before they are lost
+    /// (`screens::pad_unsaved`).
+    pub pad_unsaved: bool,
+    /// The Layout tab's edits not yet saved (`key_mapping::PAD_PRESET_EDIT`):
+    /// the preset edited, by its settings name, and the rows `pad_keys`
+    /// would hold with its bindings and the edits. Neither the preset nor
+    /// the bindings in use have them until they are saved.
+    pub pad_pending: Option<(String, Vec<KeyRow>)>,
+    /// The preset whose page the Layout tab shows (`key_mapping::PAD_PAGE`),
+    /// by its settings name, which the Bindings tab shows too: empty while
+    /// the Layout tab has not been stepped this visit, or shows an empty
+    /// slot.
+    pub pad_page: String,
+    /// The controller menu's last save, as a count of the saves this visit
+    /// (each tab notes a new one, `pad_presets::SavedNote`), how it saved
+    /// and the custom preset it saved into (`custom_1`).
+    pub pad_saved: Option<(u32, PadSaved, String)>,
+    /// The custom presets the Layout tab's edits were saved into while the
+    /// controller menu is open that the bindings in use did not take, by
+    /// their settings names, the last saved last. One applied since is not
+    /// among them (`screens::pad_unsaved`).
+    pub pad_unapplied: Vec<String>,
+    /// The bindings screens show the "With guns" bindings (`key_mapping::
+    /// GUN_VIEW`): the switch `[ All weapons | With guns ]` on the Layout
+    /// tab's picker, the Bindings list and Mouse and Keyboard's list.
+    pub gun_view: bool,
+    /// This is a copy of the view with every binding row's "With guns"
+    /// binding in its place (`key_mapping::gun_vm`): the screens edit the
+    /// "With guns" settings through it. Never set by the game.
+    #[serde(skip)]
+    pub gun_layer: bool,
     /// The player plays with a pad (last touched it, not a key or the
     /// mouse): the key mapping opens on the controller's tab.
     pub pad_playing: bool,
@@ -2052,6 +2217,14 @@ pub struct ViewModel {
     /// (`BlockReticleView::marked`). Otherwise a ring around the centre of
     /// the screen shows it (`screens::hud::perfect_ring`).
     pub perfect_mark: bool,
+    /// A controller's long hold under way in play (`game::pad::LongHold`):
+    /// a ring fills round its button under the middle of the screen
+    /// (`hud_layer::long_hold`).
+    pub long_hold: Option<LongHoldView>,
+    /// While the seat watches (spectating, no body of its own or down), how
+    /// to switch whom the camera follows, at the bottom of the screen
+    /// (`hud_layer::FOLLOW_DOWN`). Never in ordinary play.
+    pub follow_prompt: Option<FollowPromptView>,
     /// A bark in play (`screens::bark`).
     pub bark: Option<BarkView>,
     /// Words floating over creatures in play (`screens::floaty`).

@@ -205,6 +205,11 @@ impl Setup {
 /// HUD (`install`).
 pub struct DialogueViewPlugin;
 
+/// The conversation freeing the pointer as it starts and holding it as it
+/// ends (`answer`): the pad's hiding comes after (`sim_host::pad_hides_pointer`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Answered;
+
 /// A session's conversation screen, put into `app`.
 pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Screen {
@@ -271,8 +276,9 @@ impl Plugin for DialogueViewPlugin {
                 // Photo mode takes the conversation's keys and pointer.
                 (
                     item_words,
-                    answer.run_if(crate::photo_mode::off),
+                    answer.run_if(crate::photo_mode::off).in_set(Answered),
                     requests_keys,
+                    note_asked,
                     talk_options,
                     show,
                 )
@@ -843,6 +849,27 @@ fn requests_keys(
                 accept,
             });
         }
+    }
+}
+
+/// Notes for the pad whether a join request asks this player now, which
+/// its answers' keys would answer (`pad::Asked`): the host's request card
+/// is up and nothing keeps the answer waiting (`Snapshot::request_wait`).
+/// While one does, the answers' chords win on their buttons over what
+/// comes through the block.
+fn note_asked(
+    (presented, authority): (Res<PresentedSnapshot>, Option<Res<AuthoritySnapshot>>),
+    own: Option<Res<OwnSeat>>,
+    asked: Option<ResMut<crate::pad::Asked>>,
+) {
+    let Some(mut asked) = asked else {
+        return;
+    };
+    let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    let now = own.is_some_and(|own| !asking(snapshot, own.0).is_empty())
+        && snapshot.request_wait().is_none();
+    if asked.0 != now {
+        asked.0 = now;
     }
 }
 

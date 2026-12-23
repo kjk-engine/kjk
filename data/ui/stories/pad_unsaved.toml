@@ -1,0 +1,23 @@
+# The stories of the screens in crates/ui/src/screens/pad_unsaved.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The controller menu's two boxes about bindings that are saved nowhere: the question before they are lost, and the box that saves them as a preset. The step `presets own` makes the bindings unsaved, and `presets saved N` fills the first N of the four custom presets' slots."
+
+[[story]]
+name = "Unsaved bindings asked about on leaving"
+screen = "pad_bindings"
+steps = ["presets own", "key Back"]
+
+[[story]]
+name = "Unsaved bindings asked about with every slot in use"
+screen = "pad_bindings"
+steps = ["presets own", "presets saved 4", "key Back"]
+
+[[story]]
+name = "The save box"
+screen = "pad_bindings"
+steps = ["presets own", "presets saved 2", "key Back", "key Activate"]
+
+[[story]]
+name = "Saving over a preset asked about"
+screen = "pad_bindings"
+steps = ["presets own", "presets saved 2", "key Back", "key Activate", "key Activate"]

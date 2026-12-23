@@ -524,7 +524,7 @@ fn fit(
 
 /// `confirm` `by` wider about its middle, the list and its rows as much
 /// wider, the other controls kept in the middle.
-fn wider(gui: &mut Gui, list: usize, by: i32) {
+pub(super) fn wider(gui: &mut Gui, list: usize, by: i32) {
     gui.extent.width += by;
     gui.extent.left -= by / 2;
     for (at, control) in gui.controls.iter_mut().enumerate() {
@@ -538,6 +538,55 @@ fn wider(gui: &mut Gui, list: usize, by: i32) {
         }
         if let Some(bar) = control.scrollbar.as_deref_mut() {
             bar.extent.left += by;
+        }
+    }
+}
+
+impl Message {
+    /// The box widened about its middle before its words wrap to more than
+    /// `lines` lines, up to `widest` of the screen's width (the box is
+    /// centred, so the screen is as wide as twice its middle). The
+    /// controller menu's questions name a preset, whose name the player
+    /// may make long: in a small window they took four lines or five in a
+    /// box a third of the screen wide. Then the box grows as any message
+    /// box does (`fit`).
+    pub fn widen_first(
+        &self,
+        gui: &mut Gui,
+        textures: &mut dyn Textures,
+        source: Source,
+        lines: usize,
+        widest: f32,
+    ) {
+        let Words::Text(text) = &self.words else {
+            return;
+        };
+        let words = strings::bytes(text);
+        let Some(at) = gui
+            .controls
+            .iter()
+            .position(|control| control.tag == "LB_MESSAGE")
+        else {
+            return;
+        };
+        let Some(font) = (gui.controls[at].proto.as_ref())
+            .and_then(|proto| proto.text.as_ref())
+            .map(|text| text.font.clone())
+        else {
+            return;
+        };
+        let Some((_, font)) = textures.font(source, &font) else {
+            return;
+        };
+        let screen = 2 * gui.extent.left + gui.extent.width;
+        let widest = (screen as f32 * widest) as i32;
+        let step = (8.0 * textures.sizing().pixel).round().max(1.0) as i32;
+        let too_many = |gui: &Gui| {
+            let room = (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width);
+            wrap(&font, &words, room as f32).len() > lines
+        };
+        while too_many(gui) && gui.extent.width + step <= widest {
+            wider(gui, at, step);
         }
     }
 }

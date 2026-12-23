@@ -60,7 +60,9 @@ pub struct Kind {
 /// What a label stands over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelOn {
-    Item(Shelf),
+    /// A kind's slot, and the kind the label names (its `spells.2da`
+    /// row), whose uses left the HUD counts as it shows it (`counted`).
+    Item(Shelf, u16),
     Feat,
 }
 
@@ -343,11 +345,16 @@ pub fn chosen(
         .or((!list.is_empty()).then_some(0))
 }
 
-/// What the label says of `kind`: its item's name and the uses left.
-fn named(ui: &mut Ui, kind: &Kind) -> Option<Vec<u8>> {
-    let mut name = item_name(ui, kind)?;
-    name.extend(format!("  x{}", kind.left).into_bytes());
-    Some(name)
+/// What the label over a kind's slot says (`LabelOn::Item`): the item's
+/// `name` and the uses left of the kind whose row is `row`, as the slot
+/// uses it now (`now`, `chosen`), so that it counts down as they are used.
+/// None are left where the slot uses another kind now, or none.
+pub fn counted(mut name: Vec<u8>, row: u16, now: Option<&Kind>) -> Vec<u8> {
+    let left = now
+        .filter(|kind| kind.row == row)
+        .map_or(0, |kind| kind.left);
+    name.extend(format!("  x{left}").into_bytes());
+    name
 }
 
 /// The name of `kind`'s item, else the name of the power it casts.
@@ -484,8 +491,8 @@ fn pick(
         outgoing.0.push(Action::PickItem { row: kind.row });
         picking.sent[shelf as usize] = Some((kind.row, now));
     }
-    if let Some(words) = ui.as_mut().and_then(|ui| named(ui, kind)) {
-        picking.say(LabelOn::Item(shelf), words, now);
+    if let Some(words) = ui.as_mut().and_then(|ui| item_name(ui, kind)) {
+        picking.say(LabelOn::Item(shelf, kind.row), words, now);
     }
 }
 
@@ -508,6 +515,7 @@ pub fn probes() -> sim::probe::Checks {
         ("scrolling uses nothing", scrolling_uses_nothing()),
         ("one kind has nothing to scroll", one_kind_no_scroll()),
         ("the label fades", label_fades()),
+        ("the label counts the uses left now", label_counts()),
         ("a cancelled hold does nothing more", cancelled_hold()),
         ("a bar slot is its item kind's key", bar_slot_keys()),
         (
@@ -735,4 +743,27 @@ fn label_fades() -> Result<String, String> {
         full == Some(1.0) && fading.is_some_and(|alpha| alpha < 1.0) && gone.is_none(),
         format!("{full:?} {fading:?} {gone:?}"),
     )
+}
+
+/// The label over a medpac slot counts the uses left as the slot has them
+/// now, not as they were when it was said: one used while it shows counts
+/// down, and a kind used up, or put aside for another, has none left.
+#[cfg(feature = "probes")]
+fn label_counts() -> Result<String, String> {
+    let kind = |row, left| Kind {
+        row,
+        left,
+        template: None,
+    };
+    let said = |now: Option<&Kind>| {
+        String::from_utf8_lossy(&counted(b"Medpac".to_vec(), 7, now)).into_owned()
+    };
+    let seen = [
+        said(Some(&kind(7, 10))),
+        said(Some(&kind(7, 9))),
+        said(Some(&kind(8, 3))),
+        said(None),
+    ];
+    let want = ["Medpac  x10", "Medpac  x9", "Medpac  x0", "Medpac  x0"];
+    sim::probe::check(seen == want, format!("{seen:?}"))
 }

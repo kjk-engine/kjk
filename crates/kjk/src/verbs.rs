@@ -448,10 +448,22 @@ pub(crate) fn run(
             GuiVerb::Sheet { game, out } => gui_verbs::sheet(&discover(), &game, out),
             GuiVerb::Monkey {
                 game,
+                menu,
                 first,
                 seeds,
                 steps,
-            } => gui_monkey::monkey(&discover(), &game, first, seeds, steps),
+            } => match menu.as_str() {
+                "graphics" => gui_monkey::monkey(&discover(), &game, first, seeds, steps),
+                other => match gui_pad_monkey::Menu::named(other) {
+                    Some(menu) => {
+                        gui_pad_monkey::monkey(&discover(), &game, menu, first, seeds, steps)
+                    }
+                    None => {
+                        eprintln!("{other}: use graphics, controller or keys");
+                        std::process::ExitCode::from(2)
+                    }
+                },
+            },
             GuiVerb::Catalogue {
                 story,
                 at,
@@ -917,11 +929,15 @@ pub(crate) fn run(
 pub(crate) enum GuiVerb {
     /// The UI's checks on layouts, fonts and screens built here.
     Probes,
-    /// Random input to the graphics menu on a game's own data, from fixed
-    /// seeds, with the rules of its flow checked after every step
+    /// Random input to a menu on a game's own data, from fixed seeds, with
+    /// the rules of its flow checked after every step
     Monkey {
         /// k1 or tsl
         game: String,
+        /// The menu: graphics, controller (the controller menu) or keys
+        /// (Mouse and Keyboard)
+        #[arg(long, default_value = "graphics")]
+        menu: String,
         /// The first seed
         #[arg(long, default_value_t = 1)]
         first: u64,

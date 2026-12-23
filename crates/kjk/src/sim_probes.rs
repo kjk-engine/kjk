@@ -167,6 +167,8 @@ const GROUPS: &[Group] = &[
         kjk_game::sim_host::slow_motion_probes,
     ),
     ("look", kjk_game::sim_host::look_probes),
+    ("pad pointer", kjk_game::sim_host::pad_pointer_probes),
+    ("gun binds", kjk_game::pad::gun_probes),
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("sim worker queue", kjk_game::sim_worker::queue_probes),
     ("view clock", kjk_game::sim_host::view_clock_probes),

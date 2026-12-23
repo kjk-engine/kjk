@@ -53,73 +53,73 @@
 <text x="485" y="136" class="glyph" text-anchor="middle">LB</text>
 <text x="715" y="136" class="glyph" text-anchor="middle">RB</text>
 </g>
-<text x="360" y="100" class="main" text-anchor="end"><tspan class="key">LT</tspan>  Alt attack (saber throw, kata) · aim a blaster</text>
-<text x="360" y="118" class="sub" text-anchor="end">LB+LT: solo mode</text>
+<text x="360" y="100" class="main" text-anchor="end"><tspan class="key">LT</tspan>  Alt attack (saber throw) · with a gun: aim</text>
+<text x="360" y="118" class="sub" text-anchor="end">LT+RT: kata · power wheel open: next power</text>
 <polyline class="lead" points="368,96 525,146"/>
 <circle class="dot" cx="525" cy="146" r="3"/>
-<text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: block · the second layer (LB+…)</text>
-<text x="360" y="178" class="sub" text-anchor="end">Menus: previous tab</text>
+<text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: block · the chord modifier (LB+…)</text>
+<text x="360" y="178" class="sub" text-anchor="end">Power wheel open: previous power · menus: previous tab</text>
 <polyline class="lead" points="368,156 512,176"/>
 <circle class="dot" cx="512" cy="176" r="3"/>
 <text x="360" y="285" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move: push further to run</text>
-<text x="360" y="303" class="sub" text-anchor="end">Click: stealth · LB+click: next Form</text>
+<text x="360" y="303" class="sub" text-anchor="end">Click: stealth · LB+click: solo mode</text>
 <polyline class="lead" points="368,281 520,305"/>
 <circle class="dot" cx="520" cy="305" r="3"/>
 <text x="335" y="340" class="glyph" style="font-size:15px">↑</text>
-<text x="316" y="345" class="main" text-anchor="end">Next feat attack</text>
-<text x="316" y="363" class="sub" text-anchor="end">LB: switch weapons</text>
+<text x="316" y="345" class="main" text-anchor="end">Switch weapons · hold: low ready or holster</text>
+<text x="316" y="363" class="sub" text-anchor="end">LB: first person · LB, hold: free look</text>
 <text x="335" y="380" class="glyph" style="font-size:15px">↓</text>
-<text x="316" y="385" class="main" text-anchor="end">Draw or holster</text>
-<text x="316" y="403" class="sub" text-anchor="end">LB: Security</text>
+<text x="316" y="385" class="main" text-anchor="end">Saber style or pistol grip · hold: next Form</text>
+<text x="316" y="403" class="sub" text-anchor="end">LB: swap shoulder · LB, hold: switch combat mode</text>
 <text x="335" y="420" class="glyph" style="font-size:15px">←</text>
-<text x="316" y="425" class="main" text-anchor="end">Target&#x27;s action back</text>
-<text x="316" y="443" class="sub" text-anchor="end">LB: saber style · hold: orbit + zoom · item back</text>
+<text x="316" y="425" class="main" text-anchor="end">Target&#x27;s action back · watching: follow previous</text>
+<text x="316" y="443" class="sub" text-anchor="end">Item slot held: item back</text>
 <text x="335" y="460" class="glyph" style="font-size:15px">→</text>
-<text x="316" y="465" class="main" text-anchor="end">Target&#x27;s action on</text>
-<text x="316" y="483" class="sub" text-anchor="end">LB: kick · item slot held: next item</text>
+<text x="316" y="465" class="main" text-anchor="end">Target&#x27;s action on · watching: follow next</text>
+<text x="316" y="483" class="sub" text-anchor="end">Item slot held: next item</text>
 <polyline class="lead" points="368,400 582,385"/>
 <circle class="dot" cx="582" cy="385" r="3"/>
 <text x="1000" y="100" class="main" text-anchor="start"><tspan class="key">RT</tspan>  Attack</text>
-<text x="1000" y="118" class="sub" text-anchor="start">LB+RT: blaster feat attack · attack while blocking (Advanced rules)</text>
+<text x="1000" y="118" class="sub" text-anchor="start">LB+RT: perfect block · with a gun, LB+RT: ranged feat</text>
 <polyline class="lead" points="992,96 835,146"/>
 <circle class="dot" cx="835" cy="146" r="3"/>
-<text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Power wheel (hold)</text>
-<text x="1000" y="178" class="sub" text-anchor="start">Wheel open: LB steps on · menus: next tab</text>
+<text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Kick · hold: power wheel</text>
+<text x="1000" y="178" class="sub" text-anchor="start">LB+RB: next feat · LB+RB held: bar slots 5-8 · menus: next tab</text>
 <polyline class="lead" points="992,156 848,176"/>
 <circle class="dot" cx="848" cy="176" r="3"/>
 <circle cx="1025" cy="215" r="10" fill="var(--a)" fill-opacity="0.22" stroke="var(--a)" stroke-width="1.6"/>
 <text x="1025" y="215" class="glyph">A</text>
 <text x="1044" y="220" class="main" text-anchor="start">Jump</text>
-<text x="1044" y="238" class="sub" text-anchor="start">LB: bar slot 1</text>
+<text x="1044" y="238" class="sub" text-anchor="start">LB: bar slot 1 · LB+RB: bar slot 5</text>
 <circle cx="1025" cy="255" r="10" fill="var(--b)" fill-opacity="0.22" stroke="var(--b)" stroke-width="1.6"/>
 <text x="1025" y="255" class="glyph">B</text>
 <text x="1044" y="260" class="main" text-anchor="start">Crouch (hold) · leave a talk</text>
-<text x="1044" y="278" class="sub" text-anchor="start">LB: bar slot 2</text>
+<text x="1044" y="278" class="sub" text-anchor="start">LB: bar slot 2 · LB+RB: bar slot 6</text>
 <circle cx="1025" cy="295" r="10" fill="var(--x)" fill-opacity="0.22" stroke="var(--x)" stroke-width="1.6"/>
 <text x="1025" y="295" class="glyph">X</text>
-<text x="1044" y="300" class="main" text-anchor="start">Use: the target&#x27;s action</text>
-<text x="1044" y="318" class="sub" text-anchor="start">LB: bar slot 3</text>
+<text x="1044" y="300" class="main" text-anchor="start">Use: the target&#x27;s action · hold: Security (a lock)</text>
+<text x="1044" y="318" class="sub" text-anchor="start">LB: bar slot 3 · LB+RB: bar slot 7</text>
 <circle cx="1025" cy="335" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1025" y="335" class="glyph">Y</text>
 <text x="1044" y="340" class="main" text-anchor="start">Switch party leader</text>
-<text x="1044" y="358" class="sub" text-anchor="start">LB: bar slot 4</text>
+<text x="1044" y="358" class="sub" text-anchor="start">LB: bar slot 4 · LB+RB: bar slot 8</text>
 <polyline class="lead" points="992,270 825,305"/>
 <circle class="dot" cx="825" cy="305" r="3"/>
 <text x="1000" y="410" class="main" text-anchor="start"><tspan class="key">Right stick</tspan>  Look and aim (held over: turns faster)</text>
-<text x="1000" y="428" class="sub" text-anchor="start">Click (R3): lock on to an enemy</text>
-<text x="1000" y="446" class="sub" text-anchor="start">LB+R3: follow (watching) / end a join</text>
+<text x="1000" y="428" class="sub" text-anchor="start">Click: lock on · with a gun: pistol grip</text>
+<text x="1000" y="446" class="sub" text-anchor="start">With a gun, LB+click: swap shoulder</text>
 <polyline class="lead" points="992,406 776,395"/>
 <circle class="dot" cx="776" cy="395" r="3"/>
 <polyline class="lead" points="645,302 645,560"/>
 <circle class="dot" cx="645" cy="560" r="3"/>
-<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Inventory (LB / RB: the other tabs)</text>
-<text x="635" y="598" class="sub" text-anchor="end">LB+View: ready / accept a join request</text>
+<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
+<text x="635" y="598" class="sub" text-anchor="end">LB+View: ready / accept a join · LB, hold: action bar setup</text>
 <polyline class="lead" points="715,302 715,560"/>
 <circle class="dot" cx="715" cy="560" r="3"/>
 <text x="725" y="580" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>
-<text x="725" y="598" class="sub" text-anchor="start">LB+Menu: quick save</text>
+<text x="725" y="598" class="sub" text-anchor="start">LB+Menu: quick save / end a join · LB, long hold: quick load</text>
 <rect class="box" x="24" y="640" width="1312" height="96"/>
 <text x="44" y="668" class="main" text-anchor="start">Menus and conversations</text>
 <text x="44" y="692" class="note" text-anchor="start">D-pad or left stick: move · A: choose · X: use / buy / equip the row · B: back · LB / RB: tabs · right stick: scroll · A, B or Menu skips a movie</text>
-<text x="44" y="714" class="note" text-anchor="start">LB+ means hold LB, then press. Rebind anything: Options → Gameplay → Keymap → Controller. Look speed, invert, dead zone, vibration: Options → Gameplay → Controller.</text>
+<text x="44" y="714" class="note" text-anchor="start">LB+ means hold LB, then press. Presets and rebinding: Options → Gameplay → Controller (Layout, Bindings). Look speed, invert, dead zone, vibration: its Settings tab.</text>
 </svg>

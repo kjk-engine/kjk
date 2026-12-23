@@ -1,5 +1,6 @@
-//! Scripted mouse cursor, mouse button/wheel, and keyboard input for headless
-//! runs and Golden KOTOR Scenarios (`ui cursor`, `ui mouse`, `ui keys`).
+//! Scripted mouse cursor, mouse button/wheel, keyboard and pad input for
+//! headless runs and Golden KOTOR Scenarios (`ui cursor`, `ui mouse`,
+//! `ui keys`, `ui padbutton`, `ui padstick`).
 //!
 //! Zero overhead in windowed play: `inject` runs only when `Headless(true)`.
 
@@ -63,6 +64,15 @@ pub struct ScriptedInputQueue {
     pending_keys: Vec<(KeyCode, ButtonState)>,
     /// Keys tapped on the previous frame to release now.
     release_tap_keys: Vec<KeyCode>,
+    /// The pad the commands play with (`ui padbutton`), plugged in on the
+    /// first frame one is asked for. Its buttons and sticks go through
+    /// bevy's own gamepad input, so play reads them as a real pad's.
+    pad: Option<Entity>,
+    /// Pending pad changes to send once the pad is plugged in.
+    pending_pad: Vec<bevy::input::gamepad::RawGamepadEvent>,
+    /// Pad buttons tapped (`ui padbutton tap`), let go the frame after they
+    /// go down.
+    tap_pad: Vec<GamepadButton>,
 }
 
 impl ScriptedInputQueue {
@@ -100,6 +110,28 @@ impl ScriptedInputQueue {
         if self.held_keys.remove(&key) {
             self.pending_keys.push((key, ButtonState::Released));
         }
+    }
+
+    /// A pad button pushed to `value` (0 up, 1 down) on the next frame.
+    pub fn pad_button(&mut self, button: GamepadButton, value: f32) {
+        use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+        self.pending_pad
+            .push(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                Entity::PLACEHOLDER,
+                button,
+                value,
+            )));
+    }
+
+    /// A pad stick axis pushed to `value` (-1 to 1) on the next frame.
+    pub fn pad_axis(&mut self, axis: GamepadAxis, value: f32) {
+        use bevy::input::gamepad::{RawGamepadAxisChangedEvent, RawGamepadEvent};
+        self.pending_pad
+            .push(RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
+                Entity::PLACEHOLDER,
+                axis,
+                value,
+            )));
     }
 
     pub fn keys_up_all(&mut self) {
@@ -452,7 +484,13 @@ fn inject(
     mut mouse_buttons: MessageWriter<MouseButtonInput>,
     mut mouse_wheel: MessageWriter<MouseWheel>,
     mut keys: MessageWriter<KeyboardInput>,
+    (mut commands, mut plugged, mut raw_pad): (
+        Commands,
+        MessageWriter<bevy::input::gamepad::GamepadConnectionEvent>,
+        MessageWriter<bevy::input::gamepad::RawGamepadEvent>,
+    ),
 ) {
+    inject_pad(&mut queue, &mut commands, &mut plugged, &mut raw_pad);
     for btn in queue.release_tap_buttons.drain(..) {
         mouse_buttons.write(MouseButtonInput {
             button: btn,
@@ -498,6 +536,76 @@ fn inject(
         keys.write(key_event(key, ButtonState::Pressed));
         queue.release_tap_keys.push(key);
     }
+}
+
+/// Plugs the scripted pad in on the first frame a change is asked of it,
+/// and sends its changes from the next frame, once bevy has made it a
+/// `Gamepad`.
+fn inject_pad(
+    queue: &mut ScriptedInputQueue,
+    commands: &mut Commands,
+    plugged: &mut MessageWriter<bevy::input::gamepad::GamepadConnectionEvent>,
+    raw_pad: &mut MessageWriter<bevy::input::gamepad::RawGamepadEvent>,
+) {
+    use bevy::input::gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadEvent};
+    if queue.pending_pad.is_empty() {
+        return;
+    }
+    let Some(pad) = queue.pad else {
+        let pad = commands.spawn_empty().id();
+        plugged.write(GamepadConnectionEvent::new(
+            pad,
+            GamepadConnection::Connected {
+                name: "scripted".into(),
+                vendor_id: None,
+                product_id: None,
+            },
+        ));
+        queue.pad = Some(pad);
+        return;
+    };
+    let pending = std::mem::take(&mut queue.pending_pad);
+    // A tap's button goes down with this frame's changes and up the next.
+    for button in std::mem::take(&mut queue.tap_pad) {
+        queue.pad_button(button, 0.0);
+    }
+    for event in pending {
+        raw_pad.write(match event {
+            RawGamepadEvent::Button(mut change) => {
+                change.gamepad = pad;
+                RawGamepadEvent::Button(change)
+            }
+            RawGamepadEvent::Axis(mut change) => {
+                change.gamepad = pad;
+                RawGamepadEvent::Axis(change)
+            }
+            other => other,
+        });
+    }
+}
+
+/// The pad button a command names: its settings name (`RightTrigger`,
+/// `South`) or the bumper, trigger and face names `LB`, `RB`, `LT`, `RT`,
+/// `A`, `B`, `X`, `Y`, `LS`, `RS`.
+fn pad_button_named(name: &str) -> Option<GamepadButton> {
+    use GamepadButton::*;
+    Some(match name {
+        "LB" => LeftTrigger,
+        "RB" => RightTrigger,
+        "LT" => LeftTrigger2,
+        "RT" => RightTrigger2,
+        "A" => South,
+        "B" => East,
+        "X" => West,
+        "Y" => North,
+        "LS" => LeftThumb,
+        "RS" => RightThumb,
+        _ => {
+            crate::pad::Chord::named(name)
+                .filter(|chord| chord.modifier.is_none() && !chord.held)?
+                .button
+        }
+    })
 }
 
 fn resolve(
@@ -553,8 +661,10 @@ fn resolve(
     };
 }
 
-/// Parses `ui cursor …`, `ui mouse …`, or `ui keys …` request words.
-/// Returns `true` if handled.
+/// Parses `ui cursor …`, `ui mouse …`, `ui keys …`, `ui padbutton
+/// hold|up|tap BUTTON…` (a pad's buttons, `pad_button_named`) or `ui
+/// padstick left|right X Y` (a pad's stick, each -1 to 1, y up) request
+/// words. Returns `true` if handled.
 pub(crate) fn handle_ui_words(
     words: &[&str],
     pointer: &mut ScriptedPointer,
@@ -609,6 +719,38 @@ pub(crate) fn handle_ui_words(
                 .unwrap_or(1.0);
             let notches = if *dir == "up" { count } else { -count };
             queue.mouse_wheel(notches);
+            true
+        }
+        ["padbutton", verb @ ("tap" | "hold" | "up"), names @ ..] if !names.is_empty() => {
+            scripted_play.take_keys();
+            for name in names {
+                let Some(button) = pad_button_named(name) else {
+                    warn!(target: "console", "ui padbutton: unknown button `{name}`");
+                    continue;
+                };
+                match *verb {
+                    "hold" => queue.pad_button(button, 1.0),
+                    "up" => queue.pad_button(button, 0.0),
+                    _ => {
+                        queue.pad_button(button, 1.0);
+                        queue.tap_pad.push(button);
+                    }
+                }
+            }
+            true
+        }
+        ["padstick", side @ ("left" | "right"), x, y] => {
+            let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) else {
+                return false;
+            };
+            scripted_play.take_keys();
+            let (x_axis, y_axis) = if *side == "left" {
+                (GamepadAxis::LeftStickX, GamepadAxis::LeftStickY)
+            } else {
+                (GamepadAxis::RightStickX, GamepadAxis::RightStickY)
+            };
+            queue.pad_axis(x_axis, x.clamp(-1.0, 1.0));
+            queue.pad_axis(y_axis, y.clamp(-1.0, 1.0));
             true
         }
         ["keys", "up", "all"] => {

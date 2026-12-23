@@ -17,7 +17,7 @@ prints it as JSON.
 Commands marked **Cheat.** always work on Debug Mode and combat test
 maps. In normal play they require cheats to be enabled:
 
-- **Solo:** enabled when Console is bound in Key Mapping, or when
+- **Solo:** enabled when Console is bound in Mouse and Keyboard, or when
 running with `--cmds` or `KJK_CONSOLE=1`.
 - **Co-op:** set by the host in the lobby (`Cheats`: `Off`,
 `Host only` [default], or `All players`). `warp` and `load` are

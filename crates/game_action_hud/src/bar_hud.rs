@@ -5,14 +5,14 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    ActiveRules, BAR, BarUse, HudShown, OwnSeat, PAD_BAR, PresentedSnapshot, Prompts, SceneSwap,
-    Ui, UiStepped, body_sheet, described_row, hud_installed, item_icon,
+    ActiveRules, BAR, BarUse, HudShown, KeyAction as Action, OwnSeat, PresentedSnapshot, Prompts,
+    SceneSwap, Ui, UiStepped, body_sheet, described_row, hud_installed, item_icon,
 };
 use sim::combat::{force, items};
 use sim::traps::LaidKit;
 
 use crate::bar_view::{Means, lit, payable, usable, with_bar};
-use crate::pick_view::{Kind, LabelOn, Picking, chosen, item_name, kinds, table_name};
+use crate::pick_view::{Kind, LabelOn, Picking, chosen, counted, item_name, kinds, table_name};
 
 /// Populates the real-time 10-slot action bar on `ui.vm.hud` and updates the
 /// `feats_lit` dump fact after `hud::show` builds the base HUD view-model.
@@ -339,25 +339,30 @@ fn bar_view(
                 lit: pressed || now[at].on,
                 kinds: shelf.map_or(0, |at| counts[at]),
                 fire: None,
+                unreached: false,
             }
         })
         .collect::<Vec<_>>();
     let shown = &contents[..slots.len()];
     let label = label.and_then(|(on, words, alpha)| {
-        let at = match on {
-            LabelOn::Item(shelf) => shown
-                .iter()
-                .position(|content| *content == Some(Content::Item(shelf))),
+        let (at, words) = match on {
+            LabelOn::Item(shelf, row) => (
+                shown
+                    .iter()
+                    .position(|content| *content == Some(Content::Item(shelf))),
+                counted(words, row, chosen[shelf as usize].as_ref()),
+            ),
             LabelOn::Feat => {
                 let feat = |at: &usize| matches!(shown[*at], Some(Content::Feat(_)));
                 let mut feats = (0..shown.len()).filter(feat);
-                feats
+                let at = feats
                     .clone()
                     .find(|at| now[*at].on)
-                    .or_else(|| feats.next())
+                    .or_else(|| feats.next());
+                (at, words)
             }
-        }?;
-        Some((at, words, alpha))
+        };
+        Some((at?, words, alpha))
     });
     (slots, label)
 }
@@ -374,7 +379,34 @@ fn show_bar(
     real: Res<Time<Real>>,
     mut ui: Option<ResMut<Ui>>,
     mut facts: ResMut<console::DumpFacts>,
+    (mut set_swap, mut set_lit): (Local<f32>, Local<[f32; 2]>),
 ) {
+    // The two sets of a controller's slots swap while Second set is
+    // held (`ui::screens::hud::two_sets`), at their own pace: play
+    // never waits for it, and a swap turned back part way goes back
+    // from where it stands.
+    let swapping = prompts.pad() && prompts.held(Action::SecondSet);
+    let pace = real.delta_secs() * 1000.0 / ui::screens::hud::SET_SWAP_MS;
+    *set_swap = if swapping {
+        (*set_swap + pace).min(1.0)
+    } else {
+        (*set_swap - pace).max(0.0)
+    };
+    // The set whose buttons fire slots now lit (`HudView::set_lit`):
+    // the second set while Second set is held, else the main set while
+    // the chord modifier is, each fading in and out quickly.
+    let lit_pace = real.delta_secs() * 1000.0 / ui::screens::hud::SET_LIT_MS;
+    let lit_now = [
+        prompts.pad() && prompts.modifier_held() && !swapping,
+        swapping,
+    ];
+    for (lit, on) in set_lit.iter_mut().zip(lit_now) {
+        *lit = if on {
+            (*lit + lit_pace).min(1.0)
+        } else {
+            (*lit - lit_pace).max(0.0)
+        };
+    }
     let want_bar = ui
         .as_deref()
         .is_some_and(|u| u.vm.hud.is_some() && !ui::screens::hud::classic(&u.vm));
@@ -415,8 +447,14 @@ fn show_bar(
             mine: mine.as_ref(),
             devices: &devices,
         };
+        // The keyboard's bar shows its first six slots, and the slots after
+        // them up to the last one that holds something (`Bar::shown`). A
+        // controller's, the slots up to the last its bindings reach (eight by
+        // default), those it does not reach left out (`BarSlot::unreached`).
         let shown = if prompts.pad() {
-            PAD_BAR
+            (BAR.iter())
+                .rposition(|key| prompts.reaches(*key))
+                .map_or(0, |last| last + 1)
         } else {
             sheet.bar.shown()
         };
@@ -428,7 +466,7 @@ fn show_bar(
                     .unwrap_or(ui::vm::KeyLabel::default())
             })
             .collect();
-        let (bar, bar_label) = bar_view(
+        let (mut bar, bar_label) = bar_view(
             ui,
             &sheet,
             (stock, &counts),
@@ -442,9 +480,14 @@ fn show_bar(
                 .as_ref()
                 .and_then(|picking| picking.label(real.elapsed_secs())),
         );
+        for (slot, key) in bar.iter_mut().zip(BAR) {
+            slot.unreached = !prompts.reaches(key);
+        }
         if let Some(hud_view) = ui.vm.hud.as_mut() {
             hud_view.bar = bar;
             hud_view.bar_label = bar_label;
+            hud_view.set_swap = ui::screens::hud::eased(*set_swap);
+            hud_view.set_lit = *set_lit;
         }
     }
     if want_facts && let Some(hud_fact) = facts.0.get_mut("hud").and_then(|v| v.as_object_mut()) {

@@ -51,7 +51,7 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
 /// The standalone layouts that the game's own screens draw, as they were
 /// when this was built. A build that runs away from its checkout has no
 /// folder of layout files, and reads these copies instead.
-const BUILT_IN: [(&str, &str); 3] = [
+const BUILT_IN: [(&str, &str); 5] = [
     (
         "graphics_datapad",
         include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
@@ -63,6 +63,14 @@ const BUILT_IN: [(&str, &str); 3] = [
     (
         "layout_test",
         include_str!("../../../data/ui/layouts/layout_test.toml"),
+    ),
+    (
+        "mouse_keyboard",
+        include_str!("../../../data/ui/layouts/mouse_keyboard.toml"),
+    ),
+    (
+        "pad_presets",
+        include_str!("../../../data/ui/layouts/pad_presets.toml"),
     ),
 ];
 
@@ -95,6 +103,8 @@ pub fn embedded_layout(name: &str) -> Option<&'static str> {
         )),
         "graphics_page" => Some(include_str!("../../../data/ui/layouts/graphics_page.toml")),
         "layout_test" => Some(include_str!("../../../data/ui/layouts/layout_test.toml")),
+        "mouse_keyboard" => Some(include_str!("../../../data/ui/layouts/mouse_keyboard.toml")),
+        "pad_presets" => Some(include_str!("../../../data/ui/layouts/pad_presets.toml")),
         "optionsmain" => Some(include_str!("../../../data/ui/layouts/optionsmain.toml")),
         _ => None,
     }
@@ -250,7 +260,7 @@ impl Tokens {
 
     /// A font as a file writes it: a token (`font.body`) or the name of
     /// KOTOR's font resource (`dialogfont16x16`).
-    fn font(&self, name: &str) -> Result<String, String> {
+    pub(crate) fn font(&self, name: &str) -> Result<String, String> {
         if name.starts_with("font.") {
             return self.fonts.get(name).cloned().ok_or_else(|| {
                 format!(

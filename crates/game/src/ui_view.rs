@@ -1368,7 +1368,11 @@ fn requests(
                     req.0.push((*cmd).to_string());
                 }
             }
-            words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
+            words @ (["cursor", ..]
+            | ["mouse", ..]
+            | ["keys", ..]
+            | ["padbutton", ..]
+            | ["padstick", ..]) => {
                 if let (Some(ptr), Some(q)) =
                     (scripted_ptr.as_deref_mut(), scripted_q.as_deref_mut())
                     && !crate::scripted_input::handle_ui_words(words, ptr, q, &mut picking)
@@ -1641,6 +1645,12 @@ fn step(
             .is_some_and(|p| p.resolved.is_some());
     if scripted_free && input.pointer.is_none() {
         input.pointer = scripted_ptr.as_deref().and_then(|p| p.resolved);
+    }
+    // A free pointer the pad hid (`sim_host::pad_hides_pointer`) points at
+    // nothing: no hover under it, and the focus stays where the pad put it.
+    if pointer_hidden(cursors.iter()) {
+        input.pointer = None;
+        input.moved = false;
     }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
@@ -4262,4 +4272,12 @@ pub fn world_rest_probes() -> sim::probe::Checks {
         ),
     ]);
     checks
+}
+
+/// A free pointer hidden: the pad hid it (`sim_host::pad_hides_pointer`),
+/// as no other owner hides a pointer it leaves free.
+pub(crate) fn pointer_hidden<'a>(cursors: impl IntoIterator<Item = &'a CursorOptions>) -> bool {
+    cursors
+        .into_iter()
+        .any(|cursor| cursor.grab_mode == bevy::window::CursorGrabMode::None && !cursor.visible)
 }

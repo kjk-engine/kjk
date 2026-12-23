@@ -66,6 +66,10 @@ pub enum Action {
     Bar8,
     Bar9,
     Bar10,
+    /// Held: A, B, X and Y use the action bar's second set of slots (5
+    /// to 8) on a controller (`pad::SECOND_SET`). It does nothing of its
+    /// own, and the keyboard has no key for it (`KEY_UNSHOWN`).
+    SecondSet,
     /// Held: the power wheel is open.
     Wheel,
     /// The screen that sets up the action bar.
@@ -117,6 +121,8 @@ pub enum Action {
     SwitchCombatMode,
     /// While the seat watches (I30 P3): follow the next party member.
     Follow,
+    /// While the seat watches: follow the previous party member.
+    FollowPrevious,
     Break,
     Ready,
     /// Turn between the own eyes and JA's camera (`play_view::CameraMode`).
@@ -159,6 +165,23 @@ pub enum Action {
     /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
     /// which crouches only while held. A jump or a press of Crouch ends it.
     CrouchToggle,
+    /// While the power wheel is open: its highlight a step back or on, as
+    /// the mouse wheel steps it (`pad::WHEEL_ONLY`). They act nowhere else,
+    /// so their chords may be any other action's too. The keyboard has no
+    /// binding for them (`KEY_UNSHOWN`): the mouse wheel steps there.
+    PreviousPower,
+    NextPower,
+    /// While the power wheel is open: Swap to previous and next interaction
+    /// (which also switch the lock), in place of those two, which act only
+    /// outside it on a controller (`pad::WHEEL_ONLY`). The keyboard has no
+    /// binding for them (`KEY_UNSHOWN`): its own swaps work in the wheel.
+    WheelPreviousInteraction,
+    WheelNextInteraction,
+    /// While the power wheel is open: lead through the next party member
+    /// who can act (as Switch leader does outside it), the wheel staying
+    /// open on their powers (`wheel_view::Wheel::led`). The keyboard has no
+    /// binding for it (`KEY_UNSHOWN`).
+    WheelNextCharacter,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -174,11 +197,6 @@ pub const BAR: [Action; sim::combat::bar::SLOTS] = [
     Action::Bar9,
     Action::Bar10,
 ];
-
-/// How many of the bar's slots a controller can use, counted from the
-/// first. Slots 5 to 10 have no buttons on a controller, and the HUD shows
-/// only the first four slots while a controller is in use.
-pub const PAD_BAR: usize = 4;
 
 /// The value of a `key.<action>` or `pad.<action>` setting that leaves the
 /// action with no key or chord.
@@ -243,12 +261,14 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
         return (modifier != button).then_some(crate::pad::Chord {
             modifier: Some(modifier),
             button,
+            held: false,
         });
     }
     let button = pad_button_shorthand(trimmed)?;
     Some(crate::pad::Chord {
         modifier: None,
         button,
+        held: false,
     })
 }
 
@@ -279,7 +299,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 76] = [
     (
         Action::Forward,
         "forward",
@@ -434,6 +454,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
         Some(Input::Key(KeyCode::Digit4)),
         false,
     ),
+    (Action::SecondSet, "second_set", "Second set", None, false),
     (
         Action::Bar5,
         "bar_5",
@@ -481,6 +502,35 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
         "wheel",
         "Power wheel",
         Some(Input::Key(KeyCode::KeyF)),
+        false,
+    ),
+    (
+        Action::PreviousPower,
+        "previous_power",
+        "Previous power",
+        None,
+        false,
+    ),
+    (Action::NextPower, "next_power", "Next power", None, false),
+    (
+        Action::WheelPreviousInteraction,
+        "wheel_previous_interaction",
+        "Previous interaction (wheel)",
+        None,
+        false,
+    ),
+    (
+        Action::WheelNextInteraction,
+        "wheel_next_interaction",
+        "Next interaction (wheel)",
+        None,
+        false,
+    ),
+    (
+        Action::WheelNextCharacter,
+        "wheel_next_character",
+        "Next character (wheel)",
+        None,
         false,
     ),
     (
@@ -634,6 +684,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
         false,
     ),
     (
+        Action::FollowPrevious,
+        "follow_previous",
+        "Follow the previous (watching)",
+        None,
+        false,
+    ),
+    (
         Action::Break,
         "break",
         "Pause",
@@ -678,14 +735,14 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
     (
         Action::Orbit,
         "orbit",
-        "Look around (hold)",
+        "Free look (hold)",
         Some(Input::Key(KeyCode::AltLeft)),
         false,
     ),
     (
         Action::FreeLook,
         "free_look",
-        "Free look (hold)",
+        "Free look (second key)",
         None,
         false,
     ),
@@ -1024,8 +1081,10 @@ impl Binding {
 
 /// Which key or mouse button does what. An action with no key or mouse
 /// button bound has no entry.
+/// Its "With guns" overrides (`pad::GunMode`) beside: each action's binding
+/// while the body the player moves has a gun equipped (`KeyMap::gunned`).
 #[derive(Resource, Debug, Clone, PartialEq)]
-pub struct KeyMap(BTreeMap<Action, Binding>);
+pub struct KeyMap(BTreeMap<Action, Binding>, BTreeMap<Action, Binding>);
 
 impl Default for KeyMap {
     fn default() -> KeyMap {
@@ -1034,11 +1093,90 @@ impl Default for KeyMap {
                 .iter()
                 .filter_map(|(action, _, _, key, _)| Some((*action, Binding::from((*key)?))))
                 .collect(),
+            KEY_GUN
+                .iter()
+                .map(|(action, input)| (*action, Binding::from(*input)))
+                .collect(),
         )
     }
 }
 
+/// The keyboard's "With guns" overrides by default (`KeyMap::gun`): none.
+/// The keyboard and mouse keep one set of bindings for now; the settings
+/// read `key_gun.<action>` (`gun_value`) so that a later layer needs no
+/// new format, but no screen shows or sets them.
+pub(crate) const KEY_GUN: [(Action, Input); 0] = [];
+
 impl KeyMap {
+    /// `action`'s "With guns" override: its binding, or `None` where it
+    /// keeps its own.
+    pub fn gun_binding(&self, action: Action) -> Option<Binding> {
+        self.1.get(&action).copied()
+    }
+
+    /// The map as it acts with a gun (`pad::GunMode`), as
+    /// `pad::PadMap::gunned` makes the controller's: each override on its
+    /// binding, and every other action on a binding an override takes
+    /// left unbound (`pad::gun_displaces`).
+    pub fn gunned(&self) -> KeyMap {
+        let mut map = KeyMap(self.0.clone(), BTreeMap::new());
+        let claimed: Vec<(Action, Binding)> = (self.1.iter())
+            .map(|(action, binding)| (*action, *binding))
+            .collect();
+        map.0.retain(|action, binding| {
+            self.1.contains_key(action)
+                || !claimed.iter().any(|(over, taken)| {
+                    taken == binding && crate::pad::gun_displaces(*over, *action)
+                })
+        });
+        for (action, binding) in &self.1 {
+            map.0.insert(*action, *binding);
+        }
+        map
+    }
+
+    /// `read_with_extra`, each binding by the map of the mode its key or
+    /// button went down in (`kept`, by input): with a gun (`gunned`) or
+    /// not. A key not held acts by the mode now (`gun`).
+    pub fn read_layered(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
+        gun: bool,
+        kept: &mut Vec<(Input, bool)>,
+    ) -> Vec<(Action, bool, bool)> {
+        if self.1.is_empty() && kept.is_empty() {
+            return self.read_with_extra(keys, mouse, extra);
+        }
+        let gunned = self.gunned();
+        kept.retain(|(input, _)| input.state(keys, mouse).0);
+        for binding in self.0.values().chain(gunned.0.values()) {
+            let went = binding.input.state(keys, mouse).1;
+            if went && !kept.iter().any(|(input, _)| *input == binding.input) {
+                kept.push((binding.input, gun));
+            }
+        }
+        let mode = |input: Input| {
+            (kept.iter())
+                .find(|(kept, _)| *kept == input)
+                .map_or(gun, |(_, gun)| *gun)
+        };
+        let base = self.read_with_extra(keys, mouse, extra);
+        let with_gun = gunned.read_with_extra(keys, mouse, extra);
+        let mut read: BTreeMap<Action, (bool, bool)> = BTreeMap::new();
+        for (map, gunned, results) in [(self, false, base), (&gunned, true, with_gun)] {
+            for (action, on, went) in results {
+                let acts = map.input(action).is_some_and(|input| mode(input) == gunned);
+                let entry = read.entry(action).or_default();
+                entry.0 |= on && acts;
+                entry.1 |= went && acts;
+            }
+        }
+        read.into_iter()
+            .map(|(action, (on, went))| (action, on, went))
+            .collect()
+    }
     /// The defaults, made once: for a system that reads a key with no
     /// settings in place (a headless or scripted run).
     pub fn defaults() -> &'static KeyMap {
@@ -1169,11 +1307,12 @@ impl ModPadMap {
     pub fn chord_held_with_modifier(
         chord: crate::pad::Chord,
         gamepad: &Gamepad,
-        pad_modifier: GamepadButton,
+        pad_modifier: Option<GamepadButton>,
     ) -> bool {
         let mod_ok = match chord.modifier {
             Some(m) => gamepad.pressed(m),
-            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+            None => pad_modifier
+                .is_none_or(|modifier| chord.button == modifier || !gamepad.pressed(modifier)),
         };
         mod_ok && gamepad.pressed(chord.button)
     }
@@ -1183,23 +1322,24 @@ impl ModPadMap {
     pub fn chord_just_pressed_with_modifier(
         chord: crate::pad::Chord,
         gamepad: &Gamepad,
-        pad_modifier: GamepadButton,
+        pad_modifier: Option<GamepadButton>,
     ) -> bool {
         let mod_ok = match chord.modifier {
             Some(m) => gamepad.pressed(m),
-            None => chord.button == pad_modifier || !gamepad.pressed(pad_modifier),
+            None => pad_modifier
+                .is_none_or(|modifier| chord.button == modifier || !gamepad.pressed(modifier)),
         };
         mod_ok && gamepad.just_pressed(chord.button)
     }
 
     /// Returns true if `chord` is currently held on `gamepad`.
     pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        Self::chord_held_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
+        Self::chord_held_with_modifier(chord, gamepad, Some(crate::pad::DEFAULT_MODIFIER))
     }
 
     /// Returns true if `chord` was just pressed this frame on `gamepad`.
     pub fn chord_just_pressed(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
-        Self::chord_just_pressed_with_modifier(chord, gamepad, crate::pad::DEFAULT_MODIFIER)
+        Self::chord_just_pressed_with_modifier(chord, gamepad, Some(crate::pad::DEFAULT_MODIFIER))
     }
 }
 
@@ -1356,9 +1496,40 @@ pub struct Settings {
     /// The saber rules held for this run (`HELD_RULES`), until the options
     /// change them.
     held_rules: Option<SaberRules>,
+    /// The controller's bindings Discard goes back to
+    /// (`ui::screens::pad_unsaved`): as they were when the controller menu
+    /// opened, or when a preset was last saved or applied. It is not kept
+    /// in the file.
+    pad_snapshot: Option<BTreeMap<String, String>>,
+    /// The Layout tab's edits not yet saved, and the custom presets saved
+    /// from them but not applied (`PadEdits`). Neither is kept in the file.
+    pad_edits: PadEdits,
     /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
     /// options change it.
     held_combat_mode: Option<String>,
+}
+
+/// The Layout tab's edits (`ui::screens::pad_presets`) while the controller
+/// menu is open. The menu opening (`PAD_SNAPSHOT`) forgets them.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct PadEdits {
+    /// The edits not yet saved: the preset edited, by its settings name,
+    /// and its bindings with the edits (`PAD_PRESET_EDIT`). Neither the
+    /// preset nor the bindings in use change until they are saved
+    /// (`PAD_PENDING_SAVE`).
+    pending: Option<(String, BTreeMap<String, String>)>,
+    /// The custom presets edits were saved into that the bindings in use
+    /// did not take, by their numbers, the last saved last. A preset
+    /// applied since (`PAD_PRESET`) is not among them.
+    unapplied: Vec<usize>,
+    /// The menu's last save (`ViewModel::pad_saved`).
+    saved: Option<(u32, PadSaved, String)>,
+    /// The preset whose page the Layout tab shows (`PAD_PAGE`), which the
+    /// Bindings tab shows too.
+    shown: String,
+    /// The bindings screens show the "With guns" bindings
+    /// (`ui::screens::key_mapping::GUN_VIEW`, `ViewModel::gun_view`).
+    gun_view: bool,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -1392,15 +1563,20 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 96] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
     (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.13"),
+    (ui::screens::options::HOLD_TIME, "200"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
+    (
+        ui::screens::options::PAD_TYPE,
+        ui::screens::options::PAD_TYPE_AUTO,
+    ),
     (ui::screens::options::INPUT_DEVICES, "auto"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
@@ -1705,7 +1881,137 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "15");
+/// Layout 16 gave the controller held chords (`pad::Chord::held`): the
+/// power wheel moved to RB held, Lock-On from the right stick's click to RB
+/// clicked, and Saber style off the orbit's chord back to the right stick's
+/// click (`ADDED_16`). The orbit stays on LB with the D-pad's left.
+/// Layout 17 moved Kick from LB with the D-pad's right to LB with RB
+/// clicked (`MOVED_17`, `kick_on_bumpers`), which leaves LB with the D-pad's
+/// right free.
+/// Layout 18 added Previous power and Next power (`ADDED_18`), which step
+/// the open power wheel, on the D-pad's down and up, in place of LB's
+/// press, which steps it no more there and blocks, and the wheel's own
+/// Previous and Next interaction, on the D-pad's left and right, which swap
+/// the interaction there in place of the usual two. They share their
+/// buttons with the actions outside the wheel (`shares`), so every
+/// file takes them, a saved custom preset too: one that names none of them has
+/// them on their defaults (`with_custom`), and no step changes it.
+/// Layout 19 moved seven controller chords (`MOVED_19`): Kick to RB
+/// clicked, Lock-On to the right stick's click, Saber style to the D-pad's
+/// down, Draw or holster to LB with the D-pad's down clicked, the orbit to
+/// it held, Security to LB with the D-pad's left and Follow to LB with the
+/// D-pad's right. It cut the presets to Default
+/// and Quick Saber Style Swap. Bindings in use that were the defaults of
+/// layout 18 take the new ones; any others keep every binding as it was
+/// (`new_defaults`), and a removed preset they came from is forgotten.
+/// Layout 20 made the controller's new defaults (`MOVED_20`): Select
+/// tapped is Equipment and held the map (the inventory has no button),
+/// the D-pad's up tapped switches weapons and held holsters, its down held
+/// is the next Form, LB with RB tapped is Next feat, LB with the left
+/// stick's click Solo, LB with the D-pad's up View tapped and Free look
+/// held, LB with its down Swap shoulder tapped and Switch combat mode held,
+/// LB with Select held the action bar's setup, and with a gun LB with the
+/// right stick's click swaps the shoulder. It cut the presets to Default
+/// and LT Block. Bindings in use that were the defaults of layout 19 take
+/// the new ones; any others keep every binding as it was
+/// (`new_defaults_20`). Bindings that were, or came from, a removed preset
+/// (the two Quick Saber Style Swaps) are kept as a saved custom preset of
+/// that name in the first empty slot (`carry_removed`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "20");
+
+/// The controller bindings layout 20 moved or gave a default, each by its
+/// setting's name as a preset names it (`preset_key`) with the default it
+/// had before (`none` for none, `same` for no "With guns" binding).
+const MOVED_20: [(&str, &str); 14] = [
+    ("inventory", "Select"),
+    ("equipment", "none"),
+    ("map", "none"),
+    ("switch_weapons", "LB+DPadUp"),
+    ("holster", "LB+DPadDown"),
+    ("next_form", "LB+LeftThumb"),
+    ("next_feat", "DPadUp"),
+    ("solo", "LB+LeftTrigger2"),
+    ("view", "none"),
+    ("orbit", "LB+DPadDown:Hold"),
+    ("swap_shoulder", "none"),
+    ("switch_combat_mode", "none"),
+    ("bar_setup", "none"),
+    ("pad_gun.swap_shoulder", "same"),
+];
+
+/// A removed built-in preset (`REMOVED_20`): its name, its bindings and
+/// the name of the saved preset that keeps it.
+type Removed = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+/// The built-in presets layout 20 removed, by their settings names, with
+/// their bindings over layout 19's defaults and the name a file keeps
+/// them by as a saved custom preset (`carry_removed`), short enough for a
+/// preset's name (`PRESET_NAME_LONGEST`).
+const REMOVED_20: [Removed; 2] = [
+    (
+        "quick_saber_style",
+        &[
+            ("lock_on", "RightTrigger"),
+            ("kick", "LB+RightTrigger"),
+            ("saber_style", "RightThumb"),
+            ("holster", "DPadDown"),
+            ("pad_gun.saber_style", "same"),
+        ],
+        "Quick Saber Swap",
+    ),
+    (
+        "quick_saber_swap_alt",
+        &[
+            ("lock_on", "RightThumb"),
+            ("kick", "LB+RightTrigger"),
+            ("saber_style", "RightTrigger"),
+            ("holster", "DPadDown"),
+        ],
+        "Quick Saber Swap Alt",
+    ),
+];
+
+/// The controller chords layout 19 moved, each with the default it had
+/// before (`new_defaults`).
+const MOVED_19: [(&str, &str); 7] = [
+    ("lock_on", "RightTrigger"),
+    ("kick", "LB+RightTrigger"),
+    ("saber_style", "RightThumb"),
+    ("orbit", "LB+DPadLeft"),
+    ("follow", "LB+RightThumb"),
+    ("holster", "DPadDown"),
+    ("security", "LB+DPadDown"),
+];
+
+/// The settings' names of the actions layout 18 added.
+const ADDED_18: [&str; 4] = [
+    "previous_power",
+    "next_power",
+    "wheel_previous_interaction",
+    "wheel_next_interaction",
+];
+
+/// The controller chord layout 17 moved: Kick, with the default it had
+/// before.
+const MOVED_17: (&str, &str) = ("kick", "LB+DPadRight");
+
+/// The presets of layouts 16 to 18 whose power wheel was a click of RB,
+/// where Kick stays on its chord before layout 17 (`kick_on_bumpers`), by
+/// their settings names. Layout 19 removed them.
+const KICK_KEPT_17: [&str; 2] = ["wheel_first", "wheel_first_alt"];
+
+/// The controller chords layout 16 moved, each with the default it had
+/// before, in the order they move: the power wheel frees RB clicked for
+/// Lock-On, and Lock-On frees the right stick's click for Saber style.
+const ADDED_16: [(&str, &str); 3] = [
+    ("wheel", "RightTrigger"),
+    ("lock_on", "RightThumb"),
+    ("saber_style", "LB+DPadLeft"),
+];
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -1864,8 +2170,10 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
+            ui::screens::options::HOLD_TIME,
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
+            ui::screens::options::PAD_TYPE,
             crate::aim_assist_tune::ON,
             ui::screens::options::INPUT_DEVICES,
         ],
@@ -2075,11 +2383,28 @@ impl Settings {
     }
 
     /// The defaults alone: no file, no path, nothing saved.
+    /// The keyboard's and the mouse's bindings and the mouse's settings as
+    /// the defaults have them (`ui::vm::ViewModel::key_defaults`,
+    /// `mouse_defaults`), for Mouse and Keyboard's Default and its rows.
+    pub fn keys_defaults() -> (Vec<KeyRow>, Vec<(String, String)>) {
+        let defaults = Settings::defaults();
+        let mouse = [
+            ui::screens::key_mapping::MOUSE_SENSITIVITY,
+            ui::screens::key_mapping::MOUSE_INVERT,
+        ]
+        .into_iter()
+        .filter_map(|key| Some((key.to_string(), defaults.value(key)?.to_string())))
+        .collect();
+        (defaults.rows(), mouse)
+    }
+
     pub fn defaults() -> Settings {
         Settings {
             values: Settings::default_values(),
             path: None,
             held_rules: HELD_RULES.get().copied(),
+            pad_snapshot: None,
+            pad_edits: PadEdits::default(),
             held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
         }
     }
@@ -2101,7 +2426,16 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = undo_unkept(&mut read)
+                    // The controller bindings as the file has them, to tell the
+                    // actions the steps below leave without a button.
+                    let before: BTreeMap<String, String> = (read.iter())
+                        .filter(|(key, _)| key.starts_with("pad."))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect();
+                    // First, so that moving bindings onto the current layout
+                    // never sees them and moves no other binding off them.
+                    changed = pad_unshown(&mut read);
+                    changed |= undo_unkept(&mut read)
                         | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
@@ -2109,10 +2443,14 @@ impl Settings {
                         | retire_duel_stances(&mut read)
                         | migrate_ambient_occlusion(&mut read)
                         | retire_v0_24_0_effects(&mut read)
-                        | retire_coop_unpause(&mut read);
+                        | retire_coop_unpause(&mut read)
+                        | retire_pad_customs(&mut read)
+                        | clean_pad_names(&mut read);
                     changed |= camera_tune::retire_same(&mut read)
                         | camera_tune::retire_old_defaults(&mut read);
+                    changed |= note_pad_unbound(&before, &mut read);
                     settings.values.extend(read);
+                    changed |= settings.stray_modifier();
                     changed |= settings.refresh_preset();
                     settings.name_aim_preset();
                 }
@@ -2225,6 +2563,8 @@ impl Settings {
             values: self.values.clone(),
             path: None,
             held_rules: None,
+            pad_snapshot: None,
+            pad_edits: PadEdits::default(),
             held_combat_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
@@ -2359,10 +2699,128 @@ impl Settings {
         true
     }
 
+    /// `key` set to `value` (`apply_change`). A change to the controller's
+    /// bindings also notes the preset they match, before and after it, as
+    /// the preset the bindings come from (`pad_base_name`). That preset is
+    /// kept in the file (`PAD_BASE`) and written only when it changes.
+    pub fn apply(&mut self, key: &str, value: &str) {
+        // The bindings screens' switch to the "With guns" bindings: no
+        // binding changes.
+        if key == GUN_VIEW {
+            self.pad_edits.gun_view = value == "true";
+            return;
+        }
+        // The Layout tab's page, for the Bindings tab: no binding changes.
+        if key == PAD_PAGE {
+            self.pad_edits.shown = value.to_string();
+            return;
+        }
+        // Mouse and Keyboard's Save: its edits are in the settings
+        // already, and kept. Noted for its note and the pad's pulse.
+        if key == KEYS_SAVED {
+            self.note_saved(PadSaved::Keys, "");
+            self.save();
+            return;
+        }
+        // A preset applied is the one both tabs show.
+        if key == PAD_PRESET {
+            self.pad_edits.shown = value.to_string();
+        }
+        let pad = key == "reset"
+            || key.starts_with("pad.")
+            || key.starts_with(PAD_GUN_PREFIX)
+            || key.starts_with(MODPAD_PREFIX);
+        if !pad {
+            self.apply_change(key, value);
+            return;
+        }
+        // A change may apply others on its way, as a preset's edit does
+        // (by `apply_change`, so that only this outer change notes the
+        // preset), and the preset noted before it is put back when the
+        // bindings match none after it.
+        let before = match self.value(PAD_BASE) {
+            Some(base) if !base.is_empty() => base.to_string(),
+            _ => self.pad_preset_name(),
+        };
+        self.apply_change(key, value);
+        let matched = self.pad_preset_name();
+        let base = if matched.is_empty() { before } else { matched };
+        if self.value(PAD_BASE).unwrap_or("") != base {
+            if base.is_empty() {
+                self.values.remove(PAD_BASE);
+            } else {
+                self.values.insert(PAD_BASE.into(), base);
+            }
+            self.save();
+        }
+    }
+
+    /// The controller preset the bindings in use come from
+    /// (`ui::vm::ViewModel::pad_base`): the preset they match, else the
+    /// one they last matched before a binding was changed (`PAD_BASE`,
+    /// kept across a restart), while it is still a preset, else Default.
+    /// A file from before the preset was kept gives Default. The Layout
+    /// tab shows the bindings in use on this preset's page.
+    pub fn pad_base_name(&self) -> String {
+        let matched = self.pad_preset_name();
+        if !matched.is_empty() {
+            return matched;
+        }
+        let base = self.value(PAD_BASE).unwrap_or("");
+        let known = pad_preset_bindings(base).is_some()
+            || ui::screens::key_mapping::custom_number(base)
+                .is_some_and(|number| self.pad_custom_saved(number));
+        if known {
+            base.to_string()
+        } else {
+            PAD_PRESETS[0].0.to_string()
+        }
+    }
+
     /// `key` set to `value`; `reset` puts a page's settings (or `keys`, or
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
-    pub fn apply(&mut self, key: &str, value: &str) {
+    fn apply_change(&mut self, key: &str, value: &str) {
+        // The controller binds no Crouch (toggle), nor a join request's
+        // answers, nor Free look's second key (`PAD_UNSHOWN`).
+        if pad_action(key).is_some_and(|action| PAD_UNSHOWN.contains(&action)) {
+            warn!(
+                "{key}: the controller binds none of it (Toggle crouch; Ready's and Quick save's chords answer a join request; Free look's second key is Orbit's more buttons)"
+            );
+            return;
+        }
+        // A chord on an unbound chord modifier (`none+South`, as a swap in
+        // the key mapping moves one) is kept on the button the modifier was.
+        // An action's several buttons (`pad.jump = South,RightThumb`) each
+        // so, the same one named once and at most `MAX_BUTTONS` kept.
+        let kept;
+        let value = if pad_action(key).is_some() && value != UNBOUND {
+            let modifier = self.modifier_button();
+            let mut chords: Vec<String> = Vec::new();
+            for part in value.split(GUN_SEPARATOR) {
+                let chord = match part.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+                    Some(button) => crate::pad::Chord::named(button).map(|chord| {
+                        crate::pad::Chord {
+                            modifier: Some(modifier),
+                            ..chord
+                        }
+                        .name()
+                    }),
+                    None => Some(part.to_string()),
+                };
+                let Some(chord) = chord else {
+                    warn!("{value}: not a chord a binding may use");
+                    return;
+                };
+                if !chords.contains(&chord) && chords.len() < crate::pad::MAX_BUTTONS {
+                    chords.push(chord);
+                }
+            }
+            kept = chords.join(&GUN_SEPARATOR.to_string());
+            kept.as_str()
+        } else {
+            value
+        };
         if key == UNDO_ON_START {
             if value.is_empty() {
                 self.values.remove(key);
@@ -2434,6 +2892,209 @@ impl Settings {
             self.save();
             return;
         }
+        // A controller preset puts the game's own pad bindings and the
+        // chord modifier back to their defaults, then sets the preset's
+        // own bindings. Mods' bindings stay as they are.
+        if key == PAD_PRESET {
+            let saved = ui::screens::key_mapping::custom_number(value)
+                .filter(|number| self.pad_custom_saved(*number))
+                .map(|number| self.pad_custom(number));
+            let built_in = pad_preset_bindings(value);
+            if saved.is_none() && built_in.is_none() {
+                warn!("{value}: no controller preset of that name");
+                return;
+            }
+            // A saved preset holds every binding of the game's own
+            // actions as it was saved.
+            let mods = self.mod_pad_bindings();
+            self.set_pad_bindings(saved.unwrap_or_else(BTreeMap::new));
+            self.values.extend(mods);
+            for (name, chord) in built_in.unwrap_or(&[]) {
+                self.values.insert(preset_key(name), (*chord).into());
+            }
+            self.pad_snapshot = Some(self.pad_bindings());
+            self.forget_unapplied(value);
+            self.save();
+            return;
+        }
+        // The controller's bindings saved into the custom preset's slot
+        // the value names, over what it held.
+        if key == PAD_PRESET_SAVE {
+            let Some(number) = ui::screens::key_mapping::custom_number(value) else {
+                warn!("{value}: no custom controller preset to save into");
+                return;
+            };
+            let over = self.pad_custom_saved(number);
+            self.note_saved(if over { PadSaved::Over } else { PadSaved::As }, value);
+            let bindings = self.pad_bindings();
+            self.set_pad_custom(number, &bindings);
+            self.pad_snapshot = Some(bindings);
+            self.forget_unapplied(value);
+            self.save();
+            return;
+        }
+        // An edit on the Layout tab: the preset named on the first line
+        // (built-in or saved) takes each change after it as the bindings
+        // in use would, into the edits not yet saved (`PadEdits::pending`).
+        // Further edits of the same preset add to them. Neither the preset
+        // nor the bindings in use change. A mod's binding belongs to no
+        // preset, so a change to one is made in use at once, as on the
+        // Bindings list.
+        if key == PAD_PRESET_EDIT {
+            let mut lines = value.lines();
+            let Some(target) = lines.next() else {
+                warn!("a controller preset's edit names its preset");
+                return;
+            };
+            let kept = (self.pad_edits.pending.as_ref())
+                .filter(|(preset, _)| preset == target)
+                .map(|(_, bindings)| bindings.clone());
+            let Some(base) = kept.or_else(|| self.preset_bindings(target)) else {
+                warn!("{target}: no controller preset of that name to edit");
+                return;
+            };
+            let mut edited = Settings::defaults();
+            edited.set_pad_bindings(base);
+            for (name, value) in lines.filter_map(|line| line.split_once('\t')) {
+                if name.starts_with(MODPAD_PREFIX) {
+                    self.apply_change(name, value);
+                } else if name == PAD_MODIFIER
+                    || pad_action(name).is_some()
+                    || pad_gun_action(name).is_some()
+                {
+                    edited.apply_change(name, value);
+                }
+            }
+            let mut bindings = edited.pad_bindings();
+            bindings.retain(|name, _| !name.starts_with(MODPAD_PREFIX));
+            // Edits changed back to what the preset holds leave nothing
+            // waiting: the page is the preset's own again, with nothing to
+            // save or ask about.
+            let stored = self.preset_bindings(target).map(|mut stored| {
+                stored.retain(|name, _| !name.starts_with(MODPAD_PREFIX));
+                stored
+            });
+            self.pad_edits.pending =
+                (stored.as_ref() != Some(&bindings)).then(|| (target.to_string(), bindings));
+            return;
+        }
+        // The edits not yet saved, saved into the custom preset the value
+        // names, over what it held. The bindings in use take them where
+        // the preset edited or the one saved into was in use; else the
+        // preset saved into is noted as not applied
+        // (`PadEdits::unapplied`).
+        if key == PAD_PENDING_SAVE {
+            let Some(number) = ui::screens::key_mapping::custom_number(value) else {
+                warn!("{value}: no custom controller preset to save into");
+                return;
+            };
+            let Some((from, bindings)) = self.pad_edits.pending.take() else {
+                warn!("no controller preset's edits to save");
+                return;
+            };
+            let how = if from == value {
+                PadSaved::To
+            } else if self.pad_custom_saved(number) {
+                PadSaved::Over
+            } else if ui::screens::key_mapping::custom_number(&from).is_some() {
+                PadSaved::New
+            } else {
+                PadSaved::As
+            };
+            self.note_saved(how, value);
+            let matched = self.pad_preset_names();
+            let in_use = matched.iter().any(|name| *name == from || name == value);
+            self.set_pad_custom(number, &bindings);
+            self.pad_edits.unapplied.retain(|saved| *saved != number);
+            if in_use {
+                let mods = self.mod_pad_bindings();
+                self.set_pad_bindings(bindings);
+                self.values.extend(mods);
+                self.pad_snapshot = Some(self.pad_bindings());
+            } else {
+                self.pad_edits.unapplied.push(number);
+            }
+            self.save();
+            return;
+        }
+        // The edits not yet saved dropped.
+        if key == PAD_PENDING_DISCARD {
+            self.pad_edits.pending = None;
+            return;
+        }
+        // The controller menu opening notes the bindings Discard goes
+        // back to, and Discard puts them back. It forgets the Layout tab's
+        // edits of the menu's last visit.
+        if key == PAD_SNAPSHOT {
+            self.pad_snapshot = Some(self.pad_bindings());
+            self.pad_edits = PadEdits::default();
+            return;
+        }
+        if key == PAD_RESTORE {
+            if let Some(kept) = self.pad_snapshot.clone() {
+                self.set_pad_bindings(kept);
+                self.save();
+            }
+            return;
+        }
+        // A saved preset deleted: its slot is emptied, and the other
+        // slots stay as they are.
+        if key == PAD_PRESET_DELETE {
+            let Some(number) = ui::screens::key_mapping::custom_number(value)
+                .filter(|number| self.pad_custom_saved(*number))
+            else {
+                warn!("{value}: no saved controller preset of that name");
+                return;
+            };
+            let prefix = custom_key(number, "");
+            self.values.retain(|name, _| !name.starts_with(&prefix));
+            self.forget_unapplied(value);
+            if self
+                .pad_edits
+                .pending
+                .as_ref()
+                .is_some_and(|(preset, _)| preset == value)
+            {
+                self.pad_edits.pending = None;
+            }
+            self.save();
+            return;
+        }
+        // A saved preset renamed. The name is kept as `key_mapping::preset_name`
+        // makes it, and an empty one, or the slot's own, gives the preset
+        // its slot's name back. Its bindings stay as they are.
+        if key == PAD_PRESET_RENAME {
+            let (preset, name) = value.split_once('\n').unwrap_or((value, ""));
+            let Some(number) = ui::screens::key_mapping::custom_number(preset)
+                .filter(|number| self.pad_custom_saved(*number))
+            else {
+                warn!("{preset}: no saved controller preset to rename");
+                return;
+            };
+            let name = ui::screens::key_mapping::preset_name(name);
+            let key = custom_key(number, PAD_CUSTOM_NAME);
+            if name.is_empty() || name == ui::screens::key_mapping::slot_name(number) {
+                self.values.remove(&key);
+            } else {
+                self.values.insert(key, name);
+            }
+            self.save();
+            return;
+        }
+        // A held chord on the chord modifier is refused: the modifier only
+        // makes chords, so it has no click or hold of its own.
+        if pad_action(key).is_some()
+            && (value.split(GUN_SEPARATOR))
+                .filter_map(crate::pad::Chord::named)
+                .any(|chord| {
+                    chord.held
+                        && chord.modifier.is_none()
+                        && Some(chord.button) == self.pads().modifier()
+                })
+        {
+            warn!("{value}: the chord modifier cannot be held for an action");
+            return;
+        }
         let defaults = Settings::default_values();
         match (key, value) {
             ("reset", "keys") => {
@@ -2443,11 +3104,15 @@ impl Settings {
                 }
                 self.values
                     .retain(|name, _| !name.starts_with(MODKEY_PREFIX));
+                self.values
+                    .retain(|name, _| !name.starts_with(KEY_GUN_PREFIX));
             }
             ("reset", "pad") => {
                 self.values.remove(PAD_MODIFIER);
+                self.values.remove(PAD_MODIFIER_UNBOUND);
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
+                    self.values.remove(&format!("{PAD_GUN_PREFIX}{name}"));
                 }
                 self.values
                     .retain(|name, _| !name.starts_with(MODPAD_PREFIX));
@@ -2510,6 +3175,24 @@ impl Settings {
                 return;
             }
             (name, button) if name == PAD_MODIFIER => {
+                // Unbound, the modifier keeps its button for its chords, which
+                // wait unbound until a modifier is chosen again. Unbound on a
+                // named button (`none+LeftTrigger`, as Cancel in the key
+                // mapping puts it back), that button is chosen first, so the
+                // chords wait on it as they did.
+                if let Some(was) = button.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+                    self.apply_change(PAD_MODIFIER, was);
+                    self.values
+                        .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+                    self.save();
+                    return;
+                }
+                if button == UNBOUND {
+                    self.values
+                        .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+                    self.save();
+                    return;
+                }
                 let Some(new_mod) = modifier_named(button) else {
                     warn!("{button}: not a button a pad modifier may use");
                     return;
@@ -2520,13 +3203,44 @@ impl Settings {
                 }
                 self.values
                     .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
+                self.values.remove(PAD_MODIFIER_UNBOUND);
             }
             (name, chord)
                 if (pad_action(name).is_some() || name.starts_with(MODPAD_PREFIX))
                     && chord != UNBOUND
-                    && mod_pad_chord(chord).is_none() =>
+                    && (chord.split(GUN_SEPARATOR)).any(|part| mod_pad_chord(part).is_none())
+                    && !(name.starts_with(MODPAD_PREFIX) && mod_pad_chord(chord).is_some()) =>
             {
                 warn!("{chord}: not a chord a binding may use");
+                return;
+            }
+            // "Same as all weapons", which unbinding with a gun is too (no
+            // "With guns" binding is ever none): kept as `same` only where a
+            // preset's default gives the action an override (`pad::GUN`,
+            // `KEY_GUN`), which it then does not keep; elsewhere no setting
+            // says it.
+            (name, value)
+                if (value == GUN_SAME || value == UNBOUND || value.is_empty())
+                    && (pad_gun_action(name).is_some() || key_gun_action(name).is_some()) =>
+            {
+                let defaulted = pad_gun_action(name).is_some_and(|action| {
+                    !crate::pad::PadMap::defaults().gun_chords(action).is_empty()
+                }) || key_gun_action(name)
+                    .is_some_and(|action| KeyMap::defaults().gun_binding(action).is_some());
+                if defaulted {
+                    self.values.insert(name.to_string(), GUN_SAME.to_string());
+                } else {
+                    self.values.remove(name);
+                }
+            }
+            (name, value)
+                if pad_gun_action(name).is_some() && gun_chords_named(value).is_none() =>
+            {
+                warn!("{value}: not a chord a binding may use");
+                return;
+            }
+            (name, value) if key_gun_action(name).is_some() && Binding::named(value).is_none() => {
+                warn!("{value}: not a key a binding may use");
                 return;
             }
             (name, value) => {
@@ -2557,6 +3271,7 @@ impl Settings {
         KeyMap(
             ACTIONS
                 .iter()
+                .filter(|(action, ..)| !KEY_UNSHOWN.contains(action))
                 .filter_map(|(action, name, _, default, _)| {
                     let default = default.map(Binding::from);
                     let binding = match self.values.get(&format!("key.{name}")) {
@@ -2567,7 +3282,21 @@ impl Settings {
                     Some((*action, binding?))
                 })
                 .collect(),
+            self.key_guns(),
         )
+    }
+
+    /// The keyboard's "With guns" overrides (`KeyMap::gun_binding`): the
+    /// defaults (`KEY_GUN`, none) alone. The keyboard and mouse have one
+    /// binding an action and no "With guns" layer, so a file's
+    /// `key_gun.<action>` (left by an earlier build, or made by hand) is
+    /// not read: it would change what a key does with a gun where no
+    /// screen shows it or can undo it.
+    fn key_guns(&self) -> BTreeMap<Action, Binding> {
+        KEY_GUN
+            .iter()
+            .map(|(action, input)| (*action, Binding::from(*input)))
+            .collect()
     }
 
     pub fn mouse(&self) -> MouseFeel {
@@ -2575,6 +3304,7 @@ impl Settings {
             .values
             .get("mouse.sensitivity")
             .and_then(|value| value.parse::<f32>().ok())
+            .filter(|sensitivity| !sensitivity.is_nan())
             .unwrap_or(0.5)
             .clamp(0.0, 1.0);
         MouseFeel {
@@ -2591,13 +3321,54 @@ impl Settings {
         }
     }
 
+    /// Whether the player unbound the controller's chord modifier
+    /// (`PadMap::without_modifier`).
+    fn modifier_unbound(&self) -> bool {
+        self.on(PAD_MODIFIER_UNBOUND)
+    }
+
     /// The configured controller chord modifier button (`LeftTrigger` / LB
-    /// by default).
+    /// by default). While it is unbound, the button it was, which its chords
+    /// still name.
     pub(crate) fn modifier_button(&self) -> bevy::input::gamepad::GamepadButton {
         self.values
             .get(PAD_MODIFIER)
             .and_then(|value| modifier_named(value))
             .unwrap_or(crate::pad::DEFAULT_MODIFIER)
+    }
+
+    /// A chord modifier edited by hand in the file (`pad.modifier` on
+    /// another button while the chords still name the left bumper as
+    /// theirs) goes back to the left bumper, with a warning: the menu's own
+    /// change of modifier trades the two buttons' bindings
+    /// (`migrate_pad_modifier`), so a file it wrote has the left bumper's
+    /// chords on the new modifier. One with chords on the left bumper and
+    /// none on its modifier was edited by hand. Without
+    /// this the "LB+..." chords stayed on the left bumper in play while the
+    /// menus and the HUD named them on the new modifier. Whether it changed
+    /// anything.
+    fn stray_modifier(&mut self) -> bool {
+        let modifier = self.modifier_button();
+        if modifier == crate::pad::DEFAULT_MODIFIER || self.modifier_unbound() {
+            return false;
+        }
+        let pads = self.pads();
+        let on = |button| {
+            ACTIONS.iter().any(|(action, ..)| {
+                (pads.chords(*action).iter().chain(pads.gun_chords(*action)))
+                    .any(|chord| chord.modifier == Some(button))
+            })
+        };
+        if !on(crate::pad::DEFAULT_MODIFIER) || on(modifier) {
+            return false;
+        }
+        warn!(
+            "pad.modifier: {} is not the modifier the controller chords were saved with; the left bumper stands",
+            crate::pad::button_name(modifier)
+        );
+        self.values.remove(PAD_MODIFIER);
+        self.values.remove(PAD_MODIFIER_UNBOUND);
+        true
     }
 
     /// Swaps `old_mod` and `new_mod` in every action's chord, so the new
@@ -2617,35 +3388,408 @@ impl Settings {
             button if button == new_mod => old_mod,
             button => button,
         };
-        let current = self.pads();
+        let current = self.pads_kept();
+        // Every button an action has (`PadMap::more`) moves the same way.
         for (action, name, ..) in ACTIONS {
-            let Some(chord) = current.chord(action) else {
+            let chords = current.chords(action);
+            if chords.is_empty() {
                 continue;
-            };
-            let moved = crate::pad::Chord {
-                modifier: chord.modifier.map(swap),
-                button: swap(chord.button),
-            };
-            if moved != chord {
-                self.values.insert(format!("pad.{name}"), moved.name());
+            }
+            let moved: Vec<crate::pad::Chord> = (chords.iter())
+                .map(|chord| crate::pad::Chord {
+                    modifier: chord.modifier.map(swap),
+                    button: swap(chord.button),
+                    held: chord.held,
+                })
+                .collect();
+            if moved != chords {
+                self.values.insert(
+                    format!("pad.{name}"),
+                    gun_chords_name(&moved, crate::pad::Chord::name),
+                );
+            }
+        }
+        // The "With guns" bindings move with it too.
+        for (action, name, ..) in ACTIONS {
+            let chords = current.gun_chords(action);
+            let moved: Vec<crate::pad::Chord> = (chords.iter())
+                .map(|chord| crate::pad::Chord {
+                    modifier: chord.modifier.map(swap),
+                    button: swap(chord.button),
+                    held: chord.held,
+                })
+                .collect();
+            if moved.as_slice() != chords {
+                self.values.insert(
+                    format!("{PAD_GUN_PREFIX}{name}"),
+                    gun_chords_name(&moved, crate::pad::Chord::name),
+                );
             }
         }
     }
 
     /// The pad's chords: the defaults, with a file's `pad.<action>` over
     /// them (a chord's name, `Chord::name`, or `none` to unbind it).
+    /// The controller preset the pad's bindings and chord modifier match
+    /// (`PAD_PRESETS`), if any.
+    pub fn pad_preset(&self) -> Option<&'static str> {
+        let pads = self.pads();
+        PAD_PRESETS.iter().find_map(|(name, bindings)| {
+            let preset = preset_map(bindings);
+            preset.same_bindings(&pads).then_some(*name)
+        })
+    }
+
+    /// The names of every preset the pad's bindings match
+    /// (`ui::vm::ViewModel::pad_matched`): built-in ones first, then saved
+    /// ones in their slots' order (`custom_1`).
+    pub fn pad_preset_names(&self) -> Vec<String> {
+        let pads = self.pads();
+        let built_in = PAD_PRESETS.iter().filter_map(|(name, bindings)| {
+            let preset = preset_map(bindings);
+            preset.same_bindings(&pads).then(|| (*name).to_string())
+        });
+        let saved = (1..=PAD_CUSTOM_MAX)
+            .filter(|number| self.pad_custom_saved(*number))
+            .filter(|number| self.with_custom(*number).pads().same_bindings(&pads))
+            .map(ui::screens::key_mapping::custom_name);
+        built_in.chain(saved).collect()
+    }
+
+    /// The name of the preset the pad's bindings match
+    /// (`ui::vm::ViewModel::pad_preset`): a built-in one's, else a saved
+    /// one's (`custom_1`), else empty. Where two saved presets hold the same
+    /// bindings, the first is named.
+    pub fn pad_preset_name(&self) -> String {
+        if let Some(name) = self.pad_preset() {
+            return name.to_string();
+        }
+        let pads = self.pads();
+        (1..=PAD_CUSTOM_MAX)
+            .filter(|number| self.pad_custom_saved(*number))
+            .find(|number| self.with_custom(*number).pads().same_bindings(&pads))
+            .map_or_else(String::new, ui::screens::key_mapping::custom_name)
+    }
+
+    /// Every pad binding and the chord modifier put back to their
+    /// defaults, and then `bindings` set, each by its setting
+    /// (`pad_bindings`).
+    fn set_pad_bindings(&mut self, bindings: BTreeMap<String, String>) {
+        self.values.remove(PAD_MODIFIER);
+        self.values.remove(PAD_MODIFIER_UNBOUND);
+        for (_, name, ..) in ACTIONS {
+            self.values.remove(&format!("pad.{name}"));
+            self.values.remove(&format!("{PAD_GUN_PREFIX}{name}"));
+        }
+        self.values
+            .retain(|name, _| !name.starts_with(MODPAD_PREFIX));
+        self.values.extend(bindings);
+    }
+
+    /// The saved preset `number` made to hold `bindings` alone. A preset
+    /// holds the game's own actions, so a mod's binding among `bindings`
+    /// is left out. A preset saved over keeps the name the player gave it. A name left
+    /// in an empty slot (a file changed by hand) is dropped.
+    fn set_pad_custom(&mut self, number: usize, bindings: &BTreeMap<String, String>) {
+        let prefix = custom_key(number, "");
+        let named = custom_key(number, PAD_CUSTOM_NAME);
+        let kept = self
+            .pad_custom_saved(number)
+            .then(|| self.values.get(&named).cloned())
+            .flatten();
+        self.values.retain(|name, _| !name.starts_with(&prefix));
+        for (name, value) in bindings {
+            if !name.starts_with(MODPAD_PREFIX) {
+                self.values.insert(custom_key(number, name), value.clone());
+            }
+        }
+        if let Some(kept) = kept {
+            self.values.insert(named, kept);
+        }
+    }
+
+    /// Every binding the preset `name` holds (built-in, or a saved custom
+    /// one), as `pad_bindings` gives them, without the mods' bindings.
+    fn preset_bindings(&self, name: &str) -> Option<BTreeMap<String, String>> {
+        if let Some(chords) = pad_preset_bindings(name) {
+            let mut preset = Settings::defaults();
+            for (action, chord) in chords {
+                preset.values.insert(preset_key(action), (*chord).into());
+            }
+            return Some(preset.pad_bindings());
+        }
+        let number = ui::screens::key_mapping::custom_number(name)
+            .filter(|number| self.pad_custom_saved(*number))?;
+        let mut bindings = self.with_custom(number).pad_bindings();
+        bindings.retain(|name, _| !name.starts_with(MODPAD_PREFIX));
+        Some(bindings)
+    }
+
+    /// The custom preset `name` no longer noted as saved but not applied
+    /// (`PadEdits::unapplied`).
+    fn forget_unapplied(&mut self, name: &str) {
+        if let Some(number) = ui::screens::key_mapping::custom_number(name) {
+            self.pad_edits.unapplied.retain(|saved| *saved != number);
+        }
+    }
+
+    /// The controller menu's last save (`ui::vm::ViewModel::pad_saved`), and
+    /// the preset whose page both tabs show (`ui::vm::ViewModel::pad_page`).
+    pub fn pad_saved(&self) -> (Option<(u32, PadSaved, String)>, String) {
+        (self.pad_edits.saved.clone(), self.pad_edits.shown.clone())
+    }
+
+    /// Whether the controller menu shows the "With guns" bindings
+    /// (`ui::vm::ViewModel::gun_view`).
+    pub fn gun_view(&self) -> bool {
+        self.pad_edits.gun_view
+    }
+
+    /// The Layout tab's edits not yet saved (`ui::vm::ViewModel::pad_pending`):
+    /// the preset edited, by its settings name, and the controller tab's
+    /// rows of its bindings with the edits.
+    pub fn pad_pending(&self) -> Option<(String, Vec<KeyRow>)> {
+        let (preset, bindings) = self.pad_edits.pending.as_ref()?;
+        let mut edited = Settings::defaults();
+        edited.set_pad_bindings(bindings.clone());
+        Some((preset.clone(), edited.pad_rows()))
+    }
+
+    /// The custom presets the Layout tab's edits were saved into that the
+    /// bindings in use did not take, by their settings names, the last
+    /// saved last (`ui::vm::ViewModel::pad_unapplied`).
+    pub fn pad_unapplied(&self) -> Vec<String> {
+        (self.pad_edits.unapplied.iter())
+            .map(|number| ui::screens::key_mapping::custom_name(*number))
+            .collect()
+    }
+
+    /// The mods' controller bindings in use, by their settings.
+    fn mod_pad_bindings(&self) -> BTreeMap<String, String> {
+        self.values
+            .iter()
+            .filter(|(name, _)| name.starts_with(MODPAD_PREFIX))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
+    /// Whether the controller's bindings are unsaved
+    /// (`ui::vm::ViewModel::pad_unsaved`): they match no preset, and are
+    /// not the ones Discard goes back to.
+    pub fn pad_unsaved(&self) -> bool {
+        self.pad_snapshot
+            .as_ref()
+            .is_some_and(|kept| *kept != self.pad_bindings())
+            && self.pad_preset_name().is_empty()
+    }
+
+    /// Notes a save on the controller menu for its tabs' note (`ViewModel::pad_saved`).
+    fn note_saved(&mut self, how: PadSaved, preset: &str) {
+        let count = self
+            .pad_edits
+            .saved
+            .as_ref()
+            .map_or(0, |(count, _, _)| *count);
+        self.pad_edits.saved = Some((count + 1, how, preset.to_string()));
+    }
+
+    /// Whether the custom controller preset's slot `number` (from 1)
+    /// holds a saved preset.
+    pub fn pad_custom_saved(&self, number: usize) -> bool {
+        (1..=PAD_CUSTOM_MAX).contains(&number)
+            && self.values.contains_key(&custom_key(number, PAD_MODIFIER))
+    }
+
+    /// How many of the custom controller presets' slots hold a saved
+    /// preset.
+    pub fn pad_customs(&self) -> usize {
+        (1..=PAD_CUSTOM_MAX)
+            .filter(|number| self.pad_custom_saved(*number))
+            .count()
+    }
+
+    /// The bindings the saved preset `number` holds, by their settings. A
+    /// setting under the preset's name that is no binding of the game's
+    /// own actions is left out. A file changed by hand may hold one, and
+    /// an older file may hold a mod's binding.
+    fn pad_custom(&self, number: usize) -> BTreeMap<String, String> {
+        custom_bindings(&self.values, number)
+    }
+
+    /// The defaults with the saved preset `number` applied.
+    fn with_custom(&self, number: usize) -> Settings {
+        let mut settings = Settings::defaults();
+        settings.values.extend(self.pad_custom(number));
+        settings
+    }
+
+    /// The name the player gave each custom preset's slot, in order, empty
+    /// where it has none or is empty (`ui::vm::ViewModel::pad_custom_names`).
+    /// A name changed by hand in the file is shown as a rename would keep it.
+    pub fn pad_custom_names(&self) -> Vec<String> {
+        (1..=PAD_CUSTOM_MAX)
+            .map(|number| {
+                self.value(&custom_key(number, PAD_CUSTOM_NAME))
+                    .filter(|_| self.pad_custom_saved(number))
+                    .map_or_else(String::new, ui::screens::key_mapping::preset_name)
+            })
+            .collect()
+    }
+
+    /// The controller tab's rows of each custom preset's slot, in order,
+    /// an empty slot's being none (`ui::vm::ViewModel::pad_customs`).
+    pub fn pad_custom_rows(&self) -> Vec<Vec<KeyRow>> {
+        (1..=PAD_CUSTOM_MAX)
+            .map(|number| {
+                if self.pad_custom_saved(number) {
+                    self.with_custom(number).pad_rows()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect()
+    }
+
+    /// Every controller binding as the key mapping's controller tab keeps
+    /// it, by its setting: the chord modifier, whether it is unbound, each
+    /// action's chord (`none` where it has none) and the mods' bindings. A
+    /// saved preset holds these (`PAD_PRESET_SAVE`), so that it stays as it
+    /// was saved whatever the defaults become.
+    fn pad_bindings(&self) -> BTreeMap<String, String> {
+        let map = self.pads_kept();
+        let mut bindings = BTreeMap::new();
+        bindings.insert(
+            PAD_MODIFIER.to_string(),
+            crate::pad::button_name(self.modifier_button()),
+        );
+        if self.modifier_unbound() {
+            bindings.insert(PAD_MODIFIER_UNBOUND.to_string(), "true".to_string());
+        }
+        for (action, name, ..) in ACTIONS {
+            if STICK.contains(&action) || PAD_UNSHOWN.contains(&action) {
+                continue;
+            }
+            // Every button it has, joined with commas where it has more
+            // than one (`pad_chords_named`).
+            let chords = map.chords(action);
+            let chord = if chords.is_empty() {
+                UNBOUND.to_string()
+            } else {
+                gun_chords_name(&chords, crate::pad::Chord::name)
+            };
+            bindings.insert(format!("pad.{name}"), chord);
+            // The "With guns" override, where it has one; `same` where a
+            // preset's default would give it one it does not keep.
+            let chords = map.gun_chords(action);
+            let gun = if chords.is_empty() {
+                (!crate::pad::PadMap::defaults().gun_chords(action).is_empty())
+                    .then(|| GUN_SAME.to_string())
+            } else {
+                Some(gun_chords_name(chords, crate::pad::Chord::name))
+            };
+            if let Some(gun) = gun {
+                bindings.insert(format!("{PAD_GUN_PREFIX}{name}"), gun);
+            }
+        }
+        for (name, value) in &self.values {
+            if name.starts_with(MODPAD_PREFIX) {
+                bindings.insert(name.clone(), value.clone());
+            }
+        }
+        bindings
+    }
+
     pub fn pads(&self) -> crate::pad::PadMap {
-        crate::pad::PadMap::with_modifier(
-            self.modifier_button(),
-            ACTIONS.iter().filter_map(|(action, name, ..)| {
-                let value = self.values.get(&format!("pad.{name}"))?;
-                let chord = crate::pad::Chord::named(value);
-                if chord.is_none() && value != UNBOUND {
-                    warn!("pad.{name}: {value} names no chord; the default stands");
+        let pads = self.pads_kept().with_hold_ms(self.hold_ms());
+        if self.modifier_unbound() {
+            pads.without_modifier()
+        } else {
+            pads
+        }
+    }
+
+    /// How long (ms) a controller button must be held for a held chord to
+    /// act, as the controller options set it (`HOLD_TIME`).
+    fn hold_ms(&self) -> f32 {
+        self.values
+            .get(ui::screens::options::HOLD_TIME)
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|ms| ms.is_finite())
+            .unwrap_or(crate::pad::HOLD_MS)
+    }
+
+    /// `pads` as the settings keep them: a chord on the chord modifier
+    /// still bound while the modifier is unbound.
+    fn pads_kept(&self) -> crate::pad::PadMap {
+        // Each action's chords as the file names them: one, or up to
+        // `MAX_BUTTONS` joined with commas (`pad_chords_named`).
+        let named: Vec<(Action, Option<Vec<crate::pad::Chord>>)> = ACTIONS
+            .iter()
+            .filter_map(|(action, name, ..)| {
+                // The controller has one Crouch, which the controller
+                // options' "Toggle crouch" makes hold or toggle, so a Crouch
+                // (toggle) an older file binds on it is left unbound.
+                if PAD_UNSHOWN.contains(action) {
                     return None;
                 }
-                Some((*action, chord))
+                let value = self.values.get(&format!("pad.{name}"))?;
+                if value == UNBOUND {
+                    return Some((*action, None));
+                }
+                let Some(chords) = pad_chords_named(value)
+                    // Second set is no slot of its own set, nor on a face
+                    // button, which its slots are on: a hand-edited
+                    // "SecondSet+South" or "LB+South:Hold" for it names no
+                    // chord (the Bindings list and the picker bind neither).
+                    .map(|mut chords| {
+                        if *action == Action::SecondSet {
+                            chords.retain(|chord| {
+                                chord.modifier != Some(crate::pad::SECOND_SET)
+                                    && !crate::pad::SET_FACES.contains(&chord.button)
+                            });
+                        }
+                        chords
+                    })
+                    .filter(|chords| !chords.is_empty())
+                else {
+                    warn!("pad.{name}: {value} names no chord; the default stands");
+                    return None;
+                };
+                Some((*action, Some(chords)))
+            })
+            .collect();
+        let named = second_set_kept(&self.values, named);
+        crate::pad::PadMap::with_modifier_held(
+            self.modifier_button(),
+            !self.modifier_unbound(),
+            (named.iter()).map(|(action, chords)| {
+                (
+                    *action,
+                    chords.as_ref().and_then(|chords| chords.first().copied()),
+                )
             }),
+        )
+        .with_more(
+            !self.modifier_unbound(),
+            (named.iter()).map(|(action, chords)| {
+                (
+                    *action,
+                    chords
+                        .as_ref()
+                        .map_or_else(Vec::new, |chords| chords[1..].to_vec()),
+                )
+            }),
+        )
+        .with_gun(
+            !self.modifier_unbound(),
+            ACTIONS
+                .iter()
+                .filter(|(action, ..)| !PAD_UNSHOWN.contains(action))
+                .filter_map(|(action, name, ..)| {
+                    let value =
+                        gun_value(&self.values, PAD_GUN_PREFIX, name, crate::pad::Chord::named)?;
+                    Some((*action, value.unwrap_or_else(Vec::new)))
+                }),
         )
     }
 
@@ -2670,6 +3814,9 @@ impl Settings {
                 .values
                 .get("pad.deadzone")
                 .and_then(|value| value.parse::<f32>().ok())
+                // "inf" reads as a number too: the default, as the controller
+                // page shows it, not a stick dead all the way out.
+                .filter(|dead| dead.is_finite())
                 .map_or(crate::pad::PadFeel::default().dead, |dead| {
                     dead.clamp(0.0, 1.0)
                 }),
@@ -2689,6 +3836,10 @@ impl Settings {
                     .get(ui::screens::options::LOOK_CURVE)
                     .map_or("nonlinear", String::as_str),
             ),
+            kind: self
+                .values
+                .get(ui::screens::options::PAD_TYPE)
+                .and_then(|value| crate::pad::PadKind::chosen(value)),
         }
     }
 
@@ -2819,6 +3970,7 @@ impl Settings {
         self.values
             .get(key)
             .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| !value.is_nan())
             .unwrap_or(default)
             .clamp(0.0, 1.0)
     }
@@ -3038,17 +4190,29 @@ impl Settings {
     }
 
     /// The key rows the key mapping shows, each with its binding's name
-    /// (empty where none is bound).
+    /// (empty where none is bound). The actions only a controller binds
+    /// (`KEY_UNSHOWN`) have none.
     pub fn rows(&self) -> Vec<KeyRow> {
         let map = self.keys();
+        let gunned = map.gunned();
         ACTIONS
             .iter()
+            .filter(|(action, ..)| !KEY_UNSHOWN.contains(action))
             .map(|(action, name, label, _, movement)| KeyRow {
                 action: name.to_string(),
                 label: label.to_string(),
                 key: map.binding(*action).map_or_else(String::new, Binding::name),
                 movement: *movement,
                 shares: shares(*action),
+                gun: map.gun_binding(*action).map(Binding::name),
+                gun_key: Some(
+                    gunned
+                        .binding(*action)
+                        .map_or_else(String::new, Binding::name),
+                )
+                .filter(|gun| *gun != map.binding(*action).map_or_else(String::new, Binding::name)),
+                more: Vec::new(),
+                also: false,
             })
             .collect()
     }
@@ -3088,6 +4252,7 @@ impl Settings {
                     key: String::new(),
                     movement: false,
                     shares: Vec::new(),
+                    ..KeyRow::default()
                 });
             }
             rows.push(KeyRow {
@@ -3096,6 +4261,7 @@ impl Settings {
                 key: binding.map_or_else(String::new, Binding::name),
                 movement: false,
                 shares: Vec::new(),
+                ..KeyRow::default()
             });
         }
         rows
@@ -3138,6 +4304,7 @@ impl Settings {
                     key: String::new(),
                     movement: false,
                     shares: Vec::new(),
+                    ..KeyRow::default()
                 });
             }
             rows.push(KeyRow {
@@ -3146,6 +4313,7 @@ impl Settings {
                 key: chord.map_or_else(String::new, crate::pad::Chord::name),
                 movement: false,
                 shares: Vec::new(),
+                ..KeyRow::default()
             });
         }
         rows
@@ -3154,33 +4322,124 @@ impl Settings {
     /// The pad's rows the key mapping's controller tab shows: the chord
     /// modifier button first, then every action but the stick's (moving, and
     /// walking by how far it is pushed), its chord's name (`LB+South`; empty
+    /// where none is bound). While the chord modifier is unbound, its row
+    /// names the button it was after `UNBOUND_MODIFIER_PREFIX`, and a chord
+    /// on it is named as `UNBOUND_MODIFIER_PREFIX` and its
+    /// button (`none+South`).
     /// where none is bound).
     pub fn pad_rows(&self) -> Vec<KeyRow> {
-        let map = self.pads();
+        let map = self.pads_kept();
+        let gunned = map.gunned();
+        let unbound = self.modifier_unbound();
+        let modifier = self.modifier_button();
+        let named = |chord: crate::pad::Chord| {
+            if unbound && chord.modifier == Some(modifier) {
+                let alone = crate::pad::Chord {
+                    modifier: None,
+                    ..chord
+                };
+                format!("{UNBOUND_MODIFIER_PREFIX}{}", alone.name())
+            } else {
+                chord.name()
+            }
+        };
         std::iter::once(KeyRow {
             action: ui::screens::key_mapping::PAD_MODIFIER.to_string(),
             label: "Chord modifier".to_string(),
-            key: crate::pad::button_name(map.modifier()),
+            key: format!(
+                "{}{}",
+                if unbound { UNBOUND_MODIFIER_PREFIX } else { "" },
+                crate::pad::button_name(modifier)
+            ),
             movement: false,
             shares: Vec::new(),
+            gun: None,
+            gun_key: None,
+            more: Vec::new(),
+            also: false,
         })
         .chain(
             ACTIONS
                 .iter()
-                .filter(|(action, ..)| !STICK.contains(action))
+                .filter(|(action, ..)| !STICK.contains(action) && !PAD_UNSHOWN.contains(action))
                 .map(|(action, name, label, _, movement)| KeyRow {
                     action: name.to_string(),
-                    label: label.to_string(),
-                    key: map
-                        .chord(*action)
-                        .map_or_else(String::new, crate::pad::Chord::name),
+                    // One Crouch, held or toggled as the controller options
+                    // say (`PAD_UNSHOWN`). The saber throw, kata and
+                    // ranged feat action is named by what its chord makes
+                    // (`duel_alt_label`).
+                    label: if *action == Action::Crouch {
+                        "Crouch".to_string()
+                    } else if *action == Action::DuelAltAttack {
+                        duel_alt_label(&map, label).to_string()
+                    } else {
+                        label.to_string()
+                    },
+                    key: map.chord(*action).map_or_else(String::new, named),
                     movement: *movement,
-                    shares: shares(*action),
+                    shares: pad_shares(*action),
+                    gun: Some(gun_chords_name(map.gun_chords(*action), named))
+                        .filter(|gun| !gun.is_empty()),
+                    more: (map.more(*action).into_iter()).map(named).collect(),
+                    // None where it acts on its own buttons alone with a gun.
+                    gun_key: Some(gun_chords_name(&gunned.chords(*action), named))
+                        .filter(|gun| *gun != gun_chords_name(&map.chords(*action), named)),
+                    also: false,
                 }),
         )
         .collect()
     }
 }
+
+/// What the controller's list names the saber throw, kata and ranged feat
+/// action, by what its chord makes with a blade: on the block's button
+/// with the attack's (Default's LB with RT) the perfect block
+/// (`PadMap::under_block_too`), on the chord modifier with the attack's
+/// button while Block is elsewhere (LT Block's LB with RT) the kata
+/// (`PadMap::kata_too`); a blaster fires the ranged feat on either.
+/// Elsewhere its own `label`.
+fn duel_alt_label<'a>(map: &crate::pad::PadMap, label: &'a str) -> &'a str {
+    let chord = map.chord(Action::DuelAltAttack);
+    if chord.is_some_and(|chord| map.under_block_too(Action::DuelAltAttack, chord)) {
+        DUEL_UNDER_BLOCK
+    } else if chord.is_some_and(|chord| map.kata_too(Action::DuelAltAttack, chord)) {
+        DUEL_KATA
+    } else {
+        label
+    }
+}
+
+/// `duel_alt_label`'s names.
+const DUEL_UNDER_BLOCK: &str = "Perfect block/ranged feat";
+const DUEL_KATA: &str = "Kata/ranged feat";
+
+/// The actions the controller binds none of, besides the stick's: Crouch
+/// (toggle), since the controller's one Crouch holds or toggles as the
+/// controller options' "Toggle crouch" says, and the answers to a join
+/// request, which are on Ready's and Quick save's chords
+/// (`pad::ANSWERED_BY`), and Free look's second key (`FreeLook`), which the keys keep, as a key
+/// binds one action alone: on the controller Free look (`Orbit`) takes up
+/// to three buttons itself, and an older file's binding of it is one more
+/// of them (`pad_unshown`).
+const PAD_UNSHOWN: [Action; 4] = [
+    Action::CrouchToggle,
+    Action::AcceptCall,
+    Action::EndCall,
+    Action::FreeLook,
+];
+
+/// The actions the keyboard binds none of: the power wheel's own
+/// (`pad::WHEEL_ONLY`), as the mouse wheel steps the wheel on the keyboard,
+/// and its own interaction swaps work there; and the action bar's second
+/// set (`Action::SecondSet`), as each of its slots has a key of its own.
+const KEY_UNSHOWN: [Action; 6] = [
+    crate::pad::WHEEL_ONLY[0],
+    crate::pad::WHEEL_ONLY[1],
+    crate::pad::WHEEL_ONLY[2],
+    crate::pad::WHEEL_ONLY[3],
+    crate::pad::WHEEL_ONLY[4],
+    Action::SecondSet,
+];
 
 /// The actions the left stick does, which no pad chord binds.
 const STICK: [Action; 5] = [
@@ -3203,7 +4462,7 @@ const STICK: [Action; 5] = [
 /// and the actions on the right mouse button, because a blaster ignores
 /// the alternate attack and only a blade blocks. A rebinding swaps with every other action on the binding asked
 /// for.
-pub(crate) const SHARES: [[Action; 2]; 8] = [
+pub(crate) const SHARES: [[Action; 2]; 10] = [
     [Action::AltAttack, Action::Block],
     [Action::Aim, Action::AltAttack],
     [Action::Aim, Action::Block],
@@ -3212,33 +4471,245 @@ pub(crate) const SHARES: [[Action; 2]; 8] = [
     [Action::Crouch, Action::LeaveTalk],
     [Action::Ready, Action::AcceptCall],
     [Action::Follow, Action::EndCall],
+    // Following while watching and the target's interactions: the D-pad's
+    // right and left by default (`pad::SPECTATING_ONLY`).
+    [Action::Follow, Action::NextInteraction],
+    [Action::FollowPrevious, Action::PreviousInteraction],
 ];
 
 /// The settings' names of the actions `action` may share a binding with.
+/// The pairs of `SHARES` first, then every action that acts only while the
+/// power wheel is open (`pad::WHEEL_ONLY`) for one that does not, and every
+/// one that does not for one that does: their moments never meet. Two of
+/// the power wheel's actions may not share.
 fn shares(action: Action) -> Vec<String> {
+    let wheel_only = |action: Action| crate::pad::WHEEL_ONLY.contains(&action);
+    let named = |other: &Action| {
+        ACTIONS
+            .iter()
+            .find(|(action, ..)| action == other)
+            .map(|(_, name, ..)| name.to_string())
+    };
     SHARES
         .iter()
         .filter(|pair| pair.contains(&action))
         .flat_map(|pair| pair.iter().filter(|other| **other != action))
-        .filter_map(|other| {
+        .filter_map(named)
+        .chain(
             ACTIONS
                 .iter()
-                .find(|(action, ..)| action == other)
-                .map(|(_, name, ..)| name.to_string())
-        })
+                .map(|(other, ..)| *other)
+                .filter(|other| wheel_only(*other) != wheel_only(action))
+                .filter_map(|other| named(&other)),
+        )
         .collect()
+}
+
+/// The settings' names of the actions `action` may share a controller
+/// chord with: those of `shares`, and Leave a conversation with every
+/// play action and each of them with it. Leave acts only in a
+/// conversation (or a watched pazaak table), where no play action acts,
+/// so a button bound to both never asks Swap or Replace about Leave and
+/// never moves it. The other moments (a join request's Accept and End)
+/// keep their own pairs alone. Mouse and Keyboard keeps `shares`, as on
+/// main.
+fn pad_shares(action: Action) -> Vec<String> {
+    const APART: [Action; 2] = [Action::AcceptCall, Action::EndCall];
+    let mut sharing = shares(action);
+    let name = |other: Action| {
+        ACTIONS
+            .iter()
+            .find(|(action, ..)| *action == other)
+            .map(|(_, name, ..)| name.to_string())
+    };
+    let more: Vec<Action> = if action == Action::LeaveTalk {
+        (ACTIONS.iter().map(|(other, ..)| *other))
+            .filter(|other| *other != Action::LeaveTalk && !APART.contains(other))
+            .collect()
+    } else if APART.contains(&action) {
+        Vec::new()
+    } else {
+        vec![Action::LeaveTalk]
+    };
+    for other in more.into_iter().filter_map(name) {
+        if !sharing.contains(&other) {
+            sharing.push(other);
+        }
+    }
+    sharing
 }
 
 /// The setting holding the controller's chord modifier button.
 const PAD_MODIFIER: &str = "pad.modifier";
+/// The setting set (`true`) while the controller's chord modifier is
+/// unbound. `PAD_MODIFIER` keeps the button it was meanwhile.
+const PAD_MODIFIER_UNBOUND: &str = "pad.modifier_unbound";
+/// How the key mapping names a chord on an unbound chord modifier.
+use ui::screens::key_mapping::UNBOUND_MODIFIER_PREFIX;
+
+/// The setting a controller preset is chosen by (`key_mapping::PAD_PRESETS`).
+/// It is never kept: the bindings it sets are.
+pub(crate) const PAD_PRESET: &str = ui::screens::key_mapping::PAD_PRESET;
+/// The settings that save the controller's bindings as a custom preset,
+/// delete a saved one and change bindings of one. They are never kept
+/// either, and nor are the two that note the bindings Discard goes back to
+/// and put them back.
+const PAD_PRESET_SAVE: &str = ui::screens::key_mapping::PAD_PRESET_SAVE;
+const PAD_PRESET_DELETE: &str = ui::screens::key_mapping::PAD_PRESET_DELETE;
+const PAD_PRESET_EDIT: &str = ui::screens::key_mapping::PAD_PRESET_EDIT;
+const PAD_PENDING_SAVE: &str = ui::screens::key_mapping::PAD_PENDING_SAVE;
+const PAD_PENDING_DISCARD: &str = ui::screens::key_mapping::PAD_PENDING_DISCARD;
+const KEYS_SAVED: &str = ui::screens::key_mapping::KEYS_SAVED;
+const PAD_PAGE: &str = ui::screens::key_mapping::PAD_PAGE;
+use ui::vm::PadSaved;
+const PAD_PRESET_RENAME: &str = ui::screens::key_mapping::PAD_PRESET_RENAME;
+const PAD_SNAPSHOT: &str = ui::screens::pad_unsaved::PAD_SNAPSHOT;
+const PAD_RESTORE: &str = ui::screens::pad_unsaved::PAD_RESTORE;
+use ui::screens::key_mapping::PAD_CUSTOM_MAX;
+/// The setting that keeps the controller preset the bindings come from
+/// (`Settings::pad_base_name`), so that bindings changed from it show as
+/// that preset's modified page after a restart. It is written only when
+/// it changes.
+pub(crate) const PAD_BASE: &str = "pad_base";
+/// What the settings of a saved custom preset start with, before its
+/// number: `padpreset.2.pad.jump` is Jump's chord in the second.
+const PAD_CUSTOM_PREFIX: &str = "padpreset.";
+
+/// The setting that keeps the binding `name` (`pad.jump`, `pad.modifier`)
+/// of the saved preset `number`.
+fn custom_key(number: usize, name: &str) -> String {
+    format!("{PAD_CUSTOM_PREFIX}{number}.{name}")
+}
+
+/// The bindings the saved preset `number` holds among `values`, by their
+/// settings (`Settings::pad_custom`).
+fn custom_bindings(values: &BTreeMap<String, String>, number: usize) -> BTreeMap<String, String> {
+    let prefix = custom_key(number, "");
+    values
+        .iter()
+        .filter_map(|(name, value)| Some((name.strip_prefix(&prefix)?.to_string(), value.clone())))
+        .filter(|(name, _)| {
+            name == PAD_MODIFIER
+                || name == PAD_MODIFIER_UNBOUND
+                || pad_action(name).is_some()
+                || pad_gun_action(name).is_some()
+        })
+        .collect()
+}
+
+/// The setting under a saved preset's own ones that keeps the name the
+/// player gave it: `padpreset.2.name`. It is written only by a rename
+/// (`PAD_PRESET_RENAME`), kept when the preset is saved over and dropped
+/// with the preset when it is deleted. No binding has this name, so the
+/// preset's bindings (`Settings::pad_custom`) never hold it.
+const PAD_CUSTOM_NAME: &str = "name";
+
+/// Each controller preset's bindings that differ from the defaults, by
+/// action name. Every preset in `key_mapping::PAD_PRESETS` has a row.
+/// - `default`: the defaults (`pad::PAD`). LB blocks and is the chord
+///   modifier; LT is the alternate attack (Aim with a gun), RT attacks and
+///   LB with RT is the perfect block with a blade.
+/// - `lt_block`: LT blocks (Aim with a gun still), and LB is the chord
+///   modifier alone, so a player blocking can jump and roll. LB with LT is
+///   the alternate attack (the saber throw), and LB with RT the kata with
+///   a blade (`pad::PadMap::kata_too`); LT held with RT is the perfect
+///   block. The rest is Default's.
+pub(crate) const PAD_PRESETS: [(&str, &[(&str, &str)]); 2] = [
+    ("default", &[]),
+    (
+        "lt_block",
+        // With a gun no button blocks here, and none needs to: blocking is a
+        // blade's alone (the sim's `saber_step`), so a gun never blocks.
+        &[("block", "LeftTrigger2"), ("alt_attack", "LB+LeftTrigger2")],
+    ),
+];
+
+/// Each controller preset by its settings name, with the controller tab's
+/// rows as that preset makes them from the defaults
+/// (`ui::vm::ViewModel::pad_presets`).
+pub fn pad_preset_rows() -> Vec<(String, Vec<KeyRow>)> {
+    PAD_PRESETS
+        .iter()
+        .map(|(name, bindings)| {
+            let mut settings = Settings::defaults();
+            for (action, chord) in *bindings {
+                settings.values.insert(preset_key(action), (*chord).into());
+            }
+            (name.to_string(), settings.pad_rows())
+        })
+        .collect()
+}
+
+/// The setting a built-in preset's entry (`PAD_PRESETS`) sets: an action's
+/// `pad.<action>`, or a "With guns" binding's own (`pad_gun.<action>`).
+fn preset_key(name: &str) -> String {
+    if name.starts_with(PAD_GUN_PREFIX) {
+        name.to_string()
+    } else {
+        format!("pad.{name}")
+    }
+}
+
+/// The controller's map a built-in preset's entries (`PAD_PRESETS`) make
+/// from the defaults, its "With guns" bindings with it.
+fn preset_map(bindings: &[(&str, &str)]) -> crate::pad::PadMap {
+    crate::pad::PadMap::with_modifier(
+        crate::pad::DEFAULT_MODIFIER,
+        bindings.iter().filter_map(|(action, chord)| {
+            let action = pad_action(&format!("pad.{action}"))?;
+            Some((action, crate::pad::Chord::named(chord)))
+        }),
+    )
+    .with_gun(
+        true,
+        bindings.iter().filter_map(|(name, chords)| {
+            let chords = gun_chords_named(chords).unwrap_or_else(Vec::new);
+            Some((pad_gun_action(name)?, chords))
+        }),
+    )
+}
+
+/// Whether the game has bindings for the controller preset `name`.
+#[cfg(feature = "probes")]
+pub(crate) fn pad_preset_known(name: &str) -> bool {
+    pad_preset_bindings(name).is_some()
+}
+
+/// A controller preset's bindings that differ from the defaults.
+fn pad_preset_bindings(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    PAD_PRESETS
+        .iter()
+        .find(|(preset, _)| *preset == name)
+        .map(|(_, bindings)| *bindings)
+}
 
 /// The single pad button `name` names if it may serve as the chord modifier
 /// (any button in `BUTTONS` except `Start`, which cancels remapping and opens
 /// the pause menu).
 fn modifier_named(name: &str) -> Option<bevy::input::gamepad::GamepadButton> {
     let chord = crate::pad::Chord::named(name)?;
-    (chord.modifier.is_none() && chord.button != bevy::input::gamepad::GamepadButton::Start)
+    (chord.modifier.is_none()
+        && !chord.held
+        && chord.button != bevy::input::gamepad::GamepadButton::Start)
         .then_some(chord.button)
+}
+
+/// The action a "With guns" override's setting (`pad_gun.<name>`,
+/// `PAD_GUN_PREFIX`) names, if it names one the controller binds.
+fn pad_gun_action(setting: &str) -> Option<Action> {
+    let name = setting.strip_prefix(PAD_GUN_PREFIX)?;
+    (ACTIONS.iter())
+        .find(|(action, named, ..)| *named == name && !PAD_UNSHOWN.contains(action))
+        .map(|(action, ..)| *action)
+}
+
+/// The action a keyboard "With guns" override's setting (`key_gun.<name>`)
+/// names, if it names one the keys bind.
+fn key_gun_action(setting: &str) -> Option<Action> {
+    let name = setting.strip_prefix(KEY_GUN_PREFIX)?;
+    (ACTIONS.iter())
+        .find(|(action, named, ..)| *named == name && !KEY_UNSHOWN.contains(action))
+        .map(|(action, ..)| *action)
 }
 
 /// The action a `pad.<name>` setting binds, if it names one (not the pad's
@@ -3311,6 +4782,109 @@ fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
         }
     }
     true
+}
+
+/// Drops the controller bindings of the actions the controller binds none
+/// of (`PAD_UNSHOWN`: Crouch (toggle), which "Toggle crouch" replaces,
+/// the answers to a join request, on Ready's and Quick save's chords, and
+/// Free look's old second key, which becomes one more of Free look's
+/// buttons)
+/// from an older file. A binding left there would hold a button no row
+/// shows, and moving bindings onto the current layout would move a shown
+/// binding off it.
+fn pad_unshown(read: &mut BTreeMap<String, String>) -> bool {
+    let mut dropped = false;
+    // Free look's old second key on the controller (`FreeLook`), in the
+    // bindings and in each saved preset: its chords are more of Free
+    // look's own (`Orbit`), within `MAX_BUTTONS`, so that no file has two
+    // rows for one thing.
+    let old: Vec<String> = (read.keys())
+        .filter(|name| name.ends_with("pad.free_look"))
+        .cloned()
+        .collect();
+    // Where the file names no Free look of its own, it had its layout's
+    // default (LB with the D-pad's down held in layout 19, LB with its left
+    // before), not today's.
+    let layout: u32 = (read.get(KEY_LAYOUT.0))
+        .and_then(|saved| saved.parse().ok())
+        .unwrap_or(1);
+    let then_orbit = || {
+        let chords = match layout {
+            20.. => crate::pad::PadMap::defaults().chords(Action::Orbit),
+            19 => {
+                let mut settings = Settings::defaults();
+                settings.values.extend(layout_19());
+                settings.pads().chords(Action::Orbit)
+            }
+            _ => pads_then().chords(Action::Orbit),
+        };
+        let named: Vec<String> = chords.into_iter().map(crate::pad::Chord::name).collect();
+        (!named.is_empty()).then(|| named.join(&GUN_SEPARATOR.to_string()))
+    };
+    for name in old {
+        let Some(value) = read.remove(&name) else {
+            continue;
+        };
+        dropped = true;
+        let Some(extra) = pad_chords_named(&value).filter(|_| value != UNBOUND) else {
+            continue;
+        };
+        let orbit_name = format!("{}pad.orbit", name.trim_end_matches("pad.free_look"));
+        let orbit = read.get(&orbit_name).cloned().or_else(then_orbit);
+        let mut chords = (orbit.filter(|orbit| orbit != UNBOUND))
+            .and_then(|orbit| pad_chords_named(&orbit))
+            .unwrap_or_else(Vec::new);
+        for chord in extra {
+            if !chords.contains(&chord) && chords.len() < crate::pad::MAX_BUTTONS {
+                chords.push(chord);
+            }
+        }
+        let named: Vec<String> = chords.into_iter().map(crate::pad::Chord::name).collect();
+        read.insert(orbit_name, named.join(&GUN_SEPARATOR.to_string()));
+    }
+    for (action, name, ..) in ACTIONS {
+        if PAD_UNSHOWN.contains(&action) {
+            dropped |= read.remove(&format!("pad.{name}")).is_some();
+        }
+    }
+    dropped
+}
+
+/// Drops the custom controller presets numbered past the slots there are
+/// (`PAD_CUSTOM_MAX`), which builds with more of them saved.
+fn retire_pad_customs(read: &mut BTreeMap<String, String>) -> bool {
+    let before = read.len();
+    read.retain(|name, _| {
+        name.strip_prefix(PAD_CUSTOM_PREFIX)
+            .and_then(|rest| rest.split_once('.'))
+            .and_then(|(number, _)| number.parse::<usize>().ok())
+            .is_none_or(|number| (1..=PAD_CUSTOM_MAX).contains(&number))
+    });
+    read.len() != before
+}
+
+/// The names the player gave the custom controller presets, as a rename
+/// keeps them (`key_mapping::preset_name`), where the file was changed by
+/// hand: a name is cleaned, and one that is empty or whose slot holds no
+/// preset is dropped. Whether one changed.
+fn clean_pad_names(read: &mut BTreeMap<String, String>) -> bool {
+    let mut changed = false;
+    for number in 1..=PAD_CUSTOM_MAX {
+        let key = custom_key(number, PAD_CUSTOM_NAME);
+        let Some(name) = read.get(&key) else {
+            continue;
+        };
+        let clean = ui::screens::key_mapping::preset_name(name);
+        let saved = read.contains_key(&custom_key(number, PAD_MODIFIER));
+        if clean.is_empty() || !saved {
+            read.remove(&key);
+            changed = true;
+        } else if clean != *name {
+            read.insert(key, clean);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Drops the retired `game.coop_unpause` key from older settings files.
@@ -3412,16 +4986,40 @@ fn block_on_alt(read: &mut BTreeMap<String, String>) -> bool {
 
 /// A file's settings brought to the bindings' layout now: those that moved
 /// and it kept on their old default dropped (the new default stands), and
-/// the layout set. Whether it was of an older layout.
+/// the layout set. Whether it was of an older layout. No step changes a
+/// saved custom preset (`padpreset.`): it keeps what the player saved.
+/// Nor do the bindings in use move where they were a saved custom preset
+/// (`custom_in_use`): they stay that preset, not shown as modified.
+///
+/// A file of the layout before the overhaul (main's, 15) then keeps the
+/// controller bindings it had as a saved preset and takes today's
+/// defaults (`save_original`).
 fn relayout(read: &mut BTreeMap<String, String>) -> bool {
+    let (changed, before_16) = relayout_steps(read);
+    if let Some(had) = before_16 {
+        save_original(read, had);
+    }
+    changed
+}
+
+/// `relayout`'s steps, each layout's in turn, without the last one for a
+/// file of a layout before 16 (`save_original`): whether the file was of
+/// an older layout, and for one before 16 the controller bindings it had
+/// as layout 15 (`pad_binding_entries`). A file that holds a saved custom
+/// preset already, which no file before 16 can, has none.
+pub(crate) fn relayout_steps(
+    read: &mut BTreeMap<String, String>,
+) -> (bool, Option<BTreeMap<String, String>>) {
     let (key, layout) = KEY_LAYOUT;
     let saved: u32 = read
         .get(key)
         .and_then(|saved| saved.parse().ok())
         .unwrap_or(1);
     if read.get(key).is_some_and(|saved| saved == layout) {
-        return false;
+        return (false, None);
     }
+    let original = read.clone();
+    let custom = custom_in_use(read, saved);
     if saved < 3
         && read
             .remove("mouse.reverse")
@@ -3496,15 +5094,499 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     // action of the file is on that key. Then the slot is left unbound. The
     // test builds' files of layouts 6 and 7 name no slots 7 to 10, so the
     // step runs for them too. A file that names the slots keeps them.
+    // Previous and Next power (layout 18) share their buttons with any
+    // other action (`shares`), so they always take their defaults.
     let placed = |name: &str| {
         (saved < 7 && (ADDED_7.contains(&name) || name == MERGED_8.0))
             || (saved < 8 && ADDED_SLOTS.contains(&name))
             || (saved < 9 && ADDED_9.contains(&name))
             || (saved < 10 && ADDED_10.contains(&name))
+            || (saved < 18 && ADDED_18.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
+    // A file of the layout before the overhaul (main's, 15) keeps the
+    // controller bindings it had then, defaults and the player's own, as a
+    // saved preset, and takes today's defaults (`save_original`). The
+    // actions the older steps added are in them where they were free.
+    let held =
+        (1..=PAD_CUSTOM_MAX).any(|number| read.contains_key(&custom_key(number, PAD_MODIFIER)));
+    let before_16 = (saved < 16 && !held).then(|| pad_binding_entries(read));
+    // Last, because the older steps place today's defaults, and those
+    // already have Saber style on the right stick's click. Each chord still
+    // on its old default takes its new one, in the order of `ADDED_16`.
+    // So does one that an older step of this same move left unbound because
+    // the old default of another action was still on its new chord. A chord
+    // the player chose, or unbound, is kept.
+    if saved < 16 {
+        for (name, old) in ADDED_16 {
+            let setting = format!("pad.{name}");
+            let reopened = read.get(&setting).is_some_and(|value| {
+                value == old
+                    || (value == UNBOUND && original.get(&setting).is_none_or(|was| was != UNBOUND))
+            });
+            if reopened {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["pad."]);
+        }
+    }
+    // After layout 16's move, which may take the power wheel off RB
+    // clicked.
+    if saved < 17 {
+        let unplaced = saved < 15
+            && original
+                .get(&format!("pad.{}", MOVED_17.0))
+                .is_none_or(|chord| chord == UNBOUND);
+        kick_on_bumpers(read, unplaced);
+    }
+    // After every older step, which bring the file to layout 18's defaults
+    // (`pads_then`).
+    if saved < 19 {
+        new_defaults(read, &original);
+    }
+    if saved < 20 {
+        new_defaults_20(read, custom.is_some(), &original);
+    }
+    // Last, the bindings in use that were a saved custom preset put back
+    // as it holds them, whatever a step above moved.
+    if let Some(number) = custom {
+        read.extend(custom_bindings(&original, number));
+    }
     read.insert(key.into(), layout.into());
-    true
+    (true, before_16)
+}
+
+/// The saved custom controller preset (by its number) the bindings in use
+/// of a file of layout `saved` were, as the controller's menu named them
+/// under that layout (`Settings::pad_preset_name`). None where they were
+/// no saved preset, or a built-in one, which that menu names first, so
+/// that a file on Default moves with Default. A binding the file or a
+/// preset leaves out is on its default of that layout
+/// (`pad_defaults_then`). Saved presets came with layout 16, so an older
+/// file holds none.
+fn custom_in_use(read: &BTreeMap<String, String>, saved: u32) -> Option<usize> {
+    if saved < 16 {
+        return None;
+    }
+    let then = pad_defaults_then(saved);
+    let at_layout = |bindings: BTreeMap<String, String>| {
+        let mut settings = Settings::defaults();
+        settings.values.extend(then.iter().cloned());
+        settings.values.extend(bindings);
+        settings
+    };
+    let in_use = at_layout(read.clone());
+    let pads = in_use.pads();
+    let built_in = PAD_PRESETS.iter().any(|(_, bindings)| {
+        let preset = bindings
+            .iter()
+            .map(|(action, chord)| (preset_key(action), (*chord).to_string()))
+            .collect();
+        at_layout(preset).pads().same_bindings(&pads)
+    });
+    if built_in {
+        return None;
+    }
+    (1..=PAD_CUSTOM_MAX)
+        .filter(|number| in_use.pad_custom_saved(*number))
+        .find(|number| {
+            at_layout(custom_bindings(read, *number))
+                .pads()
+                .same_bindings(&pads)
+        })
+}
+
+/// The controller chords whose default a later layout than `saved` moved,
+/// each by its setting with the default it had under `saved`: Kick's
+/// before layout 17 (`MOVED_17`), the seven layout 19 moved (`MOVED_19`)
+/// and the bindings layout 20 moved or gave a default (`MOVED_20`).
+/// A layout that moves a chord's default adds it here. Older moves are
+/// left out, as no file of those layouts holds a saved preset
+/// (`custom_in_use`).
+fn pad_defaults_then(saved: u32) -> Vec<(String, String)> {
+    let moved = std::iter::once((17, MOVED_17))
+        .chain(MOVED_19.into_iter().map(|moved| (19, moved)))
+        .chain(MOVED_20.into_iter().map(|moved| (20, moved)));
+    let mut then: Vec<(String, String)> = Vec::new();
+    // The earliest move a file of `saved` had not had yet names its default
+    // then.
+    for (_, (name, old)) in moved.filter(|(layout, _)| saved < *layout) {
+        let setting = preset_key(name);
+        if then.iter().all(|(named, _)| *named != setting) {
+            then.push((setting, old.to_string()));
+        }
+    }
+    then
+}
+
+/// The settings that put the controller's defaults back as layout 19 had
+/// them (`MOVED_20`), by setting.
+fn layout_19() -> impl Iterator<Item = (String, String)> {
+    MOVED_20
+        .iter()
+        .map(|(name, old)| (preset_key(name), (*old).to_string()))
+}
+
+/// The settings that put the controller's defaults back as layout 18 had
+/// them: layout 19's (`layout_19`) with the chords layout 19 moved
+/// (`MOVED_19`) on their old defaults.
+fn layout_18() -> impl Iterator<Item = (String, String)> {
+    layout_19().chain(
+        MOVED_19
+            .iter()
+            .map(|(name, old)| (format!("pad.{name}"), (*old).to_string())),
+    )
+}
+
+/// The name of the saved preset that keeps the controller's bindings of
+/// the layout before the overhaul (`save_original`), short enough for a
+/// preset's name (`PRESET_NAME_LONGEST`).
+pub const ORIGINAL_NAME: &str = ui::screens::pad_menu::ORIGINAL_NAME;
+
+/// The settings that put the controller's defaults back as layout 15 had
+/// them, main's before the overhaul: layout 18's (`layout_18`) with the
+/// chords layouts 16 and 17 moved (`ADDED_16`, `MOVED_17`) on their old
+/// defaults. The actions added since keep today's defaults.
+fn layout_15() -> impl Iterator<Item = (String, String)> {
+    let (kick, old) = MOVED_17;
+    layout_18()
+        .chain(
+            ADDED_16
+                .iter()
+                .map(|(name, old)| (format!("pad.{name}"), (*old).to_string())),
+        )
+        .chain(std::iter::once((format!("pad.{kick}"), old.to_string())))
+}
+
+/// Whether `setting` is one of the controller's bindings: an action's, its
+/// "With guns" one or the chord modifier, not a controller setting such as
+/// the dead zone.
+fn pad_binding(setting: &str) -> bool {
+    pad_action(setting).is_some()
+        || setting.starts_with(PAD_GUN_PREFIX)
+        || [PAD_MODIFIER, PAD_MODIFIER_UNBOUND].contains(&setting)
+}
+
+/// The controller's bindings that `read` names (`pad_binding`).
+fn pad_binding_entries(read: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    (read.iter())
+        .filter(|(name, _)| pad_binding(name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// The controller bindings a file of a layout before 16 had, `had` over
+/// layout 15's defaults (`layout_15`), the defaults and the player's own,
+/// saved whole into the first empty custom slot as `ORIGINAL_NAME`, with
+/// no "With guns" bindings of their own, as then. The bindings in use
+/// become today's defaults (Default), and the main menu says so once
+/// (`pad_menu::ORIGINAL_NOTICE`). With every slot full nothing changes:
+/// the bindings stay as the steps left them.
+fn save_original(read: &mut BTreeMap<String, String>, had: BTreeMap<String, String>) {
+    let Some(number) =
+        (1..=PAD_CUSTOM_MAX).find(|number| !read.contains_key(&custom_key(*number, PAD_MODIFIER)))
+    else {
+        return;
+    };
+    let mut preset = Settings::defaults();
+    preset.values.extend(layout_15());
+    preset.values.extend(had);
+    let prefix = custom_key(number, "");
+    read.retain(|name, _| !name.starts_with(&prefix));
+    for (name, value) in preset.pad_bindings() {
+        let value = if name.starts_with(PAD_GUN_PREFIX) {
+            GUN_SAME.to_string()
+        } else {
+            value
+        };
+        read.insert(custom_key(number, &name), value);
+    }
+    read.insert(
+        custom_key(number, PAD_CUSTOM_NAME),
+        ORIGINAL_NAME.to_string(),
+    );
+    read.retain(|name, _| !pad_binding(name));
+    read.remove(PAD_BASE);
+    read.insert(
+        custom_key(number, ui::screens::pad_menu::ORIGINAL_MARK),
+        "1".into(),
+    );
+    read.insert(PAD_ORIGINAL_NOTICE.into(), "1".into());
+}
+
+/// The controller's defaults as layout 18 had them (`layout_18`), which the
+/// steps of the layouts before 19 place: a file comes to layout 18 first,
+/// and then to 19 (`new_defaults`) and 20 (`new_defaults_20`).
+fn pads_then() -> crate::pad::PadMap {
+    let mut settings = Settings::defaults();
+    settings.values.extend(layout_18());
+    settings.pads()
+}
+
+/// Whether a chord the player set themselves for another action (one the
+/// file as it was read, `original`, names, as the older steps left it in
+/// `read`) is `old`, the default `setting` had
+/// before a move, where the two may not share it (`pad_shares`). Such an
+/// old default is not written out for a file kept as it was: the action
+/// the player did not set takes its new default instead, so the two do
+/// not land on one button (a layout 16 file with Jump set on the
+/// D-pad's up kept Next feat there too).
+fn player_holds(
+    read: &BTreeMap<String, String>,
+    original: &BTreeMap<String, String>,
+    setting: &str,
+    old: &str,
+) -> bool {
+    let (Some(action), Some(chord)) = (pad_action(setting), crate::pad::Chord::named(old)) else {
+        return false;
+    };
+    let sharing = pad_shares(action);
+    read.iter().any(|(other, value)| {
+        other != setting
+            && original.contains_key(other)
+            && pad_action(other).is_some_and(|other| other != action)
+            && other
+                .strip_prefix("pad.")
+                .is_some_and(|name| !sharing.iter().any(|shared| shared == name))
+            && value
+                .split(',')
+                .any(|value| crate::pad::Chord::named(value) == Some(chord))
+    })
+}
+
+/// Whether the default of `setting` (a controller action's) is a chord
+/// that `read` holds for another action it may not share with
+/// (`pad_shares`): an old default the file keeps (Kick on LB with RB, from
+/// before layout 19) or one the player set. An action that gives way to
+/// the player's chord (`player_holds`) goes unbound there, rather than
+/// land on another action's button.
+fn default_taken(read: &BTreeMap<String, String>, setting: &str) -> bool {
+    let Some(action) = pad_action(setting) else {
+        return false;
+    };
+    let chords = crate::pad::PadMap::default().chords(action);
+    let sharing = pad_shares(action);
+    read.iter().any(|(other, value)| {
+        other != setting
+            && pad_action(other).is_some_and(|other| other != action)
+            && other
+                .strip_prefix("pad.")
+                .is_some_and(|name| !sharing.iter().any(|shared| shared == name))
+            && value
+                .split(',')
+                .filter_map(crate::pad::Chord::named)
+                .any(|chord| chords.contains(&chord))
+    })
+}
+
+/// A file of a layout before 19, brought to layout 18 by the older steps,
+/// takes layout 19's defaults where its bindings in use are layout 18's
+/// defaults exactly (chord modifier and all): the seven chords that moved
+/// (`MOVED_19`) take their new defaults. Bindings that differ in anything
+/// are kept exactly as they are: each of the seven the file leaves on its
+/// old default is written out, since the default moved. A preset the
+/// bindings came from (`PAD_BASE`) that is no preset now (Souls-like,
+/// Wheel-first and the rest, which layout 19 removed) is forgotten, so the
+/// bindings show as Default's modified page (`Settings::pad_base_name`). No
+/// saved custom preset changes: each holds every binding.
+fn new_defaults(read: &mut BTreeMap<String, String>, original: &BTreeMap<String, String>) {
+    let at_18 = |bindings: &BTreeMap<String, String>| {
+        let mut settings = Settings::defaults();
+        settings.values.extend(layout_18());
+        settings.values.extend(bindings.clone());
+        settings.pads()
+    };
+    let on_old = at_18(read).same_bindings(&at_18(&BTreeMap::new()));
+    for (name, old) in MOVED_19 {
+        let setting = format!("pad.{name}");
+        if on_old {
+            read.remove(&setting);
+        } else if !player_holds(read, original, &setting, old) {
+            read.entry(setting).or_insert_with(|| old.to_string());
+        } else if !read.contains_key(&setting) && default_taken(read, &setting) {
+            read.insert(setting, UNBOUND.to_string());
+        }
+    }
+    let removed = read.get(PAD_BASE).is_some_and(|base| {
+        pad_preset_bindings(base).is_none()
+            // Layout 20's step keeps these (`carry_removed`).
+            && REMOVED_20.iter().all(|(name, ..)| name != base)
+            && ui::screens::key_mapping::custom_number(base).is_none()
+    });
+    if removed {
+        read.remove(PAD_BASE);
+    }
+}
+
+/// A file of a layout before 20, brought to layout 19 by the older steps,
+/// takes layout 20's defaults where its bindings in use are layout 19's
+/// defaults exactly (chord modifier and all, `layout_19`): the bindings
+/// layout 20 moved or gave a default (`MOVED_20`) take their new ones.
+/// Bindings that differ in anything are kept exactly as they are: each
+/// of those the file leaves on its old default is written out, since the
+/// default moved. Bindings that were, or came from, a removed preset are
+/// kept as a saved preset too (`carry_removed`). No saved custom preset
+/// changes: one saved before layout 20 names no "With guns" Swap shoulder,
+/// so it takes the new default one (LB with the right stick's click with a
+/// gun), as do bindings in use that are such a preset (`custom`).
+fn new_defaults_20(
+    read: &mut BTreeMap<String, String>,
+    custom: bool,
+    original: &BTreeMap<String, String>,
+) {
+    let at_19 = |bindings: &BTreeMap<String, String>| {
+        let mut settings = Settings::defaults();
+        settings.values.extend(layout_19());
+        settings.values.extend(bindings.clone());
+        settings.pads()
+    };
+    let in_use = at_19(read);
+    let on_old = in_use.same_bindings(&at_19(&BTreeMap::new()));
+    // The removed preset the bindings are, else the one they came from;
+    // none where they came from a saved one.
+    let from_saved = read
+        .get(PAD_BASE)
+        .is_some_and(|base| ui::screens::key_mapping::custom_number(base).is_some());
+    let removed = REMOVED_20
+        .iter()
+        .find(|(_, bindings, _)| {
+            at_19(&removed_bindings(&unarmed(bindings))).same_bindings(&in_use)
+        })
+        .or_else(|| {
+            let base = read.get(PAD_BASE)?;
+            REMOVED_20.iter().find(|(name, ..)| name == base)
+        });
+    let removed = removed.filter(|_| !from_saved && !custom);
+    for (name, old) in MOVED_20 {
+        let setting = preset_key(name);
+        // A saved preset in use keeps what it holds (`custom_in_use`): one
+        // saved before layout 20 names no "With guns" Swap shoulder.
+        if custom && name.starts_with(PAD_GUN_PREFIX) {
+            continue;
+        }
+        if on_old {
+            read.remove(&setting);
+        } else if !player_holds(read, original, &setting, old) {
+            read.entry(setting).or_insert_with(|| old.to_string());
+        } else if !read.contains_key(&setting) && default_taken(read, &setting) {
+            read.insert(setting, UNBOUND.to_string());
+        }
+    }
+    if let Some((_, bindings, title)) = removed {
+        carry_removed(read, bindings, title);
+    }
+}
+
+/// A removed preset's entries (`REMOVED_20`) but its "With guns" ones,
+/// which no file before layout 20 names: the bindings in use match it by
+/// these (Quick Saber Swap's RS is Saber style with a gun too).
+fn unarmed<'a>(bindings: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    (bindings.iter().copied())
+        .filter(|(name, _)| !name.starts_with(PAD_GUN_PREFIX))
+        .collect()
+}
+
+/// A removed preset's entries (`REMOVED_20`) by their settings.
+fn removed_bindings(bindings: &[(&str, &str)]) -> BTreeMap<String, String> {
+    bindings
+        .iter()
+        .map(|(name, chord)| (preset_key(name), (*chord).to_string()))
+        .collect()
+}
+
+/// Bindings in use that were, or came from, a built-in preset layout 20
+/// removed (its `bindings` over layout 19's defaults) are kept as they
+/// were, and the preset with them: saved whole into the first empty custom
+/// slot, named `title`, as the preset the bindings come from (`PAD_BASE`).
+/// Bindings that were the preset match it, and so show it in use; changed
+/// ones show its modified page. With every slot full the preset is
+/// forgotten, as layout 19 forgot the presets it removed, and the bindings
+/// show as Default's modified page.
+fn carry_removed(read: &mut BTreeMap<String, String>, bindings: &[(&str, &str)], title: &str) {
+    read.remove(PAD_BASE);
+    let Some(number) =
+        (1..=PAD_CUSTOM_MAX).find(|number| !read.contains_key(&custom_key(*number, PAD_MODIFIER)))
+    else {
+        return;
+    };
+    let mut preset = Settings::defaults();
+    preset.values.extend(layout_19());
+    preset.values.extend(removed_bindings(bindings));
+    let prefix = custom_key(number, "");
+    read.retain(|name, _| !name.starts_with(&prefix));
+    for (name, value) in preset.pad_bindings() {
+        read.insert(custom_key(number, &name), value);
+    }
+    read.insert(custom_key(number, PAD_CUSTOM_NAME), title.to_string());
+    // The bindings in use take its "With guns" ones too, which they had
+    // no way to name, so that they match it.
+    for (name, chord) in bindings
+        .iter()
+        .filter(|(name, _)| name.starts_with(PAD_GUN_PREFIX))
+    {
+        read.entry(preset_key(name))
+            .or_insert_with(|| (*chord).to_string());
+    }
+    read.insert(
+        PAD_BASE.into(),
+        ui::screens::key_mapping::custom_name(number),
+    );
+}
+
+/// A file of a layout before 17 moves Kick onto its new default, LB with RB
+/// clicked, where it was still on its old default (`MOVED_17`) and nothing
+/// of the file is on the new one: a binding of the game's (`pad.`) or a
+/// mod's (`modpad.`). A Kick the player chose stays. So does Kick in a file
+/// whose power wheel is a click of RB (the Wheel-first presets,
+/// `KICK_KEPT_17`), or whose bindings come from one of those presets: it
+/// keeps its old chord, written out, since the default moved. A saved
+/// custom preset holds every binding, so it keeps its Kick, and so do the
+/// bindings in use where they were one (`custom_in_use`).
+///
+/// A file of a layout before 15 had no Kick (`unplaced`), and layout 15's
+/// step gives it today's default, or leaves it unbound where another
+/// action of the file is on that chord. Left unbound, it takes its old
+/// chord here as layout 15 gave it, where nothing of the file is on that
+/// one either.
+fn kick_on_bumpers(read: &mut BTreeMap<String, String>, unplaced: bool) {
+    let (name, old) = MOVED_17;
+    let setting = format!("pad.{name}");
+    let on = |read: &BTreeMap<String, String>, wanted: &str| {
+        read.iter().any(|(other, chord)| {
+            chord == wanted
+                && *other != setting
+                && (other.starts_with("pad.") || other.starts_with("modpad."))
+        })
+    };
+    if unplaced && read.get(&setting).is_some_and(|chord| chord == UNBOUND) {
+        if !on(read, old) {
+            read.insert(setting, old.into());
+        }
+        return;
+    }
+    if read.get(&setting).is_some_and(|chord| chord != old) {
+        return;
+    }
+    let new = pads_then()
+        .chord(Action::Kick)
+        .map_or_else(String::new, crate::pad::Chord::name);
+    let taken = on(read, &new);
+    let wheel_clicked = read
+        .get("pad.wheel")
+        .and_then(|chord| crate::pad::Chord::named(chord))
+        .is_some_and(|chord| {
+            !chord.held
+                && chord.modifier.is_none()
+                && chord.button == bevy::input::gamepad::GamepadButton::RightTrigger
+        })
+        || read
+            .get(PAD_BASE)
+            .is_some_and(|base| KICK_KEPT_17.contains(&base.as_str()));
+    if taken || wheel_clicked {
+        read.insert(setting, old.into());
+    } else {
+        read.remove(&setting);
+    }
 }
 
 /// A file of a layout before 8 brings Feat attack and Saber throw and kata
@@ -3584,7 +5666,7 @@ fn bar_layout(read: &mut BTreeMap<String, String>) {
 /// chord, unless another action of the file is on it (`place_defaults`).
 /// Then it is left unbound.
 fn pad_layout(read: &mut BTreeMap<String, String>) {
-    let pads = crate::pad::PadMap::defaults();
+    let pads = pads_then();
     let moved_to: Vec<(&str, String)> = PAD_MOVED
         .iter()
         .filter_map(|(setting, _)| {
@@ -3598,7 +5680,7 @@ fn pad_layout(read: &mut BTreeMap<String, String>) {
             let Some(action) = pad_action(setting) else {
                 return false;
             };
-            let sharing = shares(action);
+            let sharing = pad_shares(action);
             let on_moved = moved_to.iter().any(|(other, chord)| {
                 *other != setting.as_str()
                     && chord == *value
@@ -3653,6 +5735,50 @@ fn lock_on_buttons(read: &mut BTreeMap<String, String>) {
     }
 }
 
+/// The setting that lists the controller actions an update left without a
+/// button, which the controller menu says once (`ui::screens::pad_menu`).
+pub(crate) const PAD_UNBOUND_NOTICE: &str = ui::screens::pad_menu::UNBOUND_NOTICE;
+/// The setting that has the main menu say once that the controller's
+/// bindings became Default and the old ones were saved (`save_original`).
+pub(crate) const PAD_ORIGINAL_NOTICE: &str = ui::screens::pad_menu::ORIGINAL_NOTICE;
+
+/// Adds to `PAD_UNBOUND_NOTICE` each controller action that the steps
+/// moving a file onto the current layout left unbound (`place_defaults`:
+/// its new default was already another's), comparing `read` with the
+/// file's bindings as it had them (`before`). Only an action that has a
+/// default now and that the file did not leave unbound itself counts: one
+/// the player unbound is theirs. Whether it added any.
+fn note_pad_unbound(
+    before: &BTreeMap<String, String>,
+    read: &mut BTreeMap<String, String>,
+) -> bool {
+    let pads = Settings::defaults().pads();
+    let mut names: Vec<String> = (read.get(PAD_UNBOUND_NOTICE).map_or("", String::as_str))
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    let listed = names.len();
+    for &(action, name, ..) in &ACTIONS {
+        let setting = format!("pad.{name}");
+        let unbound = |values: &BTreeMap<String, String>| {
+            values.get(&setting).is_some_and(|value| value == UNBOUND)
+        };
+        if unbound(read)
+            && !unbound(before)
+            && pads.chord(action).is_some()
+            && !names.iter().any(|listed| listed == name)
+        {
+            names.push(name.to_string());
+        }
+    }
+    if names.len() == listed {
+        return false;
+    }
+    read.insert(PAD_UNBOUND_NOTICE.into(), names.join(","));
+    true
+}
+
 /// Gives each action that `placed` names, and that the file does not bind
 /// on a device of `prefixes` (`key.`, `pad.`), its default key or chord, but
 /// only if no other action of the file is on that binding. Otherwise the
@@ -3665,7 +5791,7 @@ fn place_defaults(
     placed: impl Fn(&str) -> bool,
     prefixes: &[&str],
 ) {
-    let pads = crate::pad::PadMap::defaults();
+    let pads = pads_then();
     for &(action, name, _, key, _) in ACTIONS.iter().filter(|(_, name, ..)| placed(name)) {
         let defaults = [
             ("key.", key.map(Input::name)),
@@ -3678,7 +5804,11 @@ fn place_defaults(
             else {
                 continue;
             };
-            let sharing = shares(action);
+            let sharing = if prefix == "pad." {
+                pad_shares(action)
+            } else {
+                shares(action)
+            };
             let taken = read.iter().any(|(other, value)| {
                 *value == default
                     && other.strip_prefix(prefix).is_some_and(|other| {
@@ -3809,9 +5939,38 @@ impl Settings {
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
         ui.vm.keys = self.rows_with_mods(mod_inputs);
+        if ui.vm.key_defaults.is_empty() {
+            (ui.vm.key_defaults, ui.vm.mouse_defaults) = Settings::keys_defaults();
+        }
         ui.vm.pad_keys = self.pad_rows_with_mods(mod_inputs);
+        ui.vm.pad_matched = self.pad_preset_names();
+        ui.vm.pad_preset = ui
+            .vm
+            .pad_matched
+            .first()
+            .cloned()
+            .unwrap_or_else(String::new);
+        ui.vm.pad_base = self.pad_base_name();
+        ui.vm.pad_customs = self.pad_custom_rows();
+        ui.vm.pad_custom_names = self.pad_custom_names();
+        ui.vm.pad_unsaved = self.pad_unsaved();
+        ui.vm.pad_pending = self.pad_pending();
+        ui.vm.pad_page.clone_from(&self.pad_edits.shown);
+        ui.vm.gun_view = self.gun_view();
+        ui.vm.pad_saved.clone_from(&self.pad_edits.saved);
+        ui.vm.pad_unapplied = self.pad_unapplied();
+        if ui.vm.pad_presets.is_empty() {
+            ui.vm.pad_presets = pad_preset_rows();
+        }
     }
 }
+
+/// The settings that remember the tab a menu last had open
+/// (`ui::screens::pad_menu::TAB_SETTING`).
+const MENU_TABS: [&str; 2] = [
+    ui::screens::pad_menu::TAB_SETTING,
+    ui::screens::key_mapping::TAB_SETTING,
+];
 
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
@@ -3849,43 +6008,57 @@ pub(crate) fn apply(
     ),
 ) {
     let mut changed = false;
+    // A menu's remembered tab changes nothing the game plays by, so it is
+    // saved and shown back alone.
+    let mut remembered = false;
     intents.0.retain(|intent| match intent {
         Intent::Setting(key, value) => {
             settings.apply(key, value);
-            changed = true;
+            if MENU_TABS.contains(&key.as_str()) || key == PAD_PAGE {
+                remembered = true;
+            } else {
+                changed = true;
+            }
             false
         }
         _ => true,
     });
-    if changed {
-        let empty = session::mod_hooks::ModInputs::default();
-        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
-        *keys = settings.keys();
-        *mod_keys = settings.mod_keys(inputs);
-        *mod_pads = settings.mod_pads(inputs);
-        *mouse = settings.mouse();
-        pads.set_if_neq(settings.pads());
-        pad.set_if_neq(settings.pad());
-        devices.set_if_neq(settings.input_devices());
-        assist.set_if_neq(settings.aim_assist());
-        volumes.set_if_neq(settings.volumes());
-        display.set_if_neq(settings.display());
-        shadows.set_if_neq(settings.shadows());
-        duel.set_if_neq(settings.duel());
-        crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
-        lighting.set_if_neq(settings.lighting());
-        effects.set_if_neq(settings.effects());
-        occlusion.set_if_neq(settings.ambient_occlusion());
-        visual.set_if_neq(settings.visual_settings_in(&area_visual));
-        crate::scene::set_anisotropy(settings.anisotropy());
-        crate::fp_hands::set_sights(settings.aim_sights());
-        crate::fp_hands::set_pistol_grip(settings.pistol_grip());
-        crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
-        cloth.set_if_neq(settings.cloth());
-        camera.set_if_neq(settings.camera());
+    if !changed && !remembered {
+        return;
+    }
+    let empty = session::mod_hooks::ModInputs::default();
+    let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
+    if !changed {
         if let Some(mut ui) = ui {
             settings.shown_with_mods(&mut ui, inputs);
         }
+        return;
+    }
+    *keys = settings.keys();
+    *mod_keys = settings.mod_keys(inputs);
+    *mod_pads = settings.mod_pads(inputs);
+    *mouse = settings.mouse();
+    pads.set_if_neq(settings.pads());
+    pad.set_if_neq(settings.pad());
+    devices.set_if_neq(settings.input_devices());
+    assist.set_if_neq(settings.aim_assist());
+    volumes.set_if_neq(settings.volumes());
+    display.set_if_neq(settings.display());
+    shadows.set_if_neq(settings.shadows());
+    duel.set_if_neq(settings.duel());
+    crate::lighting_bakes::note_picked(settings.lightmaps_picked(), primary.get().is_some());
+    lighting.set_if_neq(settings.lighting());
+    effects.set_if_neq(settings.effects());
+    occlusion.set_if_neq(settings.ambient_occlusion());
+    visual.set_if_neq(settings.visual_settings_in(&area_visual));
+    crate::scene::set_anisotropy(settings.anisotropy());
+    crate::fp_hands::set_sights(settings.aim_sights());
+    crate::fp_hands::set_pistol_grip(settings.pistol_grip());
+    crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
+    cloth.set_if_neq(settings.cloth());
+    camera.set_if_neq(settings.camera());
+    if let Some(mut ui) = ui {
+        settings.shown_with_mods(&mut ui, inputs);
     }
 }
 
@@ -3939,6 +6112,7 @@ pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
     checks.push(("every page resets", page_resets_probe()));
+    checks.push(("every binding has a section", binding_sections_probe()));
     checks.push((
         "aim assist preset after a page reset",
         aim_preset_reset_probe(),
@@ -4067,6 +6241,102 @@ fn aim_preset_reset_probe() -> Result<String, String> {
         "COD then Hip Fire's Default: {hip}, Aim Down Sights': {ads}, Tuning's: {tuning};          a hip value moved and put back: {back:?}; Halo read with Default's values, then with one moved: {old:?}"
     );
     if right { Ok(said) } else { Err(said) }
+}
+
+#[cfg(feature = "probes")]
+/// The key mapping's sections (`key_mapping::SECTIONS`) name every action
+/// once: none twice, and none that is not an action. The keyboard's list
+/// and the controller's each show every one of their rows once, under a
+/// section's heading (none under "Other"), and both have the sections in
+/// the table's order, so the headings they share are in the same order.
+fn binding_sections_probe() -> Result<String, String> {
+    use ui::screens::key_mapping::{
+        OTHER_SECTION, PAD_MODIFIER as MODIFIER_ROW, SECTIONS, headings, listed_actions,
+    };
+    let named: Vec<&str> = SECTIONS
+        .iter()
+        .flat_map(|(_, actions)| actions.iter().copied())
+        .collect();
+    let twice: Vec<&str> = named
+        .iter()
+        .enumerate()
+        .filter(|(at, name)| named[..*at].contains(name))
+        .map(|(_, name)| *name)
+        .collect();
+    let unknown: Vec<&str> = named
+        .iter()
+        .copied()
+        .filter(|name| {
+            *name != MODIFIER_ROW && !ACTIONS.iter().any(|(_, action, ..)| action == name)
+        })
+        .collect();
+    let settings = Settings::defaults();
+    let mut wrong = Vec::new();
+    let mut counts = Vec::new();
+    for (device, rows) in [("keys", settings.rows()), ("pad", settings.pad_rows())] {
+        let listed = listed_actions(&rows);
+        let mut wanted: Vec<&str> = rows.iter().map(|row| row.action.as_str()).collect();
+        let mut shown: Vec<&str> = listed.iter().map(String::as_str).collect();
+        wanted.sort_unstable();
+        shown.sort_unstable();
+        if wanted != shown {
+            wrong.push(format!("{device}: rows {wanted:?} listed as {shown:?}"));
+        }
+        let headings = headings(&rows);
+        let in_order: Vec<&str> = SECTIONS
+            .iter()
+            .map(|(heading, _)| *heading)
+            .filter(|heading| headings.iter().any(|shown| shown == heading))
+            .collect();
+        if headings != in_order || headings.iter().any(|heading| heading == OTHER_SECTION) {
+            wrong.push(format!("{device}: headings {headings:?}"));
+        }
+        counts.push(format!(
+            "{device} {} rows under {}",
+            listed.len(),
+            headings.len()
+        ));
+    }
+    // The Layout tab's picker has the controller list's headings, in the
+    // list's order, and none of the game's actions under "Other": a tap's
+    // every one but the power wheel's own, and the wheel's tap that one
+    // alone.
+    let pad_rows = settings.pad_rows();
+    let picked = |wheel: bool| -> Vec<String> {
+        let tap = ui::screens::pad_presets::Slot {
+            chorded: false,
+            held: false,
+            wheel,
+        };
+        ui::screens::pad_presets::picks(&pad_rows, tap)
+            .into_iter()
+            .filter_map(|pick| match pick {
+                ui::screens::pad_presets::Pick::Heading(words) => Some(words),
+                _ => None,
+            })
+            .collect()
+    };
+    let (tapped, in_wheel) = (picked(false), picked(true));
+    let wheel_section = ui::screens::key_mapping::WHEEL_SECTION;
+    let listed: Vec<String> = headings(&pad_rows)
+        .into_iter()
+        .filter(|heading| heading != wheel_section)
+        .collect();
+    if tapped != listed
+        || tapped.iter().any(|heading| heading == OTHER_SECTION)
+        || in_wheel != [wheel_section]
+    {
+        wrong.push(format!(
+            "the picker's headings {tapped:?}, in the wheel {in_wheel:?}"
+        ));
+    }
+    sim::probe::check(
+        twice.is_empty() && unknown.is_empty() && wrong.is_empty(),
+        format!(
+            "{}; named twice {twice:?}, not actions {unknown:?}, wrong {wrong:?}",
+            counts.join(", ")
+        ),
+    )
 }
 
 #[cfg(feature = "probes")]
@@ -4296,4 +6566,335 @@ fn lighting_choice_probe() -> Result<String, String> {
 
 #[cfg(feature = "probes")]
 #[path = "settings_probes.rs"]
-mod probes;
+pub(crate) mod probes;
+
+/// What the settings of the "With guns" overrides start with, before the
+/// action's name: `pad_gun.aim` is Aim's chord with a gun, `key_gun.aim`
+/// its key or mouse button (`pad::GunMode`).
+pub(crate) const PAD_GUN_PREFIX: &str = ui::screens::key_mapping::PAD_GUN_PREFIX;
+pub(crate) const KEY_GUN_PREFIX: &str = ui::screens::key_mapping::KEY_GUN_PREFIX;
+/// A "With guns" override's value that keeps the action's own binding
+/// with a gun, where a preset's default would override it.
+pub(crate) const GUN_SAME: &str = ui::screens::key_mapping::GUN_SAME;
+
+/// What joins an action's "With guns" bindings in its setting:
+/// `pad_gun.saber_style = RightThumb,West`.
+pub(crate) const GUN_SEPARATOR: char = ui::screens::key_mapping::GUN_SEPARATOR;
+
+/// The chords a `pad_gun.<action>` value names (`GUN_SEPARATOR`), none
+/// where one names no chord.
+/// The chords a `pad.<action>` value names: one chord, or up to
+/// `MAX_BUTTONS` joined with commas (`GUN_SEPARATOR`), the first its own
+/// binding; past `MAX_BUTTONS` the rest are dropped. None where one names
+/// no chord.
+fn pad_chords_named(value: &str) -> Option<Vec<crate::pad::Chord>> {
+    let mut chords = gun_chords_named(value)?;
+    chords.dedup();
+    let mut kept: Vec<crate::pad::Chord> = Vec::new();
+    for chord in chords {
+        if !kept.contains(&chord) && kept.len() < crate::pad::MAX_BUTTONS {
+            kept.push(chord);
+        }
+    }
+    (!kept.is_empty()).then_some(kept)
+}
+
+fn gun_chords_named(value: &str) -> Option<Vec<crate::pad::Chord>> {
+    value
+        .split(GUN_SEPARATOR)
+        .map(crate::pad::Chord::named)
+        .collect()
+}
+
+/// `chords` as a `pad_gun.<action>` value, or a row's (`KeyRow::gun`),
+/// each by `name`.
+fn gun_chords_name(
+    chords: &[crate::pad::Chord],
+    name: impl Fn(crate::pad::Chord) -> String,
+) -> String {
+    (chords.iter())
+        .map(|chord| name(*chord))
+        .collect::<Vec<_>>()
+        .join(&GUN_SEPARATOR.to_string())
+}
+
+/// The "With guns" bindings `values` hold for the action `name` under
+/// `prefix`, `parse` reading a binding: none where they hold none (or one
+/// that names nothing, which is warned of); `Some(None)` to keep the
+/// action's own bindings alone (`GUN_SAME`, and `none` or nothing as an
+/// older or hand-made file may have: a "With guns" binding is never
+/// none); else the bindings it has besides its own with a gun, by their
+/// names joined with commas (`GUN_SEPARATOR`; an older file has one).
+fn gun_value<T>(
+    values: &BTreeMap<String, String>,
+    prefix: &str,
+    name: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Option<Option<Vec<T>>> {
+    let value = values.get(&format!("{prefix}{name}"))?;
+    if value == GUN_SAME || value == UNBOUND || value.is_empty() {
+        return Some(None);
+    }
+    match value
+        .split(GUN_SEPARATOR)
+        .map(&parse)
+        .collect::<Option<Vec<T>>>()
+    {
+        Some(bindings) => Some(Some(bindings)),
+        None => {
+            warn!("{prefix}{name}: {value} names no binding; the default stands");
+            None
+        }
+    }
+}
+/// The setting the bindings screens' switch to the "With guns" bindings
+/// sets (`true` or `false`). It is never kept.
+const GUN_VIEW: &str = ui::screens::key_mapping::GUN_VIEW;
+
+/// The "With guns" bindings' settings (`PAD_GUN_PREFIX`), for
+/// `pad::gun_probes`.
+#[cfg(feature = "probes")]
+pub(crate) fn gun_setting_checks() -> sim::probe::Checks {
+    use crate::pad::Chord;
+    use sim::probe::check;
+    let lt = Chord::named("LeftTrigger2");
+    let north = Chord::named("North");
+    // A file from before them: the defaults' Aim on LT with a gun.
+    let old = Settings::defaults();
+    let rs = Chord::named("RightThumb");
+    let old_ok = old.pads().gun_chords(Action::Aim).first().copied() == lt
+        && old.pads().gun_chords(Action::SaberStyle).first().copied() == rs
+        && !old.values.keys().any(|key| key.starts_with(PAD_GUN_PREFIX));
+    // Several chords with a gun, by commas; an older file's one still
+    // loads, and both come back as they were written.
+    let mut several = Settings::defaults();
+    several.apply_change("pad_gun.bar_1", "North,West");
+    let mut one = Settings::defaults();
+    one.values
+        .insert("pad_gun.bar_1".to_string(), "North".to_string());
+    let several_ok = several.pads().gun_chords(Action::Bar1).len() == 2
+        && several
+            .pad_bindings()
+            .get("pad_gun.bar_1")
+            .map(String::as_str)
+            == Some("North,West")
+        && one.pads().gun_chords(Action::Bar1).first().copied() == north
+        && one.pad_bindings().get("pad_gun.bar_1").map(String::as_str) == Some("North")
+        && {
+            let mut bad = Settings::defaults();
+            bad.apply_change("pad_gun.bar_1", "North,Nonsense");
+            !bad.values.contains_key("pad_gun.bar_1")
+        };
+    // The built-in presets: Saber style on RS with a gun where RS is
+    // Lock-On (Default, Quick Saber Style Swap (Alt)); none where RS is
+    // Saber style already (Quick Saber Style Swap).
+    let preset_guns: Vec<(String, bool)> = PAD_PRESETS
+        .iter()
+        .map(|(name, _)| {
+            let mut preset = Settings::defaults();
+            preset.apply(ui::screens::key_mapping::PAD_PRESET, name);
+            let rs_gun = preset
+                .pads()
+                .gun_chords(Action::SaberStyle)
+                .first()
+                .copied()
+                == rs;
+            ((*name).to_string(), rs_gun)
+        })
+        .collect();
+    let presets_ok = preset_guns
+        == [
+            ("default".to_string(), true),
+            ("lt_block".to_string(), true),
+        ];
+    // An override set, kept, and in the rows and the preset's bindings.
+    let mut set = Settings::defaults();
+    set.apply_change("pad_gun.bar_1", "North");
+    let rows = set.pad_rows();
+    let bar_row = rows.iter().find(|row| row.action == "bar_1");
+    let set_ok = set.pads().gun_chords(Action::Bar1).first().copied() == north
+        && set.pad_bindings().get("pad_gun.bar_1").map(String::as_str) == Some("North")
+        && bar_row.is_some_and(|row| {
+            row.gun.as_deref() == Some("North")
+                && row
+                    .gun_key
+                    .as_deref()
+                    .is_some_and(|gun| gun.ends_with(",North"))
+        });
+    // "Same as all weapons": kept as `same` where the default has an
+    // override, else no setting; a value that is no chord is refused.
+    let mut same = Settings::defaults();
+    same.apply_change("pad_gun.aim", GUN_SAME);
+    same.apply_change("pad_gun.jump", GUN_SAME);
+    same.apply_change("pad_gun.kick", "Nonsense");
+    let same_ok = same.values.get("pad_gun.aim").map(String::as_str) == Some(GUN_SAME)
+        && same.pads().gun_chords(Action::Aim).is_empty()
+        && !same.values.contains_key("pad_gun.jump")
+        && !same.values.contains_key("pad_gun.kick");
+    // A "With guns" binding is never none: unbinding one is "same", and
+    // a file's `none` (older, or made by hand) reads as no override.
+    let mut none = Settings::defaults();
+    none.apply_change("pad_gun.aim", UNBOUND);
+    none.apply_change("pad_gun.jump", UNBOUND);
+    none.apply_change("pad_gun.kick", "");
+    none.values
+        .insert("pad_gun.bar_1".to_string(), UNBOUND.to_string());
+    let none_ok = none.values.get("pad_gun.aim").map(String::as_str) == Some(GUN_SAME)
+        && !none.values.contains_key("pad_gun.jump")
+        && !none.values.contains_key("pad_gun.kick")
+        && none.pads().gun_chords(Action::Aim).is_empty()
+        && none.pads().gun_chords(Action::Bar1).is_empty()
+        && none.pads().gunned().chord(Action::Bar1) == none.pads().chord(Action::Bar1)
+        && !none
+            .pad_bindings()
+            .values()
+            .zip(none.pad_bindings().keys())
+            .any(|(value, key)| key.starts_with(PAD_GUN_PREFIX) && value == UNBOUND)
+        && none
+            .pad_rows()
+            .iter()
+            .all(|row| row.gun.as_deref() != Some(""));
+    // Default (`reset` = `pad`) puts them back.
+    let mut reset = Settings::defaults();
+    reset.apply_change("pad_gun.bar_1", "North");
+    reset.apply_change("pad_gun.aim", GUN_SAME);
+    reset.apply_change("reset", "pad");
+    let reset_ok = !reset
+        .values
+        .keys()
+        .any(|key| key.starts_with(PAD_GUN_PREFIX))
+        && reset.pads().gun_chords(Action::Aim).first().copied() == lt;
+    // An edit of a preset waits with the rest, is saved with it, and is
+    // dropped by Discard.
+    let mut edit = Settings::defaults();
+    let line = format!("{}\npad_gun.bar_1\tNorth", PAD_PRESETS[0].0);
+    edit.apply(PAD_PRESET_EDIT, &line);
+    let waiting = edit.pad_pending().is_some_and(|(_, rows)| {
+        rows.iter()
+            .any(|row| row.action == "bar_1" && row.gun.as_deref() == Some("North"))
+    });
+    let mut discarded = edit.clone();
+    discarded.apply(PAD_PENDING_DISCARD, "");
+    let dropped =
+        discarded.pad_pending().is_none() && discarded.pads().gun_chords(Action::Bar1).is_empty();
+    edit.apply(PAD_PENDING_SAVE, "custom_1");
+    let saved = edit.pad_custom_rows().first().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row.action == "bar_1" && row.gun.as_deref() == Some("North"))
+    });
+    // A preset differs by its "With guns" bindings alone.
+    let differs = !set
+        .pad_preset_names()
+        .iter()
+        .any(|name| name == PAD_PRESETS[0].0)
+        && old
+            .pad_preset_names()
+            .iter()
+            .any(|name| name == PAD_PRESETS[0].0);
+    // The chord modifier moved onto LT: Aim's "With guns" LT moves to LB
+    // with the alternate attack's own binding there.
+    let mut moved = Settings::defaults();
+    moved.apply_change("pad.modifier", "LeftTrigger2");
+    let moved_pads = moved.pads();
+    let moved_ok = moved_pads.gun_chords(Action::Aim).first().copied()
+        == moved_pads.chord(Action::AltAttack)
+        && moved_pads.chord(Action::AltAttack) != lt;
+    vec![
+        (
+            "gun bindings move with the chord modifier",
+            check(
+                moved_ok,
+                format!(
+                    "{:?} / {:?}",
+                    moved_pads.gun_chords(Action::Aim),
+                    moved_pads.chord(Action::AltAttack)
+                ),
+            ),
+        ),
+        (
+            "several gun chords by commas; an old single one round-trips",
+            check(
+                several_ok,
+                format!("{:?}", several.pads().gun_chords(Action::Bar1)),
+            ),
+        ),
+        (
+            "RS is Saber style with a gun where a preset has Lock-On there",
+            check(presets_ok, format!("{preset_guns:?}")),
+        ),
+        (
+            "an old settings file loads the default gun overrides",
+            check(old_ok, format!("{:?}", old.pads().gun_chords(Action::Aim))),
+        ),
+        (
+            "a gun override is kept and shown in the rows",
+            check(set_ok, format!("{bar_row:?}")),
+        ),
+        (
+            "same as all weapons clears, a bad value is refused",
+            check(
+                same_ok,
+                format!(
+                    "{:?}",
+                    same.values
+                        .iter()
+                        .filter(|(key, _)| key.starts_with(PAD_GUN_PREFIX))
+                        .collect::<Vec<_>>()
+                ),
+            ),
+        ),
+        (
+            "no gun binding is ever none: unbinding clears it",
+            check(
+                none_ok,
+                format!(
+                    "{:?}",
+                    none.values
+                        .iter()
+                        .filter(|(key, _)| key.starts_with(PAD_GUN_PREFIX))
+                        .collect::<Vec<_>>()
+                ),
+            ),
+        ),
+        (
+            "Default resets the gun overrides",
+            check(reset_ok, String::new()),
+        ),
+        (
+            "a preset edit's gun override waits, saves and discards",
+            check(
+                waiting && dropped && saved,
+                format!("waiting {waiting}, dropped {dropped}, saved {saved}"),
+            ),
+        ),
+        (
+            "a gun override alone makes the bindings another preset's",
+            check(differs, String::new()),
+        ),
+    ]
+}
+
+/// The controller's bindings a file names (`Settings::pads_kept`), with
+/// Second set left unbound where the file is older than it (names no
+/// `pad.second_set`) and binds another action to Second set's default
+/// chord (LB with RB held): that action keeps the chord, and the action
+/// bar's second set (slots 5 to 8) is unreached until Second set is bound
+/// again. Done as the file is read, every time, so the file itself is never
+/// changed for it.
+fn second_set_kept(
+    values: &BTreeMap<String, String>,
+    mut named: Vec<(Action, Option<Vec<crate::pad::Chord>>)>,
+) -> Vec<(Action, Option<Vec<crate::pad::Chord>>)> {
+    let set = crate::pad::PadMap::defaults().chord(Action::SecondSet);
+    let taken = !values.contains_key(&format!("pad.{}", ui::screens::key_mapping::SECOND_SET))
+        && named.iter().any(|(action, chords)| {
+            *action != Action::SecondSet
+                && chords
+                    .as_ref()
+                    .is_some_and(|chords| chords.iter().any(|chord| Some(*chord) == set))
+        });
+    if taken {
+        named.push((Action::SecondSet, None));
+    }
+    named
+}

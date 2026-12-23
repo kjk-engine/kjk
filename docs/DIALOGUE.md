@@ -1111,7 +1111,8 @@ it in, the request card (key mappings "Accept a join request" and "End
 a join request", Y and N by default, which are also the ready and follow
 keys: they answer only while the card is up and nothing keeps it
 waiting, the card saying what; Y lets the first in, N ends that
-conversation).
+conversation; on a controller, Ready's and Quick save's chords, LB with
+Select and LB with Start by default).
 - **Voice**: the line's `Sound`, else its `VO_ResRef` (TSL's alien speech
   in their place, "Alien speech" above), as the install has
   them (`streamwaves`, `streamvoice`; KOTOR's MP3 behind a RIFF header is

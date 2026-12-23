@@ -3,8 +3,10 @@
 //! here. A texture named `kjkpad_<kind>_<chord>` (`kjkpad_xbox_lb+south`,
 //! any case, as `Textures::texture` lowercases it) is the chord's buttons
 //! side by side in that kind's look: Xbox's coloured A B X Y, PlayStation's
-//! shapes, Nintendo's and the Steam Deck's lettered greys, each one's
-//! names for the shoulders, sticks and middle buttons. The mouse's and the
+//! shapes (the PlayStation 5's and the PlayStation 4's alike but for the
+//! Create and Share buttons), Nintendo's, the Steam Deck's and the Steam
+//! Controller's lettered greys, each one's names for the shoulders, sticks
+//! and middle buttons. The mouse's and the
 //! keyboard's inputs are drawn in the same look (`INPUT_PREFIX`).
 
 /// The prefix of the textures made here.
@@ -92,6 +94,14 @@ pub const MADE: &[Made] = &[
         make: crate::components::datapad::made,
         probe: Some(("datapad_textures", crate::components::datapad::probe)),
     },
+    Made {
+        prefix: crate::components::pad_diagram::PREFIX,
+        make: crate::components::pad_diagram::made,
+        probe: Some((
+            "pad_diagram_textures",
+            crate::components::pad_diagram::probe,
+        )),
+    },
 ];
 
 /// The made texture `name` names, if it is one (`MADE`).
@@ -116,13 +126,13 @@ const INK: Rgba = [0.93, 0.94, 0.95, 1.0];
 pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let (kind, chord) = name.strip_prefix(PREFIX)?.split_once('_')?;
     let kind = Kind::named(kind)?;
-    let (modifier, button) = buttons(chord)?;
     let mut parts = Vec::new();
-    if let Some(modifier) = modifier {
-        parts.push(Part::Button(modifier));
-        parts.push(Part::Plus);
+    for (at, button) in buttons(chord)?.into_iter().enumerate() {
+        if at > 0 {
+            parts.push(Part::Plus);
+        }
+        parts.push(Part::Button(button));
     }
-    parts.push(Part::Button(button));
     let width: u32 = parts.iter().map(|part| part.width()).sum();
     let mut canvas = Canvas::new(width, SIDE);
     let mut left = 0.0;
@@ -142,22 +152,20 @@ pub fn pad_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// The buttons of a chord as the settings name it (`LB+South`,
-/// `LeftTrigger2+South`, written in any case): the button held with it, if
-/// any, and the button.
-fn buttons(chord: &str) -> Option<(Option<Button>, Button)> {
+/// `LeftTrigger2+South`, written in any case), in order: the buttons held
+/// with it, if any, and the button. The action bar's second set's chords
+/// name three (`LB+RightTrigger+South`).
+fn buttons(chord: &str) -> Option<Vec<Button>> {
     let chord = chord.to_ascii_lowercase();
-    let (modifier, button) = match chord.split_once('+') {
-        Some((held, button)) => {
-            let modifier = match held {
-                "lb" => Button::LeftBumper,
-                "rb" => Button::RightBumper,
-                other => Button::named(other)?,
-            };
-            (Some(modifier), button)
-        }
-        None => (None, chord.as_str()),
-    };
-    Some((modifier, Button::named(button)?))
+    let buttons: Option<Vec<Button>> = chord
+        .split('+')
+        .map(|part| match part {
+            "lb" => Some(Button::LeftBumper),
+            "rb" => Some(Button::RightBumper),
+            other => Button::named(other),
+        })
+        .collect();
+    buttons.filter(|buttons| !buttons.is_empty())
 }
 
 /// Whether `chord` names a pad's button or chord (`LeftTrigger`,
@@ -431,12 +439,18 @@ impl Button {
 }
 
 /// A kind of pad, by its maker: whose glyphs and button names are drawn.
+/// `PlayStation` is the PlayStation 5's DualSense (its key stays
+/// `playstation`, the name the textures had before the PlayStation 4 was
+/// told apart), `Ps4` the PlayStation 4's DualShock 4, `Steam` the Steam
+/// Controller (2026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Xbox,
     PlayStation,
+    Ps4,
     Nintendo,
     Deck,
+    Steam,
 }
 
 /// The face buttons' colours on an Xbox pad (south, east, west, north).
@@ -456,7 +470,14 @@ const PS_FACE: [Rgba; 4] = [
 ];
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Xbox, Kind::PlayStation, Kind::Nintendo, Kind::Deck];
+    pub const ALL: [Kind; 6] = [
+        Kind::Xbox,
+        Kind::PlayStation,
+        Kind::Ps4,
+        Kind::Nintendo,
+        Kind::Deck,
+        Kind::Steam,
+    ];
 
     pub fn named(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.key() == name)
@@ -469,7 +490,14 @@ impl Kind {
             Kind::PlayStation => "playstation",
             Kind::Nintendo => "nintendo",
             Kind::Deck => "deck",
+            Kind::Ps4 => "ps4",
+            Kind::Steam => "steam",
         }
+    }
+
+    /// Whether its face buttons carry PlayStation's shapes.
+    pub fn shapes(self) -> bool {
+        matches!(self, Kind::PlayStation | Kind::Ps4)
     }
 
     /// The words on a shoulder, a trigger, a stick (`LB`, `L2`, `ZL`, `LS`).
@@ -514,11 +542,11 @@ impl Kind {
                         canvas.disc(middle, radius, XBOX_FACE[at]);
                         canvas.text(["A", "B", "X", "Y"][at], middle, side * 0.42, INK);
                     }
-                    Kind::PlayStation => {
+                    Kind::PlayStation | Kind::Ps4 => {
                         canvas.ring(middle, radius, DARK, EDGE);
                         canvas.ps_shape(at, middle, side * 0.2, PS_FACE[at]);
                     }
-                    Kind::Nintendo | Kind::Deck => {
+                    Kind::Nintendo | Kind::Deck | Kind::Steam => {
                         canvas.ring(middle, radius, DARK, EDGE);
                         // Nintendo's letters sit across from Xbox's.
                         let letters = if self == Kind::Nintendo {
@@ -552,9 +580,11 @@ impl Kind {
         }
     }
 
-    /// The middle buttons' marks: Xbox's and the Deck's View (two windows)
-    /// and Menu (three bars), PlayStation's Create (three upright bars) and
-    /// Options (three bars), Nintendo's minus and plus; the guide a dot.
+    /// The middle buttons' marks: Xbox's, the Deck's and the Steam
+    /// Controller's View (two windows) and Menu (three bars), the
+    /// PlayStation 5's Create (three upright bars), the PlayStation 4's
+    /// Share (a small upright pill) and both's Options (three bars),
+    /// Nintendo's minus and plus; the guide a dot.
     fn middle_button(self, button: Button, canvas: &mut Canvas, [x, y]: [f32; 2]) {
         let s = SIDE as f32;
         let bars = |canvas: &mut Canvas, upright: bool| {
@@ -573,7 +603,14 @@ impl Kind {
             (Kind::Nintendo, Button::Select) => canvas.text("-", [x, y], s * 0.4, INK),
             (Kind::Nintendo, _) => canvas.text("+", [x, y], s * 0.4, INK),
             (Kind::PlayStation, Button::Select) => bars(canvas, true),
-            (Kind::PlayStation, _) | (_, Button::Start) => bars(canvas, false),
+            (Kind::Ps4, Button::Select) => {
+                let middle = [x, y];
+                let half = [s * 0.07, s * 0.15];
+                canvas.fill(INK, move |p| {
+                    to_round_rect(p, middle, half, s * 0.07).abs() - 0.9
+                });
+            }
+            (Kind::PlayStation | Kind::Ps4, _) | (_, Button::Start) => bars(canvas, false),
             _ => {
                 let w = s * 0.17;
                 canvas.rect_line([x - w * 0.6, y - w * 0.6], w, 1.6, INK);
@@ -724,12 +761,12 @@ struct Canvas {
     pixels: Vec<Rgba>,
 }
 
-fn length(x: f32, y: f32) -> f32 {
+pub(crate) fn length(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
 /// The distance from `p` to the segment `a`–`b`.
-fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+pub(crate) fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6);
     let t = along.clamp(0.0, 1.0);
@@ -738,7 +775,7 @@ fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 
 /// A rounded box's signed distance (`half` its half size, `round` its
 /// corners' radius).
-fn to_round_rect(p: [f32; 2], middle: [f32; 2], half: [f32; 2], round: f32) -> f32 {
+pub(crate) fn to_round_rect(p: [f32; 2], middle: [f32; 2], half: [f32; 2], round: f32) -> f32 {
     let qx = (p[0] - middle[0]).abs() - half[0] + round;
     let qy = (p[1] - middle[1]).abs() - half[1] + round;
     length(qx.max(0.0), qy.max(0.0)) + qx.max(qy).min(0.0) - round
@@ -963,7 +1000,7 @@ impl Canvas {
 }
 
 /// The letters the icons say, as strokes in a unit box (y down).
-const STROKES: &[(char, &[&[[f32; 2]]])] = &[
+pub(crate) const STROKES: &[(char, &[&[[f32; 2]]])] = &[
     (
         'A',
         &[
@@ -1095,7 +1132,7 @@ const STROKES: &[(char, &[&[[f32; 2]]])] = &[
 ];
 
 pub(crate) fn probe() -> Result<String, String> {
-    let kinds = ["xbox", "playstation", "nintendo", "deck"];
+    let kinds = Kind::ALL.map(Kind::key);
     let buttons = [
         "south",
         "east",
@@ -1137,6 +1174,22 @@ pub(crate) fn probe() -> Result<String, String> {
     let refused = pad_icon("kjkpad_xbox_nonsense").is_none() && pad_icon("other").is_none();
     if !refused {
         return Err("a name not made here made one".into());
+    }
+    // The two PlayStations differ only where their buttons do: Create on
+    // the 5, Share on the 4.
+    let icon = |kind: &str, button: &str| pad_icon(&format!("{PREFIX}{kind}_{button}"));
+    for button in buttons {
+        let same = icon("playstation", button) == icon("ps4", button);
+        if same != (button != "select") {
+            return Err(format!(
+                "the PlayStations' {button} icons differ where they should not, or not where they should"
+            ));
+        }
+    }
+    if icon("steam", "south") != icon("deck", "south")
+        || icon("steam", "start") != icon("deck", "start")
+    {
+        return Err("the Steam Controller's icons are not the Deck's".into());
     }
     Ok(format!("{made} icons made, each drawn; others refused"))
 }

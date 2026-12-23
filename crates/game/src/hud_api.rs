@@ -185,8 +185,8 @@ pub use crate::hud::{gauges, item_icon};
 pub use crate::leader_view::{Busy, busy as leader_busy};
 pub use crate::loot::words;
 pub use crate::pad::{
-    Actions, Bits, Device, PadMap, Prompts, Sampled as PadSampled, bit as pad_bit, gate_keys,
-    step as pad_step, wheel_badges,
+    Actions, Bits, Device, GunMode, PadMap, Prompts, Sampled as PadSampled, bit as pad_bit,
+    gate_keys, map_now, step as pad_step, wheel_badges, wheel_badges_held,
 };
 #[cfg(feature = "probes")]
 pub use crate::pad::{Taken, open_keys};
@@ -198,7 +198,7 @@ pub use crate::scripted_input::ScriptedPlayInput;
 #[cfg(feature = "probes")]
 pub use crate::settings::KeyMap;
 pub use crate::settings::{
-    Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, MouseFeel, PAD_BAR,
+    Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, MouseFeel,
 };
 pub use crate::shots::{OwnFire, ReticleInput};
 #[cfg(feature = "probes")]
@@ -276,6 +276,9 @@ pub fn merge_bar_use(into: &mut BarUse, added: BarUse, slot: Option<usize>, stil
 #[derive(Resource, Debug, Default)]
 pub struct ActionWheelState {
     pub open: bool,
+    /// How many times steps have landed the highlight on another power
+    /// (`wheel_view::Wheel::landed`), for the step's rumble (`pad`).
+    pub landed: u32,
     pub scripted_commands: Vec<Vec<String>>,
 }
 

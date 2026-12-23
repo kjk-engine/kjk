@@ -489,7 +489,7 @@ fn emptied(
 }
 
 /// A body's name: a creature's, else "Player N" for a seat's avatar.
-fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
+pub(crate) fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
     instances
         .of_entity(entity)
         .map(|facts| facts.name.clone())
@@ -1955,12 +1955,13 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
     ),
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel, pad_map): (
+    (mut wheel, actions, picking, power_wheel, pad_map, gun): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::hud_api::ActionPickState>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::pad::GunMode>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -1981,7 +1982,7 @@ fn target(
     ),
     (mut made, mut shakes): (
         Local<sim::walk::MadeWalls>,
-        MessageWriter<crate::pad::Rumble>,
+        MessageWriter<crate::pad::OwnRumble>,
     ),
     (
         mod_cursor,
@@ -2034,11 +2035,11 @@ fn target(
         i8::from(actions.pressed(Action::NextInteraction))
             - i8::from(actions.pressed(Action::PreviousInteraction))
     });
-    // Only these keys step to another object. The mouse wheel moves through
-    // the target's own interactions alone, because a wheel turned by
-    // accident changed the target (owner, 2026-12-21).
+    // Only the interaction swaps step to another object. The mouse wheel
+    // moves through the target's own interactions alone, because a wheel
+    // turned by accident changed the target (owner, 2026-12-21).
     let keyed = cycled != 0;
-    let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
+    let mouse: f32 = wheel.read().map(|event| event.y).sum();
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
     // (`wheel_view`).
@@ -2046,13 +2047,14 @@ fn target(
         actions.held(crate::settings::Action::Orbit)
             || actions.held(crate::settings::Action::FreeLook)
     });
-    let taken = picking.is_some_and(|picking| picking.holding)
-        || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken || locked.is_some() || kotor_rig {
-        0.0
-    } else {
-        turned
+    let gates = InteractionGates {
+        held_off: orbiting
+            || picking.is_some_and(|picking| picking.holding)
+            || locked.is_some()
+            || kotor_rig,
+        wheel_open: power_wheel.is_some_and(|power_wheel| power_wheel.open),
     };
+    let turned = interaction_turn(mouse, cycled, gates);
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
@@ -2915,9 +2917,9 @@ fn target(
     if let (Some(at), false) = (chosen, busy)
         && let Some(&choice) = choices.get(at)
     {
-        // A soft tick in the pad as the press takes (`pad::USED`). Only a
+        // A soft tick in the pad that pressed (`pad::USED`, `pad::OwnRumble`). Only a
         // controller in play shakes, so a click of the mouse does not.
-        shakes.write(crate::pad::USED);
+        shakes.write(crate::pad::OwnRumble(crate::pad::USED));
         let spot = spot(choice);
         if Walk::near_on_level(level, &ps, spot, book) {
             targeted.walk = None;
@@ -2981,9 +2983,14 @@ fn target(
         _ => None,
     };
     // A pad's buttons for choosing among more than one action, shown beside
-    // the slots (the mouse wheel has no hint).
+    // the slots (the mouse wheel has no hint), with a gun in hand its
+    // "With guns" bindings (`pad::map_now`).
     let cycle = (choices.len() > 1 && !kotor_controls)
-        .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
+        .then(|| {
+            let gun = gun.as_ref().is_some_and(|gun| gun.0);
+            let map = crate::pad::map_now(pad_map.as_deref(), gun);
+            crate::pad::cycle_badges(actions.as_deref(), map.as_deref())
+        })
         .flatten();
     let native_kotor_hud = native_kotor_hud.is_some();
     let bashable_object =
@@ -3239,5 +3246,32 @@ fn transition(
                 "words": ui.vm.transition.as_deref().map(fmt_odyssey::code_page),
             }))),
         );
+    }
+}
+
+/// What may stop the target's interactions turning this frame
+/// (`interaction_turn`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct InteractionGates {
+    /// Nothing turns them: the camera's orbit or an item key holds the
+    /// mouse wheel, a lock steps from enemy to enemy instead (`lock_on`),
+    /// or KOTOR's camera rig zooms with it.
+    pub held_off: bool,
+    /// The power wheel is open: the mouse wheel steps it (`wheel_view`),
+    /// and only the interaction swaps turn them. On a controller those are
+    /// the wheel's own two there (`pad::WHEEL_ONLY`).
+    pub wheel_open: bool,
+}
+
+/// How far the target's interactions turn this frame, from the mouse
+/// wheel's notches (`mouse`, up is positive) and the swaps pressed
+/// (`cycled`: Next interaction 1, Previous -1), as `gates` let them.
+pub(crate) fn interaction_turn(mouse: f32, cycled: i8, gates: InteractionGates) -> f32 {
+    if gates.held_off {
+        0.0
+    } else if gates.wheel_open {
+        -f32::from(cycled)
+    } else {
+        mouse - f32::from(cycled)
     }
 }

@@ -122,6 +122,11 @@ fn view(
             .collect(),
         ..BarSetupView::default()
     };
+    // The slots a controller does not reach are left out while it plays
+    // (`BarSlot::unreached`), and keep what they hold.
+    for (slot, key) in view.slots.iter_mut().zip(BAR) {
+        slot.unreached = !prompts.reaches(key);
+    }
     for content in &means.assignable {
         let mut entry = bar_entry(ui, *content, means, stock);
         entry.description = bar_description(ui, *content, &means.sheet, stock);

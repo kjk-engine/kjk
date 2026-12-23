@@ -1452,7 +1452,20 @@ impl Plugin for SimHostPlugin {
                     crate::net_join::flush.run_if(crate::net_join::joined),
                 ),
             )
-            .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
+            .add_systems(
+                Update,
+                (
+                    grab_cursor,
+                    // After every owner has set the cursor for the frame
+                    // (so a screen opened by the pad never shows it), and
+                    // before the screens read the pointer.
+                    pad_hides_pointer
+                        .after(grab_cursor)
+                        .after(crate::dialogue_view::Answered)
+                        .before(crate::ui_view::Stepped),
+                )
+                    .run_if(resource_exists::<PlayerCursor>),
+            );
         let setup = self.0.lock().expect("the host's setup lock").take();
         if let Some(setup) = setup
             && let Err(error) = install(app.world_mut(), setup)
@@ -2041,6 +2054,7 @@ pub(crate) fn grab_cursor(
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<PresentedSnapshot>>,
     ),
+    actions: Option<Res<crate::pad::Actions>>,
 ) {
     if headless.0 {
         return;
@@ -2104,8 +2118,12 @@ pub(crate) fn grab_cursor(
         } else {
             CursorGrabMode::Locked
         };
+        let pad =
+            actions.is_some_and(|actions| matches!(actions.device, crate::pad::Device::Pad(_)));
         for mut cursor in &mut windows {
-            if cursor.grab_mode != grab || cursor.visible != shown {
+            // A free cursor the pad hid (`pad_hides_pointer`) stays hidden.
+            let hidden_by_pad = shown && pad && cursor.grab_mode == grab && !cursor.visible;
+            if cursor.grab_mode != grab || (cursor.visible != shown && !hidden_by_pad) {
                 cursor.grab_mode = grab;
                 cursor.visible = shown;
             }
@@ -2144,6 +2162,45 @@ pub(crate) fn grab_cursor(
             cursor.grab_mode = CursorGrabMode::Locked;
             cursor.visible = false;
         }
+    }
+}
+
+/// Whether the pad in use hides a free pointer: the pad has the device
+/// (`pad::Actions::device`), the pointer is free (a screen, a
+/// conversation, the minigame, a view mod's free cursor), and neither
+/// ReShade's overlay nor photo mode has it. The mouse moved, clicked or
+/// wheeled takes the device back (`pad::pointer_used`), and the pointer
+/// shows again at once, where it was.
+pub(crate) fn pad_hides(pad: bool, free: bool, overlay: bool, photo: bool) -> bool {
+    pad && free && !overlay && !photo
+}
+
+/// The pad hides the pointer while it is free and the pad plays
+/// (`pad_hides`), the grab left free, so the mouse brings it back at
+/// once; and shows it again, where this hid it, once the mouse plays or
+/// the rule no longer holds. A held (locked) pointer is its owners' alone
+/// (`grab_cursor`): hidden already.
+pub(crate) fn pad_hides_pointer(
+    actions: Option<Res<crate::pad::Actions>>,
+    (overlay, photo): (
+        Option<Res<crate::reshade::Overlay>>,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
+    mut hid: Local<bool>,
+    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    let pad = actions.is_some_and(|actions| matches!(actions.device, crate::pad::Device::Pad(_)));
+    let overlay = overlay.is_some_and(|overlay| overlay.0);
+    let photo = photo.is_some_and(|photo| photo.is_on());
+    for mut cursor in &mut windows {
+        let free = cursor.grab_mode == CursorGrabMode::None;
+        let hide = pad_hides(pad, free, overlay, photo);
+        if hide && cursor.visible {
+            cursor.visible = false;
+        } else if !hide && *hid && free && !cursor.visible {
+            cursor.visible = true;
+        }
+        *hid = hide;
     }
 }
 
@@ -5031,6 +5088,139 @@ fn flush_authority(authority: &mut Authority, folder: &std::path::Path) {
             Err(error) => error!(target: "sim", "{}: {error}", path.display()),
         }
     }
+}
+
+/// The pad hides a free pointer (`pad_hides_pointer`), a frame of
+/// `grab_cursor` and then the pad's rule each frame, as the game orders
+/// them. Each case: frames of (a screen open, the pad playing, ReShade's
+/// overlay open), and the cursor after each (its grab, shown).
+#[cfg(feature = "probes")]
+fn pad_pointer_frames(frames: &[(bool, bool, bool)]) -> Vec<(CursorGrabMode, bool)> {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(Headless(false))
+        .init_resource::<crate::swallow::Swallowed>()
+        .init_resource::<crate::ui_view::UiOpen>()
+        .init_resource::<crate::dialogue_view::ReplyInput>()
+        .init_resource::<crate::reshade::Overlay>()
+        .init_resource::<crate::pad::Actions>()
+        .init_resource::<CursorState>()
+        .add_systems(Update, (grab_cursor, pad_hides_pointer.after(grab_cursor)));
+    let window = app
+        .world_mut()
+        .spawn((
+            CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                visible: false,
+                ..default()
+            },
+            PrimaryWindow,
+        ))
+        .id();
+    let mut after = Vec::new();
+    for (open, pad, overlay) in frames {
+        let world = app.world_mut();
+        world.resource_mut::<crate::ui_view::UiOpen>().0 = *open;
+        world.resource_mut::<crate::reshade::Overlay>().0 = *overlay;
+        world.resource_mut::<crate::pad::Actions>().device = if *pad {
+            crate::pad::Device::Pad(crate::pad::PadKind::default())
+        } else {
+            crate::pad::Device::Keys
+        };
+        app.update();
+        if let Some(cursor) = app.world().get::<CursorOptions>(window) {
+            after.push((cursor.grab_mode, cursor.visible));
+        }
+    }
+    after
+}
+
+/// Using the controller hides the pointer where it is free, and the mouse
+/// brings it back (`pad_hides_pointer`, `pad::pointer_used`).
+#[cfg(feature = "probes")]
+pub fn pad_pointer_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let free = (CursorGrabMode::None, true);
+    let hidden = (CursorGrabMode::None, false);
+    let held = (CursorGrabMode::Locked, false);
+    let says = |frames: &[(CursorGrabMode, bool)]| format!("{frames:?}");
+    // A menu open with the mouse, then a pad press, then the mouse again.
+    let menu = pad_pointer_frames(&[
+        (true, false, false),
+        (true, true, false),
+        (true, false, false),
+    ]);
+    // The pad opens a menu from play: never shown, never held.
+    let opened = pad_pointer_frames(&[
+        (false, true, false),
+        (true, true, false),
+        (true, true, false),
+    ]);
+    // The pad in a menu, and ReShade's overlay opens and closes.
+    let overlay =
+        pad_pointer_frames(&[(true, true, false), (true, true, true), (true, true, false)]);
+    // The pad closes the menu: play holds the pointer, hidden.
+    let closed = pad_pointer_frames(&[(true, true, false), (false, true, false)]);
+    // The mouse's motion takes the device past a few counts, its wheel at
+    // once, and neither while the pointer is held (it turns the view).
+    let mut travelled = 0.0;
+    let jitter = (0..3)
+        .map(|_| {
+            crate::pad::pointer_used(true, true, Vec2::new(1.0, 1.0), Vec2::ZERO, &mut travelled)
+        })
+        .collect::<Vec<_>>();
+    let pushed =
+        crate::pad::pointer_used(true, true, Vec2::new(4.0, 0.0), Vec2::ZERO, &mut travelled);
+    let mut fresh = 0.0;
+    let wheeled = crate::pad::pointer_used(true, true, Vec2::ZERO, Vec2::new(0.0, 1.0), &mut fresh);
+    let locked = crate::pad::pointer_used(false, true, Vec2::new(50.0, 0.0), Vec2::ONE, &mut fresh);
+    let pointer = |grab_mode, visible| CursorOptions {
+        grab_mode,
+        visible,
+        ..default()
+    };
+    vec![
+        (
+            "a pad press with a menu open hides the pointer, a mouse move shows it",
+            check(menu == [free, hidden, free], says(&menu)),
+        ),
+        (
+            "the pad opening a menu never shows the pointer",
+            check(opened == [held, hidden, hidden], says(&opened)),
+        ),
+        (
+            "ReShade's overlay shows the pointer the pad hid",
+            check(overlay == [hidden, free, hidden], says(&overlay)),
+        ),
+        (
+            "play holds the pointer the pad hid, as before",
+            check(closed == [hidden, held], says(&closed)),
+        ),
+        (
+            "the mouse's motion past a few counts, or its wheel, takes the device",
+            check(
+                jitter == [false; 3] && pushed && wheeled && !locked,
+                format!("jitter {jitter:?}, pushed {pushed}, wheeled {wheeled}, held {locked}"),
+            ),
+        ),
+        (
+            "photo mode keeps its own pointer rule",
+            check(
+                !pad_hides(true, true, false, true) && pad_hides(true, true, false, false),
+                "the pad hides no pointer while photo mode is on".to_string(),
+            ),
+        ),
+        (
+            "the screens ignore the pointer the pad hid",
+            check(
+                crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::None, false)])
+                    && !crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::None, true)])
+                    && !crate::ui_view::pointer_hidden([&pointer(CursorGrabMode::Locked, false)]),
+                "a free pointer hidden points at nothing; a shown or held one as before"
+                    .to_string(),
+            ),
+        ),
+    ]
 }
 
 /// When the run ends: a live session's recording (`inputs.kjkr`) and a save

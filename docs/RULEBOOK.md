@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `22467747cd06f65f`.
+Edition `32f6d2a15e2ffd64`.
 
 ## Contents
 
@@ -414,8 +414,10 @@ attack or a block lights a lightsaber at once, with no flourish.
 
 The action bar has ten slots. [Action bar slot 1] to [Action bar slot 10] use
 them. The screen always shows the first six slots. It shows a slot after the
-sixth only when that slot or a later slot contains something. On a controller the bar has four slots, used with LB held and A, B, X or
-Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
+sixth only when that slot or a later slot contains something. On a controller, LB held
+with A, B, X or Y uses slots 1 to 4, and LB and RB held with them use slots 5 to
+8. Slots 9 and 10 have no buttons on a controller until the player binds them.
+A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
@@ -692,8 +694,9 @@ Force Camouflage, are never offered.
 
 Each character has its own action bar of ten slots. A slot contains a Force
 power, a feat attack, mines, stealth mode, or one kind of item: medpacs,
-stims, energy shields or grenades. On a controller only the first four slots
-can be used.
+stims, energy shields or grenades. On a controller, LB held with A, B, X or Y
+uses the first four slots, and LB and RB held with them the next four. Slots 9
+and 10 have no buttons on a controller until the player binds them.
 
 A new character's bar fills its first four slots by itself. It takes the
 character's attack powers first, in the order the game lists them, then the
@@ -722,9 +725,19 @@ the wheel or shows it again.
 
 The ring shows up to 28 entries at once, and it grows larger as the number
 of entries grows. When the character has more than 28 entries, each notch of
-the mouse wheel turns the ring by one entry. On a controller, RB held keeps
-the wheel open, and each press of LB turns the ring on by one entry. No
-button turns it back. The ring turns only
+the mouse wheel turns the ring by one entry. On a controller, RB held (a click of
+RB kicks) keeps the wheel open, and each press of Next power (the D-pad's down,
+or LT) turns the ring on by one entry and each press of Previous power (the D-pad's
+up, or LB) turns it back. While the wheel is open, the D-pad's left and right still choose the
+target's action (or switch the lock-on), by the wheel's own Previous interaction
+(wheel) and Next interaction (wheel). These four act only while the wheel is open,
+and there those buttons do nothing else. The usual Swap to previous and next
+interaction do nothing on a controller while the wheel is open, so the wheel's two
+may be bound anywhere. LB steps the ring back while the wheel is open, and does not
+block there; it blocks there once Previous power is moved off it. Beside its
+arrows the wheel shows the buttons that turn it: LB and LT, as they are the
+easier to reach, and the D-pad's up and down only when those are all Previous
+and Next power have. The ring turns only
 while the wheel points at no item kind with an outer arc, because the same
 controls step through that arc.
 

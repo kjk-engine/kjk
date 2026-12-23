@@ -34,7 +34,7 @@ fn output(game: Game, out: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-fn save(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn save(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8)
         .map_err(|error| ui::catalogue::why(path, error))
 }

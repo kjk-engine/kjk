@@ -2,8 +2,9 @@
 //! layout. The page shows a party member's action bar slots and, in a grid
 //! of small icons, everything that member can put on the bar. While the
 //! keyboard plays, the page shows all ten slots in a row. While a
-//! controller plays, it shows only the first four slots, in a cross like
-//! the controller's face buttons. The player drags an icon onto a slot to
+//! controller plays, it shows the slots its bindings reach, slots 1 to 4
+//! and 5 to 8 in two crosses of the same size like the controller's face
+//! buttons. The player drags an icon onto a slot to
 //! put it there. The info box at the right tells of the icon or slot under
 //! the pointer.
 
@@ -179,23 +180,33 @@ fn pick_of(tag: &str, prefix: &str) -> Option<(usize, usize)> {
     Some((group.parse().ok()?, at.parse().ok()?))
 }
 
-/// How many slots the page shows. While a controller plays (`pad`), it
-/// shows the first four. While the keyboard plays, it shows all ten.
-fn shown_slots(pad: bool) -> usize {
-    if pad {
-        CROSS_SLOTS
-    } else {
-        SETUP_SLOTS as usize
-    }
+/// Whether the page shows slot `slot` of `view`. While a controller plays
+/// (`pad`), it shows the slots a controller binding reaches
+/// (`BarSlot::unreached`): slots 1 to 8 by default. While the keyboard
+/// plays, it shows all ten.
+fn slot_shown(view: &BarSetupView, slot: usize, pad: bool) -> bool {
+    view.slots
+        .get(slot)
+        .is_some_and(|shown| !pad || !shown.unreached)
+}
+
+/// The slots a controller reaches in `view` (`slot_shown`), as a mask of
+/// one bit a slot from slot 1's.
+fn reached(view: &BarSetupView) -> u16 {
+    (0..SETUP_SLOTS as usize)
+        .filter(|slot| slot_shown(view, *slot, true))
+        .fold(0, |mask, slot| mask | 1 << slot)
 }
 
 /// What the page's layout is shaped for. `counts` is how many icons each
 /// group has. `pad` is true while a controller plays, and the slots then
-/// stand in a cross.
+/// stand in two sets of the same size side by side (`setup_sets`): only
+/// those of `reached` (`reached`).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Shape {
     counts: [usize; 3],
     pad: bool,
+    reached: u16,
 }
 
 /// The icons of each group, in the order `GROUPS` names them.
@@ -321,10 +332,13 @@ impl ActionBar {
     /// Puts the focused grid icon in `slot`. A slot that the page does not
     /// show is left alone.
     fn put(&self, slot: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
-        if slot >= shown_slots(vm.pad_playing) {
+        let Some(view) = vm.bar_setup.as_ref() else {
+            return;
+        };
+        if !slot_shown(view, slot, vm.pad_playing) {
             return;
         }
-        let chosen = vm.bar_setup.as_ref().and_then(|view| self.chosen(view));
+        let chosen = self.chosen(view);
         if let Some((content, ..)) = chosen {
             let slot = slot as u8;
             ActionBar::send(vm, BarEdit::Put { slot, content }, out);
@@ -372,9 +386,9 @@ impl ActionBar {
                 return;
             }
         }
-        let target = under
-            .and_then(|tag| slot_of(tag, SLOT))
-            .filter(|slot| *slot < shown_slots(vm.pad_playing));
+        let target = under.and_then(|tag| slot_of(tag, SLOT)).filter(|slot| {
+            (vm.bar_setup.as_ref()).is_some_and(|view| slot_shown(view, *slot, vm.pad_playing))
+        });
         let edit = match (what, target) {
             (Dragged::Pick(content), Some(slot)) | (Dragged::Slot(_, content), Some(slot)) => {
                 BarEdit::Put {
@@ -482,13 +496,13 @@ impl Page for ActionBar {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
         let view = vm.bar_setup.as_ref().unwrap_or(&NO_SETUP);
-        // Slots 4 to 9 are hidden while a controller plays.
-        let slots = &view.slots[..view.slots.len().min(shown_slots(vm.pad_playing))];
+        // While a controller plays, the slots it reaches alone.
+        let pad = vm.pad_playing;
         if let Some(slot) = slot_of(tag, SLOT) {
-            return shown(slot < slots.len());
+            return shown(slot_shown(view, slot, pad));
         }
         if let Some(slot) = slot_of(tag, SLOT_ICON) {
-            return match slots.get(slot) {
+            return match view.slots.get(slot).filter(|_| slot_shown(view, slot, pad)) {
                 // The setup page draws nothing in the disabled look for
                 // being unusable now. That look means hidden from the wheel
                 // here, and only a grid icon shows it.
@@ -576,9 +590,11 @@ impl Page for ActionBar {
                 // the slots. It goes to the first empty slot shown, or to
                 // slot 1 when every slot is full.
                 if self.held.is_some() && (self.keyed || vm.pad_playing) {
-                    let shown = shown_slots(vm.pad_playing);
                     let empty = view.and_then(|view| {
-                        (view.contents.iter().take(shown)).position(|content| content.is_none())
+                        (view.contents.iter().enumerate())
+                            .filter(|(slot, _)| slot_shown(view, *slot, vm.pad_playing))
+                            .find(|(_, content)| content.is_none())
+                            .map(|(slot, _)| slot)
                     });
                     self.from = Some(tag.to_string());
                     self.jump = Some(format!("{SLOT}{}", empty.unwrap_or(0)));
@@ -612,9 +628,11 @@ impl Page for ActionBar {
     /// drag. It never moves the cursor itself.
     fn cursor_to(&mut self, vm: &ViewModel) -> Option<(&'static str, usize)> {
         let view = vm.bar_setup.as_ref();
+        let pad = vm.pad_playing;
         self.now = Shape {
             counts: view.map_or([0; 3], |view| picks(view).map(|icons| icons.len())),
-            pad: vm.pad_playing,
+            pad,
+            reached: view.filter(|_| pad).map_or(0, reached),
         };
         // With no icons yet, the first slot, which every shape has.
         self.first = (self.now.counts.iter().position(|count| *count > 0))
@@ -738,19 +756,31 @@ impl Page for ActionBar {
             return Vec::new();
         };
         let mut out = DrawList::default();
+        // A controller's two sets under their tags (`SetupGroups`).
+        let heads = if SETUP_GROUPS == SetupGroups::Labelled && vm.pad_playing {
+            group_heads(view)
+        } else {
+            [None, None]
+        };
         // A slot whose kind of item has two or more different items carried
         // has frames stacked behind it, as on the HUD. The setup page never
-        // draws a slot dimmed, and the frame keeps its focused look. Slots 4
-        // and 5 are not drawn while a controller plays.
+        // draws a slot dimmed, and the frame keeps its focused look. Slots a
+        // controller does not reach are not drawn while one plays.
         let slots: Vec<_> = (view.slots.iter().enumerate())
-            .take(shown_slots(vm.pad_playing))
+            .filter(|(at, _)| slot_shown(view, *at, vm.pad_playing))
             .filter_map(|(at, slot)| {
                 let frame = gui.find(&format!("{SLOT}{at}"))?;
                 let icon = gui.find(&format!("{SLOT_ICON}{at}"))?;
-                let shown = BarSlot {
+                let mut shown = BarSlot {
                     dim: false,
                     ..slot.clone()
                 };
+                // Under a tag, a slot shows its face button alone.
+                let headed = heads.get(at / CROSS_SLOTS).is_some_and(Option::is_some);
+                if headed && let Some((_, face)) = shown.key.badge.as_deref().and_then(split_badge)
+                {
+                    shown.key.badge = Some(face);
+                }
                 let mut framed = self.state(frame, vm);
                 framed.focused = self.focus == Some(SetupFocus::Slot(at));
                 Some((shown, [(frame, framed), (icon, self.state(icon, vm))]))
@@ -765,6 +795,11 @@ impl Page for ActionBar {
             .iter()
             .map(|(slot, [(frame, _), _])| (slot, rect_of(frame)));
         crate::screens::hud::slot_marks(frames, painter, &mut out);
+        for (group, head) in heads.iter().enumerate() {
+            if let Some(head) = head {
+                group_head(gui, (group, head), painter, &mut out);
+            }
+        }
         let counted: Vec<(BarSlot, [f32; 4])> = picks(view)
             .iter()
             .enumerate()
@@ -807,29 +842,48 @@ impl Page for ActionBar {
     /// holds as many icons in a row as fit before the info box.
     fn fit_drawn(&mut self, gui: &mut Gui) {
         let extent = |tag: &str| gui.find(tag).map(|control| control.extent);
-        let (Some(area), Some(desc), Some(slot), Some(slot_icon)) = (
-            extent("LB_ABILITY"),
-            extent("LB_DESC"),
-            extent(&format!("{SLOT}0")),
-            extent(&format!("{SLOT_ICON}0")),
-        ) else {
+        let (Some(area), Some(desc)) = (extent("LB_ABILITY"), extent("LB_DESC")) else {
             return;
         };
+        // The first slot shown, which a controller may leave out.
+        let first = |prefix: &str| {
+            (gui.controls.iter())
+                .find(|control| slot_of(&control.tag, prefix).is_some())
+                .map(|control| control.extent)
+        };
+        // A controller may reach no slot at all (the chord modifier
+        // unbound): the grid is fitted all the same, from its own icons.
+        let (slot, slot_icon) = (first(SLOT), first(SLOT_ICON));
         let square = gui
             .controls
             .iter()
             .find(|control| pick_of(&control.tag, PICK).is_some())
-            .map_or(slot_icon.width, |control| control.extent.width);
+            .map(|control| control.extent.width)
+            .or(slot_icon.map(|icon| icon.width));
+        let Some(square) = square else {
+            return;
+        };
+        let scaled = |size: i32| size * square / PICK_SIDE;
+        // A controller's slots take their size from the grid's, as they
+        // may stand smaller together (`setup_sets`).
+        let slot = if self.shaped.pad {
+            let tall = SLOT_WIDE * HUD_SLOT_SIZE[1] / HUD_SLOT_SIZE[0];
+            [scaled(SLOT_WIDE), scaled(tall)]
+        } else if let Some(slot) = slot {
+            [slot.width, slot.height]
+        } else {
+            return;
+        };
         let label = (gui.controls.iter())
             .find(|control| slot_of(&control.tag, GROUP_LABEL).is_some())
             .map_or(LABEL_TALL, |control| control.extent.height);
         // The layout's own gaps, at the size the grid's icons are drawn.
-        let scaled = |size: i32| size * square / PICK_SIDE;
         let grid = Grid {
             left: area.left,
             top: area.top,
+            bottom: area.top + area.height,
             wide: desc.left - scaled(DESC_MARGIN) - area.left,
-            slot: [slot.width, slot.height],
+            slot,
             slot_gap: scaled(SLOT_GAP),
             cross_gap: scaled(CROSS_GAP),
             side: square,
@@ -848,13 +902,21 @@ impl Page for ActionBar {
                     .iter()
                     .find(|(tag, _)| *tag == frame_of(&control.tag))?;
                 if control.tag.starts_with("LBL_") && slot_of(&control.tag, GROUP_LABEL).is_none() {
-                    // An icon moves with its frame and keeps its size.
+                    // An icon moves with its frame, and grows or shrinks with
+                    // it (`setup_sets`).
                     let from = extent(&frame_of(&control.tag))?;
-                    let Rect { left, top, .. } = control.extent;
+                    let Rect {
+                        left,
+                        top,
+                        width,
+                        height,
+                    } = control.extent;
+                    let scaled = |size: i32| size * to.width / from.width.max(1);
                     let moved = Rect {
-                        left: left + to.left - from.left,
-                        top: top + to.top - from.top,
-                        ..control.extent
+                        left: to.left + scaled(left - from.left),
+                        top: to.top + scaled(top - from.top),
+                        width: scaled(width),
+                        height: scaled(height),
                     };
                     return Some((at, moved));
                 }
@@ -874,8 +936,8 @@ impl Page for ActionBar {
     ///   box ends.
     /// - The slots stand at the left, in the HUD action slot's shape. While
     ///   the keyboard plays, all ten stand in a row. While a controller
-    ///   plays, the first four stand in a cross and slots 4 to 9 are left
-    ///   out.
+    ///   plays, the slots it reaches stand in two crosses of the same
+    ///   size side by side (`setup_sets`), and the rest are left out.
     /// - Under the slots stand each group's label and its icons, in a grid
     ///   that shares the slots' left edge. The grid starts below the whole
     ///   cross, not below one slot. The icons touch. A group with no icons
@@ -922,6 +984,9 @@ impl Page for ActionBar {
         let grid = Grid {
             left: list.extent.left,
             top: list.extent.top - lift,
+            // Fitted to the list's foot at the size drawn (`fit_drawn`),
+            // from the icons' own size.
+            bottom: i32::MAX,
             wide,
             slot: [slot_wide, slot_wide * HUD_SLOT_SIZE[1] / HUD_SLOT_SIZE[0]],
             slot_gap: SLOT_GAP,
@@ -980,9 +1045,12 @@ impl Page for ActionBar {
             let (icon, at) = if let Some(at) = slot_of(&tag, SLOT) {
                 let frames = [picture(HUD_SLOT.0), picture(HUD_SLOT.1)];
                 push(gui, framed(tag, extent, frames));
+                // Slots made smaller together (`setup_sets`) have their icons
+                // smaller with them.
+                let scaled = |size: i32| size * extent.width / slot_wide.max(1);
                 (
                     format!("{SLOT_ICON}{at}"),
-                    inside(icon_left, icon_top, icon_side),
+                    inside(scaled(icon_left), scaled(icon_top), scaled(icon_side)),
                 )
             } else if let Some((group, at)) = pick_of(&tag, PICK) {
                 let frames = PICK_COLOR.map(square);
@@ -1023,11 +1091,197 @@ fn moved(control: &mut Control, up: i32, grow: i32) {
 }
 
 /// The room the page lays its slots and its grid out in, and their sizes,
+/// How a controller's slots stand on the setup page. Only the one
+/// `SETUP_GROUPS` names is made.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupGroups {
+    /// Two crosses of the same size side by side (`setup_sets`), each
+    /// slot with its whole chord's buttons.
+    Plain,
+    /// The same, each cross under a tag of the pad's own buttons for its
+    /// chord, as the HUD's (`hud::HudBadges::SetTag`): "LB" and "LB +
+    /// RB" (`group_heads`), and each slot with its face button alone.
+    Labelled,
+}
+
+/// The look chosen: `Plain` leaves the tags out.
+const SETUP_GROUPS: SetupGroups = SetupGroups::Labelled;
+
+/// How many slot gaps apart the two sets stand.
+const GROUPS_APART: i32 = 2;
+
+/// A pad badge's texture name (`icons::pad_texture`,
+/// "kjkpad_xbox_lb+rb+south") split into its chord's buttons before the
+/// last ("kjkpad_xbox_lb+rb") and the last ("kjkpad_xbox_south"). None
+/// for a single button.
+pub fn split_badge(name: &str) -> Option<(String, String)> {
+    let (kind, buttons) = name.rsplit_once('_')?;
+    let (chord, face) = buttons.rsplit_once('+')?;
+    Some((format!("{kind}_{chord}"), format!("{kind}_{face}")))
+}
+
+/// The tags of a controller's two sets (slots 1 to 4 and 5 to 8): the
+/// buttons each set's slots share before their own (`split_badge`), where
+/// every slot of it the controller reaches shares them; none for a set
+/// the controller does not reach, or whose slots are bound apart.
+pub fn group_heads(view: &BarSetupView) -> [Option<String>; 2] {
+    heads_of(&view.slots)
+}
+
+/// `group_heads` of a bar's `slots`, the HUD's as the setup page's: a set
+/// the controller does not reach (`BarSlot::unreached`) has none.
+pub(crate) fn heads_of(slots: &[crate::vm::BarSlot]) -> [Option<String>; 2] {
+    [0, 1].map(|group| {
+        let heads: Vec<Option<String>> = (group * CROSS_SLOTS..(group + 1) * CROSS_SLOTS)
+            .filter(|at| slots.get(*at).is_some_and(|slot| !slot.unreached))
+            .map(|at| {
+                let badge = slots.get(at)?.key.badge.as_deref()?;
+                split_badge(badge).map(|(head, _)| head)
+            })
+            .collect();
+        let first = heads.first().cloned().flatten()?;
+        heads
+            .iter()
+            .all(|head| head.as_deref() == Some(first.as_str()))
+            .then_some(first)
+    })
+}
+
+/// Draws set `group`'s tag over its slots (`SetupGroups::Labelled`): the
+/// pad's buttons `head` alone, as the HUD's (`hud::set_tags`), as tall as
+/// the room the layout left above them and centred over the set.
+fn group_head(gui: &Gui, (group, head): (usize, &str), painter: &mut Painter, out: &mut DrawList) {
+    let rects: Vec<[f32; 4]> = (group * CROSS_SLOTS..(group + 1) * CROSS_SLOTS)
+        .filter_map(|at| gui.find(&format!("{SLOT}{at}")))
+        .map(rect_of)
+        .collect();
+    let Some(first) = rects.first() else {
+        return;
+    };
+    let left = rects.iter().map(|[l, ..]| *l).fold(first[0], f32::min);
+    let right = (rects.iter())
+        .map(|[l, _, w, _]| l + w)
+        .fold(first[0] + first[2], f32::max);
+    let top = rects.iter().map(|[_, t, ..]| *t).fold(first[1], f32::min);
+    // As tall as the room left for it: a slot's height in layout pixels
+    // against the tag's.
+    let slot_tall = (SLOT_WIDE * HUD_SLOT_SIZE[1] / HUD_SLOT_SIZE[0]) as f32;
+    let tall = first[3] * LABEL_TALL as f32 / slot_tall;
+    let y = top - tall - first[3] * GROUP_GAP as f32 / slot_tall;
+    painter.badge(head, [left, y, right - left, tall], out);
+}
+
+/// The places of a controller's slots on the setup page, each (left,
+/// top, width, height) from the slots' top left corner, and how tall they
+/// stand: slots 1 to 4 in a cross (`cross`) of slots `slot` large, `gap`
+/// (the cross's gap, then the gap between groups) apart, slots 5 to 8 in a
+/// cross of the same size to its right, and slots 9 and 10 after it on its
+/// bottom row, or after the first cross where the second is left out. All
+/// the same size, made smaller together only where those shown (`reached`,
+/// a bit for each slot) would be wider than `room`.
+pub fn setup_sets(
+    [wide, tall]: [i32; 2],
+    [gap, apart]: [i32; 2],
+    (room, reached): (i32, u16),
+) -> (Vec<[i32; 4]>, i32) {
+    let (places, [cross_wide, cross_tall]) = cross([wide, tall], gap);
+    let group_gap = apart * GROUPS_APART;
+    let second = cross_wide + group_gap;
+    let shown = |at: usize| reached & 1 << at != 0;
+    let second_shown = (4..8).any(shown);
+    let after = if second_shown {
+        second + cross_wide + apart
+    } else {
+        cross_wide + apart
+    };
+    // As wide as the two sets, or as slots 9 and 10 reach where shown and
+    // further, so they never run into the info box.
+    let extras = (8..10)
+        .rfind(|at| shown(*at))
+        .map_or(0, |last| last as i32 - 7);
+    let sets = (second + cross_wide).max(after + extras * (wide + apart) - apart);
+    let scale = |side: i32| {
+        if sets > room && sets > 0 {
+            side * room / sets
+        } else {
+            side
+        }
+    };
+    let mut rects: Vec<[i32; 4]> = Vec::new();
+    for left in [0, second] {
+        rects.extend(places.map(|[x, y]| [scale(left + x), scale(y), scale(wide), scale(tall)]));
+    }
+    for nth in 0..2 {
+        let left = after + nth * (wide + apart);
+        rects.push([
+            scale(left),
+            scale(cross_tall - tall),
+            scale(wide),
+            scale(tall),
+        ]);
+    }
+    (rects, scale(cross_tall))
+}
+
+/// How large the grid's icons are: `side` as the layout has them, or
+/// smaller, down to two thirds, where the groups (`counts` icons each,
+/// each under a label `label` tall and `gap` apart, in rows `wide` across)
+/// would stand taller than `room` (a controller's crosses at 800x600 with
+/// many powers and items, which ran over the Close button).
+pub fn fitted_side([side, wide, label, gap]: [i32; 4], counts: [usize; 3], room: i32) -> i32 {
+    let tall = |side: i32| -> i32 {
+        let columns = (wide / side.max(1)).max(1);
+        (counts.iter().filter(|count| **count > 0))
+            .map(|count| {
+                let lines = (*count as i32 + columns - 1) / columns;
+                label + lines * side + gap
+            })
+            .sum()
+    };
+    let least = (side * 2 / 3).max(1);
+    (least..=side.max(least))
+        .rev()
+        .find(|side| tall(*side) <= room)
+        .unwrap_or(least)
+}
+
+/// Where a controller's first group label stands from the slots' top on
+/// the setup page with the slots `reached` (a bit each): under the two
+/// crosses, or at the top where no slot is reached (the chord modifier
+/// unbound), which left the crosses' room empty and the items over the
+/// Close button.
+pub fn first_label_top(reached: u16) -> Option<i32> {
+    let grid = Grid {
+        left: 0,
+        top: 0,
+        bottom: 400,
+        wide: 400,
+        slot: [40, 80],
+        slot_gap: 6,
+        cross_gap: 4,
+        side: 40,
+        label: 20,
+        gap: 10,
+    };
+    let shape = Shape {
+        counts: [5, 0, 3],
+        pad: true,
+        reached,
+    };
+    (grid.lay_out(shape).into_iter())
+        .find(|(tag, _)| *tag == format!("{GROUP_LABEL}0"))
+        .map(|(_, rect)| rect.top)
+}
+
 /// in the pixels of the layout as it is shaped or as it is drawn.
 struct Grid {
     /// The shared left edge of the slots and the grid, and the slots' top.
     left: i32,
     top: i32,
+    /// Where the grid must end (the abilities list's foot): its icons are
+    /// made smaller where they would run past it (`grid_under`).
+    bottom: i32,
     /// How wide the grid may be.
     wide: i32,
     /// A slot's width and height. `slot_gap` is the gap between two slots
@@ -1057,42 +1311,92 @@ impl Grid {
             height,
         };
         let [slot_wide, slot_tall] = self.slot;
-        // Each slot's left and top from the slots' top left corner, and
-        // how tall the slots stand together.
-        let (places, slots_tall): (Vec<[i32; 2]>, i32) = if shape.pad {
-            let (places, [_, tall]) = cross(self.slot, self.cross_gap);
-            (places.to_vec(), tall)
+        // Each slot's place from the slots' top left corner, and how tall
+        // the slots stand together.
+        let (places, slots_tall): (Vec<[i32; 4]>, i32) = if shape.pad {
+            // Two sets of the same size side by side, only the slots a
+            // controller reaches (the HUD's smaller second set is the
+            // HUD's alone).
+            let (rects, tall) = setup_sets(
+                self.slot,
+                [self.cross_gap, self.slot_gap],
+                (self.wide, shape.reached),
+            );
+            // None reached (the chord modifier unbound): the grid takes
+            // the slots' room.
+            if shape.reached & ((1 << SETUP_SLOTS) - 1) == 0 {
+                return self.grid_under(Vec::new(), -self.gap, shape);
+            }
+            // Room above the sets for their tags (`SetupGroups`).
+            let head = if SETUP_GROUPS == SetupGroups::Labelled {
+                self.label + self.gap
+            } else {
+                0
+            };
+            let places = (rects.iter().enumerate())
+                .filter(|(at, _)| shape.reached & 1 << at != 0)
+                .map(|(at, place)| (at, *place))
+                .collect::<Vec<_>>();
+            let placed = (places.into_iter())
+                .map(|(at, [left, top, wide, tall])| {
+                    let frame = rect(self.left + left, self.top + head + top, wide, tall);
+                    (format!("{SLOT}{at}"), frame)
+                })
+                .collect();
+            return self.grid_under(placed, head + tall, shape);
         } else {
             // The gap between two slots shrinks until the row fits in
             // `wide`.
             let fitting = (self.wide - SETUP_SLOTS * slot_wide) / (SETUP_SLOTS - 1);
             let gap = self.slot_gap.min(fitting).max(0);
-            let row = (0..SETUP_SLOTS).map(|at| [at * (slot_wide + gap), 0]);
+            let row = (0..SETUP_SLOTS).map(|at| [at * (slot_wide + gap), 0, slot_wide, slot_tall]);
             (row.collect(), slot_tall)
         };
-        let mut placed: Vec<(String, Rect)> = (places.iter().enumerate())
-            .map(|(at, &[left, top])| {
+        let placed: Vec<(String, Rect)> = (places.iter().enumerate())
+            .map(|(at, &[left, top, wide, tall])| {
                 (
                     format!("{SLOT}{at}"),
-                    rect(self.left + left, self.top + top, slot_wide, slot_tall),
+                    rect(self.left + left, self.top + top, wide, tall),
                 )
             })
             .collect();
-        let columns = (self.wide / self.side).max(1);
-        let mut y = self.top + slots_tall + self.gap;
+        self.grid_under(placed, slots_tall, shape)
+    }
+
+    /// `placed` (the slots, `slots_tall` tall together) with each group's
+    /// label and icons under them (`lay_out`).
+    fn grid_under(
+        &self,
+        mut placed: Vec<(String, Rect)>,
+        slots_tall: i32,
+        shape: Shape,
+    ) -> Vec<(String, Rect)> {
+        let rect = |left: i32, top: i32, width: i32, height: i32| Rect {
+            left,
+            top,
+            width,
+            height,
+        };
         let counts = shape.counts;
+        let mut y = self.top + slots_tall + self.gap;
+        let side = fitted_side(
+            [self.side, self.wide, self.label, self.gap],
+            counts,
+            self.bottom.saturating_sub(y),
+        );
+        let columns = (self.wide / side).max(1);
         for (group, count) in counts.iter().enumerate().filter(|(_, count)| **count > 0) {
             let tag = format!("{GROUP_LABEL}{group}");
-            placed.push((tag, rect(self.left, y, columns * self.side, self.label)));
+            placed.push((tag, rect(self.left, y, columns * side, self.label)));
             y += self.label;
             for at in 0..*count as i32 {
                 let (column, line) = (at % columns, at / columns);
-                let left = self.left + column * self.side;
-                let frame = rect(left, y + line * self.side, self.side, self.side);
+                let left = self.left + column * side;
+                let frame = rect(left, y + line * side, side, side);
                 placed.push((format!("{PICK}{group}_{at}"), frame));
             }
             let lines = (*count as i32 + columns - 1) / columns;
-            y += lines * self.side + self.gap;
+            y += lines * side + self.gap;
         }
         placed
     }

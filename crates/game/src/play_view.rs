@@ -840,7 +840,7 @@ pub struct View {
     /// `watched` while the seat watches (its own body down or none), else
     /// none (`dialogue_view::Watching`).
     watching: Option<SimId>,
-    follow: usize,
+    follow: isize,
     close: Vec<SimId>,
     /// The last frames' times (ms).
     frames: VecDeque<f32>,
@@ -1027,6 +1027,13 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
     fn build(&self, app: &mut App) {
         app.insert_resource(PlayViewAdded);
         app.add_plugins(crate::loose_parts::LoosePartsPlugin);
+        // The follow line of a watching seat, before the screens step.
+        app.add_systems(
+            Update,
+            follow_prompt_view
+                .run_if(resource_exists::<View>)
+                .before(crate::ui_view::Stepped),
+        );
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
             .init_resource::<crate::headgear::TalkHides>()
@@ -2429,7 +2436,7 @@ impl View {
 pub(crate) fn camera_subject(
     snapshot: &Snapshot,
     me: Option<SimId>,
-    follow: usize,
+    follow: isize,
 ) -> Option<SimId> {
     me.or_else(|| {
         let party: Vec<SimId> = snapshot
@@ -2440,7 +2447,7 @@ pub(crate) fn camera_subject(
             })
             .map(|entity| entity.id)
             .collect();
-        (!party.is_empty()).then(|| party[follow % party.len()])
+        (!party.is_empty()).then(|| party[follow.rem_euclid(party.len() as isize) as usize])
     })
 }
 
@@ -2479,8 +2486,9 @@ fn let_go(
     }
 }
 
-/// A watching seat's key (`Action::Follow`, N unless rebound) follows the
-/// next party member.
+/// A watching seat's keys follow the next party member (`Action::Follow`,
+/// N unless rebound, the D-pad's right on a pad) or the previous one
+/// (`Action::FollowPrevious`, the D-pad's left), wrapping round.
 fn follow_keys(
     actions: Option<Res<crate::pad::Actions>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
@@ -2494,6 +2502,122 @@ fn follow_keys(
     }
     if actions.pressed(crate::settings::Action::Follow) {
         view.follow = view.follow.wrapping_add(1);
+    }
+    if actions.pressed(crate::settings::Action::FollowPrevious) {
+        view.follow = view.follow.wrapping_sub(1);
+    }
+}
+
+/// The follow line of a watching seat (`ui::vm::FollowPromptView`), or
+/// none while it plays a body (`watching` false): whom the camera follows
+/// (`name`), and each side's binding as the device that plays has it, Follow
+/// previous's and then Follow's: on a pad the buttons of its chord, on the
+/// keys its key; a side bound to nothing on that device has neither and is
+/// not drawn. `lit` is how lit each side is after a press.
+pub(crate) fn follow_prompt(
+    watching: bool,
+    name: Vec<u8>,
+    (device, pad_map, keys): (
+        crate::pad::Device,
+        Option<&crate::pad::PadMap>,
+        Option<&crate::settings::KeyMap>,
+    ),
+    lit: [f32; 2],
+) -> Option<ui::vm::FollowPromptView> {
+    use crate::settings::Action;
+    if !watching {
+        return None;
+    }
+    let side = |action: Action, pressed: f32| match device {
+        crate::pad::Device::Pad(_) => ui::vm::FollowSide {
+            buttons: (pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults()))
+                .chord(action)
+                .map_or_else(Vec::new, |chord| {
+                    (chord.modifier.into_iter())
+                        .chain([chord.button])
+                        .map(crate::pad::button_name)
+                        .collect()
+                }),
+            held: (pad_map.unwrap_or_else(|| crate::pad::PadMap::defaults()))
+                .chord(action)
+                .is_some_and(|chord| chord.held),
+            key: Vec::new(),
+            pressed,
+        },
+        crate::pad::Device::Keys => ui::vm::FollowSide {
+            buttons: Vec::new(),
+            held: false,
+            key: keys
+                .and_then(|keys| keys.binding(action))
+                .map_or_else(Vec::new, |key| {
+                    ui::screens::key_mapping::key_name(&key.name()).into_bytes()
+                }),
+            pressed,
+        },
+    };
+    Some(ui::vm::FollowPromptView {
+        name,
+        sides: [
+            side(Action::FollowPrevious, lit[0]),
+            side(Action::Follow, lit[1]),
+        ],
+    })
+}
+
+/// The follow line on the HUD while the seat watches (`follow_prompt`),
+/// never while it plays a body or a screen is open; a side pressed is lit
+/// for a moment, as a pager's side is (`section_filter::PRESS_SECONDS`).
+fn follow_prompt_view(
+    view: Res<View>,
+    actions: Option<Res<crate::pad::Actions>>,
+    (pad_map, keys): (
+        Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::settings::KeyMap>>,
+    ),
+    (screens, time): (Option<Res<crate::ui_view::UiOpen>>, Res<Time>),
+    ui: Option<ResMut<crate::ui_view::Ui>>,
+    mut lit: Local<[f32; 2]>,
+) {
+    use crate::settings::Action;
+    let Some(mut ui) = ui else {
+        return;
+    };
+    let watching =
+        view.watched.is_some() && view.watched != view.me && !screens.is_some_and(|open| open.0);
+    let fade = time.delta_secs() / ui::screens::section_filter::PRESS_SECONDS;
+    for (at, action) in [Action::FollowPrevious, Action::Follow]
+        .into_iter()
+        .enumerate()
+    {
+        lit[at] = if watching
+            && actions
+                .as_ref()
+                .is_some_and(|actions| actions.pressed(action))
+        {
+            1.0
+        } else {
+            (lit[at] - fade).max(0.0)
+        };
+    }
+    let name = (view.watched)
+        .zip(view.history.last())
+        .and_then(|(id, snapshot)| {
+            let entity = snapshot.entities.iter().find(|entity| entity.id == id)?;
+            let instances = sim::Instances::in_snapshot(&view.level, snapshot);
+            Some(crate::target_view::name_of(entity, &instances).into_bytes())
+        })
+        .unwrap_or_else(Vec::new);
+    let device = actions
+        .as_ref()
+        .map_or_else(Default::default, |actions| actions.device);
+    let shown = follow_prompt(
+        watching,
+        name,
+        (device, pad_map.as_deref(), keys.as_deref()),
+        *lit,
+    );
+    if ui.vm.follow_prompt != shown {
+        ui.vm.follow_prompt = shown;
     }
 }
 

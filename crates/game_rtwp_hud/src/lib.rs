@@ -613,7 +613,8 @@ fn sync_classic_bar(
     );
     let modifier = pad_map
         .as_deref()
-        .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
+        .and_then(PadMap::modifier)
+        .unwrap_or(GamepadButton::LeftTrigger);
     apply_classic_bar_pad_prompts(
         &mut slots,
         hud_model.selected_bar_slot,
@@ -949,7 +950,8 @@ fn navigate_kotor_hud(
                 let pad_kind = ui.vm.pad_kind.clone();
                 let modifier = pad_map
                     .as_deref()
-                    .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
+                    .and_then(PadMap::modifier)
+                    .unwrap_or(GamepadButton::LeftTrigger);
                 if let Some(hud) = ui.vm.hud.as_mut() {
                     apply_classic_bar_pad_prompts(
                         &mut hud.classic_bar,

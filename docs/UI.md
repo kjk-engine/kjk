@@ -185,6 +185,21 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   and `gui_mp_defaultd` instead. A view mod that frees the cursor may name
   another of KOTOR's cursors, a texture. When a cursor is not found, the
   system's arrow shows.
+- Using the controller hides the pointer wherever it is free (menus,
+  conversations, the minigame, a view mod's free cursor): the pad taking
+  the device (`pad::Actions::device`, `ViewModel::pad_playing`) hides it,
+  left ungrabbed (`sim_host::pad_hides_pointer`). The mouse moved more
+  than a few counts in all (`pad::POINTER_TAKES`, so a resting hand or a
+  knocked desk does not count), clicked or wheeled takes the device back
+  (`pad::pointer_used`), and the pointer shows again where it was, its
+  arrow as the moment wants it. While hidden, the screens take no pointer
+  (`ui_view::pointer_hidden`): no hover under it, the focus staying where
+  the pad put it. The rule runs after every owner has set the cursor for
+  the frame, so a menu or a conversation the pad opens never shows it.
+  ReShade's overlay still shows the pointer; photo mode keeps its own
+  rule; a held pointer (play, a view mod's held cursor) is hidden as
+  before, and the mouse's motion there turns the view without taking the
+  device. Probes: the sim group "pad pointer".
 - On the main menu, Up and Down go round at the ends of the buttons. Up
   on Solo moves the focus to Exit, and Down on Exit moves it to Solo
   (`Screen::focus_wraps`). A screen that goes round so moves the focus
@@ -684,7 +699,14 @@ of more than one seat:
   while a guest asks the host in, each "Carth asks you to join:
   Garouk", then "Y: accept   N: end" in the highlight colour, the bound
   keys named (key mapping "Accept a join request" Y, "End a join
-  request" N). A guest at a computer needs the host for one reply only,
+  request" N). On a controller the answers are on Ready's and Quick
+  save's chords wherever they are bound (`pad::ANSWERED_BY`; LB with
+  Select accepts and LB with Start declines by default), and the card
+  shows those chords' glyphs. While a request asks and its answer would
+  go through, the chord answers and does nothing else; otherwise it is
+  Ready or Quick save. With Ready or Quick save unbound, that answer has
+  no chord on the controller, and the card names its key instead. The
+  controller's lists show no rows of their own for the answers. A guest at a computer needs the host for one reply only,
   so its card reads "Carth asks you to approve a choice: Terminal", then
   "Y: approve   N: decline". It stands in the top bar's bottom right
   corner while the
@@ -855,6 +877,32 @@ Running and checking:
   offers Security too (below). The host's answer is the feedback log's,
   in the game's own lines. `kjk play --skill security=N` gives the
   players N ranks.
+  On a pad Security has no chord by default: while the target offers
+  Security (its block lists it, `Choice::Unlock`), holding Use's button (X
+  by default) for the Hold Time picks the lock, and a tap of it, let go
+  sooner, still uses the target, as it is let go (`pad::SECURITY_HOLD`,
+  `PadMap::security_hold`). With no Security offered the button has no
+  hold and Use acts as it goes down, with no wait. The hold follows Use's
+  own (first) button wherever Use is bound, not where another hold is
+  bound on that button; Security's own binding, where the player gives
+  it one, still works. Whether the target offered Security is kept from
+  the button's press to its let-go (`Pressed::locks`). The Layout tab's
+  callout on Use's button says "Hold: Security (on a lock)" where nothing
+  else holds there (`key_mapping::SECURITY_HOLD_WORDS`), and Security's
+  row on the Bindings list says beside its binding "(Hold X on a lock)",
+  or "(also hold X on a lock)" where it has a button of its own, shorter
+  "(Hold X)" where it does not fit (`key_mapping::security_hold_words`).
+  A Security press in play ticks the pad softly as Use's does
+  (`pad::USED`, `lock_view::security_tick`), the hold of Use's button and
+  Security's own binding alike; only a pad in play with Vibration on
+  shakes. These ticks, Use's and the wheel's opening, go to the pad
+  whose button went down last (`pad::OwnRumble`, `pad::LastPad`), and to
+  every pad only when none is known: a second pad plugged in feels
+  nothing. A hit's or a cast's rumble still reaches every pad. The
+  menu's save pulse and the hold of Y's rumble and end pulse were each
+  their own pad's already. Probes `Security ticks the pad as Use does`,
+  `own ticks reach only the pad that pressed`.
+  Probe `X held on a lock is Security`.
 - Console verbs: `ui open <screen>`, `ui show <layout>`, `ui capture NAME [FOLDER]`
   (the view model of that moment as a capture of play; "Captures of play"
   below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
@@ -904,7 +952,11 @@ Running and checking:
   every layout of each install; `kjk gui sheet` makes a contact sheet.
   `kjk gui monkey k1` sends random input to the graphics menu from fixed
   seeds and checks the rules of its flow after every step
-  (`--first`, `--seeds`, `--steps`).
+  (`--first`, `--seeds`, `--steps`). `--menu controller` and `--menu
+  keys` do the same on the controller menu and on Mouse and Keyboard,
+  with the real settings code behind the screens and a settings file of
+  the run's own (`launcher::gui_pad_monkey`). `KJK_MONKEY_STEPS` replays
+  written steps in place of random ones.
 - **Control trees** is described in docs/UI-CATALOGUE.md, "Control trees".
 - **UI catalogue** is described in docs/UI-CATALOGUE.md.
 - **Captures of play** is described in docs/UI-CATALOGUE.md, "Captures of play".
@@ -917,7 +969,7 @@ Running and checking:
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
-  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
+  reverse box, drawn as the Mouse and Keyboard button is; `optsound`'s layout
   with its sliders hidden and nine copies of its Advanced button in their
   place, `screens::stack_under` and `screens::raise_to`). The nine buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
@@ -941,8 +993,7 @@ Running and checking:
   has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
   The melee and guns' pages have a "Use Default Camera Settings" button above the
   sliders, which grays the sliders and the preset while it is on
-  (`Role::Unless`). The
-  mouse's sensitivity and buttons, key mapping, the
+  (`Role::Unless`). Mouse and Keyboard (below), the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
   twice, 1 in the middle), the screen resolution (the graphics menu's
@@ -1026,6 +1077,1083 @@ Running and checking:
   `display` shows the window. The main page's unused auto-pause button is
   Debug: it starts the combat sandbox alone (`SessionIntent::Sandbox`,
   `COMBAT.md`); only the main menu opens that page.
+- Mouse and Keyboard (`options_keymap`, `ui::screens::key_mapping`, the
+  layout `kjk:mouse_keyboard` in `data/ui/layouts/mouse_keyboard.toml`) is
+  one screen for the mouse's settings and the keyboard's and mouse's
+  bindings. The gameplay page's Mouse and Keyboard button opens it (the
+  layout's Mouse Settings button; its Key Mapping button is hidden, and
+  the Controller button stands in that one's place). It is KOTOR's key
+  mapping page with two tabs, Bindings and Settings, as the controller menu
+  has them: as far apart as that menu's tabs and centred in the tab row. It
+  opens on the tab last open, Bindings the first time (`menu.keys_tab`,
+  written when a tab is pressed and read when the screen opens). The bumpers step through them and a click opens one.
+  - **Bindings** lists every action with its key or mouse button, in one
+    list under section headings: Movement, Combat, Power wheel and action
+    bar, Interaction, Party, Camera, Menus, Game and Co-op, and then each
+    mod's name over its own bindings. A heading is drawn in the disabled
+    colour with a thin rule under it in the colour of the interface's
+    lines (`paint::Row::rule`), and the focus passes over it, from the
+    keys, the pad and the pointer. One table, `key_mapping::SECTIONS`,
+    gives each action its section and its place in it. The controller
+    menu's Bindings tab is laid out from the same table, so both lists
+    have the same headings in the same order. A section that a device has
+    no action of is left out: Chords, which holds the chord modifier, is
+    the controller's alone, and so is "Only in the power wheel", after
+    Power wheel and action bar (which holds Second set after slot 4: the
+    chord that, held, puts A, B, X and Y on slots 5 to 8, LB with RB held
+    by default; moved, slots 5 to 8 go with it, and each of them rebinds
+    as any action does, its own chord named `SecondSet+South`; an older
+    file that binds another action to LB with RB held keeps it, and
+    Second set is left unbound, `settings::second_set_kept`), which holds
+    Previous power, Next power,
+    Previous interaction (wheel), Next interaction (wheel) and Next
+    character (wheel) (`key_mapping::WHEEL_ONLY`, `pad::WHEEL_ONLY`). The
+    first two step the open power wheel's highlight back and on, the next
+    two swap the interaction there, and Next character leads through the
+    next party member, and the five act nowhere else, so the keyboard
+    binds none of them (the mouse wheel steps the wheel there, and the
+    keys' own interaction swaps act with the wheel open). On the
+    controller's list the section's five rows are drawn in the
+    power wheel's colour (`pad_diagram::WHEEL_COLOUR`, a muted
+    lavender), as their callouts and panel rows are on the Layout tab.
+    The settings' probe "every binding has a
+    section" checks that every action is in exactly one section.
+  - **Settings** has the rows of KOTOR's Mouse Settings page, in that page's
+    own box with its description box beside it: the Mouse Sensitivity
+    slider (`mouse.sensitivity`, shown as the game reads it: a
+    hand-edited value that is no number, or NaN, at the default, halfway,
+    and the rest kept between its ends) and Invert look (`camera.invert`). The
+    description box tells the focused row and takes no focus itself
+    (`Screen::takes_focus`). `options_mouse` opens the screen on this tab.
+  - Its bottom row is the controller tabs' save flow without presets:
+    Back, Save, Default and Discard changes, made and placed by the same
+    code as the controller tabs' row (`pad_presets::place_foot`, the
+    `FOOT_WIDTHS` switch, Save the main action under `Weighted`) inside
+    the list's frame with even margins, the same on both tabs. Edits wait
+    for Save: they are in the settings at once, as before, and Save keeps
+    them (`key_mapping::KEYS_SAVED`), where Discard changes, or Back's
+    question, puts back what the page had when it opened or was last
+    saved. Both tabs are one model: Save saves the bindings and the
+    mouse's settings, and Discard changes puts both back.
+    - Save is greyed, its words still "Save", with no edits. It stays on
+      the page and confirms as the controller tabs' Save does: "Saved." at
+      the hint bar's left end, the button lit a moment, and a soft pulse
+      of the pad whose A pressed it (`ViewModel::pad_saved`,
+      `PadSaved::Keys`).
+    - Default resets the shown tab alone, as an edit that waits for Save:
+      the keyboard's and mouse's bindings on Bindings (`reset` = `keys`),
+      the mouse's two settings on Settings (`reset` = `options_mouse`). It
+      is greyed where they are the defaults already
+      (`ViewModel::key_defaults`, `ViewModel::mouse_defaults`; a mod's
+      binding is left out).
+    - Discard changes is greyed with no edits. Enter, A or a click on it
+      asks "Discard your changes?" first (`pad_presets::Confirm`, No
+      focused); so does a two-second hold of the pad's Y, with the ring
+      and the rumble of the controller tabs' hold. A tap of Y does
+      nothing (it pressed Default).
+    - Back (Escape, B, the pad's Menu, the Back button) with edits not
+      yet saved asks "You have unsaved changes. Save them?"
+      (`keymap_discard`, `pad_unsaved::Ask::keys`) with Save, Discard
+      changes and Cancel, the focus on Cancel and no wrapping round: Save
+      and Discard changes leave, Cancel stays. With none it leaves. The
+      hint bar says Back for Escape and B.
+    - A binding changed and not yet saved is drawn in gold on Bindings,
+      as the controller's rows are; one saved but not the default's in
+      the presets' colour (K1's mint, TSL's sky). The probes
+      `kbm_buttons`, `kbm_leave_question`, `kbm_save_discard`,
+      `kbm_row_even`, `key_discard` and the settings' "Mouse and
+      Keyboard's Save noted and kept" check it.
+- The controller menu (`ui::screens::pad_menu`) is kjk's own: three
+  screens that share one row of tabs, Layout, Bindings and Settings, where
+  the key mapping has its tabs and drawn as those are. The gameplay
+  page's Controller button opens it on the tab last open, Layout the
+  first time (`menu.controller_tab`). The setting is written when a tab is
+  pressed and read when the menu opens, and nothing reads or writes it
+  while the game plays. The bumpers step
+  through the tabs (`Screen::tabs`) and a click opens one
+  (`Intent::Swap`). With the focus on a tab, Left and Right step to the
+  tab beside it (`pad_menu::link`). Mouse and Keyboard
+  (`options_keymap`, above) has no controller rows.
+  An update that moves the controller bindings onto a new layout can
+  leave an action without a button: its new default was already another
+  action's in the file, so it stays unbound rather than take it
+  (`game::settings::place_defaults`). The load notes each such action
+  (`note_pad_unbound`: unbound after the steps, not unbound in the file,
+  and with a default now; one the player unbound is theirs) in
+  `notice.pad_unbound`, and the next time the gameplay page's Controller
+  button opens the menu, a message box over it says so once ("After the
+  update, Next feat attack has no button. Bind it in the Bindings list.",
+  the names as the Bindings list has them, joined "A and B" or "A, B and
+  C"; `pad_menu::open_with_notice`). OK, Back or a click closes it, and
+  the setting is emptied as it opens, so it never shows again. The
+  probes `pad_unbound_notice` and "an update that unbinds a controller
+  action says so once" check it.
+  As a trial (`pad_menu::SHOW_LINKS`, on), the Layout and Bindings tabs
+  link to each other, the same bindings by button and by action. The
+  bumper that steps to the other tab carries the cursor's action there
+  (`Screen::tab_carry`), and its hint says so where it does. RB on the
+  Layout tab's button panel or picker, or on the page with a callout
+  focused (its button's first action), hints "Show in Bindings" and
+  opens the Bindings tab with its cursor on that action's row
+  (`Intent::SwapFor`, the screen opened as `pad_bindings:<action>`); a
+  right click on the panel's or picker's row does the same. From under a
+  panel the bumpers do nothing else. LB on a bound row of the Bindings
+  list hints "Show on Layout" and opens the Layout tab with the focus,
+  and so the gold light, on the callout of the action's button: the
+  button the cursor is on, the first where it is on "+ Add"
+  (`pad_presets:<action>:<button>`); a right click on the row does the
+  same. On a row of no binding the bumpers hint Tabs and step the tabs as
+  ever. While one bumper carries, the other (which still steps the tabs)
+  goes unhinted, as the bar has no room for both at 800x600 in the "With
+  guns" view. The "With guns" side is the game's, so it carries across.
+  Short of room the hint shortens to "On Layout", then "Layout", never to
+  the button alone, which would read as Tabs. The probe `pad_show_links` checks it.
+  - **Layout** (`pad_presets`, `ui::screens::pad_presets`, the layout
+    `kjk:pad_presets` in `data/ui/layouts/pad_presets.toml`) shows one
+    controller preset at a time. Its name stands between two arrows, with
+    a line or two under it on what the preset is good for and what it
+    gives up. Under those is a drawing of a controller with a callout for
+    every button the preset binds (the component `pad_diagram`,
+    `UI-COMPONENTS.md`). A callout has a line for what the button does
+    clicked and held ("Kick / Hold: Power wheel"), and a line for what
+    it does with the chord modifier ("With LB: Low ready or holster", "With LB,
+    hold: Free look": a chord's hold names its chord, and only a hold
+    of the button alone says "Hold:"), on the chord's second button. The chord modifier's own
+    callout says "Chord modifier". The saber throw, kata and ranged feat action on the chord
+    modifier with the attack's button is named by what that chord makes
+    with a blade, read from the bindings (`pad_presets::under_block`, the
+    game's `PadMap::under_block_too` and `kata_too`): "With LB: Perfect
+    block" where Block is the modifier alone (Default: the block held and
+    the attack), "With LB: Kata" where it is not (LT Block: the alternate
+    attack and the attack), each with "With guns, LB: Ranged feat" on a
+    line of its own; the controller's Bindings list names the action
+    "Perfect block/ranged feat" or "Kata/ranged feat" there
+    (`settings::duel_alt_label`), and its "With guns" view "Ranged feat".
+    Probe `the chord under the block names what it makes`. RB's callout
+    reads "Kick", "Hold: Power wheel", "With LB: Next feat" and "With LB,
+    keep held: Action bar 5-8" (Second set, `pad_presets::KEEP_HELD`),
+    and each face button's ends "With LB + RB: Action bar slot 5" (A) to 8
+    (Y) (`pad_presets::set_lines`), which a drawing short of room says
+    "LB+RB: Slot 5" (`pad_diagram::shorthand`); none while Second set is
+    unbound. The Layout tab's picker offers Second set, named as in the
+    Bindings list, on a slot held with the chord modifier ("With LB,
+    hold", `pad_presets::set_slot`), and on no tap, plain hold, tap with
+    the modifier or power wheel slot; picking it binds it there by the
+    picker's rules (added, the Replace or Swap question, the hold for a
+    last button, the cap), and slots 5 to 8, which the Bindings list
+    alone binds, follow it with their callouts. Probe
+    `pad_picker_second_set`. The Bindings list's entry for Second set
+    takes no face button either (its slots', which would read "LB+A+A"):
+    A, B, X or Y pressed, alone or with LB, binds nothing, and the entry
+    says "Not A, B, X or Y: they use its slots." (probe
+    `pad_second_set_no_face`); a file's face chord for it is not read. Wherever Second set is bound, from either
+    tab, each button holding it reads "With LB, keep held: Action bar
+    5-8", the face buttons' lines name its chord ("With LB + LT: Action
+    bar slot 5", each chord where it has two: "With LB + RB or LB + LT"),
+    the Default description's last sentence keeps its shipped chord (LB +
+    RB), as the rest of the description does, and the Bindings
+    list's slots 5 to 8 read "With Second set:" while it is unbound.
+    Probe `pad_set_moved_labels`. Probes `pad_set_callouts`, and
+    `pad_diagram_plan` for their fit in every box, 800x600 and 1920x1080
+    among them. A line after those says what the
+    button does while the power wheel is open (the five actions that act
+    only there), in the power wheel's colour (`pad_diagram::WHEEL_COLOUR`,
+    a muted lavender that is neither game's words nor the accent, and no
+    brighter than the lines with the chord modifier): "In power wheel:
+    Previous power" on the D-pad's up and on LB by default, "In power
+    wheel: Next power" on its down and on LT, "In power wheel: Previous interaction" and "In
+    power wheel: Next interaction" on its left and right, "In power
+    wheel: Next character" on Y, and "In power wheel, hold:", "In power wheel, with LB:" or "In power wheel, with
+    LB, hold:" for a hold or a chord (`pad_diagram::IN_WHEEL`). Where
+    those words would make the drawing's words smaller, every such line
+    of the drawing says "In wheel" instead (`pad_diagram::IN_WHEEL_SHORT`,
+    `pad_diagram::plan`), so the two never stand on one drawing: the
+    shorter words show in a small window such as 800x600. The same goes
+    for the other shorter words (`pad_diagram::SHORTHANDS`): "Action setup" (and "Bar setup" where even that
+    runs into another callout, `pad_diagram::TIGHTEST`),
+    "Combat mode", "Save" and "Load" for Quick save and Quick load, and
+    the D-pad's buttons by their short names ("LB+Down: Slot 5"; everywhere
+    else, in the descriptions, prompts and the panel, a pad names them
+    whole: "D-pad down") (a gun's
+    lines keep their whole "With guns" prefix). Where a callout's words still
+    run into another's, or a leader runs through them (Select's four lines
+    at 800x600), the drawing takes smaller words until none does
+    (`pad_diagram::CLEAR_SIZES`). A button's
+    panel is wider than the layout makes it where its widest row's name
+    and action would otherwise run into each other (a small window's
+    larger words: "Tap" and "Previous interaction" at 800x600), never
+    wider than the drawing. The chord
+    modifier is named by its button wherever it is ("With LT:" with the
+    modifier moved to LT, "With L1:" on a PlayStation pad). Each click, hold and chord that
+    differs from the Default preset is in the presets' colour
+    (`pad_diagram::preset_colour`: mint in KOTOR, sky blue in KOTOR 2, one
+    line to change each, `K1_PRESET_COLOUR` and `TSL_PRESET`), a saved
+    custom preset's as a built-in one's, so the player sees what a preset
+    changes. The accent colour (`paint::accent`, KOTOR 2's gold) marks
+    only a change the player made and has not saved, over the presets'
+    colour. Each row of a callout has its own colour (`pad_diagram::inks`):
+    with one row of three changed, that row's words alone are coloured,
+    and the callout's leader, its dot and its button on the drawing keep
+    their plain colour. Those take the colour only where every row of the
+    callout has it (all in the accent; else all coloured, in the presets'
+    colour). On the lit callout's band every row is dark, changed or not, with
+    no chip of the page's dark fill (probe `pad_row_colours`). The Default's page
+    has neither. The arrows (with the mouse) and the triggers step to the next
+    preset and round the ends; Left and Right only move the focus, among
+    the callouts or along the buttons under the drawing. On a callout they
+    move to the nearest callout wholly to that side (a step up or down
+    counting three times a step across, `PadPresets::beside_callout`),
+    never along its own column, and on the column at that edge they stay.
+    Stepping only shows a preset. Apply preset (A or Enter) sets
+    the one shown (`pad.preset`), and the page then says In use. The
+    page of the preset in use, with no edits, has "Preset active" on its
+    Apply button instead, greyed and wider (`PadPresets::active`): the
+    focus still rests on it, with its border lit, so that stepping the
+    pages from it keeps it there, but A, Enter and a click do nothing on
+    it, and the hints name no A for it. Stepping to another page, an
+    edit not yet saved (Save, or Save to a custom preset) or bindings
+    that stop matching the preset (the modified page) make it a live
+    button again. A preset
+    holds the game's own actions alone. Applying one leaves every mod's
+    controller binding (`modpad.`) as it is, and a saved preset stores
+    none. A mod's action bound to a button of the drawing is named on
+    that button's callout on every page, with the binding in use. The
+    picker asks about a binding a mod's action has and swaps the two,
+    as the Bindings list does (`key_mapping::Asking`), and the mod's
+    binding changes in use whichever preset is edited. Two
+    presets may hold the same bindings, as the Default saved into a slot
+    does. Both pages then say In use (`ViewModel::pad_matched`), and the
+    edits of either, saved, change the bindings in use. The description is as
+    tall as its lines, and the drawing starts under it. Back (B
+    or Escape) closes the menu, after the questions below about edits not
+    saved or a preset saved and not applied. The tab opens on the preset in use, or on
+    the modified page when the bindings match none.
+    While the bindings in use match no preset, as after a change on the
+    Bindings list, the page of the preset they come from
+    (`ViewModel::pad_base`, Default when it is not known) is the modified
+    page. It is named "LT Block (modified)" or "Custom #2
+    (modified)"
+    and says In use. Its description is replaced there, and with edits
+    not yet saved: a built-in preset's by "You've changed this preset. Save
+    it as a custom preset to keep this layout under its own name."
+    (`pad_presets::MODIFIED_DESC`), a saved custom preset's by "You've
+    changed this preset. Save over this custom preset or as a new custom
+    preset." (`MODIFIED_CUSTOM_DESC`), with no line under it; the preset's own description comes back as soon as the bindings
+    match it again or another page shows. A preset's own page describes
+    it as it ships (LB, L1, and Second set's shipped chord, LB + RB). The
+    description's room is the tallest page's, so the drawing stands at
+    one height on every page. Probe `pad_modified_description`. Its drawing shows the bindings in use, with what
+    differs from its own preset in the accent colour. It has no Apply.
+    Its buttons are Save to a custom preset (A), which opens the save
+    box with the slots alone, and Restore LT Block, which
+    asks "Restore LT Block? Your current bindings will be
+    lost." (its focus on No) and, on Yes, applies the page's own preset.
+    Holding the pad's Y for two seconds asks the same (see the hold of Y
+    under the edits not yet saved). A saved preset's modified page has
+    no Delete. Once the bindings match a preset again, by a save, a
+    restore, an Apply or a change back on the list, the page is that
+    preset's as before. A built-in preset is never changed.
+    Every button has a callout, and one with nothing bound says None,
+    faintly. Each callout is a button of the screen's own
+    (`BTN_PAD_South`) that the screen puts over the callout's words, so
+    the keys, the D-pad, the stick and the pointer move among the
+    callouts as among any controls. The callout with the focus is lit:
+    its words dark on a band of the accent colour, its leader thicker
+    and its button on the drawing filled. A (or Enter, or a click) on a
+    callout dims the rest of the drawing and opens a panel in the
+    callout's column, under its words or over them, or beside them
+    where it fits neither way, with a notch toward them: the button's picture and name, and a row for each way the
+    button is pressed with what it does or None: Tap, Hold, With LB and
+    With LB, hold. A With LB row with nothing bound shows faintly the
+    action that comes through the block there (`pad::THROUGH_BLOCK`: the
+    power wheel's hold, Kick's tap, Lock on and Previous or Next
+    interaction), also in place of Leave a conversation bound there,
+    which acts only for a moment, and its picker says a choice replaces that action while
+    blocking, while its cursor is on an action (not on None, which
+    replaces nothing) and Block is on the chord modifier alone. The chord modifier's own button has Tap alone, and
+    the Menu button has the two rows with the modifier alone. After them
+    come the power wheel's rows: In power wheel (the tap while the wheel
+    is open) on every button with a Tap row, the chord modifier's too, and
+    In power wheel, hold, In power wheel, with LB and In power wheel,
+    with LB, hold only where one of the wheel's four actions is bound that
+    way, all drawn in the power wheel's colour. The panel names them "In
+    wheel" instead where the longer names would not fit their rows beside
+    what each does. Under its rows the panel says why the button is coloured, in that
+    colour, and only where it is (`pad_presets::panel_note`): "Unsaved
+    change to Tap (was: Jump). Save to keep it." in the accent for the
+    rows the page's edits change, and "Different from Default: Hold
+    (Default: Kick)." in the presets' colour for the rows the preset
+    binds otherwise than Default ("Default: nothing" where Default leaves
+    it unbound). Each names every one of the button's ways (not the power
+    wheel's) that differs, by its row's name ("Unsaved changes to Hold
+    (was: nothing) and With LB (was: Slot 1). Save to keep them."), and a
+    button with both kinds has both, the change first. A
+    plain button's panel says nothing there. The words wrap rather than
+    being cut, and the panel is as tall as they make it while it is open. Their picker
+    says after what it is for "These only work while the power wheel is
+    open." (`pad_presets::WHEEL_HINT`, naming no button, so it holds
+    whatever opens the wheel), and has those five alone, under
+    "Only in the power wheel", and every other row's picker has every
+    action but those five. So an action of each shares the button: Next
+    power on the D-pad's up is no clash with Switch weapons, nor the wheel's
+    Next interaction on its right with Swap to next interaction, and
+    nothing asks twice or swaps them, nor Next character on Y with
+    Switch leader. The five clash with each other alone. One of them on LB's In power wheel row (LB alone) makes a press of LB
+    in the open wheel step it or swap, and not block. A row
+    opens the picker in the same panel: None first, then every action
+    under its heading. The headings are the Bindings list's own lines
+    (`key_mapping::sectioned`): the sections in the list's order, then
+    each mod's name over that mod's actions. A heading with no action to
+    pick is left out, and "Other" shows only for an action that no
+    section and no mod places. The row's own action is
+    marked Current and every other action's buttons at its right. The
+    headings are ruled as the Bindings tab's are. It opens beside its
+    callout, on the drawing's side (`pad_presets::picker_place`): a
+    callout of the left column opens it to its right, toward the
+    controller, one of the right column to its left, and one over the
+    controller (Inventory, Menu) to the side with more room. It is centred
+    on the callout's words across, kept inside the page's box and down to
+    the foot of its buttons' row, and as tall as that lets it be, five
+    rows at least and fourteen at most (`pad_presets::PICK_ROWS`,
+    `PICK_ROWS_MOST`): fourteen by every callout at 800x600 and
+    1920x1080, in both games. While it is open the page's preset pager
+    (its triggers' pictures and arrows) is hidden, so that only the
+    picker's own triggers show; its triggers, arrows and their pictures
+    jump its sections alone and never step the preset, nor fall through
+    to the page at the first or last section. It may stand over
+    the drawing, the page's other callouts, its name and description and
+    its buttons' row, drawn over all of them, and over its own leader,
+    but never over its own callout's words, nor over the button where
+    it can help it: next to the words where the button is clear of the
+    box, else past the button, at the widest the picker can be there
+    (D-pad down's at 800x600 stands next to its words over the D-pad,
+    where nothing clear of it is wide enough). The other side only where
+    the drawing's side has no room, and under or over the words, in
+    their column, only where neither side has. Where no such place holds
+    five rows it stands inside the drawing as the panel does, as tall as
+    the room there holds. Its size stays while it is open, and
+    it scrolls. An action chosen is
+    bound as the Bindings tab binds a button pressed for it
+    (`key_mapping::Asking`, one path for both): where the row's own
+    actions may not share with it, the picker's words under its list
+    name them, and the same action chosen again swaps them. None
+    unbinds what the row has. Back closes the picker, then the panel,
+    and so does a click outside it. A click on the panel's own heading
+    or on the picker's words is inside it. The picker's words are as
+    tall as their lines, and the panel with them. Two soft rules divide the
+    picker's parts: one under its heading ("A button: Tap"), over its
+    section filter, and one between its last row shown and its words
+    under them, which moves up with a longer question
+    (`pad_presets::pick_rules`). Each is as wide as the rows, short of
+    the scroll bar, one pixel thick at 1080 lines, in the colour of the
+    interface's lines at 42% opacity, so that neither reads as a
+    heading's rule; their few pixels are added to the picker, which
+    keeps its rows (fourteen at 800x600 and 1920x1080).
+    An edit on the drawing waits for Save: it changes the page's own copy
+    (`pad.preset_edit`, `Settings::pad_pending`, `ViewModel::pad_pending`)
+    and neither the bindings in use nor the preset, until it is saved.
+    The page is then named "Custom #2 (modified)" (or "Default
+    (modified)"), its edited buttons are in the accent colour, it has no
+    Rename or Delete, and its buttons are Save (on a custom preset; Save
+    to a custom preset on a built-in one, which opens the save box with
+    the slots alone) and Discard changes, which asks "Discard your
+    changes to Custom #2?" (its focus on No) and on Yes drops the edits
+    (`pad.preset_pending_discard`). Edits changed back to what the
+    preset holds (an action unbound and bound again, or Default's
+    bindings set over Default) leave no edits waiting: the page is the
+    preset's own again. Holding the pad's Y for two seconds
+    asks the same, on this tab and the Bindings tab
+    (`pad_menu::Hold`): the hint says "Hold Y: Discard changes" ("Hold Y:
+    Restore Default" on the modified page), and a ring fills around Y in
+    the hint bar as the hold goes, at the same pace at any frame rate.
+    Letting go before two seconds does nothing, and a tap of Y keeps
+    what it does (Rename on a saved preset's page, the sections on the
+    Bindings tab). With Vibration on, the pad holding Y rumbles while
+    the hold goes, from light (strong motor 0.08, weak 0.1) rising
+    smoothly to its strongest (0.3, 0.25), then pulses once as the save
+    does (0.35, 0.3 for 0.12 s, `pad::HOLD_DONE` is `SAVE_PULSE`) as the
+    warning opens, and not while it is open; it stops at
+    once when Y is let go, the menu closes, the tab changes, the window
+    loses the focus or the pad is unplugged (`pad::hold_rumble_menu`). A box opened over the tab while Y
+    is held (a question, the key entry) ends the hold: Y's letting go
+    is that box's, so the hold never runs on under it
+    (`Screen::covered`). The hint for the hold shows wherever the hold
+    does something, beside the tap's hint, and only there: with no
+    edits and the bindings matching their preset, there is nothing to
+    discard or restore, and no hold is hinted. Save writes the edits into the preset
+    (`pad.preset_pending_save`). Where that preset is in use (or the
+    built-in one whose edits are saved into a slot was) they are the
+    bindings in use at once; else the bindings stay, and the preset is
+    one saved but not applied (`ViewModel::pad_unapplied`) until it is
+    applied.
+    The save buttons (`pad_presets::Saving`, the same on the Layout and
+    Bindings tabs): a custom preset's edits have Save, into it, and Save
+    as new beside it; a built-in preset's have Save as new alone, as a
+    built-in preset is never changed. Its words are "Save as new
+    preset" (`pad_presets::SAVE_NEW`), shortened where the row is
+    narrow to "Save as new", "Save new" and "As new" in turn, the
+    longest that fits; A's hint on it and the unsaved question's answer
+    name it whole, the hint shortening only where the bar has no room
+    (probe `pad_save_new_words`). Save as new is always the first
+    empty slot (a gap before a saved slot first): the edits are saved
+    there and it is applied (`pad.preset_pending_save`, `pad.preset`),
+    the preset edited keeping its bindings and its name. With every slot
+    full it opens the save box, headed "All custom slots are full. Save
+    over a preset?" (`pad_unsaved::FULL_TITLE`), its cursor never on the
+    preset edited; a slot picked there asks before it is saved over, and
+    the edits saved there are applied too. After any save into a slot
+    both tabs show that preset: the Layout tab its page, In use and
+    Preset active, the Bindings tab "Matches:" its name. Each save leaves
+    a note at the hint bar's left end for three seconds, fading at the
+    end, until the next key or press (`Screen::hint_note`,
+    `pad_presets::SavedNote`): "Saved to Custom #1." (a renamed one by
+    its name in quotes), "Saved as Custom #1. Press Y to rename." on the
+    Layout tab (Y as the pad in use names it, "Triangle" on a PlayStation
+    pad, and F2 while the keys play) and "Saved as Custom #1. Rename it on the Layout tab." on
+    the Bindings tab for a built-in preset's edits, "Saved as new:
+    Custom #2." and "Saved over Custom #3."; the hints shorten first to
+    leave it room. The Save button lights as focused for 0.35 s, as
+    Preset active where the save applied the preset, and the pad whose A
+    saved pulses once, softly (0.35, 0.3 for 0.12 s), with Vibration on
+    (`pad::save_rumble_menu`); a save by the mouse or the keys does not.
+    The two tabs are one editor (`key_mapping::browsed`): the edits
+    waiting for Save are the same on both, the Bindings list drawing an
+    edited row in the accent colour and one that differs from Default in
+    the presets' colour, as the drawing does its callouts. The Layout
+    tab's page is told to the game (`menu.controller_page`,
+    `ViewModel::pad_page`): the Bindings tab shows that preset, its
+    "Matches:" line, its bindings and Apply, and the Layout tab opens on
+    it again. Both tabs have Back, Save (or Apply, or Preset active), Save
+    as new with a custom preset's edits, Default and Discard changes (or
+    Restore), and Back asks the same one question on both. Both rows
+    come from one model and placement (`pad_presets::Foot`,
+    `place_foot`): inside the panel's frame with equal margins and even
+    gaps, the same words and short forms on both tabs at every size. How
+    wide the buttons are is one switch, `pad_presets::FOOT_WIDTHS`:
+    `FootWidths::Weighted` (in use) fills the frame whatever the count of
+    buttons, sharing the room by weight, the row's main action (Apply,
+    Preset active, Save, or Save as new where it is the one save) one and
+    a half times as wide as each other button (`MAIN_WEIGHT`; where Save
+    and Save as new both show, both are, as equal choices). Only where
+    the window leaves a plain button too narrow for its words, its
+    shortest included, do the save buttons give up weight, both alike,
+    just enough for those words to fit, never below the others' width
+    (`pad_presets::fit_foot`, at the size the row is drawn; probe
+    `pad_foot_fits`): at 800x600 the five-button row's saves are about
+    1.4 times the others, with "Default" and "Discard" whole, and at
+    1024x768 and 1080p every row keeps one and a half. The save beside
+    Save reads "Save new" at 800x600, "Save as new" at 1024x768 and
+    "Save as new preset" at 1080p; a built-in preset's one save reads
+    "Save as new" at 800x600 and "Save as new preset" at 1024x768 and
+    1080p. Restore's
+    shortest words are "Restore" (after "Restore preset"). Shorter
+    words show where the long ones do not fit; `FootWidths::Equal` makes every
+    button one width, filling the frame the same way; `FootWidths::Natural` gives each the width its words want
+    (Save to a custom preset and Restore wider, an empty slot's Save over
+    three places). The probe `pad_foot_both_ways` places the row every
+    way, so any of the three can be switched to. The
+    tab opens on the page with edits, and the Bindings and Settings tabs
+    keep them and ask nothing on a switch. A mod's binding changes in use
+    at once, as on the Bindings list. On the modified page of the
+    bindings in use (after a change on the Bindings list) an edit changes
+    the bindings in use, as the list does. On another page, while the
+    bindings are unsaved, a callout opens the save box first. The menu
+    opening again drops edits left when it was closed by the game (a
+    load, or the player falling).
+    With edits not saved, leaving the menu by any way (Back, Menu, the
+    Back button, on any tab) or a trigger, arrow or Previous and Next
+    stepping to another preset asks "You have unsaved changes to Custom
+    #2. Save them?" (`pad_unsaved::PENDING`, `pad_unsaved::Ask`). Its
+    answers are Save and apply, Save and Discard changes for a custom
+    preset not in use, Save and Discard changes for one in use, and Save
+    to a custom preset (the save box) and Discard changes for a built-in
+    one, with Cancel, where the focus starts. With Save as new for a
+    custom preset (after Save) and in place of Save to a custom preset
+    for a built-in one, as the buttons save, at most four answers. Each answer then leaves or
+    steps; Cancel stays on the page with the edits. Save and apply saves
+    and applies at once, so no second question follows.
+    With a custom preset saved and not applied, leaving the menu asks
+    "You changed Custom #2 but didn't apply it. Apply it now?"
+    (`pad_unsaved::UNAPPLIED`), naming a renamed one as the delete box
+    does (`custom preset #1, "Duel"`), with Apply and leave (sets
+    `pad.preset` and leaves), Leave without applying, and Cancel, where
+    the focus starts, which stays on that preset's page. It is asked of
+    the one shown, else of the last saved, and not once it is in use or
+    applied, nor on a switch of tabs. The Bindings tab's own box about
+    unsaved bindings, when it shows, is the only one asked. The two-choice
+    boxes do not wrap round: Down at the last answer stays on Cancel.
+    These boxes show their list's scroll bar only while their rows do not
+    all fit (`ListView::bar_while_scrolls`); with a few answers they have
+    none.
+    The built-in presets are two (key layout 20). Default: LB blocks and
+    is the chord modifier, LT the alternate attack (Aim with a gun), RT
+    attacks (LB+RT the feat or kata), RB tapped kicks and held opens the
+    power wheel, the left stick's click is Stealth and the right's
+    Lock-On (Saber style, "Pistol grip", with a gun), Select tapped opens
+    the equipment and held the map, the D-pad's up tapped switches
+    weapons and held holsters, its down tapped changes the saber style
+    and held the form, its left and right swap the interaction (Follow
+    while spectating); with LB: A, B, X and Y the action bar's slots 1 to
+    4, RB tapped the next feat and held Second set (with LB and RB held,
+    A, B, X and Y use slots 5 to 8; see the HUD's action bar), the left
+    stick Solo, the right stick Lock-On through the
+    block (with a gun, Swap shoulder), the D-pad's up tapped the view and
+    held Free look, its down tapped Swap shoulder and held Switch combat
+    mode, Start tapped Quick save and long held Quick load, Select tapped
+    Ready and held Action bar setup. The Inventory has no button.
+    LT Block (`lt_block`, named after the pad's left trigger: "L2 Block"
+    on a PlayStation pad, `key_mapping::builtin_title`) is Default with LT
+    blocking (Aim with a gun) and LB the chord modifier alone: LB+LT is
+    the alternate attack, LB+RT the kata (the alternate attack and the
+    attack, `PadMap::kata_too`), LT+RT the perfect block. Quick Saber
+    Style Swap and its (Alt) were removed: a file whose bindings were one
+    of them keeps them, saved in the first empty custom slot as "Quick
+    Saber Swap" or "Quick Saber Swap Alt" (a preset's name holds 20
+    letters) and in use (`settings::carry_removed`); a file on the old
+    Default takes the new one.
+    A file of main's layout before this overhaul (layout 15 or older)
+    takes Default whatever it held, and keeps the controller bindings it
+    had (main's defaults, or the player's own) as a saved preset named
+    "Old Controls" (`pad_menu::ORIGINAL_NAME`) in the first empty slot
+    (`settings::save_original`). Controller settings that are no binding
+    (dead zone, look speed) stay. The slot is marked
+    (`padpreset.<n>.old`, `pad_menu::ORIGINAL_MARK`), and its page says
+    "Your controller controls from before the update to the new default
+    layout, saved for you then. Apply this preset to go back to them.
+    Delete or save over this as desired." Saving over it or deleting it
+    drops the mark, and the page says what any saved preset says; a
+    rename keeps it. Once, over the main menu, a box says so
+    (`pad_menu::ORIGINAL_NOTICE`, `ORIGINAL_BOX`): "Your controller
+    controls have a new default layout, and it is now in use. Your
+    previous controller controls are saved as the custom preset "Old
+    Controls". To go back to them, apply that preset on the Layout tab
+    of the Controller menu. Mouse and keyboard players can ignore
+    this." The probe "an update keeps the old controls" checks it.
+    After the two built-in presets come the four custom presets' slots,
+    `Custom #1` to `Custom #4` (`key_mapping::PAD_CUSTOM_MAX`). They are
+    always there, six pages in all, and each slot keeps its number
+    whether it holds a saved preset or is empty. An empty slot's page is
+    named "Custom #3 (empty)", says "An empty slot. Save your current
+    controller bindings here.", and draws the controller faintly with no
+    callouts, so nothing is edited there. Its button says Save current
+    bindings here: it asks "Save as a new preset?" and, on Yes, saves
+    every binding of the game's own actions as that slot's preset (`pad.preset_save`):
+    clicks, holds, chords, the chord modifier and what is unbound. The
+    page then shows the saved preset. A saved preset is applied as a
+    built-in one is. Its page has a Delete preset button, which X on the
+    pad and the Delete key press too. Delete asks "Are you sure you want
+    to delete custom preset #N?" (with the name the player gave it after
+    the number: `... custom preset #1, "Duel"?`), with No focused, and on Yes the preset is deleted
+    (`pad.preset_delete`): its slot is empty again and the page stays on
+    it, and the other slots are as they were. The built-in presets'
+    pages and the empty slots' have no Delete. A saved preset's page also has
+    Rename, which Y on the pad and F2 press too. It opens KOTOR's box for
+    a save's name, "Rename preset", holding the preset's name: what is typed
+    goes after it, on the keyboard as on the pad (Steam's keyboard shows for a
+    pad's player, as for a save's name). While a pad plays, the pad's
+    keyboard stands under the box, as under the save rename box: the
+    focus starts on its first letter key, and its keys, X (a letter taken
+    away) and Y (a space) go after the name; Done does what OK does. OK keeps the name (`pad.preset_rename`, kept as
+    `padpreset.N.name`), cut to 20 letters with the spaces at its ends
+    dropped. An empty name, or the slot's own, gives back "Custom #N".
+    Cancel and Back change nothing, and X and Y reach nothing under the
+    box (without a pad they do nothing). The name shows wherever the
+    preset's does: the page, "<name> (modified)" and "Restore <name>",
+    the line over the Bindings list, the save box's rows and its questions,
+    and the delete question. Saving over the preset or editing it keeps
+    its name. Deleting it drops the name. A name never names the preset
+    in the settings, which go by the slot's number, so two presets may
+    share a name, or have a built-in one's. Built-in presets, empty slots
+    and the modified page have no Rename. The buttons at the foot
+    of the page say what the page offers and are clicked with the mouse:
+    Back, Apply (Save current bindings here on an empty slot)
+    and, on a saved preset's page alone, Delete preset and Rename. The button says
+    Apply alone, because Apply preset does not fit it on one line in a
+    4:3 window. While a pad
+    plays, the hint bar names the same on the pad's buttons: A for Apply
+    preset or Save current bindings here (`Screen::select_hint`), X for
+    Delete preset and Y for Rename where there are, and B for Back. The
+    hint bar also names the pad's Select (View, Create, Share or minus)
+    with the controller type: "Controller type: Xbox (automatic)" while
+    the setting is Automatic, naming the pad in use, else the type chosen
+    ("Controller type: PlayStation 5"). Where the hints do not fit the
+    window's width (800x600, 1024x768), every hint with shorter words takes
+    them at once, a step at a time (`paint::Hint::shorter`): "(auto)" for
+    "(automatic)", then "PS5", "PS4" and "Nintendo Pro" for the longer
+    names, then "Type:" for "Controller type:", then the type alone;
+    "Save as preset" and "Hold: Restore", as their buttons say where they
+    are too narrow. Select steps the setting to the
+    type after the one drawn (Xbox, PlayStation 5, PlayStation 4, Steam
+    Deck, Steam Controller, Nintendo Pro Controller, then Xbox again),
+    never to Automatic, so a press always changes the drawing; only the
+    Settings tab goes back to Automatic. Select does this while no panel
+    is open; under a panel, in the boxes the page opens and while the
+    Bindings tab waits for a button to bind, it does what it did before.
+    While the keys play the same words stand at the page's foot, on the
+    hint bar's dark band where the hints would be (`Screen::key_hints`),
+    so they read over the frame's art, and a click steps them (`BTN_PADTYPE`, which
+    never takes the focus; no key steps them). The description has the
+    room of the longest any page has, so the drawing stands at one
+    height on every page. The settings keep
+    a saved preset as `padpreset.N.` and each binding's own setting
+    (`padpreset.1.pad.jump`), N from 1 to 4, so it lasts between runs. A
+    settings file with presets numbered past the fourth, which earlier
+    builds wrote, has them dropped when it is read.
+  - **Bindings** (`pad_bindings`) is the key mapping's screen
+    (`ui::screens::key_mapping`) on the controller's bindings alone: the
+    list of actions with each one's buttons, worded as the Layout tab's
+    callouts are ("Hold:" before a held one, "With LB:" and "With LB,
+    hold:" before a chord's, with the button's picture after the words),
+    the entry that asks for a button, the question (Swap or Replace,
+    `bind_more::Ask`) before it takes another action's, and the question before unsaved changes are left.
+    A line over the list, which stays as the list scrolls, names the
+    preset the bindings match: "Matches: LT Block" or
+    "Matches: Custom #2". When they match none it names the preset they
+    come from, as the Layout tab's modified page does: "Matches: LT
+    Block (modified)", and the same where a preset has edits
+    not yet saved. The bindings follow under their sections' headings,
+    Chords first. Previous power, Next
+    power, the wheel's Previous and Next interaction and Next character
+    are under "Only
+    in the power wheel", drawn in the power wheel's colour, and may be
+    bound to any button, click, hold or chord, LB alone too, beside any
+    other action with no question asked (`key_mapping::Asking::others`),
+    but no two of the five to one.
+    An edit in this list is an edit not yet saved of the preset in use
+    (or of the preset that has edits already), as an edit on the Layout
+    tab is (`pad.preset_edit`): the bindings in use change only once it
+    is saved. Where the bindings match no preset (the modified page) an
+    edit changes the bindings in use, as before. The buttons are the
+    Layout tab's: Back; Save (a custom preset's edits, into it), Save to
+    a custom preset (a built-in one's, or bindings that match none: the
+    save box with the slots alone), or "Preset active", greyed, with
+    nothing to save; Default; and Discard changes (or Restore
+    <preset> on the modified page), as on the Layout tab, with the hold
+    of Y. Default asks first ("Set the bindings of Custom #2 back to
+    Default's? Nothing is saved until you save it.") and on Yes makes
+    Default's bindings the preset's edits not yet saved; on the
+    modified page it asks "Set your bindings back to Default's?" and puts
+    the bindings in use back to Default's and every mod's controller
+    binding to its own default (`reset` = `pad`). No Default changes a
+    saved preset, nor Mouse and Keyboard's. Back, and the pad's Menu,
+    leave as Back does on the other tabs: with edits not yet saved or
+    unsaved bindings they ask first. With a binding changed live on the
+    modified page, Back asks about the unsaved bindings as the menu's box
+    does (`pad_unsaved::SaveAs`).
+    The section filter (`screens::section_filter`) stands at the right
+    of the line over the list, its right edge on the list's frame, and
+    in the Layout tab's picker in a box of its own under its heading. It
+    reads "LT ◄ Combat ▼ Y ► RT": the selected row's section (on a
+    heading, its own; on the picker's None, the first), cut to fit
+    ("Power wheel and act.") where the window is small, and the box as
+    wide as its longest name needs. A tap of Y or a click opens its
+    dropdown, a row a section, which opens on the selected row's
+    section, lit, and is as tall as all the sections need, with no
+    scroll bar (`section_filter::fit_drop`; a bar only if the list
+    below is too short for them all, which it is not at 800x600); A or a click jumps the list there, and B or Y closes it
+    without a jump. LT and RT, or a click on the arrows, jump to the
+    section before or after the selected row's, stopping at the ends,
+    where LT's or RT's picture is dimmed and its arrow faded. A jump
+    lights the heading it lands on in the list's highlight colour,
+    faintly, fading out over 0.6 s. A step that moves also lights
+    its side for 0.18 s: the arrow and the trigger's picture in the
+    highlight colour and 10% larger, easing back
+    (`section_filter::Pressed`, `paint::PRESSED`); a press again starts
+    it over, and a press at an end, which moves nothing, lights nothing.
+    The Layout tab's preset pager (LT ◄ name ► RT) lights so too, as a
+    step lands: a step the unsaved question stops lights nothing, and
+    one taken once the question is answered lights then. On Mouse and
+    Keyboard the pictures are hidden and the arrows alone light. Scrolling with the wheel alone
+    keeps the section named. The Y, LT and RT pictures show for the pad
+    played and hide while the keys play; the arrows and ▼ stay. While a
+    binding waits for its button, Y and the triggers bind and reach no
+    filter. The hints say "Y: Sections" and "LT/RT: Section"; while the
+    dropdown is open, "Y: Sections" alone, as the triggers and the hold
+    of Y wait for it to close. A click outside the open dropdown, or on
+    its box, closes it without a jump, on the Bindings tab as in the
+    picker.
+    The entry that asks for
+    a button is as wide as its longest line and as tall as its lines,
+    so it never scrolls, and the hint bar names no
+    button while it is open, because every button is the entry's.
+  - **With guns** (`key_mapping::WITH_GUNS`, one constant for the words
+    everywhere). Every controller binding is its binding with any weapon
+    and may have one apart for when the character has a gun: a ranged
+    weapon in the right hand, drawn or holstered (`pad::GunMode`, read
+    from the equipped weapon slot alone, so a medpac, a stim, a shield
+    or a Force power never changes it; a lightsaber with a blaster in
+    the left hand is no gun, and nothing equipped, a melee weapon or a
+    weapon not known is none either). A "With guns" binding is a
+    button's: it says what that button does with a gun, and adds the
+    button to the action's, which keeps its own binding too unless
+    another's "With guns" binding is on that. So with RS clicked as
+    Saber style with a gun, the D-pad's down is Saber style still.
+    Without a gun, and on a button with none, the binding with any
+    weapon stands. A button held through a change keeps the bindings it
+    was pressed with until it is let go. The settings keep them as
+    `pad_gun.<action>` beside `pad.<action>`: the buttons the action has
+    besides its own with a gun, joined with commas
+    (`key_mapping::GUN_SEPARATOR`, `pad_gun.saber_style =
+    RightThumb,West`; an older file's single one loads as it was), or
+    `same` where the defaults give the action one apart and the player
+    cleared it ("Same as all weapons" on LT keeps LT the alternate
+    attack with a gun: `pad_gun.aim = same`). A "With guns" binding is
+    never none: unbinding one clears it, so the action is as with any
+    weapon, and a file's `none` (older, or made by hand) reads as no
+    override. An old settings file without them loads as before.
+    Presets carry them: in each built-in preset LT is the alternate
+    attack alone with all weapons and Aim with a gun (Aim has no button
+    with all weapons, so its row there reads "Unbound (With guns: LT)",
+    and LT's callout "Alt attack" with the line "With guns: Aim"),
+    and both, whose RS click is Lock-On, bind it to Saber style with a
+    gun (`pad::GUN`), which with a pistol switches its grip
+    (`grip_view`), and LB+RS to Swap shoulder with a gun (with all
+    weapons LB+RS is nothing, so Lock-On comes through the block). With a gun Saber style is called
+    "Pistol grip" (`key_mapping::GUN_NAMES`): on the "With guns"
+    callout lines, in the "With guns" view of the Bindings list and in
+    the picker there.
+    With a gun, Aim also presses the alternate attack (`pad::AIM_ALSO`),
+    from any binding, "With guns" or not, and a button that went down
+    with a gun keeps doing so while held: the alternate attack draws a
+    gun put away (an attack raises it) and Aim raises it to the sights,
+    so LT with a gun sends the sim just what it sent before there was a
+    "With guns" layer, when LT was the alternate attack and Aim both.
+    Without a gun Aim adds nothing, and LT sends the alternate attack
+    alone: Aim's hold did nothing there (the sim raises a blaster alone,
+    `sim::world::firing`), and a probe sees the same snapshots with it
+    and without it for a lightsaber, a melee weapon, bare hands and
+    nothing (`pad::probes::aim_inert`). An LT press that starts without a
+    gun keeps its layer while held, so a weapon switch to a blaster in
+    the middle of one aims only from the next press. A saved custom
+    preset, or bindings, with Aim on LT keep it. Mouse and
+    Keyboard keeps one set of bindings: the settings read
+    `key_gun.<action>` too, so a keyboard layer later needs no new
+    format, but nothing shows or sets it.
+    A "With guns" binding takes its button from what the other actions
+    have on it with any weapon (`pad::gun_displaces`), except an action
+    of the power wheel or one only for a moment (Leave), which keep
+    theirs. A switch, `[ All weapons | With guns ] X`, chooses which
+    bindings a list shows and edits: on the Layout tab's picker at the
+    right of its heading, and on the Bindings tab's line over its list
+    just left of the section filter. X switches it (Square on a PlayStation pad; the picture follows
+    the controller type, as the filter's Y does), Tab on the keyboard,
+    and a click on it. The side chosen is bright, "With guns" in the
+    guns' colour, and lights for a moment as it switches; the list keeps
+    its place. The game keeps the side while the controller menu is open
+    (`key_mapping::GUN_VIEW`), not in the settings; the menu opens on
+    All weapons. On the Layout tab's
+    page X stays Delete; only the picker has the switch. While a binding
+    waits for its button, X binds. Binding an action with guns, in the
+    picker or the Bindings list, adds that button to its "With guns"
+    ones (its own binding stays), asking Swap or Replace where another
+    action is on that button with a gun (below); unbinding clears the ones it has
+    with guns. In the "With guns" view the picker's
+    first row is "Same as all weapons" in place of "None", which
+    clears what the slot has apart with a gun, and its words start with what the slot does with
+    a gun now and in Default ("With guns: Aim. Default: same as all
+    weapons."). The Bindings list in that view shows each action's
+    binding with a gun: a row the same as with any weapon dim, saying
+    "(same as all weapons)", and a row with a "With guns" binding of its
+    own bright in the guns' colour, gold while not yet saved and in the
+    presets' colour where it differs from Default's, as the other rows,
+    with the buttons it has besides with a gun in the guns' colour: each
+    named after the faded ones it has from All weapons.
+    Unbinding a row there clears its "With guns" binding. The
+    alternate attack, whose LT Aim takes with a gun, is pressed by Aim
+    there (below): that view shows it dim on Aim's binding, "(with
+    Aim)", and the All weapons view says nothing beside it. Another row
+    whose button another's "With guns" binding takes says so, by the
+    button and the action, in the dim colour (`key_mapping::taken_words`,
+    the words one line, `TAKEN_WORDS`): "(With guns: RS is Pistol grip)",
+    or "(Guns: RS is Pistol grip)" and then "(Guns: Pistol grip)" where the
+    longer does not fit, with all weapons; "(RS is Pistol grip)" in the
+    "With guns" view, the button named as the list names buttons. With
+    all weapons, a row with more buttons with a gun says so in the guns'
+    colour just left of its own binding, "(With guns: also RS)", or
+    "(Guns: also RS)" where the longer does not fit ("(With guns: LT)"
+    where its own binding is taken), or nothing where neither does: it never
+    cuts or moves the binding (`paint::Row::aside`). While it is not
+    yet saved it is gold, its button pictures tinted gold too, and never
+    underlined: in the controller's Bindings list an underline marks the
+    focused button or "+ Add" alone (probe `pad_underline_focus_only`). A
+    click on the note switches to the "With guns" view, as X does, the row
+    selected and the list where it was; the controller never focuses it,
+    and Mouse and Keyboard's list takes no such click
+    (`paint::on_aside`, `Screen::aside`). The button the highlight is on
+    in a row stays across a switch of views, or the row's last where it has
+    fewer (probe `pad_gun_note_click`). The
+    drawing adds a line to the callout of a button that does another
+    action with a gun (never "None": a way of pressing left with nothing
+    with a gun has no line): "With guns: Aim", "With guns, hold: Reload", "With
+    guns, LB: ..." and "With guns, LB hold: ...", each way of pressing on a
+    line of its own and never shortened, a small window taking smaller
+    words instead (`Callout::gun`, `pad_presets::gun_lines`,
+    `pad_diagram::GUN_PREFIX`; probe `pad_gun_callout_prefixes`). The chord
+    named Perfect block or Kata has its gun's line too, "With guns, LB:
+    Ranged feat", though its action is the same with a gun. In
+    the guns' colour (`pad_diagram::gun_colour`: KOTOR's coral,
+    `K1_GUN`, KOTOR 2's rose, `TSL_GUN`, each one line to switch among
+    its candidates; neither gold, the wheel's lavender, the presets'
+    mint or sky, the leaders' white nor a warning's red). In the
+    "With guns" view the Bindings list's frame and the picker's panel
+    are washed with the guns' colour, 12% over their own fill and under
+    their words (`key_mapping::GUN_WASH`, one line to tune), with no
+    border of its own: the guns' words, the faded rows, the gold of an
+    edit and the presets' colour read on it as on the plain fill. It
+    comes and goes at once with the switch; the All weapons view and the
+    rest of the screen are as they were. The two tabs
+    edit one copy: Save, Save as new preset, Discard changes, Default,
+    the unsaved question and "Preset active" count the "With guns"
+    bindings with the rest.
+  - **Older and hand-edited settings files.** A file of an older key
+    layout keeps its bindings, and where a controller default moved since,
+    the old default is written out so the action acts as it did
+    (`settings::new_defaults`, `new_defaults_20`). Where that old default
+    is a chord the player set for another action that may not share it
+    (`settings::player_holds`; a layout 16 file with Jump set on the
+    D-pad's up, where Next feat's old default was), the action the player
+    did not set takes its new default instead (Next feat: LB with RB), or
+    goes unbound where that is another action's already (Kick kept on LB
+    with RB from before layout 19, as in most such files: `default_taken`);
+    one the player set keeps it.
+    Probe `layout 16 moves the default off a chord the player set`. A
+    `pad.modifier` edited by hand, so that chords name the left bumper as
+    their modifier and none names the new button (the menu's own move
+    trades the two buttons' bindings, so a file it wrote never has that) goes back to the left
+    bumper as the file is read, with a warning in the log
+    (`Settings::stray_modifier`); before, the "LB+..." chords stayed on
+    the left bumper in play while the menus and the HUD named them on the
+    new button. Probe `a hand-edited chord modifier goes back to LB`.
+  - **Several buttons** (`key_mapping::MAX_BUTTONS`, `bind_more`). A
+    controller action may be on up to three buttons with all weapons
+    (one constant). It is held while any of them is (`pad::PadMap::more`,
+    the same `extra` chords the "With guns" layer uses), and the HUD's
+    prompts name the first. The settings keep them in the one value,
+    joined with commas (`pad.saber_style = DPadDown,RightThumb`); an
+    older file's single chord loads and is written as it was, the same
+    button named twice is kept once, and past three the rest are dropped
+    (`settings::pad_chords_named`). The built-in presets give each action
+    one. The chord modifier has one button always; moving it moves every
+    button of every action through it, Block's others staying where they
+    are. Mouse and Keyboard keeps one key an action.
+    The Bindings list's row shows its buttons as their pictures, in the
+    glyphs of the pad played with last, joined with commas at its right
+    end, unboxed (`paint::Row::commas`, `key_mapping::comma_shown`): a
+    chord as one picture (LB, a plus and A), a hold's with "(hold)"
+    after it and a long hold's with "(long hold)"
+    (`key_mapping::LONG_HELD_WORD`). On the row the cursor is on a
+    highlight (the list's highlight colour, a thick underline in the
+    accent colour, or in the guns' colour on a gun button) sits on one
+    button; in the "With guns" view a gun button's picture is tinted in
+    the guns' colour (gold while not yet saved), with no underline but
+    the focus's, and "+ Add"
+    (`key_mapping::ADD_WORDS`) follows them while the action may have
+    more (none at all at the cap, `MAX_BUTTONS`): with no comma, further
+    off than a comma (`paint::ADD_APART`, 1.75 comma gaps), in the dim
+    colour while the highlight is elsewhere and in the focus colour,
+    underlined, while it is on "+ Add" (`paint::comma_tint`, probe
+    `pad_comma_add`). Up and Down step the rows, Left and Right move the
+    highlight along a row's buttons (stopping at the ends), A rebinds the
+    button highlighted or on "+ Add" adds one, and a click on a button's
+    name or "+ Add" picks it too. A row too wide for its words (an
+    800x600 window) shows its first button and "+2" until the cursor
+    comes to it. In the "With guns" view the buttons a row has from All
+    weapons are faded, and A there does nothing: the hint says "Set
+    under All weapons. X switches to it."; the buttons its "With guns"
+    binding adds are in the guns' colour, and "+ Add" there adds a gun
+    button. The parentheticals such as "(With guns: also Y (hold))" show
+    their buttons as pictures too and their actions as words
+    (`Row::aside_buttons`).
+    The key entry for one more button (from "+ Add") is headed "Jump:
+    Add a button" ("Add a gun button" in the "With guns" view), with no
+    "Now:" line (`KeyEntry::add_heading`).
+    A button pressed for an action that another action is on asks, in
+    the questions' box (`bind_more::Ask`): "Kick is already on RB."
+    [ Swap ] [ Replace ], and one line under the answers that says what
+    the focused one does (or the one the mouse moved onto last, the
+    greyed one too), made from the settings it makes (probe `pad_ask_result_lines`). The question names
+    only the actions an answer changes. Swap has the focus, so A, A swaps
+    as before: the other action takes the old button of the button bound
+    (only that one: its other buttons stay), or, from "+ Add", loses the
+    button ("Jump moves to B. Crouch moves to A."; "Crouch's B becomes
+    A." where Crouch has more buttons). Replace (the same word as the
+    Layout tab's picker; "Add here too" before) moves the button and the
+    other has it no more: on a box chosen it takes that box's place
+    ("Jump's A becomes B. Crouch loses B."), and from "+ Add" the action has
+    it beside its others ("Jump is added to B. Crouch loses B."). The
+    line wraps to two lines at most, the box widening first and then its
+    words a little smaller. A box's Replace never meets the cap (it adds
+    no button). Where one more from "+ Add" would pass three buttons Replace
+    is greyed (also where the button is the other's last: at the cap it
+    would only take the button away), the focus never lands on it, and
+    its line
+    says so ("Jump already has 3 buttons."). Where the button is the
+    other's only one it is dimmed but may be focused, its line "Crouch
+    will have no button. Hold A to replace anyway." (A as the controller
+    type draws it; "Hold Enter" on the keyboard): a tap does nothing but
+    flash that line, and A (Enter, or the mouse's button on it) held for
+    `bind_more::CONFIRM_HOLD_SECONDS` (1 s, half the menu's hold of Y,
+    `pad_menu::HOLD_SECONDS`) fills the ring on A's hint as the menu's
+    holds do, with their rumble rising (`Screen::held_button`), then
+    replaces with the save's pulse (`HOLD_DONE`), leaving the other
+    action unbound; let go sooner, nothing changes (probe
+    `pad_ask_hold`). With both, the first. B cancels. The two answers
+    stop at their ends. The Layout tab's picker adds: an action picked
+    for a button takes it beside its others (nothing where it has it
+    already), with no question where it is free or shared. Where another
+    action is on it the question is [ Swap ] [ Replace ]
+    (`bind_more::pick_word`): Replace gives the action the button and
+    takes it from the other, which keeps its others (dimmed for the same
+    hold where it is the other's last); Swap, offered only where the
+    action is on one button (and focused first then, else Replace),
+    gives the other that button. An action on three buttons first asks
+    which of them the button replaces, its buttons as pictures, and
+    Cancel ("Jump is on 3 buttons. Which one does RB replace?",
+    `bind_more::replacing_word`); the button then takes that one's place,
+    by the same question where it is taken (probe `pad_picker_adds`).
+    None takes the actions off the button alone, as before. Two
+    actions that share (`KeyRow::shares`) are never asked about, nor are
+    Block and the chord modifier, either way. Unbinding (hold LS + RS)
+    clears the button chosen alone; the last leaves "Unbound", with "+ Add"
+    still there. The "With guns" view (the Bindings list's and the
+    picker's) asks the same question about the actions on the button
+    with a gun (`gun_rows`), ending "with guns" ("Pistol grip is
+    already on RS with guns."): Replace gives the action the button
+    with a gun and takes it from the others there alone, Swap gives
+    them its old one with a gun, and the result line names the action
+    by its row ("Crouch is added to RS. Pistol grip loses RS."; probe
+    `pad_gun_view_asks`). Leave a conversation, which a gun's binding
+    never takes (`pad::gun_displaces`), is never asked about there.
+    On a controller Leave a conversation shares a button with any play
+    action (`settings::pad_shares`; the other moments, a join request's
+    Accept and End, keep their own pairs): it acts only in a
+    conversation, where no play action does, so binding an action onto
+    its button asks nothing about it and never moves it (Jump onto B
+    asks about Crouch alone, and Leave stays on B), and Leave bound onto
+    a play action's button asks nothing either. Mouse and Keyboard is as
+    on main. Probe `leave a conversation shares any play action`. The Layout tab's drawing and picker read each button
+    (`key_mapping::spread`), so a callout names the action on each of
+    its buttons. Save, Save as new preset, Discard changes, Default, the
+    unsaved question, "Preset active" and the colours of an edit and of
+    a preset count every button.
+  - **Unsaved bindings** (`ui::screens::pad_unsaved`). The bindings are
+    unsaved (`ViewModel::pad_unsaved`) while they match no preset and
+    differ from what they were when the controller menu opened, or when
+    a preset was last saved or applied (the game notes those:
+    `pad.preset_snapshot`). One box asks about them everywhere, the
+    save box (`pad_save_as`), titled "Save your changes?". It lists the
+    four slots in order, an empty one as "Custom #3 (empty)", then one
+    row that saves nothing, and Cancel under the list. An empty slot
+    takes the bindings at once (`pad.preset_save`). A saved preset asks
+    "Overwrite Custom #2?" first and, on Yes, replaces that preset
+    alone. Cancel stays where the box was opened. The cursor starts on
+    the first empty slot. With no slot empty it starts on the row that
+    saves nothing, so a quick press never replaces a preset. The box
+    opens when the menu is left with unsaved bindings: by Back (or the
+    pad's Menu) on any tab (on the Bindings tab once nothing changed
+    live on its list). Its next row is then
+    "Use without saving as preset", which closes the menu with the
+    bindings as they are, and the Layout tab shows them as its modified
+    page. Opened by Back it has one more row, "Discard changes", which
+    puts back the bindings the menu opened with, or last saved or
+    applied (`pad.preset_restore`), and closes the menu. The pad and the
+    arrow keys go round the box: Down on Cancel goes to the first slot
+    and Up on the first slot to Cancel. A question with two answers
+    (Yes and No: Overwrite, Discard, Restore, Default, Quit) stops at its ends instead, so
+    the lit answer is never in doubt. The pad's X does nothing on the box and
+    on its questions, whose hint bar names A alone. The preset the bindings come from
+    is kept in the settings (`pad_base`, written only when it changes),
+    so bindings changed from LT Block are still "LT
+    Block (modified)" after a restart. A file from before it was kept shows
+    them as "Default (modified)". It opens when a preset is
+    applied over bindings that match none, with "Discard and apply" as
+    its last row, and a save there is followed by the apply. It opens
+    with the slots alone from the modified page's Save button and
+    before an edit on another page's drawing. Switching tabs and
+    stepping between the Layout tab's pages ask nothing.
+  - **Settings** (`options_controller`) is the controller's options page
+    as it was (`ui::screens::options`): look speed, hold time, dead zone,
+    vibration and the rest, with the tabs added over them. Its box holds,
+    from the top: Look Speed, ADS Look Speed, Look Curve, Stick Dead Zone,
+    the four check boxes two to a row (Toggle crouch and Invert look, then
+    Vibration and Aim assist), Hold Time, the "Controller type" row, and
+    last Input Device (`input.devices`: Automatic, Controller Only, or
+    Keyboard and Mouse Only, `game::input_devices`). The box reaches down
+    to Aim Assist Tuning, which alone stands under it. Hold Time, the
+    controller type and Input Device stand at the box's foot,
+    and the two check-box rows are spread over the room between Stick Dead
+    Zone and Hold Time. A check box's words stand right of its mark. The
+    two columns are halves where every check box's words fit in their
+    half. Where they do not (at 800x600, "Toggle crouch"), the left column
+    is just as wide as its words need, measured in the font as drawn, and
+    the right column takes the rest; both rows split alike, so the marks
+    line up (`options::split_pairs`, again at every new window size). The
+    help's box runs down beside the box, as low as Aim Assist Tuning. Its
+    last line, faded as secondary words are, always reads "Changes take
+    effect immediately." (on two lines where the box is narrow, as at
+    800x600); the help's words end above it and scroll where they are
+    longer. Left and Right move between the two check boxes of a row, and
+    Up and Down from row to row (the focus goes to the nearest control that
+    way, but Down from Stick Dead Zone and Up from Hold Time go to the left
+    check box of the nearest row). The focus starts on Look Speed. The
+    "Controller type" row (`pad.kind`) is a stepped button
+    with minus and plus arrows, as ADS Look Speed and Hold Time are: Left
+    and Right (or a click on an arrow) step it back and on, stopping at the
+    ends, and a press steps it on and wraps. It steps
+    through Automatic (the default, and a file without the setting), Xbox,
+    PlayStation 5, PlayStation 4, Steam Deck, Steam Controller and
+    Nintendo Pro Controller. Automatic follows the pad in use, by its
+    maker's and model's ids (`game::pad::PadKind::of`), and shows Xbox's
+    where it cannot tell. Steam Input's virtual pad (Valve's 0x11ff) is
+    first what Steam Input says is behind it, where Steam is running and
+    lists one kind of controller (`game::pad::SteamPads`, asked by
+    `steam_join`); without Steam it is as before. Its row names the pad it found ("Controller
+    type: Automatic (PlayStation 5)" reads "Controller type: PlayStation
+    5 (automatic)"), in the same shorter words as the Layout tab's hint
+    where the row is too narrow for them (`options::pad_type_shorter`;
+    "Steam Controller (auto)" at 800x600). Any other type names every button prompt in the game
+    as that pad's and draws its controller on the Layout tab, at once. It
+    never changes a binding: the bindings are by a button's place, so the
+    bottom face button jumps on every pad, named B on Nintendo's.
+
+    As a trial (`options::DEVICE_ROW_PAIRED`, on), the controller type and
+    Input Device share one row at the box's foot, half of it each with the
+    check boxes' gap between them, so the check-box rows get the row
+    freed (`options::pair_device_row`). There the type has no arrows:
+    Left and Right go between the two, Up to Hold Time and Down to Aim
+    Assist Tuning, and a press (or a click) steps the type on and wraps.
+    Both show their words on one line, the longest that fits
+    (`options::pad_type_paired`, `input_paired`): "Controller: Xbox
+    (automatic)" and "Input: Automatic" where there is room, "Xbox
+    (automatic)" where less, and at 800x600 "Auto: Xbox",
+    "PS5", "Deck", "Steam Pad" or "Switch Pro" beside "Input: Auto",
+    "Pad only" or "Keys/mouse". The const off puts them back on a row
+    each, as above. The help scrolls by whole lines, so no line is cut
+    through over "Changes take effect immediately." at any size.
+
+  The probes `pad_menu`, `pad_presets_screen`, `pad_presets_callouts`,
+  `pad_presets_custom`, `pad_presets_edit`, `pad_unsaved`, `pad_save_box`,
+  `pad_modified_page`, `pad_modified_save`, `pad_modified_revert`,
+  `pad_modified_apply`, `pad_layout_shows_list`, `pad_picker_headings`,
+  `pad_diagram_plan`, `pad_discard_changes`, `pad_save_box_round`,
+  `pad_pending_edits`, `pad_pending_asks`, `pad_unapplied`,
+  `pad_preset_colours`, `pad_picker_rows`, `question_box_bar`,
+  `pad_settings_fit`, `pad_settings_moves`, `pad_settings_help_lines`,
+  `pad_settings_device_row`, `pad_show_links`, `menu_tabs_remembered`,
+  `pad_bindings_save`, `pad_y_hold_layout`, `pad_y_hold_bindings`, the
+  `pad_sections_*` probes (the section filter, its pager and its lit
+  heading, the dropdown opening lit on its section with no bar, and the
+  picker keeping the page's preset), `pad_hold_covered_*`, `keys_mouse_sensitivity_read`, `pad_sections_click_outside`,
+  `pad_sections_open_hints`, `pad_sections_y_from_page`, `pad_picker_rule`,
+  `pad_hold_hinted`, `pad_hover_hidden`, `pad_hold_end_told_*`,
+  `pad_tabs_connected_*`, `pad_save_flow_*`, `pad_save_notes`,
+  `pad_alt_preset`, `pad_matches_shorter` and `pad_pager_pressed_*` (`kjk gui probes`), and `rumble menu hold`, `rumble menu hold pulses at its end alone`,
+  `rumble menu save pulses the pad that saved`, `controller saves as new, applied and kept`,
+  `layout 20 keeps a removed preset as a saved one`, `LT Block blocks, kata and perfect block`, `presets drawn`, `custom controller presets`,
+  `controller preset edits`, `controller edits wait for Save`, "the preset the bindings
+  come from is kept" and "menu tabs remembered across a reload" (`kjk sim
+  probes`)
+  check all of this.
 - The Interface page (`options_interface`) is kjk's own. KOTOR 2 has no
   such page. The graphics page opens it from the unused force speed box,
   drawn as a button (or added one row below the grass box when a
@@ -1465,9 +2593,83 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   `ui::screens::hud`). The HUD draws the action bar of the character the
   player controls where KOTOR draws its action columns. It shows six slots
   while the keys play, and the slots after the sixth up to the last one
-  that holds something (the bar has ten). It shows four while a pad plays. Each slot shows the icon
+  that holds something (the bar has ten). While a pad plays it shows the
+  slots the pad's bindings reach (`pad::PadMap::reaches`,
+  `BarSlot::unreached`), slots 1 to 8 by default: slots 1 to 4, the main
+  set, in a cross like the face buttons, and 5 to 8, the second set, in a
+  cross `SMALL_SET` (0.55) the size at its bottom right, their bottoms
+  level (`screens::hud::two_sets`). A slot 9 or 10 bound to a pad
+  button stands after them, as small; with Second set unbound, 5 to 8
+  are left out. With the chord modifier unbound, the slots whose chords
+  are on it (1 to 4, and 5 to 8 through Second set's, where Second set is
+  bound) stay, as a modifier bound again will reach them, with no button
+  and no tag, as none fires them yet; the action bar setup page shows
+  them the same. Probe `the chord modifier unbound leaves its slots
+  shown`. What a slot left out holds is kept. Each slot of the two
+  sets shows its face button alone, and each set one tag of the buttons
+  its slots share, centred over its cross: LB by slots 1 to 4, LB + RB by
+  5 to 8, as bound (`hud::set_tags`, `action_bar::heads_of`); the tag
+  goes round and grows and shrinks with its set through the swap, never
+  under `SET_TAG_LEAST`. A slot's key that fires what it holds (a
+  medpac's, a mine's) is drawn as ever. This is the look chosen; one switch,
+  `hud::HUD_BADGES`, keeps the other: `PerSlot` draws each slot's whole
+  chord instead. At rest each set's tag and face buttons are drawn
+  a little faint (`LIT_REST`, 70%); while the chord modifier is held the
+  main set's rise to full and a little larger (`LIT_SCALE`, 1.08,
+  centred), and while Second set is held the second set's instead
+  (`HudView::set_lit`, over `SET_LIT_MS`, 80 ms). The slots' pictures and
+  frames are never faded. The small set (5 to 8 at rest, 1 to 4
+  swapped) shows no buttons on its slots, neither face buttons nor an
+  item's fire button: its tag alone tells how to reach it. Each set's
+  fade out as it shrinks and in as it grows, with the swap's progress
+  (`HudView::set_swap`), so a swap turned back turns them back too
+  (`hud::SMALL_SET_GLYPHS`, false; true shows them on both). The small
+  set's slot frames are dimmer too, at 45% of the large set's opacity
+  (`hud::SMALL_SET_RIM`, 1.0 turns it off, `Look::rim`), their pictures
+  as bright as ever; through the swap each set's frames follow its
+  progress, the growing set's brightening and the shrinking set's
+  dimming, and turn back with it. Slots 9 and 10, always small and never
+  swapped, are always as dim; the keys keep every frame. Probe `the small
+  set's frames are dimmer and follow the swap, and slots 9 and 10 are as
+  dim`. A small slot's picture (the small set's, and slots 9 and 10's) is
+  scaled about its middle to stand at least `hud::SMALL_ART_MARGIN` (3
+  layout pixels) inside its frame (`hud::fit_inside`), since the frame's
+  edge keeps its thickness as the slot shrinks and art drawn to its
+  picture's sides (Force Pull's arrow) crossed it; through the swap the
+  margin grows with the shrinking, so a large slot's picture is as ever.
+  Probe `a small slot's picture is scaled to stand inside its frame`.
+  Slots 9 and 10 belong to no set, so on a controller each has its whole
+  chord (as "[LB][RS]") over it instead of in it (`hud::extra_tags`), as
+  tall as the set tags at their least (`SET_TAG_LEAST`), centred over the
+  slot and reaching past its sides; one that would cover a set's slot
+  moves right of it, and one that would touch the one before it stands a
+  row higher (`EXTRA_ROWS`, then to the right). With the chord modifier
+  held, a slot of the main set lights only where its own chord is on the
+  modifier (one bound apart, on LT or alone, stays at rest), and so does
+  the main set's tag and a tag of slot 9 or 10, also with the main set's
+  slots bound apart (`hud::slot_lit`, `hud::extra_tag_lit`). Probe
+  `hud_bound_apart_lit`. "On the modifier" is wherever the chord
+  modifier is bound (`hud::modifier_name`): moved to LT, LT held lights
+  the main set ("LT + A"), and a chord on LB no longer does (probe
+  `pad_hud_lit_moved_modifier`). A
+  trial behind one switch, `hud::HUD_CHORD_LIT`.
+  Second set's chord
+  (LB with RB held by default, `Action::SecondSet`, `pad::SECOND_SET`)
+  held, A, B, X and Y use slots 5 to 8 at once, on their press. LB with
+  RB let go within the Hold Time with no face button is Next feat; held
+  longer with none, letting go does nothing; once a slot is used, letting
+  go never changes the feat. RB pressed first, then LB within the Hold
+  Time, is the same chord; LB pressed after that (the wheel open) is not.
+  Probe `LB with RB: Next feat on a tap, slots 5 to 8 held` drives each
+  case at the default, shortest and longest Hold Time. Once Second set has
+  been held for the Hold Time, the two sets go round each other on an orbit
+  and change places and sizes (`SET_SWAP_MS`, 220 ms, eased in and out,
+  `eased`); letting go swaps them back, and a swap turned back part way
+  goes back from where it stands. Play never waits for it: the slots act
+  on the press. There is no reduced motion setting for it to cross-fade
+  under. Each slot shows the icon
   of the power, feat attack, item or mode in it, and its key or chord (`Action bar slot 1` to `10` in the
-  key map; 1 to 9 and 0, and LB with A, B, X or Y on a pad). An item kind's slot
+  key map; 1 to 9 and 0, and LB with A, B, X or Y, and LB + RB with them, on a pad). An item kind's slot
   also shows the uses left of the item it uses now. A slot the character
   cannot use now is drawn grey and at 45% opacity: too few Force points, no
   item of that kind left, or a feat attack the weapon in hand cannot make.
@@ -1487,7 +2689,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   (`sim::combat::forms`, `docs/COMBAT.md`). [verify] KOTOR 2 keeps its
   stance column fixed on the HUD.
 - The feat attack in use shows only on a bar slot that holds it. The
-  next-feat key (T, the D-pad's up on a pad, `Next feat attack` in
+  next-feat key (T, LB with RB tapped on a pad, `Next feat attack` in
   the key map) moves on the feat attack the weapon in hand makes
   (`Action::NextFeat`, wire 57; `game::feat_view`), and a label over that
   slot names it. With no feat attack on the bar, the HUD shows no sign of
@@ -1497,8 +2699,12 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   a slot that holds an item kind and turn the mouse wheel to move through
   the items of that kind the character carries (`Action::PickItem`, wire
   58). On a pad, hold the slot's chord and press the D-pad's left or right.
-  A label over the slot names each item with its uses left. Letting go
-  after moving uses nothing. A kind is used on the press when the
+  A label over the slot names each item with its uses left, counted as
+  they are now, so it counts down as one is used while it shows. On a
+  pad, where the slots stand in crosses, the label stands over the cross
+  the slot is in and its tag (over the large set, which Second set held
+  swaps to slots 5 to 8), centred on the slot, so it covers no slot
+  (`hud::label_spot`). Letting go after moving uses nothing. A kind is used on the press when the
   character carries one item of the kind, and on the let-go when it
   carries more.
 - Readied grenades (`sim::world::movement::ready_grenades`,
@@ -1520,8 +2726,123 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   of putting it away but the holster key, a going down and a change of
   leader, the character draws the weapon again if readying holstered it
   (`Pack::redraw`).
+- Block on a pad (LB by default, the chord modifier alone) stays held
+  through every LB chord: a bar slot, Switch weapons, Solo, Form,
+  Free look, the saber style, Quick save, Ready, the kick, the
+  feat attack, a call's answers and a mod's chords (`pad::Pressed`): only
+  letting go of LB ends it. What the chord makes the
+  character do that cannot be done while blocking takes the guard down only
+  while it plays: a power whose cast puts the hand out, a kick, a swap to a
+  blaster (which blocks nothing); the character blocks again on the first
+  tick after, while LB is still held, with no new press. The keyboard's
+  Block (the right mouse button by default) has no chords and never
+  dropped this way.
+- Free look (`Action::Orbit`, `orbit`) is named so everywhere: "Free look
+  (hold)" on the Bindings lists, "Free look" on the Layout callouts
+  ("With LB, hold: Free look"). The keys keep the old second key for it
+  (`Action::FreeLook`, `free_look`), as a key binds one action alone,
+  named "Free look (second key)" so that no list has two rows called
+  Free look; an older file's `key.free_look` loads as before. The
+  controller has no such row (`PAD_UNSHOWN`): an older file's
+  `pad.free_look` (and a saved preset's) loads as one more of Free
+  look's buttons, within the three a binding has, and leaves the file
+  (`settings::pad_unshown`). Probe `Free look's old second key on the
+  controller`.
+- Following while watching on a pad (`pad::SPECTATING_ONLY`): while the
+  seat watches (its own body down or none, `dialogue_view::Watching`),
+  the D-pad's right follows the next party member (Follow, "Follow the
+  next (watching)") and its left the previous one (Follow previous,
+  `follow_previous`, "Follow the previous (watching)", no key by default),
+  wrapping round (`play_view::follow_keys`). They share those buttons with
+  Swap to next and previous interaction (`settings::SHARES`: no clash, no
+  question when one is bound there), which act only while the seat plays a
+  body; the two of a pair never both act, on a pad or the keys. Follow has
+  no LB chord any more. The Layout tab's callouts add a line after the
+  power wheel's, in the chord modifier's faint words' colour as the "With
+  LB:" lines are, not the wheel's lavender (`pad_diagram::SPECTATING`,
+  `laid`): "While spectating: Follow next" on the D-pad's right and
+  "While spectating: Follow previous" on its left
+  (`key_mapping::SPECTATING_WORDS`, `pad_presets::spectating_lines`;
+  "Spectating:" where the drawing shortens its words), and their Tap rows
+  name the interaction swaps alone. Probe `the spectating lines are faint,
+  not the wheel's colour`. Probe `D-pad left and right follow while spectating`.
+  While the seat watches, a line at the bottom of the screen teaches it
+  (`ViewModel::follow_prompt`, `play_view::follow_prompt`,
+  `Painter::follow_prompt`, drawn by `hud_layer` with its middle 80% of
+  the way down, `FOLLOW_DOWN`, over the HUD's bottom row and on a dark
+  plate): "[D-pad left]  Following: <name>  [D-pad right]", the buttons
+  as the pictures of the pad's kind (the hint bar's, `icons::pad_texture`),
+  wherever Follow previous and Follow are bound (a hold with "(hold)"
+  after its pictures, as the other prompts name one; probe `the follow
+  line names a hold`),
+  and with the keys playing their keys' names; a side bound to nothing
+  on that device is left out. A press lights its side for a moment, as
+  the controller menu's pagers do (`section_filter::PRESS_SECONDS`): its
+  pictures pop larger and are tinted toward the highlight colour on a
+  glow of it (`paint::FOLLOW_GLOW`, `FOLLOW_TINT`); a key's name is lit.
+  It never shows while the seat plays a body or a screen is open. Probe
+  `the follow line while spectating`.
+- A button with a tap and a hold (Select: Equipment, held the Map; RB:
+  Kick, held the power wheel; Use with Security offered) taps when let go
+  before the Hold Time and holds once held for it. Let go on the very
+  frame the Hold Time is reached, it taps, as the menus take such a
+  press (`Pressed::press`, `Down::crossed`): the hold never acted, as
+  the button is up.
+- On a screen the pad's Menu presses its OK, Done or Accept (`Screen::accept`,
+  `ACCEPTS`; the hint bar names it), so on a question it answers as OK
+  does: Swap on the Swap or Replace question. The one exception is the
+  in-game menu's "Do you really want to quit?" (`options_in_game::Quit`):
+  there Menu cancels, as Back does, and its hint says Cancel, so a press
+  of Menu never quits the game. Probe `pad_quit_menu_cancels`.
+- Quick load on a pad is a long hold (`pad::LONG_HOLD`): LB with Start
+  held for 1.5 s by default (`pad::LONG_HOLD_MS`, one constant, apart from
+  the Hold Time), beside Quick save's tap on LB with Start. Any chord
+  Quick load is given is a hold (`PadMap::long_held`; the key entry binds
+  it as one however briefly the button is held, and the Layout tab's
+  picker offers it only on a hold's row). A tap shorter than the Hold Time
+  quick saves as Start is let go; held past the Hold Time, a ring fills
+  round Start's picture on a dark plate under the middle of the screen
+  (60% down the HUD, `hud_layer::LONG_HOLD_DOWN`), LB's picture before it
+  and "Quick load" after (`ui::vm::LongHoldView`, `Painter::long_hold`,
+  the ring of the controller menu's hold of Y, `paint::ring`), from empty
+  at the Hold Time to full at 1.5 s; Quick load then acts once and the
+  ring goes. With no quick save yet, a quick load (the hold, or the
+  key) says "There is no quick save yet." on screen, where "Game saved"
+  and a refused quick save show, and in the feedback log
+  (`save_view::no_quick_save`; probe `a quick load with no quick save
+  says so on screen`). Let go sooner, nothing happens: no save, no load, and the
+  ring goes at once. With Vibration on the pad holding rumbles while the
+  ring fills, rising as the menu's hold of Y does (`pad::hold_rumble`),
+  stops at once when let go, and pulses once as Quick load acts (the
+  same pulse as the menu's hold of Y and its save)
+  (`pad::long_hold_rumble`); with Vibration off it never rumbles. The
+  Bindings list says "With LB, hold (long):" before Start's picture on
+  Quick load's row, and the Layout tab's callout on Start "With LB: Quick
+  save" and "With LB, hold (long): Quick load"
+  (`key_mapping::LONG_HOLD`, `long_words`). The questions' result lines
+  name it so too: "Quick load moves to RB (long hold)." (probe
+  `pad_quick_load_long_words`). The keyboard's Quick load is
+  a key press as before. Probes `long hold: Quick load on LB with
+  Start`, `long hold rumble`, `long hold names`.
+- The power wheel opening ticks the pad lightly (`pad::WHEEL_OPENED`: the
+  weak motor alone at 0.15 for 40 ms, gentler than a cast's and a save's
+  pulse), once, the frame it opens, any way it opens, on the pad whose
+  button went down last (else every pad, `pad::felt_by`), with Vibration
+  on and a pad in play;
+  stepping through it and closing it have none (`pad::wheel_tick`). Probe
+  `the power wheel ticks as it opens`.
 - The power wheel (`game::wheel_view`, `ui::screens::wheel`). Holding
-  `Power wheel` (F, RB on a pad) opens one ring of everything
+  `Power wheel` (F, RB held on a pad: a click of RB kicks; the pad's hold
+  also works with LB held, through the block, while no chord binds LB with
+  that button held, and the block stays up: `pad::THROUGH_BLOCK`; Kick on
+  a button clicked alone, as RB is by default, comes through the same way; so
+  do Lock on and Swap to previous and next
+  interaction, on their buttons alone, clicked or held, the block kept up,
+  where LB with that button does nothing else, a mod's action included (Leave a conversation and
+  a join request's answers, which act only for a moment, do not count, but while a join request asks
+  its answers' chords, Ready's and Quick save's, win there: `pad::MOMENT_ONLY`) (by default the kick on RB,
+  Lock on on the right stick's click and the D-pad's left and right do); the controller's Layout panel shows them
+  faintly on that row) opens one ring of everything
   the character can use that is not on its bar and not hidden
   (`bar::wheel`). An item kind stays on the wheel while the
   character carries any item of that kind, even when the kind is on the
@@ -1548,11 +2869,61 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   another kind sends `Action::PickMine`, waits for the snapshot to show the
   choice, and then lays that kind. The mines slot on the bar and the next
   lay keep the chosen kind until the party has none of it left. The mouse
-  wheel, or LB on a pad, steps through the arc. The ring shows up to
+  wheel, or Previous power and Next power on a pad (the D-pad's up and
+  LB, and its down and LT, by default, `pad::WHEEL_ONLY`, `pad::PAD_MORE`),
+  steps through the arc. Next power steps clockwise, round the ring as
+  through an arc. Where the ring shows every entry (28 or fewer) and the
+  highlighted entry has no arc, the steps move the highlight round the
+  ring, from the top where none is highlighted, and put the pointer on
+  the entry stepped to, so that it stays highlighted until the mouse or
+  the stick moves (`Wheel::steer`). Each step that lands on another
+  power ticks the pad that stepped (`pad::WHEEL_STEPPED`: the weak motor
+  at 0.075 for 0.02 s, at most one each 60 ms, `WHEEL_STEP_EVERY`, and
+  none for a step that changes nothing). LB in the open wheel steps back
+  and does not block, and LT steps on and makes no alternate attack (in
+  LT Block, where LT blocks, it still steps in the wheel). LB pressed
+  within the Hold Time after RB is no step: it is the action bar's
+  second set (below). While a pad
+  plays and the arc shows two or more items, the buttons that step it
+  stand beyond its ends (`screens::wheel::arc_ends`): Next power's past
+  its clockwise end, the way it steps, and Previous power's past the
+  other, each upright in the pad's own glyphs, with a narrow arrow (KOTOR's
+  action arrow) between it and the end item pointing along the arc the
+  way those buttons step. They follow the bindings as they change: a
+  chord shows both its buttons, a held chord says "Hold" under them, and
+  an end whose action is unbound shows nothing. The keys show none. The ring
+  shows up to
   28 entries at once (`RING_SHOWN`) and grows with the number of entries.
   When the character has more than 28 entries, each notch of the mouse
-  wheel turns the ring by one entry. On a pad, each press of LB turns it on
-  by one entry, and no button turns it back. The ring turns only while the
+  wheel turns the ring by one entry. On a pad, each press of Next power
+  turns it on by one entry and each press of Previous power turns it back.
+  On a pad the target's interaction is swapped in the open wheel by
+  Previous interaction (wheel) and Next interaction (wheel), the D-pad's
+  left and right by default, which do what Swap to previous and next
+  interaction do outside it (step the interaction, or switch the lock).
+  Next character (wheel), Y by default (callout "In power wheel: Next
+  character"), leads through the next party member who can act, as
+  Switch leader does outside it (`leader_view`; the same one it picks,
+  skipping the dead and those another seat plays), and the wheel stays
+  open, now on their powers, with the one they last used from it
+  highlighted (the pointer on it, as a step puts it) or none where they
+  used none yet, and the pad ticks as for a step (`Wheel::led`, `last`).
+  The game takes the lead a few frames later; within a second
+  (`wheel_view::LED_WAIT`) the change keeps the wheel open, and any other
+  change of the body played (a click on a portrait, a death) closes it as
+  before. It needs no change in the game's rules: it sends the lead Switch
+  leader sends. Probes `next character keeps the wheel open on their
+  powers`, `Y in the open wheel leads through the next character`.
+  The pad's own Swap to previous and next interaction do nothing while
+  the wheel is open, wherever they are bound; the keys' do. The five act
+  only while the wheel is open. There a press of a button one of them is
+  bound to (with its modifier held, for a chord) does nothing else until
+  it is let go, so the D-pad's up and down choose no feat and change no
+  saber style then. Outside the wheel they do nothing, and the D-pad does
+  what it does anywhere. LB pressed in the open wheel blocks, as
+  anywhere, unless one of them is bound to LB alone: then it acts there
+  and does not block. The wheel's arrows
+  show Previous and Next power's buttons beside them while a pad plays. The ring turns only while the
   highlighted entry has no arc of two or more items, because the same
   steps move through an arc. In a
   session that was started with one player seat, the host's clock runs at
@@ -1567,7 +2938,11 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
   with `ui key up aim` and `ui key up attack`. They hold the movement keys
   with `ui key hold forward`, `backward`, `left` and `right`, and let them
-  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
+  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. A
+  headless run plays a pad through bevy's own gamepad input with `ui
+  padbutton hold|up|tap BUTTON` (`RB`, `LB`, `A`, `RS`, or a settings name
+  such as `DPadLeft`; a tap is let go the next frame) and `ui padstick
+  left|right X Y`, so play reads its chords as a real pad's. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that
@@ -1591,7 +2966,16 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   slot. A right click on a power hides it from the wheel or shows it again.
   With the pointer over an icon, a slot's key puts the icon in that slot.
   On a pad, A on an icon and then A on a slot puts it there, X on a slot
-  empties it, and Y hides or shows a power. On this page grey means only
+  empties it, and Y hides or shows a power. While a pad plays the page
+  shows the slots it reaches, as the HUD does, but slots 5 to 8 as large
+  as slots 1 to 4 (`setup_sets`): two crosses side by side (the HUD's
+  smaller second set, and its swap, are the HUD's alone). Each cross
+  stands under a tag of the pad's own buttons for its chord, as the HUD's
+  (`hud::HudBadges::SetTag`): "[LB]" and "[LB][RB]" as bound, with no
+  words, centred over it (`group_heads`), and each slot shows its face
+  button alone; a set the pad does not reach is left out with its tag.
+  One switch, `action_bar::SETUP_GROUPS`, keeps the other look: `Plain`
+  leaves the tags out and draws each slot's whole chord. The keyboard shows all ten. On this page grey means only
   that a power is hidden from the wheel. A party member another player
   controls gets no edits from this page. `ui down X Y`, `ui drag X Y` and
   `ui up X Y` drive a drag headless.
@@ -1789,8 +3173,8 @@ draw a save's screenshot through the assets, by the name
 once no save screen is open.
 
 **The pad's keyboard** (`ui::keyboard`) stands under the save rename
-box, the save name box and character creation's name box while a pad
-plays. Its keys are copies of the box's OK button, so they have the
+box, the save name box, character creation's name box and the box that
+renames a controller preset while a pad plays. Its keys are copies of the box's OK button, so they have the
 skin's frames, corners, font and colours, and the stack's sounds. Four
 rows of ten keys hold the digits, the letters and the marks ' , . and -.
 The row under them holds Caps, Space, Delete and Done. Caps makes the
@@ -1949,7 +3333,8 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   beneath (Open 365, Use 366, Dialog 371, Security 255). The mouse wheel
   chooses, and so do the keymapping menu's Swap to previous interaction
   and Swap to next interaction (by default the comma and the period, and
-  on a pad the D-pad's left and right), on every object alike (a mine's
+  on a pad the D-pad's left and right, by Previous and Next interaction
+  (wheel) while the power wheel is open), on every object alike (a mine's
   Disarm and Recover too). Past the first or the last interaction, they step on to
   the next object along (a target with no interactions, such as an enemy,
   steps straight on), left to right as the view sees them, within

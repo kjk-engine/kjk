@@ -1,5 +1,5 @@
-//! The options pages (`optionsmain`, `optgameplay`, `optmouse`,
-//! `optsound`, `optfeedback`), each a
+//! The options pages (`optionsmain`, `optgameplay`, `optsound`,
+//! `optfeedback`), each a
 //! table of what its controls do: a check box, slider or stepped button
 //! bound to a setting, a button that opens another page, or greyed where
 //! the game has nothing behind it yet. A page can also be a
@@ -337,6 +337,14 @@ pub struct Page {
     /// The part of that row the pointer was last on: its minus arrow
     /// (`paint::ROW_MINUS`), its plus arrow, or the rest of it.
     part: usize,
+    /// Whether this is the controller menu's Settings tab while the
+    /// controller's bindings are unsaved, as of this frame's view: leaving
+    /// asks first whether to save them (`pad_unsaved`).
+    pad_unsaved: bool,
+    /// What leaving the controller menu from its Settings tab asks about
+    /// the Layout tab's edits once the bindings are saved
+    /// (`pad_unsaved::leaving`), as of this frame's view.
+    pad_ask: Option<Intent>,
 }
 
 use Help::{Ours, Told};
@@ -700,6 +708,35 @@ const ADS_SPEEDS: &[(&str, &str)] = &[
     ("1.5", "ADS Look Speed: 150%"),
 ];
 
+/// The setting of how long (ms) a controller button must be held for its
+/// hold binding to act (`game::pad::PadMap::hold_ms`): 25 to 500, 200 by
+/// default.
+pub const HOLD_TIME: &str = "pad.hold_ms";
+
+/// The hold times offered (`HOLD_TIME`), 25 ms to 500 ms in steps of 25 ms.
+const HOLD_TIMES: &[(&str, &str)] = &[
+    ("25", "Hold Time: 25 ms"),
+    ("50", "Hold Time: 50 ms"),
+    ("75", "Hold Time: 75 ms"),
+    ("100", "Hold Time: 100 ms"),
+    ("125", "Hold Time: 125 ms"),
+    ("150", "Hold Time: 150 ms"),
+    ("175", "Hold Time: 175 ms"),
+    ("200", "Hold Time: 200 ms"),
+    ("225", "Hold Time: 225 ms"),
+    ("250", "Hold Time: 250 ms"),
+    ("275", "Hold Time: 275 ms"),
+    ("300", "Hold Time: 300 ms"),
+    ("325", "Hold Time: 325 ms"),
+    ("350", "Hold Time: 350 ms"),
+    ("375", "Hold Time: 375 ms"),
+    ("400", "Hold Time: 400 ms"),
+    ("425", "Hold Time: 425 ms"),
+    ("450", "Hold Time: 450 ms"),
+    ("475", "Hold Time: 475 ms"),
+    ("500", "Hold Time: 500 ms"),
+];
+
 /// The setting of the controller's look curve (`game::pad::LookCurve`):
 /// `linear`, `nonlinear` (the default) or `exponential`.
 pub const LOOK_CURVE: &str = "pad.curve";
@@ -711,6 +748,141 @@ const LOOK_CURVES: &[(&str, &str)] = &[
     ("exponential", strings::LOOK_CURVE_EXPONENTIAL),
 ];
 
+/// The setting of the controller type (`game::pad::PadFeel::kind`): which
+/// controller's buttons every prompt shows and the Layout page draws.
+/// `auto` (the default, and a file without it) follows the pad in use, and
+/// shows Xbox's where the pad says nothing of itself.
+pub const PAD_TYPE: &str = "pad.kind";
+pub const PAD_TYPE_AUTO: &str = "auto";
+
+/// The controller types the Settings tab steps through, in order, each
+/// with its setting's value, its kind's key (`icons::Kind::key`) and its
+/// name. Automatic comes first; the Layout page's Select steps through the
+/// rest (`next_pad_type`).
+pub const PAD_TYPES: [(&str, &str, &str); 7] = [
+    (PAD_TYPE_AUTO, "", "Automatic"),
+    ("xbox", "xbox", "Xbox"),
+    ("ps5", "playstation", "PlayStation 5"),
+    ("ps4", "ps4", "PlayStation 4"),
+    ("deck", "deck", "Steam Deck"),
+    ("steam", "steam", "Steam Controller"),
+    ("nintendo", "nintendo", "Nintendo Pro Controller"),
+];
+
+/// The Settings tab's controller type row: a copy of the dead zone's, with
+/// its minus and plus arrows, the last row of the page's box.
+pub const PAD_TYPE_BUTTON: &str = "BTN_PADTYPE";
+
+/// The controller type's choices as its `Dial` steps them (its words come
+/// from `pad_type_words`).
+const PAD_TYPE_CHOICES: [(&str, &str); 7] = [
+    (PAD_TYPES[0].0, PAD_TYPES[0].2),
+    (PAD_TYPES[1].0, PAD_TYPES[1].2),
+    (PAD_TYPES[2].0, PAD_TYPES[2].2),
+    (PAD_TYPES[3].0, PAD_TYPES[3].2),
+    (PAD_TYPES[4].0, PAD_TYPES[4].2),
+    (PAD_TYPES[5].0, PAD_TYPES[5].2),
+    (PAD_TYPES[6].0, PAD_TYPES[6].2),
+];
+
+/// What the controller type's row and the Layout page's prompt start with.
+pub const PAD_TYPE_WORDS: &str = "Controller type";
+
+/// The name of the controller of the kind `key` (`icons::Kind::key`),
+/// Xbox's for a key that is none.
+pub fn pad_type_name(key: &str) -> &'static str {
+    PAD_TYPES
+        .iter()
+        .skip(1)
+        .find(|(_, kind, _)| *kind == key)
+        .map_or("Xbox", |(.., name)| *name)
+}
+
+/// The controller type setting's place in `PAD_TYPES`: Automatic's for
+/// none, or for a value that is no type's.
+pub fn pad_type_at(vm: &ViewModel) -> usize {
+    let value = vm
+        .settings
+        .get(PAD_TYPE)
+        .map_or(PAD_TYPE_AUTO, String::as_str);
+    PAD_TYPES
+        .iter()
+        .position(|(setting, ..)| *setting == value)
+        .unwrap_or(0)
+}
+
+/// The controller type as its row and the Layout page name it: the type
+/// chosen, or on Automatic the kind of the pad in use and "(automatic)"
+/// (`ViewModel::pad_detected`).
+pub fn pad_type_words(vm: &ViewModel) -> String {
+    match pad_type_at(vm) {
+        0 => format!(
+            "{PAD_TYPE_WORDS}: {} (automatic)",
+            pad_type_name(&vm.pad_detected)
+        ),
+        at => format!("{PAD_TYPE_WORDS}: {}", PAD_TYPES[at].2),
+    }
+}
+
+/// The shorter name of each controller type, by its kind's key, for where
+/// the longer does not fit (`pad_type_shorter`). A type not here keeps its
+/// name.
+const PAD_TYPE_SHORT: [(&str, &str); 3] = [
+    ("playstation", "PS5"),
+    ("ps4", "PS4"),
+    ("nintendo", "Nintendo Pro"),
+];
+
+/// `pad_type_words` in shorter words, longest first, for a row or a hint
+/// too narrow for them (`ControlState::shorter`, `Hint::shorter`): "(auto)"
+/// for "(automatic)", then the type's shorter name, then "Type" for
+/// "Controller type", and last the type alone.
+pub fn pad_type_shorter(vm: &ViewModel) -> Vec<Vec<u8>> {
+    let at = pad_type_at(vm);
+    let key = match at {
+        0 => vm.pad_detected.as_str(),
+        at => PAD_TYPES[at].1,
+    };
+    let name = pad_type_name(key);
+    let short = (PAD_TYPE_SHORT.iter())
+        .find(|(kind, _)| *kind == key)
+        .map_or(name, |(_, short)| *short);
+    let auto = if at == 0 { " (auto)" } else { "" };
+    let mut forms: Vec<String> = vec![
+        format!("{PAD_TYPE_WORDS}: {name}{auto}"),
+        format!("{PAD_TYPE_WORDS}: {short}{auto}"),
+        format!("Type: {short}{auto}"),
+        format!("{short}{auto}"),
+    ];
+    let tiny = (PAD_TYPE_TINY.iter())
+        .find(|(kind, _)| *kind == key)
+        .map_or(short, |(_, tiny)| *tiny);
+    forms.push(if at == 0 {
+        format!("Auto: {tiny}")
+    } else {
+        tiny.to_string()
+    });
+    let full = pad_type_words(vm);
+    forms.dedup();
+    forms.retain(|form| *form != full);
+    forms.iter().map(|form| strings::bytes(form)).collect()
+}
+
+/// The controller type setting's value the Layout page's Select sets: the
+/// type after the one shown (the one chosen, or on Automatic the pad's
+/// own), past Automatic, so that a press always changes the drawing.
+pub fn next_pad_type(vm: &ViewModel) -> &'static str {
+    let shown = match pad_type_at(vm) {
+        // Automatic shows the pad's own kind, Xbox's for none.
+        0 => (PAD_TYPES.iter().skip(1))
+            .position(|(_, kind, _)| *kind == vm.pad_detected)
+            .map_or(1, |at| at + 1),
+        at => at,
+    };
+    let next = shown % (PAD_TYPES.len() - 1) + 1;
+    PAD_TYPES[next].0
+}
+
 /// The setting of the devices the game reads (`game::input_devices`):
 /// `auto` (the default), `pad` or `keys`.
 pub const INPUT_DEVICES: &str = "input.devices";
@@ -721,6 +893,108 @@ const INPUT_DEVICE_CHOICES: &[(&str, &str)] = &[
     ("pad", strings::INPUT_DEVICES_PAD),
     ("keys", strings::INPUT_DEVICES_KEYS),
 ];
+
+/// The shortest name of each controller type, by its kind's key, for the
+/// paired row at its narrowest (`pad_type_paired`). A type not here keeps
+/// its shorter name (`PAD_TYPE_SHORT`).
+const PAD_TYPE_TINY: [(&str, &str); 3] = [
+    ("deck", "Deck"),
+    ("steam", "Steam Pad"),
+    ("nintendo", "Switch Pro"),
+];
+
+/// The controller type in the words of the Settings tab's paired row
+/// (`DEVICE_ROW_PAIRED`), half a row wide: "Controller: Xbox (automatic)"
+/// or "Controller: PlayStation 5", then shorter forms, longest first
+/// (`ControlState::shorter`), down to the type in a word or two ("Auto:
+/// Xbox", `PAD_TYPE_TINY`).
+fn pad_type_paired(vm: &ViewModel) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let at = pad_type_at(vm);
+    let key = match at {
+        0 => vm.pad_detected.as_str(),
+        at => PAD_TYPES[at].1,
+    };
+    let name = pad_type_name(key);
+    let short = (PAD_TYPE_SHORT.iter())
+        .find(|(kind, _)| *kind == key)
+        .map_or(name, |(_, short)| *short);
+    let (long, auto) = if at == 0 {
+        (" (automatic)", " (auto)")
+    } else {
+        ("", "")
+    };
+    let full = format!("Controller: {name}{long}");
+    let mut forms = vec![
+        format!("Controller: {name}{auto}"),
+        format!("Controller: {short}{auto}"),
+        format!("{short}{long}"),
+        format!("{short}{auto}"),
+    ];
+    let tiny = (PAD_TYPE_TINY.iter())
+        .find(|(kind, _)| *kind == key)
+        .map_or(short, |(_, tiny)| *tiny);
+    forms.push(if at == 0 {
+        format!("Auto: {tiny}")
+    } else {
+        tiny.to_string()
+    });
+    forms.dedup();
+    forms.retain(|form| *form != full);
+    (
+        strings::bytes(&full),
+        forms.iter().map(|form| strings::bytes(form)).collect(),
+    )
+}
+
+/// A row of the Settings tab's paired row (`DEVICE_ROW_PAIRED`): its words
+/// and their shorter forms, on one line, as two would touch its frame.
+fn paired((text, shorter): (Vec<u8>, Vec<Vec<u8>>)) -> ControlState {
+    let mut state = ControlState {
+        text: Some(text),
+        shorter,
+        ..ControlState::default()
+    };
+    state.look.one_line = true;
+    state
+}
+
+/// The input devices in the words of the Settings tab's paired row
+/// (`DEVICE_ROW_PAIRED`), by the setting's value: the row's words, then
+/// shorter forms, longest first (`ControlState::shorter`).
+const INPUT_DEVICES_PAIRED: &[(&str, &[&str])] = &[
+    ("auto", &["Input: Automatic", "Input: Auto", "Automatic"]),
+    (
+        "pad",
+        &[
+            "Input: Controller only",
+            "Input: Controller",
+            "Controller only",
+            "Pad only",
+        ],
+    ),
+    (
+        "keys",
+        &[
+            "Input: Keyboard and mouse only",
+            "Input: Keyboard and mouse",
+            "Input: Keys and mouse",
+            "Keyboard and mouse",
+            "Keys and mouse",
+            "Keys/mouse",
+        ],
+    ),
+];
+
+/// The input devices' words on the paired row: the chosen value's, and
+/// its shorter forms (`INPUT_DEVICES_PAIRED`).
+fn input_paired(vm: &ViewModel) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let value = INPUT_DEVICE_CHOICES[chosen(vm, INPUT_DEVICES, INPUT_DEVICE_CHOICES)].0;
+    let forms = (INPUT_DEVICES_PAIRED.iter())
+        .find(|(key, _)| *key == value)
+        .map_or(&[][..], |(_, forms)| *forms);
+    let mut forms = forms.iter().map(|form| strings::bytes(form));
+    (forms.next().unwrap_or(Vec::new()), forms.collect())
+}
 
 /// The stick dead zones offered (a share of the stick's travel round its
 /// middle), 0% to 100% in steps of 1% (at 100% the stick does not move). 13%, the default, is Battlefield
@@ -1007,13 +1281,23 @@ enum Reshape {
     Lower(&'static [&'static str], &'static str),
     /// Controls made as tall as another (`like`).
     Tall(&'static [&'static str], &'static str),
-    /// A control made shorter by another's height (`like`) and the gap.
-    Shorter(&'static str, &'static str),
     /// Every focus link cleared: the focus moves to the nearest control in
     /// the direction pressed.
     Unlinked,
     /// A copy of a control, one button's pitch below it (`copy_below`).
     Below(&'static str, &'static str),
+    /// Controls two to a row (left, right) between two controls (after,
+    /// before), the rows sharing the room between them (`pairs_between`).
+    Pairs(
+        &'static [(&'static str, &'static str)],
+        (&'static str, &'static str),
+    ),
+    /// A control made taller or shorter so that its foot stands the gap
+    /// over another's top (`reach_to`).
+    Reach(&'static str, &'static str),
+    /// Controls moved together to the foot of a box (the box, and its
+    /// first control, whose room over it they keep under them: `to_foot`).
+    Foot(&'static [&'static str], (&'static str, &'static str)),
 }
 
 /// Each page's changes to its layout. The camera page has nine buttons
@@ -1022,11 +1306,11 @@ enum Reshape {
 /// and its preset under them. The melee and guns cameras' pages have the
 /// "Use Default Camera Settings" button above their sliders and their
 /// preset under them. The gameplay page's ways to the camera page and to
-/// the sabers' page are framed buttons, as Mouse Settings is, not check
-/// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
-/// and its Controller Settings button stands outside the box, under Mouse
-/// Settings.
-const RESHAPED: [(&str, Reshape); 42] = [
+/// the sabers' page are framed buttons, as Mouse and Keyboard is, not check
+/// boxes. Its Invert camera box is hidden (Mouse and Keyboard's Settings tab
+/// has it), and its Controller button stands outside the box,
+/// under Mouse and Keyboard.
+const RESHAPED: [(&str, Reshape); 38] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1103,12 +1387,7 @@ const RESHAPED: [(&str, Reshape); 42] = [
         "options_gameplay",
         Reshape::Raise(GAMEPLAY_ROWS, "BTN_DIFFICULTY"),
     ),
-    // The box gives up a button's room, and Controller Settings stands
-    // between Mouse Settings and Key Mapping, framed as they are.
-    (
-        "options_gameplay",
-        Reshape::Shorter("LBL_BAR4", "BTN_MOUSE"),
-    ),
+    // The Controller button is framed as Mouse and Keyboard is.
     (
         "options_gameplay",
         Reshape::Like("BTN_DIFFICULTY", "BTN_MOUSE"),
@@ -1117,30 +1396,39 @@ const RESHAPED: [(&str, Reshape); 42] = [
         "options_gameplay",
         Reshape::Tall(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
     ),
-    // Controller Settings takes Mouse Settings' place, as wide as it, and
-    // Mouse Settings moves up under the box: the three keep the layout's own
-    // pitch, and Key Mapping stays where it was.
+    // Mouse and Keyboard is the layout's Mouse Settings button, where the
+    // layout has it. The Controller button takes the place of the layout's
+    // Key Mapping button under it, as wide as it. That button is hidden,
+    // since Mouse and Keyboard has the key mapping.
     (
         "options_gameplay",
         Reshape::Under("BTN_DIFFICULTY", "BTN_MOUSE"),
     ),
     (
         "options_gameplay",
-        Reshape::Raise(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
+        Reshape::Raise(&["BTN_DIFFICULTY"], "BTN_KEYMAP"),
     ),
-    ("options_gameplay", Reshape::Under("BTN_MOUSE", "LBL_BAR4")),
     ("options_gameplay", Reshape::Unlinked),
-    // The layout's focus links still lead to the unused box's old place:
-    // the focus moves to the nearest control instead, so Down from Invert
-    // look reaches Close and Default.
-    ("options_mouse", Reshape::Unlinked),
-    (
-        "options_controller",
-        Reshape::Lower(CONTROLLER_BOXES, "BTN_RESOLUTION"),
-    ),
+    // In the box, from its top: Look Speed, ADS Look Speed, Look Curve
+    // and Stick Dead Zone; at its foot Hold Time, the controller type and
+    // the input devices;
+    // and the check boxes two to a row between them. The box reaches down
+    // to Aim Assist Tuning, which alone stays under it.
     (
         "options_controller",
         Reshape::Stack(("BTN_RESOLUTION", "SLI_GAMMA"), &["BTN_ADS"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "BTN_ADS"), &["BTN_CURVE"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Under("BTN_RESOLUTION", "BTN_CURVE"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "BTN_RESOLUTION"), CONTROLLER_ROWS),
     ),
     (
         "options_controller",
@@ -1148,31 +1436,19 @@ const RESHAPED: [(&str, Reshape); 42] = [
     ),
     (
         "options_controller",
-        Reshape::Under("CB_GRASS", "CB_SHADOWS"),
-    ),
-    (
-        "options_controller",
-        Reshape::Under("CB_FORCESPEED", "CB_GRASS"),
-    ),
-    (
-        "options_controller",
         Reshape::Stack(("CB_FORCESPEED", "CB_FORCESPEED"), CONTROLLER_CROUCH),
     ),
     (
         "options_controller",
-        Reshape::Shorter("LBL_BAR4", "BTN_RESOLUTION"),
+        Reshape::Reach("LBL_BAR4", "BTN_ADVANCED"),
     ),
     (
         "options_controller",
-        Reshape::Shorter("LBL_BAR4", "BTN_RESOLUTION"),
+        Reshape::Foot(CONTROLLER_FOOT, ("LBL_BAR4", "LBL_GAMMA")),
     ),
     (
         "options_controller",
-        Reshape::Stack(("BTN_RESOLUTION", "LBL_BAR4"), &["BTN_CURVE"]),
-    ),
-    (
-        "options_controller",
-        Reshape::Stack(("BTN_RESOLUTION", "BTN_CURVE"), &["BTN_INPUT"]),
+        Reshape::Pairs(CONTROLLER_PAIRS, ("BTN_RESOLUTION", "BTN_HOLD")),
     ),
     ("options_controller", Reshape::Unlinked),
 ];
@@ -1193,13 +1469,299 @@ const GAMEPLAY_ROWS: &[&str] = &[
     "CB_DISABLEMOVE",
 ];
 
-/// The controller page's check boxes, moved down under the ADS Look Speed
-/// button added under Look Speed. The box round them is two buttons
-/// shorter, and the Look Curve and Input Device buttons are added under it.
+/// The controller page's check boxes of the layout's, made as tall as a
+/// button and set two to a row under Stick Dead Zone (`CONTROLLER_PAIRS`).
 const CONTROLLER_BOXES: &[&str] = &["CB_SHADOWS", "CB_GRASS", "CB_FORCESPEED"];
 /// The controller page's own check box, "Toggle crouch", a copy of the
 /// layout's under Aim Assist.
 const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
+/// The controller type and the input devices side by side on one row of the
+/// Settings tab, half the row each (`pair_device_row`), rather than a row
+/// each. Off puts them back on a row each, the type with its arrows.
+pub const DEVICE_ROW_PAIRED: bool = false;
+/// The controller page's last rows: Hold Time, the controller type, then
+/// the input devices.
+const CONTROLLER_ROWS: &[&str] = &["BTN_HOLD", PAD_TYPE_BUTTON, "BTN_INPUT"];
+/// The rows at the controller page's box's foot: all of `CONTROLLER_ROWS`,
+/// or with the input devices paired beside the type, its two rows.
+const CONTROLLER_FOOT: &[&str] = if DEVICE_ROW_PAIRED {
+    &["BTN_HOLD", PAD_TYPE_BUTTON]
+} else {
+    CONTROLLER_ROWS
+};
+/// The controller page's check boxes two to a row, left and right: Toggle
+/// crouch and Invert look, then Vibration and Aim assist.
+pub const CONTROLLER_PAIRS: &[(&str, &str)] =
+    &[("CB_CROUCH", "CB_SHADOWS"), ("CB_GRASS", "CB_FORCESPEED")];
+
+/// The input devices set beside the controller type, on its row
+/// (`DEVICE_ROW_PAIRED`): the type the row's left half, the devices its
+/// right, `RESHAPE_GAP` apart, as the check boxes' two columns are. Up
+/// and Down go from either to Hold Time over them and to Aim Assist
+/// Tuning under the box, Left and Right between them; Hold Time's Down
+/// and Aim Assist Tuning's Up go to the type, and the last check boxes' Down to
+/// Hold Time. Nothing without them.
+fn pair_device_row(gui: &mut fmt_odyssey::gui::Gui) {
+    let Some(row) = gui.find(PAD_TYPE_BUTTON).map(|control| control.extent) else {
+        return;
+    };
+    let id = |gui: &fmt_odyssey::gui::Gui, tag: &str| gui.find(tag).map(|control| control.id);
+    let (Some(kind), Some(input), Some(hold), Some(below)) = (
+        id(gui, PAD_TYPE_BUTTON),
+        id(gui, "BTN_INPUT"),
+        id(gui, "BTN_HOLD"),
+        id(gui, "BTN_ADVANCED"),
+    ) else {
+        return;
+    };
+    let half = (row.width - RESHAPE_GAP) / 2;
+    let link = |up, down, left, right| {
+        Some(fmt_odyssey::gui::MoveTo {
+            up,
+            down,
+            left,
+            right,
+        })
+    };
+    for control in &mut gui.controls {
+        match control.tag.as_str() {
+            PAD_TYPE_BUTTON => {
+                control.extent.width = half;
+                control.moveto = link(hold, below, -1, input);
+            }
+            "BTN_INPUT" => {
+                control.extent = row;
+                control.extent.left = row.left + half + RESHAPE_GAP;
+                control.extent.width = row.width - half - RESHAPE_GAP;
+                control.moveto = link(hold, below, kind, -1);
+            }
+            "BTN_HOLD" => {
+                let up = control.moveto.as_ref().map_or(-1, |to| to.up);
+                control.moveto = link(up, kind, -1, -1);
+            }
+            "BTN_ADVANCED" => control.moveto = link(kind, -1, -1, -1),
+            // The last check boxes' Down goes to Hold Time, which the
+            // half-row type under it would otherwise be nearer than.
+            tag if (CONTROLLER_PAIRS.last())
+                .is_some_and(|(left, right)| [*left, *right].contains(&tag)) =>
+            {
+                if let Some(to) = control.moveto.as_mut() {
+                    to.down = hold;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The controller page's check boxes linked across their rows: Left and
+/// Right go between the two of a row, which the nearest control that way
+/// would not (a button's middle above or below may be nearer). Up and Down
+/// go to the nearest, but for the rows over and under the check boxes
+/// (`above`, `below`): their Down and Up go to the left check box of the
+/// nearest row, where the next button's middle is nearer.
+fn link_pairs(gui: &mut fmt_odyssey::gui::Gui, (above, below): (&str, &str)) {
+    let ends = (CONTROLLER_PAIRS.first(), CONTROLLER_PAIRS.last());
+    let (Some((first, _)), Some((last, _))) = ends else {
+        return;
+    };
+    let id =
+        |gui: &fmt_odyssey::gui::Gui, tag: &str| gui.find(tag).map_or(-1, |control| control.id);
+    let (first, last) = (id(gui, first), id(gui, last));
+    for control in &mut gui.controls {
+        let (up, down) = if control.tag == above {
+            (-1, first)
+        } else if control.tag == below {
+            (last, -1)
+        } else {
+            continue;
+        };
+        control.moveto = Some(fmt_odyssey::gui::MoveTo {
+            up,
+            down,
+            left: -1,
+            right: -1,
+        });
+    }
+    for (left, right) in CONTROLLER_PAIRS {
+        let (Some(left_id), Some(right_id)) = (
+            gui.find(left).map(|control| control.id),
+            gui.find(right).map(|control| control.id),
+        ) else {
+            continue;
+        };
+        for control in &mut gui.controls {
+            let across = if control.tag == *left {
+                (-1, right_id)
+            } else if control.tag == *right {
+                (left_id, -1)
+            } else {
+                continue;
+            };
+            control.moveto = Some(fmt_odyssey::gui::MoveTo {
+                up: -1,
+                down: -1,
+                left: across.0,
+                right: across.1,
+            });
+        }
+    }
+}
+
+/// The room a check box's words `wide` need in its column, set right of
+/// its mark (`paint::after_mark`) for a row `tall` high: they end inside
+/// the column, so they stay the gap between the columns clear of the
+/// next column's mark.
+fn column_need(wide: f32, tall: f32) -> f32 {
+    crate::paint::after_mark(tall) + wide
+}
+
+/// The controller page's check boxes laid out two to a row for the words
+/// as drawn (`fit_drawn`): each row as wide as before, the gap between
+/// its columns kept. Halves where every word fits in its half. Else the
+/// left column is as wide as its longest words need, if the right
+/// column's still fit in the rest, and failing both the row is shared by
+/// what each column needs. Both rows split alike, so the marks line up.
+fn split_pairs(
+    spec: &Spec,
+    gui: &mut fmt_odyssey::gui::Gui,
+    textures: &mut dyn Textures,
+    source: Source,
+) {
+    let Some(&(first_left, first_right)) = CONTROLLER_PAIRS.first() else {
+        return;
+    };
+    let (Some(left), Some(right)) = (
+        gui.find(first_left).map(|control| control.extent),
+        gui.find(first_right).map(|control| control.extent),
+    ) else {
+        return;
+    };
+    let (start, end) = (left.left, right.left + right.width);
+    let gap = right.left - (left.left + left.width);
+    let room = (end - start - gap) as f32;
+    // The room each column's longest words need.
+    let mut needs = [0.0_f32; 2];
+    for (left, right) in CONTROLLER_PAIRS {
+        for (column, tag) in [(0, left), (1, right)] {
+            let Some(control) = gui.find(tag) else {
+                continue;
+            };
+            let label = spec.roles.iter().find_map(|(at, role)| match role {
+                ToggleAs(_, label) if at == tag => Some(*label),
+                _ => None,
+            });
+            let font = control.text.as_ref().map(|text| text.font.clone());
+            let (Some(label), Some(font)) = (label, font) else {
+                continue;
+            };
+            let Some((_, font)) = textures.font(source, &font) else {
+                continue;
+            };
+            let need = column_need(
+                font.measure(&strings::bytes(label)),
+                control.extent.height as f32,
+            );
+            needs[column] = needs[column].max(need);
+        }
+    }
+    let half = room / 2.0;
+    let wide = if needs[0] <= half && needs[1] <= half {
+        (end - start - gap) / 2
+    } else if needs[0] + needs[1] <= room {
+        // Just as wide as the left column's words need, or as narrow as
+        // the right column's leave it.
+        let wide = if needs[0] > half {
+            needs[0].ceil()
+        } else {
+            (room - needs[1]).floor()
+        };
+        wide as i32
+    } else {
+        let share = needs[0] / (needs[0] + needs[1]).max(1.0);
+        (room * share).round() as i32
+    };
+    for (left, right) in CONTROLLER_PAIRS {
+        for control in &mut gui.controls {
+            if control.tag == *left {
+                control.extent.left = start;
+                control.extent.width = wide;
+            } else if control.tag == *right {
+                control.extent.left = start + wide + gap;
+                control.extent.width = end - (start + wide + gap);
+            }
+        }
+    }
+}
+
+/// The controller page's line at the foot of its help's box
+/// (`strings::TAKES_EFFECT_NOW`), faded as secondary words are.
+pub const HELP_NOTE: &str = "LBL_HELP_NOTE";
+/// The controller page's help's frame, drawn whole behind the help, which
+/// stops short of the line at its foot (`help_note`).
+pub const HELP_FRAME: &str = "LBL_HELP_FRAME";
+
+/// The controller page's help's box with a fixed line at its foot: the
+/// box's frame is a label of its own as the box was, and the help's words
+/// end above the line, so that a long help scrolls and never runs into it.
+/// The line is a copy of Look Speed's words, as wide as the help's words,
+/// with room for two lines of Look Speed's height where a narrow box wraps
+/// it, set at the foot and left aligned as the help is. Nothing
+/// without the help's box and Look Speed's words.
+fn help_note(gui: &mut fmt_odyssey::gui::Gui) {
+    use fmt_odyssey::gui::{Kind, align};
+    let (Some(desc), Some(words)) = (gui.find("LB_DESC").cloned(), gui.find("LBL_GAMMA").cloned())
+    else {
+        return;
+    };
+    let Some(at) = gui
+        .controls
+        .iter()
+        .position(|control| control.tag == "LB_DESC")
+    else {
+        return;
+    };
+    let edge = desc.border.as_ref().map_or(0, |border| border.dimension);
+    let id = crate::screens::next_id(gui);
+    let frame = fmt_odyssey::gui::Control {
+        kind: Kind::Label,
+        id,
+        tag: HELP_FRAME.into(),
+        text: None,
+        moveto: None,
+        hilight: None,
+        proto: None,
+        scrollbar: None,
+        ..desc.clone()
+    };
+    let mut note = fmt_odyssey::gui::Control {
+        id: id + 1,
+        tag: HELP_NOTE.into(),
+        moveto: None,
+        ..words
+    };
+    // Room for two lines, where a narrow box wraps the line.
+    let tall = 2 * note.extent.height;
+    note.extent = fmt_odyssey::gui::Rect {
+        left: desc.extent.left + edge,
+        top: desc.extent.top + desc.extent.height - edge - tall,
+        width: desc.extent.width - 2 * edge,
+        height: tall,
+    };
+    if let Some(text) = note.text.as_mut() {
+        text.alignment = align::LEFT | align::BOTTOM;
+    }
+    // The help keeps its frame's room at its edges, drawing none.
+    let help = &mut gui.controls[at];
+    help.extent.height -= tall + RESHAPE_GAP;
+    if let Some(border) = help.border.as_mut() {
+        border.corner.clear();
+        border.edge.clear();
+        border.fill.clear();
+    }
+    gui.controls.insert(at, frame);
+    gui.controls.push(note);
+}
 
 /// The main options page's button to the Interface page, which kjk adds
 /// under Sound, during play as well (`options_in_game`).
@@ -1208,7 +1770,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 17] = [
+const PAGES: [Spec; 16] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1231,7 +1793,7 @@ const PAGES: [Spec; 17] = [
         name: "options_gameplay",
         layout: "optgameplay",
         roles: &[
-            // The mouse's Invert look is on the Mouse Settings page.
+            // The mouse's Invert look is on Mouse and Keyboard's Settings tab.
             ("CB_INVERTCAM", Hidden),
             // KOTOR's level-up box, unused: the Combat Mode page.
             (
@@ -1253,12 +1815,14 @@ const PAGES: [Spec; 17] = [
             ),
             (
                 "BTN_DIFFICULTY",
-                OpenAs("options_controller", strings::CONTROLLER_SETTINGS),
+                OpenAs(super::pad_menu::LAYOUT, strings::CONTROLLER),
             ),
             ("BTN_DIFFLEFT", Hidden),
             ("BTN_DIFFRIGHT", Hidden),
-            ("BTN_KEYMAP", Open("options_keymap")),
-            ("BTN_MOUSE", Open("options_mouse")),
+            // One button opens Mouse and Keyboard: the layout's Mouse
+            // Settings button. Its Key Mapping button is unused.
+            ("BTN_MOUSE", OpenAs(key_mapping::NAME, strings::KEYS_TITLE)),
+            ("BTN_KEYMAP", Hidden),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1270,40 +1834,22 @@ const PAGES: [Spec; 17] = [
             ("CB_REVERSE", Ours(strings::SABERS_HELP)),
             ("BTN_DIFFICULTY", Ours(strings::CONTROLLER_HELP)),
             ("CB_REVERSE_INGAME", Ours(strings::CAMERA_HELP)),
-            ("BTN_KEYMAP", Told(48698)),
-            ("BTN_MOUSE", Told(48721)),
+            ("BTN_MOUSE", Ours(strings::KEYS_HELP)),
         ],
     },
-    Spec {
-        name: "options_mouse",
-        layout: "optmouse",
-        roles: &[
-            ("SLI_MOUSESEN", Slider("mouse.sensitivity")),
-            // The layout's reverse buttons box, unused (the attacks are
-            // bindings of their own): the mouse's Invert look.
-            (
-                "CB_REVBUTTONS",
-                ToggleAs("camera.invert", strings::INVERT_LOOK),
-            ),
-            ("BTN_DEFAULT", Defaults),
-            ("BTN_BACK", Back),
-        ],
-        first: "SLI_MOUSESEN",
-        help: &[
-            ("SLI_MOUSESEN", Told(48721)),
-            ("CB_REVBUTTONS", Ours(strings::INVERT_CAMERA_HELP)),
-        ],
-    },
-    // On the graphics page's layout, with ADS Look Speed added under
-    // Look Speed and the check boxes moved down (`RESHAPED`).
+    // On the graphics page's layout: Look Speed, ADS Look Speed, Look
+    // Curve, Stick Dead Zone, the check boxes two to a row, Hold Time, the
+    // controller type and the input devices in the box, and Aim Assist
+    // Tuning under it (`RESHAPED`).
     Spec {
         name: "options_controller",
         layout: "optgraphics",
         roles: &[
-            ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
+            ("LBL_TITLE", Text(super::pad_menu::TITLE)),
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
             ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "1")),
+            ("BTN_HOLD", Dial(HOLD_TIME, HOLD_TIMES, "200")),
             ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
             ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
             ("BTN_INPUT", Cycle(INPUT_DEVICES, INPUT_DEVICE_CHOICES)),
@@ -1311,6 +1857,10 @@ const PAGES: [Spec; 17] = [
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
             ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
             ("CB_CROUCH", ToggleAs(CROUCH_TOGGLE, strings::TOGGLE_CROUCH)),
+            (
+                PAD_TYPE_BUTTON,
+                Dial(PAD_TYPE, &PAD_TYPE_CHOICES, PAD_TYPE_AUTO),
+            ),
             (
                 "BTN_ADVANCED",
                 OpenAs("options_aim_assist", strings::AIM_ASSIST_TUNING),
@@ -1322,6 +1872,7 @@ const PAGES: [Spec; 17] = [
         help: &[
             ("SLI_GAMMA", Ours(strings::LOOK_SPEED_HELP)),
             ("BTN_ADS", Ours(strings::ADS_LOOK_SPEED_HELP)),
+            ("BTN_HOLD", Ours(strings::HOLD_TIME_HELP)),
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
             ("BTN_CURVE", Ours(strings::LOOK_CURVE_HELP)),
             ("BTN_INPUT", Ours(strings::INPUT_DEVICES_HELP)),
@@ -1329,6 +1880,7 @@ const PAGES: [Spec; 17] = [
             ("CB_GRASS", Told(42290)),
             ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
             ("CB_CROUCH", Ours(strings::TOGGLE_CROUCH_HELP)),
+            (PAD_TYPE_BUTTON, Ours(strings::PAD_TYPE_HELP)),
             ("BTN_ADVANCED", Ours(strings::AIM_ASSIST_TUNING_HELP)),
         ],
     },
@@ -2437,6 +2989,8 @@ fn opened(spec: &'static Spec, _vm: &ViewModel) -> Box<dyn Screen> {
         focus: None,
         row: 0,
         part: 0,
+        pad_unsaved: false,
+        pad_ask: None,
     })
 }
 
@@ -2603,16 +3157,37 @@ impl Help {
     }
 }
 
-/// A setting's value as a number (0 when unset or not one).
+/// A slider's setting as the game reads it (`Settings::fraction`): a
+/// value that is no number, or NaN, at the slider's default (halfway for
+/// Look Speed, full for a sound, else 0), and the rest kept between its ends. A
+/// slider stepped from a NaN would stay NaN, and one past its end would
+/// draw its thumb outside the bar.
 fn number(vm: &ViewModel, key: &str) -> f32 {
+    let default = match key {
+        "pad.sensitivity" => 0.5,
+        _ if key.starts_with("sound.") => 1.0,
+        _ => 0.0,
+    };
     vm.settings
         .get(key)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0.0)
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| !value.is_nan())
+        .unwrap_or(default)
+        .clamp(0.0, 1.0)
 }
 
+/// Whether the check box of `key` is ticked, as the game reads the setting:
+/// Vibration and Aim Assist are on unless set to `false` (a hand-edited
+/// `True` or `1` too, or none), the rest only when set to `true`. Ticked
+/// only at `true`, those two showed off while the pad still shook and aim
+/// assist still helped.
 fn on(vm: &ViewModel, key: &str) -> bool {
-    vm.settings.get(key).is_some_and(|value| value == "true")
+    let unless_false = ["pad.rumble", AIM_ASSIST].contains(&key);
+    match vm.settings.get(key) {
+        Some(value) if unless_false => value != "false",
+        Some(value) => value == "true",
+        None => unless_false,
+    }
 }
 
 /// Whether the setting `key` is on. `true` and `false` say so. Any other
@@ -2727,12 +3302,23 @@ fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
 }
 
 /// Where a `Dial`'s value is among `choices`: `default`'s place when it is
-/// none of them.
+/// none of them. A number that is none of them (`0.50` for `0.5`, a hand
+/// edit's `212`) is at the choice nearest it, as the game reads the number
+/// itself (`game::settings::Settings::pad`), so the row shows what plays.
 fn dialled(vm: &ViewModel, key: &str, choices: &[(&str, &str)], default: &str) -> usize {
     let at = |wanted: &str| choices.iter().position(|(choice, _)| *choice == wanted);
+    let near = |wanted: &str| {
+        let wanted = wanted.parse::<f32>().ok().filter(|n| n.is_finite())?;
+        (choices.iter().enumerate())
+            .filter_map(|(index, (choice, _))| {
+                Some((index, (choice.parse::<f32>().ok()? - wanted).abs()))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(index, _)| index)
+    };
     vm.settings
         .get(key)
-        .and_then(|value| at(value))
+        .and_then(|value| at(value).or_else(|| near(value)))
         .or_else(|| at(default))
         .unwrap_or(0)
 }
@@ -2741,6 +3327,12 @@ impl Page {
     /// The control `tag`'s look and value, as its role says.
     fn role_state(&self, tag: &str, vm: &ViewModel) -> ControlState {
         match self.role(tag) {
+            // The controller menu's Settings tab says Back, as its other
+            // tabs do (the graphics page's layout says Close).
+            Some(Back) if self.spec.name == super::pad_menu::SETTINGS => ControlState {
+                text: Some(strings::bytes(strings::BACK)),
+                ..ControlState::default()
+            },
             Some(Toggle(key)) => ControlState {
                 selected: on(vm, key),
                 ..ControlState::default()
@@ -2766,8 +3358,20 @@ impl Page {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
+            // Beside the controller type, in shorter words (`DEVICE_ROW_PAIRED`).
+            Some(Cycle(INPUT_DEVICES, _)) if DEVICE_ROW_PAIRED => paired(input_paired(vm)),
             Some(Cycle(key, choices)) => ControlState {
                 text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
+                ..ControlState::default()
+            },
+            // Beside the input devices, in shorter words and without arrows:
+            // Left and Right go between the two (`pair_device_row`).
+            Some(Dial(PAD_TYPE, ..)) if DEVICE_ROW_PAIRED => paired(pad_type_paired(vm)),
+            // Automatic names the pad in use.
+            Some(Dial(PAD_TYPE, ..)) => ControlState {
+                text: Some(strings::bytes(&pad_type_words(vm))),
+                shorter: pad_type_shorter(vm),
+                arrows: true,
                 ..ControlState::default()
             },
             Some(Dial(key, choices, default)) => ControlState {
@@ -2841,12 +3445,33 @@ impl Page {
                 let next = (dialled(vm, key, choices, default) + 1) % choices.len();
                 out.push(Intent::Setting(key.into(), choices[next].0.into()));
             }
-            Some(Open(screen) | OpenAs(screen, _)) => out.push(Intent::Open(screen)),
+            Some(Open(screen) | OpenAs(screen, _)) => {
+                // The controller menu notes the bindings it opens with,
+                // which Discard goes back to (`pad_unsaved`).
+                if screen == super::pad_menu::LAYOUT {
+                    out.push(super::pad_unsaved::snapshot());
+                }
+                // The controller menu and Mouse and Keyboard open on the
+                // tab last open.
+                // The controller menu says once which actions an update
+                // left without a button (`pad_menu::UNBOUND_NOTICE`).
+                let controller = screen == super::pad_menu::LAYOUT;
+                let screen = match screen {
+                    super::pad_menu::LAYOUT => super::pad_menu::remembered(vm),
+                    key_mapping::NAME => key_mapping::remembered(vm),
+                    other => other,
+                };
+                if controller {
+                    out.extend(super::pad_menu::open_with_notice(screen, vm));
+                } else {
+                    out.push(Intent::Open(screen));
+                }
+            }
             Some(Sandbox(_)) => out.extend([
                 Intent::CloseAll,
                 Intent::Session(crate::intent::SessionIntent::Sandbox),
             ]),
-            Some(Back) => out.push(Intent::Close),
+            Some(Back) => self.back(out),
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
             _ => {}
         }
@@ -2856,6 +3481,12 @@ impl Page {
 impl Screen for Page {
     /// Its OK or Close, which keeps what changed.
     fn accept(&self) -> Option<&str> {
+        // The controller menu's Settings tab hints only B's Back, as its
+        // other two tabs do; Menu still goes back (`Stack`'s Accept with no
+        // button).
+        if self.spec.name == super::pad_menu::SETTINGS {
+            return None;
+        }
         self.spec
             .roles
             .iter()
@@ -2875,7 +3506,39 @@ impl Screen for Page {
         self.focus = Some(tag.to_string());
     }
 
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        let settings = self.spec.name == super::pad_menu::SETTINGS;
+        self.pad_unsaved = settings && vm.pad_unsaved;
+        self.pad_ask = (settings)
+            .then(|| super::pad_unsaved::leaving(vm, None))
+            .flatten()
+            .map(|(ask, _)| ask);
+    }
+
+    /// The controller menu is not left with unsaved bindings unasked, nor
+    /// with the Layout tab's edits not yet saved or not applied.
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        if self.pad_unsaved {
+            super::pad_unsaved::back(out);
+        } else {
+            out.push(self.pad_ask.clone().unwrap_or(Intent::Close));
+        }
+    }
+
+    /// The controller's page is the Settings tab of the controller menu
+    /// (`pad_menu`): the bumpers step its tabs.
+    fn tabs(&self) -> Vec<&'static str> {
+        if self.spec.name == super::pad_menu::SETTINGS {
+            super::pad_menu::tags()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn shape(&self, gui: &mut fmt_odyssey::gui::Gui) {
+        if self.spec.name == super::pad_menu::SETTINGS {
+            super::pad_menu::add(gui, "BTN_BACK");
+        }
         for (_, reshape) in RESHAPED.iter().filter(|(page, _)| *page == self.spec.name) {
             match reshape {
                 Reshape::Stack(at, tags) => {
@@ -2890,25 +3553,79 @@ impl Screen for Page {
                     crate::screens::lower_by(gui, tags, like, RESHAPE_GAP)
                 }
                 Reshape::Tall(tags, like) => crate::screens::as_tall(gui, tags, like),
-                Reshape::Shorter(tag, like) => {
-                    crate::screens::shorter_by(gui, tag, like, RESHAPE_GAP)
-                }
                 Reshape::Unlinked => crate::screens::unlink(gui),
                 Reshape::Below(from, tag) => crate::screens::copy_below(gui, from, tag),
+                Reshape::Pairs(pairs, between) => {
+                    crate::screens::pairs_between(gui, pairs, *between, RESHAPE_GAP)
+                }
+                Reshape::Foot(tags, within) => crate::screens::to_foot(gui, tags, *within),
+                Reshape::Reach(tag, to) => crate::screens::reach_to(gui, (tag, to), RESHAPE_GAP),
             }
+        }
+        if self.spec.name == super::pad_menu::SETTINGS {
+            help_note(gui);
+            link_pairs(gui, ("BTN_RESOLUTION", "BTN_HOLD"));
+            if DEVICE_ROW_PAIRED {
+                pair_device_row(gui);
+            }
+            super::pad_menu::link(gui);
         }
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         if control.tag == "LB_DESC" {
-            return self.help(vm);
+            // A long help scrolls by whole lines: none is cut through at
+            // the box's foot, over the controller page's line there
+            // (`help_note`).
+            let mut help = self.help(vm);
+            if help.list.is_none()
+                && let Some(text) = help.text.clone()
+            {
+                help.list = Some(crate::paint::ListView {
+                    rows: vec![crate::paint::Row {
+                        text,
+                        ..crate::paint::Row::default()
+                    }],
+                    fit: true,
+                    whole_lines: true,
+                    ..crate::paint::ListView::default()
+                });
+            }
+            return help;
+        }
+        if control.tag == HELP_NOTE {
+            return ControlState {
+                text: Some(strings::bytes(strings::TAKES_EFFECT_NOW)),
+                look: Look {
+                    faded: true,
+                    ..Look::default()
+                },
+                ..ControlState::default()
+            };
+        }
+        if control.tag == HELP_FRAME {
+            return ControlState::default();
+        }
+        if self.spec.name == super::pad_menu::SETTINGS
+            && let Some(tab) = super::pad_menu::state(&control.tag, self.spec.name)
+        {
+            return tab;
         }
         let mut state = self.role_state(&control.tag, vm);
         state.disabled |= self.gated(&control.tag, vm);
+        // The check boxes two to a row have their words right of the mark.
+        state.look.after_mark |= self.spec.name == super::pad_menu::SETTINGS
+            && (CONTROLLER_PAIRS.iter())
+                .any(|(left, right)| [*left, *right].contains(&control.tag.as_str()));
         state
     }
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if self.spec.name == super::pad_menu::SETTINGS
+            && super::pad_menu::press(tag, self.spec.name, out)
+        {
+            return;
+        }
         if self.gated(tag, vm) {
             return;
         }
@@ -2966,9 +3683,14 @@ impl Screen for Page {
             Key::Right => false,
             _ => return false,
         };
-        // A focused `Dial` steps down or up, stopping at its ends.
+        // A focused `Dial` steps down or up, stopping at its ends; but the
+        // controller type paired with the input devices, which Left and
+        // Right go between (`pair_device_row`).
         if let Some(tag) = self.focus.clone()
             && matches!(self.role(&tag), Some(Dial(..)))
+            && !(DEVICE_ROW_PAIRED
+                && tag == PAD_TYPE_BUTTON
+                && self.spec.name == super::pad_menu::SETTINGS)
         {
             self.dial(&tag, back, vm, out);
             return true;
@@ -2997,6 +3719,19 @@ impl Screen for Page {
     fn select(&mut self, list: &str, index: usize, _vm: &ViewModel) {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.row = index;
+        }
+    }
+
+    /// The controller page's check boxes split between their two columns
+    /// for the words' size as drawn (`split_pairs`).
+    fn fit_drawn(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        textures: &mut dyn Textures,
+        source: Source,
+    ) {
+        if self.spec.name == super::pad_menu::SETTINGS {
+            split_pairs(self.spec, gui, textures, source);
         }
     }
 

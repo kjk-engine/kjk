@@ -137,6 +137,13 @@ impl Quit {
 }
 
 impl Screen for Quit {
+    /// The pad's Menu cancels here, as Back does, and never quits: the
+    /// one question where Menu is not OK, as Menu is what opens the menu
+    /// the question came from.
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId(ASK)
     }

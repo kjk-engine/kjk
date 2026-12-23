@@ -51,7 +51,28 @@ const ROW_GAP: i32 = 4;
 const HOVER_GLOW_ALPHA: f32 = 0.35;
 const HOVER_MIX: f32 = 0.35;
 
-fn mix(from: [f32; 3], to: [f32; 3], share: f32) -> [f32; 3] {
+/// A control's value (`ControlState::values`) for how lit it is just
+/// after a press, 1 to 0: a pager's arrow and trigger picture as a step
+/// lands (`section_filter::Pressed`). It is drawn mixed that far toward
+/// the highlight colour and up to `PRESS_POP` larger about its middle.
+pub const PRESSED: &str = "pressed";
+/// How much larger a control is drawn at the height of a press.
+const PRESS_POP: f32 = 0.1;
+
+/// `rect` grown about its middle by `PRESS_POP` times `pressed`.
+pub fn popped([left, top, width, height]: [f32; 4], pressed: f32) -> [f32; 4] {
+    let grow = PRESS_POP * pressed.clamp(0.0, 1.0);
+    let [wide, tall] = [width * grow, height * grow];
+    [
+        left - wide / 2.0,
+        top - tall / 2.0,
+        width + wide,
+        height + tall,
+    ]
+}
+
+/// `from` moved toward `to` by `share`, 0 to 1.
+pub fn mix(from: [f32; 3], to: [f32; 3], share: f32) -> [f32; 3] {
     [
         from[0] + (to[0] - from[0]) * share,
         from[1] + (to[1] - from[1]) * share,
@@ -108,7 +129,8 @@ const HINT_FONT: &str = "dialogfont16x16";
 const TIP_PAD: f32 = 4.0;
 
 /// A pad's hint: the buttons to press (their names in the settings,
-/// `South`, `LeftTrigger`) and what they do.
+/// `South`, `LeftTrigger`) and what they do, and shorter words for it,
+/// longest first, where the bar's hints do not fit (`Painter::hint_bar`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hint {
     pub buttons: Vec<&'static str>,
@@ -117,6 +139,26 @@ pub struct Hint {
     /// (`icons::INPUT_PREFIX`), drawn as the buttons are.
     pub inputs: Vec<&'static str>,
     pub words: Vec<u8>,
+    pub shorter: Vec<Vec<u8>>,
+    /// How far a hold of its button has gone, 0 to 1, while it is held
+    /// (`Screen::held`): a ring round the button's picture fills as it
+    /// goes.
+    pub progress: Option<f32>,
+}
+
+impl Hint {
+    /// Its words at `level`: its own at 0, then each of `shorter` in turn,
+    /// the shortest past the last.
+    fn words_at(&self, level: usize) -> &[u8] {
+        match level.checked_sub(1) {
+            None => &self.words,
+            Some(at) => self
+                .shorter
+                .get(at)
+                .or(self.shorter.last())
+                .unwrap_or(&self.words),
+        }
+    }
 }
 
 /// A row's badge's height, of the row's, and the room kept at its right
@@ -152,6 +194,13 @@ pub fn red() -> [f32; 3] {
 /// KOTOR 2's `CGuiInGame::COLOR_NEW_BONUS` and `COLOR_NEW_TEXT`.
 const NEW_BONUS: [f32; 3] = [0.95, 0.66, 0.3];
 const NEW_TEXT: [f32; 3] = [0.1, 0.7, 0.55];
+
+/// The accent colour: KOTOR 2's gold for a raised number (`NEW_BONUS`). It
+/// sets a control apart from the plain ones beside it, such as the key
+/// mapping's Presets row, and marks what a controller preset changes.
+pub fn accent() -> [f32; 3] {
+    NEW_BONUS
+}
 
 /// The colour KOTOR 2's character screens give a number that items and
 /// effects move by `bonus` (`CSWGuiInGameCharacter::SetLabelBonusPenaltyColour`,
@@ -255,6 +304,9 @@ impl Palette {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Row {
     pub text: Vec<u8>,
+    /// In turn in place of `text` where it runs past the row (as
+    /// `ControlState::shorter`).
+    pub shorter: Vec<Vec<u8>>,
     /// An entry of KOTOR 2's talk table, read in place of `text` (an
     /// options row's words).
     pub told: Option<u32>,
@@ -282,11 +334,410 @@ pub struct Row {
     /// A chain's feats, left to right (KOTOR's feat flow), in place of the
     /// rest.
     pub cells: Vec<Cell>,
+    /// Images drawn inside the row's words (a pad's buttons), in order: one
+    /// at each `BUTTON_MARK` byte of `text`, which leaves room for it.
+    pub buttons: Vec<String>,
+    /// A line under its words, as wide as they are (a heading's).
+    pub underline: bool,
+    /// A thin rule under the row, as wide as the row, in the colour of the
+    /// interface's lines (a section's heading in a list of bindings).
+    pub rule: bool,
+    /// Its words at the left, `LEFT_ROW_INDENT` in, though its list centres
+    /// its rows (a message box's points).
+    pub left: bool,
+    /// A colour for its words in place of the list's, while the row is
+    /// neither focused nor chosen (the key mapping's Presets row).
+    pub tint: Option<[f32; 3]>,
     /// A small picture inside the row at its left end (a bookmarked save's
     /// bookmark), over the row's frame. The row's words stay where they
     /// would be without it.
     pub mark: Option<String>,
+    /// Words between the row's own and what it shows at its right end
+    /// (`value`, `badge`), against that, in turn the longest that fits
+    /// the room between them, or none: they never cut or move either (a
+    /// binding's "With guns" one, "(With guns: LT)"). In `aside_tint`'s
+    /// colour, and in the accent's gold, pictures too, with `aside_marked`
+    /// (a change not yet saved): never underlined, as an underline marks
+    /// the focus alone.
+    pub aside: Vec<Vec<u8>>,
+    /// The pictures at the `BUTTON_MARK`s of `aside`'s words, in order: a
+    /// pad's buttons ("(With guns: also [RS])"), each form of the words
+    /// taking them from the first.
+    pub aside_buttons: Vec<String>,
+    pub aside_tint: Option<[f32; 3]>,
+    pub aside_marked: bool,
+    /// A colour for `value` in place of the row's (`tint`), while the row
+    /// is neither focused nor chosen.
+    pub value_tint: Option<[f32; 3]>,
+    /// A binding's buttons at the row's right end in place of `value` and
+    /// `badge`, which still name the first (the controller's Bindings
+    /// list), in words joined with commas, unframed, the one the cursor is
+    /// on in the focus colour and underlined. Left and Right step between
+    /// them as between a chain's cells (`ListView::cell`).
+    pub boxes: Vec<BindBox>,
+    /// Its boxes all shown, though they run into its words: the row the
+    /// cursor is on. Another shows its first and "+2" where they would.
+    pub boxes_open: bool,
+    /// Its buttons are the list's (`boxes`), even with none: they stand
+    /// for the row's badge and value, which are not drawn.
+    pub commas: bool,
 }
+
+/// A box of a binding's button in a row (`Row::boxes`): the words that say
+/// how it is pressed (`Hold`) and the button's picture, as `value` and
+/// `badge` show them, or words alone (the `+` that adds one).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BindBox {
+    pub words: Option<Vec<u8>>,
+    pub badge: Option<String>,
+    /// Its words and outline in this colour (the "With guns" ones' gun
+    /// colour, an edit's gold) in place of the row's.
+    pub tint: Option<[f32; 3]>,
+    /// Drawn faded: a button the "With guns" view has from All weapons.
+    pub faded: bool,
+    /// The cursor is on it.
+    pub chosen: bool,
+    /// It adds a button (the `+`, "+ Add"): no comma before it.
+    pub adds: bool,
+}
+
+/// A binding's button's height, of its row's, and its picture's, of that.
+const BOX_TALL: f32 = 0.86;
+const BOX_BADGE: f32 = 0.92;
+
+/// What goes between two buttons of a row drawn with commas
+/// (`Row::boxes`).
+const COMMA_GAP: &[u8] = b", ";
+/// How far "+ Add" stands from a Commas row's last button, in comma gaps
+/// (`COMMA_GAP`), so that it reads apart from the bindings.
+pub const ADD_APART: f32 = 1.75;
+/// The line under the Commas row's button the cursor is on
+/// (`Painter::comma_words`), the only underline, and how far under its
+/// picture (layout pixels).
+const COMMA_LINE_CHOSEN: f32 = 2.5;
+const COMMA_LINE_GAP: f32 = 1.0;
+
+/// The colour of a Commas row's words for `shown` (`Painter::comma_words`):
+/// "+ Add" in the dim colour (`Palette::disabled`) but where the cursor is
+/// on it (`chosen`), and then in the focus colour, underlined as a chosen
+/// button is; another its own colour, the focus colour chosen, or the
+/// row's (`row`).
+pub fn comma_tint(
+    shown: &BindBox,
+    chosen: bool,
+    row: Option<[f32; 3]>,
+    palette: Palette,
+) -> Option<[f32; 3]> {
+    match (shown.adds, chosen) {
+        (true, false) => Some(palette.disabled),
+        (true, true) => Some(palette.hilight),
+        (false, true) => shown.tint.or(Some(palette.hilight)),
+        (false, false) => shown.tint.or(row),
+    }
+}
+
+/// Boxes as `box_places` places them: the box each shows, and its rectangle.
+pub type BoxPlaces = Vec<(Option<usize>, [f32; 4])>;
+
+/// Where `row`'s boxes (`Row::boxes`) are drawn in `proto`, the row as
+/// placed, by the box each shows, from the left: all of them, or where
+/// they would run into the row's words and it is not `boxes_open`, the
+/// first and a box "+2" that stands for the rest (`None`). How far in
+/// from the row's right end they reach goes with them.
+pub fn box_places(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    row: &Row,
+) -> (BoxPlaces, f32) {
+    if row.boxes.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let [l, t, w, h] = rect_of(proto);
+    let font = (proto.text.as_ref()).and_then(|text| {
+        font_at(
+            textures,
+            source,
+            &text.font,
+            proto.own.text_size.unwrap_or(1.0),
+        )
+    });
+    let measure = |words: &[u8]| font.as_ref().map_or(0.0, |(_, font)| font.measure(words));
+    let tall = h * BOX_TALL;
+    // A comma and a space between two.
+    let gap = measure(COMMA_GAP);
+    let mut wide = |shown: &BindBox| {
+        let pictured = (shown.badge.as_deref())
+            .and_then(|badge| textures.texture(Source::Campaign, badge))
+            .map_or(0.0, |id| {
+                let (iw, ih) = textures.size(id);
+                tall * BOX_BADGE * iw as f32 / ih.max(1) as f32
+            });
+        let words = shown.words.as_deref().map_or(0.0, measure);
+        let between = if words > 0.0 && pictured > 0.0 {
+            INLINE_GAP
+        } else {
+            0.0
+        };
+        (words + between + pictured).ceil()
+    };
+    let widths: Vec<f32> = row.boxes.iter().map(&mut wide).collect();
+    let total =
+        |widths: &[f32]| widths.iter().sum::<f32>() + gap * (widths.len().max(1) - 1) as f32;
+    let room = w - ROW_END - measure(&row.text) - ASIDE_GAP;
+    let shown: Vec<(Option<usize>, f32)> =
+        if row.boxes_open || total(&widths) <= room || row.boxes.len() < 2 {
+            widths
+                .iter()
+                .enumerate()
+                .map(|(at, wide)| (Some(at), *wide))
+                .collect()
+        } else {
+            let more = BindBox {
+                words: Some(format!("+{}", row.boxes.len() - 1).into_bytes()),
+                ..BindBox::default()
+            };
+            vec![(Some(0), widths[0]), (None, wide(&more))]
+        };
+    // "+ Add" of a row drawn with commas stands further off its buttons
+    // (`ADD_APART`), and with no comma before it.
+    let apart = |at: Option<usize>| match at.and_then(|at| row.boxes.get(at)) {
+        Some(shown) if shown.adds => gap * (ADD_APART - 1.0),
+        _ => 0.0,
+    };
+    let reach = total(&shown.iter().map(|(_, wide)| *wide).collect::<Vec<_>>())
+        + shown.iter().map(|(at, _)| apart(*at)).sum::<f32>();
+    let mut x = l + w - ROW_END - reach;
+    let top = t + (h - tall) / 2.0;
+    let places = (shown.into_iter())
+        .map(|(at, wide)| {
+            x += apart(at);
+            let place = (at, [x, top, wide, tall]);
+            x += wide + gap;
+            place
+        })
+        .collect();
+    (places, reach + ROW_END)
+}
+
+/// Whether `x` is on `row`'s words beside its boxes (`Row::aside`, "(With
+/// guns: also Y)"): between the row's own words and its first box, while
+/// it has both.
+pub fn on_aside(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    row: &Row,
+    x: f32,
+) -> bool {
+    // A row with no boxes, its value at its right end (the gun switch's
+    // "All weapons |" beside "With guns"): between its own words and its
+    // value.
+    if !row.aside.is_empty()
+        && row.boxes.is_empty()
+        && !row.commas
+        && let Some([value, _]) = value_span(textures, source, proto, row)
+    {
+        if !aside_shown(textures, source, proto, row) {
+            return false;
+        }
+        let [l, ..] = rect_of(proto);
+        // Its own words with their pictures (the picker's heading).
+        let words = row_wide(textures, source, proto, &row.text, &row.buttons)
+            .or_else(|| proto_font(textures, source, proto).map(|font| font.measure(&row.text)))
+            .unwrap_or(0.0);
+        return x > l + words + ASIDE_GAP / 2.0 && x < value - ASIDE_GAP / 2.0;
+    }
+    if row.aside.is_empty() || row.boxes.is_empty() {
+        return false;
+    }
+    let (places, _) = box_places(textures, source, proto, row);
+    let Some((_, [first, ..])) = places.first() else {
+        return false;
+    };
+    let [l, ..] = rect_of(proto);
+    let font = (proto.text.as_ref()).and_then(|text| {
+        font_at(
+            textures,
+            source,
+            &text.font,
+            proto.own.text_size.unwrap_or(1.0),
+        )
+    });
+    let words = font
+        .as_ref()
+        .map_or(0.0, |(_, font)| font.measure(&row.text));
+    x > l + words + ASIDE_GAP / 2.0 && x < first - ASIDE_GAP / 2.0
+}
+
+/// The font a list row's words are drawn in.
+fn proto_font(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+) -> Option<std::sync::Arc<Font>> {
+    let text = proto.text.as_ref()?;
+    font_at(
+        textures,
+        source,
+        &text.font,
+        proto.own.text_size.unwrap_or(1.0),
+    )
+    .map(|(_, font)| font)
+}
+
+/// Where the value of a row with no boxes stands across (`Row::value`, its
+/// words right-aligned left of its badge): its left and right. None for a
+/// row with none.
+fn value_span(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    row: &Row,
+) -> Option<[f32; 2]> {
+    let value = row.value.as_ref()?;
+    let [l, _, w, h] = rect_of(proto);
+    let badged = (row.badge.as_ref())
+        .and_then(|badge| textures.texture(Source::Campaign, badge))
+        .map_or(0.0, |id| {
+            let (width, height) = textures.size(id);
+            h * BADGE * width as f32 / height.max(1) as f32 + ROW_END
+        });
+    let right = l + w - ROW_END - badged;
+    let wide = proto_font(textures, source, proto).map_or(0.0, |font| font.measure(value));
+    Some([right - wide, right])
+}
+
+/// Whether a row with no boxes shows any of its words beside its value
+/// (`Row::aside`), as `Painter::aside` finds room for them: the longest
+/// form that fits between its own words and its value.
+fn aside_shown(textures: &mut dyn Textures, source: Source, proto: &Control, row: &Row) -> bool {
+    let Some(font) = proto_font(textures, source, proto) else {
+        return false;
+    };
+    let Some([value, _]) = value_span(textures, source, proto, row) else {
+        return false;
+    };
+    let rect = rect_of(proto);
+    let [inside, ..] =
+        (proto.border.as_ref()).map_or(rect, |border| inner(rect, dimension(&*textures, border)));
+    let start = if row.text.is_empty() {
+        inside
+    } else {
+        inside + font.measure(&row.text) + ASIDE_GAP
+    };
+    aside_fits(&row.aside, value - ASIDE_GAP - start, |words| {
+        font.measure(words)
+    })
+    .is_some()
+}
+
+/// Whether `x` is on the value words of `row`, a row with no boxes
+/// (`Row::value`): "With guns" on the gun switch. Only where the row shows
+/// words beside it too (`Row::aside`, the switch's "All weapons |"):
+/// "With guns" alone is the whole switch, and a click on it is the row's.
+pub fn on_value(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    row: &Row,
+    x: f32,
+) -> bool {
+    if !row.boxes.is_empty() || row.commas || !aside_shown(textures, source, proto, row) {
+        return false;
+    }
+    value_span(textures, source, proto, row)
+        .is_some_and(|[left, right]| x > left - ASIDE_GAP / 2.0 && x < right + ROW_END / 2.0)
+}
+
+/// The box of `row`'s under `x` (`box_places`), by its place among them;
+/// left of them the first, and between two the one before.
+pub fn box_at(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    row: &Row,
+    x: f32,
+) -> usize {
+    let (places, _) = box_places(textures, source, proto, row);
+    (places.iter())
+        .rev()
+        .find(|(_, [left, ..])| x >= *left)
+        .and_then(|(at, _)| *at)
+        .unwrap_or(0)
+}
+
+/// The follow line's words (`Painter::follow_prompt`), and the room
+/// between its three parts (layout pixels, at a 600-high window).
+const FOLLOWING: &[u8] = b"Following: ";
+const FOLLOW_APART: f32 = 18.0;
+/// A side's press on its buttons' pictures: the opacity of the highlight's
+/// glow behind them, and how far toward the highlight they are tinted, at
+/// the press (`FollowSide::pressed` 1), easing back with it.
+const FOLLOW_GLOW: f32 = 0.45;
+const FOLLOW_TINT: f32 = 0.6;
+
+/// How far in from its list's left a row set to the left starts (layout
+/// pixels).
+const LEFT_ROW_INDENT: i32 = 24;
+
+/// The byte of a row's words where its next image of `Row::buttons` goes.
+pub const BUTTON_MARK: u8 = 0x01;
+/// An image inside a row's words: its height, of the row's, and the room
+/// beside it on each side (layout pixels).
+const INLINE_TALL: f32 = 1.0;
+const INLINE_GAP: f32 = 4.0;
+
+/// The room after an image among a row's words (`Row::buttons`,
+/// `Row::aside_buttons`) before `next`, the words that follow it:
+/// `INLINE_GAP`, but none before a closing bracket or a mark that closes
+/// up to the word before it, so "(With guns: [LT])" closes up as "(With
+/// guns: LT)" does. Every painter of words with pictures keeps to it.
+pub fn gap_after(next: &[u8]) -> f32 {
+    match next.first() {
+        Some(b')' | b']' | b',' | b'.' | b';' | b':' | b'!' | b'?') => 0.0,
+        _ => INLINE_GAP,
+    }
+}
+
+/// Where words after a picture in a row's aside start, and the words
+/// drawn: words drawn leave out the spaces they start with, so those
+/// spaces' width (by `measure`) is where they start, from where the words
+/// stand in the measure. Without it "(With guns: [LT] is Aim)" read "[LT]is
+/// Aim" at 800x600.
+pub fn part_drawn<'a>(part: &'a [u8], measure: &dyn Fn(&[u8]) -> f32) -> (f32, &'a [u8]) {
+    let lead = part.iter().take_while(|byte| **byte == b' ').count();
+    (measure(&part[..lead]), &part[lead..])
+}
+
+/// The room before an image among a row's words after `before`, the words
+/// that come before it: `INLINE_GAP`, but none after an opening bracket,
+/// so "([RS] is Pistol grip)" opens up to its picture as "(RS is Pistol
+/// grip)" does, as `gap_after` closes it.
+pub fn gap_before(before: &[u8]) -> f32 {
+    match before.last() {
+        Some(b'(' | b'[') => 0.0,
+        _ => INLINE_GAP,
+    }
+}
+
+/// How many spaces stand for an image `wide` across in a row's words
+/// (`Row::buttons`), `space` the width of one, after `before` and before
+/// `next`, the words each side of it: its width and its room each side
+/// (`gap_before`, `gap_after`).
+fn inline_room(wide: f32, space: f32, (before, next): (&[u8], &[u8])) -> usize {
+    ((wide + gap_before(before) + gap_after(next)) / space).ceil() as usize
+}
+
+/// A row's underline: how far down the row it lies, of the row's height,
+/// and how thick it is (layout pixels).
+const UNDERLINE_AT: f32 = 0.8;
+const UNDERLINE_THICK: f32 = 1.5;
+/// How far under words that wrap their underline lies, of a line.
+const UNDERLINE_GAP: f32 = 0.25;
+/// A row's rule: how far down the row it lies, of the row's height. It is
+/// as thick as an underline.
+const RULE_AT: f32 = 0.9;
 
 /// The parts of a row with arrows that a pointer can be on
 /// (`arrow_at`): its minus arrow and its plus arrow. Anywhere else on the
@@ -305,6 +756,14 @@ fn arrow_rects(row: &Control) -> [[f32; 4]; 2] {
     let side = h * ARROW;
     let top = t + (h - side) / 2.0;
     [[l, top, side, side], [l + w - side, top, side, side]]
+}
+
+/// How far from its row's left a check box's words start when they are
+/// set right of its mark (`Look::after_mark`), for a row `tall` high: the
+/// mark's width (`Painter::check_mark`, three quarters of half the row)
+/// and half that again, clear of it.
+pub fn after_mark(tall: f32) -> f32 {
+    tall / 2.0 * 0.75 * 1.5
 }
 
 /// A framed button's arrow as a share of its height, and how far in from
@@ -409,6 +868,9 @@ pub struct ListView {
     /// list's foot is left for the next scroll, so no letter is cut
     /// through.
     pub whole_lines: bool,
+    /// Rows to pick show their scroll bar only while they do not all fit,
+    /// as words to read do: a question box's few answers have none.
+    pub bar_while_scrolls: bool,
 }
 
 impl ListView {
@@ -458,18 +920,35 @@ pub struct Look {
     /// does not have the focus, shows a thin bar under its words in the
     /// highlight colour, so it does not rest on its colour alone.
     pub tab: bool,
+    /// A check box's words set in the row right of its mark, half the
+    /// mark's width clear of it (`after_mark`), rather than across the
+    /// whole row: the controller page's check boxes, two to a row.
+    pub after_mark: bool,
     /// Its words use the control's whole height, so a second line can run
     /// over the top and bottom edges of its frame. Inside the frame there
     /// is room for one line only. KOTOR 2's save rows show a save's name
     /// and, on a line under it, when the save was made, and the two lines
     /// are taller than the inside of the row's frame.
     pub over_frame: bool,
+    /// Its words on one line: the first of its shorter words
+    /// (`ControlState::shorter`) that fits on one, rather than its own
+    /// wrapped onto two where the box is just tall enough for them (the
+    /// controller menu's buttons, where two lines touch the frame).
+    pub one_line: bool,
+    /// Everything the control draws at this share of its opacity, in its
+    /// own colours (`None`: its own). The controller HUD draws the frames
+    /// of its small set of action slots so (`hud::SMALL_SET_RIM`).
+    pub rim: Option<f32>,
 }
 
 /// What a screen says of a control this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlState {
     pub hidden: bool,
+    /// A colour washed over its whole box after its frame and fill, under
+    /// its words and rows (the controller's lists in the "With guns" view,
+    /// `key_mapping::gun_wash`).
+    pub wash: Option<[f32; 4]>,
     pub disabled: bool,
     pub focused: bool,
     pub selected: bool,
@@ -600,7 +1079,7 @@ pub fn read_proto(
     if view.bar_room > 0 {
         wide.extent.width += view.bar_room;
         let total: i32 = (view.rows.iter())
-            .map(|row| row_height(textures, source, &wide, true, &row.text) + list.padding)
+            .map(|row| row_tall(textures, source, &wide, row) + list.padding)
             .sum();
         if total - list.padding <= room {
             return (wide, room);
@@ -921,6 +1400,14 @@ impl<'a> Painter<'a> {
         self.image_in(name, area, true, out);
     }
 
+    /// The image `name`'s width over its height (`None` when there is no
+    /// such image): how wide `badge` draws it at a height.
+    pub fn badge_aspect(&mut self, name: &str) -> Option<f32> {
+        let id = self.texture(Source::Campaign, name)?;
+        let (wide, tall) = self.textures.size(id);
+        Some(wide as f32 / tall.max(1) as f32)
+    }
+
     /// The image `name` as large as fits `area` with its own shape, at its
     /// top left (a prompt's key before its words). Returns how wide it was
     /// drawn (0 when there is no such image).
@@ -951,12 +1438,12 @@ impl<'a> Painter<'a> {
     pub fn hint_bar(
         &mut self,
         (kind, tint): (&str, Option<[f32; 3]>),
-        hints: &[Hint],
+        (hints, note): (&[Hint], Option<(&[u8], f32)>),
         (w, h): (f32, f32),
         reach: f32,
         out: &mut DrawList,
     ) {
-        if hints.is_empty() {
+        if hints.is_empty() && note.is_none() {
             return;
         }
         let top = h - HINT_BAR;
@@ -972,37 +1459,279 @@ impl<'a> Painter<'a> {
             tint.map_or(self.palette.base, |tint| self.color(Some(tint))),
             1.0,
         );
-        let mut x = w - HINT_END;
-        for hint in hints.iter().rev() {
-            let width = font
-                .as_ref()
-                .map_or(0.0, |font| font.measure(&hint.words))
-                .ceil();
-            x -= width;
-            let words = [x, top, width + 1.0, HINT_BAR];
+        let measure = |words: &[u8]| font.as_ref().map_or(0.0, |font| font.measure(words)).ceil();
+        // The buttons' pictures, each with its width.
+        let mut pictures = Vec::new();
+        for hint in hints {
+            let mut those = Vec::new();
+            let pads = (hint.buttons.iter()).map(|button| crate::icons::pad_texture(kind, button));
+            let inputs = hint.inputs.iter().map(|input| input.to_string());
+            for name in pads.chain(inputs).collect::<Vec<_>>() {
+                let Some(id) = self.texture(Source::Campaign, &name) else {
+                    continue;
+                };
+                let (iw, ih) = self.textures.size(id);
+                those.push((id, HINT_ICON * iw as f32 / ih.max(1) as f32));
+            }
+            pictures.push(those);
+        }
+        // Every hint in its own words where they all fit the frame's
+        // width, else all at once in their shorter words, a step at a
+        // time (`Hint::shorter`), the shortest where nothing fits.
+        let levels = hints
+            .iter()
+            .map(|hint| hint.shorter.len())
+            .max()
+            .unwrap_or(0);
+        let wide_at = |level: usize| {
+            hints
+                .iter()
+                .zip(&pictures)
+                .map(|(hint, those)| {
+                    measure(hint.words_at(level))
+                        + HINT_GAP
+                        + those.iter().map(|(_, wide)| wide + 2.0).sum::<f32>()
+                        + HINT_SPACE
+                })
+                .sum::<f32>()
+                - HINT_SPACE
+        };
+        // A note at the left end (`Screen::hint_note`) keeps its room: the
+        // hints shorten first.
+        let noted = note.map_or(0.0, |(words, _)| measure(words) + HINT_SPACE);
+        if let Some((words, alpha)) = note {
+            let rect = [HINT_END, top, measure(words) + 1.0, HINT_BAR];
+            let faded = [
+                color[0],
+                color[1],
+                color[2],
+                color[3] * alpha.clamp(0.0, 1.0),
+            ];
             self.text(
                 HINT_FONT,
-                &hint.words,
                 words,
+                rect,
+                align::LEFT | align::MIDDLE,
+                faded,
+                out,
+            );
+        }
+        let level = (0..=levels)
+            .find(|level| wide_at(*level) + noted <= w - 2.0 * HINT_END)
+            .unwrap_or(levels);
+        let mut x = w - HINT_END;
+        for (hint, those) in hints.iter().zip(&pictures).rev() {
+            let words = hint.words_at(level);
+            let width = measure(words);
+            // Where even the shortest words leave no room for the note (a
+            // narrow window), the hints at the left that would run into
+            // it are left out while it shows.
+            let whole = width + HINT_GAP + those.iter().map(|(_, wide)| wide + 2.0).sum::<f32>();
+            if note.is_some() && x - whole < HINT_END + noted {
+                break;
+            }
+            x -= width;
+            let rect = [x, top, width + 1.0, HINT_BAR];
+            self.text(
+                HINT_FONT,
+                words,
+                rect,
                 align::LEFT | align::MIDDLE,
                 color,
                 out,
             );
             x -= HINT_GAP;
-            let pads = (hint.buttons.iter()).map(|button| crate::icons::pad_texture(kind, button));
-            let inputs = hint.inputs.iter().map(|input| input.to_string());
-            for name in pads.chain(inputs).collect::<Vec<_>>().iter().rev() {
-                let Some(id) = self.texture(Source::Campaign, name) else {
-                    continue;
-                };
-                let (iw, ih) = self.textures.size(id);
-                let wide = HINT_ICON * iw as f32 / ih.max(1) as f32;
+            for (id, wide) in those.iter().rev() {
                 x -= wide;
-                let rect = [x, top + (HINT_BAR - HINT_ICON) / 2.0, wide, HINT_ICON];
-                out.quads.push(Quad::image(rect, id, [1.0; 4]));
+                let rect = [x, top + (HINT_BAR - HINT_ICON) / 2.0, *wide, HINT_ICON];
+                out.quads.push(Quad::image(rect, *id, [1.0; 4]));
+                if let Some(progress) = hint.progress {
+                    ring(rect, progress, color, out);
+                }
                 x -= 2.0;
             }
             x -= HINT_SPACE;
+        }
+    }
+
+    /// A long hold under way in play (`vm::LongHoldView`), centred across
+    /// at `centre` in a frame `scale` times the hint bar's size: the
+    /// chord's buttons as `kind`'s pad draws them, a ring round the last
+    /// (the button held) filled as far as `progress`, as the hint bar's
+    /// ring of a hold of Y (`ring`), and the action's `words` after them,
+    /// on a dark plate.
+    pub fn long_hold(
+        &mut self,
+        (kind, buttons): (&str, &[String]),
+        (words, progress): (&[u8], f32),
+        (centre, scale): ([f32; 2], f32),
+        out: &mut DrawList,
+    ) {
+        let Some((_, font)) = self.font_at(HINT_FONT, scale) else {
+            return;
+        };
+        let color = rgba(self.palette.base, 1.0);
+        let icon = HINT_ICON * scale;
+        let mut pictures = Vec::new();
+        for button in buttons {
+            let name = crate::icons::pad_texture(kind, button);
+            if let Some(id) = self.texture(Source::Campaign, &name) {
+                let (iw, ih) = self.textures.size(id);
+                pictures.push((id, icon * iw as f32 / ih.max(1) as f32));
+            }
+        }
+        let gap = HINT_GAP * scale;
+        let wide = font.measure(words).ceil();
+        // Room for the ring round the last picture, on each side.
+        let reach = (RING_OUT + RING_WIDTH) * scale + 2.0;
+        let shown: f32 = pictures.iter().map(|(_, wide)| wide + gap).sum::<f32>() + reach + wide;
+        let tall = icon.max(font.line_height().ceil()) + 2.0 * reach;
+        let plate = [
+            centre[0] - shown / 2.0 - reach - gap,
+            centre[1] - tall / 2.0,
+            shown + 2.0 * (reach + gap),
+            tall,
+        ];
+        out.quads.push(Quad::solid(plate, [0.0, 0.0, 0.0, 0.6]));
+        let mut x = plate[0] + reach + gap;
+        let last = pictures.len().saturating_sub(1);
+        for (at, (id, wide)) in pictures.iter().enumerate() {
+            let rect = [x, centre[1] - icon / 2.0, *wide, icon];
+            out.quads.push(Quad::image(rect, *id, [1.0; 4]));
+            if at == last {
+                ring(rect, progress, color, out);
+                x += reach;
+            }
+            x += wide + gap;
+        }
+        let tall_words = font.line_height().ceil();
+        self.text_sized(
+            (HINT_FONT, scale),
+            words,
+            [x, centre[1] - tall_words / 2.0, wide + 1.0, tall_words],
+            align::LEFT | align::MIDDLE,
+            color,
+            out,
+        );
+    }
+
+    /// A watching seat's follow line (`vm::FollowPromptView`), centred on
+    /// `centre` on a dark plate: each side's buttons (pictures of the pad's
+    /// `kind`) or key, and between them "Following: <name>". A side with
+    /// nothing bound is left out. A side just pressed is drawn larger and
+    /// lit, its pictures tinted toward the highlight on a glow of it
+    /// (`FOLLOW_GLOW`, `FOLLOW_TINT`), easing back (`FollowSide::pressed`),
+    /// as a pager's side is.
+    pub fn follow_prompt(
+        &mut self,
+        (kind, view): (&str, &crate::vm::FollowPromptView),
+        (centre, scale): ([f32; 2], f32),
+        out: &mut DrawList,
+    ) {
+        enum Piece {
+            Picture(crate::draw::TextureId, f32, f32),
+            Words(Vec<u8>, f32, f32),
+        }
+        let Some((_, font)) = self.font_at(HINT_FONT, scale) else {
+            return;
+        };
+        let icon = HINT_ICON * scale;
+        let gap = HINT_GAP * scale;
+        let apart = FOLLOW_APART * scale;
+        let measure = |words: &[u8]| font.measure(words).ceil();
+        let side = |painter: &mut Self, at: usize| -> Vec<Piece> {
+            let shown = &view.sides[at];
+            let pressed = shown.pressed.clamp(0.0, 1.0);
+            let mut bound: Vec<Piece> = Vec::new();
+            for button in &shown.buttons {
+                let name = crate::icons::pad_texture(kind, button);
+                if let Some(id) = painter.texture(Source::Campaign, &name) {
+                    let (iw, ih) = painter.textures.size(id);
+                    bound.push(Piece::Picture(
+                        id,
+                        icon * iw as f32 / ih.max(1) as f32,
+                        pressed,
+                    ));
+                }
+            }
+            // A hold says so after its pictures, as the HUD's other prompts do.
+            if !bound.is_empty() && shown.held {
+                let held = crate::strings::bytes(crate::screens::key_mapping::HELD_WORD);
+                let wide = measure(&held);
+                bound.push(Piece::Words(held, wide, pressed));
+            }
+            if bound.is_empty() && !shown.key.is_empty() {
+                bound.push(Piece::Words(
+                    shown.key.clone(),
+                    measure(&shown.key),
+                    pressed,
+                ));
+            }
+            bound
+        };
+        let previous = side(self, 0);
+        let next = side(self, 1);
+        let mut following = FOLLOWING.to_vec();
+        following.extend_from_slice(&view.name);
+        let middle = Piece::Words(following.clone(), measure(&following), 0.0);
+        let wide = |pieces: &[Piece]| {
+            let sum: f32 = (pieces.iter())
+                .map(|piece| match piece {
+                    Piece::Picture(_, wide, _) | Piece::Words(_, wide, _) => *wide,
+                })
+                .sum();
+            sum + gap * pieces.len().saturating_sub(1) as f32
+        };
+        let groups: Vec<Vec<Piece>> = [previous, vec![middle], next]
+            .into_iter()
+            .filter(|pieces| !pieces.is_empty())
+            .collect();
+        let shown: f32 = groups.iter().map(|pieces| wide(pieces)).sum::<f32>()
+            + apart * groups.len().saturating_sub(1) as f32;
+        let tall = icon.max(font.line_height().ceil()) + 2.0 * gap;
+        let plate = [
+            centre[0] - shown / 2.0 - 2.0 * gap,
+            centre[1] - tall / 2.0,
+            shown + 4.0 * gap,
+            tall,
+        ];
+        out.quads.push(Quad::solid(plate, [0.0, 0.0, 0.0, 0.6]));
+        let base = self.palette.base;
+        let lit = self.palette.hilight;
+        let tall_words = font.line_height().ceil();
+        let mut x = plate[0] + 2.0 * gap;
+        for pieces in &groups {
+            for piece in pieces {
+                match piece {
+                    Piece::Picture(id, wide, pressed) => {
+                        let rect = popped([x, centre[1] - icon / 2.0, *wide, icon], *pressed);
+                        // Pressed: a glow of the highlight behind it, and the
+                        // picture tinted toward it, both easing back.
+                        if *pressed > 0.0 {
+                            let [l, t, w, h] = rect;
+                            out.quads.push(Quad::solid(
+                                [l - gap / 2.0, t - gap / 2.0, w + gap, h + gap],
+                                rgba(lit, FOLLOW_GLOW * *pressed),
+                            ));
+                        }
+                        let tint = mix([1.0; 3], lit, *pressed * FOLLOW_TINT);
+                        out.quads.push(Quad::image(rect, *id, rgba(tint, 1.0)));
+                        x += wide + gap;
+                    }
+                    Piece::Words(words, wide, pressed) => {
+                        self.text_sized(
+                            (HINT_FONT, scale),
+                            words,
+                            [x, centre[1] - tall_words / 2.0, wide + 1.0, tall_words],
+                            align::LEFT | align::MIDDLE,
+                            rgba(mix(base, lit, *pressed), 1.0),
+                            out,
+                        );
+                        x += wide + gap;
+                    }
+                }
+            }
+            x += apart - gap;
         }
     }
 
@@ -1216,9 +1945,20 @@ impl<'a> Painter<'a> {
         let Some((_, font)) = self.font_at(&text.font, size) else {
             return words;
         };
-        // The box the words are drawn in: inside the control's frame.
+        // The box the words are drawn in: inside the control's frame, and
+        // between its arrows where it has them.
         let [_, _, width, height] = self.inside_frame(control);
-        let lines = ((height / font.line_height().max(1.0)).floor() as usize).max(1);
+        let width = if state.arrows {
+            let [_, _, whole, tall] = rect_of(control);
+            width.min(whole - 2.0 * tall * (BUTTON_ARROW_IN + BUTTON_ARROW))
+        } else {
+            width
+        };
+        let lines = if state.look.one_line {
+            1
+        } else {
+            ((height / font.line_height().max(1.0)).floor() as usize).max(1)
+        };
         let fits = |words: &[u8]| wrap(&font, words, width).len() <= lines;
         std::iter::once(words)
             .chain(state.shorter.iter().cloned())
@@ -1312,6 +2052,8 @@ impl<'a> Painter<'a> {
         }
         let rect = rect_of(control);
         let from = out.quads.len();
+        // Lit and a little larger just after a press (`PRESSED`).
+        let pressed = state.value_named(PRESSED).unwrap_or(0.0).clamp(0.0, 1.0);
         let outer = self.marking;
         if self.marked {
             self.marking = Some(out.marks.len());
@@ -1368,7 +2110,7 @@ impl<'a> Painter<'a> {
         if let Some(border) = border.filter(|_| marked && !whole) {
             let mut tint = if own_art {
                 [1.0; 3]
-            } else if state.disabled || state.look.greyed {
+            } else if state.disabled || (state.look.greyed && !state.focused) {
                 self.palette.disabled
             } else if state.look.refused {
                 self.color(Some(self.textures.tokens().refused))
@@ -1378,6 +2120,7 @@ impl<'a> Painter<'a> {
             if can_hover && !state.disabled && !state.look.greyed && !state.look.refused {
                 tint = mix(tint, self.palette.hilight, HOVER_MIX);
             }
+            tint = mix(tint, self.palette.hilight, pressed);
             let mut border = border.clone();
             // A list box's frame leaves its scroll bar outside it while the
             // bar shows.
@@ -1396,15 +2139,32 @@ impl<'a> Painter<'a> {
                     pulses = None;
                     (self.check_mark(&border, rect), color)
                 }
-                _ => (rect, rgba(tint, alpha)),
+                _ => (popped(rect, pressed), rgba(tint, alpha)),
             };
             self.frame(&border, state.fill.as_deref(), rect, tint, out);
         } else if let Some(fill) = &state.fill {
             let first = out.quads.len();
-            self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
+            self.image(
+                Source::Campaign,
+                fill,
+                popped(rect, pressed),
+                rgba([1.0; 3], alpha),
+                out,
+            );
             for quad in &mut out.quads[first..] {
                 quad.spin = state.spin;
             }
+        }
+        if let Some(wash) = state.wash {
+            out.quads.push(Quad::solid(rect, wash));
+        }
+        // Just pressed, its picture (a trigger's) is lit: a copy in the
+        // highlight colour over it, as strong as the press is still.
+        if pressed > 0.0
+            && let Some(fill) = &state.fill
+        {
+            let lit = rgba(self.palette.hilight, alpha * pressed);
+            self.image(Source::Campaign, fill, popped(rect, pressed), lit, out);
         }
         if state.look.tab && state.selected && !state.focused {
             let [left, top, width, height] = rect;
@@ -1504,6 +2264,13 @@ impl<'a> Painter<'a> {
             } else {
                 inner
             };
+            // A check box's words right of its mark (`Look::after_mark`).
+            let inner = if state.look.after_mark && control.kind == Kind::CheckBox {
+                let clear = after_mark(rect[3]).min(inner[2]);
+                [inner[0] + clear, inner[1], inner[2] - clear, inner[3]]
+            } else {
+                inner
+            };
             if let Some(hint) = control.own.hint.as_ref().filter(|_| state.empty) {
                 self.hint(control, (&font, size), hint, inner, out);
             }
@@ -1515,6 +2282,11 @@ impl<'a> Painter<'a> {
         if state.look.faded {
             for quad in &mut out.quads[from..] {
                 quad.color[3] *= FADED;
+            }
+        }
+        if let Some(rim) = state.look.rim {
+            for quad in &mut out.quads[from..] {
+                quad.color[3] *= rim;
             }
         }
         self.marking = outer;
@@ -1654,13 +2426,18 @@ impl<'a> Painter<'a> {
             });
             let first_line = inside[1] - view.offset as f32;
             let lines = ((top + clip[3] - first_line) / line + 0.01).floor();
-            clip[3] = (first_line + lines * line - top).clamp(0.0, clip[3]);
+            // Where the first line left out starts, on the whole physical
+            // pixel its letters are drawn on (`words`), so none of them
+            // shows above the cut.
+            let grain = self.textures.sizing().pixel;
+            let cut = ((first_line + lines * line) / grain).round() * grain;
+            clip[3] = (cut - top).clamp(0.0, clip[3]);
         }
         let mut top = -view.offset;
         let mut first = view.first;
         let mut each = |row: &Row| {
             if view.fit {
-                row_height(&mut *self.textures, self.source, proto, true, &row.text)
+                row_tall(&mut *self.textures, self.source, proto, row)
             } else {
                 height
             }
@@ -1714,7 +2491,7 @@ impl<'a> Painter<'a> {
             let mut placed = proto.clone();
             placed.extent.top += top;
             placed.extent.height = if view.fit {
-                row_height(&mut *self.textures, self.source, proto, true, &row.text)
+                row_tall(&mut *self.textures, self.source, proto, row)
             } else {
                 height
             };
@@ -1743,6 +2520,8 @@ impl<'a> Painter<'a> {
                     ..row.look
                 },
                 text: row.told.is_none().then(|| row.text.clone()),
+                shorter: row.shorter.clone(),
+                tint: row.tint,
                 strref: row.told,
                 skin_strref: row.told.is_some(),
                 ..ControlState::default()
@@ -1791,8 +2570,7 @@ impl<'a> Painter<'a> {
                     .rows
                     .iter()
                     .map(|row| {
-                        row_height(&mut *self.textures, self.source, proto, true, &row.text)
-                            + list.padding
+                        row_tall(&mut *self.textures, self.source, proto, row) + list.padding
                     })
                     .collect();
                 let total = (heights.iter().sum::<i32>() - list.padding).max(0);
@@ -1814,9 +2592,10 @@ impl<'a> Painter<'a> {
                     out,
                 );
             } else {
-                // Rows to pick show their bar at all times, as KOTOR 2's
-                // save list and item lists do.
-                self.scrollbar(bar, (view.rows.len(), shown, view.first), true, out);
+                // Rows to pick show their bar at all times, or only while
+                // they scroll (`ListView::bar_while_scrolls`).
+                let always = !view.bar_while_scrolls;
+                self.scrollbar(bar, (view.rows.len(), shown, view.first), always, out);
             }
         }
     }
@@ -1825,11 +2604,75 @@ impl<'a> Painter<'a> {
     /// at its left; a KOTOR 2 row with an icon the icon in a square of the
     /// row's own border, beside it; any other the prototype.
     fn row(&mut self, proto: &Control, row: &Row, state: &ControlState, out: &mut DrawList) {
-        self.row_body(proto, row, state, out);
+        // A row set to the left takes its words there, a little in, whatever
+        // its list's alignment.
+        let mut leftward;
+        let proto = if row.left {
+            leftward = proto.clone();
+            leftward.extent.left += LEFT_ROW_INDENT;
+            leftward.extent.width -= LEFT_ROW_INDENT;
+            if let Some(text) = leftward.text.as_mut() {
+                text.alignment = (text.alignment & align::DOWN) | align::LEFT;
+            }
+            &leftward
+        } else {
+            proto
+        };
+        if row.buttons.is_empty() {
+            self.row_body(proto, row, state, out);
+        } else {
+            self.row_with_buttons(proto, row, state, out);
+        }
         if let Some(mark) = &row.mark {
             self.mark(proto, mark, state, out);
         }
-        if let Some(badge) = &row.badge
+        if row.underline
+            && let Some(font) = proto.text.as_ref().map(|text| text.font.clone())
+            && let Some((_, font)) = self.font_at(&font, proto.own.text_size.unwrap_or(1.0))
+        {
+            // No wider than the row. A row a line tall has it at
+            // `UNDERLINE_AT` of its height. Words that wrap fill their row
+            // (a fitted list's, `row_height`) to its foot, so it lies under
+            // the row there, clear of their last line; a heading's at the
+            // row's foot, `UNDERLINE_GAP` of a line under them (`row_tall`).
+            let [_, t, _, h] = rect_of(proto);
+            let [_, _, room, _] = self.inside_frame(proto);
+            let measured = font.measure(&row.text);
+            let wide = measured.min(room).ceil();
+            let wrapped = measured > room && h >= 2.0 * font.line_height();
+            let at = if wrapped && row.section {
+                // The row is taller by the gap above and below its words
+                // (`row_tall`): its foot is the gap under them.
+                t + h
+            } else if wrapped {
+                t + h + 1.0
+            } else {
+                t + h * UNDERLINE_AT
+            };
+            let left = self.line_start(proto, wide);
+            let color = self.text_color(
+                proto,
+                state,
+                proto.text.as_ref().and_then(|text| text.color),
+            );
+            out.quads
+                .push(Quad::solid([left, at, wide, UNDERLINE_THICK], color));
+        }
+        if row.rule {
+            let [l, t, w, h] = rect_of(proto);
+            out.quads.push(Quad::solid(
+                [l, t + h * RULE_AT, w, UNDERLINE_THICK],
+                rgba(self.interface_colour(), 1.0),
+            ));
+        }
+        // How far in from the row's right end the badge reaches, or its
+        // boxes (`Row::boxes`).
+        let mut badged = self.boxes(proto, row, state, out);
+        // Boxes of buttons stand for the row's own badge and value, which
+        // name its first (`Row::boxes`).
+        let boxed = row.commas || row.boxes.iter().any(|shown| shown.badge.is_some());
+        if !boxed
+            && let Some(badge) = &row.badge
             && let Some(id) = self.texture(Source::Campaign, badge)
         {
             let [l, t, w, h] = rect_of(proto);
@@ -1838,23 +2681,371 @@ impl<'a> Painter<'a> {
             let wide = tall * width as f32 / height.max(1) as f32;
             let rect = [l + w - wide - ROW_END, t + (h - tall) / 2.0, wide, tall];
             out.quads.push(Quad::image(rect, id, [1.0; 4]));
+            badged = wide + ROW_END;
         }
-        if let Some(value) = &row.value {
+        if !boxed && let Some(value) = &row.value {
             // The row's own words and colours, at its other end, unframed.
+            // With a badge too, the words end just left of the badge.
             let mut right = proto.clone();
             right.border = None;
             right.hilight = None;
             right.selected = None;
             right.hilight_selected = None;
-            right.extent.width -= ROW_END as i32;
+            right.extent.width -= (ROW_END + badged) as i32;
             if let Some(text) = right.text.as_mut() {
                 text.alignment = (text.alignment & align::DOWN) | align::RIGHT;
             }
             let words = ControlState {
                 text: Some(value.clone()),
+                tint: row.value_tint.or(state.tint),
                 ..state.clone()
             };
             self.control(&right, &words, out);
+        }
+        if !row.aside.is_empty() {
+            self.aside(proto, row, state, badged, out);
+        }
+    }
+
+    /// A row's buttons (`Row::boxes`) at its right end, as `box_places`
+    /// places them, in words joined with commas (`comma_words`), and how
+    /// far in from that end they reach.
+    fn boxes(
+        &mut self,
+        proto: &Control,
+        row: &Row,
+        state: &ControlState,
+        out: &mut DrawList,
+    ) -> f32 {
+        let (places, reach) = box_places(&mut *self.textures, self.source, proto, row);
+        self.comma_words(proto, row, state, &places, out);
+        reach
+    }
+
+    /// A row's buttons joined with commas (`Row::boxes`), at the places
+    /// `box_places` gives them: each its picture (`BindBox::badge`), with
+    /// any words after it ("(hold)"), or its words alone ("+ Add", "+2").
+    /// The one the cursor is on, while its row is the one chosen, is
+    /// underlined, thick, in its colour or the accent's, and its words in
+    /// the focus colour. A button with a colour of its own (a gun's, or an
+    /// edit's gold) has its picture tinted in it, and no line: the
+    /// underline marks the focus alone. One from All weapons is faded, as
+    /// boxes have them.
+    fn comma_words(
+        &mut self,
+        proto: &Control,
+        row: &Row,
+        state: &ControlState,
+        places: &BoxPlaces,
+        out: &mut DrawList,
+    ) {
+        let lit = state.focused || state.selected;
+        let more = BindBox {
+            words: Some(format!("+{}", row.boxes.len().saturating_sub(1)).into_bytes()),
+            ..BindBox::default()
+        };
+        let words_at = |left: f32, wide: f32| {
+            let mut placed = proto.clone();
+            placed.border = None;
+            placed.hilight = None;
+            placed.selected = None;
+            placed.hilight_selected = None;
+            placed.extent.left = left.floor() as i32;
+            placed.extent.width = wide.ceil() as i32 + 2;
+            if let Some(text) = placed.text.as_mut() {
+                text.alignment = (text.alignment & align::DOWN) | align::LEFT;
+            }
+            placed
+        };
+        for (place, (at, rect)) in places.iter().enumerate() {
+            let shown = at.and_then(|at| row.boxes.get(at)).unwrap_or(&more);
+            let start = out.quads.len();
+            let chosen = shown.chosen && lit;
+            let [x, y, w, h] = *rect;
+            let pictured = (shown.badge.as_deref())
+                .and_then(|badge| self.texture(Source::Campaign, badge))
+                .map(|id| {
+                    let (iw, ih) = self.textures.size(id);
+                    let tall = h * BOX_BADGE;
+                    (id, tall * iw as f32 / ih.max(1) as f32, tall)
+                });
+            let mut left = x;
+            let mut bottom = y + h;
+            if let Some((id, wide, tall)) = pictured {
+                let top = y + (h - tall) / 2.0;
+                // Tinted as its words are (a gun's, an edit's gold), as the
+                // underline marks the focus alone.
+                let colour = shown.tint.map_or([1.0; 4], |tint| rgba(tint, 1.0));
+                out.quads
+                    .push(Quad::image([left, top, wide, tall], id, colour));
+                left += wide + INLINE_GAP;
+                bottom = top + tall;
+            }
+            if let Some(words) = &shown.words {
+                let words = ControlState {
+                    text: Some(words.clone()),
+                    tint: comma_tint(shown, chosen, state.tint, self.palette),
+                    focused: false,
+                    selected: false,
+                    ..state.clone()
+                };
+                self.control(&words_at(left, x + w - left), &words, out);
+            }
+            // Only the button the cursor is on is underlined.
+            if chosen {
+                let (colour, thick) = (shown.tint.unwrap_or_else(accent), COMMA_LINE_CHOSEN);
+                out.quads.push(Quad::solid(
+                    [x, bottom + COMMA_LINE_GAP, w, thick],
+                    rgba(colour, 1.0),
+                ));
+            }
+            if shown.faded {
+                for quad in &mut out.quads[start..] {
+                    quad.color[3] *= DIMMED;
+                }
+            }
+            // A comma after it where another button follows.
+            let next = places
+                .get(place + 1)
+                .map(|(at, _)| at.and_then(|at| row.boxes.get(at)));
+            if let Some(Some(next)) = next
+                && !next.adds
+                && at.is_some()
+            {
+                let comma = ControlState {
+                    text: Some(b",".to_vec()),
+                    tint: state.tint,
+                    focused: false,
+                    selected: false,
+                    ..state.clone()
+                };
+                let start = out.quads.len();
+                self.control(&words_at(x + w, w), &comma, out);
+                if shown.faded {
+                    for quad in &mut out.quads[start..] {
+                        quad.color[3] *= DIMMED;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A row's words beside what it shows at its right end (`Row::aside`):
+    /// the longest of them that fits between its own words and that, right
+    /// against that, or none.
+    fn aside(
+        &mut self,
+        proto: &Control,
+        row: &Row,
+        state: &ControlState,
+        badged: f32,
+        out: &mut DrawList,
+    ) {
+        let Some(font) = proto.text.as_ref().map(|text| text.font.clone()) else {
+            return;
+        };
+        let Some((_, font)) = self.font_at(&font, proto.own.text_size.unwrap_or(1.0)) else {
+            return;
+        };
+        let [l, t, w, h] = rect_of(proto);
+        let [inside, _, _, _] = self.inside_frame(proto);
+        let boxed = row.commas || row.boxes.iter().any(|shown| shown.badge.is_some());
+        let value = (row.value.as_ref())
+            .filter(|_| !boxed)
+            .map_or(0.0, |value| font.measure(value));
+        let shows = row.value.is_some() || row.badge.is_some() || !row.boxes.is_empty();
+        let end = l + w - ROW_END - badged - value - if shows { ASIDE_GAP } else { 0.0 };
+        let start = if row.text.is_empty() {
+            inside
+        } else {
+            inside + font.measure(&row.text) + ASIDE_GAP
+        };
+        // Its pictures (`Row::aside_buttons`), each as wide as it is drawn
+        // as tall as the pictures of the row's own buttons (`BOX_TALL`,
+        // `BOX_BADGE`), with a gap before it and one after it unless a
+        // closing bracket follows (`gap_after`).
+        let tall = h * BOX_TALL * BOX_BADGE;
+        let pictures: Vec<(TextureId, f32)> = (row.aside_buttons.iter())
+            .filter_map(|name| {
+                let id = self.texture(Source::Campaign, name)?;
+                let (iw, ih) = self.textures.size(id);
+                Some((id, tall * iw as f32 / ih.max(1) as f32))
+            })
+            .collect();
+        // Each part with the part before it (empty for the first).
+        fn parts(words: &[u8]) -> Vec<(usize, &[u8], &[u8])> {
+            let parts: Vec<&[u8]> = words.split(|byte| *byte == BUTTON_MARK).collect();
+            (0..parts.len())
+                .map(|at| {
+                    (
+                        at,
+                        at.checked_sub(1).map_or(&b""[..], |was| parts[was]),
+                        parts[at],
+                    )
+                })
+                .collect()
+        }
+        let measure = |words: &[u8]| {
+            (parts(words).into_iter())
+                .map(|(at, before, part)| {
+                    let picture = at
+                        .checked_sub(1)
+                        .and_then(|at| pictures.get(at))
+                        .map_or(0.0, |(_, wide)| wide + gap_before(before) + gap_after(part));
+                    picture + font.measure(part)
+                })
+                .sum::<f32>()
+        };
+        let Some(words) = aside_fits(&row.aside, end - start, measure) else {
+            return;
+        };
+        let wide = measure(words);
+        // A change not yet saved is gold, words and pictures, and never
+        // underlined: an underline marks the focus alone.
+        let tint = if row.aside_marked {
+            Some(accent())
+        } else {
+            row.aside_tint.or(state.tint)
+        };
+        let picture_colour = if row.aside_marked {
+            rgba(accent(), 1.0)
+        } else {
+            [1.0; 4]
+        };
+        let mut x = end - wide;
+        for (at, before, part) in parts(words) {
+            if let Some((id, across)) = at.checked_sub(1).and_then(|at| pictures.get(at)) {
+                x += gap_before(before);
+                out.quads.push(Quad::image(
+                    [x, t + (h - tall) / 2.0, *across, tall],
+                    *id,
+                    {
+                        let mut colour = picture_colour;
+                        colour[3] = if row.look.faded { FADED } else { 1.0 };
+                        colour
+                    },
+                ));
+                x += across + gap_after(part);
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let part_wide = font.measure(part);
+            let mut placed = proto.clone();
+            placed.border = None;
+            placed.hilight = None;
+            placed.selected = None;
+            placed.hilight_selected = None;
+            let (lead_wide, drawn) = part_drawn(part, &|words| font.measure(words));
+            placed.extent.left = (x + lead_wide).floor() as i32;
+            placed.extent.width = (part_wide - lead_wide).ceil() as i32 + 2;
+            if let Some(text) = placed.text.as_mut() {
+                text.alignment = (text.alignment & align::DOWN) | align::LEFT;
+            }
+            let shown = ControlState {
+                text: Some(drawn.to_vec()),
+                tint,
+                ..state.clone()
+            };
+            self.control(&placed, &shown, out);
+            x += part_wide;
+        }
+    }
+
+    /// Where a line `wide` across starts in `proto`'s words, as they are
+    /// aligned across it: at its left, centred or at its right.
+    fn line_start(&self, proto: &Control, wide: f32) -> f32 {
+        let [left, _, room, _] = self.inside_frame(proto);
+        let across = proto
+            .text
+            .as_ref()
+            .map_or(align::LEFT, |text| text.alignment & align::ACROSS);
+        if across & align::CENTRE != 0 {
+            left + (room - wide) / 2.0
+        } else if across & align::RIGHT != 0 {
+            left + room - wide
+        } else {
+            left
+        }
+    }
+
+    /// A row whose words hold images (`Row::buttons`): its words drawn with
+    /// spaces as wide as each image at its `BUTTON_MARK`, and the images in
+    /// those spaces. The words are taken to be on one line.
+    fn row_with_buttons(
+        &mut self,
+        proto: &Control,
+        row: &Row,
+        state: &ControlState,
+        out: &mut DrawList,
+    ) {
+        let [_, t, _, h] = rect_of(proto);
+        let tall = h * INLINE_TALL;
+        let font = proto.text.as_ref().map(|text| text.font.clone());
+        let size = proto.own.text_size.unwrap_or(1.0);
+        let measured = font.and_then(|font| self.font_at(&font, size));
+        let left = self.inside_frame(proto)[0];
+        let mut words = Vec::new();
+        let mut placed = Vec::new();
+        let mut buttons = row.buttons.iter();
+        for (index, part) in row.text.split(|byte| *byte == BUTTON_MARK).enumerate() {
+            if index > 0
+                && let Some(name) = buttons.next()
+                && let Some(id) = self.texture(Source::Campaign, name)
+                && let Some((_, font)) = measured.as_ref()
+            {
+                // The image's own room spaces it from the words, in place of
+                // a space each side of it in the words.
+                if words.last() == Some(&b' ') {
+                    words.pop();
+                }
+                let (iw, ih) = self.textures.size(id);
+                let wide = tall * iw as f32 / ih.max(1) as f32;
+                let mut x = left + font.measure(&words) + gap_before(&words);
+                let space = font.measure(b" ").max(1.0);
+                let room = inline_room(wide, space, (&words, part));
+                words.extend(std::iter::repeat_n(b' ', room));
+                // Closed up to a bracket or stop after it (`gap_after`):
+                // at the end of its room, what the spaces leave over before
+                // it instead.
+                if gap_after(part) == 0.0 {
+                    x = left + font.measure(&words) - wide;
+                }
+                placed.push(([x, t + (h - tall) / 2.0, wide, tall], id));
+            }
+            let part = match part.first() {
+                Some(b' ') if index > 0 => &part[1..],
+                _ => part,
+            };
+            words.extend_from_slice(part);
+        }
+        // Centred or right-aligned words start further in, and so do their
+        // images.
+        if let Some((_, font)) = measured.as_ref() {
+            let offset = self.line_start(proto, font.measure(&words)) - left;
+            for (rect, _) in &mut placed {
+                rect[0] += offset;
+            }
+        }
+        // Words drawn leave out the spaces they start with, so words that
+        // start with an image start that much further in instead.
+        let leading = words.iter().take_while(|byte| **byte == b' ').count();
+        let mut shifted = proto.clone();
+        if leading > 0
+            && let Some((_, font)) = measured.as_ref()
+        {
+            let room = font.measure(&words[..leading]).round() as i32;
+            shifted.extent.left += room;
+            shifted.extent.width -= room;
+            words.drain(..leading);
+        }
+        let spaced = ControlState {
+            text: Some(words),
+            ..state.clone()
+        };
+        self.row_body(&shifted, row, &spaced, out);
+        for (rect, id) in placed {
+            out.quads.push(Quad::image(rect, id, [1.0; 4]));
         }
     }
 
@@ -2340,10 +3531,82 @@ fn dimension(textures: &dyn Textures, border: &Border) -> f32 {
     border.dimension.max(0) as f32 * textures.sizing().pixel
 }
 
+/// How wide the words of a row with images (`Row::buttons`) are on their
+/// one line, as `Painter::row_with_buttons` draws them: each image has the
+/// room of the spaces drawn in its place. None when the row's font is not
+/// there to measure with.
+pub fn row_wide(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    text: &[u8],
+    buttons: &[String],
+) -> Option<f32> {
+    let font = proto.text.as_ref().map(|words| words.font.clone())?;
+    let size = proto.own.text_size.unwrap_or(1.0);
+    let (_, font) = font_at(textures, source, &font, size)?;
+    let tall = proto.extent.height as f32 * INLINE_TALL;
+    let space = font.measure(b" ").max(1.0);
+    let mut words: Vec<u8> = Vec::new();
+    let mut buttons = buttons.iter();
+    for (index, part) in text.split(|byte| *byte == BUTTON_MARK).enumerate() {
+        if index > 0
+            && let Some(name) = buttons.next()
+            && let Some(id) = textures.texture(Source::Campaign, name)
+        {
+            if words.last() == Some(&b' ') {
+                words.pop();
+            }
+            let (iw, ih) = textures.size(id);
+            let wide = tall * iw as f32 / ih.max(1) as f32;
+            let room = inline_room(wide, space, (&words, part));
+            words.extend(std::iter::repeat_n(b' ', room));
+        }
+        let part = match part.first() {
+            Some(b' ') if index > 0 => &part[1..],
+            _ => part,
+        };
+        words.extend_from_slice(part);
+    }
+    Some(font.measure(&words))
+}
+
+/// The width a row's words have inside the prototype's border. A row set
+/// to the left (`Row::left`) starts a little in, and has that much less.
+pub fn row_room(textures: &dyn Textures, proto: &Control, left: bool) -> f32 {
+    let rect = rect_of(proto);
+    let [_, _, width, _] = proto
+        .border
+        .as_ref()
+        .map_or(rect, |border| inner(rect, dimension(textures, border)));
+    width - if left { LEFT_ROW_INDENT as f32 } else { 0.0 }
+}
+
 /// How tall a list's row is: its prototype's height, and in a fitted list
 /// at least its words wrapped within the prototype's border, as they are
 /// drawn (`inner`), and that border (as drawn and as the pointer finds
 /// rows).
+/// A fitted list's row `row` as tall as it is drawn: as its words (`row_height`),
+/// and a heading underlined whose words wrap (a question's, `pad_unsaved`)
+/// `UNDERLINE_GAP` of a line taller above and below them, so that its
+/// underline lies that far under its last line and as far over the next
+/// row.
+pub fn row_tall(textures: &mut dyn Textures, source: Source, proto: &Control, row: &Row) -> i32 {
+    let height = row_height(textures, source, proto, true, &row.text);
+    if !(row.section && row.underline) {
+        return height;
+    }
+    let font = proto.text.as_ref().map(|words| words.font.clone());
+    let size = proto.own.text_size.unwrap_or(1.0);
+    let Some((_, font)) = font.and_then(|font| font_at(textures, source, &font, size)) else {
+        return height;
+    };
+    if height < (2.0 * font.line_height()) as i32 {
+        return height;
+    }
+    height + 2 * (font.line_height() * UNDERLINE_GAP).round() as i32
+}
+
 pub fn row_height(
     textures: &mut dyn Textures,
     source: Source,
@@ -2495,4 +3758,86 @@ pub fn wrap(font: &asset_odyssey::font::Font, bytes: &[u8], width: f32) -> Vec<V
         lines.push(line);
     }
     lines
+}
+
+/// How many pieces a hold's ring is drawn in (`ring`).
+const RING_PIECES: usize = 40;
+/// A hold's ring's thickness, and how far out from the button's picture
+/// it stands (layout pixels).
+const RING_WIDTH: f32 = 2.0;
+const RING_OUT: f32 = 2.0;
+
+/// A ring round the button's picture at `rect` (a hint's), filled
+/// clockwise from the top as far as `progress` (0 to 1) in `colour`, the
+/// rest faint: how far a hold of the button has gone.
+pub fn ring(rect: [f32; 4], progress: f32, colour: [f32; 4], out: &mut DrawList) {
+    let [l, t, w, h] = rect;
+    let centre = [l + w / 2.0, t + h / 2.0];
+    let radius = w.max(h) / 2.0 + RING_OUT + RING_WIDTH / 2.0;
+    let step = std::f32::consts::TAU / RING_PIECES as f32;
+    // Each piece a little longer than its share, so that they meet.
+    let long = radius * step + 0.75;
+    let lit = (progress.clamp(0.0, 1.0) * RING_PIECES as f32).round() as usize;
+    for piece in 0..RING_PIECES {
+        let angle = (piece as f32 + 0.5) * step;
+        // Clockwise from the top: the screen's y runs down.
+        let [x, y] = [
+            centre[0] + radius * angle.sin(),
+            centre[1] - radius * angle.cos(),
+        ];
+        let tint = if piece < lit {
+            colour
+        } else {
+            [colour[0], colour[1], colour[2], colour[3] * 0.25]
+        };
+        out.quads.push(Quad {
+            spin: angle,
+            ..Quad::solid(
+                [x - long / 2.0, y - RING_WIDTH / 2.0, long, RING_WIDTH],
+                tint,
+            )
+        });
+    }
+}
+
+/// Layout pixels between a row's words beside its right end
+/// (`Row::aside`) and what is on either side of them.
+pub const ASIDE_GAP: f32 = 10.0;
+
+/// The first of `forms` (longest first) that `measure` finds no wider than
+/// `room`, or none.
+pub fn aside_fits(
+    forms: &[Vec<u8>],
+    room: f32,
+    measure: impl Fn(&[u8]) -> f32,
+) -> Option<&Vec<u8>> {
+    forms.iter().find(|words| measure(words) <= room)
+}
+
+/// How wide a row of `proto` must be to show `aside`, `value` and the
+/// image `badge` at its right end (`Row::aside`), with no words of its
+/// own: a switch's row. None when the row's font is not there to measure
+/// with.
+pub fn aside_row_wide(
+    textures: &mut dyn Textures,
+    source: Source,
+    proto: &Control,
+    (aside, value, badge): (&[u8], &[u8], Option<&str>),
+) -> Option<f32> {
+    let font = proto.text.as_ref().map(|words| words.font.clone())?;
+    let size = proto.own.text_size.unwrap_or(1.0);
+    let (_, font) = font_at(textures, source, &font, size)?;
+    let tall = proto.extent.height as f32 * BADGE;
+    let badged = badge
+        .and_then(|name| textures.texture(Source::Campaign, name))
+        .map_or(0.0, |id| {
+            let (width, height) = textures.size(id);
+            tall * width as f32 / height.max(1) as f32 + ROW_END
+        });
+    let asided = if aside.is_empty() {
+        0.0
+    } else {
+        font.measure(aside) + ASIDE_GAP
+    };
+    Some(asided + font.measure(value) + badged + 2.0 * ROW_END)
 }
