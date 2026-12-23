@@ -7,23 +7,25 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::storage::ShaderBuffer;
 
 use crate::material::OdysseyMaterial;
+use crate::quad_list::{QuadList, Quads};
 use crate::rain_fall::{RainMaterial, RainSetup};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{AreaLight, Lighting};
-use kjk_game::look_file::LightCone;
+use kjk_game::look_file::{LightCone, SteamPlume};
 use kjk_game::scene::{SceneContent, SceneEntity, game_to_bevy};
 use kjk_game::surface::Surface;
 
 #[derive(Component)]
 struct AtmosphereEntity;
 
-/// View-only steam billboard puff driven purely in the render/view world.
-#[derive(Component)]
+/// One puff of steam, a card that faces the camera.
 struct SteamPuff {
     origin_bevy: Vec3,
     radius: f32,
@@ -33,7 +35,43 @@ struct SteamPuff {
     sway_seed: f32,
     base_alpha: f32,
     tint: [f32; 3],
-    material: Handle<OdysseyMaterial>,
+}
+
+/// The puffs of all plumes that can touch one another, drawn in one call.
+#[derive(Component)]
+struct SteamColumn {
+    middle: Vec3,
+    puffs: Vec<SteamPuff>,
+    list: QuadList,
+    quads: Quads,
+}
+
+/// How far a puff's edge gets from its plume's middle, in radii of the
+/// plume: 0.83 of sway and half of the widest card (`animate_atmosphere`).
+const PUFF_REACH: f32 = 2.4;
+
+/// The plumes of each column. Puffs that overlap must lie in one list,
+/// sorted by distance, so plumes that can touch are one column.
+fn columns(plumes: &[SteamPlume]) -> Vec<Vec<usize>> {
+    let touch = |a: usize, b: usize| {
+        let (a, b) = (&plumes[a], &plumes[b]);
+        let apart = Vec2::new(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1]).length();
+        apart < (a.radius + b.radius) * PUFF_REACH
+    };
+    let mut left: Vec<usize> = (0..plumes.len()).collect();
+    let mut columns = Vec::new();
+    while !left.is_empty() {
+        let mut column = vec![left.remove(0)];
+        let mut next = 0;
+        while next < column.len() {
+            let (near, far) = left.iter().partition(|i| touch(column[next], **i));
+            column.extend::<Vec<usize>>(near);
+            left = far;
+            next += 1;
+        }
+        columns.push(column);
+    }
+    columns
 }
 
 /// View-only soft Gaussian volumetric light-shaft billboard (zero hard cone edges!).
@@ -261,6 +299,15 @@ fn make_cone_texture() -> Image {
     )
 }
 
+/// The corners of a card one metre wide and high, with their texture
+/// coordinates.
+const CARD: [([f32; 3], [f32; 2]); 4] = [
+    ([-0.5, -0.5, 0.0], [0.0, 1.0]),
+    ([0.5, -0.5, 0.0], [1.0, 1.0]),
+    ([0.5, 0.5, 0.0], [1.0, 0.0]),
+    ([-0.5, 0.5, 0.0], [0.0, 0.0]),
+];
+
 /// A card one metre wide and high, seen from both sides.
 pub fn make_unit_quad() -> Mesh {
     let mut mesh = Mesh::new(
@@ -269,18 +316,10 @@ pub fn make_unit_quad() -> Mesh {
     );
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
-        vec![
-            [-0.5, -0.5, 0.0],
-            [0.5, -0.5, 0.0],
-            [0.5, 0.5, 0.0],
-            [-0.5, 0.5, 0.0],
-        ],
+        CARD.map(|(corner, _)| corner).to_vec(),
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-    mesh.insert_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, CARD.map(|(_, uv)| uv).to_vec());
     // One winding: the cards' materials are not culled, so their back
     // faces are drawn too, once.
     mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]));
@@ -295,7 +334,7 @@ fn spawn_atmosphere(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
-    mut rain_materials: ResMut<Assets<RainMaterial>>,
+    (mut rain_materials, mut buffers): (ResMut<Assets<RainMaterial>>, ResMut<Assets<ShaderBuffer>>),
     mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
     (old_atmos, drawn): (
         Query<Entity, With<AtmosphereEntity>>,
@@ -363,42 +402,66 @@ fn spawn_atmosphere(
             .texture
             .get_or_insert_with(|| images.add(make_steam_texture()))
             .clone();
-        for (p_idx, plume) in look.steam.iter().enumerate() {
-            let origin_bevy = to_bevy * Vec3::from_array(plume.pos);
-            for i in 0..plume.puffs {
-                let phase = (i as f32 + (p_idx as f32 * 0.37).fract()) / plume.puffs as f32;
-                let sway_seed = (p_idx as f32 * 7.13 + i as f32 * 2.41) * 1.7;
-                let mat = OdysseyMaterial::new(
-                    Vec4::new(plume.tint[0], plume.tint[1], plume.tint[2], plume.alpha),
-                    Some(tex.clone()),
-                    None,
-                    None,
-                    Surface::Blend,
-                    &lighting,
-                    &unlit_area,
-                )
-                .unlit_unshadowed();
-                let mat_handle = materials.add(mat);
-                commands.spawn((
-                    Mesh3d(quad.clone()),
-                    MeshMaterial3d(mat_handle.clone()),
-                    Transform::from_translation(origin_bevy),
-                    Aabb::from_min_max(Vec3::splat(-12.0), Vec3::splat(12.0)),
-                    SceneEntity,
-                    AtmosphereEntity,
-                    SteamPuff {
-                        origin_bevy,
-                        radius: plume.radius,
-                        height: plume.height,
-                        phase,
-                        speed: plume.speed,
-                        sway_seed,
-                        base_alpha: plume.alpha,
-                        tint: plume.tint,
-                        material: mat_handle,
-                    },
-                ));
+        for column in columns(&look.steam) {
+            let mut puffs = Vec::new();
+            for &p_idx in &column {
+                let plume = &look.steam[p_idx];
+                puffs.extend((0..plume.puffs).map(|i| SteamPuff {
+                    origin_bevy: to_bevy * Vec3::from_array(plume.pos),
+                    radius: plume.radius,
+                    height: plume.height,
+                    phase: (i as f32 + (p_idx as f32 * 0.37).fract()) / plume.puffs as f32,
+                    speed: plume.speed,
+                    sway_seed: (p_idx as f32 * 7.13 + i as f32 * 2.41) * 1.7,
+                    base_alpha: plume.alpha,
+                    tint: plume.tint,
+                }));
             }
+            if puffs.is_empty() {
+                continue;
+            }
+            // Everywhere a puff can be: it sways by its radius and grows to
+            // three times that.
+            let reach = |puff: &SteamPuff| Vec3::splat(puff.radius * 4.0);
+            let low = (puffs.iter())
+                .map(|p| p.origin_bevy - reach(p))
+                .fold(Vec3::MAX, Vec3::min);
+            let high = (puffs.iter())
+                .map(|p| p.origin_bevy + Vec3::Y * p.height + reach(p))
+                .fold(Vec3::MIN, Vec3::max);
+            let middle = (low + high) * 0.5;
+            // The colour and the alpha of each puff stand in its corners.
+            let mut mat = OdysseyMaterial::new(
+                Vec4::ONE,
+                Some(tex.clone()),
+                None,
+                None,
+                Surface::BlendVertex,
+                &lighting,
+                &unlit_area,
+            )
+            .unlit_unshadowed();
+            // The colour holds the lamps' light already, so the area's
+            // ambient must not tint it.
+            mat.room_lit(true);
+            let list = QuadList::new(mat, true, (&mut *meshes, &mut *buffers, &mut *materials));
+            let (mesh, material) = list.drawn();
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform::from_translation(middle),
+                Aabb::from_min_max(low - middle, high - middle),
+                // The mesh holds no places, so its own box would be a point.
+                NoAutoAabb,
+                SceneEntity,
+                AtmosphereEntity,
+                SteamColumn {
+                    middle,
+                    puffs,
+                    list,
+                    quads: Quads::default(),
+                },
+            ));
         }
     }
 
@@ -500,12 +563,9 @@ fn spawn_atmosphere(
 fn animate_atmosphere(
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<&GlobalTransform, SceneCamera>,
-    mut puffs: Query<(&SteamPuff, &mut Transform), Without<LightBeam>>,
-    mut beams: Query<(&LightBeam, &mut Transform, &mut Visibility), Without<SteamPuff>>,
-    (mut materials, mut animated): (
-        ResMut<Assets<OdysseyMaterial>>,
-        ResMut<crate::material::Animated>,
-    ),
+    mut columns: Query<&mut SteamColumn>,
+    mut beams: Query<(&LightBeam, &mut Transform, &mut Visibility)>,
+    mut stores: crate::quad_list::SprayStores,
     air: Res<crate::fog_grid::FogGridFrame>,
     beam_maps: Res<crate::fog_beams::BeamMaps>,
 ) {
@@ -517,43 +577,60 @@ fn animate_atmosphere(
     let t = kjk_game::scene::animation_seconds(&time, &held);
 
     // 1. Animate rising steam plumes
-    for (puff, mut tf) in &mut puffs {
-        let cycle = (puff.phase + t * (puff.speed / puff.height.max(1.0))).fract();
-        let rise = cycle * puff.height;
-        let drift_x = (t * 0.35 + puff.sway_seed).sin() * puff.radius * (0.28 + 0.55 * cycle);
-        let drift_z =
-            (t * 0.29 + puff.sway_seed * 1.37).cos() * puff.radius * (0.28 + 0.55 * cycle);
-        let pos = puff.origin_bevy + Vec3::new(drift_x, rise, drift_z);
-        let scale = puff.radius * (1.25 + 1.85 * cycle);
-        let fade_in = (cycle / 0.16).clamp(0.0, 1.0);
-        let fade_out = ((1.0 - cycle) / 0.38).clamp(0.0, 1.0);
-        let cam_dist = (cam_pos - pos).length();
-        let near_fade = ((cam_dist - 1.8) / 3.2).clamp(0.0, 1.0);
-        let alpha = puff.base_alpha * fade_in * fade_out * near_fade;
-        let to_cam = (cam_pos - pos).normalize_or_zero();
-        let rot = if to_cam.length_squared() > 1e-4 {
-            let right = Vec3::Y.cross(to_cam).normalize_or_zero();
-            let up = to_cam.cross(right).normalize_or_zero();
-            let roll = Quat::from_axis_angle(to_cam, puff.sway_seed + cycle * 0.8);
-            roll * Quat::from_mat3(&Mat3::from_cols(right, up, to_cam))
-        } else {
-            Quat::IDENTITY
-        };
-        tf.translation = pos;
-        tf.rotation = rot;
-        tf.scale = Vec3::splat(scale);
-        let lit = air
-            .drop_light(pos, &beam_maps)
-            .map_or(Vec3::ONE, |light| Vec3::ONE + light);
-        // The light and the alpha go through the material's animated slot,
-        // so the many puffs of a look file's steam (98 on the Refugee
-        // Landing Pad) do not rebuild their materials' bind groups every
-        // frame. The material keeps the plume's tint.
-        if !animated.tint(puff.material.id(), (lit, alpha), &mut materials)
-            && let Some(mut mat) = materials.get_mut(&puff.material)
-        {
-            mat.params.tint = (Vec3::from_array(puff.tint) * lit).extend(alpha);
+    for mut column in &mut columns {
+        let SteamColumn {
+            middle,
+            puffs,
+            list,
+            quads,
+        } = &mut *column;
+        let mut cards: Vec<_> = (puffs.iter())
+            .map(|puff| {
+                let cycle = (puff.phase + t * (puff.speed / puff.height.max(1.0))).fract();
+                let rise = cycle * puff.height;
+                let drift_x =
+                    (t * 0.35 + puff.sway_seed).sin() * puff.radius * (0.28 + 0.55 * cycle);
+                let drift_z =
+                    (t * 0.29 + puff.sway_seed * 1.37).cos() * puff.radius * (0.28 + 0.55 * cycle);
+                let pos = puff.origin_bevy + Vec3::new(drift_x, rise, drift_z);
+                let scale = puff.radius * (1.25 + 1.85 * cycle);
+                let fade_in = (cycle / 0.16).clamp(0.0, 1.0);
+                let fade_out = ((1.0 - cycle) / 0.38).clamp(0.0, 1.0);
+                let cam_dist = (cam_pos - pos).length();
+                let near_fade = ((cam_dist - 1.8) / 3.2).clamp(0.0, 1.0);
+                let alpha = puff.base_alpha * fade_in * fade_out * near_fade;
+                let to_cam = (cam_pos - pos).normalize_or_zero();
+                let rot = if to_cam.length_squared() > 1e-4 {
+                    let right = Vec3::Y.cross(to_cam).normalize_or_zero();
+                    let up = to_cam.cross(right).normalize_or_zero();
+                    let roll = Quat::from_axis_angle(to_cam, puff.sway_seed + cycle * 0.8);
+                    roll * Quat::from_mat3(&Mat3::from_cols(right, up, to_cam))
+                } else {
+                    Quat::IDENTITY
+                };
+                let lit = air
+                    .drop_light(pos, &beam_maps)
+                    .map_or(Vec3::ONE, |light| Vec3::ONE + light);
+                let colour = (Vec3::from_array(puff.tint) * lit).extend(alpha);
+                let depth = (pos - cam_pos).dot(*cam_tf.forward());
+                (depth, pos - *middle, rot, scale, colour)
+            })
+            .collect();
+        // The farthest puff first, as the frame sorts what it blends.
+        cards.sort_by(|a, b| b.0.total_cmp(&a.0));
+        quads.positions.clear();
+        quads.uvs.clear();
+        let colours = quads.colours.get_or_insert_default();
+        colours.clear();
+        for (_, pos, rot, scale, colour) in cards {
+            for (corner, uv) in CARD {
+                let at = pos + rot * (Vec3::from_array(corner) * scale);
+                quads.positions.push(at.to_array());
+                quads.uvs.push(uv);
+                colours.push(colour.to_array());
+            }
         }
+        list.write(quads, stores.assets());
     }
 
     // 2. Orient soft Gaussian volumetric light beams around their beam axis toward camera
