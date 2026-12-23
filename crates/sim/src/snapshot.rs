@@ -1813,40 +1813,27 @@ impl Snapshot {
     /// interned cold sheets, and cached `SharedSections` wire blobs (`Seam 7+`)
     /// so unchanged mod sections avoid re-encoding and giant state allocations.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = Gathered::new();
-        let mut buf = Writer::default();
-        self.encode_head(&mut buf);
-        hasher.update(&buf.0);
-        hasher.update(
-            &u32::try_from(self.entities.len())
-                .expect("fewer than 2^32 entities")
-                .to_le_bytes(),
-        );
-        for entity in &self.entities {
-            buf.0.clear();
-            encode_entity_hot(entity, &mut buf);
-            hasher.update(&buf.0);
-            match &entity.sheet {
-                None => {
-                    hasher.update(&[0u8]);
-                }
-                Some(sheet) => {
-                    hasher.update(&intern_sheet_bytes(sheet));
-                }
+        Gathered::with(|hasher| {
+            hasher.write_with(|buf| {
+                self.encode_head(buf);
+                buf.u32(u32::try_from(self.entities.len()).expect("fewer than 2^32 entities"));
+            });
+            for entity in &self.entities {
+                hasher.write_with(|buf| {
+                    encode_entity_hot(entity, buf);
+                    encode_entity_cold(entity, buf);
+                });
             }
-        }
-        buf.0.clear();
-        self.encode_tail(&mut buf);
-        hasher.update(&buf.0);
-        let mod_comp = self
-            .mod_components
-            .encoded_or_init(crate::components::encode_sections_arc);
-        hasher.update(&mod_comp);
-        let mod_kv = self
-            .mod_kv
-            .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
-        hasher.update(&mod_kv);
-        hasher.finish()
+            hasher.write_with(|buf| self.encode_tail(buf));
+            let mod_comp = self
+                .mod_components
+                .encoded_or_init(crate::components::encode_sections_arc);
+            hasher.update(&mod_comp);
+            let mod_kv = self
+                .mod_kv
+                .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, false));
+            hasher.update(&mod_kv);
+        })
     }
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
@@ -2261,6 +2248,9 @@ impl Snapshot {
     /// executable's hostile creature that sees a party member [verify]); 0
     /// for none.
     pub fn transit_refusal(&self, barred: bool) -> u32 {
+        if barred {
+            return transit::BARRED;
+        }
         use rules::party::return_to_ship::TOGETHER_M;
         let leader = self.body(crate::world::LEADER_SEAT);
         let apart = leader.is_some_and(|leader| {
@@ -2277,9 +2267,7 @@ impl Snapshot {
                     d > TOGETHER_M * TOGETHER_M
                 })
         });
-        if barred {
-            transit::BARRED
-        } else if apart {
+        if apart {
             transit::APART
         } else if self.in_combat {
             transit::FOES
@@ -3999,28 +3987,66 @@ impl Default for Parts {
 /// BLAKE3 with its bytes collected first. It hashes many blocks at once, but
 /// only within one `update`, and an entity's record is about one block long.
 /// The hash is the same however the bytes are cut.
-struct Gathered {
+struct Gathered<'a> {
     hasher: blake3::Hasher,
-    waiting: Vec<u8>,
+    waiting: &'a mut Writer,
 }
 
-impl Gathered {
+impl Gathered<'_> {
     const MOST: usize = 64 * 1024;
 
-    fn new() -> Gathered {
-        Gathered {
-            hasher: blake3::Hasher::new(),
-            waiting: Vec::with_capacity(Gathered::MOST),
+    fn with(run: impl FnOnce(&mut Gathered<'_>)) -> SnapshotHash {
+        thread_local! {
+            static WAITING: RefCell<Writer> =
+                RefCell::new(Writer(Vec::with_capacity(Gathered::MOST)));
+        }
+        WAITING.with(|cell| {
+            let mut fallback;
+            let mut guard = cell.try_borrow_mut().ok();
+            let waiting = match guard.as_deref_mut() {
+                Some(waiting) => waiting,
+                None => {
+                    fallback = Writer(Vec::with_capacity(Gathered::MOST));
+                    &mut fallback
+                }
+            };
+            waiting.0.clear();
+            let mut gathered = Gathered {
+                hasher: blake3::Hasher::new(),
+                waiting,
+            };
+            run(&mut gathered);
+            let hash = gathered.finish();
+            waiting.0.clear();
+            if waiting.0.capacity() > Gathered::MOST * 2 {
+                waiting.0 = Vec::with_capacity(Gathered::MOST);
+            }
+            hash
+        })
+    }
+
+    fn write_with(&mut self, write: impl FnOnce(&mut Writer)) {
+        write(self.waiting);
+        if self.waiting.0.len() >= Gathered::MOST {
+            self.hasher();
         }
     }
 
     fn update(&mut self, mut bytes: &[u8]) {
+        if self.waiting.0.is_empty() && bytes.len() >= Gathered::MOST {
+            self.hasher.update(bytes);
+            return;
+        }
         while !bytes.is_empty() {
-            let room = Gathered::MOST - self.waiting.len();
+            let room = Gathered::MOST.saturating_sub(self.waiting.0.len());
+            if room == 0 {
+                self.hasher();
+                continue;
+            }
             let (now, later) = bytes.split_at(room.min(bytes.len()));
-            self.waiting.extend_from_slice(now);
+            self.waiting.0.extend_from_slice(now);
             bytes = later;
-            if self.waiting.len() == Gathered::MOST {
+            if self.waiting.0.len() >= Gathered::MOST {
                 self.hasher();
             }
         }
@@ -4028,8 +4054,10 @@ impl Gathered {
 
     /// The hasher itself, with everything so far in it.
     fn hasher(&mut self) -> &mut blake3::Hasher {
-        self.hasher.update(&self.waiting);
-        self.waiting.clear();
+        if !self.waiting.0.is_empty() {
+            self.hasher.update(&self.waiting.0);
+            self.waiting.0.clear();
+        }
         &mut self.hasher
     }
 
@@ -4065,24 +4093,24 @@ impl Parts {
     /// the tail (hot + cold), `mod_components`, and `mod_kv`, not
     /// authority-only sections or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
-        let mut hasher = Gathered::new();
-        hasher.update(&self.head);
-        hasher.update(&self.count().to_le_bytes());
-        for entity in &self.entities {
-            hasher.update(&entity.hot);
-            hasher.update(&entity.cold);
-        }
-        hasher.update(&self.tail);
-        for cold in &self.tail_cold {
-            hasher.update(cold);
-        }
-        crate::components::hash_sections_from_parts(
-            &self.mod_components,
-            &self.entities,
-            hasher.hasher(),
-        );
-        hasher.update(&self.mod_kv);
-        hasher.finish()
+        Gathered::with(|hasher| {
+            hasher.update(&self.head);
+            hasher.update(&self.count().to_le_bytes());
+            for entity in &self.entities {
+                hasher.update(&entity.hot);
+                hasher.update(&entity.cold);
+            }
+            hasher.update(&self.tail);
+            for cold in &self.tail_cold {
+                hasher.update(cold);
+            }
+            crate::components::hash_sections_from_parts(
+                &self.mod_components,
+                &self.entities,
+                hasher.hasher(),
+            );
+            hasher.update(&self.mod_kv);
+        })
     }
 
     /// The encoding up to `authority_components` and the stash's bytes, with

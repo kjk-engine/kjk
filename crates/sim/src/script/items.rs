@@ -717,6 +717,9 @@ impl State {
                         && item.uses(facts) > 0
                 })
         };
+        if holder == user.0 {
+            return self.items.held_by(holder).find(casts).map(|(id, _)| id);
+        }
         let first = |holder: u32, worn: bool| {
             self.items
                 .held_by(holder)

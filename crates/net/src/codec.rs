@@ -128,6 +128,7 @@ pub use frame::{
     encode_parts_frame, pack, rebuild, unpack,
 };
 pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
+pub(crate) use rows::{ByAddress, hot_addresses};
 pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, parts_with, rebuild_state};
 pub use visitors::{MAX_SENT_VISITOR_BYTES, MAX_SENT_VISITORS};
 
@@ -375,38 +376,48 @@ fn encode_blob(base: Option<&[u8]>, now: &[u8], out: &mut Vec<u8>) {
 
 /// `now` XOR `base` (equal lengths) as masks and the non-zero bytes.
 fn put_masked(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
-    let groups = now.len().div_ceil(8);
-    let mask_at = out.len();
-    out.resize(mask_at + groups.div_ceil(8), 0);
-    // Eight bytes as one number, the last group filled up with zeros.
-    let number = |bytes: &[u8]| {
-        let mut whole = [0; 8];
-        whole[..bytes.len()].copy_from_slice(bytes);
-        u64::from_le_bytes(whole)
-    };
-    let mut put = |group: usize, mut change: u64| {
-        if change == 0 {
-            return;
+    let groups_at = out.len();
+    out.resize(groups_at + now.len().div_ceil(64), 0);
+    for (at, (before, after)) in base.chunks(64).zip(now.chunks(64)).enumerate() {
+        if before == after {
+            continue;
         }
-        out[mask_at + group / 8] |= 1 << (group % 8);
-        let bytes_at = out.len();
-        out.push(0);
-        while change != 0 {
-            let byte = change.trailing_zeros() / 8;
-            out[bytes_at] |= 1 << byte;
-            out.push((change >> (byte * 8)) as u8);
-            change &= !(0xff << (byte * 8));
+        let mut groups = 0;
+        for (group, (before, after)) in before.chunks(8).zip(after.chunks(8)).enumerate() {
+            let change = number(before) ^ number(after);
+            if change != 0 {
+                groups |= 1 << group;
+                put_change(change, out);
+            }
         }
-    };
-    let (before, before_rest) = base.as_chunks::<8>();
-    let (after, after_rest) = now.as_chunks::<8>();
-    for (group, (before, after)) in before.iter().zip(after).enumerate() {
-        put(
-            group,
-            u64::from_le_bytes(*before) ^ u64::from_le_bytes(*after),
-        );
+        out[groups_at + at] = groups;
     }
-    put(after.len(), number(before_rest) ^ number(after_rest));
+}
+
+/// Up to eight bytes as one number, filled up with zeros.
+fn number(bytes: &[u8]) -> u64 {
+    <[u8; 8]>::try_from(bytes).map_or_else(
+        |_| {
+            let mut whole = [0; 8];
+            whole[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(whole)
+        },
+        u64::from_le_bytes,
+    )
+}
+
+/// The bytes of `change` that are not zero, after a mask of their places.
+fn put_change(mut change: u64, out: &mut Vec<u8>) {
+    let mask_at = out.len();
+    out.push(0);
+    let mut mask = 0;
+    while change != 0 {
+        let byte = change.trailing_zeros() / 8;
+        mask |= 1 << byte;
+        out.push((change >> (byte * 8)) as u8);
+        change &= !(0xff << (byte * 8));
+    }
+    out[mask_at] = mask;
 }
 
 /// Appends `after`, a record that the baseline has as `before`, as `kind`.
@@ -473,6 +484,12 @@ impl<'a, F: FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>)> Walk<'a, '
                     j += 1;
                 }
                 (Some(before), Some(after)) => {
+                    if before.is(after) {
+                        self.add(OP_KEEP, i, j);
+                        i += 1;
+                        j += 1;
+                        continue;
+                    }
                     let same_cold = cold_eq(&before.cold, &after.cold);
                     let same_mods = mods_eq(&before.mods, &after.mods);
                     if !same_mods {

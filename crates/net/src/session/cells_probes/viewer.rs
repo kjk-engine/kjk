@@ -10,7 +10,7 @@ use sim::components::ComponentSection;
 use sim::{SimId, Snapshot, TickInput};
 
 use crate::codec::{CELL_RING, CellRebuilt, CellState, ClientRing, Pick, RowCache, encode_state};
-use crate::session::cells_rows::{CellRows, OWN_BYTES, Skips, Wish, choose_rows};
+use crate::session::cells_rows::{CellRows, Estimates, OWN_BYTES, Skips, Wish, choose_rows};
 use crate::session::msg::{Payload, put_cell_seats};
 use crate::wire::WireError;
 
@@ -180,7 +180,7 @@ impl Lane {
     pub fn new(cell: u32) -> Lane {
         Lane {
             cell,
-            skips: Skips::new(),
+            skips: Skips::default(),
             views: BTreeMap::new(),
             client: ClientRing::new(EPOCH, CELL_RING),
             shown: BTreeMap::new(),
@@ -252,7 +252,7 @@ pub fn send(
             skips: &mut lane.skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows, OWN_BYTES[0]);
+    let chosen = choose_rows(&mut rows, OWN_BYTES[0], &mut Estimates::default());
     let views: Vec<CellState> = (rows.iter().zip(&chosen))
         .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
         .collect();

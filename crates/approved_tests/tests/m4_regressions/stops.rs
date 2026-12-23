@@ -326,7 +326,7 @@ fn a_universe_has_as_many_cells_as_it_was_made_for() {
         step(&mut universe, 1);
         let mut loaded = load(&save(&mut universe), &level);
         assert_eq!(loaded.mode(), universe.mode());
-        let hashes = [&mut universe, &mut loaded].map(|one| step(one, 2).universe_hash);
+        let hashes = [&mut universe, &mut loaded].map(|one| step(one, 2).universe_hash());
         assert_eq!(hashes[0], hashes[1]);
     }
 }

@@ -245,7 +245,7 @@ fn one_cell(probes: &mut Probes) {
     let differ = (recording.ticks.iter())
         .filter(|then| {
             let step = plain.step(then.tick, &then.input, then.msec, StepReason::Authority);
-            step.universe_hash != then.universe_hash
+            step.universe_hash() != then.universe_hash
         })
         .count();
     let own = (recording.ticks.iter()).any(|then| {

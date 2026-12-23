@@ -161,6 +161,14 @@ impl<S: Sent> ServerRing<S> {
         self.held.get(at)
     }
 
+    /// Drops the snapshots that are older than `tick`. A message of the client
+    /// that names one of them is wrong from then on.
+    pub fn forget_before(&mut self, tick: u64) {
+        while (self.held.front()).is_some_and(|oldest| oldest.tick() < tick) {
+            self.held.pop_front();
+        }
+    }
+
     /// Takes a client's confirmation of (epoch, tick) if it is of this
     /// epoch, of a snapshot this ring stepped, and newer than the one it
     /// had; whether it did.

@@ -542,7 +542,7 @@ impl UniverseRecording {
         step: &crate::universe::UniverseStep,
     ) {
         let mut step3_deltas = BTreeMap::new();
-        for (&cid, snap) in &step.snapshots {
+        for &cid in step.snapshots.keys() {
             let inbound_crossings = step
                 .crossings
                 .iter()
@@ -559,7 +559,7 @@ impl UniverseRecording {
                 cid,
                 CellStep3Delta {
                     cell_id: cid,
-                    cell_hash: snap.hash(),
+                    cell_hash: step.cell_hash(cid).expect("cell snapshot present"),
                     inbound_crossings,
                     outbound_crossings,
                 },
@@ -572,7 +572,7 @@ impl UniverseRecording {
             lifecycle,
             step3_deltas,
             leased: step.leased,
-            universe_hash: step.universe_hash,
+            universe_hash: step.universe_hash(),
         });
     }
 
@@ -786,10 +786,11 @@ impl UniverseRecording {
                 }
             }
             let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
-            if step.universe_hash != rec.universe_hash {
+            let actual = step.universe_hash();
+            if actual != rec.universe_hash {
                 return Err(format!(
                     "replay divergence at tick {}: expected {:?}, got {:?}",
-                    rec.tick, rec.universe_hash, step.universe_hash
+                    rec.tick, rec.universe_hash, actual
                 ));
             }
             after(&mut universe, rec.tick);

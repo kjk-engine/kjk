@@ -31,8 +31,10 @@
 //! row in an older state than it had before keeps the newer one
 //! (`CellRebuilt::newest`).
 
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -161,26 +163,30 @@ impl CellState {
             Some(before) if Arc::ptr_eq(before.parts.shared()[at], now[at]) => before.shared[at],
             _ => part_hash(now[at]),
         });
-        let mut outline = Vec::with_capacity(
-            512 + frame.len() + parts.head.len() + parts.tail.len() + 20 * rows.len(),
-        );
-        put_bytes(&mut outline, &frame);
-        put_bytes(&mut outline, &parts.head);
-        put_varint(&mut outline, rows.len() as u64);
-        for (row, hash) in parts.entities.iter().zip(rows.iter()) {
-            outline.extend_from_slice(&row.id.0.to_le_bytes());
-            outline.extend_from_slice(hash);
+        thread_local! {
+            static OUTLINE: RefCell<Vec<u8>> = RefCell::default();
         }
-        put_bytes(&mut outline, &parts.tail);
-        outline.extend_from_slice(shared.as_flattened());
-        outline.extend_from_slice(&parts.stash.digest());
-        outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
-        if !visitors.bytes.is_empty() {
-            outline.extend_from_slice(&part_hash(&visitors.bytes));
-        }
+        let check = OUTLINE.with_borrow_mut(|outline| {
+            outline.clear();
+            put_bytes(outline, &frame);
+            put_bytes(outline, &parts.head);
+            put_varint(outline, rows.len() as u64);
+            for (row, hash) in parts.entities.iter().zip(rows.iter()) {
+                outline.extend_from_slice(&row.id.0.to_le_bytes());
+                outline.extend_from_slice(hash);
+            }
+            put_bytes(outline, &parts.tail);
+            outline.extend_from_slice(shared.as_flattened());
+            outline.extend_from_slice(&parts.stash.digest());
+            outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
+            if !visitors.bytes.is_empty() {
+                outline.extend_from_slice(&part_hash(&visitors.bytes));
+            }
+            Check::first_of(blake3::hash(outline).as_bytes())
+        });
         CellState {
             tick,
-            check: Check::first_of(blake3::hash(&outline).as_bytes()),
+            check,
             parts: Arc::new(parts),
             frame,
             rows,
@@ -199,6 +205,17 @@ impl CellState {
     pub fn since(&self, at: usize) -> u64 {
         let found = (self.waiting).binary_search_by_key(&at, |row| row.at as usize);
         found.map_or(self.tick, |found| self.waiting[found].since)
+    }
+
+    /// `since` for rows that are asked for by rising place. It goes through the
+    /// rows that wait only once.
+    pub fn since_rising(&self) -> impl FnMut(usize) -> u64 {
+        let mut waiting = self.waiting.iter().peekable();
+        move |at| {
+            while waiting.next_if(|row| (row.at as usize) < at).is_some() {}
+            let found = waiting.peek().filter(|row| row.at as usize == at);
+            found.map_or(self.tick, |row| row.since)
+        }
     }
 
     /// Whether the row at `at` has the bytes of the row at `other_at` of
@@ -251,22 +268,25 @@ impl CellState {
         if whole {
             return self.clone();
         }
-        let (entities, rows): (Vec<EntityPart>, Vec<PartHash>) = (picks.iter())
-            .filter_map(|pick| match *pick {
-                Pick::Now(at) => Some((self, at)),
-                Pick::Kept(at) => base.map(|base| (base, at)),
-            })
-            .map(|(state, at)| (state.parts.entities[at].clone(), state.rows[at]))
-            .unzip();
-        let waiting: Vec<Waiting> = (picks.iter().zip(0..))
-            .filter_map(|(pick, at)| match *pick {
-                Pick::Now(_) => None,
-                Pick::Kept(had) => base.map(|base| Waiting {
-                    at,
-                    since: base.since(had),
-                }),
-            })
-            .collect();
+        let mut entities = Vec::with_capacity(picks.len());
+        let mut rows = Vec::with_capacity(picks.len());
+        let mut waiting = Vec::new();
+        let mut since = base.map(CellState::since_rising);
+        for pick in picks {
+            let (state, at) = match (*pick, base, &mut since) {
+                (Pick::Now(at), _, _) => (self, at),
+                (Pick::Kept(at), Some(base), Some(since)) => {
+                    waiting.push(Waiting {
+                        at: entities.len() as u32,
+                        since: since(at),
+                    });
+                    (base, at)
+                }
+                (Pick::Kept(_), _, _) => continue,
+            };
+            entities.push(state.parts.entities[at].clone());
+            rows.push(state.rows[at]);
+        }
         // A row names the sections of its mod components by their numbers, so
         // an old row is wrong under another list of sections.
         debug_assert!(
@@ -310,10 +330,39 @@ pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Re
             None => whole.tail_cold.clone(),
         },
         mod_kv: whole.mod_kv.clone(),
+        authority_components: sim::components::empty_sections_bytes(),
+        authority_kv: sim::kv::empty_kv_bytes(),
+        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         stash: whole.stash.clone(),
         entities,
         mod_components,
-        ..Parts::default()
+    }
+}
+
+/// A table that is found by the addresses of two parts of rows. Whoever has one
+/// keeps the rows alive, so that no address is used again.
+pub(crate) type ByAddress<T> = HashMap<[usize; 2], T, BuildHasherDefault<AddressHasher>>;
+
+/// Mixes addresses. They come from this process, so nobody can choose them to
+/// make a table slow.
+#[derive(Default)]
+pub(crate) struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(size_of::<usize>()) {
+            let mut address = [0; size_of::<usize>()];
+            address[..part.len()].copy_from_slice(part);
+            self.write_usize(usize::from_ne_bytes(address));
+        }
+    }
+
+    fn write_usize(&mut self, address: usize) {
+        self.0 = (self.0 ^ address as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -326,7 +375,10 @@ pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Re
 #[derive(Debug, Default)]
 pub struct RowCache<'a> {
     bytes: Vec<u8>,
-    rows: HashMap<[usize; 2], Encoded<'a>>,
+    rows: ByAddress<Encoded<'a>>,
+    /// The memory for a state before and after it is packed.
+    exact: Vec<u8>,
+    packed: Vec<u8>,
 }
 
 /// A row that a receiver has, the row that it gets, and where the cache has
@@ -341,8 +393,7 @@ struct Encoded<'a> {
 impl<'a> RowCache<'a> {
     /// Appends what `encode_row` writes for this row.
     fn put(&mut self, kind: u64, before: &'a EntityPart, after: &'a EntityPart, out: &mut Vec<u8>) {
-        let key = [before, after].map(|row| Arc::as_ptr(&row.hot).cast::<u8>() as usize);
-        let row = match self.rows.entry(key) {
+        let row = match self.rows.entry(hot_addresses(before, after)) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
                 let start = self.bytes.len();
@@ -362,6 +413,12 @@ impl<'a> RowCache<'a> {
     }
 }
 
+/// The addresses of the hot parts of a row that a receiver has and of the one
+/// that it gets.
+pub(crate) fn hot_addresses(before: &EntityPart, after: &EntityPart) -> [usize; 2] {
+    [before, after].map(|row| Arc::as_ptr(&row.hot).addr())
+}
+
 /// Appends `now` in the cell form against `base`, or as a keyframe without a
 /// base that is older. Returns the length of the difference before it was
 /// packed, which a client takes up to `MAX_DELTA`.
@@ -372,7 +429,8 @@ pub fn encode_state<'a>(
     out: &mut Vec<u8>,
 ) -> usize {
     let base = base.filter(|base| base.tick < now.tick);
-    let mut exact = Vec::new();
+    let mut exact = std::mem::take(&mut cache.exact);
+    exact.clear();
     (now.visitors).put(base.map(|base| &base.visitors), &mut exact);
     encode_blob(base.map(|base| &base.frame[..]), &now.frame, &mut exact);
     encode_with(
@@ -382,18 +440,19 @@ pub fn encode_state<'a>(
         &mut exact,
     );
     let back = base.map_or(0, |base| now.tick - base.tick);
-    put_part(back, now.check, &exact, out)
+    let len = put_part(back, now.check, &exact, &mut cache.packed, out);
+    cache.exact = exact;
+    len
 }
 
-/// The newest state of an entity that a client has seen: a row of one of its
-/// snapshots, and the tick of the state that the row shows.
+/// The newest state of an entity that a client has seen. It is a copy, so that
+/// it does not keep the whole snapshot that it is from in memory.
 #[derive(Debug, Clone)]
 struct Seen {
     since: u64,
     /// `CellFrame::moved_steps` of the cell at that tick.
     moved_steps: [i32; 3],
-    snapshot: Arc<Snapshot>,
-    at: usize,
+    entity: Arc<EntityState>,
 }
 
 /// A cell's snapshot that a client rebuilt and checked.
@@ -430,13 +489,14 @@ impl CellRebuilt {
     /// The newest state of `entity` that the client has seen up to this
     /// snapshot, and its tick. None when the snapshot does not have it.
     pub fn newest(&self, entity: SimId) -> Option<(u64, &EntityState)> {
-        let at = self.place(entity)?;
-        let seen = self.seen_at(at);
-        let entity = match seen {
-            Some(seen) => &seen.snapshot.entities[seen.at],
-            None => &self.snapshot.entities[at],
-        };
-        Some((seen.map_or(self.state.tick, |seen| seen.since), entity))
+        Some(self.newest_at(self.place(entity)?))
+    }
+
+    fn newest_at(&self, at: usize) -> (u64, &EntityState) {
+        match self.seen_at(at) {
+            Some(seen) => (seen.since, &seen.entity),
+            None => (self.state.tick, &self.snapshot.entities[at]),
+        }
     }
 
     /// The place of the state that `newest` returns. The origin of the cell can
@@ -470,7 +530,7 @@ impl CellRebuilt {
         for entity in &mut few.entities {
             let seen = self.place(entity.id).and_then(|at| self.seen_at(at));
             if let Some(seen) = seen {
-                *entity = seen.snapshot.entities[seen.at];
+                *entity = *seen.entity;
                 entity.rebase(self.frame.since(seen.moved_steps));
             }
         }
@@ -480,17 +540,14 @@ impl CellRebuilt {
         few
     }
 
-    /// The newest state of `entity` that the client has seen up to this
-    /// snapshot.
-    fn seen_of(&self, entity: SimId) -> Option<Seen> {
-        let at = self.place(entity)?;
-        let seen = self.seen_at(at).cloned();
-        Some(seen.unwrap_or_else(|| Seen {
+    /// The newest state of the entity at `at` that the client has seen up to
+    /// this snapshot, to keep.
+    fn seen_of(&self, at: usize) -> Seen {
+        self.seen_at(at).cloned().unwrap_or_else(|| Seen {
             since: self.state.tick,
             moved_steps: self.frame.moved_steps,
-            snapshot: self.snapshot.clone(),
-            at,
-        }))
+            entity: Arc::new(self.snapshot.entities[at]),
+        })
     }
 
     fn place(&self, entity: SimId) -> Option<usize> {
@@ -515,14 +572,14 @@ impl CellRebuilt {
                 continue;
             }
             let entity = &self.snapshot.entities[row.at as usize];
-            let Some(there) = earlier.seen_of(entity.id) else {
+            let Some(at) = earlier.place(entity.id) else {
                 more = true;
                 continue;
             };
             // It can have been another object of the table in between.
-            let same_kind = there.snapshot.entities[there.at].kind == entity.kind;
-            if there.since > seen.since && same_kind {
-                *seen = there;
+            let (since, there) = earlier.newest_at(at);
+            if since > seen.since && there.kind == entity.kind {
+                *seen = earlier.seen_of(at);
             }
         }
         more
@@ -598,7 +655,7 @@ pub fn rebuild_state(
     let seen = (state.waiting.iter())
         .map(|row| {
             let entity = state.parts.entities[row.at as usize].id;
-            let seen = base.and_then(|base| base.seen_of(entity));
+            let seen = base.and_then(|base| Some(base.seen_of(base.place(entity)?)));
             seen.expect("a row that waits is the base's own")
         })
         .collect();

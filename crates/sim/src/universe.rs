@@ -11,7 +11,7 @@
 //! overhead and delegates directly to the active cell.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy_ecs::prelude::With;
 use bevy_ecs::query::Allow;
@@ -76,6 +76,34 @@ pub struct StashedCell {
     pub authority_rng: SimRng,
 }
 
+/// Lazy, shared cache for a [`UniverseStep`]'s universe hash and per-cell
+/// snapshot hashes so live hosts that never inspect hashes pay zero BLAKE3
+/// cost, and recordings compute each cell's hash at most once.
+#[derive(Clone)]
+struct UniverseHashes {
+    /// Encoded multi-cell header bytes fed into BLAKE3 before per-cell hashes,
+    /// or `None` in single-cell mode where `universe_hash()` equals the primary
+    /// cell's `Snapshot::hash()`.
+    prefix: Option<Arc<[u8]>>,
+    cached: Arc<OnceLock<(SnapshotHash, BTreeMap<CellId, SnapshotHash>)>>,
+}
+
+impl UniverseHashes {
+    fn single_cell() -> Self {
+        Self {
+            prefix: None,
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn multi_cell(prefix: Arc<[u8]>) -> Self {
+        Self {
+            prefix: Some(prefix),
+            cached: Arc::new(OnceLock::new()),
+        }
+    }
+}
+
 /// Output of one [`Universe::step`] tick across all active cells.
 #[derive(Clone)]
 pub struct UniverseStep {
@@ -87,7 +115,46 @@ pub struct UniverseStep {
     /// Whether a cell leased ids at the start of this tick. Every cell's
     /// snapshot then has a new end of the leased ids.
     pub leased: bool,
-    pub universe_hash: SnapshotHash,
+    hashes: UniverseHashes,
+}
+
+impl UniverseStep {
+    /// Deterministic hash of the universe after this tick (`Snapshot::hash` of
+    /// the sole cell in single-cell mode, or the multi-cell fold). Computed on
+    /// first demand and cached.
+    pub fn universe_hash(&self) -> SnapshotHash {
+        self.hashes().0
+    }
+
+    /// Deterministic hash of `cell`'s snapshot after this tick, sharing work
+    /// with [`Self::universe_hash`].
+    pub fn cell_hash(&self, cell: CellId) -> Option<SnapshotHash> {
+        self.hashes().1.get(&cell).copied()
+    }
+
+    fn hashes(&self) -> &(SnapshotHash, BTreeMap<CellId, SnapshotHash>) {
+        self.hashes.cached.get_or_init(|| {
+            let cell_hashes: BTreeMap<CellId, SnapshotHash> = self
+                .snapshots
+                .iter()
+                .map(|(&cid, snap)| (cid, snap.hash()))
+                .collect();
+            let universe_hash = match &self.hashes.prefix {
+                None => cell_hashes[&self.primary_cell],
+                Some(prefix) => {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(prefix);
+                    hasher.update(&(cell_hashes.len() as u32).to_le_bytes());
+                    for (cid, hash) in &cell_hashes {
+                        hasher.update(&cid.0.to_le_bytes());
+                        hasher.update(&hash.0);
+                    }
+                    SnapshotHash(*hasher.finalize().as_bytes())
+                }
+            };
+            (universe_hash, cell_hashes)
+        })
+    }
 }
 
 /// Multi-cell simulation coordinator (`PR 4.1a`).
@@ -192,9 +259,13 @@ impl TickPlan {
     }
 }
 
-/// Everybody and everything in `cell`, with places measured from the root's
-/// origin.
-fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEntry> {
+/// Inserts everybody and everything in `cell` into `out`, with places measured
+/// from the root's origin.
+fn collect_everybody_in(
+    cell: &mut CellWorld,
+    to_root: RigidXform,
+    out: &mut BTreeMap<SimId, ActiveEntityEntry>,
+) {
     let id = cell.cell_id();
     let world = cell.peek();
     let mut all = world.query::<(
@@ -204,13 +275,14 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
         Option<&Placed>,
         Option<&Fighting>,
     )>();
-    (all.iter(world))
-        .map(|(of, avatar, player, placed, fighting)| {
-            let place = match (player, placed) {
-                (Some(player), _) => player.0.origin,
-                (None, Some(placed)) => placed.0.map(|metres| metres / UNIT),
-                (None, None) => [0.0; 3],
-            };
+    for (of, avatar, player, placed, fighting) in all.iter(world) {
+        let place = match (player, placed) {
+            (Some(player), _) => player.0.origin,
+            (None, Some(placed)) => placed.0.map(|metres| metres / UNIT),
+            (None, None) => [0.0; 3],
+        };
+        out.insert(
+            of.0,
             ActiveEntityEntry {
                 id: of.0,
                 cell: id,
@@ -220,9 +292,9 @@ fn everybody_in(cell: &mut CellWorld, to_root: RigidXform) -> Vec<ActiveEntityEn
                 in_party: avatar.is_some()
                     || fighting.is_some_and(|fighting| fighting.0.mind.leader.is_some()),
                 seat: avatar.map(|avatar| avatar.0),
-            }
-        })
-        .collect()
+            },
+        );
+    }
 }
 
 /// Steps one cell. A script that an event queued names no cell, so it gets the
@@ -1137,7 +1209,6 @@ impl Universe {
             let world = &self.cells[&cell_id].sim().world;
             self.campaign.clock = *world.resource::<Clock>();
             self.campaign.paused_by = world.resource::<PartyState>().paused_by;
-            let hash = snap.hash();
             let mut snapshots = BTreeMap::new();
             snapshots.insert(cell_id, Arc::new(snap));
             return UniverseStep {
@@ -1147,7 +1218,7 @@ impl Universe {
                 snapshots,
                 crossings: Vec::new(),
                 leased: false,
-                universe_hash: hash,
+                hashes: UniverseHashes::single_cell(),
             };
         }
 
@@ -1230,26 +1301,22 @@ impl Universe {
         }
 
         // Evaluate universe-wide defeat (`H5` / `S11`) and build frozen `PartyFacts`.
-        let to_root: BTreeMap<CellId, RigidXform> = (self.cells.keys())
-            .map(|&cell| {
-                let xform = frame_xform(&self.frames, cell, CellId::ROOT);
-                (cell, xform.unwrap_or(RigidXform::IDENTITY))
-            })
-            .collect();
-        let looks = self.pool.each(&mut self.cells, move |cell| {
-            let to_root = to_root[&cell.cell_id()];
-            let in_combat = cell.peek().resource::<sim_world::mod_state::InCombat>().0;
-            (in_combat, everybody_in(cell, to_root))
-        });
+        let mut any_in_combat = false;
+        let mut entities = BTreeMap::new();
+        for (&cid, cell) in &mut self.cells {
+            let to_root =
+                frame_xform(&self.frames, cid, CellId::ROOT).unwrap_or(RigidXform::IDENTITY);
+            if cell.peek().resource::<sim_world::mod_state::InCombat>().0 {
+                any_in_combat = true;
+            }
+            collect_everybody_in(cell, to_root, &mut entities);
+        }
         let mut party = PartyFacts {
             several_cells: true,
             seat_cells: self.index.seats.clone(),
             commands: input.iter().map(|(seat, _)| seat).collect(),
-            any_in_combat: looks.values().any(|(in_combat, _)| *in_combat),
-            entities: (looks.into_values())
-                .flat_map(|(_, entries)| entries)
-                .map(|entry| (entry.id, entry))
-                .collect(),
+            any_in_combat,
+            entities,
             ..Default::default()
         };
         party.leader = (party.entities.values())
@@ -1316,6 +1383,7 @@ impl Universe {
         // =====================================================================
         // STEP 2: Step active CellWorlds (side by side, or in reversed test order)
         // =====================================================================
+        let take_snapshot = !reverse_step2_order && self.pool.is_parallel(self.cells.len());
         let step_one = {
             let (plan, first) = (Arc::clone(&plan), cell_ids[0]);
             move |cell: &mut CellWorld| {
@@ -1323,6 +1391,9 @@ impl Universe {
                 // before it.
                 let before = (cell.cell_id() != first).then(|| cell.rewind_point(tick));
                 plan.step(cell);
+                if take_snapshot {
+                    let _ = cell.shared_snapshot();
+                }
                 before
             }
         };
@@ -1353,20 +1424,17 @@ impl Universe {
         // Sync universe-wide defeat post-step (`S11`) and take per-cell snapshots.
         self.update_entity_index();
         debug_assert_eq!(self.index, CellIndex::of(&mut self.cells));
-        // Letting go of the rewind points takes 5 µs for each cell, so the
-        // threads do that too.
-        let before = Mutex::new(before);
-        let taken = self.pool.each(&mut self.cells, move |cell| {
-            let point = (before.lock()).map(|mut before| before.remove(&cell.cell_id()));
-            drop(point);
-            let snapshot = cell.shared_snapshot();
-            let hash = snapshot.hash();
-            (snapshot, hash)
-        });
-        let universe_hash = self.compute_universe_hash(&taken);
-        let snapshots = (taken.into_iter())
-            .map(|(id, (snapshot, _))| (id, snapshot))
-            .collect();
+        drop(before);
+        let snapshots = if self.cells.values().any(CellWorld::changed) {
+            self.pool
+                .each(&mut self.cells, |cell| cell.shared_snapshot())
+        } else {
+            self.cells
+                .iter_mut()
+                .map(|(&id, cell)| (id, cell.shared_snapshot()))
+                .collect()
+        };
+        let hashes = UniverseHashes::multi_cell(self.universe_hash_prefix());
         UniverseStep {
             tick,
             time_ms: self.campaign.clock.time_ms,
@@ -1374,7 +1442,7 @@ impl Universe {
             snapshots,
             crossings: self.last_crossings.clone(),
             leased,
-            universe_hash,
+            hashes,
         }
     }
 
@@ -2036,21 +2104,17 @@ impl Universe {
         applied
     }
 
-    fn compute_universe_hash(
-        &self,
-        snapshots: &BTreeMap<CellId, (Arc<Snapshot>, SnapshotHash)>,
-    ) -> SnapshotHash {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-universe-hash-v5\0");
-        hasher.update(&self.campaign.clock.tick.to_le_bytes());
-        hasher.update(&self.campaign.clock.time_ms.to_le_bytes());
-        hasher.update(&self.campaign.scripts.gold.to_le_bytes());
-        hasher.update(&u8::from(self.campaign.paused_by.is_some()).to_le_bytes());
+    fn universe_hash_prefix(&self) -> Arc<[u8]> {
+        let mut facts = Writer::default();
+        facts.bytes(b"kjk-universe-hash-v5\0");
+        facts.u64(self.campaign.clock.tick);
+        facts.u64(self.campaign.clock.time_ms);
+        facts.bytes(&self.campaign.scripts.gold.to_le_bytes());
+        facts.u8(u8::from(self.campaign.paused_by.is_some()));
         // M12 (Opus review): fold the stash digest, the ids leased and left, the
         // frames and the portals into the universe hash, so co-op peers see at once
         // when one of them differs.
-        hasher.update(&self.stashed_cells.universe_digest());
-        let mut facts = Writer::default();
+        facts.bytes(&self.stashed_cells.universe_digest());
         self.id_allocator.encode(&mut facts);
         for cell in self.cells.values() {
             cell.sim().cell_ids().encode(&mut facts);
@@ -2074,12 +2138,6 @@ impl Universe {
         if self.waits.on {
             self.waits.encode(&mut facts);
         }
-        hasher.update(&facts.0);
-        hasher.update(&(snapshots.len() as u32).to_le_bytes());
-        for (cid, (_, hash)) in snapshots {
-            hasher.update(&cid.0.to_le_bytes());
-            hasher.update(&hash.0);
-        }
-        SnapshotHash(*hasher.finalize().as_bytes())
+        Arc::from(facts.0)
     }
 }

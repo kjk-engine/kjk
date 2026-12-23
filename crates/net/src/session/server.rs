@@ -3543,17 +3543,34 @@ fn bytes_eq(a: &std::sync::Arc<[u8]>, b: &std::sync::Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || *a == *b
 }
 
+/// How many bytes differ between two slices of the same length.
+fn diff_bytes(a: &[u8], b: &[u8]) -> usize {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let (a, a_rest) = a.as_chunks::<8>();
+    let (b, b_rest) = b.as_chunks::<8>();
+    let whole = a.iter().zip(b).map(|(a, b)| {
+        let change = u64::from_le_bytes(*a) ^ u64::from_le_bytes(*b);
+        // The highest bit of each byte is set when the byte is not zero.
+        ((((change & LOW) + LOW) | change) & !LOW).count_ones() as usize
+    });
+    let rest = a_rest.iter().zip(b_rest).filter(|(a, b)| a != b).count();
+    whole.sum::<usize>() + rest
+}
+
+/// About the bytes that go when `len` bytes were replaced by as many others, of
+/// which `diff` are different.
+fn est_changed(len: usize, diff: usize, more: usize) -> usize {
+    match diff {
+        0 => 0,
+        _ => len.div_ceil(64) + diff + (diff / 3).max(1) + more,
+    }
+}
+
 pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
-    let hot_cost = if bytes_eq(&base.hot, &now.hot) {
+    let hot_cost = if Arc::ptr_eq(&base.hot, &now.hot) {
         0
     } else if base.hot.len() == now.hot.len() {
-        let diff = base
-            .hot
-            .iter()
-            .zip(now.hot.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.hot.len().div_ceil(64) + diff + (diff / 3).max(1) + 2
+        est_changed(now.hot.len(), diff_bytes(&base.hot, &now.hot), 2)
     } else {
         now.hot.len() + 4
     };
@@ -3562,16 +3579,10 @@ pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) ->
     } else {
         now.cold.len() + 4
     };
-    let mods_cost = if bytes_eq(&base.mods, &now.mods) {
+    let mods_cost = if Arc::ptr_eq(&base.mods, &now.mods) {
         0
     } else if base.mods.len() == now.mods.len() {
-        let diff = base
-            .mods
-            .iter()
-            .zip(now.mods.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.mods.len().div_ceil(64) + diff + (diff / 3).max(1) + 4
+        est_changed(now.mods.len(), diff_bytes(&base.mods, &now.mods), 4)
     } else {
         now.mods.len() + 4
     };

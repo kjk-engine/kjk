@@ -211,6 +211,10 @@ struct SeatCell {
     stay: Option<Stay>,
 }
 
+/// The mask of a confirmation tells which of so many ticks before the confirmed
+/// one the client has.
+const MASKED_TICKS: u64 = 8;
+
 /// A cell that the player's client was told to activate.
 #[derive(Debug)]
 struct Stay {
@@ -245,7 +249,7 @@ impl Stay {
             pinned: None,
             loaded: adopted.is_some(),
             adopted,
-            skips: Skips::new(),
+            skips: Skips::default(),
             large: Large::default(),
             keyframe_owed: false,
             keyframe_at: None,
@@ -262,7 +266,7 @@ impl Stay {
         }
         let before = || {
             let (_, top) = self.confirmed.0?;
-            (0..8)
+            (0..MASKED_TICKS)
                 .filter(|bit| self.confirmed_mask & (1 << bit) != 0)
                 .find_map(|bit| self.views.get(top.checked_sub(bit + 1)?))
         };
@@ -284,7 +288,7 @@ impl Stay {
         self.confirmed_mask = 0;
         self.pinned = None;
         self.adopted = None;
-        self.skips.clear();
+        self.skips = Skips::default();
     }
 
     /// When a keyframe may start: `KEYFRAME_EVERY_US` after the last one.
@@ -326,6 +330,11 @@ impl Stay {
         if self.views.get(tick).is_some() {
             self.adopted = None;
             self.pinned.take_if(|pin| pin.state.tick < tick);
+        }
+        // Until the client has loaded the cell, it can still name an older view
+        // (`CELL_LOADED`, which can arrive after later confirmations).
+        if let (true, Some((_, top))) = (self.loaded, self.confirmed.0) {
+            self.views.forget_before(top.saturating_sub(MASKED_TICKS));
         }
     }
 }

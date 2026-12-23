@@ -48,6 +48,11 @@ impl CellPool {
         }
     }
 
+    /// Whether `cells` active cells will run across more than one thread.
+    pub fn is_parallel(&self, cells: usize) -> bool {
+        self.width.min(cells) >= 2
+    }
+
     /// Does `work` on every cell and returns what it made of each.
     ///
     /// While the same cells are active, each is always on the same thread,

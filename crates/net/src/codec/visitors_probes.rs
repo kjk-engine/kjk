@@ -15,7 +15,7 @@ use super::{
 };
 use crate::probes::Probes;
 use crate::session::cells_probes::viewer::bytes_of;
-use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows};
+use crate::session::cells_rows::{CellRows, Estimates, Skips, Wish, choose_rows};
 
 /// The number of the first visitor. The others have the next ones.
 const NUMBER: u32 = 400;
@@ -166,9 +166,9 @@ fn numbers(probes: &mut Probes, states: &[(CellState, CellState)], third: SimId)
         now,
         base: Some(base),
         wishes: rows.iter().map(|row| Wish::Near(far(row.id))).collect(),
-        skips: &mut Skips::new(),
+        skips: &mut Skips::default(),
     };
-    let picks = choose_rows(&mut [cell], 0).swap_remove(0);
+    let picks = choose_rows(&mut [cell], 0, &mut Estimates::default()).swap_remove(0);
     let is_sent = |id| {
         let at = rows.binary_search_by_key(&id, |row| row.id);
         at.is_ok_and(|at| picks.contains(&Pick::Now(at)))

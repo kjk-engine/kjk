@@ -21,7 +21,7 @@ use crate::session::cells_msg::{
     ROOM, UniversePart, datagrams,
 };
 use crate::session::cells_rows::{
-    CellRows, MAX_CREATURES, MAX_STATE_AGE, OWN_BYTES, OwnLimit, Skips, TooLarge, Wish,
+    CellRows, Estimates, MAX_CREATURES, MAX_STATE_AGE, OWN_BYTES, OwnLimit, Skips, TooLarge, Wish,
     choose_rows, fits,
 };
 use crate::session::crossings::CrossingList;
@@ -552,7 +552,7 @@ fn new_rows(probes: &mut Probes) {
         cell.step(cell.state.tick + 1, &TickInput::default());
     }
     let distance = |cell: usize, at: usize| ((at * 31 + cell * 17) % 101) as f32;
-    let mut skips = vec![Skips::new(); 3];
+    let mut skips = vec![Skips::default(); 3];
     let mut rows: Vec<CellRows> = (cells.iter().zip(&bases).zip(&mut skips))
         .enumerate()
         .map(|(index, ((cell, base), skips))| CellRows {
@@ -565,7 +565,7 @@ fn new_rows(probes: &mut Probes) {
             skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows, OWN_BYTES[0]);
+    let chosen = choose_rows(&mut rows, OWN_BYTES[0], &mut Estimates::default());
     let all = |cell: usize| cells[cell].state.parts.entities.len();
     let own_whole = chosen[0].len() == all(0);
     let (mut bytes, mut furthest_sent, mut nearest_left) = (0, 0f32, f32::MAX);

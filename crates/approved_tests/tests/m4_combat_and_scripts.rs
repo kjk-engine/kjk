@@ -103,10 +103,10 @@ fn s1_simultaneous_campaign_writes_compose_and_step_order_is_bit_identical() {
 
     let h_fwd = u_fwd
         .step_with_order(2, &TickInput::default(), 8, StepReason::Authority, false)
-        .universe_hash;
+        .universe_hash();
     let h_rev = u_rev
         .step_with_order(2, &TickInput::default(), 8, StepReason::Authority, true)
-        .universe_hash;
+        .universe_hash();
     assert_eq!(
         h_fwd, h_rev,
         "S1: forward and reversed Step 2 cell execution orders must produce bit-identical universe_hash"

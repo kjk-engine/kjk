@@ -567,7 +567,7 @@ pub fn known_powers(sheet: &Sheet) -> Powers {
 /// bar and the wheel could only show blank, except companion feat abilities
 /// whose `spells.2da` row has a live impact script (Wookiee Rage I–III).
 pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec<u16> {
-    let mut rows: Vec<(Power, u8, u16)> = (0..Powers::ROWS)
+    let mut rows: Vec<(Power, u8, u16)> = (powers.rows())
         .filter(|row| *row != PULL)
         .filter(|row| {
             !library.is_some_and(|library| {

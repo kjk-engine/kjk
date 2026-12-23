@@ -63,7 +63,8 @@ fn a_host_needs_no_window_and_no_client() {
             for one in landed {
                 let step = plain.step(one.tick, &one.input, one.msec, StepReason::Authority);
                 assert_eq!(
-                    one.stepped.step.universe_hash, step.universe_hash,
+                    one.stepped.step.universe_hash(),
+                    step.universe_hash(),
                     "{cells:?}"
                 );
                 ticks += 1;

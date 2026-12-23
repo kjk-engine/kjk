@@ -152,7 +152,7 @@ fn a_boss_keeps_all_that_it_is() {
         for tick in now + 1..=now + 500 {
             let hashes = [&mut live, &mut loaded].map(|one| {
                 one.step(tick, &input, 33, StepReason::Authority)
-                    .universe_hash
+                    .universe_hash()
             });
             assert_eq!(hashes[0], hashes[1], "{way:?}, tick {tick}");
         }
@@ -226,7 +226,7 @@ fn the_numbers_of_the_gone_are_used_again() {
             cell.entities.retain(|entity| !is_gone(entity.id));
         });
         let mut loaded = load_cells(&save(&mut live), level);
-        let hashes = [&mut live, &mut loaded].map(|one| step(one, 2).universe_hash);
+        let hashes = [&mut live, &mut loaded].map(|one| step(one, 2).universe_hash());
         assert_eq!(hashes[0], hashes[1], "{gone:?}");
         for universe in [&mut live, &mut loaded] {
             let who: Vec<_> = sent(universe, B).here.iter().map(|one| one.who).collect();
