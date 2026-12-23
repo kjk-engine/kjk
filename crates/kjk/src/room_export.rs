@@ -76,7 +76,7 @@ fn export_models(
         let name = raw.to_ascii_lowercase();
         let ir = viewer::model_for_export(&resolver, &name)
             .ok_or_else(|| format!("{name}: model missing"))?;
-        let (bytes, manifest) = model_glb::export_room(&ir, &[], [0.0; 3], false);
+        let (bytes, manifest) = model_glb::export_room(&ir, &[], [0.0; 3]);
         let path = if single_file {
             out.clone()
         } else {
@@ -140,7 +140,7 @@ fn export(
             .ok_or_else(|| format!("{module}: no room {name}"))?;
         let (ir, walk) = viewer::room_for_export(&resolver, &room.model)?;
         let ir = ir.ok_or_else(|| format!("{name}: model missing"))?;
-        let (bytes, manifest) = model_glb::export_room(&ir, &walk, room.position, true);
+        let (bytes, manifest) = model_glb::export_room(&ir, &walk, room.position);
         let path = if single_file {
             out.clone()
         } else {

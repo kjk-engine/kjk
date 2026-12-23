@@ -192,10 +192,6 @@ impl AreaData {
         if let Some(why) = data.sky_conflict() {
             bevy::log::error!("area data: {}: {why}", data.area);
         }
-        let light_file = match data.lights.text.is_some() {
-            true => "a light file",
-            false => "no light file",
-        };
         bevy::log::info!(
             "area data: {} from {} mods: flora {}, look {}, sky {}, lights {}, {} replacements, ground {}, water {}",
             data.area,

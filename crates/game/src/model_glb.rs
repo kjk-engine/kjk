@@ -503,8 +503,7 @@ pub fn material_name(texture: Option<&str>, lightmap: Option<&str>) -> String {
     format!("{}|{}", texture.unwrap_or(""), lightmap.unwrap_or(""))
 }
 
-/// Builds the export `.glb` and its manifest for one room, or for a model
-/// when `is_room` is false: every drawable mesh in model space, plus a
+/// Builds the export `.glb` and its manifest for one room or model: every drawable mesh in model space, plus a
 /// `WALKMESH` mesh from the room's walkable faces (given in world space,
 /// moved into model space by `offset`). The manifest's `tri_cap` is the
 /// most triangles a replacement of it may hold
@@ -513,7 +512,6 @@ pub fn export_room(
     ir: &ModelIr,
     walk_world: &[[[f32; 3]; 3]],
     offset: [f32; 3],
-    is_room: bool,
 ) -> (Vec<u8>, Value) {
     let mut meshes = Vec::new();
     let mut manifest = Vec::new();
