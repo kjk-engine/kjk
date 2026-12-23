@@ -4127,6 +4127,7 @@ dependencies = [
  "console",
  "game",
  "game_render",
+ "sim",
  "vfs",
 ]
 

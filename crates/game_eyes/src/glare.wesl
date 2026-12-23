@@ -33,6 +33,13 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // Light below the first glares not at all, and light above the second fully.
 const STARTS: f32 = 0.35;
 const WHOLE: f32 = 1.5;
+// The brightest sunlit walls are about this bright. People and their clothes
+// are often brighter, and what is as bright as the second number does not glare
+// at all, so that a face keeps its shading. Only a sun glares fully.
+const WALL: f32 = 0.85;
+const PEOPLE: f32 = 1.8;
+const SUN_STARTS: f32 = 6.0;
+const SUN_WHOLE: f32 = 20.0;
 // Nothing glares more than this, so that a single bright point cannot flash
 // over the whole picture.
 const MOST: f32 = 60.0;
@@ -51,7 +58,10 @@ fn clean(c: vec3<f32>) -> vec3<f32> {
 fn bright(uv: vec2<f32>) -> vec3<f32> {
     let c = clean(textureSampleLevel(picture, smooth_sampler, uv, 0.0).rgb) * exp2(used.shown * FOLLOWS);
     let light = max(dot(c, LUMA), 1e-4);
-    return c * smoothstep(STARTS, WHOLE, light) * min(1.0, MOST / light);
+    let wall = min(light, WALL);
+    let of_wall = wall * smoothstep(STARTS, WHOLE, wall) * (1.0 - smoothstep(WALL, PEOPLE, light));
+    let most = mix(of_wall, min(light, MOST), smoothstep(SUN_STARTS, SUN_WHOLE, light));
+    return c * (most / light);
 }
 
 @fragment

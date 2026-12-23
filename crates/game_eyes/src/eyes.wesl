@@ -6,6 +6,7 @@
 // All brightness here is in stops: the base 2 logarithm of linear light.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+@if(PEOPLE) import bevy_render::view::View;
 
 struct Eyes {
     // x the darkest and y the brightest the eye gets used to, in stops,
@@ -33,6 +34,13 @@ struct Used {
     spare: vec3<f32>,
 }
 
+struct People {
+    // x how many there are.
+    count: vec4<u32>,
+    // xyz the place of the soles.
+    at: array<vec4<f32>, 32>,
+}
+
 @group(0) @binding(0) var<uniform> eyes: Eyes;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @if(METER) @group(0) @binding(2) var<storage, read_write> used: Used;
@@ -40,6 +48,9 @@ struct Used {
 @if(!METER) @group(0) @binding(2) var<storage, read> used: Used;
 @if(!METER) @group(0) @binding(3) var glare: texture_2d<f32>;
 @if(!METER) @group(0) @binding(4) var smooth_sampler: sampler;
+@if(PEOPLE) @group(0) @binding(5) var<uniform> view: View;
+@if(PEOPLE) @group(0) @binding(6) var<uniform> people: People;
+@if(PEOPLE) @group(0) @binding(7) var depth_tex: texture_depth_2d;
 
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
@@ -81,6 +92,39 @@ const FOLLOWS: f32 = 0.33;
 // the second, when the bleaching's strength is 1.
 const PALE: f32 = 0.3;
 const WHITE: f32 = 1.6;
+// Without the depth nobody knows where the people are. Then no place loses more
+// of its colour than a sunlit wall does, because people are brighter than that.
+const PALEST: f32 = 0.42;
+@if(PEOPLE) {
+// How far from the middle of a person their body and clothes reach, and from
+// where to where above their soles, in metres.
+const BODY: f32 = 0.55;
+const FEET: f32 = 0.06;
+const HEAD: f32 = 2.15;
+const EDGE: f32 = 0.15;
+
+// 1 on a person and 0 elsewhere.
+fn person(position: vec2<f32>) -> f32 {
+    let share = (position - view.viewport.xy) / view.viewport.zw;
+    let texel = vec2<i32>(view.main_pass_viewport.xy + share * view.main_pass_viewport.zw);
+    let last = vec2<i32>(textureDimensions(depth_tex)) - 1;
+    let depth = textureLoad(depth_tex, clamp(texel, vec2<i32>(0), last), 0);
+    if depth <= 0.0 {
+        return 0.0;
+    }
+    let ndc = vec4<f32>(share * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
+    let at = view.world_from_clip * ndc;
+    let seen = at.xyz / at.w;
+    var most = 0.0;
+    for (var i = 0u; i < min(people.count.x, 32u); i++) {
+        let from_soles = seen - people.at[min(i, 31u)].xyz;
+        let beside = 1.0 - smoothstep(BODY, BODY + EDGE, length(from_soles.xz));
+        let above = smoothstep(FEET * 0.5, FEET, from_soles.y) * (1.0 - smoothstep(HEAD, HEAD + EDGE, from_soles.y));
+        most = max(most, beside * above);
+    }
+    return most;
+}
+}
 
 fn clean(c: vec3<f32>) -> vec3<f32> {
     let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
@@ -158,7 +202,10 @@ fn look(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     out += scattered / (1.0 + dot(scattered, LUMA) / MOST_GLARE);
     let light = dot(out, LUMA);
     let steady = max(light, 1e-4) * exp2(used.shown * (FOLLOWS - 1.0));
-    let white = smoothstep(0.0, 1.0, log2(steady / PALE) / log2(WHITE / PALE));
+    var white = log2(steady / PALE) / log2(WHITE / PALE);
+    @if(!PEOPLE) { white = min(white, PALEST); }
+    white = smoothstep(0.0, 1.0, white);
+    @if(PEOPLE) { white *= 1.0 - person(in.position.xy); }
     out = mix(out, vec3<f32>(light), clamp(white * eyes.parts.y, 0.0, 1.0));
     // Four bars over the picture's top: measured, quick, slow, and what is
     // shown. The left edge is LOW stops and the right edge HIGH stops.

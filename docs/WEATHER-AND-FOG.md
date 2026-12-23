@@ -350,6 +350,8 @@ The graphics card measures the finished picture in every frame. It leaves out th
 
 Glare comes from everything that is bright after the eyes have settled. A sunlit wall gets a soft glow, and a sun washes out the picture around it. A sun behind a building gives no glare, because the glare is made from the picture itself. The glare has a limit, so that a character in front of a sun can still be seen. The brightest places also lose their colour and go towards white.
 
+People are often brighter than a sunlit wall, so they are treated apart. They keep their colours, and their faces and clothes hardly glare. Under MSAA the game cannot tell where they are in the picture, and they lose a little of their colour. In a conversation a quarter of the glare is left, because its cameras stand close to a face.
+
 | Key | Default | What it sets |
 |---|---|---|
 | `darkest` | 0.02 | The eyes get used to nothing darker than this. It is linear light, where 1 is white. |

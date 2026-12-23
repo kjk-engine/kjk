@@ -5,12 +5,14 @@
 use std::collections::HashMap;
 
 use bevy::camera::Hdr;
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, uniform_buffer,
+    sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
+    uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
@@ -20,13 +22,18 @@ use bevy::render::render_resource::{
     ShaderType, TextureFormat, TextureSampleType, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
+use bevy::render::view::{
+    ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::passes::EyesPass;
+use kjk_game::prepasses::{
+    DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds,
+};
 
-use crate::EyesNow;
+use crate::{EyesNow, MOST_PEOPLE};
 use crate::glare::{Glare, Row};
 
 /// How many groups of 8 x 8 pixels are measured across and down.
@@ -39,7 +46,11 @@ struct EyesView;
 
 pub(crate) fn add(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<EyesView>::default())
-        .add_systems(Last, mark.after(kjk_game::temporal::Applied));
+        .add_systems(
+            Last,
+            mark.in_set(DeclarePrepassNeeds)
+                .after(kjk_game::temporal::Applied),
+        );
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -58,11 +69,26 @@ pub(crate) fn add(app: &mut App) {
 
 fn mark(
     now: Res<EyesNow>,
-    cameras: Query<(Entity, Has<Hdr>, Has<EyesView>), SceneCamera>,
+    mut needs: ResMut<PrepassNeeds>,
+    cameras: Query<
+        (Entity, Has<Hdr>, &Msaa, Has<DerivedPrepasses>, Has<EyesView>),
+        SceneCamera,
+    >,
     mut commands: Commands,
 ) {
-    for (camera, hdr, marked) in &cameras {
+    for (camera, hdr, msaa, derives, marked) in &cameras {
         let on = now.eyes.is_some() && hdr;
+        let bleaches = now.eyes.is_some_and(|eyes| eyes.bleach > 0.0);
+        if on && bleaches && derives && *msaa == Msaa::Off {
+            needs.declare(
+                "eyes",
+                Need {
+                    depth: DepthCoverage::Full,
+                    normals: false,
+                    motion: false,
+                },
+            );
+        }
         if on && !marked {
             commands.entity(camera).try_insert(EyesView);
         }
@@ -85,6 +111,24 @@ pub(crate) struct EyesParams {
     parts: Vec4,
 }
 
+/// Where the people stand (`People`).
+#[derive(Clone, ShaderType)]
+struct PeopleParams {
+    /// x how many there are.
+    count: UVec4,
+    /// xyz the place of the soles in Bevy's space.
+    at: [Vec4; MOST_PEOPLE],
+}
+
+impl Default for PeopleParams {
+    fn default() -> Self {
+        PeopleParams {
+            count: UVec4::ZERO,
+            at: [Vec4::ZERO; MOST_PEOPLE],
+        }
+    }
+}
+
 /// What one camera's eye is used to (`Used`), and the sorted pixels.
 struct Kept {
     used: Buffer,
@@ -99,6 +143,7 @@ struct OnCard {
     params: UniformBuffer<EyesParams>,
     /// `params` for an eye that has seen nothing yet.
     first: UniformBuffer<EyesParams>,
+    people: UniformBuffer<PeopleParams>,
     kept: HashMap<RetainedViewEntity, Kept>,
 }
 
@@ -108,16 +153,19 @@ const COUNTS_BYTES: u64 = 64 * 4;
 #[derive(Resource)]
 struct Pipeline {
     meter: BindGroupLayoutDescriptor,
+    /// The same without the depth, for a picture with MSAA.
+    look_plain: BindGroupLayoutDescriptor,
     look: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
     count: Option<CachedComputePipelineId>,
     settle: Option<CachedComputePipelineId>,
     glare: Glare,
-    ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+    ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
 }
 
+/// The pipeline, and whether it reads the depth.
 #[derive(Component)]
-struct PipelineId(CachedRenderPipelineId);
+struct PipelineId(CachedRenderPipelineId, bool);
 
 fn init(
     mut commands: Commands,
@@ -142,6 +190,22 @@ fn init(
         ),
         look: BindGroupLayoutDescriptor::new(
             "eyes",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    uniform_buffer::<EyesParams>(false),
+                    picture(),
+                    storage_buffer_read_only_sized(false, sized(USED_BYTES)),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    uniform_buffer::<ViewUniform>(true),
+                    uniform_buffer::<PeopleParams>(false),
+                    texture_depth_2d(),
+                ),
+            ),
+        ),
+        look_plain: BindGroupLayoutDescriptor::new(
+            "eyes_plain",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
@@ -194,6 +258,13 @@ fn upload(
     card.params.write_buffer(&device, &queue);
     card.first.set(params(true));
     card.first.write_buffer(&device, &queue);
+    let mut people = PeopleParams::default();
+    people.count.x = now.people.len().min(MOST_PEOPLE) as u32;
+    for (place, at) in people.at.iter_mut().zip(&now.people) {
+        *place = at.extend(0.0);
+    }
+    card.people.set(people);
+    card.people.write_buffer(&device, &queue);
     card.kept
         .retain(|key, _| views.iter().any(|(view, _)| view.retained_view_entity == *key));
     for (view, target) in &views {
@@ -229,10 +300,11 @@ fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<Pipeline>,
-    views: Query<(Entity, &ExtractedView), With<EyesView>>,
+    views: Query<(Entity, &ExtractedView, &Msaa, Option<&ViewPrepassTextures>), With<EyesView>>,
 ) {
     let pipeline = &mut *pipeline;
-    for (entity, view) in &views {
+    for (entity, view, msaa, prepass) in &views {
+        let deep = *msaa == Msaa::Off && prepass.is_some_and(|prepass| prepass.depth.is_some());
         let meter = &pipeline.meter;
         let compute = |label: &'static str| {
             cache.queue_compute_pipeline(ComputePipelineDescriptor {
@@ -247,13 +319,19 @@ fn prepare(
         pipeline.count.get_or_insert_with(|| compute("count"));
         pipeline.settle.get_or_insert_with(|| compute("settle"));
         let format = view.target_format;
-        let id = *pipeline.ids.entry(format).or_insert_with(|| {
+        let id = *pipeline.ids.entry((format, deep)).or_insert_with(|| {
+            let (layout, shader_defs) = if deep {
+                (&pipeline.look, vec![ShaderDefVal::from("PEOPLE")])
+            } else {
+                (&pipeline.look_plain, Vec::new())
+            };
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("eyes".into()),
-                layout: vec![pipeline.look.clone()],
+                layout: vec![layout.clone()],
                 vertex: pipeline.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
                     shader: crate::SHADERS[0].handle(),
+                    shader_defs,
                     entry_point: Some("look".into()),
                     targets: vec![Some(ColorTargetState {
                         format,
@@ -265,7 +343,7 @@ fn prepare(
                 ..default()
             })
         });
-        commands.entity(entity).insert(PipelineId(id));
+        commands.entity(entity).insert(PipelineId(id, deep));
     }
 }
 
@@ -273,18 +351,22 @@ type EyesViewData = (
     &'static ExtractedView,
     &'static ViewTarget,
     &'static PipelineId,
+    &'static ViewUniformOffset,
+    Option<&'static ViewPrepassTextures>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<EyesViewData, With<EyesView>>,
     pipeline: Res<Pipeline>,
     mut card: ResMut<OnCard>,
+    view_uniforms: Res<ViewUniforms>,
     compiled: Res<kjk_game::pipelines::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, target, id) = view.into_inner();
+    let (extracted, target, id, offset, prepass) = view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {
         return;
     }
@@ -306,6 +388,18 @@ fn pass(
     ) else {
         return;
     };
+    let deep = if id.1 {
+        let (Some(view), Some(people), Some(depth)) = (
+            view_uniforms.uniforms.binding(),
+            card.people.binding(),
+            prepass.and_then(|prepass| prepass.depth.as_ref()),
+        ) else {
+            return;
+        };
+        Some((view, people, &depth.texture.default_view))
+    } else {
+        None
+    };
     kept.fresh = false;
     let post = target.post_process_write();
     let meter = device.create_bind_group(
@@ -318,17 +412,34 @@ fn pass(
             kept.counts.as_entire_binding(),
         )),
     );
-    let look = device.create_bind_group(
-        "eyes",
-        &cache.get_bind_group_layout(&pipeline.look),
-        &BindGroupEntries::sequential((
-            params.clone(),
-            post.source,
-            kept.used.as_entire_binding(),
-            &row.levels[0],
-            &pipeline.glare.smooth,
-        )),
-    );
+    let look = if let Some((view_binding, people, depth)) = deep {
+        device.create_bind_group(
+            "eyes",
+            &cache.get_bind_group_layout(&pipeline.look),
+            &BindGroupEntries::sequential((
+                params.clone(),
+                post.source,
+                kept.used.as_entire_binding(),
+                &row.levels[0],
+                &pipeline.glare.smooth,
+                view_binding,
+                people,
+                depth,
+            )),
+        )
+    } else {
+        device.create_bind_group(
+            "eyes_plain",
+            &cache.get_bind_group_layout(&pipeline.look_plain),
+            &BindGroupEntries::sequential((
+                params.clone(),
+                post.source,
+                kept.used.as_entire_binding(),
+                &row.levels[0],
+                &pipeline.glare.smooth,
+            )),
+        )
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "eyes");
@@ -374,7 +485,8 @@ fn pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &look, &[]);
+        let offsets = [offset.offset];
+        pass.set_bind_group(0, &look, if id.1 { &offsets } else { &[] });
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
