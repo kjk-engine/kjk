@@ -38,6 +38,7 @@ mod mod_manager_m5_try;
 mod mod_manager_m6_agent;
 mod mod_manager_m6_commands;
 mod mod_manager_m6_look;
+mod mod_manager_m6_patch;
 mod mod_manager_m6_pipe;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_play;

@@ -152,7 +152,7 @@ struct TwoDaState {
 }
 
 #[derive(Default)]
-struct ProvenanceTracker {
+pub(crate) struct ProvenanceTracker {
     provenance: BTreeMap<(RecordId, String), FieldOrigin>,
     add_only_list_fields: BTreeSet<(RecordId, String)>,
     keyed_list_items: BTreeMap<(RecordId, String, String), FieldOrigin>,
@@ -160,7 +160,7 @@ struct ProvenanceTracker {
 }
 
 impl ProvenanceTracker {
-    fn delete_key(record: &RecordId) -> &'static str {
+    pub(crate) fn delete_key(record: &RecordId) -> &'static str {
         match record {
             RecordId::TwoDa { .. } => "(row)",
             RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } | RecordId::Custom { .. } => {
@@ -1369,7 +1369,7 @@ fn resolve_twoda_row(
         .and_then(|tda| find_twoda_row_in_table(tda, label)))
 }
 
-fn scalar_to_twoda_bytes(val: &FieldValue) -> Option<Vec<u8>> {
+pub(crate) fn scalar_to_twoda_bytes(val: &FieldValue) -> Option<Vec<u8>> {
     match val {
         FieldValue::Bool(b) => Some(if *b { b"1".to_vec() } else { b"0".to_vec() }),
         FieldValue::Int(i) => Some(i.to_string().into_bytes()),

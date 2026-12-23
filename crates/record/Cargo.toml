@@ -18,7 +18,7 @@ mod_assets.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
 serde.workspace = true
-toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+toml_edit = { version = "0.25", default-features = false, features = ["display", "parse"] }
 vfs.workspace = true
 
 [lints]

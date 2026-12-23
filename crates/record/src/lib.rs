@@ -8,6 +8,7 @@
 //! workspace dependency graph acyclic.
 
 mod db;
+pub mod differ;
 pub mod engine;
 mod id;
 mod level;

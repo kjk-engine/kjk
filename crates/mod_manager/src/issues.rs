@@ -18,6 +18,7 @@ use vfs::Game;
 use vfs::profile::{InstallPurity, JediAcademy, LayerKind, Profile, ProfileLayer, ProfileMount};
 
 use crate::Paths;
+use crate::patch::Mods;
 use crate::text::quote;
 
 /// Whether an issue pauses a mod.
@@ -35,6 +36,11 @@ pub enum Severity {
 pub struct Fix {
     pub label: String,
     pub commands: Vec<String>,
+    /// Whether the player still has to choose something before the commands
+    /// can run, such as the values of a patch. A program then shows the
+    /// choices and does not run the commands as they are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub choose: bool,
 }
 
 /// How many file names an issue sends in JSON, at most. The issue's
@@ -101,6 +107,7 @@ impl Serialize for Issue {
                     .iter()
                     .map(|cmd| crate::untrusted::clean(cmd))
                     .collect(),
+                choose: fix.choose,
             })
             .collect();
         map.serialize_entry("fixes", &fixes)?;
@@ -127,9 +134,9 @@ impl Serialize for Issue {
 }
 
 /// Every issue code that kjk knows, problems first (plan section 8.2).
-pub const CODES: [&str; 18] = [
+pub const CODES: [&str; 19] = [
     "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M201", "M202", "M203",
-    "M204", "M205", "M206", "M207", "M208", "M209",
+    "M204", "M205", "M206", "M207", "M208", "M209", "M210",
 ];
 
 /// The code of `CODES` that `text` names.
@@ -185,6 +192,18 @@ impl Issue {
         self.fixes.push(Fix {
             label: label.into(),
             commands: commands.to_vec(),
+            choose: false,
+        });
+        self
+    }
+
+    /// This issue with one more way to fix it, for which the player first
+    /// chooses something.
+    fn choice(mut self, label: &str, command: String) -> Issue {
+        self.fixes.push(Fix {
+            label: label.to_string(),
+            commands: vec![command],
+            choose: true,
         });
         self
     }
@@ -521,6 +540,28 @@ fn jedi_academy_of(
         .then(|| profile.jedi_academy(paths.games.now().jedi_academy))
 }
 
+/// The name that a profile has for a mod's ID, for the mods `entries`.
+fn names_of(entries: &[(String, record::ModEntry)]) -> impl Fn(&str) -> String + use<> {
+    let layers: BTreeMap<String, String> = entries
+        .iter()
+        .map(|(layer, entry)| (entry.manifest.id.clone(), layer.clone()))
+        .collect();
+    move |id| layers.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// The mods that the game loads with `profile`, in their order.
+pub(crate) fn loaded(profile: &Profile, paths: &Paths) -> Mods {
+    let ReadMods {
+        entries, sources, ..
+    } = read_mods(profile, &paths.profiles());
+    let named = names_of(&entries);
+    let entries: Vec<record::ModEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
+    let jedi_academy = jedi_academy_of(&entries, profile, paths).unwrap_or(JediAcademy::On);
+    let interfaces = record::EngineInterfaces::new(profile.game, jedi_academy);
+    let (solved, _) = record::solve_order_pausing(&entries, Some(profile.game), &interfaces);
+    Mods::of(&solved.mods, &sources, &named)
+}
+
 /// What kjk finds from the profile and the mods' files alone.
 pub struct Offline {
     pub issues: Vec<Issue>,
@@ -531,9 +572,10 @@ pub struct Offline {
 
 /// The issues that kjk finds from the profile and the mods' files alone,
 /// without opening a game install: missing layers (`M109`), the solver's
-/// problems (`M101` to `M106`, and `M108`), record conflicts (`M201`) and
-/// client-only mods (`M206`). It leaves out the warnings that the player
-/// ignored. kjk looks for Jedi Academy only when a mod needs it.
+/// problems (`M101` to `M106`, and `M108`), record conflicts (`M201`),
+/// client-only mods (`M206`) and patches that no longer fit (`M210`). It leaves
+/// out the warnings that the player ignored. kjk looks for Jedi Academy only
+/// when a mod needs it.
 pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
     read_offline(profile, paths).issues
 }
@@ -545,16 +587,7 @@ pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
         entries,
         sources,
     } = read_mods(profile, &paths.profiles());
-    let layer_of_id: BTreeMap<String, String> = entries
-        .iter()
-        .map(|(layer, entry)| (entry.manifest.id.clone(), layer.clone()))
-        .collect();
-    let named = |id: &str| {
-        layer_of_id
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| id.to_string())
-    };
+    let named = names_of(&entries);
     let mod_entries: Vec<record::ModEntry> =
         entries.iter().map(|(_, entry)| entry.clone()).collect();
     let jedi_academy = jedi_academy_of(&mod_entries, profile, paths);
@@ -566,18 +599,24 @@ pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
         issues.push(solve_issue(&pause, &mod_entries, &named, profile));
     }
     if let Ok((_, _, conflicts)) = record::scan_static_conflicts(profile.game, &solved.mods) {
+        let mods = Mods::of(&solved.mods, &sources, &named);
         // One warning for each pair of mods, with every value and file that
-        // both change.
+        // both change. A patch settles the values that it has.
         let mut pairs: BTreeMap<(String, String), Changed> = BTreeMap::new();
         for conflict in conflicts {
-            let pair = (named(&conflict.previous_mod), named(&conflict.winner_mod));
-            let changed = pairs.entry(pair).or_default();
+            let (earlier, later) = (conflict.previous_mod, conflict.winner_mod);
+            if !mods.differ(&earlier, &later, &conflict.record, &conflict.field) {
+                continue;
+            }
+            let changed = pairs.entry((earlier, later)).or_default();
             changed
                 .values
                 .insert((conflict.record.to_string(), conflict.field.clone()));
             changed.files.insert(conflict.winner_file.clone());
         }
         for ((earlier, later), changed) in pairs {
+            let can_patch = mods.can_patch(&earlier, &later);
+            let (earlier, later) = (named(&earlier), named(&later));
             let mut issue = Issue::new(
                 "M201",
                 format!(
@@ -593,9 +632,16 @@ pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
                 format!("Use the values of {earlier}"),
                 &[format!("move {} after {}", quote(&earlier), quote(&later))],
             );
+            if can_patch {
+                issue = issue.choice(
+                    "Choose the value of each field",
+                    format!("patch {} {}", quote(&earlier), quote(&later)),
+                );
+            }
             issue.files = changed.files.into_iter().collect();
             issues.push(issue);
         }
+        issues.extend(mods.unfitting());
     }
     let sim: BTreeSet<usize> =
         record::sim_mod_indices_with_stock(&solved.mods, None, None, &sources)

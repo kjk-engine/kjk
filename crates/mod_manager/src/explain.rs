@@ -4,10 +4,11 @@
 //! The answer names the issue's mods with their places in the load order,
 //! each copy of the issue's files that those mods ship, with its size and
 //! BLAKE3 digest, and for a TSLPatcher mod the rows and fields that its
-//! install option changes in those files. A warning can name many files, so
-//! the caller can ask about one of them. It never says what a change means
-//! or which copy is right, because kjk cannot know what an author meant. The
-//! structural 2DA and GFF diffs come in milestone M7.
+//! install option changes in those files. For two mods that set the same
+//! fields of records (`M201`), it has both values of each field. A warning can
+//! name many files, so the caller can ask about one of them. It never says what
+//! a change means or which copy is right, because kjk cannot know what an author
+//! meant. The structural 2DA and GFF diffs come in milestone M7.
 //!
 //! File names, paths and the patcher's `changes.ini` values come from the
 //! mods' archives, so they go in `untrusted_metadata`.
@@ -156,6 +157,7 @@ pub fn explain(
                 Value::Array(copies.iter().map(FileCopy::json).collect()),
             ),
             ("patch_edits", Value::Array(edits)),
+            ("fields", crate::patch::fields_of(paths, &profile, issue)),
         ]),
     })
 }

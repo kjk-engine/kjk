@@ -936,6 +936,9 @@ fn check_single_mod(
     let not_checked =
         crate::mod_checks::content_checked(&checked, discovery, &taken, &mut warnings);
 
+    if let Some(paths) = among.paths {
+        warnings.extend(mod_manager::patch::unfitting_in_profiles(paths, mod_dir));
+    }
     if manifest.capabilities.rules && rule_files.is_empty() {
         warnings.push("`capabilities.rules = true` but no `rules/*.toml` files found".to_string());
     }

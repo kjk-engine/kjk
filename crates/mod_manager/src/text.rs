@@ -74,31 +74,32 @@ pub fn quote(word: &str) -> String {
 }
 
 /// The flags that take a value.
-const VALUE_FLAGS: [&str; 7] = [
-    "--option", "--at", "--game", "--from", "--name", "--before", "--after",
+const VALUE_FLAGS: [&str; 8] = [
+    "--option", "--at", "--game", "--from", "--name", "--before", "--after", "--take",
 ];
 /// The flags that stand alone.
-const SWITCHES: [&str; 1] = ["--off"];
+const SWITCHES: [&str; 2] = ["--off", "--again"];
 
 /// The words of a command line, with the flags taken out.
 struct Line {
     args: Vec<String>,
-    flags: BTreeMap<String, Option<String>>,
+    /// Each flag with its values. A flag that stands alone has none.
+    flags: BTreeMap<String, Vec<String>>,
 }
 
 impl Line {
     fn split(words: &[String]) -> Result<Line> {
         let mut args = Vec::new();
-        let mut flags = BTreeMap::new();
+        let mut flags: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut words = words.iter();
         while let Some(word) = words.next() {
             if VALUE_FLAGS.contains(&word.as_str()) {
                 let value = words
                     .next()
                     .ok_or_else(|| Error::bad(format!("{word} needs a value")))?;
-                flags.insert(word.clone(), Some(value.clone()));
+                flags.entry(word.clone()).or_default().push(value.clone());
             } else if SWITCHES.contains(&word.as_str()) {
-                flags.insert(word.clone(), None);
+                flags.entry(word.clone()).or_default();
             } else if word.starts_with("--") {
                 return Err(Error::bad(format!("kjk does not know the flag {word}")));
             } else {
@@ -154,7 +155,12 @@ impl Line {
     }
 
     fn flag(&self, flag: &str) -> Option<String> {
-        self.flags.get(flag).cloned().flatten()
+        self.flags.get(flag)?.last().cloned()
+    }
+
+    /// Every value of `flag`, which can be on the line more than once.
+    fn values(&self, flag: &str) -> &[String] {
+        self.flags.get(flag).map_or(&[], Vec::as_slice)
     }
 
     fn switch(&self, flag: &str) -> bool {
@@ -237,6 +243,29 @@ pub fn keep(name: String, word: &str, other: String) -> Result<ModCommand> {
             "keep needs a mod name, then before <mod> or after <mod>",
         )),
     }
+}
+
+/// The `patch` command for the two mods `mods`. Each word of `take` is
+/// `<field>=<mod>`.
+pub fn patch(mods: Vec<String>, take: &[String], again: bool) -> Result<ModCommand> {
+    let take = (take.iter())
+        .map(|word| {
+            let (field, from) = (word.rsplit_once('='))
+                .filter(|(field, from)| !field.is_empty() && !from.is_empty())
+                .ok_or_else(|| {
+                    Error::bad(format!(
+                        "--take needs <field>=<mod>, and {} is something else",
+                        quote(word)
+                    ))
+                })?;
+            Ok((field.to_string(), from.to_string()))
+        })
+        .collect::<Result<_>>()?;
+    Ok(ModCommand::Patch {
+        mods: crate::patch::two_mods(mods)?,
+        take,
+        again,
+    })
 }
 
 /// The part of the game that `foundation` names: `ja`, `override` or
@@ -389,6 +418,11 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
         "prefer" => {
             let [name, file] = line.fixed(1, [MOD, "a file name"])?;
             (ModCommand::Prefer { name, file }, &[])
+        }
+        "patch" => {
+            let mods = line.fixed(1, [MOD, "a second mod name"])?;
+            let cmd = patch(mods.to_vec(), line.values("--take"), line.switch("--again"))?;
+            (cmd, &["--take", "--again"])
         }
         "foundation" => {
             let [word, on] = line.fixed(1, ["ja, override or workshop", "on or off"])?;

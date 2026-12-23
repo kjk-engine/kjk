@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use mod_manager::bus::unnamed;
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Health, Issue};
+use mod_manager::patch::{self, PatchView};
 use mod_manager::projects::{self, Project};
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
@@ -176,6 +177,25 @@ pub enum ManageCommand {
         place: String,
         /// The other mod.
         other: String,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// Show the fields that two mods set to different values in their
+    /// .rec.toml files (the issue M201). With --take, make a small mod in My
+    /// mods with the values that you choose, and load it after both mods.
+    Patch {
+        first: String,
+        second: String,
+        /// Take the value of a mod for a field: `--take <field>=<mod>`. The
+        /// name of a record chooses all of its fields. Repeat it for more
+        /// fields. A later patch of the same two mods keeps the earlier
+        /// choices.
+        #[arg(long, value_name = "FIELD=MOD")]
+        take: Vec<String>,
+        /// Make the patch of the profile again, with the same choices and the
+        /// values that the two mods have now.
+        #[arg(long)]
+        again: bool,
         #[command(flatten)]
         flags: Flags,
     },
@@ -907,6 +927,54 @@ fn reply_text(reply: &Reply) -> String {
     lines.join("\n")
 }
 
+/// The fields that two mods set to different values as text.
+fn patch_text(view: &PatchView) -> String {
+    let [one, other] = &view.mods;
+    if view.count == 0 {
+        return format!("{one} and {other} set no field to different values.");
+    }
+    let mut lines = vec![format!(
+        "{one} and {other} set {} to different values.",
+        counted(view.count, "field")
+    )];
+    let fields = view.untrusted_metadata["fields"].as_array();
+    for field in fields.into_iter().flatten() {
+        let text = |value: &Value| match value {
+            Value::Null => "empty".to_string(),
+            value => value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_string),
+        };
+        lines.push(text(&field["field"]));
+        for (mod_, value) in [(one, &field["values"][0]), (other, &field["values"][1])] {
+            let used = if field["used"] == json!(mod_) {
+                " (the game uses it)"
+            } else {
+                ""
+            };
+            lines.push(format!("    {mod_}: {}{used}", text(value)));
+        }
+        if let Some(from) = field["taken"].as_str() {
+            lines.push(format!("    The patch has the value of {from}."));
+        }
+        if let Some(why) = field["why_not"].as_str() {
+            lines.push(format!("    {why}"));
+        }
+    }
+    if view.count > patch::FIELDS_SHOWN {
+        lines.push(format!(
+            "The list has only the first {} fields.",
+            patch::FIELDS_SHOWN
+        ));
+    }
+    lines.push(format!(
+        "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
+        text::quote(one),
+        text::quote(other)
+    ));
+    lines.join("\n")
+}
+
 /// The plans as text, one line each.
 fn plans_text(plans: &[pending::View]) -> String {
     if plans.is_empty() {
@@ -1105,6 +1173,21 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             other,
             flags,
         } => built(&flags, text::keep(name, &place, other)),
+        C::Patch {
+            first,
+            second,
+            take,
+            again,
+            flags,
+        } => {
+            let mods = vec![first, second];
+            if take.is_empty() && !again {
+                let answer =
+                    service().and_then(|s| patch::view(&s, &target(&flags, profile)?, &mods));
+                return finish(&flags, answer, patch_text);
+            }
+            built(&flags, text::patch(mods, &take, again))
+        }
         C::Ignore { code, mods, flags } => one(&flags, ModCommand::Ignore { code, mods }),
         C::Unignore { code, mods, flags } => one(&flags, ModCommand::Unignore { code, mods }),
         C::Group { verb, words, flags } => built(&flags, text::group(&verb, words)),

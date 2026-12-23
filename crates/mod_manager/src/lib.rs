@@ -20,6 +20,8 @@
 //!   [`explain`] lists the facts of one issue.
 //! - [`mcp`] speaks the Model Context Protocol for AI apps (`kjk mod mcp`).
 //! - [`untrusted`] wraps and cleans text that mod authors wrote.
+//! - [`patch`] makes a small mod with the chosen values, for two mods that set
+//!   the same fields.
 //! - [`folders`] moves the library and keeps the original archives.
 //! - [`export`] writes and reads `.kjkprofile` files.
 
@@ -37,6 +39,7 @@ pub mod library;
 pub mod live;
 pub mod making;
 pub mod mcp;
+pub mod patch;
 pub mod paths;
 pub mod pending;
 pub mod pictures;

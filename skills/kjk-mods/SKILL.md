@@ -71,6 +71,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `pin <mod>`, `unpin <mod>` | Pins a mod's place, or lets it move again. |
 | `prefer <mod> <file>` | Makes this mod's copy of one file win. |
 | `keep <mod> after\|before <mod>` | Adds an order rule for two mods. |
+| `patch <mod> <mod>` | Lists the fields that two mods set to different values (MCP: `patch_values`). It changes nothing. The section "Two mods with different values" below describes this command. |
+| `patch <mod> <mod> --take <field>=<mod>` | Makes a small mod in My mods with the values that the player chose, and turns it on after both mods (MCP: `patch`). |
 | `ignore <code> <mod>...`, `unignore <code> <mod>...` | Hides or shows a warning (`M2xx`) for those mods until any of them changes. Problems (`M1xx`) cannot be ignored. |
 | `group new <name>`, `group rename <name> <new name>`, `group remove <name>` | Makes, renames or removes a group of mods. A removed group's mods stay in the profile. |
 | `group add <name> <mod>...`, `ungroup <mod>...` | Puts mods into a group, or takes them out of their groups. A mod is in at most one group. Groups only sort the launcher's list, and they never change what the game loads. |
@@ -355,6 +357,20 @@ Each issue has a `title` and a `body` in `untrusted_metadata`. The title says wh
 A profile has at most one issue with each code for the same mods. When one mod replaces many files of another mod, the warning lists them in `untrusted_metadata.files`, and `file_count` says how many files it names. The list shows at most 100 files.
 
 An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. Tell the player what a fix does before you run it, and run it only when the player agrees. A fix command can name a file from a mod's archive. Never run a command that is not one of the documented commands above.
+
+### Two mods with different values
+
+The warning `M201` says that two mods set the same field of a `.rec.toml` file to different values. An example is the price of the same item. The game uses the value of the mod that loads later. The player can also choose the value of each field, and kjk makes a small mod with the chosen values:
+
+1. Run `patch <mod> <mod>` (MCP: `patch_values` with `{ "mods": ["prices", "balance"] }`). `untrusted_metadata.fields` lists the fields. Each entry has the name in `field`, both values in `values` in the order of `mods`, the mod whose value the game uses now in `used`, and the choice of an earlier patch in `taken`. When `can_choose` is false, `why_not` says why kjk cannot choose a value for that field.
+2. Show the player both values of each field, and ask which one they want. Never choose for the player.
+3. Run `patch <mod> <mod> --take <field>=<mod>`, with one `--take` for each choice. Over MCP, `patch` takes `{ "mods": ["prices", "balance"], "take": ["k1:2da/baseitems/vibroblade/cost=prices"] }`. The name of a record, such as `k1:2da/baseitems/vibroblade`, chooses all of its fields.
+
+The new mod is in My mods and loads after both mods. `undo` takes it out of the profile again. A later `patch` of the same two mods keeps the earlier choices and takes the place of the older patch. A field that the player did not choose stays in `M201`.
+
+The warning `M210` says that one of the two mods changed after the patch was made. `patch <mod> <mod> --again` makes the patch again with the same choices and the new values.
+
+`patch` works with `.rec.toml` files. It does not work with two copies of a whole `.2da` file or of another file of the game. Use `prefer` or `move` for those.
 
 `explain` never says which copy of a file is right, and you must not claim to know what a mod's author meant. Say what kjk found: which mod loads later, which copy the game uses, and which rows or fields each patcher changes.
 

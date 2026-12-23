@@ -35,6 +35,7 @@ use crate::bus::{Request, Service, Target};
 use crate::import::Progress;
 use crate::live::{self, ClientFlag};
 use crate::making::{self, Call, Made, Maker, Making};
+use crate::patch;
 use crate::scan::Checks;
 use crate::serve::{self, Out};
 use crate::studio::relay::{Called, Relay};
@@ -987,6 +988,11 @@ const MODS: Arg = list(
     "The mods' names in the profile, as list shows them.",
     true,
 );
+const TWO_MODS: Arg = list(
+    "mods",
+    "The names of the two mods in the profile, as list shows them.",
+    true,
+);
 const GROUP: Arg = need("group", "The group's name, as list shows it.");
 const ITEM: Arg = need(
     "item",
@@ -1054,7 +1060,7 @@ const fn make(
 
 /// Every tool that works with finished mods. Each change applies as one
 /// revision, and `undo` takes it back.
-static TOOLS: [Tool; 46] = [
+static TOOLS: [Tool; 48] = [
     read(
         "status",
         "Shows the games, their active profiles, their health and the newest revision.",
@@ -1095,7 +1101,7 @@ static TOOLS: [Tool; 46] = [
     ),
     read(
         "explain",
-        "Shows what kjk can prove about one issue: the mods and their places in the load order, each copy of the issue's files, and the rows and fields that a TSLPatcher mod changes. It never says which copy is right.",
+        "Shows what kjk can prove about one issue: the mods and their places in the load order, each copy of the issue's files, the rows and fields that a TSLPatcher mod changes, and both values of each field that two mods set differently. It never says which copy is right.",
         &[
             need("code", "The issue's code, such as M202."),
             list("mods", "The mods that the issue names.", false),
@@ -1113,6 +1119,19 @@ static TOOLS: [Tool; 46] = [
                 &code,
                 &strings(args, "mods"),
                 text_arg(args, "file").as_deref(),
+            )?)
+        },
+    ),
+    read(
+        "patch_values",
+        "Lists the fields that two mods of the profile set to different values in their .rec.toml files (the issue M201). Each field in untrusted_metadata.fields has both values in the order of mods, the mod whose value the game uses, and whether the tool patch can choose a value.",
+        &[TWO_MODS],
+        true,
+        |server, args, _| {
+            to_value(patch::view(
+                server.service,
+                &target(args),
+                &strings(args, "mods"),
             )?)
         },
     ),
@@ -1340,6 +1359,29 @@ static TOOLS: [Tool; 46] = [
                 needed(args, "name")?,
                 &needed(args, "place")?,
                 needed(args, "other")?,
+            )
+        },
+    ),
+    change(
+        "patch",
+        "Makes a small mod in My mods with the values that you choose, for two mods that set the same fields to different values. The patch loads after both mods. A later patch of the same two mods keeps the earlier choices. Call patch_values first, and ask the player when the right value is not clear.",
+        &[
+            TWO_MODS,
+            list(
+                "take",
+                "The choices, each as <field>=<mod>, such as k1:2da/baseitems/vibroblade/cost=my-mod. The name of a record, such as k1:2da/baseitems/vibroblade, chooses all of its fields.",
+                false,
+            ),
+            flag(
+                "again",
+                "Make the patch of the profile again, with the same choices and the values that the two mods have now.",
+            ),
+        ],
+        |args| {
+            text::patch(
+                strings(args, "mods"),
+                &strings(args, "take"),
+                switch(args, "again"),
             )
         },
     ),

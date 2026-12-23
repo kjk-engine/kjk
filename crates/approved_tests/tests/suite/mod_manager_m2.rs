@@ -1032,7 +1032,7 @@ fn mcp_speaks_the_current_version_without_a_handshake() {
     let names: std::collections::BTreeSet<&str> = (tools.iter())
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!((tools.len(), names.len()), (46, 46));
+    assert_eq!((tools.len(), names.len()), (48, 48));
     // Each tool that can write a file or a setting says so.
     for (name, reads) in [
         ("list", true),
@@ -2292,7 +2292,7 @@ fn mcp_refuses_bad_ids_arguments_and_versions() {
     } }),
     );
     let tools = nameless.send(older).expect("an answer")["result"]["tools"].clone();
-    assert_eq!(tools.as_array().map(Vec::len), Some(46));
+    assert_eq!(tools.as_array().map(Vec::len), Some(48));
     let clients = live_json(&kjk)["clients"].clone();
     assert!(
         (clients.as_array().expect("clients").iter()).any(|client| client["name"] == "AI"),
@@ -3390,7 +3390,7 @@ fn record_changes_of_two_mods_make_one_warning() {
     };
     assert_eq!(
         issue_summary(conflict),
-        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use the values of r1 (1)"
+        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use the values of r1 (1), Choose the value of each field (1)"
     );
     assert!(
         conflict
@@ -3398,7 +3398,10 @@ fn record_changes_of_two_mods_make_one_warning() {
             .iter()
             .all(|file| file.ends_with(".rec.toml"))
     );
-    assert_eq!(conflict.fixes[0].commands, ["move r1 after r2"]);
+    let commands: Vec<&[String]> = (conflict.fixes.iter())
+        .map(|fix| fix.commands.as_slice())
+        .collect();
+    assert_eq!(commands, [["move r1 after r2"], ["patch r1 r2"]]);
 }
 
 /// The folder in the library that the profile's mod `name` loads.
