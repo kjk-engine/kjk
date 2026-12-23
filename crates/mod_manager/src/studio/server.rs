@@ -33,8 +33,9 @@ pub enum Wants {
         tool: String,
         args: Map<String, Value>,
     },
-    /// The mod in `folder`, which a second start of Studio hands over.
-    Open { folder: PathBuf },
+    /// The mod in `folder`, which a second start of Studio hands over. A start
+    /// without a mod only asks for Studio's window.
+    Open { folder: Option<PathBuf> },
 }
 
 enum Event {
@@ -242,11 +243,8 @@ impl<'a> Talk<'a> {
                 },
                 _ => return Ok(Err(Fault::bad_call())),
             },
-            Some(super::OPEN) => match text("folder") {
-                Some(folder) => Wants::Open {
-                    folder: PathBuf::from(folder),
-                },
-                None => return Ok(Err(Fault::bad_call())),
+            Some(super::OPEN) => Wants::Open {
+                folder: text("folder").map(PathBuf::from),
             },
             other => return Ok(Err(Fault::no_method(other.unwrap_or("")))),
         };

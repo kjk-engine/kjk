@@ -20,7 +20,9 @@
 pub enum Effect {
     /// Nothing.
     Reads,
-    /// What Studio's window shows, such as the selection and the camera.
+    /// What Studio's window shows, such as the selection and the camera. A
+    /// picture counts here too, as `kjk mod preview` does. So an AI takes none
+    /// while its access is off or paused.
     View,
     /// The open project in Studio's memory. Undo takes it back.
     Edits,
@@ -135,7 +137,7 @@ pub static GROUPS: &[Group] = &[
     ),
     group(
         "Questions",
-        "These commands change nothing. The tool `studio_query` returns the answers of the ones that write a file. Through the inbox, the file goes to the link folder.",
+        "These commands change nothing in the project. The tool `studio_query` returns the answers of the ones that write a file. Through the inbox, the file goes to the link folder.",
         &[
             reads(
                 "list",
@@ -165,7 +167,7 @@ pub static GROUPS: &[Group] = &[
                 "conversation <name> show",
                 "Shows a conversation of the project with its lines, replies, scripts and links (`conversation.json`).",
             ),
-            reads(
+            view(
                 "shot [view] [<file>] [<size>]",
                 "Takes a picture of the window, or of the view alone with `view`. The file is a name that ends in `.png`, and the size is like `1920x1080`. The picture goes to the link folder.",
             ),

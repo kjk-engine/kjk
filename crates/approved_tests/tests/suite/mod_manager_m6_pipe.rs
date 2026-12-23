@@ -54,7 +54,7 @@ fn stand_in(asked: &Receiver<Ask>) {
     let mut waiting = Vec::new();
     for ask in asked {
         match &ask.wants {
-            Wants::Open { folder } => ask.opened(&format!("opens {}", folder.display())),
+            Wants::Open { folder } => ask.opened(&format!("opens {folder:?}")),
             Wants::Call { tool, args } if tool == "studio_shot" => {
                 ask.says(format!("a picture with {} arguments", args.len()));
                 ask.answer(Ok(Made {
@@ -82,6 +82,10 @@ fn stand_in(asked: &Receiver<Ask>) {
 /// is a link folder.
 const STAND_IN: &str = "KJK_TEST_STUDIO";
 
+/// The variable with which that Studio stops at its first request, as one does
+/// that cannot load its mod.
+const STOPS: &str = "KJK_TEST_STUDIO_STOPS";
+
 /// This is no test of its own. [`StandIn`] starts it in a second process, and
 /// it answers there until that process is stopped.
 #[test]
@@ -89,6 +93,10 @@ fn a_studio_for_the_other_tests() {
     if let Some(folder) = std::env::var_os(STAND_IN) {
         let (_server, asked) =
             Server::open(Path::new(&folder), "test", tools()).expect("opens the pipe");
+        if std::env::var_os(STOPS).is_some() {
+            let _ = asked.recv();
+            std::process::exit(3);
+        }
         stand_in(&asked);
     }
 }
@@ -454,16 +462,21 @@ fn studio_open_starts_the_program_of_the_launcher() {
     // macOS takes this variable away from a shell, and the test needs it.
     let libraries = "DYLD_FALLBACK_LIBRARY_PATH";
     let folders = std::env::var(libraries).unwrap_or_else(|_| String::new());
-    program(
-        "studio",
-        &format!(
-            "echo $$ > '{}'\n{libraries}='{folders}' {STAND_IN}='{}' exec '{}' {}",
+    let stand_in = |name: &str, env: &str| {
+        let does = format!(
+            "echo $$ > '{}'\n{libraries}='{folders}' {STAND_IN}='{}' {env} exec '{}' {}",
             kjk.temp.0.join("pid").display(),
             link.display(),
             test.display(),
             ARGS.join(" ")
-        ),
-    );
+        );
+        program(name, &does);
+    };
+    // The pipe is open while Studio loads the mod, and it closes when that
+    // fails.
+    stand_in("stops", &format!("{STOPS}=1"));
+    refused("my-mod", "STUDIO_CLOSED", "stopped while it opened");
+    stand_in("studio", "");
     let opened = app.call("studio_open", json!({ "mod": "my-mod" }));
     assert_eq!(
         opened["structuredContent"]["tool"], "studio_status",
@@ -472,7 +485,7 @@ fn studio_open_starts_the_program_of_the_launcher() {
     assert_eq!(opened["structuredContent"]["client"], CLAUDE);
     let folder = paths.projects.join("my-mod");
     let started = std::fs::read_to_string(started).expect("the starts");
-    assert_eq!(started, format!("{0}\n{0}\n", folder.display()));
+    assert_eq!(started, format!("{}\n", folder.display()).repeat(3));
     let pid = std::fs::read_to_string(kjk.temp.0.join("pid")).expect("the process");
     let ended = Command::new("kill").arg(pid.trim()).status();
     assert!(ended.expect("runs kill").success());

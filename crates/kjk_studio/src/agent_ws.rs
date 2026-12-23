@@ -39,8 +39,12 @@ pub(crate) fn access_box(ui: &mut egui::Ui, on: bool) -> Option<bool> {
 /// What the player's choice in the launcher means for AIs.
 fn mode_text(access: Access) -> &'static str {
     match (access.paused, access.mode) {
-        (true, _) => "AI is paused in the launcher, so an AI can only look.",
-        (_, Mode::Off) => "AI access is off in the launcher, so an AI can only look.",
+        (true, _) => {
+            "AI is paused in the launcher. An AI can read about the project, and it can do nothing else."
+        }
+        (_, Mode::Off) => {
+            "AI access is off in the launcher. An AI can read about the project, and it can do nothing else."
+        }
         (_, Mode::Ask) => {
             "You chose Ask first in the launcher. An AI can change the open project, and only you \
              can save it."

@@ -207,7 +207,7 @@ The first command runs the conversation twice. The first time it prints each lin
 
 ## Opening the mod in kjk Studio
 
-kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod.
+kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. When kjk Studio is open already, or still starts, that Studio opens the mod and the second start ends. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod.
 
 Studio keeps the comments and fields that it does not know. [The guide of kjk Studio](studio/GUIDE.md) describes this under "Opening a Mod That Was Made Elsewhere".
 

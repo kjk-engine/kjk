@@ -19,7 +19,7 @@ AI access is off each time Studio starts. An AI cannot turn it on. A script that
 KJK_EDITOR_LINK=1 kjk-studio k1 ebo_m12aa --headless
 ```
 
-`kjk mod mcp` finds the running Studio through a local pipe. Only the player's own account on the computer can open the pipe, and nothing listens on the network. One Studio at a time uses the pipe. A second Studio needs a name of its own, such as `KJK_EDITOR_LINK=second`. A `kjk mod mcp` that starts with the same variable uses that Studio.
+`kjk mod mcp` finds the running Studio through a local pipe. Only the player's own account on the computer can open the pipe, and nothing listens on the network. One Studio at a time uses the pipe. Studio opens it before it loads the project, and a call that comes during the load is answered after it. A second Studio needs a name of its own, such as `KJK_EDITOR_LINK=second`. A `kjk mod mcp` that starts with the same variable uses that Studio.
 
 ## The Tools
 
@@ -62,8 +62,8 @@ Two choices of the player decide what works. The first one is **AI access** in S
 | --- | --- |
 | Allow | Everything except the commands that only the player may use. |
 | Ask first | Change the open project, which stays in Studio's memory. Only the player saves it and starts work that writes files. |
-| Off | Read and take pictures. |
-| AI is paused | Read and take pictures. |
+| Off | Read texts and lists with `studio_status`, `studio_query` and the commands with the word `reads`. `studio_shot` is refused too. |
+| AI is paused | The same as with Off. |
 
 With Ask first, no file of the mod changes without the player. When the work is done, ask the player to look at it in Studio and to save it.
 
@@ -72,7 +72,7 @@ Each command in the [list of commands](#the-commands) has one of these words:
 | Word | What the command changes | When an AI may use it |
 | --- | --- | --- |
 | reads | Nothing. | Always. |
-| view | The selection, the camera, or what the window shows. | With Allow and Ask first. |
+| view | The selection, the camera, or what the window shows. A picture counts here too. | With Allow and Ask first. |
 | edit | The open project in Studio's memory. Undo takes it back. | With Allow and Ask first. |
 | disk | Files, such as the saved project, a bake or a packed mod. | With Allow. |
 | player | Something that only the player decides. | Never. |
@@ -213,7 +213,7 @@ The edits between `begin` and `end` are one undo step. `studio_run` makes one un
 
 ### Questions
 
-These commands change nothing. The tool `studio_query` returns the answers of the ones that write a file. Through the inbox, the file goes to the link folder.
+These commands change nothing in the project. The tool `studio_query` returns the answers of the ones that write a file. Through the inbox, the file goes to the link folder.
 
 - `list` (reads): Lists every object, prop, panel, box, lamp, light and room of the level with the command that selects it (`objects.json`).
 - `catalog` (reads): Lists the names that a command can add or set: templates, items, scripts, modules, rooms, props, skies, lamps and logic blocks (`catalog.json`).
@@ -222,7 +222,7 @@ These commands change nothing. The tool `studio_query` returns the answers of th
 - `floormap [<metres>]` (reads): Lists places on the walkable floor, `metres` apart, with the rooms and the doorways (`floor.json`). They are 2 metres apart when no number is given.
 - `details <target...>` (reads): Shows everything about one thing without selecting it (`details.json`).
 - `conversation <name> show` (reads): Shows a conversation of the project with its lines, replies, scripts and links (`conversation.json`).
-- `shot [view] [<file>] [<size>]` (reads): Takes a picture of the window, or of the view alone with `view`. The file is a name that ends in `.png`, and the size is like `1920x1080`. The picture goes to the link folder.
+- `shot [view] [<file>] [<size>]` (view): Takes a picture of the window, or of the view alone with `view`. The file is a name that ends in `.png`, and the size is like `1920x1080`. The picture goes to the link folder.
 - `ground <x> <y>` (reads): Answers the heights of every surface at that place.
 - `floor <x> <y>` (reads): Answers the heights of the walkable floor at that place.
 - `measure <from...> to <to...>` (reads): Answers how far two things or places are apart. A place is three numbers.

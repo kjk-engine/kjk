@@ -63,7 +63,7 @@ What works depends on the player's choice for AIs in the launcher:
 
 - **Allow:** every tool works.
 - **Ask first:** you may change the open project, which stays in Studio's memory until somebody saves it. `studio_save`, `bake`, `play` and the other commands that write files answer with `PERSON_ONLY`. Tell the player what you changed, and ask them to look at it in Studio and to save it.
-- **Off, or AI is paused:** only the tools that change nothing work, such as `studio_query` and `studio_shot`.
+- **Off, or AI is paused:** you can only read, with `studio_status` and `studio_query`. Every other tool is refused, and `studio_shot` too.
 
 When the project has unsaved changes and you open another project or level, Studio asks the player first. The call ends with `PERSON_ONLY`. Wait until `asks_player` in `studio_status` is `false`.
 

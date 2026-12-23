@@ -5,7 +5,9 @@
 //! ([`server`]), one JSON message per line, so its tools always fit its
 //! version. `kjk mod mcp` finds the pipe and passes the tools whose names
 //! begin with `studio_` through ([`relay`]). A second `kjk-studio <folder>`
-//! uses the same pipe to hand its folder to the Studio that runs.
+//! uses the same pipe to hand its folder to the Studio that runs. Studio opens
+//! the pipe before it loads anything, so two starts at the same time are one
+//! Studio too.
 
 pub mod client;
 pub mod pipe;
@@ -32,7 +34,8 @@ pub const PROGRAM_VAR: &str = "KJK_STUDIO";
 pub const PREFIX: &str = "studio_";
 
 /// The method with which a second `kjk-studio <folder>` hands its folder to
-/// the Studio that runs. It is kjk's own and no part of MCP.
+/// the Studio that runs. Without a folder, that Studio only shows its window.
+/// The method is kjk's own and no part of MCP.
 pub const OPEN: &str = "kjk/open";
 
 /// The most letters that the name of a Studio has.

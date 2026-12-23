@@ -31,7 +31,9 @@ impl Studio {
     fn start_as(program: &Path, kjk: &Kjk, args: &[&str], env: &[(&str, &Path)]) -> Studio {
         let paths = kjk.paths();
         let root = &paths.root;
-        let log = std::fs::File::create(root.join("studio.log")).expect("makes a log");
+        let log = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(root.join("studio.log"))
+            .expect("makes a log");
         let child = Command::new(program)
             .current_dir(root)
             .args(args)
@@ -77,12 +79,16 @@ impl Studio {
         })
     }
 
+    /// Whether Studio ended by itself.
+    fn ended(&mut self) -> bool {
+        let ended = self.child.try_wait().expect("asks for Studio");
+        assert!(ended.is_none_or(|ended| ended.success()), "{ended:?}");
+        ended.is_some()
+    }
+
     /// Waits until Studio ends by itself.
     pub(crate) fn ends(&mut self) {
-        let ended = within(120, "end of Studio", || {
-            self.child.try_wait().expect("asks for Studio")
-        });
-        assert!(ended.success(), "{ended:?}");
+        within(120, "end of Studio", || self.ended().then_some(()));
     }
 }
 
@@ -263,7 +269,9 @@ fn an_ai_works_in_studio() {
             json!({ "target": "box 0" }),
             "ACCESS_DISABLED",
         ),
+        ("off", "studio_shot", json!({}), "ACCESS_DISABLED"),
         ("pause", "studio_undo", json!({}), "AI_PAUSED"),
+        ("pause", "studio_shot", json!({}), "AI_PAUSED"),
     ] {
         if mode == "pause" {
             // The mode Off comes before the pause.
@@ -376,13 +384,9 @@ fn a_call_ends_when_studio_closes() {
     assert!(Connection::open(&studio.link, CLAUDE).is_none());
 }
 
-/// A second start of Studio hands its folder to the Studio that runs. The
-/// project opens at once when nothing is unsaved, and otherwise the player
-/// answers first.
-#[test]
-fn a_second_start_hands_its_folder_to_the_studio_that_runs() {
-    let kjk = kjk("m6-agent-second");
-    let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "first"]);
+/// A Studio with the project `first`. The project `second` is a copy of it.
+fn with_two_projects(kjk: &Kjk) -> (Studio, Connection) {
+    let mut studio = Studio::start(kjk, &["k1", "course", "--project", "first"]);
     let mut claude = studio.connect(CLAUDE);
     let saved = call(
         &mut claude,
@@ -390,15 +394,57 @@ fn a_second_start_hands_its_folder_to_the_studio_that_runs() {
         json!({ "lines": ["add box 1 2 0.5 2 2 1", "save"] }),
     );
     assert_eq!(saved["ok"], true, "{saved}");
+    copy(
+        &studio.projects.join("first"),
+        &studio.projects.join("second"),
+    );
+    (studio, claude)
+}
+
+/// Waits until Studio shows the project `name`, and answers its status.
+fn shows(claude: &mut Connection, name: &str) -> Value {
+    soon(name, || {
+        let status = call(claude, "studio_status", json!({}));
+        let folder = status["untrusted_metadata"]["folder"].as_str()?;
+        folder.ends_with(name).then(|| status.clone())
+    })
+}
+
+/// Two starts at the same time are one Studio. The second one finds the first
+/// one while that one still loads its project, hands its folder over and ends.
+/// A later start without a folder ends too.
+#[test]
+fn two_starts_at_the_same_time_are_one_studio() {
+    let kjk = kjk("m6-agent-twice");
+    drop(with_two_projects(&kjk));
+    let names = ["first", "second"];
+    let start = |name: &str| {
+        let folder = kjk.paths().projects.join(name).display().to_string();
+        Studio::start(&kjk, &[&folder])
+    };
+    let mut both = names.map(start);
+    let ended = within(120, "end of one Studio", || {
+        both.iter_mut().position(Studio::ended)
+    });
+    let mut claude = both[1 - ended].connect(CLAUDE);
+    let status = shows(&mut claude, names[ended]);
+    assert_eq!(status["ai_access"], true, "{status}");
+    Studio::start(&kjk, &[]).ends();
+    assert!(!both[1 - ended].ended());
+    shows(&mut claude, names[ended]);
+}
+
+/// A second start of Studio hands its folder to the Studio that runs. The
+/// project opens at once when nothing is unsaved, and otherwise the player
+/// answers first.
+#[test]
+fn a_second_start_hands_its_folder_to_the_studio_that_runs() {
+    let kjk = kjk("m6-agent-second");
+    let (studio, mut claude) = with_two_projects(&kjk);
     let second = studio.projects.join("second");
-    copy(&studio.projects.join("first"), &second);
     let says = claude.ask(studio::OPEN, json!({ "folder": second }), &mut |_| {});
     assert!(says.is_ok(), "{says:?}");
-    let status = soon("the second project", || {
-        let status = call(&mut claude, "studio_status", json!({}));
-        let folder = status["untrusted_metadata"]["folder"].as_str()?;
-        folder.ends_with("second").then(|| status.clone())
-    });
+    let status = shows(&mut claude, "second");
     assert_eq!(status["ai_access"], true, "{status}");
     // Unsaved changes stay until the player answers.
     let added = call(

@@ -218,13 +218,15 @@ impl Relay {
             line.look(&self.shared.folder, client);
             if line.connection.is_some() {
                 self.shared.tell(line);
-                let status = pass(line, client, ("studio_status", &Map::new()), says)?;
-                // The player closes Studio, and nobody else waits for it.
-                std::thread::spawn(move || studio.wait());
-                return Ok(status
-                    .get("structuredContent")
-                    .cloned()
-                    .unwrap_or(json!({})));
+                // Studio answers when it has loaded the mod. A Studio that
+                // stops before that closes the pipe.
+                let status = pass(line, client, ("studio_status", &Map::new()), says);
+                if status.is_ok() || line.connection.is_some() {
+                    // The player closes Studio, and nobody else waits for it.
+                    std::thread::spawn(move || studio.wait());
+                    let shown = status?.get("structuredContent").cloned();
+                    return Ok(shown.unwrap_or(json!({})));
+                }
             }
             if let Ok(Some(ended)) = studio.try_wait()
                 && !ended.success()

@@ -7,12 +7,13 @@
 //! bake or a picture, waits here until the work ends, and other calls run in
 //! the meantime.
 //!
-//! The pipe is open while Studio has a window, also when AI access is off. A
-//! second start of Studio hands its folder over through it, and an AI hears
-//! that the player turned AI access off.
+//! The pipe is open while Studio has a window, also when AI access is off. It
+//! opens before Studio loads anything ([`Ai::start`]). A second start of Studio
+//! hands its folder over through it, and an AI hears that the player turned AI
+//! access off.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -24,6 +25,7 @@ use bevy_egui::EguiPrimaryContextPass;
 use kjk_game::scene::FlyCamera;
 use mod_manager::access::{Access, person_only};
 use mod_manager::making::Made;
+use mod_manager::studio::client::Connection;
 use mod_manager::studio::pipe::NoPipe;
 use mod_manager::studio::server::{Ask, Server, Wants};
 use mod_manager::studio::{self, tool};
@@ -42,6 +44,12 @@ use crate::ui::UiState;
 
 /// How long Studio waits before it tries to open the pipe again.
 const AGAIN: Duration = Duration::from_secs(2);
+
+/// How often a second start looks for the pipe of the Studio that has the link
+/// folder, and how long it waits in between. That Studio opens its pipe within
+/// a few milliseconds, so 10 seconds are enough on a slow computer too.
+const LOOKS: usize = 200;
+const LOOKS_EVERY: Duration = Duration::from_millis(50);
 
 /// How long a picture may take. The view of a large level settles in a few
 /// seconds.
@@ -75,6 +83,8 @@ pub(crate) struct Ai {
     tried: Option<Instant>,
     /// Why there is no pipe.
     pub(crate) no_pipe: Option<String>,
+    /// Whether another Studio has the pipe.
+    taken: bool,
     pub(crate) log: Log,
     calls: Vec<Call>,
     /// Whether a second start of Studio asked for the window.
@@ -199,8 +209,7 @@ fn made(answer: Value) -> Made {
 
 /// Adds AI access to Studio, with a project and without one.
 pub(crate) fn register_systems(app: &mut App) {
-    app.insert_resource(Ai::start())
-        .add_systems(Update, (keep_pipe, to_front))
+    app.add_systems(Update, (keep_pipe, to_front))
         .add_systems(
             Update,
             without_project.run_if(not(resource_exists::<EditorState>)),
@@ -275,7 +284,7 @@ fn without_project(
     mut camera_request: ResMut<console::CameraRequest>,
 ) {
     while let Some(ask) = ai.next() {
-        let mut open = |folder: PathBuf| match &mut picker {
+        let mut open_mod = |folder: PathBuf| match &mut picker {
             Some(picker) => {
                 crate::picker::open_mod(picker, &mut commands, &mut camera_request, folder)
             }
@@ -286,10 +295,14 @@ fn without_project(
         };
         match &ask.wants {
             Wants::Open { folder } => {
-                let opened = open(folder.clone());
+                ai.to_front = true;
+                let Some(folder) = folder else {
+                    ask.opened(IS_OPEN);
+                    continue;
+                };
+                let opened = open_mod(folder.clone());
                 let done = opened.is_ok();
                 ask.opened(&opened.map_or_else(|why| why, |()| OPENS.to_string()));
-                ai.to_front = true;
                 // The project is there in the next frame.
                 if done {
                     return;
@@ -307,7 +320,7 @@ fn without_project(
                         continue;
                     }
                 };
-                let opened = open(folder);
+                let opened = open_mod(folder);
                 let who = ask.client.clone();
                 ai.log.push(Entry {
                     n: 0,
@@ -344,6 +357,23 @@ fn without_project(
 /// What a second start of Studio says when its mod opens.
 const OPENS: &str = "kjk Studio is open already, and it opens the mod.";
 
+/// What a second start of Studio without a mod says.
+const IS_OPEN: &str = "kjk Studio is open already.";
+
+/// Hands a second start to the Studio that uses the link folder `link`, with
+/// the mod in `folder` when the player opened one. The answer is what that
+/// Studio says. A Studio that loads its project answers after that. Without an
+/// answer, that Studio is gone, or its pipe is not open yet.
+fn hand_to_running(link: &Path, folder: Option<&Path>) -> Option<String> {
+    let mut running = Connection::open(link, crate::NAME)?;
+    let asked = match folder {
+        Some(folder) => json!({ "folder": folder }),
+        None => json!({}),
+    };
+    let answer = running.ask(studio::OPEN, asked, &mut |_| {}).ok()?;
+    Some(answer["says"].as_str().unwrap_or("").to_string())
+}
+
 /// The folder of the mod that `studio_open` names.
 fn named_folder(args: &Map<String, Value>) -> Result<PathBuf> {
     let name = args.get("mod").and_then(Value::as_str).unwrap_or("");
@@ -362,12 +392,33 @@ fn check(name: &str, args: &Map<String, Value>) -> Result<()> {
 impl Ai {
     /// AI access as Studio starts. It is off, except when the environment
     /// variable [`studio::VAR`] turns it on.
-    fn start() -> Ai {
+    ///
+    /// Studio calls this before it loads anything, so one Studio at a time
+    /// uses the link folder. `second` says that this start can be a second
+    /// one, which hands the mod in this folder, or no mod, to the Studio that
+    /// runs. The error is what that Studio says then, and this one ends.
+    pub(crate) fn start(headless: bool, second: Option<Option<PathBuf>>) -> Result<Ai, String> {
         let mut ai = Ai::default();
-        if std::env::var(studio::VAR).is_ok_and(|on| !on.is_empty() && on != "0") {
-            info!(target: "studio", "{}", ai.switch(true));
+        let on = std::env::var(studio::VAR).is_ok_and(|on| !on.is_empty() && on != "0");
+        if headless && !on {
+            return Ok(ai);
         }
-        ai
+        for _ in 0..LOOKS {
+            ai.open_pipe();
+            let (true, Some(folder), Some(link)) = (ai.taken, &second, agent::link_folder()) else {
+                break;
+            };
+            if let Some(says) = hand_to_running(&link, folder.as_deref()) {
+                return Err(says);
+            }
+            std::thread::sleep(LOOKS_EVERY);
+        }
+        if on {
+            eprintln!("kjk-studio: {}", ai.switch(true));
+        } else {
+            ai.say_off();
+        }
+        Ok(ai)
     }
 
     /// Whether AI access is on.
@@ -390,10 +441,16 @@ impl Ai {
         for call in self.calls.drain(..) {
             call.ask.answer(Err(access_is_off()));
         }
-        if let Some(folder) = agent::link_folder().filter(|folder| folder.is_dir()) {
-            agent::write_off(&folder, self.place().as_deref(), &self.log);
-        }
+        self.say_off();
         "AI access is off.".to_string()
+    }
+
+    /// Writes into `live.json` that AI access is off. A Studio without the
+    /// pipe writes nothing, because the file belongs to the Studio that has it.
+    fn say_off(&self) {
+        if let (Some(place), Some(folder)) = (self.place(), agent::link_folder()) {
+            agent::write_off(&folder, Some(&place), &self.log);
+        }
     }
 
     /// The mod that the tool `name` opens while Studio has no project, or
@@ -420,16 +477,21 @@ impl Ai {
         if self.pipe.is_some() || waits {
             return;
         }
+        self.open_pipe();
+        if !self.on() {
+            self.say_off();
+        }
+    }
+
+    /// Tries to open the pipe, and notes why it does not open.
+    fn open_pipe(&mut self) {
         self.tried = Some(Instant::now());
+        self.taken = false;
         let Some(folder) = agent::link_folder() else {
             return;
         };
         match Server::open(&folder, crate::version(), tools()) {
             Ok((server, asks)) => {
-                info!(target: "studio", "the pipe for AI tools is {}", server.place().display());
-                if !self.on() {
-                    agent::write_off(&folder, Some(server.place()), &self.log);
-                }
                 self.no_pipe = None;
                 self.pipe = Some(Pipe {
                     server,
@@ -437,6 +499,7 @@ impl Ai {
                 });
             }
             Err(NoPipe::Taken) => {
+                self.taken = true;
                 self.no_pipe = Some(
                     "Another kjk Studio is open, and AI tools use that one. Close it, and AI tools can use this one."
                         .into(),
@@ -488,7 +551,10 @@ impl Ai {
         while let Some(ask) = self.next() {
             if let Wants::Open { folder } = &ask.wants {
                 self.to_front = true;
-                ask.opened(&hand_over(desk, folder.clone()));
+                ask.opened(&match folder {
+                    Some(folder) => hand_over(desk, folder.clone()),
+                    None => IS_OPEN.to_string(),
+                });
                 continue;
             }
             match begin(desk, ask) {

@@ -455,8 +455,9 @@ pub(crate) fn pointer_over_3d_viewport(
 }
 
 /// Adds the editor to the game's app: its state, egui, and the systems.
-pub fn install(app: &mut App, state: EditorState, headless: bool) {
+pub(crate) fn install(app: &mut App, state: EditorState, ai: crate::ai::Ai, headless: bool) {
     app.insert_resource(state)
+        .insert_resource(ai)
         .insert_resource(crate::file::Headless(headless))
         .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
         // Enhanced lighting by default, plus `ForceHdrTarget(true)` so even if

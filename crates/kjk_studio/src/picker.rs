@@ -235,7 +235,7 @@ pub(crate) fn projects() -> Vec<Found> {
 
 /// Installs the picker UI into the Bevy app. `closed` is a mod that did not
 /// open.
-pub fn install(app: &mut App, headless: bool, closed: Option<Closed>) {
+pub(crate) fn install(app: &mut App, ai: crate::ai::Ai, headless: bool, closed: Option<Closed>) {
     let discovery = kjk_game::discover();
     let mut games = Vec::new();
     let mut indexes = Vec::new();
@@ -297,6 +297,7 @@ pub fn install(app: &mut App, headless: bool, closed: Option<Closed>) {
         message: None,
         closed,
     })
+    .insert_resource(ai)
     .insert_resource(crate::file::Headless(headless))
     .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
     .insert_resource(FlyControls {

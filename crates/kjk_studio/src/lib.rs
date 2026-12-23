@@ -67,6 +67,7 @@ use studio_core::Project;
 use vfs::Game;
 use vfs::resolver::{Resolver, TextureQuality};
 
+use crate::ai::Ai;
 use crate::game_levels::{Course, GameLevels};
 
 /// The program's display name in window titles and bars.
@@ -195,18 +196,10 @@ pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Hands the mod in `folder` to the kjk Studio that runs already. The answer
-/// is what it says, or nothing when none runs.
-fn hand_to_running(folder: &Path) -> Option<String> {
-    let folder = folder.canonicalize().ok()?;
-    let mut running = mod_manager::studio::client::Connection::open(&agent::link_folder()?, NAME)?;
-    let asked = running.ask(
-        mod_manager::studio::OPEN,
-        serde_json::json!({ "folder": folder }),
-        &mut |_| {},
-    );
-    let answer = asked.ok()?;
-    Some(answer["says"].as_str().unwrap_or("").to_string())
+/// Ends this start of Studio, because the Studio that runs has its mod now.
+fn handed_over(says: &str) -> ExitCode {
+    println!("{says}");
+    ExitCode::SUCCESS
 }
 
 pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -337,7 +330,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     let size = cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE);
     let script = cli.cmds.clone().unwrap_or_else(String::new);
     let headless = cli.headless;
-    let pick = |closed: Option<file::Closed>, commands, script| {
+    let pick = |ai, closed: Option<file::Closed>, commands, script| {
         run_game(runtime::RunOptions {
             commands,
             script,
@@ -345,7 +338,9 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             size,
             games: Box::new(|| serde_json::Value::Null),
             scene: runtime::Scene::Loaded(Box::default()),
-            plugins: Some(Box::new(move |app| picker::install(app, headless, closed))),
+            plugins: Some(Box::new(move |app| {
+                picker::install(app, ai, headless, closed)
+            })),
             asks_before_closing: true,
             sound: false,
             tool_window: Some(NAME),
@@ -355,8 +350,14 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             combat_modes: sim::CombatModeRegistry::new(),
         })
     };
+    // One Studio at a time shows what the player opens. A start with a level, a
+    // picture or commands does its own work, so it hands nothing over.
+    let own_work = cli.module.is_some() || cli.shot.is_some() || cli.cmds.is_some();
     let (Some(game), module) = (&cli.game, &cli.module) else {
-        return pick(None, commands, script);
+        return match Ai::start(headless, (!own_work).then_some(None)) {
+            Ok(ai) => pick(ai, None, commands, script),
+            Err(says) => handed_over(&says),
+        };
     };
     if module.is_none() && Game::from_key(game).is_some() {
         eprintln!(
@@ -392,15 +393,13 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             combat_modes: sim::CombatModeRegistry::new(),
         });
     }
-    // One Studio at a time shows a mod that the launcher or a folder opens.
-    let in_window = !headless && cli.shot.is_none() && cli.cmds.is_none();
-    if module.is_none()
-        && in_window
-        && let Some(says) = hand_to_running(Path::new(game))
-    {
-        println!("{says}");
-        return ExitCode::SUCCESS;
-    }
+    // The Studio that runs has another working folder, so it gets the whole
+    // path. A folder that is not there opens nowhere, and this Studio says so.
+    let folder = Path::new(game).canonicalize().ok().filter(|_| !own_work);
+    let ai = match Ai::start(headless, folder.map(Some)) {
+        Ok(ai) => ai,
+        Err(says) => return handed_over(&says),
+    };
     let setup = match module {
         Some(module) => {
             let new_map = (cli.new_map.as_deref())
@@ -424,7 +423,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
                     why: error,
                     folder: PathBuf::from(game),
                 };
-                return pick(Some(closed), commands, script);
+                return pick(ai, Some(closed), commands, script);
             }
             return ExitCode::FAILURE;
         }
@@ -475,7 +474,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             // A new bake is put in place of the shown one without spawning the
             // scene again (`game_render::bake_swap`).
             app.insert_resource(game_render::spawn::KeepBakeLitMeshes);
-            ui::install(app, state, headless);
+            ui::install(app, state, ai, headless);
             if watch_enabled {
                 app.insert_resource(watch::AssetWatcher::start(watch_dirs, true));
             }
@@ -583,6 +582,10 @@ fn run_character(cli: &Cli) -> ExitCode {
             spec.armor = Some(a.clone());
         }
     }
+    let ai = match Ai::start(cli.headless, None) {
+        Ok(ai) => ai,
+        Err(says) => return handed_over(&says),
+    };
     let (install, watch_dirs) =
         match character::open_character_install(game, &cli.mod_folders, cli.profile.as_deref()) {
             Ok(opened) => opened,
@@ -729,7 +732,7 @@ fn run_character(cli: &Cli) -> ExitCode {
         games: Box::new(|| serde_json::Value::Null),
         scene: runtime::Scene::Loaded(Box::new(scene)),
         plugins: Some(Box::new(move |app| {
-            ui::install(app, state, headless);
+            ui::install(app, state, ai, headless);
             // Apply requested lighting mode (note: interactive GUI keeps HDR camera when egui panels are shown).
             if headless || viewer {
                 app.insert_resource(lighting_mode);
