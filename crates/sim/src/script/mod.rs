@@ -2610,6 +2610,8 @@ pub struct Character {
 /// players by seat.
 pub struct View<'a> {
     pub things: &'a [Thing],
+    /// Sorted `ObjectId`s mirroring `things` for cache-friendly binary search.
+    pub thing_ids: &'a [ObjectId],
     pub party: &'a [ObjectId],
     /// Each seat's body, the one it acts through (`world::acting_body`:
     /// its avatar, the companion it drives, or for the first seat the
@@ -2758,10 +2760,12 @@ pub(super) type Iterators = BTreeMap<(u32, u8), (Vec<ObjectId>, usize)>;
 
 impl View<'_> {
     pub fn thing(&self, id: ObjectId) -> Option<&Thing> {
-        self.things
-            .binary_search_by_key(&id, |thing| thing.id)
-            .ok()
-            .map(|at| &self.things[at])
+        let found = if self.thing_ids.len() == self.things.len() {
+            self.thing_ids.binary_search(&id)
+        } else {
+            self.things.binary_search_by_key(&id, |thing| thing.id)
+        };
+        found.ok().map(|at| &self.things[at])
     }
 
     /// Where minigame thing `id` is (metres), if it is one
@@ -2910,9 +2914,18 @@ pub struct Out {
     /// The code `AssignCommand` handed out this step and not yet run, by
     /// its `Delayed::order` (`Step::run_assigned`).
     pub assigned: Vec<u64>,
+    /// Mirrors `Change::Faction` entries pushed this step so `Out::faction`
+    /// avoids scanning all of `self.changes` on the common path.
+    pub(super) faction_overrides: Vec<(ObjectId, u8)>,
 }
 
 impl Out {
+    /// Records a standard faction change for `who` in both `changes` and the
+    /// fast lookup list.
+    pub(super) fn set_faction(&mut self, who: ObjectId, faction: u8) {
+        self.changes.push(Change::Faction { who, faction });
+        self.faction_overrides.push((who, faction));
+    }
     /// The id of one more object, or `None` when this world has none left.
     /// Take it before changing anything.
     pub(crate) fn number(&mut self) -> Option<ObjectId> {
@@ -2976,10 +2989,15 @@ impl Out {
             return Some(set.unwrap_or(made_sheet(made, &self.changes).faction));
         };
         let now = thing.character?.faction;
-        let set = last_change(&self.changes, |change| match *change {
-            Change::Faction { who, faction } if who == id => Some(faction),
-            _ => None,
-        });
+        let set = if self.faction_overrides.is_empty() {
+            None
+        } else {
+            self.faction_overrides
+                .iter()
+                .rev()
+                .find(|(who, _)| *who == id)
+                .map(|(_, faction)| *faction)
+        };
         Some(set.unwrap_or(now))
     }
 

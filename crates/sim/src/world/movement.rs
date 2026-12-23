@@ -2260,32 +2260,45 @@ pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
 /// KOTOR's creatures keep their personal space round them.
 pub(crate) fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
     let (centre, reach) = round_of(mine);
-    let overlaps = |other: &Body| {
+    let overlap_centre = |other: &Body| -> Option<[f32; 2]> {
+        if other.contents != Contents::BODY
+            || other.entity == mine.entity
+            || !(other.min[2] < mine.max[2] && mine.min[2] < other.max[2])
+        {
+            return None;
+        }
         let (theirs, radius) = round_of(other);
-        other.contents == Contents::BODY
-            && other.entity != mine.entity
-            && other.min[2] < mine.max[2]
-            && mine.min[2] < other.max[2]
-            && math::flat_length([theirs[0] - centre[0], theirs[1] - centre[1], 0.0])
-                < reach + radius
+        let dx = theirs[0] - centre[0];
+        let dy = theirs[1] - centre[1];
+        let sum = reach + radius;
+        if !(dx.abs() <= sum && dy.abs() <= sum) {
+            return None;
+        }
+        (math::flat_length([dx, dy, 0.0]) < sum).then_some(theirs)
     };
-    if !bodies.iter().any(overlaps) {
+    let Some((first, first_centre)) = bodies
+        .iter()
+        .enumerate()
+        .find_map(|(i, other)| overlap_centre(other).map(|theirs| (i, theirs)))
+    else {
         return Inside {
             bodies: std::borrow::Cow::Borrowed(bodies),
             centres: Vec::new(),
         };
+    };
+    let mut kept = Vec::with_capacity(bodies.len().saturating_sub(1));
+    kept.extend_from_slice(&bodies[..first]);
+    let mut centres = vec![(first_centre, bodies[first].entity)];
+    for other in &bodies[first + 1..] {
+        if let Some(theirs) = overlap_centre(other) {
+            centres.push((theirs, other.entity));
+        } else {
+            kept.push(*other);
+        }
     }
     Inside {
-        bodies: bodies
-            .iter()
-            .filter(|other| !overlaps(other))
-            .copied()
-            .collect(),
-        centres: bodies
-            .iter()
-            .filter(|other| overlaps(other))
-            .map(|other| (round_of(other).0, other.entity))
-            .collect(),
+        bodies: std::borrow::Cow::Owned(kept),
+        centres,
     }
 }
 

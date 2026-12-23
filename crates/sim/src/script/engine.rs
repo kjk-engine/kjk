@@ -668,10 +668,7 @@ pub(super) fn surrender(
     if view.main_characters(&state.party).contains(&caller) {
         return;
     }
-    out.changes.push(Change::Faction {
-        who: caller,
-        faction: crate::combat::sheet::factions::NEUTRAL,
-    });
+    out.set_faction(caller, crate::combat::sheet::factions::NEUTRAL);
     let after = state.applied.len() as u32;
     let reach = book.scripts.fights.surrender_reach;
     for thing in view.things {
@@ -2921,7 +2918,7 @@ impl Engine<'_> {
                 if let (true, Some(faction), false, false) =
                     (self.is_creature(who), faction, own(who), own(to))
                 {
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Int(0)
             }
@@ -3677,11 +3674,11 @@ impl Engine<'_> {
                 });
                 match (self.is_creature(who), faction, own) {
                     (true, Ok(faction), false) => {
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     (false, Ok(faction), _) if situated => {
                         self.state.factions.insert(who.0, faction);
-                        self.out.changes.push(Change::Faction { who, faction });
+                        self.out.set_faction(who, faction);
                     }
                     _ => {}
                 }
@@ -3698,10 +3695,7 @@ impl Engine<'_> {
                         if thing.character.is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                         }
                     }
                 }
@@ -5142,7 +5136,7 @@ impl Engine<'_> {
                 // fought her through `506kreia` [verify in K1's exe].
                 if let Some(who) = spawned {
                     let faction = crate::combat::sheet::factions::PLAYER;
-                    self.out.changes.push(Change::Faction { who, faction });
+                    self.out.set_faction(who, faction);
                 }
                 Value::Object(spawned.unwrap_or(ObjectId::INVALID))
             }
@@ -5671,10 +5665,7 @@ impl Engine<'_> {
                         if thing.character.as_ref().is_some_and(|c| !c.party)
                             && self.out.faction(view, thing.id) == Some(from)
                         {
-                            self.out.changes.push(Change::Faction {
-                                who: thing.id,
-                                faction,
-                            });
+                            self.out.set_faction(thing.id, faction);
                             self.stop(thing.id);
                         }
                     }
@@ -7322,7 +7313,7 @@ impl Engine<'_> {
                             && available.is_none()
                         {
                             let faction = PUPPETS_FACTION;
-                            self.out.changes.push(Change::Faction { who, faction });
+                            self.out.set_faction(who, faction);
                         }
                         template
                     }

@@ -277,6 +277,8 @@ pub(crate) struct Scripts {
     /// it. Each step writes every thing in it again before anything reads
     /// it, so it is no state: it is kept for its memory.
     pub(super) things: Vec<Thing>,
+    /// Compact `ObjectId` mirror of `things` for cache-friendly lookups; no state.
+    pub(super) thing_ids: Vec<ObjectId>,
 }
 
 impl Scripts {
@@ -299,6 +301,7 @@ impl Scripts {
     pub(super) fn without_campaign(&mut self) -> Scripts {
         let report = std::mem::take(&mut self.report);
         let things = std::mem::take(&mut self.things);
+        let thing_ids = std::mem::take(&mut self.thing_ids);
         let gathered = std::mem::take(&mut self.gathered);
         let (campaign, cell) = std::mem::take(&mut self.state).split_campaign_cell();
         let mut copy = self.clone();
@@ -306,6 +309,7 @@ impl Scripts {
         self.state = State::join_campaign_cell(campaign, cell);
         self.report = report;
         self.things = things;
+        self.thing_ids = thing_ids;
         self.gathered = gathered;
         copy
     }
@@ -714,7 +718,10 @@ pub(super) fn scripts(
     // the one left in its place, so a thing that is no character costs a
     // few fields, not the 2016 bytes a whole thing takes.
     let mut list = std::mem::take(&mut scripts.things);
+    let mut thing_ids = std::mem::take(&mut scripts.thing_ids);
     list.reserve(rows.len().saturating_sub(list.len()));
+    thing_ids.clear();
+    thing_ids.reserve(rows.len().saturating_sub(thing_ids.capacity()));
     let mut filled = 0;
     let mut party = Vec::new();
     // The players' own characters, by seat: those benched too.
@@ -1008,6 +1015,7 @@ pub(super) fn scripts(
         }
     }
     list.truncate(filled);
+    thing_ids.extend(list.iter().map(|thing| thing.id));
     party.sort();
     let mut picks = answers(&mut scripts.state, &inputs.0, &party, party_view.as_deref());
     // The companion leading answers for its player where it stands: a
@@ -1304,6 +1312,7 @@ pub(super) fn scripts(
         .unwrap_or(crate::CellId::ROOT);
     let view = View {
         things: &list,
+        thing_ids: &thing_ids,
         party: &party,
         seats: &seat_bodies,
         module,
@@ -2274,6 +2283,7 @@ pub(super) fn scripts(
         tabled.0.clone_from(&scripts.state.pazaak);
     }
     scripts.things = list;
+    scripts.thing_ids = thing_ids;
 }
 
 /// Whether `seat` may set the AI style of creature `body`

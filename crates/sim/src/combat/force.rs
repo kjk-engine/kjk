@@ -405,12 +405,22 @@ pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)>
     } else {
         power
     };
-    (0..Powers::ROWS)
-        .filter(|row| powers.has(*row))
-        .filter_map(|row| shapes.of_row(row).map(|(known, level)| (row, known, level)))
-        .filter(|(_, known, _)| *known == chain)
-        .max_by_key(|(_, _, level)| *level)
-        .map(|(row, _, level)| (row, level))
+    let mut best: Option<(u16, u8)> = None;
+    for (word_idx, &word) in powers.0.iter().enumerate() {
+        let mut w = word;
+        let base = (word_idx as u16) * 64;
+        while w != 0 {
+            let row = base + w.trailing_zeros() as u16;
+            w &= w - 1;
+            if let Some((known, level)) = shapes.of_row(row)
+                && known == chain
+                && best.is_none_or(|(_, best_level)| level >= best_level)
+            {
+                best = Some((row, level));
+            }
+        }
+    }
+    best
 }
 
 pub(crate) trait ChannelSimExt {
@@ -567,18 +577,27 @@ pub fn known_powers(sheet: &Sheet) -> Powers {
 /// bar and the wheel could only show blank, except companion feat abilities
 /// whose `spells.2da` row has a live impact script (Wookiee Rage I–III).
 pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec<u16> {
-    let mut rows: Vec<(Power, u8, u16)> = (0..Powers::ROWS)
-        .filter(|row| *row != PULL)
-        .filter(|row| {
-            !library.is_some_and(|library| {
-                library.lacks_power(*row)
-                    && !(companion_feat_of(*row).is_some() && library.impact(*row).is_some())
-            })
-        })
-        .filter_map(|row| {
-            selected(powers, row, true, library).map(|(power, level, _)| (power, level, row))
-        })
-        .collect();
+    let mut rows: Vec<(Power, u8, u16)> = Vec::new();
+    for (word_idx, &word) in powers.0.iter().enumerate() {
+        let mut w = word;
+        let base = (word_idx as u16) * 64;
+        while w != 0 {
+            let row = base + w.trailing_zeros() as u16;
+            w &= w - 1;
+            if row == PULL {
+                continue;
+            }
+            if library.is_some_and(|library| {
+                library.lacks_power(row)
+                    && !(companion_feat_of(row).is_some() && library.impact(row).is_some())
+            }) {
+                continue;
+            }
+            if let Some((power, level, _)) = selected(powers, row, true, library) {
+                rows.push((power, level, row));
+            }
+        }
+    }
     if best(powers, Power::Push, Shapes::of(library)).is_some() {
         rows.push((Power::Pull, 1, PULL));
     }

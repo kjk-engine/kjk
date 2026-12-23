@@ -2242,6 +2242,9 @@ impl Snapshot {
     /// executable's hostile creature that sees a party member [verify]); 0
     /// for none.
     pub fn transit_refusal(&self, barred: bool) -> u32 {
+        if barred {
+            return transit::BARRED;
+        }
         use rules::party::return_to_ship::TOGETHER_M;
         let leader = self.body(crate::world::LEADER_SEAT);
         let apart = leader.is_some_and(|leader| {
@@ -2258,9 +2261,7 @@ impl Snapshot {
                     d > TOGETHER_M * TOGETHER_M
                 })
         });
-        if barred {
-            transit::BARRED
-        } else if apart {
+        if apart {
             transit::APART
         } else if self.in_combat {
             transit::FOES
