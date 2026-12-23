@@ -480,6 +480,7 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::shaders::DANGLY.load(app);
         crate::shaders::FALL_BODY.load(app);
         crate::shaders::CLOTH.load(app);
+        crate::shaders::GUSTS.load(app);
         crate::shaders::CLOTH_WIND.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);

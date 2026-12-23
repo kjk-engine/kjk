@@ -89,9 +89,10 @@ pub const NO_SLOT: u32 = u32::MAX;
 
 const SLOTS: u32 = 1 << 17;
 
-/// The slot after the last of them holds the clock of the cloth that moves
-/// in the wind (`cloth_wind`).
+/// The slots after the last of them hold the clock of the cloth that moves
+/// in the wind (`cloth_wind`), and the wind's gusts.
 pub(crate) const WIND_CLOCK_SLOT: u32 = SLOTS;
+pub(crate) const WIND_SLOTS: u32 = 2;
 
 static UPLOADED: AtomicU64 = AtomicU64::new(0);
 
@@ -118,7 +119,7 @@ impl Plugin for DanglyPlugin {
 pub fn init_sway(app: &mut App) {
     load_internal_asset!(app, SWAY_SHADER, "sway.wesl", crate::shader_checks::wesl);
     let list = ShaderBuffer::with_size(
-        ((WIND_CLOCK_SLOT as usize + 1) * SLOT_BYTES) as u64,
+        ((WIND_CLOCK_SLOT + WIND_SLOTS) as usize * SLOT_BYTES) as u64,
         RenderAssetUsages::RENDER_WORLD,
     );
     let _ = app

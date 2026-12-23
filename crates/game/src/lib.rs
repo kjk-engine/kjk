@@ -60,6 +60,7 @@ pub mod anim_audit_log;
 pub mod app_plugins;
 pub mod area_builds;
 pub mod area_data;
+pub mod area_wind;
 pub mod arena;
 mod armory;
 pub mod bake_fingerprint;

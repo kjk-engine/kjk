@@ -55,6 +55,8 @@ pub const CLOTH: SystemShader =
     system_shader!(checked_by_build_script "cloth.wesl", clamped = ["sway["]);
 pub const CLOTH_WIND: SystemShader =
     system_shader!(checked_by_build_script "cloth_wind.wesl", clamped = ["sway["]);
+/// `kjk::gusts`, the gusts that the cloth and the blown sand share.
+pub const GUSTS: SystemShader = system_shader!(checked_by_build_script "gusts.wesl");
 pub const NOWHERE: SystemShader = system_shader!(checked_by_build_script "nowhere.wesl");
 pub const NOWHERE_FRAGMENT: SystemShader =
     system_shader!(checked_by_build_script "nowhere_fragment.wesl");
@@ -142,7 +144,7 @@ pub const GROUND_CANVAS: SystemShader = system_shader!(checked_by_build_script "
 pub const SAND_MAPS: SystemShader = system_shader!(checked_by_build_script "sand_maps.wesl");
 
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 33] = [
+const OWN: [SystemShader; 34] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -151,6 +153,7 @@ const OWN: [SystemShader; 33] = [
     FALL_BODY,
     CLOTH,
     CLOTH_WIND,
+    GUSTS,
     NOWHERE,
     NOWHERE_FRAGMENT,
     SKIN_ONCE,
