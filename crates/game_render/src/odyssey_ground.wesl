@@ -328,14 +328,12 @@ fn ground_surface_at(
                 // A layer of loose sand keeps its grain, or the floor turns
                 // into a flat patch of the picture's mean colour.
                 in_sand.normal = mix(in_sand.normal, st.tilt + 0.35 * in_sand.normal, st.boot);
-                in_sand.colour = mix(in_sand.colour, ground_bed, 0.25 * st.boot);
             }
-            in_sand.colour *= 1.0 - select(0.12, 0.32, sand) * hollow + select(0.22, 0.29, sand) * st.rim + 0.34 * wall_light;
+            in_sand.colour *= 1.0 - select(0.16, 0.32, sand) * hollow + select(0.04, 0.29, sand) * st.rim + 0.34 * wall_light;
             if !sand {
                 // The walls of the hollow see less of the sky than its floor,
                 // so a print keeps its shape in the shade.
-                let deep_by = -st.dz;
-                let on_wall = smoothstep(0.001, 0.007, deep_by) * (1.0 - smoothstep(0.013, 0.023, deep_by));
+                let on_wall = smoothstep(0.1, 0.6, length(st.tilt)) * smoothstep(0.0, 0.005, -st.dz);
                 in_sand.colour *= 1.0 - 0.45 * on_wall;
             }
             in_sand.occlusion *= 1.0 - 0.19 * hollow;

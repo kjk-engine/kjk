@@ -64,7 +64,7 @@
 //! # walls slump toward its floor (1).
 //! clumps = 1.0
 //! slump = 1.0
-//! # How much of the sole's tread shows (0.75).
+//! # How much of the sole's tread shows (0.75). A layer of loose sand shows none.
 //! tread = 0.75
 //! # How deep a walking and a running step press, as shares of the full
 //! # press (0.6 and 0.8).

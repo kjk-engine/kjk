@@ -155,6 +155,20 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
     return stamps_at_time(game, across, along, colour, 0.0, debris, sandy);
 }
 
+// How much of a boot's sole lies at `local`, from 0 to 1, for loose sand. The
+// sole is read soft and without its lugs, and the gap before the heel is
+// closed, because dry sand runs into both.
+fn sole_in_sand(local: vec2<f32>, rect: vec3<f32>, slice: u32) -> f32 {
+    let gap = 0.18;
+    let ys = vec3<f32>(local.y, min(local.y + gap, 0.83), max(local.y - gap, -0.83));
+    var read = vec3<f32>(0.0);
+    for (var i = 0u; i < 3u; i++) {
+        let uv = rect.xy + vec2<f32>(0.5 + 0.5 * local.x, 0.5 - 0.5 * ys[i]) * rect.z;
+        read[i] = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 2.8).a;
+    }
+    return smoothstep(0.15, 0.85, max(read.x, 0.92 * min(read.y, read.z)));
+}
+
 fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32, sandy: f32) -> StampsAt {
     var water = -1.0;
     var animal_age = 0.0;
@@ -253,13 +267,22 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
             var lip = 0.0;
             var bank = vec2<f32>(0.0);
             var reach = 0.0;
-            var walls = d;
+            // Loose sand: the sole's share here, and the slope of its hollow.
+            var sole = 0.0;
+            var sole_tilt = vec2<f32>(0.0);
             let lk0 = print_look(look_i, 0u);
             let lk1 = print_look(look_i, 1u);
             if moving {
+                if in_layer {
+                    sole = sole_in_sand(local, rect, slice);
+                    if colour {
+                        sole_tilt = vec2<f32>(sole_in_sand(local + m[0] * 0.007, rect, slice),
+                            sole_in_sand(local + m[1] * 0.007, rect, slice)) - sole;
+                    }
+                }
+                let near = 1.0 - smoothstep(0.002, 0.008, max(length(across), length(along)));
                 // A softened copy of the press mask reaches just outside the
                 // sole. Only that outer fringe can push up a bank of mud.
-                let near = 1.0 - smoothstep(0.002, 0.008, max(length(across), length(along)));
                 let wider = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, lk1.x).a;
                 let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, lk1.y).a;
                 lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
@@ -269,10 +292,12 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                     let soft_lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
                         * (1.0 - smoothstep(0.15, 0.67, edge))
                         * select(0.72 + 0.38 * clod, 0.25 + 1.1 * smoothstep(0.25, 0.75, clod + 0.5 * crumbs), in_layer);
+                    // No bank rises inside the sole.
+                    let outside = select(1.0, 1.0 - smoothstep(0.1, 0.6, sole), in_layer);
                     // The foot pushes more sand to one side than to the other.
                     let to_side = select(-1.0, 1.0, stamp_hash(vec2<i32>(floor(c * 100.0)), 11u, 0u).x < 0.5);
                     let pushed = mix(0.3, 1.3, smoothstep(-0.26, 0.26, to_side * local.x));
-                    lip = mix(lip, soft_lip * select(1.0, pushed, in_layer), sandy);
+                    lip = mix(lip, soft_lip * outside * select(1.0, pushed, in_layer), sandy);
                     reach = margin * smoothstep(0.03, 0.2, wider);
                 }
                 // The two slopes of the ridge face opposite ways. Read the
@@ -290,11 +315,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                         * lip * (1.45 * smoothstep(0.14, 0.48, wider) - 0.72);
                 }
                 let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
-                walls = slumped;
                 d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs) * lk1.w);
-                // Dry sand runs back into the pattern of the sole at once.
-                if in_layer { d = mix(walls, d, min(print_look(look_i, 2u).x, 1.0)); }
-                p = mix(edge, p, select(0.38, 0.0, in_layer)) * margin;
+                p = select(mix(edge, p, 0.38), sole, in_layer) * margin;
             }
             var dz = (d.b - 0.5) * 2.0 * metres;
             if moving {
@@ -302,18 +324,17 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // remains in the tread and the rest rises beside the sole.
                 // The print's look (`lk0`) says how much deeper than its
                 // picture it presses, its deepest and its highest rim.
-                // The clods of mud under the sole, which dry sand has none of.
-                let clods = select(1.0, 0.0, in_layer);
-                dz = (lk0.x * dz + metres * clods * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
+                // Dry sand has no clods of mud and no lugs, only a smooth floor.
+                let sand_deep = 0.75 * metres * (1.0 - 0.35 * extra);
+                dz = select(lk0.x * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p,
+                    -lk0.x * sand_deep * sole * (0.94 + 0.12 * clod), in_layer) * margin;
                 dz = clamp(dz + min(lk0.z, 1.15 * metres) * lip, -lk0.y * metres, lk0.z);
                 if in_layer {
                     // A step into loose sand cuts through the older prints.
                     // Merged by depth, the prints of a foot that turns on the
                     // spot become one wide basin.
                     let made = i32(stamps[s + 7u] & 4194303u);
-                    let back = transpose(m) * half * clamp(metres / 0.015, 0.2, 1.0) * (1.0 - 0.5 * extra);
-                    let tilt = bank + back * (walls.rg * 2.0 - 1.0)
-                        + back * (d.rg - walls.rg) * 2.0;
+                    let tilt = bank + 1.4 * lk0.x * sand_deep * sole_tilt / 0.007;
                     let print = vec4<f32>(dz, p, lip, reach);
                     if newest_at < 0 || made_after(made, newest_at) {
                         older_at = newest_at;
