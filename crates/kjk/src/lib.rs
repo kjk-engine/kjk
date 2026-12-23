@@ -177,6 +177,7 @@ probes!(
     net_cells_verb,
     net_codec_verb,
     net_feel_verb,
+    net_host_cells_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,

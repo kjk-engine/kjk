@@ -737,7 +737,20 @@ impl UniverseRecording {
     /// Replays every recorded tick (honoring the persisted `UniverseMode` &
     /// recorded `ActivateCell`/`DemoteCell` actions regardless of replay machine
     /// hardware tier — `S9`!) and verifies bit-identical `universe_hash` on every tick.
-    pub fn replay<F>(&self, mut level_for_cell: F) -> Result<Universe, String>
+    pub fn replay<F>(&self, level_for_cell: F) -> Result<Universe, String>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        self.replay_each(level_for_cell, |_, _| {})
+    }
+
+    /// Does what `replay` does, and calls `after` after every tick with the
+    /// universe and the number of the tick.
+    pub fn replay_each<F>(
+        &self,
+        mut level_for_cell: F,
+        mut after: impl FnMut(&mut Universe, u64),
+    ) -> Result<Universe, String>
     where
         F: FnMut(CellId) -> Level,
     {
@@ -779,6 +792,7 @@ impl UniverseRecording {
                     rec.tick, rec.universe_hash, step.universe_hash
                 ));
             }
+            after(&mut universe, rec.tick);
         }
         Ok(universe)
     }

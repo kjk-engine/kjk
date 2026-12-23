@@ -911,6 +911,7 @@ pub(crate) fn run(
                 rounds,
             } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
+            NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
             NetVerb::Places {
                 game,
                 modules,
@@ -1573,6 +1574,9 @@ pub(crate) enum NetVerb {
         #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
         creatures: Vec<u32>,
     },
+    /// A host without a picture, whose players walk through a doorway from one
+    /// module into another (`cargo xtask duo --cells`)
+    HostCells(net_host_cells_verb::HostCellsArgs),
     /// How long a host takes for a tick when every player is in a module of
     /// their own
     Places {

@@ -1477,12 +1477,18 @@ impl Plugin for SimHostPlugin {
                     .chain(),
             )
             .add_systems(
+                First,
+                crate::net_cells::begin_frame.run_if(crate::net_join::joined),
+            )
+            .add_systems(
                 Last,
                 (
                     (write_transcript, write_session)
                         .chain()
                         .run_if(resource_exists::<Authority>),
-                    crate::net_join::flush.run_if(crate::net_join::joined),
+                    (crate::net_join::flush, crate::net_cells::end_frame)
+                        .chain()
+                        .run_if(crate::net_join::joined),
                 ),
             )
             .add_systems(Update, grab_cursor.run_if(resource_exists::<PlayerCursor>));
