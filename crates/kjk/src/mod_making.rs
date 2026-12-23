@@ -4,9 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use mod_manager::access::{Access, PERSON};
+use mod_manager::access::{self, Access, Mode, PERSON};
 use mod_manager::bus::{At, DEFAULT_ACTOR, bare_name};
-use mod_manager::projects::Project;
+use mod_manager::fsio::WriteFolder;
+use mod_manager::pending::FOLDER_STAYS;
+use mod_manager::projects::{Project, read_manifest};
 use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target, library, store,
 };
@@ -15,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use vfs::profile::{LayerKind, Profile};
 
-use crate::cli_mod::OutputFormat;
+use crate::cli_mod::{Among, OutputFormat};
 use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade};
 use crate::model_numbers::Taken;
 
@@ -37,6 +39,27 @@ impl Who {
             actor => actor,
         }
     }
+
+    /// Whether an AI works on a mod with a command: an AI that names itself,
+    /// as the skill kjk-mods says, or an AI coding tool that names nobody.
+    /// `in_ai_tool` says whether an AI coding tool runs the command, and
+    /// `managed` whether the mod is in a folder of the mod manager. An AI
+    /// coding tool that names nobody can work on any other folder.
+    pub fn is_ai(&self, in_ai_tool: bool, managed: bool) -> bool {
+        self.caller == Caller::Ai && (self.actor != DEFAULT_ACTOR || (in_ai_tool && managed))
+    }
+
+    /// Whether `kjk mod check` may build the Rust code of a mod whose module is
+    /// not there. That runs the code of the mod on this computer. So kjk does
+    /// it only for a person, and only when `own` says that the mod is a
+    /// person's own (`Paths::is_own`).
+    pub fn may_build(&self, in_ai_tool: bool, own: bool) -> bool {
+        let person = match self.actor.as_str() {
+            DEFAULT_ACTOR => !in_ai_tool,
+            _ => self.caller == Caller::Person,
+        };
+        person && own
+    }
 }
 
 /// The mod that `kjk mod new` makes.
@@ -52,6 +75,10 @@ pub struct NewWish {
     /// into `profile`.
     pub add: bool,
     pub profile: Option<String>,
+    /// The revision that the profile must have when kjk adds the mod to it.
+    pub expect_rev: Option<u64>,
+    /// Answers what the command would do, and leaves nothing of it.
+    pub dry_run: bool,
 }
 
 /// The answer of `kjk mod new`.
@@ -61,9 +88,12 @@ pub struct NewAnswer {
     pub made: NewlyMade,
     /// The change of the profile, for a mod that kjk also added.
     pub added: Option<Reply>,
-    /// Why kjk did not add the mod to a profile.
+    /// Why kjk did not add the mod to a profile, or what happens to the mod's
+    /// folder while the change of the profile waits for the player.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
 }
 
 /// Makes a mod, and adds a mod in My mods to the end of the active profile.
@@ -71,8 +101,7 @@ pub struct NewAnswer {
 /// is left of the mod.
 pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer> {
     let paths = &service.paths;
-    let in_my_mods = bare_name(&wish.dir);
-    let mut dir = match in_my_mods {
+    let mut dir = match bare_name(&wish.dir) {
         true => paths.projects.join(&wish.dir),
         false => std::path::absolute(&wish.dir).unwrap_or_else(|_| wish.dir.clone()),
     };
@@ -80,6 +109,7 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
         Access::read(paths)?.allows_ai_changes()?;
         dir = service.check_ai_target(&dir)?;
     }
+    let in_my_mods = Project::folder(paths, &dir).is_some();
     let was_there = dir.exists();
     let discovery = kjk_game::discover();
     let taken = |game, id: &str| Taken::read(&discovery, Some(paths), game, id);
@@ -109,8 +139,11 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
                 "The mod manager has no profiles for Jedi Academy, so kjk added the mod to no profile.",
             ),
         ),
-        _ => match add(service, &dir, &made, wish.profile.clone(), who) {
-            Ok(reply) => (Some(reply), None),
+        _ => match add(service, &dir, &made, wish, who) {
+            Ok(reply) => {
+                let waits = reply.pending.as_ref().map(|_| FOLDER_STAYS.to_string());
+                (Some(reply), waits)
+            }
             Err(error) if error.code == ErrorCode::ProfileNotFound && wish.profile.is_none() => (
                 None,
                 Some(format!(
@@ -119,12 +152,20 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
                 )),
             ),
             Err(error) => {
-                remove(&dir, was_there);
+                mod_templates::clear(&dir, was_there);
                 return Err(error);
             }
         },
     };
-    Ok(NewAnswer { made, added, note })
+    if wish.dry_run {
+        mod_templates::clear(&dir, was_there);
+    }
+    Ok(NewAnswer {
+        made,
+        added,
+        note,
+        dry_run: wish.dry_run,
+    })
 }
 
 /// A mod that a command shows or starts.
@@ -167,7 +208,7 @@ pub fn mod_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf>
 /// KOTOR II.
 pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
     let dir = mod_folder(service, named, who)?;
-    let manifest = ModManifest::from_file(&dir.join("mod.toml")).map_err(Error::bad)?;
+    let manifest = read_manifest(&dir)?;
     if manifest.game == vfs::Game::JediAcademy {
         return Err(Error::bad(
             "This works only with mods for KOTOR and KOTOR II, and this mod is for Jedi Academy.",
@@ -176,14 +217,20 @@ pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
     Ok(Found { manifest, dir })
 }
 
-/// The report of `kjk mod check` about the mod in `dir`, as JSON.
+/// The report of `kjk mod check` about the mod in `dir`, as JSON. The check
+/// runs no code of the mod. When the mod has Rust code and no module, the
+/// report says how to build it.
 pub fn check_report(service: &Service, dir: &Path) -> Value {
+    let among = Among {
+        paths: Some(&service.paths),
+        may_build: &crate::cli_mod_wasm::never,
+    };
     let (_, report) = crate::cli_mod::exec_check_among(
         dir,
         OutputFormat::Json,
         false,
         &kjk_game::discover(),
-        Some(&service.paths),
+        &among,
     );
     serde_json::from_str(&report).unwrap_or_else(|_| json!({ "status": "error", "error": report }))
 }
@@ -191,10 +238,14 @@ pub fn check_report(service: &Service, dir: &Path) -> Value {
 /// The folder of the mod `named` that `kjk mod build` builds for an AI. The
 /// build writes files into the folder, and it runs the Rust code of the mod.
 /// So an AI may build only a mod in My mods, and not one that somebody else
-/// made and that is in the library or the Downloads folder.
+/// made and that is in the library or the Downloads folder. While kjk asks the
+/// player before an AI's change, only the player may build.
 pub fn build_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf> {
     let dir = mod_folder(service, named, who)?;
-    if who.caller == Caller::Ai && Project::at(&service.paths, &dir)?.is_none() {
+    if who.caller != Caller::Ai {
+        return Ok(dir);
+    }
+    let Some(project) = Project::at(&service.paths, &dir)? else {
         return Err(Error::new(
             ErrorCode::PathDenied,
             format!(
@@ -203,21 +254,35 @@ pub fn build_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBu
             ),
         )
         .hint("ask the player to build the mod"));
+    };
+    if Access::read(&service.paths)?.mode == Mode::Ask {
+        return Err(access::person_only(&format!(
+            "A build runs the mod's code on this computer, and the player chose that an AI asks first. The player can run kjk mod build {} in a terminal, or choose Allow for AIs in the launcher.",
+            project.manifest.id
+        )));
     }
-    Ok(dir)
+    Ok(project.folder)
 }
 
 /// The file that `kjk mod pack` writes for the mod in `dir`: `out`, or the
 /// default. An AI may name only a new `.kjkmod` file, in a folder that it may
-/// write to ([`Service::check_ai_target`]).
+/// write to ([`Service::check_ai_target`]). An older package of the mod, with
+/// the default name, is replaced.
 pub fn package_file(
     service: &Service,
     dir: &Path,
     out: Option<&Path>,
     who: &Who,
 ) -> Result<PathBuf> {
-    let manifest = ModManifest::from_file(&dir.join("mod.toml")).map_err(Error::bad)?;
-    let default = crate::cli_mod_pkg::default_package(&manifest, dir);
+    let manifest = read_manifest(dir)?;
+    let default = crate::cli_mod_pkg::default_package(&manifest, dir).map_err(|why| {
+        Error::new(
+            ErrorCode::ModInvalid,
+            "The version of the mod cannot be part of the name of a package.",
+        )
+        .quoting(why)
+        .hint("correct the version in mod.toml, such as 1.0.0")
+    })?;
     let file = out.map_or_else(|| default.clone(), Path::to_path_buf);
     if who.caller != Caller::Ai {
         return Ok(file);
@@ -242,14 +307,29 @@ pub fn package_file(
 /// The folder `out` for the files that a command writes, which it makes. An
 /// AI needs the permission to change mods, and may name only a folder that it
 /// may write to ([`Service::check_ai_target`]).
-pub fn out_folder(service: &Service, out: &Path, who: &Who) -> Result<PathBuf> {
+pub fn out_folder(service: &Service, out: &Path, who: &Who) -> Result<WriteFolder> {
     let mut folder = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
     if who.caller == Caller::Ai {
         Access::read(&service.paths)?.allows_ai_changes()?;
         folder = service.check_ai_target(&folder)?;
     }
-    std::fs::create_dir_all(&folder).map_err(|error| Error::io(folder.display(), error))?;
-    Ok(folder)
+    write_folder(&folder)
+}
+
+/// The folder `folder`, which kjk makes when it is not there.
+pub(crate) fn write_folder(folder: &Path) -> Result<WriteFolder> {
+    let made = WriteFolder::at(folder).and_then(|found| found.make().map(|()| found));
+    made.map_err(|error| Error::io(folder.display(), error))
+}
+
+/// Copies the picture `from` into the folder `to` under the name `name`, and
+/// answers its path there.
+pub(crate) fn copy_picture(from: &Path, to: &WriteFolder, name: &str) -> Option<String> {
+    let target = to.path().join(name);
+    if from != target || !from.is_file() {
+        to.write(name, &std::fs::read(from).ok()?).ok()?;
+    }
+    Some(target.to_string_lossy().into_owned())
 }
 
 /// Writes `value` to the file `path` as JSON.
@@ -312,9 +392,10 @@ fn add(
     service: &Service,
     dir: &Path,
     made: &NewlyMade,
-    profile: Option<String>,
+    wish: &NewWish,
     who: &Who,
 ) -> Result<Reply> {
+    let profile = wish.profile.clone();
     let request = Request {
         commands: vec![ModCommand::Add {
             path: dir.to_path_buf(),
@@ -327,19 +408,10 @@ fn add(
             profile,
         },
         actor: Some(who.actor.clone()),
-        expect_rev: None,
-        dry_run: false,
+        expect_rev: wish.expect_rev,
+        dry_run: wish.dry_run,
         caller: who.caller,
         session: who.session.clone(),
     };
     service.apply(&request, &mut |_| {})
-}
-
-/// Removes the files of a new mod from `dir`. A folder that was there before
-/// stays, empty as it was.
-fn remove(dir: &Path, was_there: bool) {
-    let _ = std::fs::remove_dir_all(dir);
-    if was_there {
-        let _ = std::fs::create_dir(dir);
-    }
 }

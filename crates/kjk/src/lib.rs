@@ -49,6 +49,7 @@ pub mod mod_making;
 mod mod_names;
 pub mod mod_pictures;
 pub mod mod_preview;
+pub mod mod_reports;
 pub mod mod_scene;
 mod mod_template_art;
 pub mod mod_templates;
@@ -1858,6 +1859,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             }
         }
         Some(Command::DrawPreview { folder }) => {
+            let _in_use = mod_manager::trials::in_use(&folder);
             let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
                 Ok(Some(loaded)) => loaded,
                 Ok(None) => return ExitCode::from(2),
@@ -1880,6 +1882,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             let Some(path) = cli.profile else {
                 return ExitCode::from(2);
             };
+            let _in_use = mod_manager::trials::in_use(&folder);
             let profile = match cli_profile::load_flag(Some(&path)) {
                 Ok(Some(loaded)) => loaded,
                 Ok(None) => return ExitCode::from(2),

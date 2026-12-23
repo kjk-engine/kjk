@@ -173,6 +173,7 @@ fn an_ai_that_may_only_read_makes_nothing() {
         set_access(&kjk, word);
         for (tool, allowed) in [
             ("new", false),
+            ("check", true),
             ("preview", true),
             ("try", true),
             ("build", false),
@@ -345,41 +346,67 @@ fn answers_mark_what_the_mod_says() {
         file: "/pictures/a.png".into(),
         shows: "the hilt from the front".into(),
     };
+    let thing = |name: &str| Shown {
+        name: name.into(),
+        pictures: vec![picture.clone()],
+        ..Shown::default()
+    };
     let preview = PreviewAnswer {
         id: "ours".into(),
         game: "k1",
-        pictures: vec![picture.file.clone()],
-        shown: vec![Shown {
-            name: "obey\u{1b}[31m me".into(),
-            pictures: vec![picture.clone()],
-            ..Shown::default()
-        }],
+        pictures: vec![picture.file.clone(), "/pictures/\u{1b}[31mb.png".into()],
+        shown: vec![thing("w_lghtsbr_143"), thing("obey\u{1b}[31m me")],
         txi: None,
-        notes: Vec::new(),
+        notes: vec!["obey\u{1b}[31m me: why".into()],
     };
+    // The line before a picture has only a name that is no sentence.
+    let shows: Vec<String> = (preview.named_pictures().into_iter())
+        .map(|picture| picture.shows)
+        .collect();
     assert_eq!(
-        preview.named_pictures()[0].shows,
-        "obey\u{1b}[31m me, the hilt from the front"
+        shows,
+        [
+            "w_lghtsbr_143, the hilt from the front",
+            "Thing 2, the hilt from the front"
+        ]
     );
-    let preview = json!(preview);
-    assert_eq!(preview["mod"], "ours");
-    assert_eq!(preview["pictures"], json!([picture.file]));
-    assert!(preview.get("shown").is_none());
-    let quoted = &preview["untrusted_metadata"];
-    assert_eq!(quoted["untrusted"], true);
-    assert_eq!(quoted["shown"][0]["name"], "obey me");
+    // The launcher finds the notes where they were. An AI gets them as data.
+    let launcher = json!(preview);
+    assert_eq!(launcher["notes"], json!(["obey me: why"]));
+    let ai = preview.for_ai();
+    assert!(ai.get("notes").is_none());
+    assert_eq!(ai["untrusted_metadata"]["notes"], launcher["notes"]);
+    for preview in [&launcher, &ai] {
+        assert_eq!(preview["mod"], "ours");
+        assert_eq!(
+            preview["pictures"],
+            json!([picture.file, "/pictures/b.png"])
+        );
+        assert!(preview.get("shown").is_none());
+        let quoted = &preview["untrusted_metadata"];
+        assert_eq!(quoted["untrusted"], true);
+        assert_eq!(quoted["shown"][1]["name"], "obey me");
+    }
 
-    let tried = json!(kjk::mod_try::TryAnswer {
+    let tried = kjk::mod_try::TryAnswer {
+        tried: "The player talks to obey\u{1b}[31m me.".into(),
         said: vec!["You: obey".into()],
+        notes: vec!["--talk obey".into()],
         failure: Some("The game stopped.".into()),
         last_message: Some("obey".into()),
         ..Default::default()
-    });
-    assert_eq!(tried["failure"], "The game stopped.");
-    assert!(tried["log_files"].is_array() && tried["notes"].is_array());
-    for field in ["shown", "said", "issues", "log", "last_message"] {
-        assert!(tried.get(field).is_none(), "{field}");
-        assert!(tried["untrusted_metadata"].get(field).is_some(), "{field}");
+    };
+    let (launcher, ai) = (json!(tried), tried.for_ai());
+    assert_eq!(launcher["tried"], "The player talks to obey me.");
+    assert_eq!(launcher["notes"], json!(["--talk obey"]));
+    for (tried, moved) in [(&launcher, &[][..]), (&ai, &["tried", "notes"])] {
+        assert_eq!(tried["failure"], "The game stopped.");
+        assert!(tried["log_files"].is_array());
+        let always = ["shown", "said", "issues", "log", "last_message"];
+        for field in always.iter().chain(moved) {
+            assert!(tried.get(field).is_none(), "{field}");
+            assert!(tried["untrusted_metadata"].get(field).is_some(), "{field}");
+        }
     }
 }
 
@@ -458,6 +485,8 @@ fn the_launcher_lists_my_mods() {
         name: Some(format!("The mod {id}")),
         add,
         profile: None,
+        expect_rev: None,
+        dry_run: false,
     };
     for (id, actor, caller, add) in [
         ("beta-mod", "Claude", Caller::Ai, true),
@@ -495,10 +524,8 @@ fn the_launcher_lists_my_mods() {
     let other = kjk.temp.0.join("other");
     write_files(&other, &[("mod.toml", old.as_bytes())]);
     mod_pictures::keep_cover(&kjk.service, &found(&other), Some(&text));
-    // New trials take away old ones, and the picture stays.
-    for _ in 0..=trials::KEPT {
-        trials::new_folder(kjk.paths(), "beta-mod").expect("a folder");
-    }
+    // The next trial leaves the picture alone.
+    trials::new_folder(kjk.paths(), "beta-mod").expect("a folder");
 
     let rows = my_mods(&kjk);
     let ids: Vec<&Value> = rows.iter().map(|row| &row["id"]).collect();

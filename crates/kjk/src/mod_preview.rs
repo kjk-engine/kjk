@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
+use mod_manager::fsio::WriteFolder;
 use mod_manager::{Error, Result, Service, trials, untrusted};
-use record::ModManifest;
 use serde::{Serialize, Serializer};
-use serde_json::json;
+use serde_json::{Value, json};
 use vfs::{Discovery, Game};
 
 use crate::child_run::ChildRun;
-use crate::mod_checks::{self, Checked};
+use crate::cli_mod_wasm;
+use crate::mod_checks::Opened;
 use crate::mod_making::{self, Found, Who};
 use crate::mod_pictures;
 use crate::mod_scene::{self, Job, Picture, Preview, Shown};
@@ -76,20 +77,30 @@ impl Serialize for PreviewAnswer {
             "txi": self.txi,
             "notes": self.notes,
         });
-        untrusted::moved(answer, &["shown"]).serialize(out)
+        untrusted::clean_value(untrusted::moved(answer, &["shown"])).serialize(out)
     }
 }
 
 impl PreviewAnswer {
-    /// Every picture, with the name of the thing in what it shows.
+    /// The answer for an AI. The notes can quote the mod, so they are in
+    /// `untrusted_metadata` too.
+    pub fn for_ai(&self) -> Value {
+        untrusted::moved(untrusted::json(self), &["notes"])
+    }
+
+    /// Every picture, with the thing in what it shows. The name of the thing
+    /// is there only when it can be nothing but a name.
     pub fn named_pictures(&self) -> Vec<Picture> {
-        let named = |one: &Shown, picture: &Picture| Picture {
-            file: picture.file.clone(),
-            shows: format!("{}, {}", one.name, picture.shows),
-        };
-        (self.shown.iter())
-            .flat_map(|one| one.pictures.iter().map(move |picture| named(one, picture)))
-            .collect()
+        let mut named = Vec::new();
+        for (nth, one) in self.shown.iter().enumerate() {
+            let general = format!("Thing {}", nth + 1);
+            let thing = untrusted::name_or(&one.name, &general);
+            named.extend(one.pictures.iter().map(|picture| Picture {
+                file: picture.file.clone(),
+                shows: format!("{thing}, {}", picture.shows),
+            }));
+        }
+        named
     }
 
     /// The answer as text.
@@ -128,7 +139,7 @@ impl PreviewAnswer {
             lines.extend(txi.lines().map(|line| format!("  {line}")));
         }
         lines.extend(self.notes.iter().cloned());
-        lines.join("\n")
+        untrusted::clean_lines(&lines.join("\n"))
     }
 }
 
@@ -150,7 +161,8 @@ pub fn preview(
         .transpose()?;
     let folder = trials::new_folder(&service.paths, &found.manifest.id)?;
     if let Some(name) = &wish.stock {
-        return stock(&found, name, &out.unwrap_or(folder));
+        let to = out.as_ref().map_or(&*folder, WriteFolder::path);
+        return stock(&found, name, to);
     }
     let profile = mod_making::trial_profile(service, &found, wish.in_profile, &folder)?;
     let job = Job {
@@ -164,7 +176,7 @@ pub fn preview(
             "--profile".into(),
             profile.into(),
             "draw-preview".into(),
-            folder.clone().into(),
+            folder.to_path_buf().into(),
         ],
         folder: &folder,
         home: &trials::home(&service.paths),
@@ -173,16 +185,15 @@ pub fn preview(
     }
     .wait(waiting)
     .map_err(Error::bad)?;
-    let made: std::result::Result<Preview, String> = std::fs::read(folder.join(ANSWER))
+    let not_drawn = || Error::bad("kjk could not draw the mod.");
+    let made: Option<std::result::Result<Preview, String>> = std::fs::read(folder.join(ANSWER))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| {
-            Err(ended
-                .failure
-                .clone()
-                .unwrap_or_else(|| "The game drew nothing.".into()))
-        });
-    let made = made.map_err(Error::bad)?;
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let made = match (made, &ended.failure) {
+        (Some(made), _) => made.map_err(|why| not_drawn().quoting(why))?,
+        (None, Some(failure)) => return Err(Error::bad(failure)),
+        (None, None) => return Err(not_drawn()),
+    };
     let mut answer = PreviewAnswer {
         id: found.manifest.id.clone(),
         game: found.manifest.game.key(),
@@ -191,38 +202,34 @@ pub fn preview(
         txi: None,
         notes: made.notes,
     };
-    let drawn = ended.run_folder.unwrap_or_else(|| folder.clone());
-    let to = out.unwrap_or_else(|| folder.clone());
+    answer.notes.extend(module_notes(&found));
+    let drawn = ended.run_folder.unwrap_or_else(|| folder.to_path_buf());
+    let to = out.map_or_else(|| mod_making::write_folder(&folder), Ok)?;
     for picture in answer
         .shown
         .iter_mut()
         .flat_map(|shown| &mut shown.pictures)
     {
         // A flat picture is in the folder already.
-        let from = [&drawn, &folder]
+        let from = [&*drawn, &*folder]
             .map(|folder| folder.join(&picture.file))
             .into_iter()
             .find(|path| path.is_file());
-        let target = to.join(&picture.file);
-        let copied =
-            from.is_some_and(|from| from == target || std::fs::copy(from, &target).is_ok());
-        if copied {
-            picture.file = target.to_string_lossy().into_owned();
-            answer.pictures.push(picture.file.clone());
-        } else {
-            picture.file.clear();
-        }
+        let copied = from.and_then(|from| mod_making::copy_picture(&from, &to, &picture.file));
+        answer.pictures.extend(copied.clone());
+        picture.file = copied.unwrap_or_else(String::new);
     }
     for shown in &mut answer.shown {
         shown.pictures.retain(|picture| !picture.file.is_empty());
     }
     if answer.pictures.is_empty() {
-        let why = (ended.failure)
-            .or_else(|| (!answer.notes.is_empty()).then(|| answer.notes.join("\n")))
-            .unwrap_or_else(|| {
-                "The mod has no item, character, placeable, model or texture to draw. Use kjk mod try to see what the mod does in the game.".into()
-            });
-        return Err(Error::bad(why));
+        return Err(match (ended.failure, answer.notes.is_empty()) {
+            (Some(failure), _) => Error::bad(failure),
+            (None, false) => not_drawn().quoting(answer.notes.join(" ")),
+            (None, true) => Error::bad(
+                "The mod has no item, character, placeable, model or texture to draw. Use kjk mod try to see what the mod does in the game.",
+            ),
+        });
     }
     answer.notes.extend(ended.failure);
     // A picture of one thing can be a thing of the game.
@@ -230,6 +237,12 @@ pub fn preview(
     let picture = first.and_then(|shown| for_card(shown, wish.turn));
     mod_pictures::keep_cover(service, &found, picture);
     Ok(answer)
+}
+
+/// What is wrong with the modules of the mod `found`, whose code a preview
+/// does not run.
+fn module_notes(found: &Found) -> Vec<String> {
+    cli_mod_wasm::ready(&found.manifest, &found.dir).unwrap_or_else(|missing| vec![missing])
 }
 
 /// The picture of `shown` for the mod's card in the launcher, when kjk drew
@@ -296,7 +309,7 @@ pub fn draw(
         scene_of(&job, profile, &discovery, folder)
     });
     let answer = made.as_ref().map(|(.., preview)| preview);
-    mod_making::write_json(&folder.join(ANSWER), &answer).map_err(|error| error.message)?;
+    mod_making::write_json(&folder.join(ANSWER), &answer).map_err(|error| error.full())?;
     made.map(|(scene, script, _)| (scene, script))
 }
 
@@ -314,16 +327,6 @@ pub fn scene_of(
     discovery: &Discovery,
     folder: &Path,
 ) -> std::result::Result<(LoadedScene, String, Preview), String> {
-    let dir = job.mod_dir.as_path();
-    let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
-    let indices = mod_checks::assets_checked(&[(&manifest, dir)], &mut Vec::new())?;
-    let patches = mod_checks::patches_of(&manifest, dir)?;
-    let checked = Checked {
-        manifest: &manifest,
-        dir,
-        index: indices[0].as_ref(),
-        patches: &patches,
-    };
-    let install = kjk_game::installs::open_with_profile(discovery, manifest.game, profile, None)?;
-    mod_scene::scene(job, &checked, install.base()?, folder)
+    let opened = Opened::open(&job.mod_dir, profile, discovery)?;
+    mod_scene::scene(job, &opened.checked(), opened.install.base()?, folder)
 }

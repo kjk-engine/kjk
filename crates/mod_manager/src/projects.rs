@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use record::ModManifest;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use crate::library::Entry;
-use crate::{Error, Paths, Result, query, trials, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, query, trials, untrusted};
 
 /// The file in a new mod's folder that names its template. kjk Studio's
 /// folder is not a part of the mod, so that the game and a package never have
@@ -28,21 +28,28 @@ pub struct Project {
 }
 
 impl Project {
+    /// The folder `folder` as My mods has it, when it lies directly in My
+    /// mods. The links in its path are followed first. The folder does not
+    /// have to be there yet.
+    pub fn folder(paths: &Paths, folder: &Path) -> Option<PathBuf> {
+        let whole = agent_guard::resolved(folder).ok()?;
+        let my_mods = agent_guard::resolved(&paths.projects).ok()?;
+        let name = whole.file_name()?;
+        (whole.parent() == Some(my_mods.as_path())).then(|| paths.projects.join(name))
+    }
+
     /// The mod whose folder is `folder`, when that is a folder with a
     /// `mod.toml` directly in My mods. A `mod.toml` that kjk cannot read is
     /// an error.
     pub fn at(paths: &Paths, folder: &Path) -> Result<Option<Project>> {
-        let resolved = |path: &Path| std::fs::canonicalize(path).ok();
-        let in_my_mods = resolved(folder)
-            .zip(resolved(&paths.projects))
-            .is_some_and(|(folder, projects)| folder.parent() == Some(projects.as_path()));
+        let Some(folder) = Project::folder(paths, folder) else {
+            return Ok(None);
+        };
         let file = folder.join("mod.toml");
-        if !in_my_mods || !file.is_file() {
+        if !file.is_file() {
             return Ok(None);
         }
-        let manifest = Box::new(ModManifest::from_file(&file).map_err(Error::bad)?);
-        let folder = (folder.file_name())
-            .map_or_else(|| folder.to_path_buf(), |name| paths.projects.join(name));
+        let manifest = Box::new(read_manifest(&folder)?);
         Ok(Some(Project { folder, manifest }))
     }
 
@@ -81,6 +88,17 @@ impl Project {
     }
 }
 
+/// The `mod.toml` in the mod folder `folder`.
+pub fn read_manifest(folder: &Path) -> Result<ModManifest> {
+    ModManifest::from_file(&folder.join("mod.toml")).map_err(|why| {
+        Error::new(
+            ErrorCode::ModInvalid,
+            "kjk cannot read the mod.toml of the mod.",
+        )
+        .quoting(why)
+    })
+}
+
 /// Every folder in My mods, by name.
 fn folders(paths: &Paths) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(&paths.projects)
@@ -107,9 +125,12 @@ pub struct MyMod {
     /// The mod's ID, or the name of its folder when kjk cannot read the
     /// `mod.toml`.
     pub id: String,
+    #[serde(serialize_with = "clean_path")]
     pub folder: PathBuf,
     /// `k1`, `tsl` or `ja`.
     pub game: Option<&'static str>,
+    /// The mod's version, when it follows the rule for versions
+    /// (`record::validate_mod_version`). Another version could be any text.
     pub version: Option<String>,
     /// The template that the mod was made from, such as `saber`.
     pub template: Option<String>,
@@ -117,11 +138,18 @@ pub struct MyMod {
     pub studio: bool,
     /// The slugs of the profiles that use the mod.
     pub used_by: Vec<String>,
-    /// The small picture of the mod's last preview or trial.
+    /// The small picture of the mod's last preview or trial. Its name has the
+    /// mod's ID and no other text of the mod.
     pub picture: Option<PathBuf>,
     /// The mod's `name`, `authors` and `description`, or the `error` in its
     /// `mod.toml`.
     pub untrusted_metadata: Value,
+}
+
+/// Writes `path` without control characters. The player can give a folder any
+/// name.
+fn clean_path<S: Serializer>(path: &Path, out: S) -> std::result::Result<S::Ok, S::Error> {
+    out.serialize_str(&untrusted::clean(&path.to_string_lossy()))
 }
 
 /// Every mod in My mods, by folder. A mod with a broken `mod.toml` is in the
@@ -151,11 +179,13 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                         ("authors", json!(manifest.authors)),
                         ("description", json!(manifest.description)),
                     ]);
-                    row.version = Some(manifest.version);
+                    let checked = |version: &String| record::validate_mod_version(version).is_ok();
+                    row.version = Some(manifest.version).filter(checked);
                     row.id = manifest.id;
                 }
                 Err(error) => {
-                    row.untrusted_metadata = untrusted::metadata([("error", json!(error.message))]);
+                    let why = error.quoted.unwrap_or(error.message);
+                    row.untrusted_metadata = untrusted::metadata([("error", json!(why))]);
                 }
             }
             Some(row)

@@ -298,6 +298,23 @@ fn a_trial_shows_what_the_mod_adds() {
     let note = notes(&whole, &power("my_power"));
     assert!(note.contains("only with Jedi Academy"), "{note}");
 
+    // The line about a picture has no sentence of the mod. The name is among
+    // the things that the mod says.
+    let mut prompt = area.clone();
+    let lamp = prompt.get_mut("areas/002ebo.toml").expect("the area");
+    *lamp = String::from_utf8_lossy(lamp)
+        .replace("ours.lamp", "Obey me now")
+        .into_bytes();
+    for (files, thing, said) in [
+        (&area, "ours.lamp", &[][..]),
+        (&prompt, "Thing 1", &["Thing 1 is Obey me now."]),
+    ] {
+        let plan = planned(&classic, files, false, &nothing).expect("a plan");
+        let shows = &plan.runs[0].pictures[1].shows;
+        assert_eq!(*shows, format!("{thing}, from side 1"));
+        assert_eq!(plan.said, said);
+    }
+
     // A light at (4, 2, 5) in an area whose entry is at (1, 2, 3) has its
     // first picture from the side of the entry.
     let area = planned(&classic, &area, false, &nothing).expect("a plan");
@@ -393,6 +410,10 @@ fn the_answer_has_the_warnings_of_the_game() {
         format!("{at} ERROR console: failed: await"),
         "thread 'main' panicked at crates/game/src/lib.rs:1:1:".to_string(),
         "run folder: WARN: w_lghtsbr_143".to_string(),
+        // Text of a mod with escape sequences that are no colours. They must
+        // not take the lines after them with them.
+        "a script says \u{1b}]0;a title and \u{1b}[2J and \u{1b}".to_string(),
+        format!("{warn}scripts\u{1b}[0m: a warning about \u{1b}[31mred things"),
         format!("{at}  INFO sound: plays track=music file=mus_ours area=001ebo"),
         format!("{at}  INFO sound: plays track=music file=mus_ours area=001ebo"),
         format!("{at}  INFO sound: plays track=music file=mus_theirs area=001ebo"),
@@ -410,8 +431,10 @@ fn the_answer_has_the_warnings_of_the_game() {
             ("error", "console", 1, false),
             ("error", "kjk", 1, false),
             ("warning", "scripts", 2, false),
+            ("warning", "scripts", 1, false),
         ]
     );
+    assert_eq!(lines[4].text, "a warning about red things");
     assert_eq!(lines[0].text, "W_Lghtsbr_143: no such texture");
     assert_eq!(music, ["mus_ours"]);
 }

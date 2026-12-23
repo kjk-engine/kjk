@@ -10,6 +10,7 @@ use record::validate_mod_id;
 use serde::Serialize;
 use vfs::Game;
 
+use mod_manager::fsio::WriteFolder;
 pub use mod_manager::projects::TEMPLATE_FILE;
 
 use crate::mod_template_art as art;
@@ -509,15 +510,19 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
         taken: &taken,
     })?;
     let note = format!("template = \"{}\"\n", template.as_str()).into_bytes();
-    let written = (scaffold.files.iter())
-        .chain([&(TEMPLATE_FILE.to_string(), note)])
-        .try_for_each(|(rel, bytes)| write(&dir.join(rel), bytes));
-    if let Err(why) = written {
+    let written = WriteFolder::at(dir)
+        .map_err(|why| (String::new(), why))
+        .and_then(|folder| {
+            (scaffold.files.iter())
+                .chain([&(TEMPLATE_FILE.to_string(), note)])
+                .try_for_each(|(rel, bytes)| {
+                    folder.write(rel, bytes).map_err(|why| (rel.clone(), why))
+                })
+        });
+    if let Err((rel, why)) = written {
         // A mod with half of its files helps nobody.
-        if !was_there {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-        return Err(why);
+        clear(dir, was_there);
+        return Err(format!("writing {}: {why}", dir.join(rel).display()));
     }
     Ok(NewlyMade {
         name: name.to_string(),
@@ -531,11 +536,19 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
     })
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)
-        .map_err(|why| format!("creating {}: {why}", folder.display()))?;
-    std::fs::write(path, bytes).map_err(|why| format!("writing {}: {why}", path.display()))
+/// Removes the files of a new mod from its folder `dir`. A folder that
+/// `was_there` before stays the same folder, and it is empty again.
+pub(crate) fn clear(dir: &Path, was_there: bool) {
+    if !was_there {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let _ = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+            _ => std::fs::remove_file(entry.path()),
+        };
+    }
 }
 
 /// An ID for a mod from the name of its folder.

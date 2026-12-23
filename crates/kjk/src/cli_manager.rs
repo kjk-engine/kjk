@@ -27,13 +27,15 @@ use mod_manager::setup::Setup;
 use mod_manager::store::State;
 use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, access,
-    error_json, explain, folders, mcp, ok_json, pending, query, text, untrusted,
+    ai_error_json, error_json, explain, folders, mcp, ok_json, pending, query, text, untrusted,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::cli_mod::OutputFormat;
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
+use crate::mod_reports;
 use crate::mod_tools::Tools;
 use crate::mod_try::{self, TryAnswer, TryWish};
 
@@ -585,9 +587,12 @@ pub(crate) fn preview(wish: &PreviewWish, actor: Option<String>, json: bool) -> 
         json,
         ..Flags::default()
     };
+    let who = who(actor);
+    let ai = is_ai(&who, &wish.dir);
     let answer =
-        service().and_then(|service| mod_preview::preview(&service, wish, &who(actor), &mut || {}));
-    finish(&flags, answer, PreviewAnswer::said)
+        service().and_then(|service| mod_preview::preview(&service, wish, &who, &mut || {}));
+    let for_ai = ai.then_some(PreviewAnswer::for_ai as fn(&PreviewAnswer) -> Value);
+    finish_for(&flags, answer, PreviewAnswer::said, for_ai)
 }
 
 /// `kjk mod try`.
@@ -596,25 +601,33 @@ pub(crate) fn try_mod(wish: &TryWish, actor: Option<String>, json: bool) -> Exit
         json,
         ..Flags::default()
     };
-    let answer =
-        service().and_then(|service| mod_try::try_mod(&service, wish, &who(actor), &mut || {}));
+    let who = who(actor);
+    let ai = is_ai(&who, &wish.dir);
+    let answer = service().and_then(|service| mod_try::try_mod(&service, wish, &who, &mut || {}));
     let code = answer.as_ref().ok().map(TryAnswer::code);
-    let printed = finish(&flags, answer, TryAnswer::said);
+    let printed = finish_for(
+        &flags,
+        answer,
+        TryAnswer::said,
+        ai.then_some(TryAnswer::for_ai),
+    );
     code.unwrap_or(printed)
 }
 
 /// The folder of the mod `dir` for `kjk mod build`, and with `package` also
 /// the file for `kjk mod pack`. An AI that names itself as the actor, as the
-/// skill kjk-mods says, has the limits of the MCP tools. Everybody else can
-/// name any folder.
+/// skill kjk-mods says, has the limits of the MCP tools. An AI coding tool
+/// that names nobody has them too, for a mod in a folder of the mod manager.
+/// Everybody else can name any folder.
 pub(crate) fn work_paths(
     actor: Option<String>,
     dir: &Path,
     package: Option<Option<&Path>>,
 ) -> mod_manager::Result<(PathBuf, Option<PathBuf>)> {
     let who = who(actor);
-    if who.caller != Caller::Ai || who.actor == DEFAULT_ACTOR {
-        return Ok((check_target(dir), package.flatten().map(Path::to_path_buf)));
+    if !is_ai(&who, dir) {
+        let file = package.flatten().map(Path::to_path_buf);
+        return Ok((check_target(dir), file));
     }
     let service = service()?;
     access::Access::read(&service.paths)?.allows_ai_changes()?;
@@ -626,6 +639,31 @@ pub(crate) fn work_paths(
             Ok((dir, Some(file)))
         }
     }
+}
+
+/// Whether an AI works on the mod `dir` ([`Who::is_ai`]).
+fn is_ai(who: &Who, dir: &Path) -> bool {
+    let managed = kjk_paths().is_ok_and(|paths| paths.is_managed(&check_target(dir)));
+    who.is_ai(in_ai_tool(), managed)
+}
+
+/// The report `text` of `kjk mod check`, `build` or `pack` about the mod `dir`
+/// for the one who asked ([`mod_reports::printed`]). `quoting` names the parts
+/// that quote the mod.
+pub(crate) fn report(
+    actor: Option<String>,
+    dir: &Path,
+    (text, format): (&str, OutputFormat),
+    quoting: &[&'static str],
+) -> String {
+    let ai = is_ai(&who(actor), dir);
+    mod_reports::printed(text, format, ai.then_some(quoting))
+}
+
+/// Which mods' Rust code `kjk mod check` may build ([`Who::may_build`]).
+pub(crate) fn may_build(paths: Option<&Paths>) -> impl Fn(&Path) -> bool {
+    let (who, in_ai_tool) = (who(None), in_ai_tool());
+    move |folder| who.may_build(in_ai_tool, paths.is_none_or(|paths| paths.is_own(folder)))
 }
 
 /// Prints why kjk refused a command, and answers the exit code.
@@ -679,13 +717,21 @@ fn finish<T: Serialize>(
     answer: mod_manager::Result<T>,
     text: impl FnOnce(&T) -> String,
 ) -> ExitCode {
+    finish_for(flags, answer, text, None)
+}
+
+/// Prints the answer as [`finish`] does. For an AI, `for_ai` makes the JSON of
+/// the answer.
+fn finish_for<T: Serialize>(
+    flags: &Flags,
+    answer: mod_manager::Result<T>,
+    text: impl FnOnce(&T) -> String,
+    for_ai: Option<fn(&T) -> Value>,
+) -> ExitCode {
     match answer {
         Ok(answer) => {
             if flags.json {
-                outln!(
-                    "{}",
-                    ok_json(serde_json::to_value(&answer).unwrap_or(Value::Null))
-                );
+                outln!("{}", ok_json(for_ai.unwrap_or(untrusted::json)(&answer)));
             } else {
                 outln!("{}", text(&answer));
             }
@@ -693,9 +739,10 @@ fn finish<T: Serialize>(
         }
         Err(error) => {
             if flags.json {
-                outln!("{}", error_json(&error));
+                let json = for_ai.map_or(error_json as fn(&Error) -> Value, |_| ai_error_json);
+                outln!("{}", json(&error));
             } else {
-                eprintln!("{}: {}", error.code.as_str(), error.message);
+                eprintln!("{error}");
                 if let Some(hint) = &error.hint {
                     eprintln!("Try: {hint}");
                 }
@@ -1308,7 +1355,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 }
             }
             Err(error) => {
-                eprintln!("{}: {}", error.code.as_str(), error.message);
+                eprintln!("{error}");
                 ExitCode::from(2)
             }
         },

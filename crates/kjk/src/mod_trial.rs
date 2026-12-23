@@ -11,12 +11,13 @@ use fmt_odyssey::gff::Gff;
 use kjk_game::installs::Install;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::ResolverSource;
-use record::{ModManifest, RecordId};
+use mod_manager::untrusted;
+use record::RecordId;
 use serde::{Deserialize, Serialize};
 use vfs::{Discovery, Game};
 
 use crate::by_hand::{parse_global, parse_item};
-use crate::mod_checks::{self, Checked, ItemLook};
+use crate::mod_checks::{Checked, ItemLook, Opened};
 use crate::mod_names::{self, Placed};
 use crate::mod_scene::Picture;
 use crate::talk_run;
@@ -28,6 +29,9 @@ pub const PLAN: &str = "plan.json";
 
 /// The name of the picture that shows an item in the hand from nearby.
 pub const NEARBY: &str = "hand";
+
+/// The item in what a picture shows, when its template has no ordinary name.
+const ITEM: &str = "The item";
 
 /// The size of the pictures.
 const SIZE: &str = "960x600";
@@ -160,25 +164,15 @@ enum Subject {
 /// `profile`. A script or a conversation runs here, without the game's
 /// graphics.
 pub fn plan(job: &Job, profile: &LoadedProfile, discovery: &Discovery) -> Result<Plan, String> {
-    let dir = job.mod_dir.as_path();
-    let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
-    let indices = mod_checks::assets_checked(&[(&manifest, dir)], &mut Vec::new())?;
-    let patches = mod_checks::patches_of(&manifest, dir)?;
-    let checked = Checked {
-        manifest: &manifest,
-        dir,
-        index: indices[0].as_ref(),
-        patches: &patches,
-    };
-    let install = kjk_game::installs::open_with_profile(discovery, manifest.game, profile, None)?;
+    let opened = Opened::open(&job.mod_dir, profile, discovery)?;
     let mut trial = Trial {
         job,
         wish: &job.wish,
-        checked: &checked,
-        install: &install,
+        checked: &opened.checked(),
+        install: &opened.install,
         discovery,
         profile,
-        source: ResolverSource(install.base()?),
+        source: ResolverSource(opened.install.base()?),
         tables: Tables::default(),
         action: cfg!(feature = "combat-action") && discovery.get(Game::JediAcademy).is_some(),
         plan: Plan::default(),
@@ -440,23 +434,16 @@ impl Trial<'_> {
                 "wait 2s; spawn {ENEMY}; wait 30f; ui keys tap Space; wait 1200ms; clearfoes"
             ));
         }
+        let item = untrusted::name_or(template, ITEM);
         script
             .from(
                 FRONT,
                 "front",
-                format!("{template} in the hand, from the front"),
+                format!("{item} in the hand, from the front"),
             )
-            .from(
-                SIDE,
-                "side",
-                format!("{template} in the hand, from the side"),
-            )
-            .from(
-                HAND,
-                NEARBY,
-                format!("The hand with {template}, from nearby"),
-            );
-        let shows = format!("A fight with {template}");
+            .from(SIDE, "side", format!("{item} in the hand, from the side"))
+            .from(HAND, NEARBY, format!("The hand with {item}, from nearby"));
+        let shows = format!("A fight with {item}");
         let mut portraits = args.clone();
         if self.action {
             portraits.extend(words(&["--moves", ATTACKS]));
@@ -495,13 +482,14 @@ impl Trial<'_> {
     /// The item on the body of a character.
     fn worn_item(&mut self, template: &str, slots: u32, args: Vec<String>) {
         self.plan.tried = format!("A character in a test area wears {template}.");
+        let item = untrusted::name_or(template, ITEM);
         let mut script = Script::default();
         script
             .run("wait world; ui hotkey hide_interface; wait 3500ms")
-            .from(FRONT, "front", format!("{template}, from the front"))
-            .from(SIDE, "side", format!("{template}, from the side"))
-            .from(BACK, "back", format!("{template}, from behind"))
-            .from(FACE, "face", format!("{template}, from nearby"));
+            .from(FRONT, "front", format!("{item}, from the front"))
+            .from(SIDE, "side", format!("{item}, from the side"))
+            .from(BACK, "back", format!("{item}, from behind"))
+            .from(FACE, "face", format!("{item}, from nearby"));
         equip_screen(&mut script, slots);
         self.game_run(args, script);
     }
@@ -694,11 +682,16 @@ impl Trial<'_> {
             .shot("entry", "The place where the player comes into the area")
             .run("ui hotkey hide_interface");
         for (nth, (name, at)) in things.iter().take(MOST_THINGS).enumerate() {
+            let general = format!("Thing {}", nth + 1);
+            let thing = untrusted::name_or(name, &general);
+            if thing == general {
+                self.plan.said.push(format!("{general} is {name}."));
+            }
             for (side, camera) in round(*at, entry).iter().enumerate() {
                 script.from(
                     camera,
                     &format!("thing-{}-{}", nth + 1, side + 1),
-                    format!("{name}, from side {}", side + 1),
+                    format!("{thing}, from side {}", side + 1),
                 );
             }
         }

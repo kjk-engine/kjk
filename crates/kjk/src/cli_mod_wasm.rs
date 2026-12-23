@@ -2,12 +2,11 @@
 //! builds a mod's module from the Rust source in its `wasm/` folder, and the
 //! module's check in `kjk mod check`.
 
-use std::ffi::OsStr;
-use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use mod_manager::fsio::WriteFolder;
 use record::{ModManifest, WasmSection};
 
 /// The Rust target a mod's module is built for.
@@ -123,129 +122,23 @@ fn built_bytes(built: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(built).map_err(|error| format!("{}: {error}", built.display()))
 }
 
-/// Creates a unique temporary file in `folder` beside `file_name` without
-/// following any existing symbolic link.
-fn create_temp_sibling(
-    folder: &Path,
-    file_name: &OsStr,
-) -> std::io::Result<(PathBuf, std::fs::File)> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    let base = file_name.to_string_lossy();
-    for _ in 0..64 {
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = folder.join(format!(".{base}.{pid}.{seq}.tmp"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not create a temporary file in the target folder",
-    ))
-}
-
 /// Writes `bytes` to the relative path `module_rel` inside the mod folder
-/// `dir`.
-///
-/// Every existing folder on the path is checked with `symlink_metadata` before
-/// any missing folders are created. A symbolic link on any folder component or
-/// a folder that resolves outside `dir` is rejected before anything is created
-/// on disk. The file itself is written to a sibling temporary file and renamed
-/// into place so an existing symbolic link at the module path is replaced
-/// instead of followed.
+/// `dir`, and returns the file's path. A link in the place of a folder is an
+/// error, and a link in the place of the file is replaced
+/// ([`WriteFolder::write`]).
 pub fn write_module(
     dir: &Path,
     id: &str,
     module_rel: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, String> {
-    let mut parts = Vec::new();
-    for component in Path::new(module_rel).components() {
-        match component {
-            Component::Normal(part) => parts.push(part),
-            _ => {
-                return Err(format!(
-                    "The mod {id} names an invalid module path {module_rel:?}."
-                ));
-            }
-        }
-    }
-    let Some((file_name, dir_parts)) = parts.split_last() else {
-        return Err(format!("The mod {id} names an empty module path."));
-    };
-    let mut module = dir.to_path_buf();
-    for part in &parts {
-        module.push(part);
-    }
-    let written = |error: std::io::Error| {
-        format!(
-            "The mod {id} could not write {} ({error}).",
-            module.display()
-        )
-    };
-    let root_real = dir.canonicalize().map_err(written)?;
-    let mut cursor = dir.to_path_buf();
-    for part in dir_parts {
-        cursor.push(part);
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(format!(
-                        "The mod {id} cannot write {} because {} is a symbolic link.",
-                        module.display(),
-                        cursor.display()
-                    ));
-                }
-                if !meta.is_dir() {
-                    return Err(format!(
-                        "The mod {id} cannot write {} because {} is not a folder.",
-                        module.display(),
-                        cursor.display()
-                    ));
-                }
-                let real = cursor.canonicalize().map_err(written)?;
-                if !real.starts_with(&root_real) {
-                    return Err(format!(
-                        "The mod {id} cannot write {} because {} leads outside the mod folder.",
-                        module.display(),
-                        cursor.display()
-                    ));
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => return Err(written(error)),
-        }
-    }
-    let folder = module.parent().unwrap_or(dir);
-    if !dir_parts.is_empty() {
-        std::fs::create_dir_all(folder).map_err(written)?;
-        let folder_real = folder.canonicalize().map_err(written)?;
-        if !folder_real.starts_with(&root_real) {
-            return Err(format!(
-                "The mod {id} cannot write {} because {} leads outside the mod folder.",
-                module.display(),
-                folder.display()
-            ));
-        }
-    }
-    let (temp_path, mut temp_file) = create_temp_sibling(folder, file_name).map_err(written)?;
-    let write_result = temp_file.write_all(bytes).and_then(|()| temp_file.flush());
-    drop(temp_file);
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(written(error));
-    }
-    if let Err(error) = std::fs::rename(&temp_path, &module) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(written(error));
-    }
+    let module = dir.join(module_rel);
+    WriteFolder::at(dir)
+        .and_then(|folder| folder.write(module_rel, bytes))
+        .map_err(|why| {
+            let module = module.display();
+            format!("The mod {id} could not write {module} ({why}).")
+        })?;
     Ok(module)
 }
 
@@ -330,52 +223,214 @@ pub fn build(dir: &Path) -> Result<String, String> {
     Ok(reports.join("\n"))
 }
 
-/// The bytes of the module of the mod `manifest` in `dir`, for `kjk mod
-/// check`: the file `[wasm].module` names, or, when that file is not there
-/// and the mod has a `wasm/` crate, the module built from it outside the
-/// mod's folder. The second value says which.
-pub fn module_bytes(
-    manifest: &ModManifest,
-    dir: &Path,
-    section: &WasmSection,
-) -> Result<(Vec<u8>, &'static str), String> {
-    let module = dir.join(&section.module);
-    if module.is_file() {
-        let bytes = record::read_wasm_module(&manifest.id, dir, section)?;
-        return Ok((bytes, "the module file"));
+/// Whether kjk may build the Rust crate of the mod in a folder while it checks
+/// the mod. A build runs code of the mod, because the crate's build script and
+/// its macros run on this computer.
+pub type MayBuild<'a> = &'a dyn Fn(&Path) -> bool;
+
+/// The [`MayBuild`] of a check that runs no code of a mod.
+pub fn never(_: &Path) -> bool {
+    false
+}
+
+/// The [`MayBuild`] of a check that a person runs on mods of their own.
+pub fn always(_: &Path) -> bool {
+    true
+}
+
+/// A WASM module of a mod: the file that `mod.toml` names, and the Rust crate
+/// that kjk builds it from.
+struct Module<'a> {
+    id: &'a str,
+    dir: &'a Path,
+    /// `WASM module` or `view WASM module`.
+    kind: &'static str,
+    /// The file, as `mod.toml` names it.
+    named: &'a str,
+    /// The folder of the crate in the mod's folder, when it is there.
+    source: Option<PathBuf>,
+    /// The name of that folder.
+    folder: &'static str,
+}
+
+/// The WASM modules of the mod `manifest` in `dir`.
+fn modules<'a>(manifest: &'a ModManifest, dir: &'a Path) -> Vec<Module<'a>> {
+    let sim = manifest.wasm.as_ref().map(|section| {
+        let source = dir.join(SOURCE);
+        Module {
+            id: &manifest.id,
+            dir,
+            kind: "WASM module",
+            named: &section.module,
+            source: source.join("Cargo.toml").is_file().then_some(source),
+            folder: SOURCE,
+        }
+    });
+    let view = manifest.view_wasm.as_ref().map(|section| Module {
+        id: &manifest.id,
+        dir,
+        kind: "view WASM module",
+        named: &section.module,
+        source: view_source_dir(dir, manifest.wasm.is_some()),
+        folder: match manifest.wasm {
+            Some(_) => VIEW_SOURCE,
+            None => SOURCE,
+        },
+    });
+    sim.into_iter().chain(view).collect()
+}
+
+/// The most files of a crate that kjk looks at to see whether the crate is
+/// newer than its module.
+const MOST_CRATE_FILES: usize = 4096;
+
+/// How much newer than the module a file of the crate must be. A program that
+/// unpacks or copies a whole mod writes the crate and the module at almost the
+/// same time.
+const NEWER: Duration = Duration::from_secs(2);
+
+impl Module<'_> {
+    fn file(&self) -> PathBuf {
+        self.dir.join(self.named)
     }
-    let source = dir.join(SOURCE);
-    if !source.join("Cargo.toml").is_file() {
-        return Err(format!(
-            "{}: the WASM module {} is not there, and the mod has no `{SOURCE}/` crate to build it from",
-            manifest.id,
-            module.display()
-        ));
+
+    /// Why the module cannot be loaded, when its file is not there.
+    fn missing(&self) -> Option<String> {
+        let file = self.file();
+        if file.is_file() {
+            return None;
+        }
+        Some(match &self.source {
+            Some(_) => format!(
+                "{id}: the {} {} is not built, so the game cannot load the mod. Build it with `kjk mod build {id}`.",
+                self.kind,
+                self.named,
+                id = self.id
+            ),
+            None => format!(
+                "{}: the {} {} is not there, and the mod has no `{}/` crate to build it from",
+                self.id,
+                self.kind,
+                file.display(),
+                self.folder
+            ),
+        })
     }
-    let built = cargo_build(&source, &target_dir(&manifest.id, &source)).map_err(|why| {
-        format!(
-            "{}: the module is not built, and building it failed: {why}",
-            manifest.id
-        )
-    })?;
-    let bytes = built_bytes(&built)?;
-    Ok((
-        bytes,
-        "the module built from `wasm/`, because the module file is not built",
-    ))
+
+    /// Why the module is not the one that its crate makes now, when a file of
+    /// the crate is newer than the module.
+    fn outdated(&self) -> Option<String> {
+        let changed = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|data| data.modified())
+                .ok()
+        };
+        let built = changed(&self.file())?;
+        let source = self.source.as_ref()?;
+        let newer = crate_files(source)
+            .into_iter()
+            .find(|file| changed(file).is_some_and(|time| time > built + NEWER))?;
+        let newer = newer.strip_prefix(self.dir).unwrap_or(&newer);
+        Some(format!(
+            "{id}: the {} {} is older than {}, so it does not have the last changes of the code. Build it with `kjk mod build {id}`.",
+            self.kind,
+            self.named,
+            newer.display(),
+            id = self.id
+        ))
+    }
+
+    /// The bytes of the module, which `read` reads from its file, and which
+    /// module it is. When the file is not there and `may_build` allows it, the
+    /// bytes are those of the module that kjk builds outside the mod's folder.
+    /// `None` when the module is not there ([`Self::missing`]).
+    fn bytes(
+        &self,
+        may_build: MayBuild,
+        read: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+        if self.file().is_file() {
+            return Ok(Some((read()?, "the module file")));
+        }
+        let Some(source) = self.source.as_ref().filter(|_| may_build(self.dir)) else {
+            return Ok(None);
+        };
+        let built = cargo_build(source, &target_dir(self.id, source)).map_err(|why| {
+            format!(
+                "{}: the {} is not built, and building it failed: {why}",
+                self.id, self.kind
+            )
+        })?;
+        Ok(Some((
+            built_bytes(&built)?,
+            "the module built from its crate, because the module file is not built",
+        )))
+    }
+}
+
+/// The files of the crate in `source`, without what cargo builds, without
+/// hidden files and without links. A crate with very many files has only the
+/// first ones here.
+fn crate_files(source: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![source.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            if name == "target" || name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => files.push(entry.path()),
+                _ => {}
+            }
+            if files.len() + folders.len() >= MOST_CRATE_FILES {
+                return files;
+            }
+        }
+    }
+    files
+}
+
+/// Why the game cannot load the `mods`, each a manifest and its folder: a
+/// line for each module that is not there and that `may_build` does not let a
+/// check build.
+pub fn missing(mods: &[(&ModManifest, &Path)], may_build: MayBuild) -> Vec<String> {
+    (mods.iter())
+        .flat_map(|(manifest, dir)| modules(manifest, dir))
+        .filter(|module| module.source.is_none() || !may_build(module.dir))
+        .filter_map(|module| module.missing())
+        .collect()
+}
+
+/// What a person must know about the modules of the mod `manifest` in `dir`
+/// before the game loads the mod: `Err` when a module is not there, and
+/// otherwise a line for each module that is older than its code. kjk builds
+/// nothing here.
+pub fn ready(manifest: &ModManifest, dir: &Path) -> Result<Vec<String>, String> {
+    match missing(&[(manifest, dir)], &never) {
+        missing if missing.is_empty() => Ok(outdated(&modules(manifest, dir))),
+        missing => Err(missing.join("\n")),
+    }
+}
+
+fn outdated(modules: &[Module]) -> Vec<String> {
+    modules.iter().filter_map(Module::outdated).collect()
 }
 
 /// The check of a mod's `[wasm]` section in `kjk mod check`: each rule key
 /// of `[wasm].rules` is a number that the mod's rule files set in `book`
 /// (`mods.<id>.<key>`), the module is valid (`wasm_host::validate`), and it
 /// exports every hook function that `[wasm.hooks]` lists. Returns the hook
-/// functions and which module was checked. The rows of `[wasm].rows` need
-/// the game's tables, so `kjk mod check` checks them with the install
-/// (`WasmSection::rows_checked`).
+/// functions and which module was checked, or `None` when the mod has no
+/// module. The rows of `[wasm].rows` need the game's tables, so `kjk mod
+/// check` checks them with the install (`WasmSection::rows_checked`).
 pub fn checked(
     manifest: &ModManifest,
     dir: &Path,
     book: &rules::RuleBook,
+    may_build: MayBuild,
 ) -> Result<Option<(Vec<String>, &'static str)>, String> {
     let Some(section) = &manifest.wasm else {
         return Ok(None);
@@ -385,27 +440,35 @@ pub fn checked(
     if !kjk_game::mod_hooks::WASM_MODS {
         return Err(kjk_game::mod_hooks::unsupported(id));
     }
-    let (bytes, which) = module_bytes(manifest, dir, section)?;
-    let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, section)?;
+    let modules = modules(manifest, dir);
+    let read = || record::read_wasm_module(id, dir, section);
+    let Some((bytes, which)) = modules[0].bytes(may_build, read)? else {
+        return Ok(None);
+    };
+    let hooks = kjk_game::mod_hooks::checked_module(id, &bytes, section)?;
     Ok(Some((hooks, which)))
 }
 
 /// The check of the `[wasm]` sections of `mods`, each a manifest and its
 /// folder (`checked`), with the rule numbers of `book`. Returns the hook
 /// functions of all of them, each as the mod's ID and the function's name.
+/// A warning names each module that is older than its code.
 pub fn mods_checked(
     mods: &[(&ModManifest, &Path)],
     book: &rules::RuleBook,
+    may_build: MayBuild,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<String>, String> {
     let mut hooks = Vec::new();
     for (manifest, dir) in mods {
-        if let Some((exported, _)) = checked(manifest, dir, book)? {
+        if let Some((exported, _)) = checked(manifest, dir, book, may_build)? {
             hooks.extend(
                 exported
                     .iter()
                     .map(|hook| format!("{}:{hook}", manifest.id)),
             );
         }
+        warnings.extend(outdated(&modules(manifest, dir)));
     }
     Ok(hooks)
 }
@@ -416,9 +479,10 @@ pub fn mods_checked(
 pub fn view_mods_checked(
     mods: &[(&ModManifest, &Path)],
     profile_check: bool,
+    may_build: MayBuild,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<String>, String> {
-    let mut modules = Vec::new();
+    let mut found = Vec::new();
     for &(manifest, dir) in mods {
         let Some(section) = &manifest.view_wasm else {
             continue;
@@ -448,35 +512,18 @@ pub fn view_mods_checked(
                 }
             }
         }
-        let module = dir.join(&section.module);
-        let bytes = if module.is_file() {
-            record::read_view_wasm_module(&manifest.id, dir, section)?
-        } else {
-            let Some(source) = view_source_dir(dir, manifest.wasm.is_some()) else {
-                let hint = if manifest.wasm.is_some() {
-                    VIEW_SOURCE
-                } else {
-                    SOURCE
-                };
-                return Err(format!(
-                    "{}: the view WASM module {} is not there, and the mod has no `{hint}/` crate to build it from",
-                    manifest.id,
-                    module.display()
-                ));
-            };
-            let built =
-                cargo_build(&source, &target_dir(&manifest.id, &source)).map_err(|why| {
-                    format!(
-                        "{}: the view module is not built, and building it failed: {why}",
-                        manifest.id
-                    )
-                })?;
-            built_bytes(&built)?
+        // The module of `[view_wasm]` is the last one of a mod.
+        let modules = modules(manifest, dir);
+        let Some(module) = modules.last() else {
+            continue;
         };
-        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
-        modules.push(format!("{}:{}", manifest.id, section.module));
+        let read = || record::read_view_wasm_module(&manifest.id, dir, section);
+        if let Some((bytes, _)) = module.bytes(may_build, read)? {
+            kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+            found.push(format!("{}:{}", manifest.id, section.module));
+        }
     }
-    Ok(modules)
+    Ok(found)
 }
 
 /// The `[wasm]` sections of `mods` that list rows, each with its mod's ID.

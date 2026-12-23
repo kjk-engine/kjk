@@ -57,10 +57,10 @@ pub use computer::{Computer, Games};
 pub use issues::{Issue, Severity};
 pub use paths::Paths;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The stable code of a refused or failed request (plan section 9.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     /// Another program changed the mods after the revision the request
@@ -95,6 +95,8 @@ pub enum ErrorCode {
     /// kjk finds no files in the library folder that profiles use, such as
     /// on a disk that is not connected.
     LibraryMissing,
+    /// The files of the mod have a mistake, which `kjk mod check` names.
+    ModInvalid,
     /// Reading or writing a file failed.
     Io,
 }
@@ -118,6 +120,7 @@ impl ErrorCode {
             ErrorCode::BadRequest => "BAD_REQUEST",
             ErrorCode::GameNotFound => "GAME_NOT_FOUND",
             ErrorCode::LibraryMissing => "LIBRARY_MISSING",
+            ErrorCode::ModInvalid => "MOD_INVALID",
             ErrorCode::Io => "IO",
         }
     }
@@ -128,7 +131,13 @@ impl ErrorCode {
 pub struct Error {
     #[serde(rename = "error_code")]
     pub code: ErrorCode,
+    /// The reason in kjk's own words.
     pub message: String,
+    /// The part of the reason that quotes the files of a mod. An AI gets it in
+    /// `untrusted_metadata` ([`ai_error_json`]), and everybody else gets it
+    /// after `message` ([`Error::full`]).
+    #[serde(skip)]
+    pub quoted: Option<String>,
     /// The next command to try, when one helps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -149,9 +158,25 @@ impl Error {
         Error {
             code,
             message: untrusted::clean(&message.into()),
+            quoted: None,
             hint: None,
             tool_hint: None,
             current_rev: None,
+        }
+    }
+
+    /// This error with `text`, which quotes the files of a mod, after its
+    /// message.
+    pub fn quoting(mut self, text: impl AsRef<str>) -> Error {
+        self.quoted = Some(untrusted::clean(text.as_ref()));
+        self
+    }
+
+    /// The whole reason: the message and what it quotes.
+    pub fn full(&self) -> String {
+        match &self.quoted {
+            Some(quoted) => format!("{} {quoted}", self.message),
+            None => self.message.clone(),
         }
     }
 
@@ -189,7 +214,7 @@ impl Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.code.as_str(), self.message)
+        write!(f, "{}: {}", self.code.as_str(), self.full())
     }
 }
 
@@ -212,9 +237,24 @@ pub fn ok_json(answer: serde_json::Value) -> serde_json::Value {
 /// The JSON of a refusal: `"ok": false`, `error_code`, `message`, `hint`
 /// and `current_rev`.
 pub fn error_json(error: &Error) -> serde_json::Value {
+    let mut value = ai_error_json(error);
+    if let serde_json::Value::Object(fields) = &mut value {
+        fields.insert("message".into(), error.full().into());
+        fields.remove(untrusted::KEY);
+    }
+    value
+}
+
+/// The JSON of a refusal for an AI. What the reason quotes from a mod is in
+/// `untrusted_metadata.error`.
+pub fn ai_error_json(error: &Error) -> serde_json::Value {
     let mut value = serde_json::to_value(error).unwrap_or(serde_json::Value::Null);
     if let serde_json::Value::Object(fields) = &mut value {
         fields.insert("ok".into(), serde_json::Value::Bool(false));
+        if let Some(quoted) = &error.quoted {
+            let quoted = untrusted::metadata([("error", quoted.as_str().into())]);
+            fields.insert(untrusted::KEY.into(), quoted);
+        }
     }
     value
 }

@@ -33,6 +33,22 @@ pub struct ChildRun<'a> {
     pub limit: Option<Duration>,
 }
 
+/// When a run that goes on by itself counts as open.
+pub struct Open<'a> {
+    /// Whether the run has begun.
+    pub ready: &'a dyn Fn() -> bool,
+    /// How long the run may take to begin.
+    pub within: Duration,
+    /// How long the run must go on after that.
+    pub more: Duration,
+}
+
+/// Stops `child`.
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// How a run ended.
 pub struct Ended {
     /// Everything that the run printed.
@@ -52,25 +68,41 @@ impl ChildRun<'_> {
     }
 
     /// Runs this program and leaves it open. The answer is `None` once
-    /// `ready` says that the run has begun and it goes on for `more`. A run
-    /// that ends before that is answered as [`ChildRun::wait`] does.
+    /// `open.ready` says that the run has begun and it goes on for
+    /// `open.more`. A run that ends before that is answered as
+    /// [`ChildRun::wait`] does. A run that does not begin within
+    /// `open.within` is stopped.
     pub fn leave_open(
         &self,
         waiting: &mut dyn FnMut(),
-        ready: &dyn Fn() -> bool,
-        more: Duration,
+        open: &Open,
     ) -> Result<Option<Ended>, String> {
         let program = std::env::current_exe().map_err(|error| error.to_string())?;
-        let mut child = self.start(&program)?;
+        self.leave_open_for(&program, waiting, open)
+    }
+
+    /// The same as [`ChildRun::leave_open`] for the program `program`.
+    pub fn leave_open_for(
+        &self,
+        program: &Path,
+        waiting: &mut dyn FnMut(),
+        open: &Open,
+    ) -> Result<Option<Ended>, String> {
+        let mut child = self.start(program)?;
+        let started = Instant::now();
         let mut since = None;
         loop {
             if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                 return self.ended(Some(status), None).map(Some);
             }
-            if since.is_none() && ready() {
+            if since.is_none() && (open.ready)() {
                 since = Some(Instant::now());
             }
-            if since.is_some_and(|since| since.elapsed() > more) {
+            if since.is_none() && started.elapsed() > open.within {
+                stop(&mut child);
+                return self.ended(None, Some(open.within)).map(Some);
+            }
+            if since.is_some_and(|since| since.elapsed() > open.more) {
                 // The system keeps an ended process until somebody asks how it
                 // ended.
                 std::thread::spawn(move || child.wait());
@@ -122,8 +154,7 @@ impl ChildRun<'_> {
                 break (Some(status), None);
             }
             if let Some(limit) = self.limit.filter(|limit| started.elapsed() > *limit) {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 break (None, Some(limit));
             }
             waiting();
@@ -139,7 +170,8 @@ impl ChildRun<'_> {
         let log = String::from_utf8_lossy(&bytes).into_owned();
         let failure = match (status, late) {
             (_, Some(limit)) => Some(format!(
-                "The game did not end after {} seconds, so kjk stopped it.",
+                "The game did not {} after {} seconds, so kjk stopped it.",
+                if self.limit.is_some() { "end" } else { "begin" },
                 limit.as_secs()
             )),
             (Some(status), _) if !status.success() => {

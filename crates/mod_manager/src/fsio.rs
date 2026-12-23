@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,68 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(path);
     }
     written
+}
+
+/// A folder for files that kjk writes later. kjk follows the links in the
+/// folder's path once, when it makes this value. After that it refuses a link
+/// in the place of a folder, and it replaces a link in the place of a file. So
+/// a link that somebody makes in the meantime does not lead a file to another
+/// place.
+#[derive(Clone, Debug)]
+pub struct WriteFolder(PathBuf);
+
+impl WriteFolder {
+    /// The folder `path`, which can be a new one.
+    pub fn at(path: &Path) -> io::Result<WriteFolder> {
+        let found = agent_guard::resolved(path).map_err(io::Error::other)?;
+        Ok(WriteFolder(found))
+    }
+
+    /// The folder without links in its path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Makes the folder and every folder above it that is not there.
+    pub fn make(&self) -> io::Result<()> {
+        make_folders(&self.0)
+    }
+
+    /// Writes `bytes` to the file `file` in the folder, which can name folders
+    /// in it, with [`write_atomic`].
+    pub fn write(&self, file: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
+        let file = file.as_ref();
+        let inside = |part| matches!(part, Component::Normal(_));
+        if file.as_os_str().is_empty() || !file.components().all(inside) {
+            let why = format!("{} is not the name of a file in the folder", file.display());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        let whole = self.0.join(file);
+        make_folders(whole.parent().unwrap_or(&self.0))?;
+        write_atomic(&whole, bytes)
+    }
+}
+
+/// Makes `folder` and the folders above it that are not there. A link in the
+/// place of one of them is an error.
+fn make_folders(folder: &Path) -> io::Result<()> {
+    let mut all: Vec<&Path> = folder.ancestors().collect();
+    all.reverse();
+    for one in all {
+        let wrong = |what: &str| io::Error::other(format!("{} is {what}", one.display()));
+        match one.symlink_metadata() {
+            Ok(found) if found.is_symlink() => return Err(wrong("a symbolic link")),
+            Ok(found) if !found.is_dir() => return Err(wrong("not a folder")),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::create_dir(one) {
+                // Another program made the folder in the meantime.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => made?,
+            },
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Writes `value` as pretty JSON with [`write_atomic`].

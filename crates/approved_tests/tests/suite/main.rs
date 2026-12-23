@@ -23,6 +23,8 @@ mod mod_manager_m5_models;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_preview;
 #[cfg(feature = "rig")]
+mod mod_manager_m5_safety;
+#[cfg(feature = "rig")]
 mod mod_manager_m5_templates;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_tools;

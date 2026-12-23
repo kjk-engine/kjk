@@ -38,8 +38,8 @@ use crate::making::{self, Call, Made, Maker, Making};
 use crate::scan::Checks;
 use crate::serve::{self, Out};
 use crate::{
-    Error, ModCommand, Result, error_json, explain, ok_json, pending, projects, query, store, text,
-    untrusted,
+    Error, ModCommand, Result, ai_error_json, explain, ok_json, pending, projects, query, store,
+    text, untrusted,
 };
 
 /// The current MCP version, which needs no handshake.
@@ -562,7 +562,7 @@ fn tool_result(era: Era, answer: Result<Made>) -> Value {
         Ok(made) => (ok_json(made.answer), made.pictures, false),
         Err(mut error) => {
             error.hint = error.tool_hint.take().or(error.hint);
-            (error_json(&error), Vec::new(), true)
+            (ai_error_json(&error), Vec::new(), true)
         }
     };
     let text = json!({ "type": "text", "text": value.to_string() });
@@ -741,7 +741,10 @@ impl Tool {
         if self.targets {
             all.extend(TARGET);
         }
-        if !matches!(self.does, Does::Read(_) | Does::Make(_)) {
+        if matches!(
+            self.does,
+            Does::Change(_) | Does::Lines { .. } | Does::Make(Making::New)
+        ) {
             all.extend(CHANGE);
         }
         all

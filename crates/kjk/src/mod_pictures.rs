@@ -6,7 +6,9 @@ use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
+use mod_manager::fsio::write_atomic;
 use mod_manager::making::{Image, PICTURE_BYTES};
+use mod_manager::projects::Project;
 use mod_manager::{Error, Result, Service, trials};
 
 use crate::mod_making::Found;
@@ -70,14 +72,13 @@ pub fn for_answer(pictures: &[Picture]) -> Result<Vec<Image>> {
 /// Keeps a small copy of `picture` for the launcher, when the mod `found` is
 /// in My mods. A trial does not fail when kjk cannot write the copy.
 pub fn keep_cover(service: &Service, found: &Found, picture: Option<&String>) {
-    let own = service.paths.projects.canonicalize().ok();
-    let folder = found.dir.canonicalize().ok();
-    let in_my_mods = own.is_some_and(|own| folder.is_some_and(|dir| dir.parent() == Some(&own)));
+    let in_my_mods = Project::folder(&service.paths, &found.dir).is_some();
     let Some(picture) = picture.filter(|_| in_my_mods) else {
         return;
     };
     let cover = trials::cover(&service.paths, &found.manifest.id);
-    if let (Ok(bytes), Some(covers)) = (jpeg(Path::new(picture), COVER), cover.parent()) {
-        let _ = std::fs::create_dir_all(covers).and_then(|()| std::fs::write(&cover, bytes));
+    if let Ok(bytes) = jpeg(Path::new(picture), COVER) {
+        // The launcher can read the picture at any time.
+        let _ = write_atomic(&cover, &bytes);
     }
 }

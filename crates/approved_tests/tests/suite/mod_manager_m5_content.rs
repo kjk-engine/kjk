@@ -11,7 +11,8 @@ use fmt_odyssey::mdl::Model;
 use fmt_odyssey::mdl_write::GameTarget;
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::{ResType, rim};
-use kjk::cli_mod::{OutputFormat, exec_check_among};
+use kjk::cli_mod::{Among, OutputFormat, exec_check_among, exec_check_with_discovery};
+use kjk::cli_mod_wasm::never;
 use kjk::model_numbers::{self, Owner, Taken};
 use kjk_game::weapons::kotor_blades;
 use mod_manager::Paths;
@@ -255,7 +256,11 @@ pub(crate) fn warnings(
     discovery: &Discovery,
     paths: Option<&Paths>,
 ) -> (Vec<String>, bool) {
-    let check = |strict| exec_check_among(path, OutputFormat::Json, strict, discovery, paths);
+    let among = Among {
+        paths,
+        may_build: &never,
+    };
+    let check = |strict| exec_check_among(path, OutputFormat::Json, strict, discovery, &among);
     let (code, text) = check(false);
     let json: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));
     assert_eq!(code, ExitCode::SUCCESS, "{text}");
@@ -641,7 +646,7 @@ fn a_mod_that_does_not_run_alone_is_not_checked_alone() {
         let items = files.get_mut("records/items.rec.toml").expect("the items");
         *items = ITEMS.replace("BaseItem = 1", "BaseItem = 77").into_bytes();
         write_mod(&temp.0, &files);
-        let (_, text) = exec_check_among(&temp.0, OutputFormat::Json, true, discovery, None);
+        let (_, text) = exec_check_with_discovery(&temp.0, OutputFormat::Json, true, discovery);
         let json: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));
         let skipped = json["skipped_checks"].to_string();
         assert_eq!(

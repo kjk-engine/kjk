@@ -1,7 +1,7 @@
 //! Tests for milestone M5 of the mod manager: the pictures of
 //! `kjk mod preview`, and the folders and the second process that it uses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,7 +13,8 @@ use kjk::mod_scene::{self, Job, Preview, Shown, camera};
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
 use mod_manager::access::{self, Change, Mode};
-use mod_manager::{Caller, ErrorCode, trials};
+use mod_manager::trials::{self, Earlier, RunFolder};
+use mod_manager::{Caller, ErrorCode};
 use vfs::profile::{LayerKind, Profile};
 
 use crate::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
@@ -381,26 +382,87 @@ fn a_texture_of_clothes_is_on_a_whole_character() {
     }
 }
 
-/// kjk keeps the pictures of the last 20 runs and removes older ones. The
-/// folder of the test games stays.
+const DAY: u64 = 24 * 60 * 60 * 1_000_000;
+
+/// kjk keeps the newest run of each mod, and the runs of the last seven days
+/// while all runs together have at most 1 GB.
+#[test]
+fn the_pictures_of_a_week_stay() {
+    const MB: u64 = 1 << 20;
+    let now = 100 * DAY;
+    // The runs, each with the mod's name, its age in hours and its size in MB,
+    // and whether kjk keeps it.
+    type Case<'a> = &'a [(&'a str, u64, u64, bool)];
+    let cases: [Case; 5] = [
+        &[("a", 0, 1, true), ("a", 5, 1, true), ("a", 167, 1, true)],
+        &[("a", 0, 1, true), ("a", 169, 1, false)],
+        // The newest run of a mod stays, whatever its age and size are.
+        &[
+            ("a", 0, 1, true),
+            ("b", 900, 2000, true),
+            ("b", 901, 1, false),
+        ],
+        // The oldest runs go first when there is no room for all.
+        &[
+            ("a", 0, 400, true),
+            ("a", 1, 400, true),
+            ("b", 2, 200, true),
+            ("a", 3, 100, false),
+            ("a", 4, 1, false),
+        ],
+        &[("a", 0, 1024, true), ("a", 1, 1, false), ("b", 30, 0, true)],
+    ];
+    for case in cases {
+        let run = |(n, (id, hours, size, _)): (usize, &(&str, u64, u64, bool))| Earlier {
+            path: n.to_string().into(),
+            id: id.to_string(),
+            began: now - hours * DAY / 24,
+            bytes: size * MB,
+        };
+        let kept = trials::kept(case.iter().enumerate().map(run).collect(), now);
+        for (n, (.., want)) in case.iter().enumerate() {
+            let is_kept = kept.iter().any(|run| run.path == Path::new(&n.to_string()));
+            assert_eq!(is_kept, *want, "run {n} of {case:?}");
+        }
+    }
+}
+
+/// Every run has a folder of its own. A new run removes the folders of old
+/// ones. It leaves the folder of a run that is still going, and the folder of
+/// the test games.
 #[test]
 fn old_pictures_go_away_by_themselves() {
     let kjk = kjk("trials");
+    let trials = kjk.paths().trials();
     let settings = trials::home(kjk.paths()).join("settings.json");
-    fs::create_dir_all(settings.parent().expect("a folder")).expect("makes the folder");
-    fs::write(&settings, "{}").expect("writes the settings");
-    let made: Vec<PathBuf> = (0..trials::KEPT + 3)
-        .map(|_| {
-            let folder = trials::new_folder(kjk.paths(), "ours").expect("makes a folder");
-            fs::write(folder.join("a.png"), "a picture").expect("writes a picture");
-            std::thread::sleep(Duration::from_millis(1));
-            folder
-        })
-        .collect();
-    let (old, new) = made.split_at(3);
-    assert!(old.iter().all(|folder| !folder.exists()));
-    assert!(new.iter().all(|folder| folder.join("a.png").is_file()));
-    assert!(settings.is_file());
+    let old = |days: u64, id: &str| {
+        let folder = trials.join(format!(
+            "{}-{id}",
+            mod_manager::fsio::now_micros() - days * DAY
+        ));
+        write_files(&folder, &[("a.png", b"a picture")]);
+        folder
+    };
+    write_files(&trials::home(kjk.paths()), &[("settings.json", b"{}")]);
+    let [going, ended, yesterday] = [old(30, "ours"), old(20, "ours"), old(1, "ours")];
+    let only = old(40, "other");
+    let mark = trials::in_use(&going).expect("marks the folder");
+
+    let made: Vec<RunFolder> = std::thread::scope(|scope| {
+        let start = |_| scope.spawn(|| trials::new_folder(kjk.paths(), "ours"));
+        let started: Vec<_> = (0..16).map(start).collect();
+        let made = started.into_iter().map(|run| run.join().expect("a run"));
+        made.collect::<mod_manager::Result<_>>().expect("folders")
+    });
+    let folders: BTreeSet<&Path> = made.iter().map(|folder| &**folder).collect();
+    assert_eq!(folders.len(), made.len());
+    assert!(folders.iter().all(|folder| folder.is_dir()));
+    let there = || [&going, &ended, &yesterday, &only, &settings].map(|path| path.exists());
+    assert_eq!(there(), [true, false, true, true, true]);
+
+    drop(mark);
+    trials::new_folder(kjk.paths(), "ours").expect("a folder");
+    assert_eq!(there(), [false, false, true, true, true]);
 }
 
 /// The mod's `mod.toml` with `more` at its end.
@@ -450,7 +512,7 @@ fn a_preview_follows_the_limits_of_the_player() {
 
     let out = |to: &Path, caller| {
         let made = out_folder(&kjk.service, to, &who("Claude", caller));
-        made.map(|folder| folder.is_dir())
+        made.map(|folder| folder.path().is_dir())
             .map_err(|error| error.code)
     };
     let (outside, inside) = (kjk.temp.0.join("pictures"), own.join("pictures"));
@@ -529,7 +591,7 @@ fn a_test_game_has_the_right_mods() {
 #[cfg(unix)]
 #[test]
 fn a_second_process_that_hangs_is_stopped() {
-    use kjk::child_run::ChildRun;
+    use kjk::child_run::{ChildRun, Open};
     let temp = Temp::new("child-run");
     let home = temp.0.join("home");
     let limited = |script: &str, limit| {
@@ -567,4 +629,35 @@ fn a_second_process_that_hangs_is_stopped() {
     assert!(failure.contains("did not end after 1 seconds"), "{failure}");
     assert_eq!(ended.log, "before\n");
     assert!(waited > 3 && started.elapsed() < Duration::from_secs(30));
+
+    // A game that a person plays goes on, but it has to begin in time.
+    let opened = |script: &str| {
+        let plan = temp.0.join("plan.json");
+        let _ = fs::remove_file(&plan);
+        let run = ChildRun {
+            args: vec!["-c".into(), script.into()],
+            folder: &temp.0,
+            home: &home,
+            settings: temp.0.join("own.json"),
+            limit: None,
+        };
+        let open = Open {
+            ready: &|| plan.is_file(),
+            within: Duration::from_secs(2),
+            more: Duration::from_millis(300),
+        };
+        run.leave_open_for(Path::new("/bin/sh"), &mut || {}, &open)
+            .expect("starts the program")
+    };
+    let started = std::time::Instant::now();
+    let hangs = opened("exec sleep 60").expect("kjk stops the game");
+    let failure = hangs.failure.expect("an error");
+    assert!(
+        failure.contains("did not begin after 2 seconds"),
+        "{failure}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(opened("echo {} > plan.json; exec sleep 5").is_none());
+    let closed = opened("echo {} > plan.json").expect("the game closed");
+    assert_eq!(closed.failure, None);
 }

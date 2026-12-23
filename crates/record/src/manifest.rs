@@ -1983,6 +1983,36 @@ impl ModManifest {
 /// bytes, an ID and a prefix such as `wasm/` fit in both.
 pub const MOST_MOD_ID_BYTES: usize = 64;
 
+/// The longest version of a mod, in bytes.
+pub const MOST_VERSION_BYTES: usize = 32;
+
+/// Refuses a version that kjk does not put into a file name or into an answer
+/// to an AI. A version has letters, digits, `.`, `-`, `+` and `_`, no `..`,
+/// and at most `MOST_VERSION_BYTES` bytes. A profile still loads a mod with
+/// another version, because older mods have such versions.
+pub fn validate_mod_version(version: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_');
+    if version.is_empty()
+        || version.len() > MOST_VERSION_BYTES
+        || version.contains("..")
+        || !version.bytes().all(allowed)
+    {
+        return Err(format!(
+            "mod.toml `[mod].version` is {version:?}. A version may have letters, digits, `.`, `-`, `+` and `_`, at most {MOST_VERSION_BYTES} of them, and no `..`. An example is \"1.0.0\""
+        ));
+    }
+    Ok(())
+}
+
+/// The name of the package of the mod `manifest`, such as
+/// `my-mod-1.0.0.kjkmod`. The ID and the version are checked first, so the
+/// name is always the name of one file and never a path.
+pub fn package_name(manifest: &ModManifest) -> Result<String, String> {
+    validate_mod_version(&manifest.version)?;
+    let id = validate_mod_id(&manifest.id)?;
+    Ok(format!("{id}-{}.kjkmod", manifest.version))
+}
+
 /// Validates and lowercases a mod identifier (`[a-z0-9._-]`, at most
 /// `MOST_MOD_ID_BYTES` bytes).
 pub fn validate_mod_id(raw: &str) -> Result<String, String> {

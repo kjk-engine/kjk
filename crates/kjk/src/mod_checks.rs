@@ -1,7 +1,7 @@
 //! What `kjk mod check` says about a mod's own content.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use asset_odyssey::creature::{self, Tables};
@@ -96,6 +96,44 @@ pub struct Checked<'a> {
     pub index: Option<&'a DirIndex>,
     /// The mod's records, each with the mod's ID.
     pub patches: &'a [(String, RecordPatch)],
+}
+
+/// A mod that kjk opened together with the game and the other mods of a
+/// profile.
+pub struct Opened {
+    manifest: ModManifest,
+    dir: PathBuf,
+    index: Option<DirIndex>,
+    patches: Vec<(String, RecordPatch)>,
+    pub install: Arc<Install>,
+}
+
+impl Opened {
+    /// Opens the mod in `dir`, which is one of the mods of `profile`.
+    pub fn open(
+        dir: &Path,
+        profile: &LoadedProfile,
+        discovery: &Discovery,
+    ) -> Result<Opened, String> {
+        let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
+        let mut indices = assets_checked(&[(&manifest, dir)], &mut Vec::new())?;
+        Ok(Opened {
+            index: indices.pop().flatten(),
+            patches: patches_of(&manifest, dir)?,
+            install: installs::open_with_profile(discovery, manifest.game, profile, None)?,
+            dir: dir.to_path_buf(),
+            manifest,
+        })
+    }
+
+    pub fn checked(&self) -> Checked<'_> {
+        Checked {
+            manifest: &self.manifest,
+            dir: &self.dir,
+            index: self.index.as_ref(),
+            patches: &self.patches,
+        }
+    }
 }
 
 /// A template of a mod, such as an item, from a record or a file.

@@ -21,6 +21,8 @@ use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
+use crate::cli_manager;
+use crate::mod_reports::{self, CHECK_TEXT, WORK_TEXT};
 use crate::mod_templates::{self, NewMod};
 
 pub use crate::mod_templates::ModTemplate;
@@ -56,6 +58,13 @@ pub enum ModCommand {
         /// Leave the profile as it is.
         #[arg(long)]
         no_add: bool,
+        /// Refuse the command when the mods changed after this revision, which
+        /// is the rev of an earlier answer.
+        #[arg(long, value_name = "REV")]
+        expect_rev: Option<u64>,
+        /// Print what the command would do, and make nothing.
+        #[arg(long)]
+        dry_run: bool,
         /// Print one JSON object.
         #[arg(long)]
         json: bool,
@@ -329,13 +338,13 @@ pub enum ModCommand {
         json: bool,
     },
     #[command(flatten)]
-    Manage(crate::cli_manager::ManageCommand),
+    Manage(cli_manager::ManageCommand),
 }
 
 /// Runs a `kjk mod` command. `profile` is the global `--profile` flag.
 pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     let (code, is_json, output) = match cmd {
-        ModCommand::Manage(cmd) => return crate::cli_manager::run(cmd, profile),
+        ModCommand::Manage(cmd) => return cli_manager::run(cmd, profile),
         ModCommand::New {
             dir,
             template,
@@ -343,6 +352,8 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             id,
             name,
             no_add,
+            expect_rev,
+            dry_run,
             json,
             actor,
         } => {
@@ -354,8 +365,10 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 name,
                 add: !no_add,
                 profile: None,
+                expect_rev,
+                dry_run,
             };
-            return crate::cli_manager::new_mod(wish, actor, json, profile);
+            return cli_manager::new_mod(wish, actor, json, profile);
         }
         ModCommand::Preview {
             dir,
@@ -375,7 +388,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 in_profile,
                 out,
             };
-            return crate::cli_manager::preview(&wish, actor, json);
+            return cli_manager::preview(&wish, actor, json);
         }
         ModCommand::Try {
             dir,
@@ -412,7 +425,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 },
                 out,
             };
-            return crate::cli_manager::try_mod(&wish, actor, json);
+            return cli_manager::try_mod(&wish, actor, json);
         }
         ModCommand::Check {
             path,
@@ -421,11 +434,16 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             strict,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
-            let path = crate::cli_manager::check_target(&path);
-            let paths = crate::cli_manager::kjk_paths().ok();
+            let path = cli_manager::check_target(&path);
+            let paths = cli_manager::kjk_paths().ok();
             let discovery = kjk_game::discover();
-            let (code, text) =
-                exec_check_among(&path, effective, strict, &discovery, paths.as_ref());
+            let may_build = cli_manager::may_build(paths.as_ref());
+            let among = Among {
+                paths: paths.as_ref(),
+                may_build: &may_build,
+            };
+            let (code, text) = exec_check_among(&path, effective, strict, &discovery, &among);
+            let text = cli_manager::report(None, &path, (&text, effective), &CHECK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Build {
@@ -435,13 +453,14 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             actor,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
-            let dir = match crate::cli_manager::work_paths(actor, &dir, None) {
+            let dir = match cli_manager::work_paths(actor.clone(), &dir, None) {
                 Ok((dir, _)) => dir,
                 Err(error) => {
-                    return crate::cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_build(&dir, effective);
+            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Bench {
@@ -503,11 +522,11 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             actor,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
-            let paths = crate::cli_manager::work_paths(actor, &dir, Some(out.as_deref()));
+            let paths = cli_manager::work_paths(actor.clone(), &dir, Some(out.as_deref()));
             let (dir, out) = match paths {
                 Ok(paths) => paths,
                 Err(error) => {
-                    return crate::cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_pack(
@@ -517,6 +536,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 key.as_deref(),
                 effective,
             );
+            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Sign {
@@ -597,17 +617,30 @@ pub fn exec_check_with_discovery(
     strict: bool,
     discovery: &vfs::Discovery,
 ) -> (ExitCode, String) {
-    exec_check_among(path, format, strict, discovery, None)
+    let among = Among {
+        paths: None,
+        may_build: &crate::cli_mod_wasm::always,
+    };
+    exec_check_among(path, format, strict, discovery, &among)
 }
 
-/// Like [`exec_check_with_discovery`], and it also looks for mods in the mod
-/// manager's folders `paths` that get in the way of the mod.
+/// What else a check looks at, and what it may do.
+pub struct Among<'a> {
+    /// The mod manager's folders, whose other mods can get in the way of the
+    /// mod.
+    pub paths: Option<&'a mod_manager::Paths>,
+    /// Whether the check may build the Rust crate of a mod whose module is not
+    /// there.
+    pub may_build: crate::cli_mod_wasm::MayBuild<'a>,
+}
+
+/// Like [`exec_check_with_discovery`], with what `among` says.
 pub fn exec_check_among(
     path: &Path,
     format: OutputFormat,
     strict: bool,
     discovery: &vfs::Discovery,
-    paths: Option<&mod_manager::Paths>,
+    among: &Among,
 ) -> (ExitCode, String) {
     if !path.exists() {
         return check_error(
@@ -632,9 +665,9 @@ pub fn exec_check_among(
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict, discovery, paths)
+        check_single_mod(path, mod_dir, format, strict, discovery, among)
     } else {
-        check_profile(path, format, strict, discovery)
+        check_profile(path, format, strict, discovery, among.may_build)
     }
 }
 
@@ -644,7 +677,7 @@ fn check_single_mod(
     format: OutputFormat,
     strict: bool,
     discovery: &vfs::Discovery,
-    paths: Option<&mod_manager::Paths>,
+    among: &Among,
 ) -> (ExitCode, String) {
     let manifest_path = mod_dir.join("mod.toml");
     let manifest = match ModManifest::from_file(&manifest_path) {
@@ -739,12 +772,14 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &book) {
+    let may_build = among.may_build;
+    let hooks = crate::cli_mod_wasm::mods_checked(&mods, &book, may_build, &mut warnings);
+    let wasm_hooks = match hooks {
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
     let view_wasm_modules =
-        match crate::cli_mod_wasm::view_mods_checked(&mods, false, &mut warnings) {
+        match crate::cli_mod_wasm::view_mods_checked(&mods, false, may_build, &mut warnings) {
             Ok(modules) => modules,
             Err(err) => return check_error(display_path, "mod", format, &err),
         };
@@ -790,7 +825,8 @@ fn check_single_mod(
         index: indices[0].as_ref(),
         patches: &all_patches,
     };
-    let taken = || crate::model_numbers::Taken::read(discovery, paths, manifest.game, &manifest.id);
+    let taken =
+        || crate::model_numbers::Taken::read(discovery, among.paths, manifest.game, &manifest.id);
     let not_checked =
         crate::mod_checks::content_checked(&checked, discovery, &taken, &mut warnings);
 
@@ -856,7 +892,9 @@ fn check_single_mod(
     }
     skipped_checks.extend(not_checked.map(str::to_string));
 
-    let ok = !strict || warnings.is_empty();
+    let mut errors = crate::cli_mod_wasm::missing(&mods, may_build);
+    errors.extend(record::validate_mod_version(&manifest.version).err());
+    let ok = errors.is_empty() && (!strict || warnings.is_empty());
     let code = if ok {
         ExitCode::SUCCESS
     } else {
@@ -882,7 +920,7 @@ fn check_single_mod(
         .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": if ok { "ok" } else { "error" },
             "kind": "mod",
             "path": display_path.to_string_lossy(),
@@ -910,7 +948,8 @@ fn check_single_mod(
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
-        })
+            "error": error_of(&errors),
+        }))
         .to_string(),
         OutputFormat::Text => format!(
             "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
@@ -940,7 +979,9 @@ fn check_single_mod(
         return (code, out);
     }
     let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
-    let more = found.into_iter().chain(not_checked.map(str::to_string));
+    let more = (error_of(&errors).into_iter())
+        .chain(found)
+        .chain(not_checked.map(str::to_string));
     let lines: Vec<String> = std::iter::once(out).chain(more).collect();
     (code, lines.join("\n"))
 }
@@ -954,6 +995,11 @@ fn spells_label(record: &RecordId) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The errors `errors` of a check that went on to its end, as one text.
+fn error_of(errors: &[String]) -> Option<String> {
+    (!errors.is_empty()).then(|| errors.join("\n"))
 }
 
 /// One line for each warning, for the text output.
@@ -1106,6 +1152,7 @@ fn check_profile(
     format: OutputFormat,
     strict: bool,
     discovery: &vfs::Discovery,
+    may_build: crate::cli_mod_wasm::MayBuild,
 ) -> (ExitCode, String) {
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
@@ -1225,12 +1272,13 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &loaded.rules) {
+    let hooks = crate::cli_mod_wasm::mods_checked(&mods, &loaded.rules, may_build, &mut warnings);
+    let wasm_hooks = match hooks {
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    let view_wasm_modules = match crate::cli_mod_wasm::view_mods_checked(&mods, true, &mut warnings)
-    {
+    let view = crate::cli_mod_wasm::view_mods_checked(&mods, true, may_build, &mut warnings);
+    let view_wasm_modules = match view {
         Ok(modules) => modules,
         Err(err) => return check_error(path, "profile", format, &err),
     };
@@ -1293,7 +1341,8 @@ fn check_profile(
         skipped_checks.push(line);
     }
 
-    let ok = !strict || (conflicts.is_empty() && warnings.is_empty());
+    let missing = crate::cli_mod_wasm::missing(&mods, may_build);
+    let ok = missing.is_empty() && (!strict || (conflicts.is_empty() && warnings.is_empty()));
     let code = if ok {
         ExitCode::SUCCESS
     } else {
@@ -1312,7 +1361,7 @@ fn check_profile(
         .said(loaded.profile.game)
         .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": if ok { "ok" } else { "error" },
             "kind": "profile",
             "path": path.to_string_lossy(),
@@ -1337,8 +1386,9 @@ fn check_profile(
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
+            "error": error_of(&missing),
             "edition": format!("{:016x}", loaded.rules.edition()),
-        })
+        }))
         .to_string(),
         OutputFormat::Text => format!(
             "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
@@ -1367,6 +1417,9 @@ fn check_profile(
         if !level_changes.is_empty() {
             let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
             out = format!("{out}\n{}", lines.join("\n"));
+        }
+        if let Some(error) = error_of(&missing) {
+            out = format!("{out}\n{error}");
         }
         if !warnings.is_empty() {
             out = format!("{out}\n{}", warning_lines(&warnings));
@@ -2397,12 +2450,12 @@ pub fn exec_legacy_parity(
 
 fn check_error(path: &Path, kind: &str, format: OutputFormat, err: &str) -> (ExitCode, String) {
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": "error",
             "kind": kind,
             "path": path.to_string_lossy(),
             "error": err,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => err.to_string(),
     };

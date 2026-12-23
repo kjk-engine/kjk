@@ -2,6 +2,7 @@
 //! verification commands (`keygen`, `pack`, `sign`, `verify`, `test`) with
 //! structured `KJK-*` diagnostic codes and fix hints.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,6 +10,8 @@ use std::sync::Arc;
 
 use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
 use mod_assets::Converted;
+use mod_manager::ErrorCode;
+use mod_manager::fsio::WriteFolder;
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
@@ -37,6 +40,9 @@ impl From<PackCompression> for Compression {
     }
 }
 
+/// The error of a command, with the code `code` in `diagnostics`. The fields
+/// `error_code`, `message` and `hint` are those of every other `kjk mod`
+/// command.
 fn diag_error(
     format: OutputFormat,
     code: &str,
@@ -44,10 +50,19 @@ fn diag_error(
     hint: &str,
 ) -> (ExitCode, String) {
     let message = message.as_ref();
+    let general = match code {
+        "KJK-P001" => ErrorCode::Io,
+        "KJK-P002" => ErrorCode::BadRequest,
+        _ => ErrorCode::ModInvalid,
+    };
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": false,
             "status": "error",
+            "error_code": general.as_str(),
+            "message": message,
+            "hint": hint,
             "diagnostics": [{
                 "code": code,
                 "severity": "error",
@@ -86,6 +101,7 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "key_file": out_path.display().to_string(),
             "public_key": pubkey,
@@ -100,9 +116,22 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
 }
 
 /// The file of `kjk mod pack` without `--out`, beside the mod's folder `dir`.
-pub(crate) fn default_package(manifest: &record::ModManifest, dir: &Path) -> PathBuf {
+/// Its name has only text that kjk checked.
+pub(crate) fn default_package(
+    manifest: &record::ModManifest,
+    dir: &Path,
+) -> Result<PathBuf, String> {
     let parent = dir.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!("{}-{}.kjkmod", manifest.id, manifest.version))
+    Ok(parent.join(record::package_name(manifest)?))
+}
+
+/// The folder and the name of the package `target`.
+fn package_place(target: &Path) -> Result<(WriteFolder, &OsStr), String> {
+    let name = (target.file_name()).ok_or("the path of the package has no file name")?;
+    let parent = (target.parent()).filter(|parent| !parent.as_os_str().is_empty());
+    let folder = WriteFolder::at(parent.unwrap_or(Path::new(".")))
+        .map_err(|error| format!("the package's folder: {error}"))?;
+    Ok((folder, name))
 }
 
 /// Packs a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (`kjk mod pack`),
@@ -141,6 +170,23 @@ pub fn exec_pack_with_discovery(
             );
         }
     };
+    let default = match default_package(&manifest, dir) {
+        Ok(default) => default,
+        Err(err) => {
+            let hint = "Correct the version in mod.toml before packing.";
+            return diag_error(format, "KJK-M001", err, hint);
+        }
+    };
+    let target = out_path.map_or(default, Path::to_path_buf);
+    // The conversion of the models takes time. The package goes to the folder
+    // that the path means now.
+    let (folder, name) = match package_place(&target) {
+        Ok(place) => place,
+        Err(err) => {
+            let hint = "Name a file in a folder that kjk can write to.";
+            return diag_error(format, "KJK-P001", err, hint);
+        }
+    };
     if let Err(err) = record::check_level_files(&manifest, &ModSource::Dir(dir.to_path_buf())) {
         return diag_error(
             format,
@@ -175,6 +221,15 @@ pub fn exec_pack_with_discovery(
     if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
         return diag_error(format, code, err, hint);
     }
+    // The package gets the modules that are there. Packing runs no code of
+    // the mod.
+    let outdated = match crate::cli_mod_wasm::ready(&manifest, dir) {
+        Ok(outdated) => outdated,
+        Err(err) => {
+            let hint = "Build the mod's modules with `kjk mod build <mod>` before packing.";
+            return diag_error(format, "KJK-W001", err, hint);
+        }
+    };
     if matches!(format, OutputFormat::Text) {
         eprintln!("{}", pack_limits_text());
     }
@@ -232,19 +287,7 @@ pub fn exec_pack_with_discovery(
             );
         }
     };
-    let target = out_path.map_or_else(|| default_package(&manifest, dir), Path::to_path_buf);
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        return diag_error(
-            format,
-            "KJK-P001",
-            format!("creating {}: {err}", parent.display()),
-            "Ensure the output parent directory is writable.",
-        );
-    }
-    if let Err(err) = fs::write(&target, &bytes) {
+    if let Err(err) = folder.write(name, &bytes) {
         return diag_error(
             format,
             "KJK-P001",
@@ -261,10 +304,12 @@ pub fn exec_pack_with_discovery(
         None,
     )
     .is_sim_affecting();
-    let warnings = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
+    let sync = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
+    let warnings: Vec<String> = outdated.into_iter().chain(sync).collect();
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "mod_id": manifest.id,
             "version": manifest.version,
@@ -401,6 +446,7 @@ pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "mod_id": manifest.id,
             "converted": names,
@@ -598,6 +644,7 @@ pub fn exec_sign(
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "output": target.display().to_string(),
             "mod_digest": digest,
@@ -736,6 +783,7 @@ pub fn exec_verify(
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
+            "ok": true,
             "status": "ok",
             "mod_id": manifest.id,
             "version": manifest.version,
@@ -802,7 +850,8 @@ pub fn exec_test(
         {
             Ok(exports) => checks.push(json!({
                 "check": "wasm_stateless_sandbox",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "exports": exports,
             })),
             Err(err) => failures.push(json!({
@@ -823,7 +872,8 @@ pub fn exec_test(
         {
             Ok(()) => checks.push(json!({
                 "check": "view_wasm_sandbox",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
             })),
             Err(err) => failures.push(json!({
                 "code": "KJK-W002",
@@ -849,7 +899,8 @@ pub fn exec_test(
         match (step_world(), step_world()) {
             (Ok(a), Ok(b)) if a == b => checks.push(json!({
                 "check": "determinism",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "ticks": 60,
                 "hash": a.0.to_string(),
                 "authority_hash": a.1.to_string(),
@@ -895,7 +946,8 @@ pub fn exec_test(
         match run_rollback() {
             Ok(true) => checks.push(json!({
                 "check": "rollback_rewind",
-                "status": "ok",
+                "ok": true,
+            "status": "ok",
                 "rewind_ticks": 20,
             })),
             Ok(false) => failures.push(json!({

@@ -18,6 +18,7 @@ use vfs::Game;
 use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Target};
 use crate::mcp::call_hint;
+use crate::projects::Project;
 use crate::store::{Revision, State};
 use crate::{Error, ErrorCode, Paths, Result, fsio, live, untrusted};
 
@@ -240,6 +241,9 @@ pub struct View {
     pub decided_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
+    /// What stays when the player rejects the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
     /// The summary and the commands name archive files, install options
     /// and file names from mods. The saves have names that the game or an
     /// import wrote.
@@ -251,6 +255,7 @@ impl View {
         let status = status(paths, &plan, rev, now);
         let newest_save = plan.saves.as_ref().map(|saves| saves.newest_name.clone());
         View {
+            note: adds_my_mod(paths, &plan.commands).then_some(FOLDER_STAYS),
             untrusted_metadata: untrusted::metadata([
                 ("summary", plan.summary.clone().into()),
                 ("commands", untrusted::json(&plan.commands)),
@@ -274,6 +279,17 @@ impl View {
             rev: plan.rev,
         }
     }
+}
+
+/// What a plan that adds a mod in My mods says about the mod's folder.
+pub const FOLDER_STAYS: &str = "The folder of the mod is in My mods already. The plan is only about the profile, so the folder stays when the player rejects the plan.";
+
+/// Whether one of `commands` adds a mod in My mods to a profile.
+fn adds_my_mod(paths: &Paths, commands: &[ModCommand]) -> bool {
+    (commands.iter()).any(|command| match command {
+        ModCommand::Add { path, .. } => Project::folder(paths, path).is_some(),
+        _ => false,
+    })
 }
 
 /// Every plan as the answers show it, oldest first.

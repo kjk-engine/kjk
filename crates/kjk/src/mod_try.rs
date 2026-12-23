@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use mod_manager::fsio::WriteFolder;
 use mod_manager::{Error, Result, Service, trials, untrusted};
 use record::RecordId;
 use serde::{Serialize, Serializer};
-use serde_json::json;
+use serde_json::{Value, json};
 use vfs::DirIndex;
 
-use crate::child_run::{ChildRun, Ended};
+use crate::child_run::{ChildRun, Ended, Open};
 use crate::mod_checks;
 use crate::mod_making::{self, Found, Who};
 use crate::mod_pictures;
@@ -23,8 +24,8 @@ use crate::mod_trial::{self, Job, Plan, TrialWish};
 /// How long one run of the game may take.
 const LIMIT: Duration = Duration::from_secs(180);
 
-/// How long the game may take to open its window before
-/// [`Window::LeaveOpen`] answers.
+/// How long the game must go on after it began before [`Window::LeaveOpen`]
+/// answers. It opens its window in this time.
 const OPENS: Duration = Duration::from_secs(5);
 
 /// The most lines of the log in an answer.
@@ -107,7 +108,7 @@ impl Serialize for TryAnswer {
             "failure": self.failure,
             "last_message": self.last_message,
         });
-        untrusted::moved(answer, &ANSWER_TEXT).serialize(out)
+        untrusted::clean_value(untrusted::moved(answer, &ANSWER_TEXT)).serialize(out)
     }
 }
 
@@ -126,6 +127,12 @@ pub struct LogLine {
 }
 
 impl TryAnswer {
+    /// The answer for an AI. The sentence about the trial and the notes can
+    /// quote the mod, so they are in `untrusted_metadata` too.
+    pub fn for_ai(&self) -> Value {
+        untrusted::moved(untrusted::json(self), &["tried", "notes"])
+    }
+
     /// The answer as text.
     pub fn said(&self) -> String {
         let mut lines = vec![self.tried.clone()];
@@ -148,7 +155,7 @@ impl TryAnswer {
         lines.extend(self.notes.iter().cloned());
         lines.extend(self.failure.iter().cloned());
         lines.extend((self.last_message.iter()).map(|last| format!("The last message: {last}")));
-        lines.join("\n")
+        untrusted::clean_lines(&lines.join("\n"))
     }
 
     /// The exit code of the command: 2 when the game or a script failed.
@@ -220,7 +227,7 @@ pub fn try_mod(
         return Ok(answer);
     }
     let names = names_of(&found);
-    let to = out.unwrap_or_else(|| folder.clone());
+    let to = out.map_or_else(|| mod_making::write_folder(&folder), Ok)?;
     let mut log = String::new();
     let (mut run, mut runs) = (0, 1);
     while run < runs {
@@ -274,16 +281,16 @@ fn shown(path: &Path) -> String {
 impl TryAnswer {
     /// Copies the pictures `planned` of a run to the folder `to`. A run that
     /// stopped early does not have all of them.
-    fn collect(&mut self, planned: &[Picture], ended: &Ended, to: &Path) {
+    fn collect(&mut self, planned: &[Picture], ended: &Ended, to: &WriteFolder) {
         let Some(from) = &ended.run_folder else {
             return;
         };
         for picture in planned {
-            let target = to.join(&picture.file);
-            if std::fs::copy(from.join(&picture.file), &target).is_ok() {
-                self.pictures.push(shown(&target));
+            let made = mod_making::copy_picture(&from.join(&picture.file), to, &picture.file);
+            if let Some(file) = made {
+                self.pictures.push(file.clone());
                 self.shown.push(Picture {
-                    file: shown(&target),
+                    file,
                     shows: picture.shows.clone(),
                 });
             }
@@ -352,10 +359,11 @@ impl Trial<'_> {
     /// What the child process decided. `ended` says why there is nothing,
     /// when it is so.
     fn plan(&self, ended: &Ended) -> Result<Plan> {
-        let made = self.planned().unwrap_or_else(|| {
-            Err(Failure::of(ended).map_or_else(|| "The game did not start.".into(), Failure::said))
-        });
-        made.map_err(Error::bad)
+        match (self.planned(), Failure::of(ended)) {
+            (Some(made), _) => made.map_err(not_tried),
+            (None, Some(failure)) => Err(failure.error()),
+            (None, None) => Err(Error::bad("The game did not start.")),
+        }
     }
 
     fn planned(&self) -> Option<std::result::Result<Plan, String>> {
@@ -365,24 +373,30 @@ impl Trial<'_> {
 
     /// Opens the game for a person, and answers when it runs.
     fn leave_open(&self, waiting: &mut dyn FnMut()) -> Result<Plan> {
-        let open =
-            |child: &ChildRun| child.leave_open(waiting, &|| self.planned().is_some(), OPENS);
-        match self.child(0, open)? {
+        let open = Open {
+            ready: &|| self.planned().is_some(),
+            within: LIMIT,
+            more: OPENS,
+        };
+        match self.child(0, |child| child.leave_open(waiting, &open))? {
             Some(ended) => {
                 self.plan(&ended)?;
-                let failure = Failure::of(&ended);
-                let why = failure.map_or_else(|| "The game closed at once.".into(), Failure::said);
-                Err(Error::bad(why))
+                let failure = Failure::of(&ended).map(Failure::error);
+                Err(failure.unwrap_or_else(|| Error::bad("The game closed at once.")))
             }
-            None => self
-                .planned()
+            None => (self.planned())
                 .unwrap_or_else(|| Ok(Plan::default()))
-                .map_err(Error::bad),
+                .map_err(not_tried),
         }
     }
 }
 
-/// Why a run did not end as it should.
+/// The error of a trial that the game cannot start. `why` can quote the mod.
+fn not_tried(why: String) -> Error {
+    Error::bad("kjk could not try the mod.").quoting(why)
+}
+
+/// Why a run did not end as it should, in kjk's own words.
 struct Failure {
     why: String,
     /// The last thing that the game printed outside its log.
@@ -397,10 +411,11 @@ impl Failure {
         })
     }
 
-    fn said(self) -> String {
+    fn error(self) -> Error {
+        let error = Error::bad(self.why);
         match self.last {
-            Some(last) => format!("{} The last message: {last}", self.why),
-            None => self.why,
+            Some(last) => error.quoting(format!("The last message: {last}")),
+            None => error,
         }
     }
 }
@@ -408,7 +423,7 @@ impl Failure {
 /// The last thing in `log` that the game printed outside its log, or the
 /// message of its crash.
 fn last_message(log: &str) -> Option<String> {
-    let log = plain(log);
+    let log = untrusted::clean_lines(log);
     let panic = log.lines().position(|line| line.contains("panicked at"));
     let words = match panic {
         // The line after the place of the panic says what went wrong.
@@ -474,17 +489,6 @@ const NOISE: [&str; 8] = [
     "sound *ssf/pc18/",
 ];
 
-/// `log` without the colours.
-fn plain(log: &str) -> String {
-    let mut parts = log.split('\u{1b}');
-    let mut text = parts.next().unwrap_or("").to_string();
-    for part in parts {
-        // A colour ends with the letter m.
-        text.push_str(part.split_once('m').map_or("", |(_, rest)| rest));
-    }
-    text
-}
-
 /// A line of the log: its level, the part of the game that wrote it, and the
 /// message.
 fn entry(line: &str) -> Option<(&str, &str, &str)> {
@@ -505,7 +509,7 @@ pub fn read_log(log: &str, names: &[String]) -> (Vec<LogLine>, Vec<String>) {
     let mut lines: Vec<LogLine> = Vec::new();
     let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut music = Vec::new();
-    for line in plain(log).lines() {
+    for line in untrusted::clean_lines(log).lines() {
         let found = match entry(line) {
             Some(("WARN", from, text)) => ("warning", from, text),
             Some(("ERROR", from, text)) => ("error", from, text),

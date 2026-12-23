@@ -137,6 +137,8 @@ fn wish(dir: impl Into<std::path::PathBuf>) -> NewWish {
         name: None,
         add: true,
         profile: None,
+        expect_rev: None,
+        dry_run: false,
     }
 }
 

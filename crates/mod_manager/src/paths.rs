@@ -81,6 +81,24 @@ impl Paths {
         }
     }
 
+    /// Whether `folder` is in My mods, in the library, in the Downloads folder
+    /// or anywhere else in the kjk folder.
+    pub fn is_managed(&self, folder: &Path) -> bool {
+        let roots = [self.root.clone(), self.projects.clone(), self.library()];
+        let roots: Vec<PathBuf> = (roots.into_iter())
+            .chain(self.user_downloads.clone())
+            .collect();
+        agent_guard::inside(folder, &roots).is_ok()
+    }
+
+    /// Whether the mod in `folder` is the player's own: in My mods, or in a
+    /// folder that is not one of kjk's ([`Self::is_managed`]). A mod in the
+    /// library or in the Downloads folder can come from somebody else.
+    pub fn is_own(&self, folder: &Path) -> bool {
+        let my_mods = std::slice::from_ref(&self.projects);
+        agent_guard::inside(folder, my_mods).is_ok() || !self.is_managed(folder)
+    }
+
     /// `<kjk>/profiles`, the folder of the profiles.
     pub fn profiles(&self) -> PathBuf {
         self.root.join("profiles")

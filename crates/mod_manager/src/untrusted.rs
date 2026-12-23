@@ -43,6 +43,31 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// `text` with each line cleaned by itself ([`clean`]), so that a log keeps
+/// its lines. An escape sequence without an end takes only its own line with
+/// it.
+pub fn clean_lines(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(clean).collect();
+    lines.join("\n")
+}
+
+/// The longest name of a thing of a mod outside `untrusted_metadata`.
+pub const NAME_LETTERS: usize = 32;
+
+/// `name`, when it can be nothing but the name of a file or of a record: it
+/// has only ASCII letters, digits, `_`, `-` and `.`, and at most
+/// [`NAME_LETTERS`] of them. A name with spaces could be a sentence.
+pub fn checked_name(name: &str) -> Option<&str> {
+    let letter = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let short = (1..=NAME_LETTERS).contains(&name.len());
+    (short && name.bytes().all(letter)).then_some(name)
+}
+
+/// `name` when it can be nothing but a name ([`checked_name`]), or `other`.
+pub fn name_or<'a>(name: &'a str, other: &'a str) -> &'a str {
+    checked_name(name).unwrap_or(other)
+}
+
 /// Cuts `text` to at most `bytes` bytes at a character boundary.
 fn cut(text: &mut String, bytes: usize) {
     if text.len() > bytes {
@@ -105,13 +130,25 @@ fn skip_string(chars: &mut Chars<'_>) {
 /// `value` with every string in it cleaned ([`clean`]), in objects and
 /// lists at any depth. Object keys are cleaned too.
 pub fn clean_value(value: Value) -> Value {
+    cleaned_by(value, clean)
+}
+
+/// `value` as [`clean_value`] makes it, with the lines of each text
+/// ([`clean_lines`]).
+pub fn clean_value_lines(value: Value) -> Value {
+    cleaned_by(value, clean_lines)
+}
+
+fn cleaned_by(value: Value, by: fn(&str) -> String) -> Value {
     match value {
-        Value::String(text) => Value::String(clean(&text)),
-        Value::Array(items) => Value::Array(items.into_iter().map(clean_value).collect()),
+        Value::String(text) => Value::String(by(&text)),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(|item| cleaned_by(item, by)).collect())
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .into_iter()
-                .map(|(key, value)| (clean(&key), clean_value(value)))
+                .map(|(key, value)| (clean(&key), cleaned_by(value, by)))
                 .collect(),
         ),
         other => other,
@@ -137,7 +174,8 @@ pub fn json(value: &impl Serialize) -> Value {
 }
 
 /// `value`, an object, with the fields named `keys` moved into its
-/// `untrusted_metadata` object. A value that is no object stays as it is.
+/// `untrusted_metadata` object, which can be there already. A value that is no
+/// object stays as it is.
 pub fn moved(value: Value, keys: &[&'static str]) -> Value {
     let Value::Object(mut fields) = value else {
         return value;
@@ -146,6 +184,10 @@ pub fn moved(value: Value, keys: &[&'static str]) -> Value {
         .iter()
         .filter_map(|key| Some((*key, fields.remove(*key)?)))
         .collect();
-    fields.insert(KEY.into(), metadata(taken));
+    let mut all = metadata(taken);
+    if let (Some(Value::Object(there)), Value::Object(all)) = (fields.remove(KEY), &mut all) {
+        all.extend(there);
+    }
+    fields.insert(KEY.into(), all);
     Value::Object(fields)
 }
