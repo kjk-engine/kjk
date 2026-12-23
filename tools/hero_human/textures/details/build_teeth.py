@@ -1,49 +1,43 @@
-"""Builds 2048x1024 teeth, gums, and tongue PBR textures mapped directly to GNM Head v4 UVs.
+"""Paints the teeth, the gums and the tongue: `python build_teeth.py`.
 
-UV layout (v points up, image top is v = 1):
-  - Left half  (u in [0.0, 0.5]): GNM teeth and gums tile (u_gnm * 0.5).
-  - Right half (u in [0.5, 1.0]): GNM tongue tile (0.5 + u_gnm * 0.5).
+One set of pictures serves every head. The layout is that of the head model, and v points up:
+  - The left half holds the teeth and the gums.
+  - The right half holds the tongue.
 
-Outputs in work_mpfb/hero/textures/shared/:
-  - teeth_color.png  (RGB, natural ivory enamel, moist veined pink gums, bumpy pink-red tongue)
-  - teeth_normal.png (RGB, OpenGL tangent-space normal map)
-  - teeth_rough.png  (8-bit grayscale roughness map)
+The results lie in `work_mpfb/hero/textures/shared`: `teeth_color.png`, `teeth_normal.png` (OpenGL) and `teeth_rough.png`.
 
-Run:
-  python tools/hero_human/textures/details/build_teeth.py
+The teeth and the gums are painted on the finished crowns of `crowns.py`, in millimetres. So the clear edge of a tooth is as wide on a small
+tooth as on a large one, and the points of gum lie between the teeth that they belong to.
 """
 from __future__ import annotations
 
-import math
 import sys
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image
 from scipy import ndimage
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import common as c  # noqa: E402
+from crowns import _teeth, crowns  # noqa: E402
 
-from detail_utils import (
-    CHECKS_DIR,
-    SHARED_DIR,
-    ensure_dirs,
-    height_to_opengl_normal,
-    make_contact_sheet,
-    save_gray8_png,
-    save_rgb_png,
-)
+from detail_utils import SHARED_DIR, ensure_dirs, height_to_opengl_normal, save_gray8_png, save_rgb_png  # noqa: E402
 
-W, H = 2048, 1024
+W, H = 4096, 2048
+smoothstep = c.smoothstep
+rgb = lambda *a: np.array(a, np.float32)  # noqa: E731
 
-
-def smoothstep(a: float, b: float, x: np.ndarray) -> np.ndarray:
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+# The colours of enamel: over the thick yellow dentine at the neck, in the middle, and at the biting edge, which has no dentine behind it. Light
+# goes through that edge, so it is a little greyer and bluer. The very last 0.2 mm catch the light again.
+# Natural teeth are far from white. White paint would also be as bright as the shine on it, and the teeth would look dry.
+NECK, BODY, CLEAR, HALO = rgb(0.868, 0.795, 0.705), rgb(0.900, 0.862, 0.803), rgb(0.815, 0.820, 0.808), rgb(0.905, 0.875, 0.820)
+# Each kind of tooth, counted from the middle, has its own shade: how much darker and how much yellower it is.
+SHADES = ((0.0, 0.0), (0.015, 0.0), (0.030, 0.035), (0.020, 0.025), (0.03, 0.035))
+# Healthy gum is coral pink where it is tied to the bone, and redder where it is loose.
+GUM, LOOSE, POINT, PALATE = rgb(0.845, 0.560, 0.525), rgb(0.745, 0.385, 0.385), rgb(0.815, 0.480, 0.455), rgb(0.72, 0.38, 0.39)
 
 
 def value_noise_3d(pts: np.ndarray, scale: float, seed: int) -> np.ndarray:
@@ -117,384 +111,183 @@ def worley_bumps_3d(pts: np.ndarray, freq: float, seed: int) -> tuple[np.ndarray
     return np.sqrt(best_d2), best_id
 
 
-def compute_vertex_attributes(g) -> dict[str, np.ndarray]:
-    """Compute exact 3D geometric features for every GNM mouth vertex."""
-    v = g.template.astype(np.float64)
-    n_v = len(v)
-    normals = c.smooth_normals(v, g.triangles).astype(np.float32)
+class Mouth:
+    """The place of each texel on the teeth, the gums and the tongue, in millimetres."""
 
-    m_teeth = g.group("teeth")
-    m_gums = g.group("gums")
-    m_tongue = g.group("tongue")
-    m_upper = g.group("upper_teeth_and_gums")
-    m_gumline = m_teeth & m_gums
+    def __init__(self) -> None:
+        g, k = c.gnm(), crowns()
+        v = k.points(g.template) * 1000
+        n = c.smooth_normals(v, k.f)
+        tooth_of = np.full(len(g.template), -1)
+        self.kind, self.upper, names = [], [], 0
+        for up, row in _teeth(g):
+            for i, ids in enumerate(row):
+                tooth_of[ids] = names
+                half = len(row) // 2
+                self.kind.append(half - 1 - i if i < half else i - half)
+                self.upper.append(up)
+                names += 1
+        self.kind, self.upper = np.array(self.kind), np.array(self.upper)
+        f, part = k.f, k.part
+        # A triangle of a tooth belongs to the tooth that most of its corners have.
+        own = tooth_of[k.source][f]
+        own = np.where(part == 1, own.max(1), -1)
+        ring = np.intersect1d(f[part == 1], f[part == 0])
+        inside = v[f[part == 1]].reshape(-1, 3)
+        back = np.array([0.0, inside[:, 1].mean(), inside[:, 2].min() - 15.0])
+        out = (v - back) * [1, 0, 1]
+        out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+        # Along the row of teeth, to the side where x grows.
+        self.along, self.middle, self.bite, self.tall = (np.zeros((names, 3)), np.zeros((names, 3)), np.zeros(names), np.zeros(names))
+        across, high, side = np.zeros((len(f), 3)), np.zeros((len(f), 3)), np.full((len(f), 3), 9.0)
+        for t in range(names):
+            of = own == t
+            p = v[np.unique(f[of])]
+            o = (out[np.unique(f[of])]).mean(0)
+            along = np.array([o[2], 0, -o[0]]) / np.hypot(o[0], o[2])
+            down = -1.0 if self.upper[t] else 1.0
+            level = p[:, 1] * down
+            self.along[t], self.middle[t], self.bite[t], self.tall[t] = along, p.mean(0), level.max(), np.ptp(level)
+            a, h = (p - p.mean(0)) @ along, level.max() - level
+            steps = np.linspace(0, h.max(), 24)
+            wide = np.array([[(a[np.abs(h - s) < 0.09 * h.max()] * q).max(initial=0.4) for s in steps] for q in (-1, 1)])
+            q = v[f[of]]
+            a, h = (q - p.mean(0)) @ along, level.max() - q[..., 1] * down
+            half = np.where(a < 0, np.interp(h, steps, wide[0]), np.interp(h, steps, wide[1]))
+            across[of], high[of], side[of] = a / half, h, half - np.abs(a)
+        facing = (n * out).sum(1)[f]
+        self.image = np.full((H, W), -1, np.int32)
+        xy = k.uv * [W, -H] + [-0.5, H - 0.5]
+        for i, poly in enumerate(np.ascontiguousarray(np.rint(xy * 16), np.int32)):
+            cv2.fillConvexPoly(self.image, poly, i, shift=4)
+        self.at = np.nonzero(self.image.ravel() >= 0)[0]
+        t = self.image.ravel()[self.at]
+        inv = np.linalg.inv(xy[:, 1:] - xy[:, :1])
+        pixel = np.stack([self.at % W, self.at // W], 1) - xy[t, 0]
+        s = np.clip((pixel[:, None] @ inv[t])[:, 0], -0.05, 1.05)
+        spread = lambda a: a[t, 0] + s[:, :1].reshape(-1, *[1] * (a.ndim - 2)) * (a[t, 1] - a[t, 0]) + s[:, 1:].reshape(-1, *[1] * (a.ndim - 2)) * (a[t, 2] - a[t, 0])  # noqa: E731
+        self.p, self.n = spread(v[f]).astype(np.float32), spread(n[f]).astype(np.float32)
+        self.part, self.own = part[t], own[t]
+        self.across, self.high, self.side, self.facing = spread(across), spread(high), spread(side), spread(facing)
+        self.from_gum = cKDTree(self._dense(v, f, part)).query(self.p, workers=-1)[0]
+        # How many millimetres one texel is, along the picture's two directions.
+        d = inv @ (v[f][:, 1:] - v[f][:, :1])
+        self.texel = np.linalg.norm(d, axis=2)[t]
+        self.ring = v[ring]
 
-    # Distance to the gumline (cervical margin where teeth meet gums)
-    gumline_pts = v[m_gumline]
-    tree_gumline = cKDTree(gumline_pts)
-    d_gum_all, _ = tree_gumline.query(v)
-    d_gum_mm = (d_gum_all * 1000.0).astype(np.float32)
+    @staticmethod
+    def _dense(v, f, part) -> np.ndarray:
+        """Points close together along the line where the gums meet the teeth."""
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
+        kind = np.tile(part, 3)
+        of = lambda x: {tuple(a) for a in e[kind == x]}  # noqa: E731
+        line = np.array(sorted(of(0) & of(1)))
+        s = np.linspace(0, 1, 9)[:, None, None]
+        return (v[line[:, 0]] * (1 - s) + v[line[:, 1]] * s).reshape(-1, 3)
 
-    # Identify individual tooth connected components using teeth-only edges (excluding gum-only vertices)
-    # Remove edges that go solely through gums so each tooth is its own component!
-    teeth_only_v = m_teeth & ~m_gums
-    q_teeth = m_teeth[g.quads].all(axis=1)
-    edges_a = []
-    edges_b = []
-    for a, b, c_i, d in g.quads[q_teeth]:
-        for u_i, v_i in ((a, b), (b, c_i), (c_i, d), (d, a)):
-            if teeth_only_v[u_i] or teeth_only_v[v_i]:
-                edges_a.append(u_i)
-                edges_b.append(v_i)
-    adj = csr_matrix(
-        (np.ones(len(edges_a), dtype=np.int8), (edges_a, edges_b)),
-        shape=(n_v, n_v),
-    )
-    adj = adj + adj.T
-    n_comp, labels = connected_components(adj, directed=False)
-
-    # Filter to real tooth components (size >= 15 vertices)
-    tooth_id = np.full(n_v, -1, dtype=np.int32)
-    t_crown = np.zeros(n_v, dtype=np.float32)
-    d_neighbor_mm = np.full(n_v, 10.0, dtype=np.float32)
-    tooth_center_x = np.zeros(n_v, dtype=np.float32)
-    tooth_center_z = np.zeros(n_v, dtype=np.float32)
-
-    valid_comps = []
-    for cid in range(n_comp):
-        idx = np.nonzero((labels == cid) & m_teeth)[0]
-        if len(idx) >= 15:
-            valid_comps.append(idx)
-
-    print(f"Detected {len(valid_comps)} individual tooth components in GNM mesh")
-
-    # Compute per-tooth normalized crown height (0 at gumline -> 1 at biting edge)
-    # and distance to nearest vertex on any OTHER tooth (interproximal crevices!)
-    comp_trees = [cKDTree(v[idx]) for idx in valid_comps]
-    for tid, idx in enumerate(valid_comps):
-        tooth_id[idx] = tid
-        dg = d_gum_mm[idx]
-        max_dg = float(np.percentile(dg, 98)) + 1e-4
-        t_crown[idx] = np.clip(dg / max_dg, 0.0, 1.0)
-        tooth_center_x[idx] = float(v[idx, 0].mean())
-        tooth_center_z[idx] = float(v[idx, 2].mean())
-
-        # Interproximal distance to other teeth in same jaw (upper or lower)
-        is_up = bool(m_upper[idx].mean() > 0.5)
-        min_d = np.full(len(idx), 10.0, dtype=np.float32)
-        for oid, oidx in enumerate(valid_comps):
-            if oid == tid:
-                continue
-            o_up = bool(m_upper[oidx].mean() > 0.5)
-            if o_up != is_up:
-                continue
-            d_other, _ = comp_trees[oid].query(v[idx])
-            min_d = np.minimum(min_d, (d_other * 1000.0).astype(np.float32))
-        d_neighbor_mm[idx] = min_d
-
-    # Outward arch normal alignment (distinguishes front labial/buccal face from back lingual/palatal face)
-    arch_center = np.array([0.0, float(v[m_teeth, 1].mean()), float(v[m_teeth, 2].min()) - 0.015])
-    out_dir = v - arch_center[None, :]
-    out_dir[:, 1] = 0.0
-    out_dir /= np.maximum(np.linalg.norm(out_dir, axis=1, keepdims=True), 1e-8)
-    front_facing = np.sum(normals * out_dir.astype(np.float32), axis=1).astype(np.float32)
-
-    return {
-        "pos": v.astype(np.float32),
-        "normal": normals,
-        "d_gum_mm": d_gum_mm,
-        "t_crown": t_crown,
-        "d_neighbor_mm": d_neighbor_mm,
-        "front_facing": front_facing,
-        "is_upper": m_upper.astype(np.float32),
-        "is_teeth": m_teeth.astype(np.float32),
-        "is_gums": m_gums.astype(np.float32),
-        "is_tongue": m_tongue.astype(np.float32),
-        "tooth_id": tooth_id,
-    }
+    def slopes(self, height: np.ndarray, blur: float = 0.6) -> np.ndarray:
+        """The OpenGL normal of each texel from the relief in millimetres."""
+        full, some = np.zeros(H * W, np.float32), np.zeros(H * W, np.float32)
+        full[self.at], some[self.at] = height, 1
+        _, near = ndimage.distance_transform_edt(some.reshape(H, W) < 0.5, return_indices=True)
+        full = cv2.GaussianBlur(full.reshape(H, W)[near[0], near[1]], (0, 0), blur)
+        dy, dx = np.gradient(full)
+        nx, ny = -dx.ravel()[self.at] / self.texel[:, 0], dy.ravel()[self.at] / self.texel[:, 1]
+        a = np.stack([nx, ny, np.ones_like(nx)], 1)
+        steep = np.maximum(np.hypot(nx, ny) / 0.7, 1)
+        a[:, :2] /= steep[:, None]
+        return 0.5 + 0.5 * a / np.linalg.norm(a, axis=1, keepdims=True)
 
 
-def rasterize_uv_attributes(g, attrs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Rasterize GNM teeth, gums, and tongue triangles into 2048x1024 UV attribute maps."""
-    m_teeth = g.group("teeth")
-    m_gums = g.group("gums")
-    m_tongue = g.group("tongue")
+def paint_teeth(m: Mouth, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The colour, the roughness and the relief in mm of the texels `t`, which lie on teeth."""
+    p, own, across, high, side = m.p[t], m.own[t], m.across[t], m.high[t], m.side[t]
+    kind, up, gum = m.kind[own], m.upper[own], m.from_gum[t]
+    noise = lambda size, seed, squash=(1, 1, 1): value_noise_3d(p * np.float32(squash), 1 / size, seed) * 2 - 1  # noqa: E731
+    # Each tooth gets its own noise, so no pattern runs on from one tooth to the next.
+    p = p + np.random.default_rng(5).uniform(0, 90, (len(m.kind), 3)).astype(np.float32)[own]
+    front = smoothstep(0.1, 0.5, m.facing[t])
+    cuts = np.where(kind < 3, 1.0, 0.0)
+    patch, fine = noise(2.4, 11), noise(0.8, 12)
+    threads = noise(0.30, 13, (1, 0.09, 1))
 
-    # Select quads for left half (teeth & gums) and right half (tongue)
-    q_tg_mask = (m_teeth | m_gums)[g.quads].all(axis=1)
-    q_to_mask = m_tongue[g.quads].all(axis=1)
-
-    # Determine per-quad part code: 1 = teeth, 2 = gums, 3 = tongue
-    # Quads containing only teeth vertices (including gumline ring) are teeth; quads with any non-teeth gum vert are gums.
-    q_tg_idx = np.nonzero(q_tg_mask)[0]
-    q_to_idx = np.nonzero(q_to_mask)[0]
-
-    # Output buffers
-    # Channels: pos(3), normal(3), d_gum_mm(1), t_crown(1), d_neighbor_mm(1), front_facing(1), is_upper(1) = 11 floats
-    n_ch = 11
-    vert_pack = np.concatenate([
-        attrs["pos"],
-        attrs["normal"],
-        attrs["d_gum_mm"][:, None],
-        attrs["t_crown"][:, None],
-        attrs["d_neighbor_mm"][:, None],
-        attrs["front_facing"][:, None],
-        attrs["is_upper"][:, None],
-    ], axis=1).astype(np.float32)
-
-    buf = np.zeros((H, W, n_ch), dtype=np.float32)
-    part_buf = np.zeros((H, W), dtype=np.uint8)  # 0=empty, 1=teeth, 2=gums, 3=tongue
-
-    def raster_tri_list(q_indices: np.ndarray, u_offset: float, u_scale: float, is_tongue_set: bool) -> None:
-        for qi in q_indices:
-            q_v = g.quads[qi]
-            q_uv = g.quad_uvs[qi]
-            if is_tongue_set:
-                part_code = 3
-            else:
-                # A quad is teeth if all 4 vertices belong to teeth group; otherwise gums
-                part_code = 1 if bool(m_teeth[q_v].all()) else 2
-
-            # Split quad (0,1,2,3) into two tris (0,1,2) and (0,2,3)
-            for ia, ib, ic in ((0, 1, 2), (0, 2, 3)):
-                va, vb, vc = q_v[ia], q_v[ib], q_v[ic]
-                px = (u_offset + q_uv[[ia, ib, ic], 0] * u_scale) * W
-                py = (1.0 - q_uv[[ia, ib, ic], 1]) * H
-
-                x0 = max(0, int(math.floor(px.min())) - 1)
-                x1 = min(W, int(math.ceil(px.max())) + 1)
-                y0 = max(0, int(math.floor(py.min())) - 1)
-                y1 = min(H, int(math.ceil(py.max())) + 1)
-                if x1 <= x0 or y1 <= y0:
-                    continue
-
-                gx = np.arange(x0, x1, dtype=np.float32)[None, :] + 0.5
-                gy = np.arange(y0, y1, dtype=np.float32)[:, None] + 0.5
-
-                ax, ay = float(px[0]), float(py[0])
-                bx, by = float(px[1]), float(py[1])
-                cx, cy = float(px[2]), float(py[2])
-                denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-                if abs(denom) < 1e-8:
-                    continue
-                inv_d = 1.0 / denom
-                w0 = ((by - cy) * (gx - cx) + (cx - bx) * (gy - cy)) * inv_d
-                w1 = ((cy - ay) * (gx - cx) + (ax - cx) * (gy - cy)) * inv_d
-                w2 = 1.0 - w0 - w1
-
-                inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
-                if not np.any(inside):
-                    continue
-
-                iy, ix = np.nonzero(inside)
-                b0, b1, b2 = w0[iy, ix], w1[iy, ix], w2[iy, ix]
-                vals = (
-                    b0[:, None] * vert_pack[va][None, :]
-                    + b1[:, None] * vert_pack[vb][None, :]
-                    + b2[:, None] * vert_pack[vc][None, :]
-                )
-                buf[y0 + iy, x0 + ix] = vals
-                part_buf[y0 + iy, x0 + ix] = part_code
-
-    raster_tri_list(q_tg_idx, 0.0, 0.5, is_tongue_set=False)
-    raster_tri_list(q_to_idx, 0.5, 0.5, is_tongue_set=True)
-
-    return {
-        "pos": buf[..., 0:3],
-        "normal": buf[..., 3:6],
-        "d_gum_mm": buf[..., 6],
-        "t_crown": buf[..., 7],
-        "d_neighbor_mm": buf[..., 8],
-        "front_facing": buf[..., 9],
-        "is_upper": buf[..., 10],
-        "part": part_buf,
-    }
-
-
-def draw_gum_veins(mask_gums: np.ndarray, d_gum_mm: np.ndarray, pos_3d: np.ndarray) -> np.ndarray:
-    """Generate delicate branching mucosal veins on the gums (stronger away from tooth sockets)."""
-    vein = np.zeros((H, W), dtype=np.float32)
-    # Use 3D multi-scale ridged noise to produce fine, organically branching sub-mucosal capillaries
-    gy, gx = np.nonzero(mask_gums)
-    pts = pos_3d[gy, gx]
-    # Domain warp for natural meandering paths
-    w1 = value_noise_3d(pts, 180.0, seed=3101)
-    w2 = value_noise_3d(pts + 0.017, 180.0, seed=3102)
-    w3 = value_noise_3d(pts + 0.031, 180.0, seed=3103)
-    warped = pts + (np.stack([w1, w2, w3], axis=-1) - 0.5) * 0.0028
-
-    r1 = 1.0 - np.abs(value_noise_3d(warped, 260.0, seed=3201) * 2.0 - 1.0)
-    r2 = 1.0 - np.abs(value_noise_3d(warped * 1.15 + 0.011, 520.0, seed=3202) * 2.0 - 1.0)
-    # Sharp thin vessel ridges
-    v1 = np.power(np.clip((r1 - 0.78) / 0.22, 0.0, 1.0), 2.2)
-    v2 = np.power(np.clip((r2 - 0.80) / 0.20, 0.0, 1.0), 2.4) * 0.65
-    # Modulate by low-frequency vascular patches so veins appear in organic clusters, stronger > 3 mm from socket
-    patch = smoothstep(0.38, 0.72, value_noise_3d(pts, 90.0, seed=3203))
-    dist_w = smoothstep(2.4, 7.0, d_gum_mm[gy, gx])
-    vein[gy, gx] = np.clip((v1 + v2) * (0.35 + 0.65 * patch) * dist_w, 0.0, 1.0)
-    # Slight softening for moist mucosal depth
-    vein = ndimage.gaussian_filter(vein, sigma=0.7) * mask_gums.astype(np.float32)
-    return vein
-
-
-def build_teeth_textures() -> None:
-    ensure_dirs()
-    g = c.gnm()
-    attrs = compute_vertex_attributes(g)
-    uv = rasterize_uv_attributes(g, attrs)
-
-    part = uv["part"]
-    m_teeth = part == 1
-    m_gums = part == 2
-    m_tongue = part == 3
-    m_valid = part > 0
-
-    pos = uv["pos"]
-    nrm = uv["normal"]
-    d_gum = uv["d_gum_mm"]
-    t_crown = uv["t_crown"]
-    d_nbr = uv["d_neighbor_mm"]
-    front = uv["front_facing"]
-    is_upper = uv["is_upper"]
-
-    color = np.zeros((H, W, 3), dtype=np.float32)
-    rough = np.full((H, W), 0.25, dtype=np.float32)
-    height = np.full((H, W), 0.50, dtype=np.float32)
-
-    # =========================================================================
-    # 1. TEETH: natural ivory enamel (NOT bright white film teeth!)
-    # =========================================================================
-    ty, tx = np.nonzero(m_teeth)
-    t_pts = pos[ty, tx]
-    t_cr = t_crown[ty, tx]
-    t_dg = d_gum[ty, tx]
-    t_nb = d_nbr[ty, tx]
-    t_fr = front[ty, tx]
-
-    # Arch position: front incisors vs canines (abs(x) ~ 11..19 mm) vs back molars (abs(x) > 19 mm or z back)
-    abs_x_mm = np.abs(t_pts[:, 0]) * 1000.0
-    z_mm = t_pts[:, 2] * 1000.0
-    z_front = float(np.percentile(z_mm, 96))
-    z_back = float(np.percentile(z_mm, 4))
-    back_factor = np.clip((z_front - z_mm) / max(z_front - z_back, 1.0), 0.0, 1.0)
-    canine_warmth = np.exp(-(((abs_x_mm - 15.0) / 5.5) ** 2)) * (1.0 - smoothstep(0.35, 0.65, back_factor))
-
-    # Natural enamel of the lightest common shades (A1 to B1). The light inside the mouth is low, so darker shades look grey there.
-    # Near the gum the thinner enamel lets the warmer dentine through.
-    col_cervical = np.array([0.89, 0.82, 0.73], dtype=np.float32)
-    col_mid = np.array([0.93, 0.885, 0.825], dtype=np.float32)
-    # The biting edge of the front teeth has no dentine behind it, so it is a little greyer.
-    col_incisal = np.array([0.87, 0.845, 0.81], dtype=np.float32)
-
-    w_mid = smoothstep(0.02, 0.45, t_cr)
-    w_inc = smoothstep(0.80, 1.0, t_cr) * (1.0 - smoothstep(0.25, 0.50, back_factor))
-    tooth_col = col_cervical * (1.0 - w_mid[:, None]) + col_mid * w_mid[:, None]
-    tooth_col = tooth_col * (1.0 - 0.6 * w_inc[:, None]) + col_incisal * (0.6 * w_inc[:, None])
-
-    # Subtle biological variation: vertical developmental lobes/striations & fine horizontal perikymata
-    n_mottle = value_noise_3d(t_pts, 160.0, seed=1001)
-    # Vertical enamel striations (high freq along x/z, low freq along y)
-    pts_vert = np.stack([t_pts[:, 0] * 750.0, t_pts[:, 1] * 95.0, t_pts[:, 2] * 750.0], axis=-1)
-    n_vert = value_noise_3d(pts_vert, 1.0, seed=1002)
-    # Fine horizontal perikymata ridges (high freq along y, low along x/z)
-    pts_horiz = np.stack([t_pts[:, 0] * 140.0, t_pts[:, 1] * 1200.0, t_pts[:, 2] * 140.0], axis=-1)
-    n_horiz = value_noise_3d(pts_horiz, 1.0, seed=1003)
-
-    # Slight canine warmth & natural micro-mottling
-    canine_tint = np.array([1.01, 0.985, 0.95], dtype=np.float32)
-    tooth_col = tooth_col * (1.0 - 0.45 * canine_warmth[:, None] + 0.45 * canine_warmth[:, None] * canine_tint[None, :])
-    tooth_col *= (0.965 + 0.055 * n_mottle[:, None] + 0.020 * (n_vert[:, None] - 0.5))
-
-    # `teeth_open.png` holds the shade inside the mouth, so only the narrow gaps and grooves are dark here.
-    interprox = 1.0 - smoothstep(0.0, 0.7, t_nb)
-    crevice = 1.0 - smoothstep(0.0, 0.45, t_dg)
-    fissure_ridge = 1.0 - np.abs(value_noise_3d(t_pts, 480.0, seed=1009) * 2.0 - 1.0)
-    chews = smoothstep(0.45, 0.85, np.abs(nrm[ty, tx][:, 1]))
-    molar_fissure = smoothstep(0.40, 0.70, back_factor) * chews * smoothstep(0.60, 0.90, t_cr) * (np.clip((fissure_ridge - 0.74) / 0.26, 0.0, 1.0) ** 2.0)
-
+    # From the neck to the body, and to the clear edge. The dentine ends in three soft fingers behind the edge of a front tooth.
+    body = smoothstep(0.2, 0.42 * m.tall[own], gum + 0.5 * patch)
+    fingers = 0.32 * np.cos(2 * np.pi * 1.45 * across + 0.6 * patch) + 0.22 * patch + 0.10 * threads
+    reach = np.where(up, 1.7, 1.25)
+    clear = (1 - smoothstep(0.25 * reach, 1.35 * reach, high + 0.5 * fingers)) * cuts
+    # The sides of a tooth are thin enamel too.
+    clear = np.maximum(clear, 0.40 * (1 - smoothstep(0.1, 0.9, side)) * smoothstep(0.8, 2.5, gum) * cuts)
+    halo = np.exp(-(((high - 0.10 - 0.05 * fine) / 0.13) ** 2)) * cuts * front
+    colour = NECK + (BODY - NECK) * body[:, None]
+    colour = colour + (CLEAR - colour) * (0.52 * clear)[:, None]
+    colour = colour + (HALO - colour) * (0.45 * halo)[:, None]
+    shade = np.array(SHADES + (SHADES[-1],) * 6)[kind]
+    each = np.random.default_rng(8).uniform(-0.012, 0.012, len(m.kind))[own]
+    colour = colour * (1 - shade[:, 0] + each)[:, None] * (1 - shade[:, 1:] * rgb(0.0, 0.35, 1.0))
+    # Enamel is never even: faint white clouds, and threads from the neck to the edge.
+    clouds = smoothstep(0.35, 0.9, noise(1.7, 14) + 0.4 * fine) * front
+    colour = colour * (1 + 0.016 * patch + 0.010 * threads)[:, None] + rgb(0.020, 0.024, 0.030) * clouds[:, None]
     # Light goes through enamel from the sides, so the line between two teeth is only a little darker and warmer than they are.
-    ao_dark = np.clip(0.22 * interprox + 0.14 * crevice + 0.35 * molar_fissure, 0.0, 0.4)[:, None]
-    crevice_col = np.array([0.66, 0.52, 0.43], dtype=np.float32)
-    tooth_col = tooth_col * (1.0 - ao_dark) + crevice_col * ao_dark
+    seam = 0.16 * (1 - smoothstep(0.0, 0.45, side)) * front + 0.16 * (1 - smoothstep(0.0, 0.35, gum))
+    grooves = np.where(kind >= 3, smoothstep(0.45, 0.85, np.abs(m.n[t][:, 1])), 0) * np.clip((1 - np.abs(noise(2.1, 9)) - 0.74) / 0.26, 0, 1) ** 2
+    dark = np.clip(seam + 0.32 * grooves, 0, 0.4)[:, None]
+    colour = colour * (1 - dark) + rgb(0.68, 0.53, 0.44) * dark
 
-    color[ty, tx] = np.clip(tooth_col, 0.0, 1.0)
-    # Glossy wet enamel (~0.13-0.20), rougher in crevices/fissures
-    rough[ty, tx] = np.clip(0.14 + 0.04 * (1.0 - n_mottle) + 0.14 * interprox + 0.10 * crevice + 0.08 * molar_fissure, 0.11, 0.38)
-    # Tactile subtle vertical developmental grooves + fine perikymata height
-    height[ty, tx] = np.clip(
-        0.52 + 0.14 * (n_vert - 0.5) + 0.06 * (n_horiz - 0.5) - 0.05 * crevice - 0.04 * interprox - 0.10 * molar_fissure,
-        0.10, 0.90,
-    )
+    # A front tooth has two shallow furrows from the neck to the edge, and a canine has a ridge between them. Fine waves run across the neck.
+    lobes = np.exp(-(((np.abs(across) - 0.36) / 0.17) ** 2)) * smoothstep(0.8, 3.0, gum) * smoothstep(0.4, 2.2, high)
+    ridge = np.where(kind == 2, np.exp(-((across / 0.30) ** 2)), 0.25 * np.exp(-((across / 0.22) ** 2)))
+    waves = np.sin(2 * np.pi * (p[:, 1] + 0.25 * patch) / 0.42) * (1 - smoothstep(2.0, 6.0, gum))
+    relief = front * cuts * (-0.050 * lobes + 0.045 * ridge * smoothstep(0.5, 2.5, high) + 0.0006 * waves)
+    relief += front * (0.022 * patch + 0.0055 * fine + 0.0008 * threads) - 0.06 * grooves
+    rough = 0.15 + 0.03 * fine + 0.10 * (1 - smoothstep(0.0, 0.3, gum)) + 0.08 * grooves
+    return colour, rough, relief
 
-    # =========================================================================
-    # 2. GUMS: moist pink gingiva, paler scallops at teeth, deeper veined mucosa
-    # =========================================================================
-    gy, gx = np.nonzero(m_gums)
-    g_pts = pos[gy, gx]
-    g_dg = d_gum[gy, gx]
-    g_fr = front[gy, gx]
-    g_up = is_upper[gy, gx]
-    g_vein_map = draw_gum_veins(m_gums, d_gum, pos)
-    g_vein = g_vein_map[gy, gx]
 
-    g_mottle = value_noise_3d(g_pts, 130.0, seed=2001)
-    g_stipple = value_noise_3d(g_pts, 1600.0, seed=2002)
-    g_z_mm = g_pts[:, 2] * 1000.0
-    g_back = np.clip((z_front - g_z_mm) / max(z_front - z_back, 1.0), 0.0, 1.0)
+def paint_gums(m: Mouth, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The same for the gums."""
+    p, gum, up = m.p[t], m.from_gum[t], m.p[t][:, 1] > m.p[m.part == 1][:, 1].mean()
+    noise = lambda size, seed, squash=(1, 1, 1): value_noise_3d(p * np.float32(squash), 1 / size, seed) * 2 - 1  # noqa: E731
+    front = smoothstep(0.0, 0.4, m.facing[t])
+    # The two teeth that are nearest to a place, seen from above, say whether it lies over a root or between two.
+    over = np.zeros(len(p), np.float32)
+    for of in (True, False):
+        some = up == of
+        middle = m.middle[m.upper == of]
+        d = cKDTree(middle[:, [0, 2]]).query(p[some][:, [0, 2]], 2)[0]
+        over[some] = d[:, 0] / np.maximum(d.sum(1), 1e-6)
+    between = smoothstep(0.30, 0.48, over)
+    patch, fine = noise(3.0, 21), noise(0.9, 22)
+    # The line between tied and loose gum rises over the roots.
+    loose = smoothstep(3.6, 6.2, gum + 0.9 * patch + 0.8 * between)
+    palate = (1 - front) * smoothstep(2.0, 5.5, gum)
+    colour = GUM + (LOOSE - GUM) * loose[:, None]
+    colour = colour + (PALATE - colour) * (0.6 * palate)[:, None]
+    point = between * (1 - smoothstep(0.6, 2.6, gum))
+    colour = colour + (POINT - colour) * (0.55 * point)[:, None]
+    # The skin over a root is stretched and paler. The last half millimetre beside a tooth is thin and red.
+    colour = colour * (1 + 0.035 * (1 - between) * (1 - loose) * smoothstep(0.8, 2.0, gum))[:, None]
+    edge = (1 - smoothstep(0.0, 0.55, gum))[:, None]
+    colour = colour * (1 - edge * rgb(0.05, 0.15, 0.13))
+    colour = colour * (1 + (0.045 * patch + 0.02 * fine)[:, None] * rgb(0.5, 1.0, 1.0))
+    ways = p + 0.9 * np.stack([noise(3.4, 31), noise(3.4, 32), noise(3.4, 33)], 1).astype(np.float32)
+    vein = np.clip((1 - np.abs(value_noise_3d(ways, 1 / 3.2, 34) * 2 - 1) - 0.86) / 0.14, 0, 1) ** 1.5 * smoothstep(3.5, 7.0, gum)
+    colour = colour * (1 - 0.28 * vein[:, None] * rgb(0.45, 1.0, 0.8))
+    far = np.clip((m.p[m.part == 1][:, 2].max() - p[:, 2]) / 45.0, 0, 1)
+    colour = colour * (1 - 0.18 * far)[:, None]
 
-    # Attached gingiva near teeth (coral-pink, slightly paler over tooth roots)
-    col_gingiva = np.array([0.87, 0.60, 0.565], dtype=np.float32)
-    # Deeper vascular alveolar mucosa away from teeth
-    col_mucosa = np.array([0.76, 0.42, 0.42], dtype=np.float32)
-    # Palate / inner roof: soft moist rose
-    col_palate = np.array([0.72, 0.38, 0.39], dtype=np.float32)
+    # The gum ends in a round roll beside a tooth. Tied gum has small dents like the peel of an orange.
+    dents = np.clip(1.0 - worley_bumps_3d(p, 1 / 0.62, 41)[0] * 1.7, 0, 1) ** 1.5 * smoothstep(0.9, 1.7, gum) * (1 - loose) * front
+    roll = np.exp(-(((gum - 0.45) / 0.42) ** 2))
+    folds = np.sin(2 * np.pi * (p[:, 2] + 0.8 * patch) / 3.0) * palate * up
+    relief = 0.11 * roll + 0.16 * (1 - between) * smoothstep(0.8, 3.0, gum) - 0.030 * dents + 0.035 * patch + 0.006 * fine + 0.02 * vein + 0.12 * folds
+    rough = 0.20 + 0.03 * fine + 0.05 * dents
+    return colour, rough, relief
 
-    w_mucosa = smoothstep(3.5, 9.0, g_dg)
-    w_palate = (1.0 - smoothstep(-0.20, 0.25, g_fr)) * smoothstep(2.5, 6.0, g_dg)
 
-    gum_col = col_gingiva[None, :] * (1.0 - w_mucosa[:, None]) + col_mucosa[None, :] * w_mucosa[:, None]
-    gum_col = gum_col * (1.0 - 0.60 * w_palate[:, None]) + col_palate[None, :] * (0.60 * w_palate[:, None])
-    gum_col *= (0.93 + 0.14 * g_mottle[:, None])
-
-    # Fine soft branching mucosal veins (deeper crimson-magenta)
-    vein_col = np.array([0.46, 0.14, 0.19], dtype=np.float32)
-    gum_col = gum_col * (1.0 - 0.45 * g_vein[:, None]) + vein_col[None, :] * (0.45 * g_vein[:, None])
-
-    # A slightly deeper pink where the gum meets a tooth. A dark line here looks like a disease.
-    g_seam = 1.0 - smoothstep(0.0, 0.85, g_dg)
-    seam_col = np.array([0.70, 0.38, 0.37], dtype=np.float32)
-    gum_col = gum_col * (1.0 - 0.35 * g_seam[:, None]) + seam_col[None, :] * (0.35 * g_seam[:, None])
-
-    # Gentle darkening toward back of mouth
-    gum_col *= (1.0 - 0.22 * g_back[:, None])
-
-    # Subtle palatal rugae (transverse wavy ridges on upper palate)
-    rugae_mask = w_palate * g_up * smoothstep(0.15, 0.55, 1.0 - g_back)
-    rugae_wave = 0.5 + 0.5 * np.sin((g_pts[:, 2] * 1000.0 + 1.8 * g_mottle) * 2.4)
-    gum_col *= (1.0 + 0.05 * (rugae_wave[:, None] - 0.5) * rugae_mask[:, None])
-
-    color[gy, gx] = np.clip(gum_col, 0.0, 1.0)
-    # Wet gums: glossy wet sheen (~0.19-0.28)
-    rough[gy, gx] = np.clip(0.20 + 0.06 * (1.0 - g_stipple) + 0.05 * g_seam - 0.02 * g_vein, 0.16, 0.34)
-    # Gum height: orange-peel stippling on attached gingiva + slight vessel relief + palatal rugae + recessed socket seam
-    stip_w = smoothstep(0.6, 2.0, g_dg) * (1.0 - smoothstep(4.5, 8.0, g_dg))
-    height[gy, gx] = np.clip(
-        0.50
-        + 0.10 * (g_stipple - 0.5) * stip_w
-        + 0.08 * (g_mottle - 0.5)
-        + 0.10 * g_vein
-        + 0.14 * (rugae_wave - 0.5) * rugae_mask
-        - 0.07 * g_seam,
-        0.10, 0.90,
-    )
-
-    # =========================================================================
-    # 3. TONGUE: moist pink-red with small papillae bumps and a centre line
-    # =========================================================================
-    oy, ox = np.nonzero(m_tongue)
-    o_pts = pos[oy, ox]
-    o_nrm = nrm[oy, ox]
-
+def paint_tongue(m: Mouth, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The colour, the roughness and the height from 0 to 1 of the tongue: small bumps, and a line along the middle."""
+    o_pts, o_nrm = m.p[t] / 1000, m.n[t]
     # Tongue local normalized coordinates from 3D mesh extents
     o_x = o_pts[:, 0] * 1000.0  # mm, 0 is exact centre line!
     o_z = o_pts[:, 2] * 1000.0
@@ -564,64 +357,54 @@ def build_teeth_textures() -> None:
     # Gentle back-of-tongue shadow
     t_col *= (0.72 + 0.28 * smoothstep(0.0, 0.42, z_norm))[:, None]
 
-    color[oy, ox] = np.clip(t_col, 0.0, 1.0)
 
     # Tongue roughness: wet saliva sheen on papillae crests (~0.24-0.32), rougher in micro-valleys (~0.42)
-    rough[oy, ox] = np.clip(
+    rough = np.clip(
         0.38 - 0.13 * bump_fine * is_top - 0.08 * bump_fungi * is_top - 0.10 * (1.0 - is_top) + 0.06 * sulcus,
         0.18, 0.48,
     )
 
     # Tongue height: crisp papillae bumps + indented median sulcus + subtle transverse micro-creases
-    height[oy, ox] = np.clip(
+    height = np.clip(
         0.48
         + (0.24 * bump_fine + 0.16 * bump_fungi + 0.16 * bump_back) * is_top
         + 0.05 * (o_crease - 0.5) * is_top
         - 0.30 * sulcus,
         0.05, 0.98,
     )
+    return t_col, rough, height
 
-    # =========================================================================
-    # 4. Dilate UV island gutters cleanly & derive OpenGL normal map
-    # =========================================================================
-    _, idx = ndimage.distance_transform_edt(~m_valid, return_indices=True)
-    color = color[idx[0], idx[1]]
-    rough = rough[idx[0], idx[1]]
-    height = height[idx[0], idx[1]]
-    part_dil = part[idx[0], idx[1]]
 
-    # Build OpenGL tangent-space normal map with calibrated per-material bump strength
-    n_teeth = height_to_opengl_normal(height, strength=2.2)
-    n_gums = height_to_opengl_normal(height, strength=2.4)
-    n_tongue = height_to_opengl_normal(height, strength=3.6)
+def main() -> None:
+    ensure_dirs()
+    m = Mouth()
+    colour, rough, normal = np.zeros((len(m.at), 3), np.float32), np.zeros(len(m.at), np.float32), np.zeros((len(m.at), 3), np.float32)
+    relief = np.zeros(len(m.at), np.float32)
+    for part, paint in ((1, paint_teeth), (0, paint_gums)):
+        t = np.nonzero(m.part == part)[0]
+        colour[t], rough[t], relief[t] = paint(m, t)
+    normal[:] = m.slopes(relief)
+    t = np.nonzero(m.part == 2)[0]
+    colour[t], rough[t], high = paint_tongue(m, t)
+    some = np.zeros((H, W), np.float32)
+    some.ravel()[m.at[t]] = high
+    normal[t] = height_to_opengl_normal(cv2.GaussianBlur(some, (0, 0), 1.0), strength=7.0).reshape(-1, 3)[m.at[t]]
+    # The colour of the nearest texel fills the empty places, so no dark line shows where a small copy of the picture mixes texels.
+    full = np.zeros((H, W), bool)
+    full.ravel()[m.at] = True
+    _, near = ndimage.distance_transform_edt(~full, return_indices=True)
 
-    normal = np.where((part_dil == 1)[..., None], n_teeth,
-                      np.where((part_dil == 2)[..., None], n_gums, n_tongue))
+    def picture(a: np.ndarray) -> np.ndarray:
+        out = np.zeros((H * W,) + a.shape[1:], np.float32)
+        out[m.at] = a
+        return out.reshape((H, W) + a.shape[1:])[near[0], near[1]]
 
-    save_rgb_png(SHARED_DIR / "teeth_color.png", color)
-    save_rgb_png(SHARED_DIR / "teeth_normal.png", normal)
-    save_gray8_png(SHARED_DIR / "teeth_rough.png", rough)
-    print("Wrote teeth_color.png, teeth_normal.png, teeth_rough.png")
-
-    # Build check sheet showing color, normal, roughness, and UV-masked color
-    col_im = Image.fromarray(np.clip(np.rint(color * 255.0), 0, 255).astype(np.uint8))
-    nrm_im = Image.fromarray(np.clip(np.rint(normal * 255.0), 0, 255).astype(np.uint8))
-    rgh_im = Image.fromarray(np.clip(np.rint(rough * 255.0), 0, 255).astype(np.uint8), mode="L").convert("RGB")
-    masked_rgb = np.where(m_valid[..., None], color, 0.12)
-    msk_im = Image.fromarray(np.clip(np.rint(masked_rgb * 255.0), 0, 255).astype(np.uint8))
-
-    sheet = make_contact_sheet(
-        [
-            ("teeth_color (full padded)", col_im),
-            ("teeth_color (UV islands)", msk_im),
-            ("teeth_normal (OpenGL)", nrm_im),
-            ("teeth_rough (roughness)", rgh_im),
-        ],
-        cols=2, tile_w=1024, tile_h=512,
-    )
-    sheet.save(CHECKS_DIR / "check_teeth.png", optimize=True)
-    print(f"Wrote check sheet: {CHECKS_DIR / 'check_teeth.png'}")
+    save_rgb_png(SHARED_DIR / "teeth_color.png", np.clip(picture(colour), 0, 1))
+    save_rgb_png(SHARED_DIR / "teeth_normal.png", picture(normal))
+    (SHARED_DIR / "teeth_rough.png").unlink(missing_ok=True)
+    save_gray8_png(SHARED_DIR / "teeth_rough.png", np.clip(picture(rough), 0.05, 1))
+    print("wrote the teeth, the gums and the tongue", Image.open(SHARED_DIR / "teeth_color.png").size)
 
 
 if __name__ == "__main__":
-    build_teeth_textures()
+    main()

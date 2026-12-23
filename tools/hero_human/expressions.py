@@ -1,6 +1,7 @@
 """The face's movement: 68 named controls, and how a combination of them moves every point of the head.
 
-The controls are the OpenXR face tracking set that comes with GNM. Most of them move points along straight lines.
+The controls are the OpenXR face tracking set that comes with GNM. The muscles in `muscles.py` replace three of them with movements
+that were measured on real faces. Most controls move points along straight lines.
 The eyelids travel over the eyeball, and the jaw turns around its joint, so both are treated as turns.
 """
 from __future__ import annotations
@@ -11,10 +12,11 @@ from functools import lru_cache
 import numpy as np
 
 import common as c
+import muscles
 
 LIDS = {
-    "l": ("eyes_closed_l", "eyes_look_down_l", "eyes_look_up_l", "upper_lid_raiser_l", "lid_tightener_l", "cheek_raiser_l", "eyes_look_left_l", "eyes_look_right_l"),
-    "r": ("eyes_closed_r", "eyes_look_down_r", "eyes_look_up_r", "upper_lid_raiser_r", "lid_tightener_r", "cheek_raiser_r", "eyes_look_left_r", "eyes_look_right_r"),
+    "l": ("eyes_closed_l", "eyes_look_down_l", "eyes_look_up_l", "upper_lid_raiser_l", "lid_tightener_l", "cheek_raiser_l", "eyes_look_left_l", "eyes_look_right_l", "lip_corner_puller_l", "nose_wrinkler_l"),
+    "r": ("eyes_closed_r", "eyes_look_down_r", "eyes_look_up_r", "upper_lid_raiser_r", "lid_tightener_r", "cheek_raiser_r", "eyes_look_left_r", "eyes_look_right_r", "lip_corner_puller_r", "nose_wrinkler_r"),
 }
 
 
@@ -203,6 +205,9 @@ def _controls() -> tuple[list[str], np.ndarray]:
     d = np.load(c.SOURCES / "cache/v4_0/gnm_openxr_head.npz", allow_pickle=True)
     names = [str(n) for n in d["expression_names"]]
     basis = d["expression_basis"].astype(np.float64)
+    share = muscles.side_share(g.template[:, 0])[:, None]
+    for n, v in muscles.fields().items():
+        basis[names.index(f"{n}_l")], basis[names.index(f"{n}_r")] = v * share, v * (1 - share)
     twin = [names.index(other_side(n)) for n in names]
     return names, 0.5 * (basis + basis[twin][:, g.mirror] * [-1, 1, 1])
 
@@ -298,12 +303,8 @@ class Face:
             a = rest[near] - centre
             b = a + d[near]
             ra = np.linalg.norm(a, axis=1)
-            full = sum(self.basis[i][near] * (1.0 if w[i] else 0.0) for i in ids)
-            e = a + full
-            re = np.linalg.norm(e, axis=1)
-            t = max(w[ids])
             k = 1.0 - c.smoothstep(0.018, 0.026, ra)
-            want = ra + (re - ra) * t
+            want = ra + sum(w[i] * (np.linalg.norm(a + self.basis[i][near], axis=1) - ra) for i in ids)
             rb = np.linalg.norm(b, axis=1)
             # The lid keeps its own thickness above the eyeball and the cornea on its way.
             thick = np.clip(ra - lid_room(a), 0.0001, 0.004)

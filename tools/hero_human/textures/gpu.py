@@ -22,7 +22,8 @@ from PIL import Image
 
 Image.MAX_IMAGE_PIXELS = None
 # The library keeps memory that is free again, up to this much. Other programs use the graphics card at the same time.
-MOST = 5.5
+# With less than it needs, a tool stops with an error. A finished skin needs about 3 GB (`KJK_GPU_GB=3`).
+MOST = float(os.environ.get("KJK_GPU_GB", "5.5"))
 xp.get_default_memory_pool().set_limit(size=int(MOST * 2**30))
 _writer = ThreadPoolExecutor(4)
 _open: list = []

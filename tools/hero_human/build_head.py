@@ -13,6 +13,8 @@ import numpy as np
 import common as c
 import drivers as dr
 import expressions as ex
+import lash_bones
+import lip_tuck
 import teeth_fit
 from rig_fit import RIG, rig as shared_rig
 from head_parts import HeadParts, Part
@@ -142,7 +144,8 @@ def hair_parts(h: Head, style: Path, texture: str, level: int = 0, weights: np.n
 
 
 def build(gender: str, mod: Path, head: Head | None = None, stem: str | None = None, texture: str | None = None, lods=True,
-          hair: Path | None = None, beard: Path | None = None) -> dict:
+          hair: Path | None = None, beard: Path | None = None, own_lashes=True) -> dict:
+    """`own_lashes` gives the upper lashes bones of their own. The heads that the sliders of the creator change do without them."""
     h = head or Head(gender)
     prefix, stem, ref = h.prefix, stem or STEM[gender], STEM[gender]
     texture = texture or prefix
@@ -172,9 +175,15 @@ def build(gender: str, mod: Path, head: Head | None = None, stem: str | None = N
         targets[n] = world[at[n]][:3, 3] + shift
     new_world = mhr.refit_glb_skeleton_translations(gb, parents, at, targets)
     rig = h.rig
-    pivots = h.pivots
+    if own_lashes:
+        k = lip_tuck.smile_scale(h)
+        if k < 1:
+            h.matrices = np.array(h.matrices)
+            h.matrices[..., [i for i, n in enumerate(rig.names) if n.startswith("lip_corner_puller")]] *= k
+    lashes = lash_bones.add(h, next(p for p in parts if p.name == "hd_lash")) if own_lashes else None
+    pivots = np.concatenate([h.pivots, lashes["pivots"]]) if lashes else h.pivots
     head_m = new_world[at["head_g"]]
-    names = [f"fx_{b:02d}" for b in range(1, len(rig.kind))]
+    names = [f"fx_{b:02d}" for b in range(1, len(pivots))]
     joints = [at["necklwr_g"], at["neck_g"], at["head_g"], at["eyela"], at["eyera"]]
     to_head = np.linalg.inv(head_m)
     for b, n in enumerate(names, 1):
@@ -192,7 +201,11 @@ def build(gender: str, mod: Path, head: Head | None = None, stem: str | None = N
     strands = [x for style in (hair, beard) if style for x in hair_parts(h, style, texture, weights=full_w)]
     for p, share in [(p, None) for p in parts] + strands:
         if share is None:
-            w = full_w[p.source]
+            w = np.zeros((len(p.v), len(joints)))
+            w[:, : full_w.shape[1]] = full_w[p.source]
+            if lashes and p.name == "hd_lash":
+                w *= lashes["edge"][:, None]
+                w[:, full_w.shape[1] :] = lashes["w"]
         else:
             w = np.zeros((len(p.v), len(joints)))
             w[:, : share.shape[1]] = share
@@ -221,7 +234,7 @@ def build(gender: str, mod: Path, head: Head | None = None, stem: str | None = N
     if lods:
         args.insert(-3, "--lods")
     text = mhr.run_kjk(args, capture=True)
-    write_face_file(h, mod / "models" / f"{stem}.kjkface", names, gb, at, new_world)
+    write_face_file(h, mod / "models" / f"{stem}.kjkface", names, at, new_world, lashes)
     (mod / "models" / f"{stem}.toml").write_text("[speech]\ncoarticulation = true\n", encoding="utf-8")
     return {"parts": report, "pack": json.loads(text) if text and text.lstrip().startswith("{") else text, "bones": len(names)}
 
@@ -268,11 +281,11 @@ def bone_rows(h: Head, m: np.ndarray, head_world: np.ndarray, scale: float | Non
     return out.reshape(-1, m.shape[2])
 
 
-def write_face_file(h: Head, path: Path, names, gb, at, world) -> None:
+def write_face_file(h: Head, path: Path, names, at, world, lashes: dict | None = None) -> None:
     """The matrices that the engine uses to move the face bones."""
     rig = h.rig
     face = ex.mean_face()
-    ctrl = bone_rows(h, h.matrices, world[at["head_g"]])
+    ctrl = bone_rows(h, np.concatenate([h.matrices, lashes["m"]]) if lashes else h.matrices, world[at["head_g"]])
     mix = dr.control_mix(h.gender, face)
     follow = ctrl @ mix
     data = {
@@ -285,6 +298,7 @@ def write_face_file(h: Head, path: Path, names, gb, at, world) -> None:
         "control": short(ctrl),
         "visemes": short(np.stack([ex.both_sides(v, rig.names) for _, v in ex.VISEMES]), 3),
         "blink": {"left": "eyes_closed_l", "right": "eyes_closed_r"},
+        "tuck": lip_tuck.tuck(h),
     }
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
 

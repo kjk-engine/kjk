@@ -124,7 +124,8 @@ def look_up(table: np.ndarray, way: np.ndarray) -> np.ndarray:
 class Grain:
     """A clean patch of the neck's fine detail, laid out as many small overlapping pieces from random places of the patch."""
 
-    def __init__(self, height: np.ndarray, guide: np.ndarray, side: int = 288, piece: int = 96) -> None:
+    def __init__(self, height: np.ndarray, guide: np.ndarray, others: list[np.ndarray], side: int = 288, piece: int = 96) -> None:
+        """`guide` is one channel of the relief. `others` are pictures that must not have a spot or a line in the patch either."""
         soft = cv2.GaussianBlur(guide, (0, 0), 6)
         fine = guide - soft
         edge = np.abs(fine)
@@ -140,6 +141,11 @@ class Grain:
         xx, yy, xy = box(gx * gx), box(gy * gy), box(gx * gy)
         runs = np.sqrt((xx - yy) ** 2 + 4 * xy * xy) / np.maximum(xx + yy, 1e-9)
         cost = np.where(inside, np.abs(np.log(np.maximum(mean, 1e-6) / np.median(mean[inside]))) + 0.3 * rough / np.maximum(mean, 1e-6) + 60 * big + 3 * runs, np.inf)
+        # The pieces would repeat a single hair, a mole or a painted crease of the patch all around the neck.
+        for o in others:
+            line = np.abs(cv2.GaussianBlur(o, (0, 0), 2) - cv2.GaussianBlur(o, (0, 0), 8))
+            usual = np.median(line[good > 0])
+            cost = cost + 60 * box((line > 4 * usual).astype(np.float32)) + 0.5 * box(line) / max(usual, 1e-6)
         y, x = np.unravel_index(cost.argmin(), cost.shape)
         self.y, self.x, self.side, self.piece = y - side // 2, x - side // 2, side, piece
         rows = np.nonzero((height < GONE + 1).any(1))[0]
@@ -211,6 +217,10 @@ def clean(face: Path, out: Path, gender: str, factor=(1.0, 1.0, 1.0)) -> Path:
         parts = np.split(a[m][o], np.searchsorted(k[o], np.arange(1, BINS)))
         t = np.array([np.median(p, 0) if len(p) else np.full(a.shape[2], np.nan) for p in parts], np.float64)
         x = np.arange(BINS)
+        if a.shape[2] == 3:
+            # Hair that reaches down the nape is not the colour of the neck.
+            light = t.mean(1)
+            t[light < 0.85 * np.nanmedian(light)] = np.nan
         for i in range(t.shape[1]):
             ok = np.isfinite(t[:, i])
             t[:, i] = np.interp(x, x[ok], t[ok, i], period=BINS)
@@ -223,10 +233,10 @@ def clean(face: Path, out: Path, gender: str, factor=(1.0, 1.0, 1.0)) -> Path:
         open_.append(writer.submit(c.save_picture, out / f"face_{name}.png", a))
 
     whole_normal, normal = load(face / "face_normal.png")
-    grain = Grain(height, normal[..., 0])
+    whole, color = load(face / "face_color.png")
+    grain = Grain(height, normal[..., 0], [color.mean(-1), load(face / "face_rough.png")[1][..., 0]])
     rm = np.asarray(Image.open(body / "body_rm.png").convert("RGBA"))
 
-    whole, color = load(face / "face_color.png")
     ring = ring_colours(gender, np.asarray(Image.open(body / "body_color.png").convert("RGB"))) * np.asarray(factor)
     flat = look_up(ring, w) * near + look_up(own(color), w) * (1 - near)
     jump = float(np.abs(own(color).mean(0) - ring.mean(0)).max())

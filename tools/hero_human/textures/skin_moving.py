@@ -5,6 +5,8 @@ Its channels hold the relief of four movements: red the raised brows, green the 
 alpha the smile. Grey 0.5 is the skin at rest, and black and white are 0.6 mm below and above it. The engine mixes the channels by how far the
 face moves (`crates/game/src/face_rig/wrinkles.rs`), so a resting face shows none of them. The lines of old skin lie in the same places
 (`skin_marks.wrinkles`).
+
+Raised brows fold nothing below the brows. There the red says how much blood shows in the skin, from 0.5 (none) to 1 (`blood`).
 """
 from __future__ import annotations
 
@@ -90,18 +92,33 @@ def moving(skin, noise, share: dict, seed: int) -> xp.ndarray:
 
     # A smile deepens the fold from the nose to beside the mouth, and folds the cheek beside the mouth's corner in arcs.
     mouth = at["mouth"]
-    fold = marks.curve([[wing[0] - 1, wing[1] + 8], [wing[0] + 5, wing[1] + 1], [mouth[0] + 8, mouth[1] + 8], [mouth[0] + 11, mouth[1] - 4], [mouth[0] + 9, mouth[1] - 15]])
-    d, t = marks.near_line(p + 0.7 * xp.stack([noise(p, 10.0, k) for k in range(3)], 1), fold)
-    ways = c.smoothstep(0.0, 0.20, t) * (1 - c.smoothstep(0.62, 1.0, t))
-    # The cheek bulges over the fold, and the skin beside the mouth stays flat. So the fold is a soft step and not a line.
+    fold = marks.smile_fold(at)
+    d, t = marks.near_line(p + 0.5 * xp.stack([noise(p, 10.0, k) for k in range(3)], 1), fold)
+    ways = c.smoothstep(0.0, 0.10, t) * (1 - c.smoothstep(0.55, 1.0, t))
+    # The cheek bulges over the fold, and the skin beside the mouth stays flat. So the fold is a step with a narrow bottom.
     line = fold[np.argsort(fold[:, 1])]
     beyond = np.where(x > xp.interp(xp.ascontiguousarray(y), up(line[:, 1]), up(line[:, 0])), 1.0, -1.0)
-    side = (0.55 * np.exp(-((d / 1.5) ** 2)) - bulge(d * beyond, 1.25, 9.0)) * ways
+    side = (0.75 * np.exp(-((d / 0.85) ** 2)) + 0.65 * np.exp(-((d / 2.2) ** 2)) - bulge(d * beyond, 1.0, 7.0)) * ways
     arc = marks.curve([[mouth[0] + 15.5, mouth[1] + 9], [mouth[0] + 18, mouth[1]], [mouth[0] + 16, mouth[1] - 11]])
     d, t = marks.near_line(p + 0.7 * xp.stack([noise(p, 10.0, k + 2) for k in range(3)], 1), arc)
     outside = 0.40 * groove(d, 1.6) * c.smoothstep(0.0, 0.3, t) * (1 - c.smoothstep(0.6, 1.0, t))
     out[:, 3] = (-0.34 * side - 0.30 * outside) * front
+    out[:, 0] += 0.5 * RANGE * blood(noise, p, at)
     return out
+
+
+def blood(noise, p: xp.ndarray, at: dict) -> xp.ndarray:
+    """How much blood shows in the skin at each texel, from 0 to 1: on the cheeks and the nose, and a little on the chin."""
+    x, y, wing = np.abs(p[:, 0]), p[:, 1], at["wing"]
+    front = c.smoothstep(15, 55, p[:, 2])
+    spot = lambda px, py, wide, high: np.exp(-(((x - px) / wide) ** 2) - ((y - py) / high) ** 2)  # noqa: E731
+    cheek = 0.9 * spot(wing[0] + 17, wing[1] + 4, 21, 15) + 0.35 * spot(wing[0] + 36, wing[1] + 9, 17, 15)
+    nose = 0.75 * spot(0, at["nose_low"] + 9, 11, 9) + 0.30 * spot(wing[0], wing[1], 5, 7)
+    chin = 0.18 * spot(0, at["lip_low"] - 17, 14, 8)
+    # Blood lies in patches, with fine veins between them.
+    patches = 0.92 + 0.10 * noise(p, 7.0, 1) + 0.09 * noise(p, 2.6, 2)
+    out = np.clip(cheek + nose + chin, 0, 1) * np.clip(patches, 0.3, 1.2) * front
+    return np.clip(out, 0, 1) * (1 - c.smoothstep(at["brow"] - 22, at["brow"] - 14, y))
 
 
 def main() -> None:

@@ -35,9 +35,15 @@ def weights(bank: Bank, spec: dict) -> dict[str, float]:
     return w
 
 
+def newest_bank(gender: str) -> Bank:
+    """The slider bank that was written last. Older ones lack the complete faces."""
+    found = list(c.HERO.glob(f"stage*/mpfb_morphs/{c.PREFIX[gender]}.mpfbm"))
+    return Bank.read(max(found, key=lambda path: path.stat().st_mtime))
+
+
 def head(spec: dict, bank: Bank | None = None) -> build_head.Head:
     gender = spec["gender"]
-    bank = bank or Bank.read(c.HERO / "stage" / "mpfb_morphs" / f"{c.PREFIX[gender]}.mpfbm")
+    bank = bank or newest_bank(gender)
     body = {s["id"] for s in bank.extra["sliders"] if s.get("tab") != "face"}
     left_out = sorted(body & set(spec.get("sliders", {}))) + ["regions"] * bool(spec.get("regions"))
     if left_out:

@@ -34,6 +34,12 @@ GAP = 0.04
 # of the row. Closing the gaps makes them a little wider, and rounding makes them a little lower. The finished upper teeth then have the
 # mean sizes of a study of adults, https://pubmed.ncbi.nlm.nih.gov/25858215/.
 SIZES = {True: ((8.4, 10.4), (6.5, 8.8), (7.4, 10.2), (7.3, 7.9)), False: ((5.2, 8.9), (5.9, 9.4), (6.7, 10.8), (7.2, 7.9))}
+# How round the two corners of the biting edge are in mm: on the side of the middle of the mouth, and on the other side. The canine and the
+# premolar have a point in the middle and no edge, so for them it is the height of the slopes beside it.
+CORNERS = {True: ((0.8, 1.5), (1.2, 2.0), (2.1, 2.9), (2.0, 2.2), (2.2, 2.2)), False: ((0.45, 0.5), (0.45, 0.8), (1.9, 2.6), (2.0, 2.4), (2.2, 2.2))}
+# How far from the biting edge two neighbours touch, as a share of the tooth's height. Dentists know it as the rule of 50, 40 and 30: the
+# two teeth in the middle touch along half of their height, the next pair along 40 percent, and the pair after that along 30 percent.
+TOUCH = 0.60
 # How much of a longer or shorter jaw the height of the teeth follows.
 TALLER = 0.25
 
@@ -238,6 +244,7 @@ class Crowns:
         both = np.isin(shared, self.plain)
         where[shared[both]] = np.nonzero(both)[0]
         self.source = np.concatenate([self.near, self.plain])
+        self.shape = None
         # The gaps close step by step, because every tooth moves its neighbours' goal.
         owner = self.owner = np.full(len(t), -1)
         for k, x in enumerate(self.teeth):
@@ -252,9 +259,13 @@ class Crowns:
                 d = min(cKDTree(v[: len(of)][of == j]).query(own)[0].min() for j in beside)
                 width = np.ptp(own @ x.along)
                 x.grow *= 1 + 0.6 * (d - GAP) / width
+        self.shape = self._outlines(new, self.points(g.template) * 1000) / 1000
         v = self.points(g.template)
         self.quads = np.concatenate([new, where[quads[~crown]]])
         self.f, self.uv = triangles(self.quads, np.concatenate([new_uv, uv[~crown]]), v)
+        # What each triangle belongs to: 0 the gums, 1 a tooth, 2 the tongue.
+        kinds = np.where(g.group("tongue")[quads].all(1), 2, g.group("teeth")[quads].all(1).astype(int))
+        self.part = np.repeat(np.concatenate([np.repeat(tooth[crown].astype(int), 4), kinds[~crown]]), 2)
 
     def points(self, full: np.ndarray) -> np.ndarray:
         """The finished points of the teeth, the gums and the tongue from the points of a head."""
@@ -266,7 +277,49 @@ class Crowns:
             d = p - p.mean(0)
             v[x.ids] = p + np.outer((d @ x.along) * ((1 + x.wide) * x.grow - 1), x.along)
             v[x.ids, 1] += d[:, 1] * x.high
-        return np.concatenate([self.s @ v, v[self.plain]])
+        fine = self.s @ v
+        if self.shape is not None:
+            fine = fine + self.shape
+        return np.concatenate([fine, v[self.plain]])
+
+    def _outlines(self, quads: np.ndarray, v: np.ndarray) -> np.ndarray:
+        """What brings the outline of each front tooth to that of a real one, in mm: small corners at the biting edge, and long sides that
+        run along the neighbour's."""
+        out = np.zeros((self.s.shape[0], 3))
+        of = self.owner[self.near]
+        e = np.unique(np.sort(np.concatenate([np.stack([quads[:, i], quads[:, (i + 1) % 4]], 1) for i in range(4)]), 1), axis=0)
+        for k, x in enumerate(self.teeth):
+            up, place = k < 2 * FRONT, k % (2 * FRONT)
+            kind = FRONT - 1 - place if place < FRONT else place - FRONT
+            own = np.nonzero(of == k)[0]
+            a, y = v[own] @ x.along, v[own, 1] * (1 if up else -1)
+            h = y - y.min()
+            mid = 0.5 * (a.min() + a.max())
+            height = SIZES[up][min(kind, 3)][1]
+            at = np.concatenate([[0.0], np.geomspace(0.06, h.max() * 0.97, 60)])
+            ends = e[(of[e] == k).all(1)]
+            (pa, ha), (pb, hb) = ((v[i] @ x.along - mid, v[i, 1] * (1 if up else -1) - y.min()) for i in ends.T)
+            for side in (-1, 1):
+                # The row runs from one cheek to the other, so the middle of the mouth lies on different sides.
+                inner = (side > 0) == (place < FRONT)
+                corner = CORNERS[up][kind][0 if inner else 1]
+                now = np.zeros(len(at))
+                for i, level in enumerate(at):
+                    cut = (ha - level) * (hb - level) <= 0
+                    share = (level - ha[cut]) / np.where(hb[cut] == ha[cut], 1, hb[cut] - ha[cut])
+                    now[i] = max((side * (pa[cut] + (pb[cut] - pa[cut]) * share)).max(initial=0.0), 0.05)
+                most = now.max() - 0.05
+                bend = 1 - np.clip(at / corner, 0, 1)
+                if kind < 2:
+                    want = most - corner * (1 - np.sqrt(1 - bend**2))
+                else:
+                    want = most * (1 - 0.86 * bend**1.35)
+                stays = c.smoothstep(TOUCH - 0.12, TOUCH + 0.12, at / height)
+                want = want * (1 - stays) + now * stays
+                mine = side * (a - mid) > 0
+                ratio = np.interp(h[mine], at, np.clip(want / now, 0.75, 2.2))
+                out[own[mine]] = np.outer((a[mine] - mid) * (ratio - 1), x.along)
+        return out
 
 
 @lru_cache(maxsize=1)

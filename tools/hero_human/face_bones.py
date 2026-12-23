@@ -38,6 +38,8 @@ def example_weights(names: list[str], rng) -> np.ndarray:
     both = lambda d: ex.both_sides(d, names)  # noqa: E731
     for d in (
         {"lip_corner_puller": 0.8, "cheek_raiser": 0.7, "eyes_closed": 0.2}, {"lip_corner_puller": 0.9, "jaw_drop": 0.35, "cheek_raiser": 0.6},
+        {"lip_corner_puller": 0.6, "cheek_raiser": 0.35}, {"lip_corner_puller": 1.0, "lower_lip_depressor": 0.5, "cheek_raiser": 0.6},
+        {"lip_corner_puller": 1.0, "lower_lip_depressor": 0.6, "jaw_drop": 0.15, "cheek_raiser": 1.0, "lid_tightener": 0.3},
         {"brow_lowerer": 1, "lid_tightener": 0.8, "nose_wrinkler": 0.5}, {"inner_brow_raiser": 1, "lip_corner_depressor": 0.8, "chin_raiser_b": 0.6},
         {"inner_brow_raiser": 1, "outer_brow_raiser": 1, "upper_lid_raiser": 1, "jaw_drop": 0.5}, {"jaw_drop": 1, "upper_lip_raiser": 1, "lower_lip_depressor": 1},
         {"eyes_closed": 1, "cheek_raiser": 1, "brow_lowerer": 1}, {"eyes_closed": 1, "inner_brow_raiser": 1, "outer_brow_raiser": 1},
@@ -45,6 +47,15 @@ def example_weights(names: list[str], rng) -> np.ndarray:
     ):
         out.append(both(d))
         out.append(both(d) * 0.5)
+    # The smile, the happy face, the grin and the laugh of the engine, and the muscle that they share. Players see them the most, so each counts several times.
+    for d in (
+        {"lip_corner_puller": 0.7, "dimpler": 0.1, "cheek_raiser": 0.35, "lip_pressor": 0.12, "chin_raiser_b": 0.12},
+        {"lip_corner_puller": 0.97, "dimpler": 0.2, "lip_stretcher": 0.12, "lower_lip_depressor": 0.62, "upper_lip_raiser": 0.13, "jaw_drop": 0.04, "cheek_raiser": 0.55},
+        {"lip_corner_puller": 1, "dimpler": 0.3, "lip_stretcher": 0.22, "lower_lip_depressor": 0.63, "upper_lip_raiser": 0.25, "jaw_drop": 0.045, "cheek_raiser": 0.74},
+        {"lip_corner_puller": 1, "dimpler": 0.3, "lip_stretcher": 0.15, "lower_lip_depressor": 0.38, "upper_lip_raiser": 0.27, "jaw_drop": 0.3, "cheek_raiser": 0.85},
+        {"lip_corner_puller": 1.0},
+    ):
+        out += [both(d) * t for t in (0.5, 0.75, 0.97, 0.98, 0.99, 1.0)]
     for _ in range(70):
         w = np.zeros(n)
         for p in rng.choice(pairs, rng.integers(2, 5), replace=False):
@@ -92,7 +103,7 @@ class Bones:
             d = np.linalg.norm(self.rest[:, None] - face.rest[ex.lid_ring(s)][None], axis=2).min(1)
             size = np.maximum(size, 60 * np.exp(-((d / 0.0028) ** 2)) + 10 * np.exp(-((d / 0.007) ** 2)))
         size = np.where(g.group("eye_sockets")[self.ids], np.minimum(size, 6.0), size)
-        self.size = size
+        self.size = np.maximum(size, _lip_edges(self.ids, self.rest))
         idx = np.full(len(skin), -1)
         idx[self.ids] = np.arange(len(self.ids))
         self.mirror = idx[g.mirror[self.ids]]
@@ -245,7 +256,7 @@ class Bones:
         soft = self.near @ self.w
         soft = 0.5 * soft + 0.5 * (self.near @ soft)
         r, o = self.turns()
-        new = np.zeros_like(self.w)
+        new, middle = np.zeros_like(self.w), {}
         new[:, 0] = 1
         rt = (r - np.eye(3)).transpose(1, 0, 2, 3).reshape(self.count, -1, 3)
         ot = o.transpose(1, 0, 2).reshape(self.count, 1, -1)
@@ -269,8 +280,30 @@ class Bones:
             ok2 = np.zeros_like(ok)
             np.put_along_axis(ok2, top, True, 1)
             new[part] = _simplex_fit(gram, to, ok2 & ok)
+            for i in np.nonzero(self.mirror[part] == part)[0]:
+                middle[part[i]] = self._middle_weights(gram[i], to[i], ok[i], most)
         new = 0.5 * (new + new[self.mirror][:, self.twin])
         self.w = _keep_most(new, most)
+        for i, w in middle.items():
+            self.w[i] = w
+
+    def _middle_weights(self, gram, to, ok, most):
+        """The best bones of a point on the middle line. It uses a left bone and its right twin together, so such a pair takes two of its places."""
+        units = [(b, t) for b, t in enumerate(self.twin) if b <= t and ok[b] and ok[t]]
+        s = np.zeros((self.count, len(units)))
+        for k, (b, t) in enumerate(units):
+            s[b, k] += 0.5
+            s[t, k] += 0.5
+        g, y = s.T @ gram @ s, s.T @ to
+        best = np.argsort(-_simplex_fit(g[None], y[None], np.ones((1, len(units)), bool))[0])[:9]
+        cost = np.array([1 if units[k][0] == units[k][1] else 2 for k in best])
+        sets = np.array([[(n >> k) & 1 for k in range(len(best))] for n in range(1, 1 << len(best))], bool)
+        sets = sets[sets @ cost <= most]
+        g, y = g[np.ix_(best, best)], y[best]
+        w = _simplex_fit(np.repeat(g[None], len(sets), 0), np.repeat(y[None], len(sets), 0), sets)
+        w /= np.maximum(w.sum(1, keepdims=True), 1e-9)
+        left = np.einsum("ni,ij,nj->n", w, g, w) - 2 * w @ y
+        return s[:, best] @ w[left.argmin()]
 
     def _skin_centres(self):
         w = self.w * self.size[:, None]
@@ -286,6 +319,17 @@ class Bones:
             k = np.nonzero(self.w[:, b] > 0)[0]
             d[:, k] += self.w[k, b][None, :, None] * self._moved(r, o, b, k)
         return np.linalg.norm(d, axis=2) * 1000
+
+
+def _lip_edges(ids, rest):
+    """How much the points beside the line where the lips meet count. An error of half a millimetre shows there as a corner in front of the teeth."""
+    g = c.gnm()
+    up, low = (np.nonzero(g.group(f"{k}_lip_region")[ids])[0] for k in ("upper", "lower"))
+    out = np.zeros(len(ids))
+    for a, b in ((up, low), (low, up)):
+        d = np.linalg.norm(rest[a][:, None] - rest[b][None], axis=2).min(1)
+        out[a] = 30 * np.exp(-((d / 0.0030) ** 2))
+    return out
 
 
 def _neighbours(quads, n):
@@ -364,6 +408,14 @@ def with_more_lids(count: int, each: int = 5) -> Bones:
     for i in range(each):
         for s in (0, 1):
             b.pivot[k + 2 * i + s], b.kind[k + 2 * i + s] = b.face.eyes[s], "lid_" + "lr"[s]
+    return b
+
+
+def solved_before(count: int) -> Bones:
+    """A solved set as the start for another one, after the movements of the controls changed."""
+    old, b = load(count), Bones(ex.mean_face(), 40)
+    for n in ("w", "m", "pivot", "kind", "twin", "count"):
+        setattr(b, n, getattr(old, n))
     return b
 
 
@@ -496,6 +548,8 @@ if __name__ == "__main__":
         start = with_more_lids(n)
         b = solve(n, int(sys.argv[2]), start=start)
         n = b.count - 1
+    elif len(sys.argv) > 3 and sys.argv[3] == "again":
+        b = solve(n, int(sys.argv[2]), start=solved_before(n))
     else:
         b = solve(n, int(sys.argv[2]) if len(sys.argv) > 2 else 12)
     np.savez(c.HERO / f"face_bones_{n}.npz", ids=b.ids, w=b.w, m=b.m, pivot=b.pivot, kind=np.array(b.kind), twin=b.twin, names=np.array(b.names),

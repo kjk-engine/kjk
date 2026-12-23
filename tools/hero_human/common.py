@@ -101,7 +101,8 @@ def save_picture(path: Path, a: np.ndarray) -> None:
 
 def code(*names: str) -> tuple[Path, ...]:
     """The source files of these modules and of this one, as a part of the key for `kept`."""
-    return tuple(Path(__file__).with_name(f"{n}.py") for n in ("common", *names))
+    more = ("muscles", "face_measures") if "expressions" in names else ()
+    return tuple(Path(__file__).with_name(f"{n}.py") for n in ("common", *names, *more))
 
 
 class Gnm:

@@ -33,6 +33,12 @@ def poses(names: list[str]) -> dict[str, np.ndarray]:
     put("laugh", jaw_drop=0.5, lip_corner_puller=1.0, cheek_raiser=0.9, upper_lip_raiser=0.4)
     put("shout", jaw_drop=1.0, lip_stretcher=0.6, upper_lip_raiser=0.5, lower_lip_depressor=0.6)
     put("sneer", nose_wrinkler=0.9, upper_lip_raiser=0.8, lip_corner_depressor=0.4)
+    # `lips_toward` closes the lips over an open jaw. The engine lets it go only half as far with a closed jaw (`face_rig.rs`),
+    # so it is checked as far as it can go for each opening.
+    for j in (0.15, 0.35, 0.7, 1.0):
+        put(f"jaw {j} + lips_toward", jaw_drop=j, lips_toward=1.0)
+    for w in out.values():
+        w[at["lips_toward"]] = min(w[at["lips_toward"]], 0.5 + 0.8 * w[at["jaw_drop"]])
     return out
 
 

@@ -6,8 +6,8 @@ The widths and heights of the crowns in mm are the means of a study of adults fr
 from __future__ import annotations
 
 import json
+import re
 import sys
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -17,65 +17,19 @@ import crowns
 import expressions as ex
 import face_measures as ms
 
-# The controls of `Emotion::Happy` in the engine.
-HAPPY = {"lip_corner_puller": 0.95, "dimpler": 0.4, "lip_stretcher": 0.1, "lower_lip_depressor": 0.75, "upper_lip_raiser": 0.08,
-         "cheek_raiser": 0.9, "lid_tightener": 0.45, "eyes_closed": 0.08, "inner_brow_raiser": 0.2, "outer_brow_raiser": 0.2}
+CUES = c.REPO / "crates/face_act/src/cues.rs"
 PHOTOS = {"smile width": (1.01, 1.14), "two middle teeth": (0.24, 0.295), "six front teeth": (0.575, 0.66), "mouth opening": (0.14, 0.23),
           "corners above the upper lip": (-0.02, 0.10), "upper lip": (0.07, 0.15), "lower lip": (0.13, 0.17)}
 CROWNS = {"central": (8.71, 10.23), "lateral": (6.75, 8.59), "canine": (7.81, 9.93)}
 
 
-class Lips:
-    """Finds the edges of the lips as a viewer in front of the face sees them.
-
-    The landmarks of the inner lips lie on the red of the lips. A shut mouth measures 6 mm open between them.
-    """
-
-    def __init__(self) -> None:
-        g = c.gnm()
-        t = g.template * 1000
-        f = g.quads[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)
-        middle = t[f].mean(1)
-        mouth = t[g.group("teeth")].mean(0)
-        f = f[(np.abs(middle[:, 0]) < 45) & (np.abs(middle[:, 1] - mouth[1]) < 32) & (middle[:, 2] > 95)]
-        inner = g.group("teeth") | g.group("gums") | g.group("tongue")
-        self.ids, f = np.unique(f, return_inverse=True)
-        self.f, self.inner = f.reshape(-1, 3), inner[self.ids]
-
-    def seen(self, v: np.ndarray, x: np.ndarray, low: float, high: float, step: float = 0.1):
-        """The lower and the upper edge of the opening in the columns `x`, in mm. A shut column gives two equal numbers."""
-        p, y, out = v[self.ids], np.arange(low, high, step), []
-        t = p[self.f]
-        teeth = self.inner[self.f].all(1)
-        for column in x:
-            # The plane of the column cuts each triangle in a short line.
-            side = t[..., 0] - column - 1e-6
-            cut = (side.min(1) < 0) & (side.max(1) > 0)
-            q, d = t[cut], side[cut]
-            # The corner that lies alone on its side of the plane.
-            alone = np.where((d > 0).sum(1) == 1, d.argmax(1), d.argmin(1))
-            n = np.arange(len(q))
-            ends = []
-            for k in (1, 2):
-                other = (alone + k) % 3
-                w = d[n, alone] / (d[n, alone] - d[n, other])
-                ends.append(q[n, alone] + (q[n, other] - q[n, alone]) * w[:, None])
-            m, r = ends
-            w = (y - m[:, 1:2]) / np.where(np.abs(r[:, 1:2] - m[:, 1:2]) < 1e-9, 1e-9, r[:, 1:2] - m[:, 1:2])
-            z = np.where((w >= 0) & (w <= 1), m[:, 2:3] + w * (r[:, 2:3] - m[:, 2:3]), -np.inf)
-            first = z.argmax(0)
-            d = z.max(0)
-            a = teeth[cut][first] & np.isfinite(d)
-            # The mouth's lining is a hole when it lies far behind the lips around it.
-            hole = a | (d < np.maximum.accumulate(d) - 4) & (d < np.maximum.accumulate(d[::-1])[::-1] - 4)
-            k = np.nonzero(hole)[0]
-            out.append((y[k[0]], y[k[-1]] + step) if len(k) else (np.nan, np.nan))
-        return np.array(out)
-
-
-@lru_cache(maxsize=1)
-def lips() -> Lips:
-    return Lips()
+def emotions() -> dict[str, dict[str, float]]:
+    """The controls of each emotion, read from the engine's source."""
+    text = CUES.read_text(encoding="utf8")
+    text = text[text.index("pub fn controls") : text.index("fn smiles")]
+    out = {n: {k: float(v) for k, v in re.findall(r'\("(\w+)", ([\d.]+)\)', rows)} for n, rows in re.findall(r"Emotion::(\w+) => &\[(.*?)\n            \]", text, re.S)}
+    assert len(out) == 14, sorted(out)
+    return out
 
 
 def visible(v: np.ndarray, apart: float) -> dict:
@@ -86,7 +40,7 @@ def visible(v: np.ndarray, apart: float) -> dict:
     low, high = p[at["l57"], 1] - 4, max(p[at["l51"], 1], p[at["l48"], 1], p[at["l54"], 1]) + 4
     # The middle and the two sides where the corners can lie. The columns between them say nothing new.
     x = np.concatenate([np.arange(-38, -15, 1.0), [0.0], np.arange(16, 38.1, 1.0)])
-    e = lips().seen(v, x, low, high)
+    e = ms.lips().seen(v, x, low, high)
     open_ = np.nonzero(e[:, 1] - e[:, 0] > 0.35)[0]
     if not len(open_):
         return {}
@@ -101,7 +55,7 @@ def measure(h) -> dict:
     k = crowns.crowns()
     rest = h.unplace(h.placed)
     eyes = h.unplace(h.eyes)
-    v = h.rig.pose(rest, eyes, h.matrices, ex.both_sides(HAPPY, h.rig.names)) * h.scale * 1000
+    v = h.rig.pose(rest, eyes, h.matrices, ex.both_sides(emotions()["Happy"], h.rig.names)) * h.scale * 1000
     still = rest * h.scale * 1000
     names, _, _ = ms.places()
     at = {n: i for i, n in enumerate(names)}

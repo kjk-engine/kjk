@@ -13,7 +13,7 @@ Sources:
 
 Outputs in work_mpfb/hero/textures/shared/:
   eye_blue_grey_color.png, eye_blue_color.png, eye_green_color.png, eye_hazel_color.png,
-  eye_light_brown_color.png, eye_dark_brown_color.png, eye_grey_color.png, eye_amber_color.png,
+  eye_light_brown_color.png, eye_dark_brown_color.png, eye_grey_color.png, eye_grey_green_color.png, eye_amber_color.png,
   eye_height.png (16-bit), eye_normal.png (OpenGL).
 
 Run:
@@ -553,16 +553,24 @@ def build_all_eyes() -> None:
     p_am = extract_polar_iris(required["amber"])
     p_db = extract_polar_iris(required["dark_brown"])
 
-    # Build 8 distinct iris variants with real stromal diversity and authentic radial color shifts
+    # Build the iris variants with real stromal diversity and authentic radial color shifts
     n_rad = p_bg.shape[0]
     rho = np.linspace(0.0, 1.0, n_rad, dtype=np.float32)[:, None, None]
 
     # Hazel: warm olive-brown collarette smoothly radiating into mossy green outer stroma
     w_hazel_outer = smoothstep(0.24, 0.68, rho)
+    # Real hazel is an olive brown. The game's tone curve makes colours stronger, so a full green would glow.
+    olive = shift_polar(p_gr, 64.0, flip_ang=True)
+    olive = (0.45 * olive + 0.55 * olive.mean(-1, keepdims=True)) * np.array([1.06, 0.94, 0.72], dtype=np.float32)
     p_hazel_mix = (
         shift_polar(p_am, -48.0) * (1.0 - w_hazel_outer) * np.array([0.88, 0.86, 0.80], dtype=np.float32)
-        + shift_polar(p_gr, 64.0, flip_ang=True) * w_hazel_outer
+        + olive * w_hazel_outer
     )
+
+    # Grey-green, Bastila's colour: a cool grey-green iris with a little amber around the pupil and a dark ring around it all.
+    grey = shift_polar(p_bg, 40.0)
+    green = shift_polar(p_gr, 150.0, flip_ang=True)
+    p_grey_green = 0.62 * (0.30 * grey + 0.70 * grey.mean(-1, keepdims=True)) + 0.38 * (0.75 * green + 0.25 * green.mean(-1, keepdims=True))
 
     # Light brown: rich warm honey-caramel stroma blending amber fibers with chestnut depth
     p_lbrown_mix = 0.66 * shift_polar(p_am, 112.0, flip_ang=True) + 0.34 * shift_polar(p_db, -35.0)
@@ -598,6 +606,10 @@ def build_all_eyes() -> None:
             shift_polar(p_bg, -125.0),
             rgb_mul=(0.98, 1.00, 1.03), sat_mul=0.34, val_gamma=0.98, val_mul=1.06,
             limbal_darken=0.24, limbal_tint=(0.17, 0.19, 0.21),
+        ),
+        "grey_green": grade_polar(
+            p_grey_green, rgb_mul=(0.98, 1.02, 1.01), sat_mul=0.5, val_gamma=1.12, val_mul=1.12,
+            limbal_darken=0.62, limbal_tint=(0.10, 0.13, 0.13), collarette_warm=0.42,
         ),
         "amber": grade_polar(
             p_am, rgb_mul=(1.02, 0.99, 0.82), sat_mul=0.92, val_gamma=0.98, val_mul=1.03,
