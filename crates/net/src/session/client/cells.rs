@@ -1222,9 +1222,14 @@ impl Session {
 impl Client {
     /// Hands over the level of a cell (`ClientEvent::NeedCell`), or why there
     /// is none. A cell that a character waits for, or stands in, ends the
-    /// session without a level (`Refusal::Plan`).
+    /// session without a level (`Refusal::Plan`). A cell that has its level, as
+    /// the one of the classic form, keeps it.
     pub fn provide_cell(&mut self, now: NetTime, cell: CellId, level: Result<Level, String>) {
-        self.change_record(now, cell, |record| record.loaded = Some(level));
+        self.change_record(now, cell, |record| {
+            if !matches!(record.loaded, Some(Ok(_))) {
+                record.loaded = Some(level);
+            }
+        });
     }
 
     /// The caller can draw `cell` (`ClientConfig::cell_scenes`).

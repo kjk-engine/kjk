@@ -1,0 +1,502 @@
+//! The cells of a joined player's set in the game (`game::net_cells`): what is
+//! loaded, what the client hears of it, which scene is shown, and when the
+//! loading screen comes up. The test loads nothing itself and draws nothing.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kjk_game::active_scenes::{ActiveScenes, CellRenderState};
+use kjk_game::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress};
+use kjk_game::lifecycle::LoadingScreen;
+use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, Screen, Told};
+use kjk_game::stream_loader::StreamPriority;
+use net::session::cells_msg::CellPlace;
+use net::session::client::cells::{CellView, Stage};
+use net::session::msg::Welcome;
+use net::session::{ClientEvent, InstallRequest};
+use sim::module::ModuleData;
+use sim::motion::AnimTable;
+use sim::{CellId, Level, Seat};
+
+const A: CellId = CellId(0);
+const B: CellId = CellId(1);
+const C: CellId = CellId(2);
+
+/// What the loader was asked, and what it answers next.
+#[derive(Default)]
+struct Loads {
+    runs: BTreeMap<CellId, StreamPriority>,
+    starts: usize,
+    cancelled: Vec<CellId>,
+    next: Progress,
+}
+
+struct Loader(Arc<Mutex<Loads>>);
+
+impl LoadsModules for Loader {
+    fn start(&mut self, cell: CellId, _: &InstallRequest, priority: StreamPriority) {
+        let mut loads = self.0.lock().expect("one thread");
+        loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
+    }
+
+    fn cancel(&mut self, cell: CellId) {
+        let mut loads = self.0.lock().expect("one thread");
+        if loads.runs.remove(&cell).is_some() {
+            loads.cancelled.push(cell);
+        }
+    }
+
+    fn poll(&mut self) -> Progress {
+        let mut loads = self.0.lock().expect("one thread");
+        let next = std::mem::take(&mut loads.next);
+        for (cell, _) in &next.done {
+            loads.runs.remove(cell);
+        }
+        next
+    }
+}
+
+fn name(cell: CellId) -> String {
+    format!("module{}", cell.0)
+}
+
+fn level(cell: CellId) -> Level {
+    let floor = Arc::new(collision::BoxWorld::floor(100.0, 0.0, 1.0));
+    let ground = approved_tests::proving_ground();
+    let module = ModuleData {
+        name: name(cell),
+        ..ModuleData::clone(ground.module().expect("a module"))
+    };
+    Level::new(&name(cell), floor, Arc::new(AnimTable::stand_in())).with_module(module)
+}
+
+fn request(cell: CellId) -> InstallRequest {
+    InstallRequest {
+        game: "k1".into(),
+        module: name(cell),
+        arrival: String::new(),
+        seats: 2,
+        players: 2,
+    }
+}
+
+fn place(cell: CellId) -> CellPlace {
+    CellPlace::Module(request(cell))
+}
+
+/// The game of a player who is in A, and whose session has several cells.
+struct Game {
+    cells: NetCells,
+    loads: Arc<Mutex<Loads>>,
+    scenes: Option<ActiveScenes>,
+    here: Level,
+    views: BTreeMap<CellId, CellView>,
+    home: Option<CellId>,
+}
+
+impl Game {
+    fn new(draws: bool, most_scenes: usize) -> Game {
+        let loads = Arc::new(Mutex::new(Loads::default()));
+        let loader = Box::new(Loader(loads.clone()));
+        let mut game = Game {
+            cells: NetCells::new(Some(loader), draws, most_scenes),
+            loads,
+            scenes: draws.then(ActiveScenes::default),
+            here: level(A),
+            views: BTreeMap::new(),
+            home: Some(A),
+        };
+        if let Some(scenes) = &mut game.scenes {
+            // The area that the run loaded before it joined.
+            let area = scenes.allocate_cell(None);
+            scenes.replace_primary(area, None, None, Box::default(), [0; 3]);
+        }
+        game.need(A, true);
+        game
+    }
+
+    /// The game after its first frame with several cells.
+    fn playing(draws: bool, most_scenes: usize) -> Game {
+        let mut game = Game::new(draws, most_scenes);
+        assert_eq!(game.frame().0, ["level 0", "scene 0"]);
+        game.is_ready(A);
+        game
+    }
+
+    /// The client told the host that it loaded `cell`.
+    fn is_ready(&mut self, cell: CellId) {
+        self.views.get_mut(&cell).expect("a named cell").stage = Stage::Ready;
+    }
+
+    fn need(&mut self, cell: CellId, urgent: bool) {
+        self.cells.hear(&ClientEvent::NeedCell {
+            cell,
+            place: place(cell),
+            urgent,
+        });
+        let view = CellView {
+            cell,
+            epoch: Some(1),
+            stage: Stage::Receiving,
+            urgent,
+            newest: None,
+        };
+        self.views.insert(cell, view);
+    }
+
+    fn leave(&mut self, cell: CellId) {
+        self.cells.hear(&ClientEvent::CellLeft { cell });
+        self.views.remove(&cell);
+    }
+
+    fn finish(&mut self, cell: CellId, works: bool) {
+        let scene = self.scenes.is_some().then(DressedScene::default);
+        let loaded = LoadedModule {
+            level: level(cell),
+            digest: [0; 32],
+            scene,
+            resolver: None,
+            made: vec![name(cell)],
+        };
+        let loaded = works.then_some(loaded).ok_or("a broken file".to_string());
+        self.loads().next.done.push((cell, loaded));
+    }
+
+    fn loads(&self) -> std::sync::MutexGuard<'_, Loads> {
+        self.loads.lock().expect("one thread")
+    }
+
+    /// One frame. Returns what the client heard, such as `level 1`, and the cell
+    /// that came in.
+    fn frame(&mut self) -> (Vec<String>, Option<Entered>) {
+        let views: Vec<CellView> = self.views.values().copied().collect();
+        let shows = self.cells.shows(self.home, &self.here);
+        let (told, entered) =
+            (self.cells).follow(&views, self.home, &self.here, self.scenes.as_mut());
+        if let Some(entered) = &entered {
+            self.here = entered.level.clone();
+        }
+        // The views get the snapshots of a cell only with its level.
+        let is_here = self.home.is_none_or(|home| self.here.name() == name(home));
+        assert!(!shows || is_here, "{:?}", self.home);
+        let told = told.iter().map(|told| match told {
+            Told::Level(cell, Ok(level)) => {
+                assert_eq!(level.name(), name(*cell));
+                format!("level {}", cell.0)
+            }
+            Told::Level(cell, Err(why)) => format!("no level {}: {why}", cell.0),
+            Told::Scene(cell) => format!("scene {}", cell.0),
+        });
+        (told.collect(), entered)
+    }
+
+    /// The scene world adds the entities of the cells that wait for them.
+    fn add_entities(&mut self) {
+        for (_, entry) in self.scenes.iter_mut().flat_map(ActiveScenes::iter_mut) {
+            if matches!(entry.state, CellRenderState::PendingSpawn { hidden: true }) {
+                entry.state = CellRenderState::ResidentHidden;
+            }
+        }
+    }
+
+    /// How many scenes have entities and are not taken down.
+    fn residents(&self) -> usize {
+        self.scenes.as_ref().map_or(0, ActiveScenes::resident_count)
+    }
+
+    fn screen(&mut self, now: Instant) -> Screen {
+        let views: Vec<CellView> = self.views.values().copied().collect();
+        self.cells.screen(&views, self.home, now)
+    }
+}
+
+/// A named cell is loaded, its scene is spawned hidden, and the client hears of
+/// both. The character walks in and out again, and no loading screen comes up.
+#[test]
+fn a_cell_is_loaded_before_the_character_enters_it() {
+    for draws in [true, false] {
+        let mut game = Game::playing(draws, 3);
+        assert_eq!(game.loads().starts, 0, "A is what the run shows");
+
+        game.need(B, false);
+        assert!(game.frame().0.is_empty());
+        assert_eq!(game.loads().runs[&B], StreamPriority::P2Normal);
+        game.need(B, true);
+        game.frame();
+        assert_eq!(game.loads().runs[&B], StreamPriority::P1High);
+
+        game.finish(B, true);
+        let told = game.frame().0;
+        if draws {
+            assert_eq!(told, ["level 1"], "the scene has no entities yet");
+            assert!(game.frame().0.is_empty());
+            game.add_entities();
+            assert_eq!(game.frame().0, ["scene 1"]);
+        } else {
+            assert_eq!(told, ["level 1", "scene 1"]);
+        }
+
+        // B stays in the set while the character goes there and comes back.
+        for (home, left) in [(B, A), (A, B), (B, A)] {
+            game.home = Some(home);
+            let (told, entered) = game.frame();
+            assert!(told.is_empty(), "{told:?}");
+            let entered = entered.expect("the cell comes in");
+            assert!(entered.was_spawned);
+            assert_eq!(game.screen(Instant::now()), Screen::Same);
+            assert!(game.frame().1.is_none(), "it comes in once");
+            // A run that draws loads the scene that it left once more.
+            assert_eq!(game.loads().runs.contains_key(&left), draws);
+            if draws {
+                assert_eq!(entered.made, [name(home)]);
+                game.finish(left, true);
+                game.frame();
+                game.add_entities();
+                assert!(game.frame().0.is_empty(), "the client has it already");
+                assert_eq!(game.residents(), 2);
+            }
+        }
+        let counts = game.cells.counts().expect("cells");
+        assert_eq!(
+            (counts.entered, counts.were_spawned, counts.screens),
+            (3, 3, 0)
+        );
+    }
+}
+
+/// The loading screen comes up when a character waits too long at a portal, and
+/// when it is in a cell that is not here. The picture of the cell before stays
+/// until then.
+#[test]
+fn a_cell_that_is_late_gets_a_loading_screen() {
+    let begun = Instant::now();
+    let moment = Duration::from_millis(1);
+    for crosses in [false, true] {
+        let mut game = Game::playing(true, 3);
+        game.need(B, !crosses);
+        game.frame();
+        assert_eq!(game.screen(begun), Screen::Same);
+        if crosses {
+            game.home = Some(B);
+            assert!(game.frame().1.is_none());
+            assert_eq!(game.screen(begun), Screen::Up(B));
+        } else {
+            assert_eq!(game.screen(begun + PATIENCE - moment), Screen::Same);
+            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
+        }
+        assert!(game.cells.waits());
+        let later = begun + 2 * PATIENCE;
+        assert_eq!(game.screen(later), Screen::Same, "it is up already");
+
+        game.finish(B, true);
+        let entered = game.frame().1;
+        if crosses {
+            // Its entities were not there before.
+            assert!(!entered.expect("the cell comes in").was_spawned);
+        } else {
+            assert!(entered.is_none());
+            assert_eq!(game.screen(later), Screen::Same, "the client is not ready");
+            game.is_ready(B);
+        }
+        assert_eq!(game.screen(later), Screen::Down);
+        assert!(!game.cells.waits());
+        assert_eq!(game.cells.counts().expect("cells").screens, 1);
+    }
+}
+
+/// Only so many scenes have entities at a time. The scene for which a character
+/// waits comes first. One without room waits in memory, and the client still
+/// hears that it can enter the cell.
+#[test]
+fn few_scenes_have_entities_at_the_same_time() {
+    for (most, spawned) in [(1, vec![]), (2, vec![C]), (3, vec![B, C])] {
+        let mut game = Game::playing(true, most);
+        game.need(B, false);
+        game.need(C, true);
+        game.frame();
+        for cell in [B, C] {
+            game.finish(cell, true);
+        }
+        let mut told = game.frame().0;
+        game.add_entities();
+        told.extend(game.frame().0);
+        told.sort_unstable();
+        assert_eq!(told, ["level 1", "level 2", "scene 1", "scene 2"]);
+        assert_eq!(game.residents(), 1 + spawned.len(), "at most {most}");
+        let scenes = game.scenes.as_ref().expect("it draws").iter();
+        let mut cells: Vec<CellId> = scenes.filter_map(|(_, entry)| entry.sim_cell).collect();
+        cells.sort_unstable();
+        assert_eq!(cells, spawned, "at most {most}");
+
+        for home in [C, B] {
+            game.home = Some(home);
+            let entered = game.frame().1.expect("the cell comes in");
+            let was_spawned = spawned.contains(&home);
+            assert_eq!(entered.was_spawned, was_spawned, "at most {most}");
+            assert!(game.residents() <= most, "at most {most}");
+        }
+    }
+}
+
+/// A cell that nobody needs any more is not loaded, and its scene goes. When the
+/// session goes on in the classic form, all of them go.
+#[test]
+fn a_cell_that_leaves_the_set_is_dropped() {
+    for (is_loaded, ends) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut game = Game::playing(true, 3);
+        game.need(B, false);
+        game.frame();
+        if is_loaded {
+            game.finish(B, true);
+            game.frame();
+            assert_eq!(game.residents(), 2);
+        }
+        if ends {
+            game.cells.hear(&ClientEvent::Installing(request(C)));
+            game.views.clear();
+            game.home = None;
+        } else {
+            game.leave(B);
+        }
+        game.frame();
+        game.frame();
+        assert_eq!(game.loads().cancelled.len(), usize::from(!is_loaded));
+        assert_eq!(game.residents(), 1, "loaded: {is_loaded}, ends: {ends}");
+        assert_eq!(game.cells.is_idle(), ends);
+
+        // It is loaded again when it is needed again.
+        if !ends {
+            game.need(B, false);
+            game.frame();
+            assert_eq!(game.loads().starts, 2);
+        }
+    }
+}
+
+/// The cell that the character left can leave the set at the same time. It is
+/// not loaded once more.
+#[test]
+fn a_cell_that_was_shown_can_leave_at_once() {
+    let mut game = Game::playing(true, 3);
+    game.need(B, true);
+    game.frame();
+    game.finish(B, true);
+    game.frame();
+    game.add_entities();
+    game.leave(A);
+    game.home = Some(B);
+    assert!(game.frame().1.is_some());
+    game.frame();
+    assert_eq!((game.loads().starts, game.residents()), (1, 1));
+
+    // It is a new cell when it is named again.
+    game.need(A, false);
+    game.frame();
+    game.finish(A, true);
+    assert_eq!(game.frame().0, ["level 0"]);
+}
+
+/// The client hears why a cell cannot be loaded, once.
+#[test]
+fn the_client_hears_why_a_cell_cannot_be_loaded() {
+    let broken = |game: &mut Game| {
+        game.need(B, true);
+        game.frame();
+        game.finish(B, false);
+    };
+    let no_module = |game: &mut Game| {
+        game.need(B, true);
+        game.cells.hear(&ClientEvent::NeedCell {
+            cell: B,
+            place: CellPlace::Record("a ship".into()),
+            urgent: true,
+        });
+    };
+    let no_loader = |game: &mut Game| {
+        game.cells = NetCells::new(None, true, 3);
+        game.need(A, true);
+        game.need(B, true);
+    };
+    let cases: [(fn(&mut Game), &str); 3] = [
+        (broken, "a broken file"),
+        (no_module, CANNOT_LOAD),
+        (no_loader, "this run plans no modules"),
+    ];
+    for (change, why) in cases {
+        let mut game = Game::playing(true, 3);
+        change(&mut game);
+        let told = game.frame().0;
+        let expected = format!("no level 1: {why}");
+        assert!(told.contains(&expected), "{told:?}");
+        assert!(game.frame().0.is_empty());
+        let starts = game.loads().starts;
+        game.frame();
+        assert_eq!(game.loads().starts, starts, "it is not tried again");
+    }
+}
+
+/// The run shows the cell whose module is the level on its screen, even when the
+/// character is already behind the portal. When no cell has that module, the
+/// cell with the character is loaded.
+#[test]
+fn the_first_cell_is_the_one_that_the_run_shows() {
+    let mut quick = Game::new(true, 3);
+    quick.need(B, true);
+    quick.home = Some(B);
+    let (told, entered) = quick.frame();
+    assert_eq!(told, ["level 0", "scene 0"]);
+    assert!(entered.is_none(), "B is not loaded");
+    assert!(quick.loads().runs.keys().eq([&B]));
+
+    // A client that joined its host again has to hear everything again. The
+    // host names the same cells, or another module for one of them.
+    let welcome = ClientEvent::Welcome(Welcome {
+        seat: Seat(1),
+        seats: 2,
+        hz: 125,
+        every: 2,
+        tick: 500,
+        epoch: 0,
+        token: 9,
+        stances: false,
+        collision: 0,
+        allow_client_mods: true,
+        ja_assets: false,
+        host_target: net::wire::PeerTarget::default(),
+    });
+    for other_module in [false, true] {
+        let mut game = Game::playing(true, 3);
+        game.cells.hear(&welcome);
+        game.cells.hear(&ClientEvent::NeedCell {
+            cell: A,
+            place: place(if other_module { C } else { A }),
+            urgent: true,
+        });
+        let told = game.frame().0;
+        if other_module {
+            assert!(told.is_empty(), "{told:?}");
+            assert!(game.loads().runs.keys().eq([&A]));
+            assert_eq!(game.screen(Instant::now()), Screen::Up(A));
+        } else {
+            assert_eq!(told, ["level 0", "scene 0"]);
+            assert!(game.loads().runs.is_empty());
+        }
+    }
+}
+
+/// The loading screen's picture is there as soon as the module's load began.
+#[test]
+fn a_screen_of_a_module_is_kept() {
+    let mut game = Game::playing(true, 3);
+    game.need(B, true);
+    let screen = LoadingScreen {
+        title: Some("a hint".into()),
+        ..LoadingScreen::default()
+    };
+    game.loads().next.screens.push((B, screen));
+    game.frame();
+    let loading = game.cells.loading(B, 4);
+    assert_eq!(loading.title.as_deref(), Some("a hint"));
+    assert_eq!((loading.module.as_str(), loading.images), ("module1", 5));
+}
