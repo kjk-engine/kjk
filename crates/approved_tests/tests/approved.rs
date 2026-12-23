@@ -10789,7 +10789,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 29] = [
+const PREPASS_READERS: [(&str, &str); 30] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
