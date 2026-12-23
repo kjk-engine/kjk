@@ -14,6 +14,8 @@ struct Eyes {
     // x 1 when the eye settles at once, y 1 for the debug view,
     // z how much of a quick turn this frame is, from 0 to 1.
     more: vec4<f32>,
+    // x the glare's strength, y the bleaching's.
+    parts: vec4<f32>,
 }
 
 struct Used {
@@ -36,6 +38,8 @@ struct Used {
 @if(METER) @group(0) @binding(2) var<storage, read_write> used: Used;
 @if(METER) @group(0) @binding(3) var<storage, read_write> counts: array<atomic<u32>, 64>;
 @if(!METER) @group(0) @binding(2) var<storage, read> used: Used;
+@if(!METER) @group(0) @binding(3) var glare: texture_2d<f32>;
+@if(!METER) @group(0) @binding(4) var smooth_sampler: sampler;
 
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
@@ -66,6 +70,17 @@ const MOST_DARK: f32 = 1.4;
 const TURN_UNFELT: f32 = 0.85;
 // How many stops brighter the darkest place is shown to settled eyes.
 const LIFT: f32 = 0.45;
+
+// How much of the light that is scattered in the eye reaches the picture, and
+// the most of it, so that a fight in front of a sun stays readable.
+const SCATTERED: f32 = 0.7;
+const MOST_GLARE: f32 = 0.5;
+// The bleaching follows this share of the moment's blindness, as the glare does.
+const FOLLOWS: f32 = 0.33;
+// Light starts to lose its colour at the first brightness and is all white at
+// the second, when the bleaching's strength is 1.
+const PALE: f32 = 0.3;
+const WHITE: f32 = 1.6;
 
 fn clean(c: vec3<f32>) -> vec3<f32> {
     let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
@@ -139,6 +154,12 @@ fn settle() {
 fn look(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureLoad(picture, vec2<i32>(in.position.xy), 0);
     var out = clean(drawn.rgb) * exp2(used.shown);
+    let scattered = textureSampleLevel(glare, smooth_sampler, in.uv, 0.0).rgb * SCATTERED * eyes.parts.x;
+    out += scattered / (1.0 + dot(scattered, LUMA) / MOST_GLARE);
+    let light = dot(out, LUMA);
+    let steady = max(light, 1e-4) * exp2(used.shown * (FOLLOWS - 1.0));
+    let white = smoothstep(0.0, 1.0, log2(steady / PALE) / log2(WHITE / PALE));
+    out = mix(out, vec3<f32>(light), clamp(white * eyes.parts.y, 0.0, 1.0));
     // Four bars over the picture's top: measured, quick, slow, and what is
     // shown. The left edge is LOW stops and the right edge HIGH stops.
     if eyes.more.y > 0.5 && in.uv.y < 0.08 {

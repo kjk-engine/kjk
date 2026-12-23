@@ -20,10 +20,14 @@ use kjk_game::scene::{SceneContent, animation_seconds};
 use kjk_game::temporal::TemporalCut;
 use kjk_game::viewer::LoadedScene;
 
+mod glare;
 mod pass;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
-    &[kjk_game::system_shader!("eyes.wesl", clamped = ["counts["])];
+    &[
+        kjk_game::system_shader!("eyes.wesl", clamped = ["counts["]),
+        kjk_game::system_shader!("glare.wesl"),
+    ];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "eyes",
@@ -50,6 +54,10 @@ struct AreaEyes {
     brightest: f32,
     /// How strongly the picture follows the eye.
     adapt: f32,
+    /// How strongly bright light scatters in the eye.
+    glare: f32,
+    /// How strongly the brightest places lose their colour.
+    bleach: f32,
 }
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
@@ -63,6 +71,8 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
         darkest,
         brightest: set("brightest", 0.23, 0.001, 16.0).max(darkest * 1.1),
         adapt: set("adapt", 1.0, 0.0, 3.0),
+        glare: set("glare", 0.0, 0.0, 4.0),
+        bleach: set("bleach", 0.0, 0.0, 2.0),
     }))
 }
 
@@ -139,8 +149,7 @@ fn follow(
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
     let eyes = scene
         .filter(|_| enhanced && more > 0.0)
-        .and_then(|scene| scene.0.builds.shared::<AreaEyes>())
-        .filter(|eyes| eyes.adapt > 0.0);
+        .and_then(|scene| scene.0.builds.shared::<AreaEyes>());
     let Some(eyes) = eyes else {
         if now.eyes.is_some() {
             *now = EyesNow::default();

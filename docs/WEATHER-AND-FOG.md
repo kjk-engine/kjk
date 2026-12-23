@@ -348,10 +348,14 @@ The `[eyes]` table gives the player eyes that need a moment to get used to the l
 
 The graphics card measures the finished picture in every frame. It leaves out the darkest 35% and the brightest 8% of it, so that black corners, the suns and flashes do not count. A change of less than about half a stop is hardly felt, so a small turn of the head changes nothing. A quick look around changes little too, because the light around the player stays the same: the eyes feel only 15% of a change that comes from a turn faster than 160 degrees a second, and all of it below 40 degrees a second. After a camera cut, a load or a jump the eyes are settled at once. The eyes run under Enhanced lighting, after the hot air and before the bloom, and the interface keeps its brightness. Without the table nothing is measured or drawn.
 
+Glare comes from everything that is bright after the eyes have settled. A sunlit wall gets a soft glow, and a sun washes out the picture around it. A sun behind a building gives no glare, because the glare is made from the picture itself. The glare has a limit, so that a character in front of a sun can still be seen. The brightest places also lose their colour and go towards white.
+
 | Key | Default | What it sets |
 |---|---|---|
 | `darkest` | 0.02 | The eyes get used to nothing darker than this. It is linear light, where 1 is white. |
 | `brightest` | 0.23 | The eyes get used to nothing brighter than this. In a place this bright, the settled picture is the same as without the eyes. |
 | `adapt` | 1 | How strongly the picture follows the eyes, from 0 to 3. |
+| `glare` | 0 | How strongly bright light scatters in the eyes, from 0 to 4. 0 turns the glare off, and 1 is the usual strength. |
+| `bleach` | 0 | How strongly the brightest places lose their colour, from 0 to 2. 0 turns this off, and 1 is the usual strength. |
 
-`KJK_EYES=2` doubles the strength for a run, and `KJK_EYES=off` turns the eyes off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.
+`KJK_EYES=2` doubles `adapt` for a run, and `KJK_EYES=off` turns the eyes, the glare and the bleaching off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.

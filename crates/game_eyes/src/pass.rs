@@ -10,13 +10,13 @@ use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{
-    storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, uniform_buffer,
+    sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
     BufferUsages, CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     ComputePassDescriptor, ComputePipelineDescriptor, FragmentState, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
     ShaderType, TextureFormat, TextureSampleType, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -27,6 +27,7 @@ use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::passes::EyesPass;
 
 use crate::EyesNow;
+use crate::glare::{Glare, Row};
 
 /// How many groups of 8 x 8 pixels are measured across and down.
 const GROUPS: UVec2 = UVec2::new(20, 12);
@@ -73,19 +74,22 @@ fn mark(
 
 /// What `eyes.wesl` reads (`Eyes`).
 #[derive(Clone, Default, ShaderType)]
-struct EyesParams {
+pub(crate) struct EyesParams {
     /// x the darkest and y the brightest, in stops, z the strength, w the
     /// seconds since the last frame.
     eye: Vec4,
     /// x 1 when the eye settles at once, y 1 for the debug view,
     /// z how much of a quick turn this frame is, from 0 to 1.
     more: Vec4,
+    /// x the glare's strength, y the bleaching's.
+    parts: Vec4,
 }
 
 /// What one camera's eye is used to (`Used`), and the sorted pixels.
 struct Kept {
     used: Buffer,
     counts: Buffer,
+    glare: Option<Row>,
     fresh: bool,
 }
 
@@ -98,7 +102,7 @@ struct OnCard {
     kept: HashMap<RetainedViewEntity, Kept>,
 }
 
-const USED_BYTES: u64 = 48;
+pub(crate) const USED_BYTES: u64 = 48;
 const COUNTS_BYTES: u64 = 64 * 4;
 
 #[derive(Resource)]
@@ -108,13 +112,19 @@ struct Pipeline {
     fullscreen: FullscreenShader,
     count: Option<CachedComputePipelineId>,
     settle: Option<CachedComputePipelineId>,
+    glare: Glare,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
 #[derive(Component)]
 struct PipelineId(CachedRenderPipelineId);
 
-fn init(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
+fn init(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    cache: Res<PipelineCache>,
+    fullscreen: Res<FullscreenShader>,
+) {
     let picture = || texture_2d(TextureSampleType::Float { filterable: false });
     let sized = std::num::NonZeroU64::new;
     commands.insert_resource(Pipeline {
@@ -138,10 +148,13 @@ fn init(mut commands: Commands, fullscreen: Res<FullscreenShader>) {
                     uniform_buffer::<EyesParams>(false),
                     picture(),
                     storage_buffer_read_only_sized(false, sized(USED_BYTES)),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
                 ),
             ),
         ),
         fullscreen: fullscreen.clone(),
+        glare: Glare::new(&device, &cache, &fullscreen),
         count: None,
         settle: None,
         ids: HashMap::new(),
@@ -152,7 +165,7 @@ fn upload(
     now: Res<EyesNow>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    views: Query<&ExtractedView, With<EyesView>>,
+    views: Query<(&ExtractedView, &ViewTarget), With<EyesView>>,
     mut card: ResMut<OnCard>,
 ) {
     let Some(eyes) = now.eyes else {
@@ -175,15 +188,17 @@ fn upload(
             now.turning,
             0.0,
         ),
+        parts: Vec4::new(eyes.glare, eyes.bleach, 0.0, 0.0),
     };
     card.params.set(params(now.settled));
     card.params.write_buffer(&device, &queue);
     card.first.set(params(true));
     card.first.write_buffer(&device, &queue);
     card.kept
-        .retain(|key, _| views.iter().any(|view| view.retained_view_entity == *key));
-    for view in &views {
-        card.kept
+        .retain(|key, _| views.iter().any(|(view, _)| view.retained_view_entity == *key));
+    for (view, target) in &views {
+        let kept = card
+            .kept
             .entry(view.retained_view_entity)
             .or_insert_with(|| {
                 let buffer = |label, size| {
@@ -197,9 +212,16 @@ fn upload(
                 Kept {
                     used: buffer("eyes_used", USED_BYTES),
                     counts: buffer("eyes_counts", COUNTS_BYTES),
+                    glare: None,
                     fresh: true,
                 }
             });
+        let size = target.main_texture().size();
+        Row::fit(
+            &mut kept.glare,
+            &device,
+            UVec2::new(size.width, size.height),
+        );
     }
 }
 
@@ -274,10 +296,12 @@ fn pass(
         return;
     };
     let params = if kept.fresh { &card.first } else { &card.params };
-    let (Some(render), Some(count), Some(settle), Some(params)) = (
+    let (Some(render), Some(count), Some(settle), Some(glare), Some(row), Some(params)) = (
         compiled.render(&cache, id.0),
         compiled.compute(&cache, count),
         compiled.compute(&cache, settle),
+        pipeline.glare.ready(&compiled, &cache),
+        &kept.glare,
         params.binding(),
     ) else {
         return;
@@ -297,7 +321,13 @@ fn pass(
     let look = device.create_bind_group(
         "eyes",
         &cache.get_bind_group_layout(&pipeline.look),
-        &BindGroupEntries::sequential((params, post.source, kept.used.as_entire_binding())),
+        &BindGroupEntries::sequential((
+            params.clone(),
+            post.source,
+            kept.used.as_entire_binding(),
+            &row.levels[0],
+            &pipeline.glare.smooth,
+        )),
     );
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -314,6 +344,18 @@ fn pass(
         pass.dispatch_workgroups(GROUPS.x, GROUPS.y, 1);
         pass.set_pipeline(settle);
         pass.dispatch_workgroups(1, 1, 1);
+    }
+    if card.params.get().parts.x > 0.0 {
+        pipeline.glare.draw(
+            &glare,
+            &device,
+            &cache,
+            ctx.command_encoder(),
+            &params,
+            &kept.used.as_entire_binding(),
+            post.source,
+            &row.levels,
+        );
     }
     {
         let mut pass = ctx
