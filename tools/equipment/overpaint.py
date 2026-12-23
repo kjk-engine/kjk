@@ -274,7 +274,9 @@ def lay_on(c: Canvas, look: dict) -> None:
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
-    d, sure, dirt = a[:, :3] * look.get("painted", 1.0), a[:, 3].clamp(0, 1), a[:, 4:] * look.get("painted", 1.0)
+    # Near the border to another material the painting is left out, because a painter never meets it exactly. So every border stays clean.
+    keep = (1 - c.border(0.008))[:, None] * look.get("painted", 0.45)
+    d, sure, dirt = a[:, :3] * keep, a[:, 3].clamp(0, 1), a[:, 4:] * keep * 0.4
     # The average colour that a painter gave to a part counts for the whole part, also where no picture showed it.
     tint = T(np.array([tints.get(n, np.zeros(3)) for n in c.names] + [np.zeros(3)]))[c.part.long()] * look.get("painted", 1.0)
     c.base *= torch.exp(tint)

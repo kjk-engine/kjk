@@ -361,6 +361,14 @@ def make(name: str) -> dict:
         own = own[:: max(1, len(own) // 300)]
         return v[own], body_weights(side, v[own], normal[own])[0], bones.index(str(m["bone"][root]))
 
+    # A belt and all that sits on it are one stiff ring with one mix of bones. Otherwise the belt sinks between its stiff buckles when the body bends.
+    ring, one_ring = [k for k in range(len(names)) if pt_field(name, names[k], "ring")], None
+    if ring:
+        own = np.nonzero(np.isin(point, ring))[0]
+        own = own[:: max(1, len(own) // 900)]
+        one_ring, small = hang(side, bones, [(v[own], body_weights(side, v[own], outward[own])[0], bones.index("pelvis_g"))])
+        say("  the belt hangs on " + ", ".join(f"{bones[b]} {100 * one_ring[b]:.0f} %" for b in np.argsort(-one_ring) if one_ring[b] > 0) + f", and keeps {100 * small:.0f} % of its size")
+        mix.update({root: one_ring for root in plates if under_part(m, names, root) in ring})
     for root in plates:
         if root in mix:
             continue
@@ -416,6 +424,8 @@ def make(name: str) -> dict:
         if bone:
             w = np.zeros_like(w)
             w[:, bones.index(bone)] = 1
+        if k in ring:
+            w, sure = np.tile(one_ring, (len(on), 1)), np.ones_like(sure)
         hold = 500.0 * (1 - core.smoothstep(0.5 * HOLD, 2 * HOLD, away))
         free = 0.02 + 0.98 * core.smoothstep(HOLD, HOLD + 1.6 * FADE, away)
         want, one = np.zeros((len(on), c, 3)), np.zeros((len(on), len(bones)))
@@ -447,8 +457,7 @@ def make(name: str) -> dict:
     # ---- soft things that are sewn on other soft parts, such as pockets
     if "cloth" not in m:
         for k in range(len(names)):
-            under = str(m["on"][k])
-            base = next((names.index(x) for x in (under, under.rsplit("_", 1)[0], under + "_l") if x in names), -1) if under else -1
+            base = under_part(m, names, k)
             if k in low or base < 0 or base in low:
                 continue
             on, below_ = np.nonzero(point == k)[0], np.nonzero((point == base) & (m["deep"] >= 0))[0]
@@ -458,7 +467,7 @@ def make(name: str) -> dict:
             move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
     if "cloth" in m:
-        cinch(m, names, v, f, point, weight)
+        cinch(m, names, v, f, point, weight, ring)
     from weights import strongest
 
     weight = strongest(weight)
@@ -536,7 +545,10 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
                 break
         # The rule takes back a bulge of about a centimetre. A sleeve at the armpit goes much further away from the chest plate when the arm
         # reaches far, and it would tear if the plate held it. So no point is moved by more than `most` metres in any frame.
-        share = np.minimum(share, most / np.maximum(np.sqrt(((y - x[i]) ** 2).sum(2).max(0)), most))
+        # A plate that is mounted on a layer of clothing, such as a back plate on a vest, takes the cloth along up to 3.5 cm.
+        base = under_part(m, [str(n) for n in m["names"]], root)
+        cap = 0.035 if base >= 0 and base not in low else most
+        share = np.minimum(share, cap / np.maximum(np.sqrt(((y - x[i]) ** 2).sum(2).max(0)), cap))
         share *= (1 - core.smoothstep(0.015, reach, d[i])) * mine[i]
         if share.max() < 0.05:
             continue
@@ -557,7 +569,7 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     say("  the cloth was tied closer to these plates, so that it stays below them: " + (", ".join(names[r] for _, r in sorted(said, reverse=True)[:12]) or "none"))
 
 
-def cinch(m: dict, names: list, v, f, point, weight, near: float = 0.014, far: float = 0.035) -> None:
+def cinch(m: dict, names: list, v, f, point, weight, ring=(), near: float = 0.014, far: float = 0.035) -> None:
     """A belt or a strap holds the cloth below it. So the cloth moves like the strap there, and from `far` metres on by itself.
     An undershirt lies on the body, and no strap holds it."""
     strap = np.nonzero([not c and not n.startswith(("sole", "glove")) for c, n in zip(m["cloth"], names)])[0]
@@ -574,12 +586,20 @@ def cinch(m: dict, names: list, v, f, point, weight, near: float = 0.014, far: f
         w, plate = weight[on], weight[on].copy()
         c = np.where(np.isfinite(d[q]), 1 / (np.minimum(d[q], 1) + 0.001) ** 2, 0)
         plate[q] = np.einsum("pk,pkb->pb", c / c.sum(1, keepdims=True), was[np.minimum(i[q], len(ids) - 1)])
-        # A strap on another limb, such as a wrist next to the hip, holds nothing.
-        one = core.smoothstep(*AGREE, 1 - np.abs(w - plate).sum(1) / 2) * np.where(q, 1 - core.smoothstep(near, far, np.minimum(d[:, 0], 1)), 0)
+        # A strap on another limb, such as a wrist next to the hip, holds nothing. A stiff ring always holds the cloth.
+        agree = core.smoothstep(*AGREE, 1 - np.abs(w - plate).sum(1) / 2)
+        agree[q] = np.where(np.isin(point[ids[i[q, 0]]], ring), 1, agree[q])
+        one = agree * np.where(q, 1 - core.smoothstep(near, far, np.minimum(d[:, 0], 1)), 0)
         g = np.full(len(v), -1)
         g[on] = np.arange(len(on))
         w = np.clip(Blend(v[on], g[f[m["part"] == k]], 0.02 + 0.98 * (1 - one), 50.0 * one**2, 0.006)(w, plate), 0, None)
         weight[on] = w / w.sum(1, keepdims=True)
+
+
+def under_part(m: dict, names: list, k: int) -> int:
+    """The number of the part that part `k` is mounted or sewn on, or -1."""
+    on = str(m["on"][k]) if "on" in m else ""
+    return next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), -1) if on else -1
 
 
 def pt_field(name: str, part: str, field: str) -> bool:

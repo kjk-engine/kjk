@@ -29,11 +29,14 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    end stands inside the head of the game. There it looks like a high collar or a white cone.
 2. Write `outfits/<name>.json`. `outfits/h_m.json` is the best example. List the parts from the inside to the outside. Draw an outline
    for each plate, strap and box on its chart, in the numbers of the grid. `parts.py` describes the fields.
-   The woman's file has `"like": "<name of the man's file>"`. It takes the parts from there, and only the outlines that differ are written again.
+   Finish the man's file first. `$Q --gb 2 -- $PY transfer.py e_m e_f pfbem pfbe01` then drafts the woman's file. It bends the man's drawing until
+   it lies on the woman's original. `transfer.py --draw e_f <folder>` shows the outlines over her original. Correct the small parts by hand.
+   A woman's file can also have `"like": "<name of the man's file>"`. It then takes the parts from there, and only the outlines that differ are written again.
    Clear shapes that are painted on the original become real parts when they stand out by more than 2 mm. Smaller ones
    become details of a look, such as grooves, slots, bolts and ribs. `maps.py` describes them.
 3. Build it with `$PY rebuild.py <name>`. This one command runs all steps that are not up to date: `build.py` makes the fine form,
-   `bind.py` ties it to the sliders and the bones, `light.py` makes three detail levels and the texture layout, `check.py` tests each
+   `bind.py` ties it to the sliders and the bones, `light.py` makes three detail levels and the texture layout, `suit_folds.py` lays the
+   suit of an armor in folds, `check.py` tests each
    level on more than 250 bodies and in every frame of 20 clips, `maps.py` paints, and `to_game.py` writes the files of the game.
    The logs are in `equipment/stamps/<name>`. `rebuild.py` takes one place in the queue for each garment by itself, so it is started
    without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
@@ -61,6 +64,23 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   right half for both sides of the body, and `"mirror": "left"` uses the left half.
 - A detail with `inset` follows the edge of its part, which suits stitches along a seam and a groove along a rim.
 
+## The edge of a hard part
+
+- Every `plate` and every `box` has a crisp edge. From the outside inward come a straight wall, a flat slope of 45 degrees, and the flat
+  face. `round` is the width of the slope in millimetres. It is never more than 2.5 mm, and at least 60 % of the thickness stays as wall.
+- A hard part with a `lift` of 1 mm or more ends above the cloth, and a dark gap shows below its wall. A plate looks best with a
+  `lift` of 2 to 3 mm and a `thick` of 5 to 6 mm.
+- `"edge": "round"` gives a hard part a round edge. `"edge": "crisp"` gives a soft part the crisp edge, which suits a belt of thick leather.
+- `stiff` draws a hard part as a sheet with few bends, so that the muscles of the original do not show in it. The part moves by about this
+  many millimetres for that. `"stiff": 0` keeps the form of the original.
+- Two hard parts that lie beside each other keep a gap of `apart` millimetres, which is 3.5 by itself. Let their outlines touch or overlap by
+  up to 12 mm. Do not name such a neighbour in `over`, because `over` lays one part on top of the other.
+- `sides` in `light.py` gives the wall, the slope and the face a direction of their own at the corners between them. A point at such a corner
+  has one copy for each side in the first two levels, and the number of triangles stays the same. With one common direction the light
+  would run softly over the edge as on clay, and the normal map is too coarse to correct that.
+- Only the first level shows the gap below a plate. The second level has a wall that goes straight into the cloth, and the third level has no
+  slope either. `merge`, `foot` and `flat` in `parts.npz` tell `light.py` which points stand for others there.
+
 ## Rules that every garment keeps
 
 - At most 0.1 % of the covered skin shows on any body and in any frame, at all three levels. This limit is never made wider.
@@ -81,7 +101,11 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   the plate is far enough away. That distance is `HIDE`, which is 14 mm, plus the way that the suit slides below the plate in the clips.
   `slides` in `build.py` measures this way, and `SLIDE` limits it to 60 mm.
 - A plate lifts off when the body moves, such as a shoulder plate when the arm goes up, and a camera looks under it. `"open": true` on this
-  plate keeps the suit whole below it.
+  plate keeps the suit whole below it, and the suit then moves with the body and not with the plate. The plate also needs a complete inner
+  side, so give it `"inside": 200`. Otherwise one looks at the back of its outer side, where the game draws nothing.
+- Cloth comes out through a plate when the body bends. `stay_below` in `bind.py` gives the cloth a part of the plate's movement, up to
+  1.5 cm. Below a plate that is mounted on a layer of clothing with `on_top_of` it is up to 3.5 cm.
+- Spots of a plate show on the thin panel that lies on it. `pressed` in `light.py` lowers the plate below the panel by 2.5 mm.
 - A neck that bends comes through a scarf. A `cloth` with a `snug` lies on the skin. `ride` in `bind.py` gives it the weights with which it
   stays above the skin in the clips. In the smallest mesh `rim_points` in `light.py` keeps enough points at the openings, and `off_skin`
   moves them up to 8 mm outward where skin would still come through.
@@ -89,6 +113,24 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   `$PY finish.py g_01 --original` takes pictures of the original with a head. Draw the collar as it is there.
 - The outline of a plate ends in the middle of a joint. Move it to where the original ends, or a few millimetres off the bend.
 - The skin of an armpit or a groin comes through the suit. `out_of_skin` in `build.py` lifts the suit, and `unfold` smooths folds.
+
+## Lines, screws, seams and folds
+
+One dot of the colour texture covers about 1.2 mm of a garment, so a painted line always looks soft. These four things look sharp anyway.
+
+- **Panel gaps, slots and screws** are the details `groove`, `slot` and `bolt`. The texture does not hold their picture. It holds how far
+  each dot is from the nearest edge, and the game draws the bevel, the wall and the dark ground from that. `fine_gaps` in
+  `docs/TEXTURE-MAPS.md` describes it. A gap is at least 2.4 mm wide. The two smaller detail levels only have a painted line.
+- **Seams** are the detail `seam`. It lays a flat strip of doubled cloth with a line of stitches along both sides. Give a suit seams where a
+  tailor would sew it, which is down the sides, down the back, around the waist, along the sleeves and along the trousers.
+- **Folds of the suit** come from the cloth simulation in `suit_folds.py`. The field `suit_folds` of an outfit file changes them.
+  `$Q --gb 0 -- $PY suit_folds.py h_m out.png` draws them alone.
+- **Threads, leather grain and scratches** are drawn by the game over the texture. The field `fine` of a look changes them, for example
+  `"fine": {"fine_weave_mm": 1.1}` for a coarser cloth.
+
+White or pale plates show every fault. Their colour stays even, and only their shine is uneven. The materials do this by themselves.
+The field `painted` of a look says how much of a painter's work is laid over the materials, from 0 to 1. The usual value is 0.45. Close
+to a border between two materials the painting is always left out, because a painter never meets the border exactly.
 
 ## Paint
 
@@ -105,6 +147,14 @@ pictures of the finished mesh. A painter works only on a garment that has passed
 4. Look at the garment in Studio from 1 metre away. Repaint a picture when an edge has moved, or when light was painted.
 
 The paintings survive a change of the body or of an outline. Run only step 3 again after such a change.
+
+A material in an outfit file can have these numbers for its wear.
+
+- `wear` says how much paint has come off and how many scratches there are. The usual value is 0.5.
+- `dirt` says how much dirt lies in hollows, along the edges of plates and on the lower legs. The usual value is 1.
+- `stained` covers whole faces of hard plates with dull grey and brown patches of 1 to 6 centimetres, with more of them on the legs.
+  The usual value is 0, which gives clean faces. H1 has 1 on its white plates, because the plates of its original are stained like that.
+  Compare the median brightness of the plates with the original before you change the colour of a plate.
 
 ## Robes and loose cloth
 

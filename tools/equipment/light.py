@@ -22,24 +22,28 @@ BEND = 0.35                            # How much the triangles around the joint
 DENSITY = {"inner": 0.45, "suit": 0.85, "sole": 0.7}
 
 
-def turns(v, f, n, moves, keep):
-    """How the direction outward changes with each slider, at the points `keep`: channels x points x 3."""
+def turns(v, f, n, moves, keep, own=None):
+    """How the direction outward changes with each slider, at the points `keep`: channels x points x 3.
+
+    With `own` the direction of each row comes only from some triangles: `own` holds numbers of triangles and the row of each of them."""
     import torch
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     put = lambda a, kind: torch.as_tensor(np.asarray(a), dtype=kind, device=dev)  # noqa: E731
     # Only the triangles at these points count.
-    new = np.full(len(v), -1)
-    new[keep] = np.arange(len(keep))
-    g = f[(new[f] >= 0).any(1)]
-    used, g = np.unique(g, return_inverse=True)
+    if own is None:
+        new = np.full(len(v), -1)
+        new[keep] = np.arange(len(keep))
+        corner = np.nonzero(new[f].ravel() >= 0)[0]
+        own, n = (corner // 3, new[f].ravel()[corner]), n[keep]
+    used, g = np.unique(f[own[0]], return_inverse=True)
     g = put(g.reshape(-1, 3), torch.long)
-    x, old, at = put(v[used], torch.float64), put(n[keep], torch.float64), put(np.searchsorted(used, keep), torch.long)
+    x, old, at = put(v[used], torch.float64), put(n, torch.float64), put(own[1], torch.long)
     out = np.empty((len(moves), len(keep), 3), np.float32)
     for i, m in enumerate(moves):
         p = (x + put(m[used], torch.float64))[g]
         c = torch.linalg.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-        s = torch.zeros_like(x).index_add_(0, g.T.ravel(), c.repeat(3, 1))[at]
+        s = torch.zeros_like(old).index_add_(0, at, c)
         out[i] = (s / s.norm(dim=1, keepdim=True).clamp_min(1e-12) - old).cpu().numpy()
     return out
 
@@ -62,6 +66,10 @@ def simplify(v, f, n, count: int, weight: float, uv=None, lock=None, options: in
     `bend` holds numbers that say how each point moves with the bones. More triangles stay where these numbers change, so that joints bend well.
     """
     mo = library()
+    # The library gets only the points that the triangles use. It never moves a point that shares its place with a point without triangles.
+    used, f = np.unique(f, return_inverse=True)
+    f, v, n = f.reshape(-1, 3), v[used], n[used]
+    uv, bend, lock = (None if q is None else q[used] for q in (uv, bend, lock))
     a = [n] + ([uv] if uv is not None else []) + ([bend] if bend is not None else [])
     w = np.concatenate([np.full(3, weight, "f4")] + ([np.full(2, 0.6 if weight else 0, "f4")] if uv is not None else []) + ([np.full(bend.shape[1], BEND, "f4")] if bend is not None else []))
     v32, a = np.ascontiguousarray(v, "f4"), np.ascontiguousarray(np.concatenate(a, 1), "f4")
@@ -69,7 +77,7 @@ def simplify(v, f, n, count: int, weight: float, uv=None, lock=None, options: in
     err = np.zeros(1, "f4")
     k = mo.simplify_with_attributes(out, np.ascontiguousarray(f.ravel(), "u4"), v32, a, w, attribute_count=a.shape[1], vertex_lock=lock, target_index_count=3 * count, target_error=1.0,
                                     options=options, result_error=err)
-    return out[:k].reshape(-1, 3).astype(int), float(err[0]) * float(np.ptp(v, 0).max())
+    return used[out[:k]].reshape(-1, 3), float(err[0]) * float(np.ptp(v, 0).max())
 
 
 def labels(m: dict, v, f, of, names, side: str):
@@ -132,10 +140,36 @@ def labels(m: dict, v, f, of, names, side: str):
     return out, shy, dens, walls(m, of, f)
 
 
+def solid(f) -> np.ndarray:
+    """The triangles that still have three points."""
+    return f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])]
+
+
+def moved(v, f, of, to, uv, piece) -> tuple:
+    """A mesh whose points `of` lie at the places `to` instead. Triangles that have no area any more are left out.
+
+    A point that comes to the place of another point of the same piece of the texture becomes that point. The simplifier would take two
+    points at one place for a seam of the texture and keep them both.
+    """
+    size = lambda q: np.linalg.norm(np.cross(v[q[:, 1]] - v[q[:, 0]], v[q[:, 2]] - v[q[:, 0]]), axis=1)  # noqa: E731
+    new = to[of]
+    go = new != of
+    f = f[size(new[f]) > np.where(go[f].any(1), 0.05, -1) * size(of[f])]
+    group = np.unique(new * (piece.max() + 1) + piece, return_inverse=True)[1].reshape(-1)
+    there, first = np.nonzero(~go)[0], np.full(group.max() + 1, -1)
+    first[group[go][::-1]] = np.nonzero(go)[0][::-1]
+    same = np.where(go, first[group], np.arange(len(of)))
+    d, k = core.B.cKDTree(np.c_[uv, 10.0 * group][there]).query(np.c_[uv, 10.0 * group][go])
+    same[go] = np.where(d < 5, there[k], same[go])
+    return solid(same[f]), new
+
+
 def walls(m, of, f):
     """The triangles of the wall at the edge of a part."""
     low = np.zeros(len(m["v"]), bool)
     low[m["f"][m["face"] == 1].ravel()] = True
+    if "merge" in m:
+        low[m["merge"][low]] = True
     return (low[of[f]].all(1) & (m["deep"][of[f]] < 0).any(1)).astype(int)
 
 
@@ -153,6 +187,8 @@ def make(name: str) -> dict:
     c = weight - weight.mean(0)
     axes = np.linalg.eigh(c.T @ c)[1][:, ::-1][:, :14]
     bend = (weight @ axes).astype("f4")
+    if "merge" in m:
+        f = solid(m["merge"][f])
     # Garments with many thin parts tell how much each part may lose.
     lighter = simplify
     if "worth" in m:
@@ -180,6 +216,9 @@ def make(name: str) -> dict:
     levels = [(of, h, uv)]
     point_piece = np.zeros(len(of), int)
     point_piece[h.ravel()] = np.repeat(piece, 3)
+    if "foot" in m:
+        # The coarse meshes have no gap below a plate. Its wall goes straight into the cloth.
+        h, of = moved(v, h, of, m["foot"], uv, point_piece)
     # From far away a plate must not sink into the suit when both get coarse. So the suit of the smallest mesh lies lower,
     # and the plates have no walls and no inner sides. Only at the openings, such as the neck, the walls stay.
     # The layers of a robe tell with `sink` how much lower each of them lies.
@@ -188,6 +227,10 @@ def make(name: str) -> dict:
     bare, near = openings(name[-1], v, levels[0])
     edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
     for i, count in enumerate(LEVELS[1:]):
+        if i and "flat" in m:
+            # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
+            h, of = moved(v, h, of, m["flat"], uv, point_piece)
+            far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
         src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | at_openings(v[of[h]].mean(1), edges))]
         more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
         q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=bend[of] * (1, 0.5)[i], **more)
@@ -203,6 +246,9 @@ def make(name: str) -> dict:
             on, new = np.unique(b[k], return_inverse=True)
             levels[i] = a[on], new.reshape(-1, 3), c[on]
         piece = piece[good[0]]
+    split = sides(m, v, f, levels) if "merge" in m and (m["merge"] != np.arange(len(v))).any() else None
+    if split:
+        levels = [q[:3] for q in split[0]] + levels[2:]
     out = {"piece": piece}
     for i, (a, b, c) in enumerate(levels):
         out.update({f"of{i}": a, f"f{i}": b, f"uv{i}": c})
@@ -218,11 +264,21 @@ def make(name: str) -> dict:
     new[keep] = np.arange(len(keep))
     out.update({f"k{i}": new[a] for i, (a, _, _) in enumerate(levels)})
     with np.load(BUILD / name / "bind.npz") as z:
-        out["move"] = z["move"][:, keep]
-        out["turn"] = turns(v, f, n, z["move"], keep)
+        z_move = z["move"]
+        out["move"] = z_move[:, keep]
+        out["turn"] = turns(v, f, n, z_move, keep)
         out.update({k: z[k] for k in ("channels", "bones", "plate", "growth")})
     shown = pairs.normals(v, n, m["deep"]) if "worth" in m and pairs else n
-    out.update({"v": placed[keep].astype(np.float32), "n": shown[keep].astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
+    way = shown[keep]
+    if split:
+        # The copies of the points at sharp corners come after all other points.
+        for i in (0, 1):
+            own = split[0][i][3]
+            out[f"k{i}"] = np.where(own >= 0, len(keep) + own, out[f"k{i}"])
+        out["turn"] = np.concatenate([out["turn"], turns(v, f, split[2], z_move, split[1], split[3])], 1)
+        out["move"] = np.concatenate([out["move"], z_move[:, split[1]]], 1)
+        keep, way = np.r_[keep, split[1]], np.r_[way, split[2]]
+    out.update({"v": placed[keep].astype(np.float32), "n": way.astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
     out.update({k: m[k][keep] for k in ("zone", "deep_by", "deep", "source")})
     out.update({k: m[k] for k in ("names", "material")})
     save(BUILD / name / "light.npz", **out)
@@ -241,6 +297,50 @@ def clean(f, of) -> np.ndarray:
 def carriers(m, names) -> dict:
     """For each plate that lies on another plate, the number of the plate below it."""
     return {k: next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), -1) for k, on in enumerate(str(x) for x in m["on"]) if on and m["hard"][k]}
+
+
+def sides(m, v, f, levels, sharp: float = 28.0) -> tuple:
+    """Gives the wall, the slope and the face of a crisp part a direction of their own at the corners between them.
+
+    One direction for all of them would shade the edge like soft clay, and the normal map is too coarse to correct that. So a point at such
+    a corner gets one copy for each side. Gives the levels with the points split up, and for each copy its point in the fine mesh, its
+    direction, and the fine triangles that it comes from as (numbers of triangles, number of the copy)."""
+    point = point_part(m)
+    crisp = np.zeros(len(m["names"]) + 1, bool)
+    crisp[np.unique(point[m["merge"] != np.arange(len(point))])] = True
+    crisp[-1] = False
+    t = np.nonzero(crisp[point[f[:, 0]]])[0]
+    c = np.cross(v[f[t, 1]] - v[f[t, 0]], v[f[t, 2]] - v[f[t, 0]])
+    t, c = t[np.linalg.norm(c, axis=1) > 1e-10], c[np.linalg.norm(c, axis=1) > 1e-10]
+    way = core.unit(c)
+    at, tri = f[t].ravel(), np.repeat(np.arange(len(t)), 3)
+    order = np.argsort(at, kind="stable")
+    at, tri = at[order], tri[order]
+    limit, groups = np.cos(np.radians(sharp)), {}
+    for p in np.unique(np.concatenate([of[h].ravel() for of, h, _ in levels[:2]])):
+        q = tri[np.searchsorted(at, p) : np.searchsorted(at, p, "right")]
+        if len(q) < 2 or not crisp[point[p]]:
+            continue
+        near = way[q] @ way[q].T > limit
+        # Triangles that look nearly the same way belong together, and so do the neighbours of their neighbours.
+        for _ in range(8):
+            near = near @ near
+        first = near.argmax(1)
+        if first.any():
+            groups[p] = [(q[first == k], core.unit(c[q[first == k]].sum(0)[None])[0]) for k in np.unique(first)]
+    out, number, copies = [], {}, []
+    for of, h, uv in levels[:2]:
+        flat = core.unit(np.cross(v[of[h[:, 1]]] - v[of[h[:, 0]]], v[of[h[:, 2]]] - v[of[h[:, 0]]]))
+        key = np.full(h.shape, -1)
+        for i, k in zip(*np.nonzero(np.isin(of[h], np.fromiter(groups, int, len(groups))))):
+            p = of[h[i, k]]
+            key[i, k] = number.setdefault((p, int(np.argmax([n @ flat[i] for _, n in groups[p]]))), len(number))
+        pairs, new = np.unique(np.stack([h.ravel(), key.ravel()], 1), axis=0, return_inverse=True)
+        out.append((of[pairs[:, 0]], new.reshape(-1, 3), uv[pairs[:, 0]], pairs[:, 1]))
+    copies = [groups[p][k] for p, k in number]
+    say(f"  {len(groups)} points lie at a sharp corner, and they have {len(copies)} sides")
+    from_ = np.concatenate([t[q] for q, _ in copies]), np.repeat(np.arange(len(copies)), [len(q) for q, _ in copies])
+    return out, np.array([p for p, _ in number]), np.array([n for _, n in copies]), from_
 
 
 def pressed(m, names, v, n, by: float = 0.0025) -> np.ndarray:

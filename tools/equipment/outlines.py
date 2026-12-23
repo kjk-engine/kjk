@@ -69,6 +69,26 @@ def along(p: np.ndarray, line: np.ndarray, closed: bool = True, block: int = 600
     return tuple(torch.cat(x).cpu().numpy().astype(np.float64) for x in (far, where))
 
 
+def beside(p: np.ndarray, line: np.ndarray, block: int = 60000) -> tuple:
+    """For each place the distance to an open line, below 0 on its right side, and whether it lies beyond an end of the line."""
+    import torch
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    q, l = (torch.as_tensor(np.asarray(x), dtype=torch.float32, device=dev) for x in (p, line))
+    a, ab = l[:-1], l[1:] - l[:-1]
+    size = (ab * ab).sum(1).clamp_min(1e-18)
+    block = max(1000, min(block, 36_000_000 // len(a)))
+    far, beyond = [torch.zeros(0, device=dev)], [torch.zeros(0, dtype=torch.bool, device=dev)]
+    for i in range(0, len(q), block):
+        x = q[i : i + block, None] - a[None]
+        t = (x * ab).sum(2) / size
+        d, k = ((x - t.clamp(0, 1)[..., None] * ab) ** 2).sum(2).min(1)
+        t, y = t.gather(1, k[:, None])[:, 0], x[torch.arange(len(k), device=dev), k]
+        far.append(d.sqrt() * torch.where(ab[k, 0] * y[:, 1] - ab[k, 1] * y[:, 0] < 0, -1.0, 1.0))
+        beyond.append(((k == 0) & (t < 0)) | ((k == len(a) - 1) & (t > 1)))
+    return torch.cat(far).cpu().numpy().astype(np.float64), torch.cat(beyond).cpu().numpy()
+
+
 def distance(p: np.ndarray, line: np.ndarray, closed: bool = True, block: int = 60000) -> np.ndarray:
     """The distance of each place to a line. For a closed outline it is positive inside and negative outside."""
     import torch

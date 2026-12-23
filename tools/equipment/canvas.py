@@ -214,9 +214,11 @@ class Canvas(Dots):
         away = away - (away * turn).sum(2, keepdim=True) * turn
         self.source = ((T(m["source"])[near] + away) * w).sum(1)
         self.deep, self.bend = read(m["deep"][:, None])[:, 0], read(curvature(m["v"], m["f"], n)[:, None])[:, 0]
+        self.inward = self.deep           # how far a dot lies from the edge of its part, in metres; 1 on the suit
         under = np.zeros(len(m["v"]))
         under[m["f"][m["face"] == 2].ravel()] = 1.0
         self.face_top = read(under[:, None])[:, 0] < 0.5
+        self.mesh = m
         body = T(onto_body.skin(self.side).v)
         some = self.pos[:: max(1, self.n // 900000)]
         self.open, self.near = openness(self.pos, self.fine, torch.cat([some, body]))
@@ -228,10 +230,35 @@ class Canvas(Dots):
         """Takes all paint away, so that another look can be painted."""
         z = lambda k=None, x=0.0: torch.full((self.n,) if k is None else (self.n, k), x, device=DEV)  # noqa: E731
         self.base, self.rough, self.metal, self.height = z(3, 0.5), z(x=0.6), z(), z()
+        self.cut = z()                    # how deep the panel gaps, slots and screws are, which the game draws itself (`maps.GAPS`)
+        self.gap = z(x=1.0)               # how far a dot lies from the edge of the nearest of them, in metres; below 0 it lies inside
+        self.line = z()                   # how dark the ground of them is
         self.coat, self.glow, self.hollow, self.shade, self.bump = z(), z(3), z(), z(x=1.0), z()
         self.family = z(x=1.0)            # what the game draws over each dot (materials.family)
         self.kinds, self.kind = list(self.first_kinds[0]), self.first_kinds[1].clone()
         return self
+
+    def border(self, reach: float) -> torch.Tensor:
+        """How close a dot lies to another material, from 0 (further away than `reach` metres) to 1 (at the border)."""
+        out = torch.zeros(self.n, device=DEV)
+        for k in range(len(self.kinds)):
+            i = self.kind == k
+            if bool(i.any()):
+                out[i] = 1 - self.blur(i.float(), 0.5 * reach)[i]
+        return (2.2 * out).clamp(0, 1)
+
+    def suit_folds(self, i: torch.Tensor):
+        """The folds that `suit_folds.py` has laid, in metres for the dots `i`, or None."""
+        path = BUILD / self.name / "folds.npz"
+        if not path.is_file():
+            return None
+        if not hasattr(self, "laid"):
+            with np.load(path) as z:
+                self.laid = core.B.cKDTree(np.c_[z["at"], 0.01 * z["n"]]), z["high"]
+        tree, high = self.laid
+        far, near = tree.query(np.c_[self.source[i].cpu().numpy(), 0.01 * self.fine[i].cpu().numpy()], k=6, workers=-1)
+        w = 1 / (far + 5e-4) ** 2
+        return T((high[near] * w).sum(1) / w.sum(1) * (far[:, 0] < 0.012))
 
     def add_kind(self, name: str) -> int:
         if name not in self.kinds:
@@ -243,7 +270,9 @@ class Canvas(Dots):
         o, side = self.o, self.side
         s = build.plain(o, self.name)
         self.charts = charts.every(s, side)
-        self.parts = {p.name: (k, p) for k, p in enumerate(pt.make(o, self.charts))}
+        # The numbers of the parts come from the finished mesh, because a robe has layers of cloth before the parts of its outfit file.
+        number = {n: k for k, n in enumerate(self.names)}
+        self.parts = {p.name: (number.get(p.name, len(number) + k), p) for k, p in enumerate(pt.make(o, self.charts))}
         self.xy = torch.zeros(self.n, 2, device=DEV)
         src, part = self.source.cpu().numpy().astype(float), self.part.cpu().numpy()
         near = core.B.cKDTree(s.v).query(src, workers=-1)[1]
@@ -264,7 +293,7 @@ class Canvas(Dots):
         kinds = sorted(set(self.material) | {"suit"})
         self.kinds = kinds
         self.kind = T([kinds.index(x) for x in self.material] + [kinds.index("suit")], torch.long)[self.part]
-        self.zones = {}
+        self.zones, self.deep = {}, {}
         suit = np.nonzero(part < 0)[0]
         for name, (k, p) in self.parts.items():
             if p.p["thick"] > 0:
@@ -273,12 +302,18 @@ class Canvas(Dots):
             i = suit[ch.on[near[suit]]]
             u, t = ch.place(src[i])
             d = p.inside(ch, u, t)
-            i, d = i[d > -0.02], d[d > -0.02]
-            i, d = T(i, torch.long), T(d)
+            # At a bent elbow the numbers of the chart run unevenly over the suit. A sewn patch has a clean border there too.
+            deep, spot = torch.full((self.n,), -0.02, device=DEV), torch.zeros(self.n, 2, device=DEV)
+            deep[T(i, torch.long)], spot[T(i, torch.long)] = T(d).clamp(-0.02, 0.02), T(p.metres(ch, u, t))
+            smooth = self.blur(deep, 0.006)
+            i = torch.nonzero(smooth > -0.018)[:, 0]
+            i = i[self.part[i] < 0]
+            d = torch.where(smooth[i] > 0.014, torch.maximum(deep[i], smooth[i]), smooth[i])
             self.zones[name] = i, d
+            self.deep[name] = smooth
             hit = i[d > 0]
             self.kind[hit] = kinds.index(p.p["material"])
-            self.xy[hit] = T(p.metres(ch, u, t))[T(p.inside(ch, u, t)) > 0]
+            self.xy[hit] = spot[hit]
 
     # -- choosing dots ----------------------------------------------------------------------------------------------------
 
@@ -302,6 +337,31 @@ class Canvas(Dots):
         k, p = self.parts[name]
         ch = pt.chart_of(p, self.charts)
         return self.xy[i], lambda q: ch.metres(q[:, 0], q[:, 1])
+
+    def rim(self, name: str, i: torch.Tensor) -> tuple:
+        """For a layer of cloth, which has no outline in the outfit file: how far dots lie from its open edge, and where along this edge."""
+        import layout
+
+        m = self.mesh
+        e = layout.rim_of(m["f"][(m["part"] == self.names.index(name)) & (m["face"] == 0)])
+        # An edge below a cover is no hem.
+        e = e[(np.abs(m["deep"][e]) < 1e-4).all(1)]
+        after = dict(zip(e[:, 0].tolist(), e[:, 1].tolist()))
+        starts = [a for a in after if a not in set(after.values())]
+        spots, runs, run = [], [], 0.0
+        while after:
+            a = next((x for x in starts if x in after), None)
+            a = next(iter(after)) if a is None else a
+            while a in after:
+                b = after.pop(a)
+                p, q = m["v"][a], m["v"][b]
+                long = float(np.linalg.norm(q - p))
+                k = np.arange(0, 1, 0.0003 / max(long, 0.0003))[:, None]
+                spots.append(p + k * (q - p))
+                runs.append(run + k[:, 0] * long)
+                run, a = run + long, b
+        far, near = core.B.cKDTree(np.concatenate(spots)).query(self.pos[i].cpu().numpy(), workers=-1)
+        return T(far), T(np.concatenate(runs)[near])
 
     # -- pictures ------------------------------------------------------------------------------------------------------------
 
@@ -349,8 +409,10 @@ class Canvas(Dots):
 
     def settle(self) -> None:
         """Works out edges and hollows from the relief that has been cut so far."""
-        wide, soft = self.blur(self.height, 0.004), self.blur(self.height, 0.0012)
-        self.hollow = ((wide - self.height) / 0.0009).clamp(0, 1.5)
+        # The game darkens the gaps between panels itself. In the coarse map of the hollows they would be twice as wide.
+        whole = self.height + self.cut
+        wide, soft = self.blur(whole, 0.004), self.blur(whole, 0.0012)
+        self.hollow = ((wide - whole) / 0.0009).clamp(0, 1.5)
         self.bump = ((soft - wide) / 0.0005).clamp(0, 1.0)
         self.shade = 1 - 0.5 * self.hollow.clamp(0, 1)
 
@@ -359,8 +421,8 @@ class Canvas(Dots):
         return torch.maximum(ramp(self.blur(self.bend.clamp(-50, 500), soft), low, high), 0.8 * self.bump)
 
     def wanted(self, strength: float = 1.0) -> torch.Tensor:
-        """The direction of the finished surface at each dot, with its relief."""
-        g = self.slope(self.height) * strength
+        """The direction of the finished surface at each dot, with its relief. The game draws the gaps between panels itself."""
+        g = self.slope(self.height + self.cut) * strength
         size = g.norm(dim=1, keepdim=True)
         g = g * (1.6 / size.clamp_min(1.6))
         return unit(self.fine - g)
@@ -370,8 +432,13 @@ class Canvas(Dots):
 
     # -- painting ------------------------------------------------------------------------------------------------------------------
 
-    def noise(self, i, size: float, seed: int, octaves: int = 3, gain: float = 1.6):
-        return noise(self.pos[i], size, seed, octaves, gain)
+    def noise(self, i, size: float, seed: int, octaves: int = 3, gain: float = 1.6, flow: float = 0.0):
+        """Noise from 0 to 1 with grains of `size` metres. `flow` pushes the grains around by this many metres, so that they get torn
+        and drawn out edges instead of round ones."""
+        p = self.pos[i]
+        if flow:
+            p = p + flow * 2 * (torch.stack([noise(p, size * 0.8, seed + 300 + k, 3) for k in range(3)], 1) - 0.5)
+        return noise(p, size, seed, octaves, gain)
 
     def streaks(self, i, wide: float, long: float, angle: float, seed: int):
         """Noise that is drawn out into lines on the chart. `angle` is in degrees from the direction around the limb."""

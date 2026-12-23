@@ -79,8 +79,11 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     if name in weapons():
         make, check = weapons()[name]
         return [("make", [str(WEAPONS / make), name, *(["--maps"] if make == "make.py" else [])], 0), ("check", [str(WEAPONS / check), name], 0)]
+    layers = outfit_file.form(name).get("layers", {})
     out = [("build", ["build.py", name], 3), ("bind", ["bind.py", name], 3), ("light", ["light.py", name], 3)]
-    moving = any("guide" in x for x in outfit_file.form(name).get("layers", {}).values())
+    if not layers:
+        out.append(("folds", ["suit_folds.py", name], 2))
+    moving = any("guide" in x for x in layers.values())
     if moving:
         out.append(("guides", ["guides.py", name], 0))
     out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))

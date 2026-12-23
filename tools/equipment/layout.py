@@ -462,7 +462,8 @@ def lay_out(v, f, label, shy, density, split=None, padding: int = 3, resolution:
 
     def pack(scale: float):
         a = xatlas.Atlas()
-        a.add_uv_mesh(t.astype("f4"), h.astype("u4"), name.astype("u4")[:, None])
+        # The packer leaves out triangles of less than 1e-7 square units. In metres these are triangles of 0.1 mm2, so it gets centimetres.
+        a.add_uv_mesh((100 * t).astype("f4"), h.astype("u4"), name.astype("u4")[:, None])
         c, p = xatlas.ChartOptions(), xatlas.PackOptions()
         p.resolution, p.padding, p.bilinear, p.bruteForce, p.rotate_charts, p.rotate_charts_to_axis = grid, (padding + 1) // 2, True, True, False, False
         p.texels_per_unit = scale

@@ -10,7 +10,13 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     side       "both" mirrors the part (the usual case), "left" and "right" make one side only
     lift       millimetres between the suit and the inner side of the part
     thick      millimetres of thickness
-    round      millimetres of the rounded edge
+    round      millimetres of the rounded edge. At a hard part it is the width of the slope between the wall and the face, at most 2.5
+    edge       "crisp" or "round". Hard parts have a crisp edge without this key, and soft parts have a round one. A few hard parts are really
+               round in the original, and a belt of thick leather has a crisp edge although it is soft
+    apart      millimetres; two hard parts that lie beside each other keep a gap of this width between them, even when their outlines touch.
+               Parts that lie on top of or `over` each other, and outlines that cover each other by more than 12 mm, are left alone
+    stiff      millimetres; a hard part is drawn as a sheet with few bends, and it moves by at most this much from the form of the
+               original for that. 0 keeps the form of the original
     corner     millimetres of the rounded corners of the outline
     material   the name of the material
     on_top_of  the part that it lies on; its lift is then measured from the outside of that part
@@ -20,6 +26,9 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     fair       millimetres; bends smaller than this are taken out of the form that the part gets from the original
     snug       millimetres; the cloth lies this far above the skin here, although the original is wider. A sleeve needs it at the elbow, where
                a wide sleeve would stand off like a fin when the arm bends. In a zone it pulls the suit
+    taper      two places along the limb, for a part with `snug`. The part keeps its width at the first place and closes on the skin at
+               the second, such as a cuff that comes out from a wide guard and ends at the glove
+    inside     millimetres; makes the inner side of the part this far in from its edge, for a part that stands off so that one looks into it
     bone       the bone that it follows; without it the bone with the largest share in the original
     halves     true splits a closed ring into a front and a back half
     open       true for a plate that lifts off when the body moves, such as a shoulder plate. A camera can look under it then, so the suit
@@ -55,8 +64,8 @@ from outfit_file import load  # noqa: F401
 FLAT = ("trunk", "top", "shoulder", "hand")          # charts that do not go around a limb
 
 KINDS = {
-    "plate": {"lift": 2.0, "thick": 5.0, "round": 3.0, "corner": 4.0, "fair": 35.0, "material": "plate", "hard": True},
-    "box": {"lift": 0.0, "thick": 8.0, "round": 2.2, "corner": 3.0, "fair": 40.0, "material": "plate", "hard": True},
+    "plate": {"lift": 2.0, "thick": 6.0, "round": 2.5, "corner": 4.0, "fair": 35.0, "stiff": 4.0, "apart": 3.5, "material": "plate", "hard": True},
+    "box": {"lift": 0.0, "thick": 8.0, "round": 2.2, "corner": 3.0, "fair": 40.0, "stiff": 3.0, "apart": 3.5, "material": "plate", "hard": True},
     "strap": {"lift": 0.3, "thick": 2.6, "round": 1.0, "corner": 2.0, "fair": 10.0, "material": "leather", "hard": False},
     "cloth": {"lift": 0.6, "thick": 2.4, "round": 1.2, "corner": 5.0, "fair": 8.0, "material": "cloth", "hard": False},
     "layer": {"lift": 0.6, "thick": 2.6, "round": 1.3, "corner": 5.0, "fair": 8.0, "material": "leather", "hard": False, "layer": True},
@@ -77,6 +86,7 @@ class Part:
     more: list = field(default_factory=list)          # the other outlines of the part, as (chart, part)
     ring: float | None = None                         # the middle of a closed ring in degrees
     whole: object = None                              # the chart of a part with several outlines, see `chart_of`
+    beside: list = field(default_factory=list)        # the hard parts beside it on the same chart, see `keep_apart`
 
     def places(self, ch) -> np.ndarray:
         """The places of all points of the surface on this part's chart, in metres."""
@@ -94,7 +104,16 @@ class Part:
         return ch.metres(u, t)
 
     def inside(self, ch, u=None, t=None) -> np.ndarray:
-        """How far each point lies inside the outline, in metres. Points outside have negative numbers."""
+        """How far each point lies inside the outline, in metres. Points outside have negative numbers.
+
+        Between two parts that lie beside each other, the line in the middle of their outlines is the border, less half of the gap."""
+        d = own = self.alone(ch, u, t)
+        for other in self.beside:
+            d = np.minimum(d, (own - other.alone(ch, u, t) - self.p["apart"] / 1000) / 2)
+        return d
+
+    def alone(self, ch, u=None, t=None) -> np.ndarray:
+        """`inside` for the outline as it is written in the outfit file."""
         p = self.places(ch) if u is None else self.metres(ch, u, t)
         d = outlines.distance(p, self.line)
         if self.joined:
@@ -164,7 +183,37 @@ def make(outfit: dict, charts: dict) -> list[Part]:
                 line, turn, both = drawing(e, p, charts)
                 other = Part(out[-1].name, kind, e["on"], s, line, both, p, ring=turn)
                 out[-1].more.append((chart_of(other, charts), other))
+    keep_apart(out, charts)
     return out
+
+
+def keep_apart(ps: list, charts: dict) -> None:
+    """Finds the hard parts that lie beside each other, so that `Part.inside` leaves a gap between them."""
+    known = {p.p["name"]: p.p for p in ps}
+
+    def down(p) -> list:
+        """The part and all parts that it stands on."""
+        out = [p.p["name"]]
+        while known[out[-1]].get("on_top_of"):
+            out.append(known[out[-1]]["on_top_of"])
+        return out
+
+    def lies_on(a, b) -> bool:
+        return b.p["name"] in down(a) or any(q in known[k].get("over", []) for k in down(a) for q in down(b))
+
+    hard = [p for p in ps if p.p["hard"] and p.p.get("apart", 0) > 0 and p.limb != "hand"]
+    own = lambda p: charts[p.limb, 1 if p.limb in ("trunk", "top") else p.sign]  # noqa: E731
+    # Every fourth point of the surface is enough to see where two outlines meet.
+    depths = [p.alone(ch, ch.u[ch.on][::4], ch.t[ch.on][::4]) for p, ch in ((p, own(p)) for p in hard)]
+    for i, a in enumerate(hard):
+        for j, b in enumerate(hard[:i]):
+            ch = own(a)
+            if a.limb != b.limb or a.name == b.name or ch.limb not in ("trunk", "top") and a.sign != b.sign or lies_on(a, b) or lies_on(b, a):
+                continue
+            deep = np.minimum(depths[i], depths[j]).max()
+            if -0.006 < deep < 0.012:
+                a.beside.append(b)
+                b.beside.append(a)
 
 
 def chart_of(part: Part, charts: dict):

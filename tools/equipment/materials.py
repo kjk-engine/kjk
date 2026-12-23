@@ -11,7 +11,7 @@ import torch
 from canvas import T, ramp
 
 F0 = {"steel": (0.60, 0.575, 0.54), "iron": (0.50, 0.485, 0.47), "aluminium": (0.80, 0.80, 0.81), "brass": (0.80, 0.67, 0.36), "titanium": (0.48, 0.45, 0.41), "dark": (0.17, 0.17, 0.18)}
-GRIME, DUST = (0.060, 0.050, 0.040), (0.24, 0.20, 0.155)
+GRIME, DUST, SOIL = (0.060, 0.050, 0.040), (0.24, 0.20, 0.155), (0.17, 0.148, 0.12)
 
 
 def lin(c) -> np.ndarray:
@@ -25,18 +25,13 @@ def lin(c) -> np.ndarray:
 
 
 def shell(c, i, p):
-    """Hard painted plates: a satin paint over a grey ground coat, over metal."""
-    big, mid, small = c.noise(i, 0.09, 3), c.noise(i, 0.013, 4, 4), c.noise(i, 0.0035, 5, 2)
-    colour = lin(p["colour"])
-    c.fill(i, colour, p.get("rough", 0.42), 0.0)
-    c.tint(i, 0.93 + 0.10 * big + 0.05 * (mid - 0.5))
-    c.roughen(i, (big - 0.5) * 0.14 + (mid - 0.5) * 0.10 + (small - 0.5) * 0.04)
-    c.height[i] += 0.00004 * (c.noise(i, 0.005, 6, 2) - 0.5)
-    # Rubbed places, where the paint has become thin and the ground coat shimmers through.
-    wear = p.get("wear", 0.5)
-    rubbed = ramp(c.noise(i, 0.055, 7, 4, 2.0) * 0.75 + mid * 0.35, 0.72, 0.95) * wear
-    c.tint(i, 1 - 0.16 * rubbed)
-    c.roughen(i, 0.10 * rubbed)
+    """Hard painted plates: a satin lacquer over a grey ground coat, over metal. Its colour is even, and hands and cloth have made its
+    shine uneven. So the light shows the wear, and no clouds lie on the colour."""
+    big, mid, small = c.noise(i, 0.12, 3), c.noise(i, 0.02, 4, 4), c.noise(i, 0.004, 5, 3)
+    c.fill(i, lin(p["colour"]), p.get("rough", 0.42) - 0.12, 0.0)
+    c.tint(i, 0.965 + 0.05 * big + 0.02 * (small - 0.5))
+    wiped = torch.maximum(c.streaks(i, 0.006, 0.09, 70, 8), c.streaks(i, 0.005, 0.07, 20, 9))
+    c.roughen(i, (mid - 0.5) * 0.14 + (small - 0.5) * 0.05 + 0.10 * ramp(wiped, 0.62, 0.92))
 
 
 def chips(c, i, p, under=(0.16, 0.16, 0.165), metal="steel"):
@@ -79,6 +74,8 @@ def grime(c, i, p, amount=0.7, colour=GRIME):
     """Dirt that stays in the hollows and along the edges of things that lie on top."""
     big, mid, small = c.noise(i, 0.05, 61), c.noise(i, 0.011, 62), c.noise(i, 0.003, 63, 2)
     low = (ramp(1 - c.near[i], 0.10, 0.75) * 1.0 + c.hollow[i] * 0.85).clamp(0, 1.4)
+    # A little dirt stays along both sides of a panel gap.
+    c.tint(i, 1 - 0.16 * amount * p.get("dirt", 1.0) * ramp(c.gap[i], 0.0035, 0.0) * ramp(mid + 0.5 * (big - 0.5), 0.3, 0.7))
     m = ramp(low * (0.55 + 0.75 * big) + (mid - 0.5) * 0.35 * ramp(low, 0.03, 0.3) + (small - 0.5) * 0.15 * ramp(low, 0.03, 0.3), 0.18, 0.95) * amount * p.get("dirt", 1.0)
     c.mix(i, m, colour, 0.80, 0.0)
     return m
@@ -89,17 +86,44 @@ def weather(c, i, p, amount=0.4):
     dirt = p.get("dirt", 1.0)
     high = c.pos[i, 1]
     big, mid, small = c.noise(i, 0.12, 71, 4), c.noise(i, 0.022, 72, 4), c.noise(i, 0.004, 73, 2)
-    leg = ramp(high, 0.75, 0.05)
-    m = ramp(big * 0.6 + mid * 0.5 + (small - 0.5) * 0.25 + leg * 0.42, 0.72, 1.20) * amount * dirt
+    leg = ramp(high, 0.60, 0.04)
+    m = ramp(leg * 0.95 + (mid - 0.5) * 0.45 + (small - 0.5) * 0.30 + (big - 0.5) * 0.25, 0.42, 1.15) * amount * dirt
     c.mix(i, m, DUST, 0.85, 0.0)
-    blotch = ramp(c.noise(i, 0.03, 74, 4, 2.2) * 0.7 + big * 0.4, 0.70, 0.95) * 0.22 * dirt
-    c.mix(i, blotch, np.array(GRIME) * 2.2, None, None)
-    runs = ramp(c.streaks(i, 0.004, 0.09, 90, 75), 0.70, 0.95) * ramp(mid, 0.4, 0.8) * 0.16 * dirt
-    c.mix(i, runs, np.array(GRIME) * 1.6, None, None)
+    runs = ramp(c.streaks(i, 0.003, 0.10, 90, 75), 0.74, 0.96) * ramp(mid, 0.45, 0.8) * 0.18 * dirt
+    c.mix(i, runs, np.array(GRIME) * 1.6, 0.70, None)
+
+
+def stains(c, i, p):
+    """Old plates that nobody has polished. Grey rubs and brown dirt sit in the grain of the lacquer and cover whole faces in torn
+    patches of 1 to 6 centimetres. They are dull, so the light shows them too. `stained` says how much, and the legs have more."""
+    much = p.get("stained", 0.0)
+    if not much:
+        return
+    leg = 0.75 + 0.75 * ramp(c.pos[i, 1], 0.95, 0.15)
+    grain, small = c.noise(i, 0.0020, 111, 2, 2.0), c.noise(i, 0.0055, 112, 2, 1.8)
+    worn = torch.maximum(c.streaks(i, 0.0035, 0.060, 84, 113), c.streaks(i, 0.0045, 0.045, 63, 114))
+    broad = c.noise(i, 0.16, 115, 2, 1.8)
+    for size, seed, colour, amount, low in ((0.060, 116, (0.24, 0.265, 0.28), 0.44, 0.42), (0.040, 117, (0.235, 0.195, 0.14), 0.40, 0.50)):
+        patch = c.noise(i, size, seed, 3, 1.7, flow=0.6 * size) + 0.30 * (broad - 0.5) + 0.34 * (worn - 0.5)
+        m = ramp(patch + 0.40 * (grain - 0.5) + 0.16 * (small - 0.5), low, low + 0.66)
+        c.mix(i, (amount * much * leg * m).clamp(0, 0.8), colour, 0.62, None)
+
+
+def soil(c, i, p):
+    """Traces of long use on hard plates. A thin dull film of dirt lies along their edges, where no cloth or hand wipes it off, and
+    things that brushed against the plate have left short dark rubs."""
+    dirt = p.get("dirt", 1.0)
+    big, mid, small = c.noise(i, 0.07, 91, 4), c.noise(i, 0.014, 92, 4), c.noise(i, 0.0035, 93, 3)
+    film = ramp(0.75 * ramp(c.inward[i], 0.030, 0.0) + 0.55 * (big - 0.5) + 0.60 * (mid - 0.5) + 0.25 * (small - 0.5), 0.22, 1.0)
+    c.mix(i, 0.32 * film * dirt, SOIL, 0.60, None)
+    rubs = torch.maximum(c.streaks(i, 0.0024, 0.030, 12, 94), c.streaks(i, 0.0020, 0.022, -28, 95))
+    c.mix(i, 0.34 * dirt * ramp(rubs, 0.68, 0.92) * ramp(c.noise(i, 0.05, 96, 3, 2.0), 0.58, 0.85), (0.10, 0.095, 0.085), 0.50, None)
 
 
 def plate(c, i, p):
     shell(c, i, p)
+    stains(c, i, p)
+    soil(c, i, p)
     scratches(c, i, p)
     weather(c, i, p)
     chips(c, i, p)
@@ -123,7 +147,7 @@ def steel(c, i, p):
 
 def dark(c, i, p):
     """The inside of slots: black and matt."""
-    c.fill(i, p.get("linear", (0.012, 0.012, 0.013)), 0.75, 0.0)
+    c.fill(i, p.get("linear", (0.030, 0.030, 0.032)), 0.70, 0.0)
     c.tint(i, 0.7 + 0.6 * c.noise(i, 0.006, 88))
 
 
@@ -178,11 +202,17 @@ def bends(c, i):
 
 
 def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
-    """Strong woven cloth. The threads are too fine for the texture, so they only show as a grain."""
+    """Strong woven cloth. The game draws the threads. Here every bundle of threads gets its own shade, as in canvas."""
     big, mid, grain, fine = c.noise(i, 0.10, seed + 30), c.noise(i, 0.018, seed + 31, 4), c.noise(i, 0.0022, seed + 32, 2, 2.2), c.streaks(i, 0.0016, 0.007, 0, seed + 33)
     c.fill(i, lin(p["colour"]), p.get("rough", 0.86), 0.0)
-    f = folds(c, i, p.get("folds", 1.0) * deep, where, seed, size)
-    c.tint(i, (0.84 + 0.16 * big + 0.16 * mid) * (0.90 + 0.12 * grain + 0.08 * fine))
+    laid = c.suit_folds(i) if where is not None else None
+    if laid is None:
+        f = folds(c, i, p.get("folds", 1.0) * deep, where, seed, size)
+    else:
+        c.height[i] += p.get("folds", 1.35) * laid
+        f = ramp(laid, -0.002, 0.004)
+    warp, weft = c.streaks(i, 0.0016, 0.05, 90, seed + 36), c.streaks(i, 0.0016, 0.05, 0, seed + 37)
+    c.tint(i, (0.90 + 0.10 * big + 0.10 * mid) * (0.90 + 0.12 * grain + 0.08 * fine) * (1 + 0.09 * (warp - 0.5) + 0.09 * (weft - 0.5)))
     # The crests are rubbed a little lighter, and the valleys keep the dye.
     c.tint(i, 0.88 + 0.26 * f)
     c.roughen(i, (mid - 0.5) * 0.10 - 0.06 * f)
@@ -269,7 +299,7 @@ KINDS = {"plate": plate, "paint": plate, "steel": steel, "dark": dark, "glass": 
 # What the game draws over each material from its small repeating pictures (docs/TEXTURE-MAPS.md, "Fine surface of cloth, leather, paint
 # and metal"). The number goes into the alpha of the `_rm` map. A material that is not named here is hard: fine scratches.
 HARD, GRAIN, FINE_CLOTH, COARSE_CLOTH = 1.0, 2 / 3, 1 / 3, 0.0
-FAMILIES = {"glove": GRAIN, "leather": GRAIN, "suit": FINE_CLOTH, "cloth": FINE_CLOTH, "scarf": COARSE_CLOTH, "webbing": COARSE_CLOTH}
+FAMILIES = {"glove": GRAIN, "leather": GRAIN, "rubber": GRAIN, "ribbed": GRAIN, "suit": FINE_CLOTH, "cloth": FINE_CLOTH, "scarf": COARSE_CLOTH, "webbing": COARSE_CLOTH}
 
 
 def family(kind: str, p: dict) -> float:

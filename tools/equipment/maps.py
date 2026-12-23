@@ -13,14 +13,18 @@ The details of a look stand in the outfit's .json file, in the numbers of the ch
 `inset` draws a line that runs inside the edge of the part all around, at this distance. A detail of a part that both sides of the
 body have is drawn on both, unless `side` is "l" or "r".
 
-    groove   an engraved line; a depth below 0 raises it
+    groove   the gap between two panels, at least 2.4 mm wide; the game draws it from distances (`fine_gaps`), so it is always sharp
     step     the inside of an outline is raised by `height`; it can get another `material`
-    slot     a deep black hole
-    bolt     a round head at the place `at`, with the diameter `size`
+    slot     a deep hole with a dark ground; `material` can name what lies in it, such as "webbing" behind a buckle
+    bolt     a countersunk screw with a socket, at the place `at`, with the diameter `size`
     ribs     waves with the distance `pitch` inside an outline, or on the whole part; `way` is u or t
-    lamp     a small light of the colour `glow`
+    lamp     a small glass dome that glows in the colour `glow`
     paint    the inside gets another colour
     stitch   a line of stitches
+    seam     a flat sewn seam: a strip of doubled cloth, `width` wide, with stitches along both sides
+    fray     loose threads at the edge of cloth, about `width` wide
+
+The layers of a robe, such as "skirt" or "lapel", have no chart of their own. They take `inset` alone, or `on` with the name of a limb.
 """
 from __future__ import annotations
 
@@ -39,6 +43,8 @@ from common import BUILD, say
 
 SIZES = {0: (2048, 1024), 1: (1024, 512), 2: (512, 0)}      # the colour and the other maps of each detail level
 FINER = 2                # Everything is painted this many times larger and then made smaller, so that no edge has steps.
+GAPS = 0.006             # The distance to a gap between black and white in the alpha of the colour, in metres. Middle grey is its edge.
+GAP = 2.4                # The narrowest panel gap in millimetres. It is two dots of the colour wide, so its edges stay straight.
 
 
 def look_of(o: dict, name: str | None) -> dict:
@@ -57,10 +63,14 @@ def drawn(c: Canvas, d: dict):
             i = torch.nonzero((c.part < 0) & (c.limb == limb))[:, 0]
             yield n, i, *c.place(n, i, d["on"])
         return
-    names = [n for n in (d["in"], d["in"] + "_l", d["in"] + "_r") if n in c.parts and not ("side" in d and n.endswith(("_l", "_r")) and n[-1] != d["side"])]
+    names = [n for n in (d["in"], d["in"] + "_l", d["in"] + "_r") if (n in c.parts or n in c.names) and not ("side" in d and n.endswith(("_l", "_r")) and n[-1] != d["side"])]
     if not names:
         raise SystemExit(f"{c.name}: there is no part {d['in']}")
     for n in names:
+        if n not in c.parts:
+            i = torch.nonzero(c.part == c.names.index(n))[:, 0]
+            yield n, i, *(c.place(n, i, d["on"]) if "on" in d else (c.xy[i], None))
+            continue
         i = c.zones[n][0][c.zones[n][1] > 0] if n in c.zones else torch.nonzero(c.part == c.parts[n][0])[:, 0]
         yield n, i, *c.place(n, i)
 
@@ -77,18 +87,38 @@ def soft_line(q: np.ndarray, closed: bool, times: int) -> np.ndarray:
 def relief(c: Canvas, details: list) -> list:
     """Cuts the details into the height, and gives the places that need another colour later."""
     later = []
+
+    def gap(i, away, deep: float, dark: float = 0.8) -> None:
+        """Cuts a gap, whose edge lies where `away` is zero. The game draws it (`fine_gaps`), so the normal map leaves it out."""
+        m = ramp(away, 0.0003, -0.0003)
+        c.height[i] -= torch.clamp(deep * m - c.cut[i], min=0)
+        c.cut[i] = torch.maximum(c.cut[i], deep * m)
+        c.gap[i] = torch.minimum(c.gap[i], away)
+        c.line[i] = torch.maximum(c.line[i], dark * m)
+
+    def even(i, e, metres: float):
+        """Takes the wobble out of a distance to a line. The numbers of a chart run unevenly where the surface is bent, but a panel line
+        has a clean course there too."""
+        full, there = torch.zeros(c.n, device=DEV), torch.zeros(c.n, device=DEV)
+        full[i], there[i] = e, 1.0
+        return (c.blur(full, metres) / c.blur(there, metres).clamp_min(1e-3))[i]
+
     for d in details:
         mm = lambda k, x, d=d: d.get(k, x) / 1000  # noqa: E731
+        lined = d["do"] in ("groove", "seam", "step", "paint")
         for n, i, xy, to in drawn(c, d):
             if not len(i):
                 continue
             do = d["do"]
             top = c.face_top[i]
             i, xy, run = i[top], xy[top], None
-            if "inset" in d:
+            if "inset" in d and n not in c.parts:
+                e, run = c.rim(n, i)
+                e = e - mm("inset", 0)
+            elif "inset" in d:
                 part = c.parts[n][1]
                 e, run = (T(x) for x in part.rim(pt.chart_of(part, c.charts), c.source[i].cpu().numpy().astype(float)))
-                e = e - mm("inset", 0)
+                e = (c.deep[n][i] if n in c.deep else even(i, e, 0.003)) - mm("inset", 0)
             elif "outline" in d or "line" in d:
                 closed = "outline" in d
                 q = to(np.array(d.get("outline") or d["line"], float))
@@ -97,32 +127,57 @@ def relief(c: Canvas, details: list) -> list:
                 i, xy = i[box], xy[box]
                 if not len(i):
                     continue
-                e = distance(xy, q, closed)
+                size = np.ptp(q, axis=0)
+                if closed:
+                    e = distance(xy, q, closed)
+                    e = even(i, e, float(np.clip(size.min() / 12, 0.001, 0.005))) if lined else e
+                elif lined:
+                    e, beyond = (T(x) for x in outlines.beside(xy.cpu().numpy(), q))
+                    e = torch.where(beyond > 0.5, e.abs(), even(i, e, float(np.clip(np.linalg.norm(size) / 12, 0.001, 0.005))))
+                else:
+                    e = distance(xy, q, closed)
             elif "at" in d:
                 at = T(to(np.array([d["at"]], float))[0])
-                e = mm("size", 6) / 2 - (xy - at).norm(dim=1)
+                if not len(i):
+                    continue
+                # Measured in space, so that a screw is round where the chart is stretched too.
+                e = mm("size", 6) / 2 - (c.pos[i] - c.pos[i[(xy - at).norm(dim=1).argmin()]]).norm(dim=1)
             else:
                 e = torch.full((len(i),), 1.0, device=DEV)
             s = mm("soft", 1.0)
             if do == "groove":
-                w = mm("width", 2.2) / 2
-                m = ramp(e.abs(), w + s / 2, max(w - s / 2, 0))
-                c.height[i] -= mm("depth", 1.2) * m
-                later.append(("groove", i, m, d))
-            elif do in ("step", "slot", "paint"):
-                m = ramp(e, -s / 2, s / 2) if do != "slot" else ramp(e, 0, s)
-                high = {"step": mm("height", 1.2), "slot": -mm("depth", 3.0), "paint": mm("height", 0.05)}[do]
-                c.height[i] += high * m
-                kind = d.get("material", "dark" if do == "slot" else None)
+                gap(i, e.abs() - max(mm("width", GAP), GAP / 1000) / 2, max(mm("depth", 1.2), 0.0012), d.get("dark", 0.8))
+            elif do == "seam":
+                # A flat sewn seam: a strip of doubled cloth with a line of stitches along both sides.
+                w, near = mm("width", 9) / 2, torch.nonzero(e.abs() < mm("width", 9) / 2 + 0.006)[:, 0]
+                if not len(near):
+                    continue
+                far, where = (T(x) for x in outlines.along(xy[near].cpu().numpy(), q, closed)) if run is None else (e[near].abs(), run[near])
+                j, side = i[near], e[near]
+                flat = ramp(side.abs(), w + 0.0004, w - 0.0004)
+                pucker = 0.5 + 0.5 * torch.cos(where / 0.009 * 2 * np.pi + 5 * c.noise(j, 0.02, 95, 2))
+                c.height[j] += 0.0007 * flat - 0.0006 * ramp((side.abs() - w).abs(), 0.0012, 0.0002) - 0.0005 * pucker * ramp((side.abs() - w).abs(), 0.005, 0.001) * (1 - flat)
+                line, pitch = (side.abs() - (w - 0.0014)).abs(), mm("pitch", 3.2)
+                there = ramp(((where / pitch) % 1 - 0.5).abs(), 0.38, 0.30) * ramp(line, 0.0006, 0.0003)
+                c.height[j] += 0.0004 * there - 0.0005 * ramp(line, 0.0014, 0.0005) * (1 - there)
+                gap(j, (side.abs() - w).abs() - 0.0009, 0.0004, 0.45)
+                later.append(("stitch", j, there, d))
+            elif do == "slot":
+                gap(i, -e, mm("depth", 3.0), 1.0 if mm("depth", 3.0) >= 0.0019 else 0.3)
+                c.kind[i[e > 0]] = c.add_kind(d.get("material", "dark"))
+            elif do in ("step", "paint"):
+                m = ramp(e, -s / 2, s / 2)
+                c.height[i] += (mm("height", 1.2) if do == "step" else mm("height", 0.05)) * m
+                kind = d.get("material")
                 if kind:
                     c.kind[i[e > 0]] = c.add_kind(kind)
                 if do == "paint":
                     later.append(("paint", i, m, d))
             elif do == "bolt":
+                # A countersunk screw with a socket head.
                 r = mm("size", 6) / 2
-                m = ramp(e, 0, s)
-                c.height[i] += mm("height", 0.9) * m - mm("height", 0.9) * 1.4 * ramp(e, r * 0.62, r * 0.80)
-                c.height[i] -= 0.0004 * ramp((e + 0.0008).abs(), 0.0010, 0.0002)
+                gap(i, (e + 0.0006).abs() - 0.0008, 0.0008, 0.7)
+                gap(i, (r - e) - max(0.45 * r, 0.0012), 0.0014, 0.9)
                 c.kind[i[e > 0]] = c.add_kind(d.get("material", "steel"))
             elif do == "ribs":
                 x = xy[:, 0 if d.get("way", "t") == "u" else 1]
@@ -134,10 +189,13 @@ def relief(c: Canvas, details: list) -> list:
                 c.height[i] += mm("depth", 1.4) * (wave**0.6 - 1) * m
                 later.append(("groove", i, (1 - wave) ** 3 * m * 0.6, d))
             elif do == "lamp":
-                m = ramp(e, 0, s)
-                c.height[i] += 0.0006 * m
+                # A dome of coloured glass in a dark ring. Its light is strongest around the lamp behind it.
+                r = mm("size", 6) / 2
+                m, round_ = ramp(e, 0, 0.0006), (1 - ((r - e) / r).clamp(0, 1) ** 2).sqrt()
+                c.height[i] += 0.55 * r * round_ * (e > 0)
+                c.gap[i] = torch.maximum(c.gap[i], e)                      # The glass is a surface inside its slot.
                 c.kind[i[e > 0]] = c.add_kind("glass")
-                later.append(("lamp", i, m, d))
+                later.append(("lamp", i, m * (0.30 + 0.70 * round_**2), d))
             elif do == "stitch":
                 near = torch.nonzero(e.abs() < 0.004)[:, 0]
                 if not len(near):
@@ -148,6 +206,11 @@ def relief(c: Canvas, details: list) -> list:
                 there = ramp(((where / pitch) % 1 - 0.5).abs(), 0.36, 0.28) * ramp(best, 0.0012, 0.0006)
                 c.height[j] += 0.0004 * there - 0.0005 * ramp(best, 0.0030, 0.0010) * (1 - there)
                 later.append(("stitch", j, there, d))
+            elif do == "fray":
+                thread = c.noise(i, 0.0011, 71, 2)
+                m = ramp(e, mm("width", 6) * (0.4 + 0.9 * c.noise(i, 0.011, 72, 2)), 0)
+                c.height[i] += 0.0012 * (thread - 0.5) * m
+                later.append(("stitch", i, m * (0.25 + 0.75 * thread), d))
             else:
                 raise SystemExit(f"unknown detail {do}")
     return later
@@ -208,8 +271,16 @@ def pictures(c: Canvas, size: int, small: int, own: Dots | None = None) -> dict:
     `own` holds the dots of a smaller detail level. All levels share one layout, so their pictures are this one made smaller. Only the
     normal map is made anew, because its axes belong to the triangles of the level."""
     seen = c.index >= 0
-    base, have = smaller(c.image(c.base.clamp(0, 1)), seen, size)
-    out = {"colour": (base.clamp(0, 1) ** (1 / 2.2), have)}
+    # On the first level the game darkens the ground of the gaps too, as much as in a shallow groove. An opening gets the rest here. The
+    # smaller levels only have the painted ground.
+    line = c.line[:, None]
+    ground = 1 - (0.35 * line.clamp(max=0.8) + 2.0 * (line - 0.8).clamp(min=0) if size == SIZES[0][0] else 0.75 * line)
+    base, have = smaller(c.image((c.base * ground).clamp(0, 1)), seen, size)
+    colour = base.clamp(0, 1) ** (1 / 2.2)
+    if size == SIZES[0][0]:
+        away = smaller(c.image((c.gap / GAPS + 128 / 255).clamp(0, 1)[:, None], 1.0), seen, size)[0]
+        colour = torch.cat([colour, away], 2)
+    out = {"colour": (colour, have)}
     if small:
         n, have = smaller(c.image(c.normals()), seen, small)
         long = n.norm(dim=-1, keepdim=True)

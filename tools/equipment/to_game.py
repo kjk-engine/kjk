@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
+import maps
 import parts as pt
 from common import BUILD, EQ, GENDER, clothes_tools, core, read_json, run, say
 
@@ -91,6 +92,22 @@ def four(w: np.ndarray, bones: list, joints: dict, name: str):
     return j4, w4 / w4.sum(1, keepdims=True)
 
 
+def found(glb: Path, v, uv, n, label: str) -> dict:
+    """For each mesh of a packed model the numbers of its points before the packing. A point at a sharp edge has a copy for each side of the
+    edge, and only the direction tells the copies apart."""
+    g, _, nodes, _, world, _, acc = mhr.load_glb(glb)
+    tree, out = core.B.cKDTree(np.c_[v, 0.002 * uv, 0.0002 * n]), {}
+    for i, nd in enumerate(nodes):
+        if "mesh" in nd and nd["name"] in (here := places(glb)):
+            x, t = here[nd["name"]]
+            way = to_body(acc(g["meshes"][nd["mesh"]]["primitives"][0]["attributes"]["NORMAL"]).astype(np.float64) @ world[i][:3, :3].T)
+            far, k = tree.query(np.c_[x, 0.002 * t, 0.0002 * way])
+            if far.max() > 3e-4:
+                raise SystemExit(f"{label} {nd['name']}: points were not found again ({1000 * far.max():.2f} mm)")
+            out[nd["name"]] = k
+    return out
+
+
 def models(name: str, m: dict, n: SimpleNamespace, mod: Path) -> list:
     """Packs the three detail levels. Gives for each level the meshes as the game has them: name, points, triangles, and the
     number of each point in light.npz."""
@@ -119,11 +136,12 @@ def models(name: str, m: dict, n: SimpleNamespace, mod: Path) -> list:
         run("mdl", "unpack", folder / "packed" / f"{file}.mdl", "--out", folder / "unpacked")
         back = folder / "unpacked" / f"{file}.glb"
         now, tri = places(back), wardrobe.faces(back)
+        old = found(back, v, uv, nn, file)
         rows, count = [], 0
         for mesh, (x, t) in now.items():
             if not mesh.startswith(n.mesh):
                 continue
-            rows.append((mesh, len(x), tri[mesh], at[fitting.match(x, t, v, uv, f"{file} {mesh}")]))
+            rows.append((mesh, len(x), tri[mesh], at[old[mesh]]))
             count += len(tri[mesh])
         if count != len(f):
             raise SystemExit(f"{file}: {len(f)} triangles went in and {count} came out")
@@ -170,7 +188,10 @@ def fine(name: str, look: dict, level: int) -> str:
     a, b = v[f[:, 1:]] - v[f[:, :1]], uv[f[:, 1:]] - uv[f[:, :1]]
     real = np.linalg.norm(np.cross(a[:, 0], a[:, 1]), axis=1).sum()
     flat = np.abs(b[:, 0, 0] * b[:, 1, 1] - b[:, 0, 1] * b[:, 1, 0]).sum()
-    return "; ".join(f"{k} {x}" for k, x in {"fine_metres": round(float((real / flat) ** 0.5), 4), **look.get("fine", {})}.items())
+    keys = {"fine_metres": round(float((real / flat) ** 0.5), 4), **look.get("fine", {})}
+    if level == 0:
+        keys["fine_gaps"] = 1000 * maps.GAPS
+    return "; ".join(f"{k} {x}" for k, x in keys.items())
 
 
 def textures(name: str, looks: list, n: SimpleNamespace, mod: Path) -> None:

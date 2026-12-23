@@ -38,8 +38,8 @@ class Fold:
         s = at / long[-1]
         w = self.wide * (1 + self.grow * s)
         d = best / w
-        # A round ridge with a shallow valley on both sides, so that the cloth is neither added nor taken away on average.
-        shape = np.exp(-((d / 0.62) ** 2)) - 0.42 * np.exp(-(((d - 1.25) / 0.55) ** 2))
+        # A ridge with a narrow back and a shallow valley on both sides, so that the cloth is neither added nor taken away on average.
+        shape = np.exp(-((d / 0.60) ** 1.5)) - 0.42 * np.exp(-(((d - 1.25) / 0.55) ** 2))
         ends = STEP(0, self.start, at) if self.start else 1.0
         out[i] = self.high * shape * ends * (STEP(0, self.end, long[-1] - at) if self.end else 1.0)
         return out

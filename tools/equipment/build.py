@@ -69,6 +69,49 @@ def cut(v, f, more, field, snap: float = 3e-4):
     return np.concatenate([v, mix(v)]), np.concatenate(out), [np.concatenate([m, mix(m)]) for m in more], np.concatenate([d, np.zeros(len(ends))])
 
 
+def onto_line(v, f, x, d, far: float):
+    """Moves the points that lie closer than `far` metres to the line where `d` is zero onto this line, on the plain form `v` and on the
+    form `x`. Without this, a cut leaves tiny triangles beside the line, and the rounded edge of a part looks ragged there."""
+    import sheets
+
+    g = sheets.slope(v, f, d)
+    fast = np.maximum((g * g).sum(1), 0.05)
+    near = (np.abs(d) / np.sqrt(fast) < far) & (d != 0)
+    # A triangle with all three points on the line would leave a hole beside it, so its farthest point stays where it is.
+    for _ in range(20):
+        flat = f[(near | (d == 0))[f].all(1)]
+        if not len(flat):
+            break
+        near[flat[np.arange(len(flat)), np.abs(d)[flat].argmax(1)]] = False
+    step = np.where(near, -d / fast, 0)[:, None] * g
+    return v + step, x + step, np.where(near, 0.0, d)
+
+
+def one_line(v, f, d):
+    """Makes the border of a part, where `d` is zero, one clean line. Where the original has a steep step, the surface folds a little below
+    the outline, and the outline meets it several times there. This left thin slits and a ragged edge. The numbers are smoothed over as few
+    millimetres as it takes to bring the lines down to the lowest number."""
+    tries = [d] + [even(v, f, d, reach) for reach in (0.003, 0.006, 0.009)]
+    count = [len(lines_of(layout.rim_of(f[(q[f] > 0).all(1)]))) for q in tries]
+    return tries[int(np.argmin(count))]
+
+
+def apart_at_points(f, count: int):
+    """Gives two pieces of a mesh that hang together at one point only a point of their own each, so that every edge is one closed line.
+    The result is the triangles and the old point of each new point."""
+    old, out = [np.arange(count)], f.copy()
+    for p in np.nonzero(np.bincount(layout.rim_of(f)[:, 0], minlength=count) > 1)[0]:
+        at = np.nonzero((f == p).any(1))[0]
+        # Triangles belong together when they also share a second point.
+        a, b = np.nonzero([[len(set(f[i]) & set(f[j])) > 1 for j in at] for i in at])
+        parts, group = cg.connected_components(sp.coo_matrix((np.ones(len(a)), (a, b)), (len(at), len(at))), directed=False)
+        for g in range(1, parts):
+            k = at[group == g]
+            out[k] = np.where(f[k] == p, sum(map(len, old)), out[k])
+            old.append(np.array([p]))
+    return out, np.concatenate(old)
+
+
 def along(rim, x, value, reach: float):
     """Evens out values at the points of an edge along that edge. `rim` holds the sides of the edge."""
     ids, at = np.unique(rim, return_inverse=True)
@@ -96,7 +139,32 @@ def even(v, f, x, reach: float):
     return solver(sp.eye(len(v)) + (reach / long) ** 2 / 6 * core.edge_laplacian(v, f)).solve(x)
 
 
-def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4):
+def arm_of(s, ch, side, sign):
+    """The points of a sleeve below the elbow, with its end at the wrist, which belongs to no limb."""
+    return np.nonzero(ch["forearm", sign].own | (charts.parts_of(s, side) < 0) & (s.v[:, 0] * sign > 0))[0]
+
+
+def sleeve_ends(s, ch, side):
+    """Keeps the ends of the sleeves at their places along the arms. Gives a function that takes the movement along the arm out of a form.
+
+    The free end of a tube holds nothing back, so every step that smooths the suit would pull it along the arm, up to 6 cm in all. The
+    end of the sleeve then lies on the hand, or its triangles are torn over the glove."""
+    share, way = np.zeros(len(s.v)), np.zeros((len(s.v), 3))
+    rim = np.unique(core.open_edges(s.f))
+    for sign in (1, -1):
+        c = ch["forearm", sign]
+        i = arm_of(s, ch, side, sign)
+        end = np.intersect1d(rim, i[c.t[i] > 60])
+        if len(end) < 8:
+            continue
+        # The arm runs where the place along it grows.
+        d = s.v[i] - s.v[i].mean(0)
+        way[i] = core.unit((d * (c.t[i] - c.t[i].mean())[:, None]).sum(0)[None])[0]
+        share[i] = 1 - STEP(0.02, 0.08, core.B.cKDTree(s.v[end]).query(s.v[i])[0])
+    return lambda x: x - (share * ((x - s.v) * way).sum(1))[:, None] * way
+
+
+def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4, ends=None):
     """Lifts a surface smoothly until it lies at least `want` metres outside the skin."""
     surf = core.B.Surface(skin.v, skin.f, 16)
     n = core.normals(v, f)
@@ -117,10 +185,11 @@ def out_of_skin(v, f, skin, want, reach: float = 0.03, rounds: int = 4):
             s = np.maximum(solve(up), 0)
             up += np.maximum(need - s, 0)
         x = x + np.minimum(s, 0.03)[:, None] * n
+        x = ends(x) if ends else x
     return x
 
 
-def unfold(v, f, skin, want: float, rounds: int = 8):
+def unfold(v, f, skin, want: float, rounds: int = 8, ends=None):
     """Smooths the places where a soft surface folds over itself, and keeps it `want` metres outside the skin.
 
     The surface of the original can have a deep crease, for example between a shoulder and the pad beside it. Where the crease
@@ -139,7 +208,7 @@ def unfold(v, f, skin, want: float, rounds: int = 8):
         near = np.where(np.isfinite(d), d, 1.0)
         # Far from the fold every point stays where it is, so the large number has to win against the smoothing.
         x = np.where((near < 0.045)[:, None], fine.fair(x, f, 0.03, 1e-3 + 1e6 * STEP(0.006, 0.02 + 0.004 * turn, near) ** 3), x)
-        x = np.where((near < 0.045)[:, None], out_of_skin(x, f, skin, np.full(len(x), want), 0.02, 3), x)
+        x = np.where((near < 0.045)[:, None], out_of_skin(x, f, skin, np.full(len(x), want), 0.02, 3, ends), x)
     if before > 0:
         say(f"  {before} folded triangles of the soft surface were smoothed, and {int(bad.sum())} are left")
     return x
@@ -169,7 +238,7 @@ def pull_to_skin(v, f, high, n, skin, share, far: float):
     return np.where(share > 0, share * soft + (1 - share) * high, high)
 
 
-def lay_on_skin(x, f, skin, share, far):
+def lay_on_skin(x, f, skin, share, far, ends=None):
     """Lays a soft surface `far` metres above the skin where `share` is 1. `far` has one number for each point.
 
     A wide sleeve can have a ledge that folds back below itself, where no height above the plain form reaches the skin. So the surface
@@ -182,9 +251,11 @@ def lay_on_skin(x, f, skin, share, far):
     y = x.copy()
     for reach in (0.08, 0.04, 0.03, 0.02, 0.015, 0.01):
         y = fine.fair(y, f, reach, 0.02 + 1e6 * (1 - share) ** 3, x)
+        y = ends(y) if ends else y
         q, tri, part, _ = surf.closest(y[i])
         goal = q + far[i, None] * core.unit(np.einsum("pk,pki->pi", part, up[skin.f[tri]]))
         y[i] += share[i, None] * (goal - y[i])
+        y = ends(y) if ends else y
     return y
 
 
@@ -195,13 +266,203 @@ def chart_edge(ch, s):
     return ch.edge
 
 
-def plate(part: pt.Part, ch, s, high, way, height, hidden=None):
+def lines_of(rim) -> list:
+    """The points of each closed line of an edge, in their order along it."""
+    after = {int(a): int(b) for a, b in rim}
+    out = []
+    while after:
+        a, b = after.popitem()
+        line = [a]
+        while b != a and b in after:
+            line.append(b)
+            b = after.pop(b)
+        out.append(np.array(line))
+    return out
+
+
+def rounded(x, v, n, f, deep, rim, r: float):
+    """The strip of `strip`, as wide as the rounding if the part has room for it, and narrower otherwise."""
+    for share in (1.0, 0.7, 0.5):
+        wide = share * min(r + 0.0004, 0.75 * deep.max())
+        got = strip(x, v, n, f, deep, rim, wide, np.array([0, 0.08, 0.25, 0.55, 1.0]) * min(r, 0.93 * wide))
+        if got:
+            return got
+    return None
+
+
+def sloped(x, v, n, f, deep, rim, r: float):
+    """The strip of a hard edge, and the width of its slope. `r` is the width that the outfit file wants."""
+    for share in (1.0, 0.75, 0.5, 0.3):
+        wide = share * r
+        if wide + 0.0006 < 0.8 * deep.max():
+            got = strip(x, v, n, f, deep, rim, wide + 0.0006, slope(wide)[0])
+            if got:
+                return got, wide
+    return None, min(r, 0.4 * deep.max())
+
+
+def fewer_points(x, rim, close: float = 0.0003) -> np.ndarray:
+    """For each point of an edge the point of the same edge that stands for it. The points that stay follow the edge within `close` metres."""
+    to = np.arange(len(x))
+    for line in lines_of(rim):
+        q = x[np.r_[line, line[0]]]
+        n, keep = len(line), np.zeros(len(line) + 1, bool)
+        far = int(np.linalg.norm(q - q[0], axis=1).argmax())
+        keep[[0, far, n]] = True
+        work = [(0, far), (far, n)]
+        while work:
+            a, b = work.pop()
+            if b - a < 2:
+                continue
+            p, way = q[a + 1 : b] - q[a], q[b] - q[a]
+            off = np.linalg.norm(p - np.clip(p @ way / max(way @ way, 1e-12), 0, 1)[:, None] * way, axis=1)
+            k = int(off.argmax())
+            if off[k] > close:
+                keep[a + 1 + k] = True
+                work += [(a, a + 1 + k), (a + 1 + k, b)]
+        run, at = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))], np.nonzero(keep)[0]
+        k = np.minimum(np.searchsorted(run[at], run[:n], side="right") - 1, len(at) - 2)
+        to[line] = line[np.where(run[:n] - run[at[k]] < run[at[k + 1]] - run[:n], at[k], at[k + 1]) % n]
+    return to
+
+
+def crisp(p: dict) -> bool:
+    """Hard parts have a crisp edge and soft parts a round one. The key `edge` of a part can say "crisp" or "round" for the other way."""
+    return p.get("edge", "crisp" if p["hard"] else "round") == "crisp"
+
+
+def width(p: dict) -> float:
+    """The width of the slope at the edge of a hard part, in metres. At least 60 % of the thickness stays as a straight wall below it."""
+    return min(p["round"], 2.5, 0.4 * p["thick"] - 0.17) / 1000
+
+
+def slope(wide: float) -> tuple:
+    """The edge of a hard plate: the distances from the edge, and how far the outside lies below the face there. It is a flat slope of 45
+    degrees between a straight wall and a flat face. Both corners are rounded by about 0.4 mm, so that the light catches them."""
+    c = min(0.00012, 0.2 * wide)
+    return np.array([0, c, wide - c, wide + 1.4 * c]), np.array([wide + 1.4 * c, wide - c, c, 0])
+
+
+def strip(x, v, n, f, deep, rim, wide: float, rows):
+    """Replaces the strip along the edge of a part, as wide as its rounding, with even rows of triangles that run along the edge. `rows` are
+    their distances from the edge.
+
+    The triangles of a cut have all shapes. The light runs over a rounded edge made of them in small steps, and the edge looks ragged.
+    Gives nothing when the part is too narrow somewhere for a strip `wide` metres wide."""
+    if wide < 0.0005:
+        return None
+    y, g, (w, m), k = cut(x, f, [v, n], deep - wide, 0.0003)
+    y, g, (w, m), _ = tidy(y, g[(k[g] >= -1e-9).all(1)], [w, m])
+    if not len(g):
+        return None
+    # At a sharp corner a crumb of the face can be cut off.
+    size = np.bincount(core.pieces(g, len(y))[g[:, 0]])
+    if (size > 0).sum() > 1 and size[size < 0.02 * size.max()].any():
+        y, g, (w, m), _ = tidy(y, g[(size >= 0.02 * size.max())[core.pieces(g, len(y))[g[:, 0]]]], [w, m])
+    side = layout.rim_of(g)
+    lines, inner = lines_of(rim), lines_of(side)
+    if len(np.unique(core.pieces(g, len(y))[g[:, 0]])) != len(np.unique(core.pieces(f, len(x))[f[:, 0]])) or len(lines) != len(inner):
+        return None
+    y, w = along(side, y, y, 0.0025), along(side, y, w, 0.0025)
+    ids, at = np.unique(side, return_inverse=True)
+    at = at.reshape(-1, 2)
+    # The nearest place on the edge for each point of the inner line.
+    a, b = x[rim[:, 0]], x[rim[:, 1]]
+    mid = core.B.cKDTree(np.concatenate([a * (1 - s) + b * s for s in (0.0, 0.25, 0.5, 0.75)]))
+    near = mid.query(y[ids], 12)[1] % len(rim)
+    way = b[near] - a[near]
+    s = np.clip(((y[ids][:, None] - a[near]) * way).sum(2) / np.maximum((way * way).sum(2), 1e-16), 0, 1)
+    far = np.linalg.norm(a[near] + way * s[..., None] - y[ids][:, None], axis=2)
+    best = far.argmin(1)
+    row = np.arange(len(ids))
+    e, s, far = rim[near[row, best]], s[row, best][:, None], far[row, best]
+    out = [q[e[:, 0]] * (1 - s) + q[e[:, 1]] * s for q in (x, v, n)]
+    # At a corner the nearest place jumps from one side to the other. The places are spread along the edge, so the corner stays.
+    start = {int(q): (k, i) for k, line in enumerate(lines) for i, q in enumerate(line)}
+    ways = [np.r_[0, np.cumsum(np.linalg.norm(np.diff(x[np.r_[line, line[0]]], axis=0), axis=1))] for line in lines]
+    number = np.full(len(y), -1)
+    number[ids] = row
+    for line in inner:
+        i = number[line]
+        k, _ = start[int(e[i[0], 0])]
+        if any(start[int(q)][0] != k for q in e[i, 0]):
+            return None
+        at_edge = np.array([ways[k][start[int(q)][1]] for q in e[i, 0]])
+        at_edge += s[i, 0] * np.linalg.norm(x[e[i, 0]] - x[e[i, 1]], axis=1)
+        whole = ways[k][-1]
+        step = np.diff(np.r_[at_edge, at_edge[0]])
+        step -= whole * np.round(step / whole)
+        if abs(step.sum() - whole) > 1e-6:
+            return None
+        far_in = np.r_[0, np.cumsum(np.linalg.norm(np.diff(y[np.r_[line, line[0]]], axis=0), axis=1))]
+        even_ = whole * far_in[:-1] / far_in[-1]
+        rest = np.zeros((len(y), 1))
+        rest[line, 0] = at_edge[0] + np.r_[0, np.cumsum(step)[:-1]] - even_
+        ring = np.stack([line, np.roll(line, -1)], 1)
+        place = (along(ring, y, rest, 0.7 * wide)[line, 0] + even_) % whole
+        for o, q in zip(out, (x, v, n)):
+            values = q[np.r_[lines[k], lines[k][0]]]
+            o[i] = np.stack([np.interp(place, ways[k], values[:, j]) for j in range(3)], 1)
+    # The strip must reach the whole edge, also at narrow ends.
+    line = np.concatenate([out[0][at[:, 0]] * (1 - q) + out[0][at[:, 1]] * q for q in (0.0, 0.25, 0.5, 0.75)])
+    if far.max() > 2.5 * wide or core.B.cKDTree(line).query(x[rim[:, 0]])[0].max() > max(0.0022, 1.6 * wide):
+        return None
+    count, first = len(ids), len(y)
+    new = [np.concatenate([o * (1 - d / wide) + q[ids] * (d / wide) for d in rows]) for o, q in zip(out, (y, w, m))]
+    number = np.concatenate([first + np.arange(len(rows) * count).reshape(len(rows), count), ids[None]])
+    tri = []
+    for low, high in zip(number[:-1], number[1:]):
+        # `side` runs in the direction of the triangles inside, so the strip runs against it.
+        p, q = at[:, 1], at[:, 0]
+        tri += [np.stack([high[p], high[q], low[q]], 1), np.stack([high[p], low[q], low[p]], 1)]
+    f = np.concatenate([g, *tri])
+    x, v, n = (np.concatenate([q, o]) for q, o in zip((y, w, m), new))
+    deep = np.concatenate([np.maximum(to_line(y, line, np.stack([np.arange(len(line))] * 2, 1)), wide), np.repeat(rows, count)])
+    # Where the edge turns sharply, the outer ends of some rows fall together. They become one point.
+    _, one, same = np.unique(np.round(x[first : first + count] / 2e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    new = np.arange(len(x))
+    new[first : first + count] = first + one[same.ravel()]
+    f = new[f]
+    f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])]
+    x, f, (v, n, deep), _ = tidy(x, f, [v, n, deep])
+    return x, v, n, f, deep
+
+
+def sheet_form(part: pt.Part, ch, s, high, way, d) -> np.ndarray:
+    """How far the form of a hard part moves outward or inward, so that it is a bent sheet and does not show the body below it.
+
+    The sheet has the simplest form that follows the original: a curve with few bends along both directions of the chart. The part moves
+    by about `stiff` millimetres from the form of the original, and nowhere more than 1 mm closer to the clothes below it."""
+    most, out = part.p.get("stiff", 0) / 1000, np.zeros(len(s.v))
+    i = np.nonzero((d > 0) & ch.on)[0]
+    if most <= 0 or part.ring is not None or part.limb in charts.VIEW or len(i) < 60:
+        return out
+    x = s.v + high[:, None] * way
+    u, t = ch.place(s.v)
+    middle = np.degrees(np.angle(np.exp(1j * np.radians(u[i])).mean()))
+    q = ch.metres((u - middle + 180) % 360 - 180, t)
+    low, size = q[i].min(0), np.ptp(q[i], axis=0)
+    a = (q - low) / size * 2 - 1
+    # One more bend for each 12 cm.
+    bends = 2 + (size / 0.12).astype(int)
+    terms = lambda k: np.stack([a[k, 0] ** g * a[k, 1] ** h for g in range(bends[0] + 1) for h in range(bends[1] + 1)], 1)  # noqa: E731
+    fit = np.linalg.lstsq(terms(i), x[i], rcond=None)[0]
+    k = np.nonzero((d > -0.012) & ch.on & (np.abs(a) < 1.2).all(1))[0]
+    move = most * np.tanh(((terms(k) @ fit - x[k]) * way[k]).sum(1) / most)
+    # `hold` is 1 inside the part and ends a little outside of it.
+    hold = STEP(-0.012, -0.002, d[k])
+    out[k] = np.maximum(move - np.percentile(move[d[k] > 0], 12), -0.001) * hold
+    say(f"  {part.name}: as a stiff sheet with {bends[0]} and {bends[1]} bends it moves out by {1000 * np.median(out[i]):.1f} mm, at most {1000 * out[i].max():.1f} mm")
+    return out
+
+
+def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     """One part as a mesh: its rounded outside and the wall at its edge.
 
     `s.v` is the plain form without any steps, `way` its direction outward, and `high` how far the original stands out from
     it at each point. `height` is where the inner side of the part begins. It is a number, or a function of places on `s.v`.
     `hidden` is 1 where a hard plate covers the part. A layer of clothing is drawn smoothly through there, so it does not bulge at
-    the edge of the plate.
+    the edge of the plate. `moved` is how far `sheet_form` has moved the part away from the clothes. The wall goes down as much farther.
     """
     p = part.p
     bent, height = (height, 0.0) if callable(height) else (None, height)
@@ -212,27 +473,39 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None):
     f = s.f[(d0 > -0.028)[s.f].any(1) & ch.on[s.f].all(1)]
     if not (d0 > 0).any():
         raise SystemExit(f"{part.name}: nothing of the surface lies inside its outline.")
-    v, f, (h, n, edge, free), _ = tidy(s.v, f, [high, way, chart_edge(ch, s), np.ones(len(s.v)) if hidden is None else 1 - 0.99 * hidden])
+    none = np.zeros(len(s.v))
+    v, f, (h, n, edge, free, gone), _ = tidy(s.v, f, [high, way, chart_edge(ch, s), 1 - 0.99 * (none if hidden is None else hidden), none if moved is None else moved])
     long = 0.012 if part.p["hard"] else 0.009
 
     def most(q):
         d = np.abs(part.depth(ch, q))
         return np.clip(0.003 + 0.5 * np.maximum(d - 0.002, 0), 0.003, long)
 
-    v, f, _, (h, n, edge, free), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [h, n, edge, free], most)
+    v, f, _, (h, n, edge, free, gone), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [h, n, edge, free, gone], most)
     n = core.unit(even(v, f, core.unit(n), 0.012))
     # The new points lie on flat triangles. This gives them the curve back.
     v = v + ((fine.fair(v, f, 0.022) - v) * n).sum(1)[:, None] * n
     d = part.depth(ch, v)
     edge = even(v, f, edge, 0.012)
     # Where the outline runs beyond the end of the chart, the part ends at a smooth line there.
-    d = np.where(edge < 0.008, np.minimum(d, edge), d)
+    d = one_line(v, f, np.where(edge < 0.008, np.minimum(d, edge), d))
+    down = core.B.cKDTree(v), gone
     # The form of a part comes only from the original inside its outline, so a step at its edge does not bend it.
     hold = np.where(d > 0, 0.05 + 0.95 * STEP(0.001, 0.008, d), 0.004 + 0.046 * STEP(-0.012, 0, d))
     x = v + fine.fair(h[:, None], f, max(p["fair"], 8) / 1000, hold * free, v) * n
     n = core.unit(even(v, f, core.normals(x, f), 0.012))
-    v, f, (x, n), d = cut(v, f, [x, n], d)
+    v, x, d = onto_line(v, f, x, d, 0.0011)
+    v, f, (x, n), d = cut(v, f, [x, n], d, 2e-5)
     v, f, (x, n, d), _ = tidy(v, f[(d[f] >= 0).all(1) & (d[f] > 0).any(1)], [x, n, d])
+    # Another sheet of the original can be glued to the inner side of the part, such as the sleeve below a shoulder plate.
+    f, sheet = unglue(x, f, every=True)
+    f, old = apart_at_points(f, len(sheet))
+    v, x, n, d = (q[sheet[old]] for q in (v, x, n, d))
+    # The outline has the depth 0. A slit where another sheet was taken off lies deeper, and it is closed.
+    for line in lines_of(layout.rim_of(f)):
+        if d[line].min() > 0.003 and len(line) < 60:
+            f = np.r_[f, np.stack([np.roll(line, -1), line, np.full(len(line), len(v))], 1)]
+            v, x, n, d = (np.r_[q, q[line].mean(0)[None]] for q in (v, x, n, d))
     # Loose bits come from folds of the chart, or from another sheet below the part, such as the chest below an arm. A part that
     # lies on both sides of the body has two pieces of the same size.
     who = core.pieces(f, len(v))
@@ -245,13 +518,21 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None):
     n = core.unit(along(rim, x, n, 0.015))
     deep = to_line(x, x, rim)
     deep[rim.ravel()] = 0
-    for level in (0.3 * r, r):
-        if level > 4e-4 and deep.max() > level * 1.3:
-            x, f, (v, n, deep), k = cut(x, f, [v, n, deep], deep - level, 1e-4)
-            deep = k + level
+    sharp = crisp(p)
+    if sharp:
+        band, r = sloped(x, v, n, f, deep, rim, width(p))
+    else:
+        band = rounded(x, v, n, f, deep, rim, r)
+    if band:
+        x, v, n, f, deep = band
+    else:
+        for level in (r,) if sharp else (0.3 * r, r):
+            if level > 4e-4 and deep.max() > level * 1.3:
+                x, f, (v, n, deep), k = cut(x, f, [v, n, deep], deep - level, max(0.15 * r, 1e-4))
+                deep = k + level
     n = core.unit(n)
     t = np.clip(deep / max(r, 1e-5), 0, 1)
-    up = lift + thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0)))
+    up = lift + (thick - np.interp(deep, *slope(r)) if sharp else thick * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0))))
     if bent:
         below = fine.fair(bent(v)[:, None], f, 0.004, None, x)
         up = up + below[:, 0]
@@ -261,12 +542,43 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None):
     rim = layout.rim_of(f)
     ids, place = np.unique(rim, return_inverse=True)
     place = place.reshape(-1, 2) + len(outer)
-    low = x[ids] + n[ids] * (foot if not bent else below[ids] + foot)
-    wall = np.concatenate([np.stack([rim[:, 1], rim[:, 0], place[:, 0]], 1), np.stack([rim[:, 1], place[:, 0], place[:, 1]], 1)])
+    ground = below[ids] if bent else 0.0
+    foot = foot - down[1][down[0].query(v[ids])[1]][:, None]
+    lows = [x[ids] + n[ids] * (ground + foot)]
+    if sharp and p["hard"] and p["lift"] >= 1:
+        # The wall of a plate that lies above the cloth ends at its lower corner. From there it runs into the cloth 2 mm farther inside,
+        # so a dark gap shows.
+        ends = np.zeros((len(x), 3))
+        for a in (0, 1):
+            np.add.at(ends, rim[:, a], x[rim[:, 1]] - x[rim[:, 0]])
+        in_ = core.unit(np.cross(n[ids], ends[ids])) * min(0.002, 0.3 * deep.max())
+        lows = [x[ids] + n[ids] * (ground + lift), lows[0] + in_]
+    wall, upper = [], rim
+    for k in range(len(lows)):
+        lower = place + k * len(ids)
+        wall += [np.stack([upper[:, 1], upper[:, 0], lower[:, 0]], 1), np.stack([upper[:, 1], lower[:, 0], lower[:, 1]], 1)]
+        upper = lower
+    low, wall = np.concatenate(lows), np.concatenate(wall)
     vv, ff = [outer, low], [f, wall]
     face = np.r_[np.zeros(len(f), int), np.ones(len(wall), int)]
-    src = [v, v[ids]]
-    dd = [deep, np.full(len(ids), -1e-3)]
+    src = [v, np.tile(v[ids], (len(lows), 1))]
+    dd = [deep, np.full(len(low), -1e-3)]
+    # The light meshes do without the tiny roundings at both corners of the slope, and their edges have only as many points as the outline
+    # needs. `merge` tells which point stands for each point there. The coarse ones also do without the gap below a plate. `foot` is the point in the cloth below each point at the lower corner.
+    # The smallest one does without the slope. `flat` is the point at the edge beside each point where the slope meets the face.
+    merge, feet, flat = (np.arange(len(outer) + len(low)) for _ in range(3))
+    if sharp and band:
+        rows, few, column = slope(r)[0], fewer_points(outer, rim), core.B.cKDTree(x[ids])
+        for a, b in ((rows[0], rows[1]), (rows[2], rows[3])):
+            i, j = (np.nonzero(np.abs(deep - q) < 1e-8)[0] for q in (a, b))
+            for k in (i, j):
+                merge[k] = j[core.B.cKDTree(x[j]).query(x[few[ids[column.query(x[k])[1]]]])[1]]
+        a, b = (np.nonzero(np.abs(deep - q) < 1e-8)[0] for q in (rows[1], rows[3]))
+        flat[b] = merge[a[core.B.cKDTree(x[a]).query(x[b])[1]]]
+        for k in range(len(lows)):
+            merge[len(outer) + k * len(ids) + np.arange(len(ids))] = len(outer) + k * len(ids) + np.searchsorted(ids, few[ids])
+    if len(lows) == 2:
+        feet[len(outer) : len(outer) + len(ids)] += len(ids)
     if p.get("inside"):
         # The inner side of a part that stands away from the body, such as a shoulder plate seen from below.
         g = f[(deep[f] < p["inside"] / 1000).any(1)]
@@ -275,9 +587,12 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None):
         vv.append(x[k] + n[k] * lift)
         src.append(v[k])
         dd.append(np.full(len(k), -2e-3))
+        to = np.searchsorted(k, merge[k]).clip(0, len(k) - 1)
+        merge, feet = np.r_[merge, at + np.where(k[to] == merge[k], to, np.arange(len(k)))], np.r_[feet, at + np.arange(len(k))]
+        flat = np.r_[flat, at + np.arange(len(k))]
         ff.append(new.reshape(-1, 3)[:, ::-1] + at)
         face = np.r_[face, np.full(len(g), 2)]
-    return {"v": np.concatenate(vv), "f": np.concatenate(ff), "source": np.concatenate(src), "deep": np.concatenate(dd), "face": face, "face_points": np.arange(len(outer))}
+    return {"v": np.concatenate(vv), "f": np.concatenate(ff), "source": np.concatenate(src), "deep": np.concatenate(dd), "face": face, "face_points": np.arange(len(outer)), "merge": merge, "foot": feet, "flat": flat}
 
 
 def build(name: str) -> dict:
@@ -306,7 +621,8 @@ def build(name: str) -> dict:
     stiff = inside[hard].max(0) if hard.any() else np.full(len(s.v), -1.0)
     # Everything keeps a little room to the skin, and plates keep more, because the suit lies below them.
     want = 0.0035 + 0.0065 * STEP(-0.02, 0.0, stiff)
-    x = out_of_skin(s.v0, s.f, skin, want)
+    ends = sleeve_ends(s, ch, side)
+    x = out_of_skin(ends(s.v0), s.f, skin, want, ends=ends)
     n = core.unit(even(s.v, s.f, core.normals(s.v, s.f), 0.02))
     high = ((x - s.v) * n).sum(1)
     for k, p in enumerate(ps):
@@ -316,7 +632,13 @@ def build(name: str) -> dict:
     snug = lambda x, w, far: pull_to_skin(s.v, s.f, x, n, skin, w, far)  # noqa: E731
     for k, p in enumerate(ps):
         if "snug" in p.p and p.p["thick"] > 0:
-            high = snug(high, STEP(-0.004, 0.02, inside[k]), p.p["snug"] / 1000)
+            w = STEP(-0.004, 0.02, inside[k])
+            if "taper" in p.p:
+                # A cuff keeps its width at one end and closes around the glove at the other.
+                w = STEP(-0.012, -0.002, inside[k])
+                i = np.nonzero(w > 0)[0]
+                w[i] *= STEP(*p.p["taper"], pt.chart_of(p, ch).place(s.v[i])[1])
+            high = snug(high, w, p.p["snug"] / 1000)
     say(f"  the surface was lifted off the skin by up to {1000 * np.linalg.norm(x - s.v0, axis=1).max():.0f} mm")
     glove = hands = None
     if o.get("gloves"):
@@ -346,8 +668,12 @@ def build(name: str) -> dict:
         if p.p.get("taut"):
             over = bridge(s.v, over, np.nonzero(inside[ps.index(p)] > -0.03)[0], p.p["taut"] / 1000)
         overs[p.name] = over
+        moved = None
+        if p.p["hard"] and p.limb != "hand":
+            moved = sheet_form(p, pt.chart_of(p, ch), s, over, n, inside[ps.index(p)])
+            overs[p.name] = over = over + moved
         # A plate on the back of the hand lies on the glove, because the original hand is taken away.
-        made.append((p, plate(p, *hands[p.sign], height) if p.limb == "hand" else plate(p, pt.chart_of(p, ch), s, over, n, height, STEP(-0.014, -0.004, stiff) if p.p.get("layer") else None)))
+        made.append((p, plate(p, *hands[p.sign], height) if p.limb == "hand" else plate(p, pt.chart_of(p, ch), s, over, n, height, STEP(-0.014, -0.004, stiff) if p.p.get("layer") else None, moved)))
     # An outline on a chart can also reach places that the part does not cover, such as the sleeve beside a chest plate.
     for p, q in made:
         k = ps.index(p)
@@ -368,8 +694,8 @@ def build(name: str) -> dict:
             high, hold = snug(high, w, p.p["snug"] / 1000 + SINK), np.maximum(hold, w)
             cover, bare = (np.where(inside[k] > 0, np.minimum(c, 0.0), c) for c in (cover, bare))
     suit = s.v + fine.fair((high - SINK * STEP(-0.022, -0.004, cover))[:, None], s.f, 0.02, hold, s.v) * n
-    suit = lay_on_skin(suit, s.f, skin, close, far)
-    suit = unfold(out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3), s.f, skin, 0.0025)
+    suit = lay_on_skin(suit, s.f, skin, close, far, ends)
+    suit = unfold(out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends), s.f, skin, 0.0025, ends=ends)
     bones = main_bones(ps, s, inside)
     for k, (p, q) in enumerate(made):
         if p.p.get("layer"):
@@ -379,8 +705,7 @@ def build(name: str) -> dict:
     # Inside a cuff the sleeve ends before the glove does, so that the two never lie on each other in sight.
     if o.get("sleeve"):
         for sign in (1, -1):
-            c = ch["forearm", sign]
-            arm = np.nonzero(c.own | (charts.parts_of(s, side) < 0) & (s.v[:, 0] * sign > 0))[0]
+            c, arm = ch["forearm", sign], arm_of(s, ch, side, sign)
             room[arm] = np.minimum(room[arm], (o["sleeve"] - c.t[arm]) / 100 * c.length)
     v, f, (src, cov, near), room = cut(suit, s.f, [s.v, cover, inside.T], room, 4e-4)
     keep = ~((room[f] <= 0).all(1) & (room[f] < 0).any(1))
@@ -406,7 +731,8 @@ def build(name: str) -> dict:
             meshes.append({"v": v, "f": g["f"][:, ::sign], "source": v, "deep": g["deep"], "face": np.zeros(len(g["f"]), int), "part": len(names) - 1})
     at = np.cumsum([0] + [len(m["v"]) for m in meshes])
     more = lambda key, none: [m.get(key, np.full(len(m["v"]), none)) for m in meshes[1:]]  # noqa: E731
-    out = {"v": np.concatenate([m["v"] for m in meshes]), "f": np.concatenate([m["f"] + a for m, a in zip(meshes, at)]), "source": np.concatenate([m["source"] for m in meshes]),
+    own = lambda key: np.concatenate([m.get(key, np.arange(len(m["v"]))) + a for m, a in zip(meshes, at)])  # noqa: E731
+    out = {"merge": own("merge"), "foot": own("foot"), "flat": own("flat"), "v": np.concatenate([m["v"] for m in meshes]), "f": np.concatenate([m["f"] + a for m, a in zip(meshes, at)]), "source": np.concatenate([m["source"] for m in meshes]),
            "deep": np.concatenate([m["deep"] for m in meshes]), "face": np.concatenate([m["face"] for m in meshes]),
            "part": np.concatenate([np.full(len(m["f"]), m["part"]) for m in meshes]), "point_part": np.concatenate([np.full(len(m["v"]), m["part"]) for m in meshes]),
            "names": np.array(names), "material": np.array(materials), "zone": np.r_[zone, np.full(at[-1] - len(zone), -1)],
@@ -431,12 +757,14 @@ def bridge(v, high, i, reach: float):
 
 
 def top_of(p: pt.Part, ch: dict, tops: dict):
-    """The outside of a part as a function of places on the plain form. It goes down at the rounded edge of the part."""
+    """The outside of a part as a function of places on the plain form. It goes down at the edge of the part."""
     c, thick, r = pt.chart_of(p, ch), (p.p["lift"] + p.p["thick"]) / 1000, max(p.p["round"] / 1000, 1e-4)
     low = tops[p.name] - thick
 
     def height(q):
         d = p.depth(c, q)
+        if crisp(p.p):
+            return low + STEP(-0.003, 0.0, d) * (thick - np.interp(d, *slope(width(p.p))))
         t = np.clip(d / r, 0, 1)
         return low + thick * STEP(-0.003, 0.0, d) * (0.35 + 0.65 * np.sqrt(np.maximum(1 - (1 - t) ** 2, 0)))
 
@@ -563,17 +891,17 @@ def lips(v, rim, most: float = 0.012):
     return np.array(p)[out]
 
 
-def unglue(v, f):
+def unglue(v, f, every: bool = False):
     """Separates sheets that the original has glued together along a line, such as the arm and the chest in an armpit.
 
     Three triangles meet at such a line, and the rim of a hole then ends there instead of going around. The two triangles
     that go on most evenly stay together. The third one gets points of its own. Only lines at which the rim of a hole ends
-    are changed. The result is the triangles and the old point of each new point.
+    are changed, or `every` such line. The result is the triangles and the old point of each new point.
     """
     old, rim = np.arange(len(v)), layout.rim_of(f)
     ends = np.bincount(rim[:, 0], minlength=len(v)) != np.bincount(rim[:, 1], minlength=len(v))
     ends &= (np.abs(v[:, 0]) < 0.45) & (v[:, 1] > 0.5) & (v[:, 1] < 1.48)
-    if not ends.any():
+    if not ends.any() and not every:
         return f, old
     e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
     t = np.tile(np.arange(len(f)), 3)
@@ -581,8 +909,10 @@ def unglue(v, f):
     back = back.ravel()
     order, start = np.argsort(back, kind="stable"), np.r_[0, np.cumsum(many)]
     three = np.nonzero(many > 2)[0]
+    if not len(three):
+        return f, old
     _, line = cg.connected_components(sp.coo_matrix((np.ones(len(three)), side[three].T), (len(v), len(v))), directed=False)
-    three = three[np.isin(line[side[three, 0]], line[ends])]
+    three = three if every else three[np.isin(line[side[three, 0]], line[ends])]
     n = core.unit(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]))
     apart = {}
     for k in three:
@@ -603,7 +933,8 @@ def unglue(v, f):
         for g in range(1, group.max() + 1):
             f[at[group == g]] = np.where(f[at[group == g]] == p, len(old), f[at[group == g]])
             old = np.r_[old, p]
-    say(f"  separated two sheets that were glued together along {len(three)} sides")
+    if not every:
+        say(f"  separated two sheets that were glued together along {len(three)} sides")
     return f, old
 
 
@@ -690,6 +1021,40 @@ def join(v, f):
     return f
 
 
+def without_flaps(s):
+    """Leaves out small sheets that are glued to the inside or the outside of the original along a line, such as the rim of a cuff.
+
+    Three triangles meet at such a line. A plate on this place followed both sheets, and its edge was ragged there. The surface stays
+    closed without the flap, because the other two triangles go on."""
+    f = s.f
+    side = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
+    t = np.tile(np.arange(len(f)), 3)
+    _, back, many = np.unique(side, axis=0, return_inverse=True, return_counts=True)
+    if many.max() < 3:
+        return s
+    back = back.ravel()
+    order, start = np.argsort(back, kind="stable"), np.r_[0, np.cumsum(many)]
+    two = np.nonzero(many == 2)[0]
+    a, b = t[order[start[two]]], t[order[start[two] + 1]]
+    _, sheet = cg.connected_components(sp.coo_matrix((np.ones(len(a)), (a, b)), (len(f), len(f))), directed=False)
+    size, gone = np.bincount(sheet), []
+    for k in np.argsort(size):
+        if size[k] > 0.02 * len(f):
+            break
+        # How many triangles stay at each side of the sheet. One alone would be a new hole.
+        mine = np.bincount(back[sheet[t] == k], minlength=len(many))
+        left = many[mine > 0] - mine[mine > 0]
+        if (many[mine > 0] > 2).any() and not (left == 1).any():
+            gone.append(k)
+            many = many - mine
+    if not gone:
+        return s
+    f = f[~np.isin(sheet, gone)]
+    v, f, (v0, w), _ = tidy(s.v, f, [s.v0, s.w])
+    say(f"  left out {len(gone)} small sheets of {', '.join(str(size[k]) for k in gone)} triangles that were glued to the original along a line")
+    return fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), w, s.bones)
+
+
 def surface(o: dict):
     """The original of an outfit, ready for its parts: without holes, and open at the neck and at the wrists."""
     s = fine.load(o["game"], o["model"], o["side"])
@@ -698,7 +1063,7 @@ def surface(o: dict):
         v, f, (v0, w), _ = tidy(s.v, s.f[s.piece[s.f[:, 0]] == size.argmax()], [s.v0, s.w])
         say(f"  left out {np.count_nonzero(size) - 1} loose pieces of the original")
         s = fine.Surface(v0, v, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(v)), w, s.bones)
-    s = close_holes(s)
+    s = without_flaps(close_holes(s))
     if "mirror" in o:
         s = same_halves(s, {"left": 1, "right": -1}[o["mirror"]])
     return open_neck(s, o, o["side"])
@@ -768,7 +1133,7 @@ def open_neck(s, o, side):
 COLOURS = {"plate": ((0.72, 0.73, 0.72), 0.36, 0.0), "paint": ((0.42, 0.55, 0.57), 0.4, 0.0), "steel": ((0.45, 0.44, 0.42), 0.35, 1.0), "leather": ((0.12, 0.1, 0.09), 0.55, 0.0), "webbing": ((0.16, 0.14, 0.13), 0.8, 0.0),
            "glove": ((0.34, 0.05, 0.04), 0.55, 0.0), "scarf": ((0.5, 0.06, 0.04), 0.85, 0.0), "cloth": ((0.3, 0.26, 0.2), 0.85, 0.0), "suit": ((0.3, 0.26, 0.2), 0.8, 0.0), "rubber": ((0.06, 0.06, 0.07), 0.6, 0.0), "ribbed": ((0.35, 0.3, 0.29), 0.7, 0.0),
            "robe": ((0.36, 0.17, 0.11), 0.85, 0.0), "lapel": ((0.62, 0.3, 0.1), 0.8, 0.0), "shirt": ((0.3, 0.27, 0.17), 0.85, 0.0), "trousers": ((0.55, 0.44, 0.27), 0.85, 0.0), "boot": ((0.22, 0.12, 0.09), 0.5, 0.0),
-           "sole": ((0.07, 0.06, 0.055), 0.7, 0.0), "belt": ((0.09, 0.075, 0.07), 0.55, 0.0), "cord": ((0.42, 0.28, 0.28), 0.8, 0.0), "iron": ((0.25, 0.25, 0.26), 0.45, 1.0), "tin": ((0.5, 0.45, 0.33), 0.5, 0.0),
+           "sole": ((0.07, 0.06, 0.055), 0.7, 0.0), "neckcloth": ((0.76, 0.775, 0.785), 0.85, 0.0), "belt": ((0.09, 0.075, 0.07), 0.55, 0.0), "cord": ((0.42, 0.28, 0.28), 0.8, 0.0), "iron": ((0.25, 0.25, 0.26), 0.45, 1.0), "tin": ((0.5, 0.45, 0.33), 0.5, 0.0),
            "vest": ((0.62, 0.32, 0.12), 0.7, 0.0), "legs": ((0.68, 0.42, 0.16), 0.75, 0.0), "pocket": ((0.5, 0.24, 0.09), 0.6, 0.0), "pouch": ((0.36, 0.16, 0.11), 0.45, 0.0), "cuff": ((0.55, 0.27, 0.1), 0.6, 0.0), "yoke": ((0.33, 0.12, 0.1), 0.5, 0.0), "yoke_edge": ((0.09, 0.07, 0.07), 0.55, 0.0), "wrap": ((0.42, 0.36, 0.2), 0.85, 0.0), "strap": ((0.1, 0.075, 0.06), 0.55, 0.0)}
 
 

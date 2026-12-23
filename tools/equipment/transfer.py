@@ -4,11 +4,11 @@
     python transfer.py --test h_m h_f                compares such a draft with the finished file h_f.json
 
 The originals of man and woman show the same clothes, but their parts lie at other places. So each chart of the first original is bent
-until its colours and borders lie on the chart of the other one. First the whole chart is bent smoothly, from large steps to small ones.
-Then each part looks for the best place around its new place. The outlines and the details of the outfit file make the same moves.
+until its colours and borders lie on the chart of the other one. The chart is bent smoothly, from large steps to small ones,
+and the outlines and the details of the outfit file make the same moves.
 
-The result is a draft. Large plates usually lie within a few millimetres of the right place. Small parts, and parts that only one
-gender has, need a look. This command draws all outlines with their names over the charts of the original:
+The result is a draft. For the armors H and G, 73 to 81 % of the large plates' areas lie in the right place, and 40 to 50 % of the small
+parts'. So the small parts, and parts that only one gender has, need a look. This command draws all outlines with their names over the charts of the original:
 
     python transfer.py --draw e_f <folder> [charts]
 """
@@ -105,7 +105,7 @@ def tensors(*fields):
     return [x for a in fields for x in (torch.as_tensor(a.v, device=dev).permute(2, 0, 1)[None], torch.as_tensor(a.on, device=dev)[None, None])]
 
 
-def bend(old: Field, new: Field, stiff: float = 1.0) -> np.ndarray:
+def bend(old: Field, new: Field, stiff: float = 2.0) -> np.ndarray:
     """For each cell of the old chart the way in cells to the same thing on the new chart."""
     import torch
     import torch.nn.functional as F
@@ -140,44 +140,6 @@ def follow(way: np.ndarray, c: np.ndarray) -> np.ndarray:
     return c + np.stack([map_coordinates(x, [c[:, 1], c[:, 0]], order=1, mode="nearest") for x in way], 1)
 
 
-def search(old: Field, new: Field, way: np.ndarray, line: np.ndarray, reach: float = 0.024, dear: float = 0.25) -> tuple:
-    """Looks around the new place of a part for the shift and the size with which it fits best. The answer is a middle, a shift and two sizes.
-    `line` holds the outline in cells of the old chart."""
-    import torch
-    from matplotlib.path import Path
-
-    a, am, b, bm = tensors(old, new)
-    a1, b1 = soft(a, am, 1), soft(b, bm, 1)
-    edge = 0.008 / CELL
-    lo, hi = line.min(0) - edge, line.max(0) + edge
-    n = np.maximum(((hi - lo) / max(1.0, np.sqrt(np.prod(hi - lo) / 2500))).astype(int), 4)
-    x, y = (g.ravel() for g in np.meshgrid(np.linspace(lo[0], hi[0], n[0]), np.linspace(lo[1], hi[1], n[1])))
-    p = np.stack([x, y], 1)
-    # The places near the border of the part count most.
-    inside = Path(line).contains_points(p, radius=edge) | Path(line).contains_points(p, radius=-edge)
-    p = p[inside]
-    to = follow(way, p)
-    mid = follow(way, line).mean(0)
-    T = lambda z: torch.as_tensor(z, dtype=torch.float32, device=a.device)  # noqa: E731
-    want, there = read(a1, T(p))[0, :, :, 0], read(am, T(p))[0, 0, :, 0]
-    best = (np.inf, None)
-    s = np.arange(-reach, reach + 1e-6, 0.002) / CELL
-    shifts = np.stack(np.meshgrid(s, s), -1).reshape(-1, 2)
-    for kx in (0.8, 0.9, 1.0, 1.12, 1.25):
-        for ky in (0.8, 0.9, 1.0, 1.12, 1.25):
-            q = mid + (to - mid) * [kx, ky]
-            at = T(q)[None] + T(shifts)[:, None]
-            got = read(b1, at)[0]                                                    # channels x shifts x places
-            m = there[None] * read(bm, at)[0, 0]
-            e = (torch.sqrt(((got - want[:, None]) ** 2).sum(0) + 1e-2) * m).sum(1) / m.sum(1).clamp_min(1)
-            e = e + 9 * (m.sum(1) < 0.6 * len(p))
-            e = e + dear * (T(shifts).norm(dim=1) * CELL / reach) ** 2 + dear * (abs(np.log(kx)) + abs(np.log(ky)))
-            k = int(e.argmin())
-            if float(e[k]) < best[0]:
-                best = float(e[k]), (mid, shifts[k], np.array([kx, ky]))
-    return best[1]
-
-
 def features(s, colour) -> np.ndarray:
     edge, c = regions.border(s, colour)
     return np.c_[c[:, 0] / 18, c[:, 1] / 9, c[:, 2] / 9, np.clip(edge, 0, 40) / 14]
@@ -186,8 +148,8 @@ def features(s, colour) -> np.ndarray:
 class Mover:
     """Moves drawings from the charts of one original to the charts of another one."""
 
-    def __init__(self, old: dict, new: dict, stiff: float = 1.0, near: bool = True) -> None:
-        self.stiff, self.near, self.known, self.ways = stiff, near, {}, {}
+    def __init__(self, old: dict, new: dict, stiff: float = 2.0) -> None:
+        self.stiff, self.known = stiff, {}
         self.all = []
         for o in (old, new):
             s = fine.load(o["game"], o["model"], o["side"])
@@ -202,26 +164,14 @@ class Mover:
             self.known[limb] = a, b, bend(a, b, self.stiff)
         return self.known[limb]
 
-    def go(self, limb: str, q, key: str | None = None, line=None) -> np.ndarray:
-        """New places for the places `q` of a chart. With `key`, they also make the extra move of the part of this name. Its outline is `line`."""
+    def go(self, limb: str, q) -> np.ndarray:
+        """New places for the places `q` of a chart."""
         a, b, way = self.chart(limb)
         q = np.asarray(q, float)
         turn = np.zeros(len(q))
         if limb not in parts.FLAT:
             turn = np.round(q[:, 0] / 360) * 360
-        x = follow(way, a.cells(q - np.c_[turn, 0 * turn]))
-        if key and self.near:
-            if (limb, key) not in self.ways and line is not None:
-                z = np.asarray(line, float)
-                if limb not in parts.FLAT and np.ptp(z[:, 0]) > 300:
-                    self.ways[limb, key] = None                                     # a closed ring stays with the chart
-                else:
-                    z = z - ([np.round(z[:, 0].mean() / 360) * 360, 0] if limb not in parts.FLAT else [0, 0])
-                    self.ways[limb, key] = search(a, b, way, a.cells(z))
-            m = self.ways.get((limb, key))
-            if m:
-                x = m[0] + (x - m[0]) * m[2] + m[1]
-        return b.places(x) + np.c_[turn, 0 * turn]
+        return b.places(follow(way, a.cells(q - np.c_[turn, 0 * turn]))) + np.c_[turn, 0 * turn]
 
 
 def tidy(limb: str, q, old) -> list:
@@ -236,19 +186,14 @@ def tidy(limb: str, q, old) -> list:
     return out
 
 
-def draft(old: dict, new: dict, **options) -> dict:
+def draft(old: dict, new: dict) -> dict:
     """The outfit `old` with all outlines and details moved to the original of `new`."""
-    m = Mover(old, new, **options)
+    m = Mover(old, new)
     o = deepcopy(old)
-    form = {}
     for p in o["parts"]:
         for d in [p, *p.get("also", [])]:
             k = "outline" if "outline" in d else "line"
-            line = d[k]
-            ring = d["on"] not in parts.FLAT and np.ptp(np.array(line)[:, 0]) > 300
-            key = None if k == "line" or ring or d is not p or p.get("kind") == "zone" else p["name"]
-            form[p["name"], d["on"]] = key, line
-            d[k] = tidy(d["on"], m.go(d["on"], line, key, line), line)
+            d[k] = tidy(d["on"], m.go(d["on"], d[k]), d[k])
     where = {p["name"]: p["on"] for p in old["parts"]}
     for look in o.get("looks", []):
         for d in look.get("details", []):
@@ -256,17 +201,14 @@ def draft(old: dict, new: dict, **options) -> dict:
             limb = d.get("on") or where.get(names[0])
             if limb is None:
                 continue
-            key = form.get((names[0], limb), (None, None))[0]
             for k in ("outline", "line"):
                 if k in d:
-                    d[k] = tidy(limb, m.go(limb, d[k], key), d[k])
+                    d[k] = tidy(limb, m.go(limb, d[k]), d[k])
             if "at" in d:
-                d["at"] = tidy(limb, m.go(limb, [d["at"]], key), [d["at"]])[0]
-    for k in ("neck",):
-        if k in o:
-            o[k] = tidy("trunk", m.go("trunk", o[k]), o[k])
-            for a, b in zip(o[k], old[k]):
-                a[0] = b[0]
+                d["at"] = tidy(limb, m.go(limb, [d["at"]]), [d["at"]])[0]
+    if "neck" in o:
+        # The rim of the neck keeps its angles, and only its heights change.
+        o["neck"] = [[a, b[1]] for (a, _), b in zip(old["neck"], tidy("trunk", m.go("trunk", old["neck"]), old["neck"]))]
     return {**o, **{k: v for k, v in new.items() if k not in ("parts", "looks")}}
 
 
@@ -282,9 +224,9 @@ def mask(field: Field, d: dict) -> np.ndarray:
     return m & (field.on > 0)
 
 
-def test(old: str, new: str, **options) -> float:
+def test(old: str, new: str) -> None:
     a, b = outfit_file.load(old), outfit_file.load(new)
-    got = draft(a, {k: b[k] for k in ("name", "game", "model", "side", "texture")}, **options)
+    got = draft(a, {k: b[k] for k in ("name", "game", "model", "side", "texture")})
     true, first = {p["name"]: p for p in b["parts"]}, {p["name"]: p for p in a["parts"]}
     s = fine.load(b["game"], b["model"], b["side"])
     ch, seen, rows = charts.every(s, b["side"]), {}, []
@@ -299,9 +241,8 @@ def test(old: str, new: str, **options) -> float:
         rows.append((p["name"], want.sum(), *share))
     n, size, before, after = (np.array(x) for x in zip(*rows))
     big = size > np.median(size)
-    say(f"{old} to {new} {options}: {after.mean():.3f} of the outlines agree (with the man's numbers {before.mean():.3f}), large parts {after[big].mean():.3f}, small parts {after[~big].mean():.3f}, by area {(after * size).sum() / size.sum():.3f}")
+    say(f"{old} to {new}: {after.mean():.3f} of the outlines agree (with the man's numbers {before.mean():.3f}), large parts {after[big].mean():.3f}, small parts {after[~big].mean():.3f}, by area {(after * size).sum() / size.sum():.3f}")
     say("  " + " ".join(f"{x}:{q:.2f}" for x, q in zip(n, after)))
-    return float(after.mean())
 
 
 def draw(name: str, folder: str, limbs=()) -> None:
@@ -338,7 +279,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--draw":
         draw(sys.argv[2], sys.argv[3], sys.argv[4:])
     elif sys.argv[1] == "--test":
-        test(*sys.argv[2:4], **({"stiff": float(sys.argv[4]), "near": sys.argv[5] == "1"} if len(sys.argv) > 5 else {}))
+        test(*sys.argv[2:4])
     else:
         old, new, model, texture = sys.argv[1:5]
         a = outfit_file.load(old)

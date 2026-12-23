@@ -1,0 +1,118 @@
+"""Lays the suit of an armor in folds with the cloth simulation of `drape.py`.
+
+    python suit_folds.py h_m [picture.png]
+
+A suit is cut for a body that moves. So there is more cloth than the standing body needs at the elbows, the armpits, the waist, the
+crotch and the knees. Belts, straps and plates hold the cloth. Gravity and the stiffness of the cloth decide where the folds lie, so
+every fold starts at a place that pulls or presses.
+
+The result is build/<name>/folds.npz: places on the plain form of `build.py`, and how far the cloth stands out from the smooth suit
+there. `materials.py` puts it into the height of the suit. The outfit file can change the amount with "suit_folds": {"loose": 1.7,
+"shake": 6.0, "bend": 6e-5, "off": false}. `loose` multiplies the additional length of the table MORE, and `shake` is the height of the soft
+bumps in millimetres that the cloth has at the start.
+"""
+from __future__ import annotations
+
+import sys
+import time
+
+import numpy as np
+
+import build
+import charts
+import drape
+import fine
+import layout
+import onto_body
+import parts as pt
+from common import BUILD, core, save, say
+
+STEP = core.smoothstep
+SIZE = 0.0034            # the longest side of a triangle of the cloth, in metres
+CALM = 0.045             # changes that are wider than this belong to the form of the suit and not to its folds, in metres
+
+# How much longer the cloth is than the smooth suit: at each place (0 to 100) of a limb, along the limb and around it.
+MORE = {
+    "trunk": ((-10, .05, .02), (6, .07, .03), (16, .05, .02), (28, .035, .02), (37, .02, .02), (43, .10, .035), (55, .065, .03), (72, .045, .025), (84, .06, .035), (96, .05, .03), (110, .03, .01)),
+    "upperarm": ((-30, .06, .03), (0, .075, .04), (18, .06, .035), (45, .045, .03), (72, .07, .03), (90, .11, .035), (110, .12, .035)),
+    "forearm": ((-15, .12, .035), (0, .12, .035), (15, .09, .03), (40, .05, .02), (75, .05, .02), (100, .06, .02)),
+    "thigh": ((-25, .05, .025), (0, .07, .03), (20, .05, .025), (55, .035, .02), (80, .07, .03), (100, .10, .035)),
+    "shin": ((-15, .10, .035), (5, .09, .03), (25, .05, .025), (60, .035, .02), (90, .07, .03), (110, .08, .03)),
+    "foot": ((0, 0, 0), (100, 0, 0)),
+}
+
+
+def limbs(s, side: str, x):
+    """For places on the plain form: the direction of the limb there, and how much longer the cloth is along it and around it."""
+    ch, own = charts.every(s, side), charts.parts_of(s, side)
+    near = core.B.cKDTree(s.v).query(x, workers=8)[1]
+    way, more = np.tile([0.0, 1.0, 0.0], (len(x), 1)), np.full((len(x), 2), 0.02)
+    count = len(charts.LIMBS)
+    for k, limb in enumerate(charts.LIMBS):
+        for sign in (1,) if limb == "trunk" else (1, -1):
+            i = np.nonzero(own[near] == k + (count if sign < 0 else 0))[0]
+            if not len(i):
+                continue
+            t = np.asarray(ch[limb, sign].place(x[i])[1], float)
+            table = np.array(MORE[limb], float)
+            more[i] = np.c_[np.interp(t, table[:, 0], table[:, 1]), np.interp(t, table[:, 0], table[:, 2])]
+            d = x[i] - x[i].mean(0)
+            way[i] = core.unit((d * (t - t.mean())[:, None]).sum(0)[None])[0]
+    return way, more
+
+
+def make(name: str) -> dict:
+    t0 = time.time()
+    o = pt.load(name)
+    p = o.get("suit_folds", {})
+    out = BUILD / name / "folds.npz"
+    if o.get("layers") or p.get("off"):
+        out.unlink(missing_ok=True)
+        return {}
+    side = o["side"]
+    with np.load(BUILD / name / "parts.npz") as z:
+        m = {k: z[k] for k in ("v", "f", "part", "source", "cover", "zone", "names", "material")}
+    s, skin = build.plain(o, name), onto_body.skin(side)
+    kinds = [str(k) for k in m["material"]]
+    # Zones of another material, such as ribbed elbows, are stretchy, so they stay smooth.
+    tight = np.array([m["zone"][i] >= 0 and kinds[m["zone"][i]] not in ("suit", "cloth") for i in range(len(m["v"]))], float)
+    v, f, (src, cover, tight), _ = build.tidy(m["v"], m["f"][m["part"] == -1], [m["source"], m["cover"], tight])
+    v, f, _, (src, cover, tight), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [src, cover, tight], SIZE)
+    x = fine.fair(v, f, 0.012)
+    way, more = limbs(s, side, src)
+    loose = p.get("loose", 1.7)
+    more = np.maximum(build.even(x, f, more, 0.03), 0) * loose * (1 - tight)[:, None]
+    # A plate, a belt or a strap presses on the cloth from its edge on. Near the edge the cloth can still move a little.
+    held = np.maximum(STEP(0.001, 0.008, cover), 0.25 * tight)
+    held[np.unique(layout.rim_of(f))] = 1.0
+    body = drape.Solid(skin.v, skin.f, wall=0.0026, grid=0.005)
+    c = drape.Cloth(x, f, held, way, more, bend=p.get("bend", 6e-5), flat=0.75, mass=0.32)
+    got = c.settle([body], seconds=p.get("seconds", 1.3), steps=1300, damp=4.0, pull=45.0, shake=p.get("shake", 6.0) / 1000, seed=p.get("seed", 5), gravity=(0, -0.45 * drape.GRAVITY, 0))
+    y = c.points()
+    n = core.unit(build.even(x, f, core.normals(x, f), 0.01))
+    high = ((y - x) * n).sum(1)
+    # What is wide belongs to the form of the suit. The folds keep their crests.
+    high = high - build.even(x, f, high, CALM)
+    save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32))
+    save(BUILD / name / "folds_mesh.npz", x=x, y=y, f=f, held=held)
+    say(f"{name}: folds with {len(f)} triangles, " + ", ".join(f"{k} {q:.3f}" for k, q in got.items()) + f", folds from {1000 * np.quantile(high, 0.02):.1f} to {1000 * np.quantile(high, 0.98):.1f} mm, {time.time() - t0:.0f} s")
+    return got
+
+
+def show(name: str, path) -> None:
+    """A picture of the folded suit with light from the side."""
+    from render import Mesh, renderer, sheet
+
+    with np.load(BUILD / name / "folds_mesh.npz") as z:
+        x, y, f = z["x"], z["y"], z["f"]
+    r = renderer()
+    a = Mesh(y, f, core.normals(y, f), None, (0.42, 0.34, 0.24), rough=0.85)
+    up = 0.06 if name[-1] == "m" else 0
+    views = [(25, 5, 0, 1.15 + up, 0, 0.75), (180, 5, 0, 1.15 + up, 0, 0.75), (80, 5, 0, 1.15 + up, 0, 0.75), (25, 0, 0, 0.55, 0, 1.1), (200, 0, 0, 0.55, 0, 1.1)]
+    sheet([[r.look([a], q[0], q[1], tuple(q[2:5]), q[5], (900, 900)) for q in views]], path)
+
+
+if __name__ == "__main__":
+    make(sys.argv[1])
+    if len(sys.argv) > 2:
+        show(sys.argv[1], sys.argv[2])
