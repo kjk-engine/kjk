@@ -1427,9 +1427,9 @@ fn forecast_read(note: &[u8]) -> usize {
 /// templates were read. A later visit goes on from there, and one after
 /// all were read skips the reads. During play, a read may start only while
 /// the gates of World Streaming's own work during play are open
-/// (`PlayGates`), and never on macOS (`LIVE_BACKGROUND`).
+/// (`PlayGates`), and never on macOS (`FORECASTS_IN_PLAY`).
 fn forecast(mut forecast: ResMut<Forecast>, gates: PlayGates) {
-    let in_play = LIVE_BACKGROUND && gates.open();
+    let in_play = FORECASTS_IN_PLAY && gates.open();
     if forecast.in_play != in_play {
         forecast.in_play = in_play;
     }
@@ -2122,10 +2122,10 @@ fn show_when_compiled(
         commands.entity(staging).try_despawn();
         forecast.taken += 1;
     }
-    // On macOS a pipeline compiled during play stops the picture, so only
-    // the pairs a creature on screen waits for are drawn. The others are
-    // remembered already, and the next loading screen compiles them.
-    if !LIVE_BACKGROUND {
+    // On macOS only the pairs a creature on screen waits for are drawn. The
+    // others are remembered already, and the next loading screen compiles
+    // them.
+    if !FORECASTS_IN_PLAY {
         later.clear();
     }
     if urgent.is_empty() && later.is_empty() {
@@ -2151,12 +2151,12 @@ fn show_when_compiled(
     }
 }
 
-/// Whether stand-ins may compile pipelines in the background lane during
-/// play. On macOS, Bevy creates each pipeline on the render thread
-/// (`PipelineCache::create_pipeline_task`), so such a compile would stop
-/// the picture for as long as it takes. There the pairs are only
-/// remembered, and the next loading screen compiles them.
-const LIVE_BACKGROUND: bool = !cfg!(target_os = "macos");
+/// Whether the pairs of creatures that play may make (`Forecast`) are read
+/// and compiled during play. On macOS they are only remembered, and the next
+/// loading screen compiles them. This rule is older than the background lane
+/// on macOS (`PipelineCache::set_background`), where every pipeline was
+/// created on the render thread before, and stopped the picture.
+const FORECASTS_IN_PLAY: bool = !cfg!(target_os = "macos");
 
 /// What World Streaming's own staging of a hidden cell checks before it
 /// works during play (`cell_streamer::tick_cell_upload_queue`).
@@ -2220,8 +2220,7 @@ fn lit_as_on_screen(scenes: &kjk_game::scene::ActiveScenes, cell: RenderCell) ->
 /// memory has no room. A cell that is on screen by then, that is gone, or
 /// that is lit otherwise than the area on screen (`lit_as_on_screen`) is
 /// skipped. The pairs of every hidden cell are remembered for its own
-/// module, so the loading screen of a later visit compiles them. On macOS
-/// nothing is drawn during play (`LIVE_BACKGROUND`).
+/// module, so the loading screen of a later visit compiles them.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn warm_dormant(
     mut commands: Commands,
@@ -2274,9 +2273,7 @@ fn warm_dormant(
             {
                 remember_pairs(&kjk_game::pipelines::module_of(&scene.name), &pairs);
             }
-            if LIVE_BACKGROUND {
-                waiting.extend(pairs.into_iter().map(|pair| (cell, pair)));
-            }
+            waiting.extend(pairs.into_iter().map(|pair| (cell, pair)));
         }
     }
     if waiting.is_empty() || warmup.as_deref().is_some_and(|warmup| warmup.scene) || !gates.open() {

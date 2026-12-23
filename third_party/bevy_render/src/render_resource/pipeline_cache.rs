@@ -356,11 +356,11 @@ pub struct PipelineCache {
 /// kjk: how many background pipelines (`PipelineCache::set_background`) may
 /// be created at once. Half of the async compute threads, 1 or 2, so the
 /// other threads are free for the urgent pipelines and for the game's own
-/// work there, such as reading a creature's models. When pipelines are
-/// created on the render thread (`synchronous`, and always on macOS, where
-/// `create_pipeline_task` blocks), 1 starts in each frame.
+/// work there, such as reading a creature's models. When background
+/// pipelines are created on the render thread (`synchronous`), 1 starts in
+/// each frame.
 fn background_limit(synchronous: bool) -> usize {
-    if synchronous || cfg!(target_os = "macos") {
+    if synchronous {
         return 1;
     }
     bevy_tasks::AsyncComputeTaskPool::try_get()
@@ -1231,9 +1231,12 @@ impl PipelineCache {
                 .entered();
                 // kjk: a pipeline created again after a reload keeps drawing
                 // its last one meanwhile, so it may be created off the
-                // render thread (`compile_reloads_off_thread`).
-                let off_thread =
+                // render thread (`compile_reloads_off_thread`). A background
+                // pipeline draws nothing on screen yet.
+                let reloads =
                     cached_pipeline.kept.is_some() && OFF_THREAD.load(Ordering::Relaxed);
+                let off_thread = reloads
+                    || (!self.synchronous_pipeline_compilation && self.background.contains(&id));
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                         self.start_create_render_pipeline(off_thread, id, *descriptor.clone())
