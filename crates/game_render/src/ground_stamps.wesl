@@ -292,7 +292,9 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
                 walls = slumped;
                 d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs) * lk1.w);
-                p = mix(edge, p, 0.38) * margin;
+                // Dry sand runs back into the pattern of the sole at once.
+                if in_layer { d = mix(walls, d, min(print_look(look_i, 2u).x, 1.0)); }
+                p = mix(edge, p, select(0.38, 0.0, in_layer)) * margin;
             }
             var dz = (d.b - 0.5) * 2.0 * metres;
             if moving {
@@ -301,7 +303,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // The print's look (`lk0`) says how much deeper than its
                 // picture it presses, its deepest and its highest rim.
                 // The clods of mud under the sole, which dry sand has none of.
-                let clods = select(1.0, 0.12, in_layer);
+                let clods = select(1.0, 0.0, in_layer);
                 dz = (lk0.x * dz + metres * clods * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
                 dz = clamp(dz + min(lk0.z, 1.15 * metres) * lip, -lk0.y * metres, lk0.z);
                 if in_layer {
@@ -310,9 +312,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                     // spot become one wide basin.
                     let made = i32(stamps[s + 7u] & 4194303u);
                     let back = transpose(m) * half * clamp(metres / 0.015, 0.2, 1.0) * (1.0 - 0.5 * extra);
-                    // `tread` fades the sole's pattern but not the walls.
                     let tilt = bank + back * (walls.rg * 2.0 - 1.0)
-                        + back * (d.rg - walls.rg) * 2.0 * print_look(look_i, 2u).x;
+                        + back * (d.rg - walls.rg) * 2.0;
                     let print = vec4<f32>(dz, p, lip, reach);
                     if newest_at < 0 || made_after(made, newest_at) {
                         older_at = newest_at;
@@ -440,6 +441,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     }
     if out.dz < 0.0 { out.rim = 0.0; }
     let animal = mix(0.5, 1.0, animal_age) * smoothstep(0.004, 0.014, -animal_dz);
+    // A foot in loose sand presses the small pieces under it into the sand.
+    if in_layer { out.piece_cover *= 1.0 - smoothstep(0.15, 0.5, out.boot); }
     out.water_depth = max(0.0, water - out.dz);
     out.pool = max(animal, smoothstep(0.0, 0.0045, out.water_depth));
     return out;

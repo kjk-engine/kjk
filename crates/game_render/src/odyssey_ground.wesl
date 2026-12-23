@@ -309,7 +309,7 @@ fn ground_surface_at(
         let loose = edge * (0.25 + 0.75 * grit);
         let smooth_mud = st.press - 0.38 * loose - st.boot * (0.32 + 0.14 * grit);
         let smoothed = smooth_mud * select(1.0, mix(0.2, 1.0, sandy), pale > 0.0);
-        out.normal = out.normal * (1.0 - 0.85 * smoothed) + st.tilt * (1.0 - 0.22 * loose);
+        out.normal = out.normal * (1.0 - 0.85 * smoothed) + st.tilt * (1.0 - 0.22 * loose) * select(1.0, mix(0.35, 1.0, sandy), pale > 0.0);
         out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
         var in_sand = out;
@@ -330,7 +330,14 @@ fn ground_surface_at(
                 in_sand.normal = mix(in_sand.normal, st.tilt + 0.35 * in_sand.normal, st.boot);
                 in_sand.colour = mix(in_sand.colour, ground_bed, 0.25 * st.boot);
             }
-            in_sand.colour *= 1.0 - select(0.30, 0.32, sand) * hollow + select(0.05, 0.29, sand) * st.rim + 0.34 * wall_light;
+            in_sand.colour *= 1.0 - select(0.12, 0.32, sand) * hollow + select(0.22, 0.29, sand) * st.rim + 0.34 * wall_light;
+            if !sand {
+                // The walls of the hollow see less of the sky than its floor,
+                // so a print keeps its shape in the shade.
+                let deep_by = -st.dz;
+                let on_wall = smoothstep(0.001, 0.007, deep_by) * (1.0 - smoothstep(0.013, 0.023, deep_by));
+                in_sand.colour *= 1.0 - 0.45 * on_wall;
+            }
             in_sand.occlusion *= 1.0 - 0.19 * hollow;
             in_sand.roughness = mix(in_sand.roughness, 0.84, st.boot);
         }
@@ -339,9 +346,9 @@ fn ground_surface_at(
             if pale > 0.0 {
                 // The dust is a little greyer than the clay, and its edge
                 // breaks up with the clay's grain.
-                let dusty = st.press * smoothstep(0.2, 0.7, grit)
-                    * smoothstep(0.1, 0.55, st.press - 0.45 * ground_value_noise(game / 0.022));
-                out.colour *= vec3<f32>(1.0) + pale * dusty * vec3<f32>(0.9, 1.0, 1.35);
+                let dusty = st.press * smoothstep(0.12, 0.65, grit)
+                    * smoothstep(0.0, 0.85, st.press - 0.35 * ground_value_noise(game / 0.022));
+                out.colour *= vec3<f32>(1.0) + pale * dusty * vec3<f32>(0.85, 1.0, 1.6);
             } else {
                 out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
                 out.occlusion *= 1.0 - 0.72 * hollow;
