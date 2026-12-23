@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 95] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1438,6 +1438,7 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("display.volumetrics", "low"),
     ("display.volumetrics_strength", "1.00"),
     ("display.soft_particles", "true"),
+    ("display.heat_haze", "true"),
     ("display.rt_direct", "off"),
     ("display.rt_gi", "false"),
     ("display.rt_gi_strength", "1.00"),
@@ -1893,6 +1894,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             GRASS_DENSITY,
             ANISOTROPY,
             CLOTH,
+            "display.heat_haze",
         ],
         "options_graphics_lighting" => &[
             "display.tonemap",
@@ -2988,6 +2990,7 @@ impl Settings {
                 VOLUMETRICS_RANGE.1,
             ),
             soft_particles: bool_or("display.soft_particles", true),
+            heat_haze: bool_or("display.heat_haze", true),
             rt_direct: crate::render_options::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
             rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),

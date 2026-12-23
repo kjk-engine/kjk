@@ -196,6 +196,8 @@ pub struct VisualSettings {
     pub volumetrics_quality: VolumetricsQuality,
     pub volumetrics_strength: f32,
     pub soft_particles: bool,
+    /// Whether hot air may bend the picture (`game_heat`).
+    pub heat_haze: bool,
     pub rt_direct: RtDirectMode,
     pub rt_gi: bool,
     pub rt_gi_strength: f32,
@@ -222,6 +224,7 @@ impl VisualSettings {
             volumetrics_quality: VolumetricsQuality::Low,
             volumetrics_strength: 1.0,
             soft_particles: true,
+            heat_haze: true,
             rt_direct: RtDirectMode::Off,
             rt_gi: false,
             rt_gi_strength: 1.0,

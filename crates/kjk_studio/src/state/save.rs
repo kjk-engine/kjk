@@ -290,6 +290,7 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     state.write_drafts()?;
     crate::sky::save(state)?;
     crate::far_haze::save(state)?;
+    crate::heat::save(state)?;
     state.rules_unsaved = false;
     crate::recover::clear(state);
     state.say(format!(

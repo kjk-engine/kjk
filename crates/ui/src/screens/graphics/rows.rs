@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 15] = [
+pub(super) const QUALITY: [Row; 16] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -197,6 +197,12 @@ pub(super) const QUALITY: [Row; 15] = [
         strings::CLOTH,
         strings::CLOTH_HELP,
         Kind::Step(Values::Choice(CLOTH, "medium")),
+    ),
+    row(
+        "display.heat_haze",
+        strings::HEAT_HAZE,
+        strings::HEAT_HAZE_HELP,
+        Kind::Toggle(true),
     ),
 ];
 
@@ -637,9 +643,10 @@ pub(super) fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             set_or(vm, "display.pbr", true),
             strings::NEEDS_PBR_ON,
         )),
-        ("display.ssr" | "display.contact_shadows" | "display.volumetrics", _) => {
-            needs(screen_space, strings::NEEDS_SCREEN_SPACE)
-        }
+        (
+            "display.ssr" | "display.contact_shadows" | "display.volumetrics" | "display.heat_haze",
+            _,
+        ) => needs(screen_space, strings::NEEDS_SCREEN_SPACE),
         ("display.ssr_strength", _) => needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(needs(
             !turned_off(vm, "display.ssr", true),
             strings::NEEDS_SSR_ON,

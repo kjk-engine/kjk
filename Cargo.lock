@@ -4168,6 +4168,7 @@ dependencies = [
  "game",
  "game_render",
  "half",
+ "toml_edit",
  "vfs",
 ]
 
