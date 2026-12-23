@@ -55,8 +55,6 @@ const RULE_KEYS: [&str; 11] = [
 const APPLIES: [&str; 6] = ["spell", "feat", "skill", "baseitem", "class", "kind"];
 
 fn main() {
-    // The folder that is built now. `env!` names the folder that this script
-    // was compiled in, and a build cache copied from there keeps the script.
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
     let root = Path::new(&manifest).join("../../data/rules");
     println!("cargo:rerun-if-changed={}", root.display());

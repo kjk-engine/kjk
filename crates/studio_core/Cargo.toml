@@ -10,16 +10,13 @@ description = "kjk Studio core editing data, mod-folder project lifecycle, comma
 [dependencies]
 agent_guard.workspace = true
 asset_odyssey.workspace = true
-blake3.workspace = true
 collision.workspace = true
 collision_odyssey.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 level_data.workspace = true
-map_build.workspace = true
 record.workspace = true
 script_ncs.workspace = true
-serde.workspace = true
 store.workspace = true
 vfs.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
