@@ -622,11 +622,12 @@ fn crossing_without_a_word(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
         let last = host.tick() + 2;
         [(HOME, EPOCH, false), (OTHER, 2, arrives)].map(|(cell, epoch, has_body)| {
             host.parts(cell, epoch, last, &standing(cell, last, has_body));
-            for _ in 0..5 {
+            // One frame takes the state, the next one starts the prediction from
+            // it, and the one after that takes the prediction.
+            for _ in 0..4 {
                 host.exchange();
+                host.client.wait_for_threads(host.now);
             }
-            // A thread that ends after the last frame shows its state in the next.
-            host.client.wait_for_threads(host.now);
             host.exchange();
             let newest = host.client.authority();
             let has_body = newest.is_some_and(|newest| newest.body(Seat(0)).is_some());

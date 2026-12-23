@@ -2255,14 +2255,18 @@ impl Client {
     }
 
     /// The probes' way to have the work of the threads done before the next
-    /// frame, on a computer of any speed.
+    /// frame, on a computer of any speed. A rewind under way counts too.
     #[cfg(feature = "probes")]
     pub fn wait_for_threads(&mut self, now: NetTime) {
         while let Some(signal) = self.prepare_frame(now) {
             signal.wait();
         }
-        let set = self.session().and_then(Session::cells);
-        for signal in set.into_iter().flat_map(CellSet::pending) {
+        let State::Connected(session) = &mut self.state else {
+            return;
+        };
+        let rewind = session.rebaser.pending();
+        let cells = session.cells().into_iter().flat_map(CellSet::pending);
+        for signal in rewind.into_iter().chain(cells) {
             signal.wait();
         }
     }
