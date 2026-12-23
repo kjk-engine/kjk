@@ -60,6 +60,7 @@ use crate::universe_traveller::Traveller;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
 use crate::world::falls::Lost;
+use crate::world::modes::is_switch_blocked;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
 use crate::world::state::Underway;
@@ -1311,8 +1312,12 @@ impl Universe {
             }
             collect_everybody_in(cell, to_root, &mut entities);
         }
+        let switches = self.campaign.pending_mode_switch.is_some()
+            || (universe_actions.iter()).any(|(_, act)| matches!(act, Action::SetModMode { .. }));
+        let mut blocks = |cell: &mut CellWorld| is_switch_blocked(cell.peek());
         let mut party = PartyFacts {
             several_cells: true,
+            mode_switch_waits: switches && self.cells.values_mut().any(&mut blocks),
             seat_cells: self.index.seats.clone(),
             commands: input.iter().map(|(seat, _)| seat).collect(),
             any_in_combat,

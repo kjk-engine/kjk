@@ -13,6 +13,7 @@ mod host;
 mod ids;
 mod interest;
 mod loading;
+mod modes;
 mod origins;
 mod places;
 mod scripts;

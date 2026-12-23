@@ -206,7 +206,7 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
-mod modes;
+pub(crate) mod modes;
 mod movement;
 mod rewind;
 pub use rewind::RewindPoint;

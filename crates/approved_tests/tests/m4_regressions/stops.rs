@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// An area whose people can say a line that has two answers.
-fn talking() -> Level {
+pub fn talking() -> Level {
     let mut greets = line("vo_hello", 1);
     greets.links = vec![link(0), link(1)];
     let talk = dialogue(vec![greets], vec![line("vo_yes", 2), line("vo_no", 3)]);
@@ -29,7 +29,7 @@ fn talking() -> Level {
 }
 
 /// Lets `speaker` start its conversation with `player` in the next tick.
-fn speak(universe: &mut Universe, cell: CellId, speaker: SimId, player: SimId) {
+pub fn speak(universe: &mut Universe, cell: CellId, speaker: SimId, player: SimId) {
     universe.with_cell_script_state_mut(cell, |state| {
         state.talk.asked.push(Start {
             owner: ObjectId(speaker.0),

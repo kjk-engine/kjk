@@ -259,6 +259,9 @@ pub struct PartyFacts {
     pub any_in_combat: bool,
     /// True if universe Step 1 decided the world is paused/frozen this tick (`B1`).
     pub universe_paused: bool,
+    /// A switch of the combat mode is asked for or waits, and one of the cells
+    /// blocks it, for example with a conversation. It waits in every cell then.
+    pub mode_switch_waits: bool,
 }
 
 /// The [`PartyFacts`] of a tick, as one cell sees them. All cells share them.
