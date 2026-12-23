@@ -11,6 +11,9 @@ hull = [
     { at = [-31.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
 ]
 hull_points = 60000
+sensors_m = 8000.0
+# A station is easy to find.
+signature = 3.0
 
 # A dock port at the end of each arm. The floor inside is 1 m under the middle of
 # the station.

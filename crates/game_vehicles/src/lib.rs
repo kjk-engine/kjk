@@ -3,6 +3,7 @@
 //! - [`looks`] gives every craft the model of its record. A craft without a
 //!   model, or with one that the game does not have, is drawn as the boxes of
 //!   its hull.
+//! - [`moving`] turns the wheels of vehicles and moves the legs of walkers.
 //! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
 //!   and asks for the sounds of both.
 //! - [`riders`] puts each character in a seat where the seat is drawn.
@@ -10,13 +11,16 @@
 //!   speed and the hull to the character who steers, and marks where the guns
 //!   point and where the other vehicles are. It also writes the `core.vehicle.*`
 //!   values for the layouts of screens and for mods.
+//! - [`hud_parts`] has the lines about the power and the parts of the own vehicle.
 //!
 //! What the keys do in a seat and where the camera stands is in
 //! `kjk_game::vehicle_use`. This crate only draws.
 
 pub mod boxes;
 mod hud;
+mod hud_parts;
 mod looks;
+mod moving;
 mod riders;
 mod shots;
 
@@ -37,6 +41,7 @@ impl<H> Default for VehiclesPlugin<H> {
 impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
     fn build(&self, app: &mut App) {
         teardown::add(app, teardown::Step::Fights, hud::uninstall);
+        teardown::add(app, teardown::Step::PlayEffects, looks::uninstall);
         app.init_resource::<looks::Looks>()
             .init_resource::<shots::Shots>()
             .add_systems(

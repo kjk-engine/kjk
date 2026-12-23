@@ -1,0 +1,48 @@
+# How the ship flies.
+schema = 1
+
+[[records]]
+record = "{{ID}}:handling/my_ship_space"
+[records.fields]
+# `space` is the model for ships in space.
+model = "space"
+top_speed_m_s = 220.0
+# The speed while the boost key is held.
+boost_speed_m_s = 380.0
+reverse_speed_m_s = 40.0
+strafe_speed_m_s = 60.0
+# How much faster and slower the ship gets each second.
+accel_m_s2 = 60.0
+brake_m_s2 = 60.0
+strafe_accel_m_s2 = 40.0
+# How far the ship turns in a second.
+pitch_deg_s = 90.0
+yaw_deg_s = 60.0
+roll_deg_s = 140.0
+# How fast the ship begins to turn.
+turn_response_hz = 4.0
+# The computer of the ship stops every drift that the pilot does not ask for.
+assist = "velocity"
+
+[[records]]
+record = "{{ID}}:handling/my_ship_air"
+[records.fields]
+# `atmosphere` is the model for ships in the air of a planet.
+model = "atmosphere"
+top_speed_m_s = 110.0
+boost_speed_m_s = 180.0
+reverse_speed_m_s = 15.0
+strafe_speed_m_s = 20.0
+climb_speed_m_s = 18.0
+# Under this speed the wings carry nothing, and the repulsors hold the ship.
+stall_speed_m_s = 40.0
+accel_m_s2 = 40.0
+brake_m_s2 = 35.0
+coast_m_s2 = 15.0
+strafe_accel_m_s2 = 25.0
+repulsor_m_s2 = 45.0
+most_lift_g = 5.0
+pitch_deg_s = 80.0
+yaw_deg_s = 50.0
+roll_deg_s = 120.0
+turn_response_hz = 4.0

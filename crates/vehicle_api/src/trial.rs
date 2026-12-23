@@ -2,11 +2,11 @@
 //! into empty space, and measures how it handles. `kjk mod drive` prints the
 //! result.
 
-use sim_core::math::{Vec3, dot, sub};
+use sim_core::math::{Vec3, dot, fmax_f64, sub};
 use sim_core::{CraftPos, DetQuat, Medium, PartInstanceId};
 use sim_world::craft::{ControlFrame, CraftBody, CraftStats, RigidState, vehicle_buttons};
 
-use crate::{HandlingStep, Surroundings, Touch, Tuning, VehicleCatalog, VehicleDef};
+use crate::{HandlingStep, PathDef, Surroundings, Touch, Tuning, VehicleCatalog, VehicleDef};
 
 /// The largest value of [`ControlFrame::translate`].
 const FULL_TRANSLATE: i8 = 127;
@@ -21,6 +21,15 @@ const LONGEST_MS: u32 = 120_000;
 const TURNS_IN_MS: u32 = 2_000;
 /// How far apart two looks at the speed are.
 const LOOKS_MS: u32 = 1_000;
+
+/// How long the speed is measured once it stays the same. A walker is faster and
+/// slower within each step, so its speed at one moment says little.
+const MEASURES_MS: u32 = 10_000;
+
+/// How often a vehicle is stopped for the mean of its ways.
+const TRIES: u32 = 8;
+/// How long it goes on between two tries. It is a multiple of every tick.
+const BETWEEN_TRIES_MS: u32 = 96;
 
 /// A vehicle that gets faster or slower by less than this in a second has
 /// reached its speed, in metres per second.
@@ -116,6 +125,7 @@ fn controls(throttle: i8, turn: [i16; 3], buttons: u16) -> ControlFrame {
 struct Course<'a> {
     vehicle: &'a VehicleDef,
     tuning: &'a Tuning,
+    path: Option<&'a PathDef>,
     stats: CraftStats,
     medium: Medium,
     gravity: Vec3,
@@ -134,6 +144,7 @@ impl Course<'_> {
             msec: self.msec,
             numbers: &self.tuning.numbers,
             vehicle: self.vehicle,
+            path: self.path,
             stats: &self.stats,
             medium: self.medium,
             gravity: self.gravity,
@@ -157,18 +168,30 @@ impl Course<'_> {
         self.craft.body.pos.metres_f32()
     }
 
-    /// Holds `control` until the speed stays the same for a second.
+    /// The mean speed with `control` over `msec` milliseconds.
+    fn mean(&mut self, control: ControlFrame, msec: u32) -> f32 {
+        let (mut metres, mut spent) = (0.0_f64, 0.0_f64);
+        for _ in 0..msec.div_ceil(self.msec) {
+            self.step(control);
+            let seconds = f64::from(self.msec) / 1_000.0;
+            metres += f64::from(self.speed()) * seconds;
+            spent += seconds;
+        }
+        (metres / fmax_f64(spent, 0.001)) as f32
+    }
+
+    /// Holds `control` until the mean speed stays the same from one second to the
+    /// next. The answer is that speed.
     fn steady(&mut self, control: ControlFrame) -> f32 {
-        let mut before = self.speed();
+        let mut before = self.mean(control, LOOKS_MS);
         for _ in 0..LONGEST_MS / LOOKS_MS {
-            self.run(control, LOOKS_MS);
-            let now = self.speed();
+            let now = self.mean(control, LOOKS_MS);
             if (now - before).abs() < STEADY_M_S {
                 break;
             }
             before = now;
         }
-        self.speed()
+        self.mean(control, MEASURES_MS)
     }
 
     /// How long it takes to reach `speed` with `control`.
@@ -181,8 +204,21 @@ impl Course<'_> {
         spent as f32 / 1_000.0
     }
 
-    /// How the vehicle stops with `control`.
-    fn stop(mut self, control: ControlFrame) -> Option<Stop> {
+    /// How the vehicle stops with `control` when it goes with `full` before that. It
+    /// is the mean of several tries, because a walker ends its step first and thus
+    /// stops sooner or later.
+    fn stop(mut self, full: ControlFrame, control: ControlFrame) -> Option<Stop> {
+        let (mut seconds, mut metres) = (0.0, 0.0);
+        for _ in 0..TRIES {
+            let stop = self.clone().stop_now(control)?;
+            seconds += stop.seconds / TRIES as f32;
+            metres += stop.metres / TRIES as f32;
+            self.run(full, BETWEEN_TRIES_MS);
+        }
+        Some(Stop { seconds, metres })
+    }
+
+    fn stop_now(mut self, control: ControlFrame) -> Option<Stop> {
         let from = self.place();
         let mut spent = 0;
         while self.speed() > STANDS_M_S {
@@ -240,6 +276,7 @@ pub fn trial(
     let mut still = Course {
         vehicle,
         tuning,
+        path: catalog.path(vehicle),
         stats: craft.stats?,
         medium,
         gravity: [0.0, 0.0, if floats { -gravity } else { 0.0 }],
@@ -257,20 +294,26 @@ pub fn trial(
     let boost_speed = (still.stats.boost_speed > 0.0)
         .then(|| (fast.clone()).steady(controls(1, AHEAD, vehicle_buttons::BOOST)));
     let mut circling = fast.clone();
-    let turned = circling.turning(controls(1, LEFT, 0));
+    let left = controls(1, LEFT, 0);
+    // A vehicle on a path turns with the path and not with its pilot.
+    let turned = if still.path.is_some() {
+        0.0
+    } else {
+        circling.turning(left)
+    };
     let around = turned * std::f32::consts::PI / 180.0;
     Some(Trial {
         height_m: floats.then(|| still.place()[2]),
         top_speed,
         nearly_top_s: still.clone().seconds_to(full, top_speed * NEARLY),
         boost_speed,
-        brakes: (fast.clone()).stop(controls(0, AHEAD, vehicle_buttons::BRAKE)),
-        coasts: fast.clone().stop(loose),
+        brakes: (fast.clone()).stop(full, controls(0, AHEAD, vehicle_buttons::BRAKE)),
+        coasts: fast.clone().stop(full, loose),
         turns: std::array::from_fn(|axis| {
             let turn = std::array::from_fn(|other| i16::from(other == axis));
             still.clone().turning(controls(0, turn, 0))
         }),
         turns_at_speed: turned,
-        circle_m: (around > 0.0).then(|| 2.0 * circling.speed() / around),
+        circle_m: (around > 0.0).then(|| 2.0 * circling.mean(left, MEASURES_MS) / around),
     })
 }

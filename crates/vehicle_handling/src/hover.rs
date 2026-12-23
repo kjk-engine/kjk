@@ -5,11 +5,12 @@
 //! ground does. The pilot steers it by its speed along the ground and by how
 //! fast it turns.
 
-use sim_core::math::{Vec3, add, cross, dot, fmax, fmin, scale, sub};
-use sim_core::{DetQuat, Medium};
+use sim_core::Medium;
+use sim_core::math::{add, cross, dot, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, vehicle_buttons};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
+use crate::ground::{lean, under};
 use crate::slide::slide;
 use crate::{FULL_ROTATE, FULL_TRANSLATE, RADIANS, across, toward, unit};
 
@@ -38,17 +39,6 @@ mod key {
     pub const JUMP_SPEED: usize = 16;
     pub const COUNT: usize = 17;
 }
-
-/// How far down the rays look, as a multiple of the height.
-const REACH: f32 = 2.5;
-
-/// How far above the vehicle's lowest place the rays start, as a multiple of the
-/// height. A step in the ground can be higher than the vehicle's belly.
-const HEADROOM: f32 = 1.0;
-
-/// How far out the four rays are, as a share of the hull's half length and half
-/// width.
-const CORNER: f32 = 0.8;
 
 /// The strongest push of the spring, in metres per second squared.
 const MOST_LIFT: f32 = 80.0;
@@ -164,88 +154,6 @@ impl Hover {
     ];
 }
 
-/// The ground under a vehicle.
-struct Under {
-    /// How far the vehicle's middle is above it.
-    height: f32,
-    normal: Vec3,
-}
-
-/// Looks for the ground with four rays along `down`.
-fn under(craft: &CraftBody, step: &HandlingStep<'_>, down: Vec3) -> Option<Under> {
-    let height = step.numbers[key::HEIGHT];
-    let (low, high) = step.vehicle.bounds;
-    let middle = craft.body.pos.metres_f32();
-    let corner = |x: f32, y: f32| {
-        let at = craft.body.rot.turn_f32([x * CORNER, y * CORNER, 0.0]);
-        let place = add(middle, at);
-        let from = sub(place, scale(down, height * HEADROOM));
-        let long = height * (HEADROOM + REACH);
-        let touch = (step.around).ray(from, add(from, scale(down, long)))?;
-        if touch.inside {
-            return None;
-        }
-        let met = add(from, scale(down, long * touch.fraction));
-        Some((met, touch.normal))
-    };
-    let hits = [
-        corner(high[0], high[1]),
-        corner(high[0], low[1]),
-        corner(low[0], high[1]),
-        corner(low[0], low[1]),
-    ];
-    let mut found = 0.0_f32;
-    let (mut place, mut normals) = ([0.0; 3], [0.0; 3]);
-    for (met, normal) in hits.iter().flatten() {
-        found += 1.0;
-        place = add(place, *met);
-        normals = add(normals, *normal);
-    }
-    if found == 0.0 {
-        return None;
-    }
-    let up = scale(down, -1.0);
-    let place = scale(place, 1.0 / found);
-    // The ground's slope is that of the four places. A flight of stairs is a
-    // slope for a vehicle, though each of its steps is level.
-    let slope = match hits {
-        [Some(a), Some(b), Some(c), Some(d)] => {
-            // From the right rear to the left front, and from the left rear to
-            // the right front.
-            let (one, other) = (sub(a.0, d.0), sub(b.0, c.0));
-            unit(cross(other, one))
-        }
-        _ => unit(normals),
-    };
-    let normal = slope.filter(|normal| dot(*normal, up) > 0.3).unwrap_or(up);
-    Some(Under {
-        height: dot(sub(middle, place), up),
-        normal,
-    })
-}
-
-/// The rotation `rot`, leaned by the share `part` of the way to where its top
-/// looks along `up`.
-fn lean(rot: DetQuat, up: Vec3, part: f32) -> DetQuat {
-    let top = rot.turn_f32([0.0, 0.0, 1.0]);
-    let (axis, cos) = (cross(top, up), dot(top, up));
-    if dot(axis, axis) < 1e-12 {
-        return rot;
-    }
-    // Half of the turn from `top` to `up` as a quaternion that is not yet of
-    // length 1, mixed with no turn at all.
-    let whole = [axis[0], axis[1], axis[2], 1.0 + cos].map(f64::from);
-    let part = f64::from(part);
-    let long = whole.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let turn = DetQuat::nearest([
-        whole[0] / long * part,
-        whole[1] / long * part,
-        whole[2] / long * part,
-        whole[3] / long * part + 1.0 - part,
-    ]);
-    turn.after(rot)
-}
-
 impl HandlingModel for Hover {
     fn id(&self) -> &'static str {
         "hover"
@@ -256,14 +164,7 @@ impl HandlingModel for Hover {
     }
 
     fn check(&self, numbers: &[f32]) -> Result<(), (&'static str, String)> {
-        let (top, boost) = (numbers[key::TOP_SPEED], numbers[key::BOOST_SPEED]);
-        if boost > 0.0 && boost < top {
-            return Err((
-                "boost_speed_m_s",
-                format!("it is {boost}, which is slower than the top speed of {top}"),
-            ));
-        }
-        Ok(())
+        crate::boost_is_faster(numbers[key::TOP_SPEED], numbers[key::BOOST_SPEED])
     }
 
     fn stats(&self, numbers: &[f32], vehicle: &VehicleDef) -> CraftStats {
@@ -292,6 +193,10 @@ impl HandlingModel for Hover {
         true
     }
 
+    fn rest_height(&self, numbers: &[f32], _vehicle: &VehicleDef) -> Option<f32> {
+        numbers.get(key::HEIGHT).copied()
+    }
+
     fn step(&self, craft: &mut CraftBody, step: &HandlingStep<'_>) {
         let (n, stats, dt) = (step.numbers, step.stats, step.seconds());
         let control = craft.control;
@@ -307,7 +212,7 @@ impl HandlingModel for Hover {
         body.spin = [0.0, 0.0, body.spin[2] + (wanted - body.spin[2]) * quick];
         body.rot = body.rot.turned(body.spin.map(f64::from), f64::from(dt));
 
-        let ground = under(craft, step, down);
+        let ground = under(craft, step, down, n[key::HEIGHT]);
         let body = &mut craft.body;
         let normal = ground.as_ref().map_or(up, |ground| ground.normal);
         body.rot = lean(body.rot, normal, fmin(n[key::TILT_RESPONSE] * dt, 1.0));

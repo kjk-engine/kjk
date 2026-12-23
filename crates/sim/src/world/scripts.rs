@@ -79,6 +79,7 @@ use seats::*;
 mod perceiving;
 pub(crate) use perceiving::*;
 mod apply;
+mod own_character;
 pub(super) use apply::*;
 
 /// How often objects' heartbeats run (ms).
@@ -598,11 +599,11 @@ pub(super) fn scripts(
         (Res<super::InCombat>, Res<super::party::Embattled>),
         ResMut<super::party::Leaving>,
     ),
-    (mut talking, mut holding, mut progressed, personas, mut tabled): (
+    (mut talking, mut holding, mut progressed, mut personas, mut tabled): (
         ResMut<super::Talking>,
         ResMut<super::Holding>,
         ResMut<super::Progressed>,
-        Res<super::Personas>,
+        ResMut<super::Personas>,
         ResMut<super::Tabled>,
     ),
     (spells, held, mut states_ended, mut move_meter, struck): (
@@ -1428,6 +1429,19 @@ pub(super) fn scripts(
     let cheating = (inputs.0.actions().iter())
         .any(|(_, action)| matches!(action, Action::Arena(_) | Action::Cheat(_)));
     let mut arena_edits = false;
+    let makes = |(_, action): &(_, Action)| matches!(action, Action::MakeCharacter(_));
+    if !fight.0 && inputs.0.actions().iter().any(makes) {
+        let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
+        arena_edits = own_character::made(
+            library,
+            &view,
+            state,
+            &mut personas,
+            (&inputs.0, is_tsl),
+            &seats,
+            &mut out,
+        );
+    }
     if rules.is_some() || cheating {
         let bodies: Vec<super::arena::SeatBody> = seats
             .iter()
@@ -1436,7 +1450,7 @@ pub(super) fn scripts(
         let cheats = &mut cheats.0;
         super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
         let orders = (&inputs.0, used.0.as_slice());
-        arena_edits = super::arena::orders(
+        arena_edits |= super::arena::orders(
             library,
             &view,
             state,

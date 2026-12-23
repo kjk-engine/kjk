@@ -4,20 +4,22 @@ record = "kjk.vehicles:vehicle/courier"
 [fields]
 name = "Courier"
 mass_kg = 24000
+max_mass_kg = 27000
 hull = [
     { at = [0.0, 0.0, 0.0], half = [9.0, 3.0, 2.0] },
     { at = [-4.0, 5.5, 0.0], half = [3.5, 2.5, 0.8] },
     { at = [-4.0, -5.5, 0.0], half = [3.5, 2.5, 0.8] },
 ]
-tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+tuning = { air = "kjk.vehicles:handling/courier_air", vacuum = "kjk.vehicles:handling/courier_space" }
 hull_points = 1800
+sensors_m = 8000.0
 
 # The floor inside of the ship is 1 m under its middle.
 [fields.seats.pilot]
 order = 0
 kind = "pilot"
 at = [6.5, 0.6, -0.4]
-channels = ["flight", "weapon.0"]
+channels = ["flight", "weapon.0", "weapon.1"]
 camera = "chase"
 exits = [[5.4, 0.6, -1.0], [5.4, -0.6, -1.0]]
 
@@ -25,7 +27,7 @@ exits = [[5.4, 0.6, -1.0], [5.4, -0.6, -1.0]]
 order = 1
 kind = "copilot"
 at = [6.5, -0.6, -0.4]
-channels = ["flight", "systems"]
+channels = ["flight", "power", "systems"]
 camera = "chase"
 exits = [[5.4, -0.6, -1.0], [5.4, 0.6, -1.0]]
 
@@ -54,6 +56,77 @@ size = 2
 at = [7.5, -2.4, -1.2]
 half = [1.2, 0.3, 0.3]
 
+# The shield generator is in the rear half of the hull.
+[fields.hardpoints.shield]
+order = 3
+kinds = ["shield"]
+size = 2
+at = [-5.0, 0.0, 0.0]
+half = [1.0, 0.8, 0.8]
+
+# The missile launcher under the hull. The button of the other attack fires it.
+[fields.hardpoints.launcher]
+order = 4
+kinds = ["weapon"]
+size = 2
+at = [4.0, 0.0, -2.2]
+half = [1.0, 0.5, 0.3]
+group = 1
+
+# The reactor in the middle of the ship makes the power for all other parts.
+[fields.hardpoints.reactor]
+order = 5
+kinds = ["reactor"]
+size = 2
+at = [-1.5, 0.0, -0.6]
+half = [0.8, 0.8, 0.6]
+required = true
+
+[fields.hardpoints.engine_left]
+order = 6
+kinds = ["engine"]
+size = 2
+at = [-7.8, 1.5, 0.0]
+half = [1.2, 0.7, 0.7]
+required = true
+
+[fields.hardpoints.engine_right]
+order = 7
+kinds = ["engine"]
+size = 2
+at = [-7.8, -1.5, 0.0]
+half = [1.2, 0.7, 0.7]
+required = true
+
+[fields.hardpoints.booster]
+order = 8
+kinds = ["booster"]
+size = 2
+at = [-9.0, 0.0, 0.8]
+half = [0.5, 0.4, 0.4]
+
+# Two places for equipment, such as a chaff launcher or a sensor cloak.
+[fields.hardpoints.utility_1]
+order = 9
+kinds = ["utility"]
+size = 1
+at = [-3.0, 0.0, 2.0]
+half = [0.5, 0.4, 0.3]
+
+[fields.hardpoints.utility_2]
+order = 10
+kinds = ["utility"]
+size = 1
+at = [-3.0, 0.0, -2.0]
+half = [0.5, 0.4, 0.3]
+
 [fields.loadout]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+booster = "kjk.vehicles:part/afterburner"
+utility_1 = "kjk.vehicles:part/chaff_launcher"
+launcher = "kjk.vehicles:part/missile_launcher"
 gun_left = "kjk.vehicles:part/light_laser_cannon"
 gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"

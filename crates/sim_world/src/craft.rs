@@ -19,12 +19,20 @@ pub const MAX_SEATS: usize = 64;
 /// How many parts a craft has fitted at most.
 pub const MAX_PARTS: usize = 128;
 
+/// The most pips of power that the engines, the shields, the weapons or the systems
+/// of a craft can have.
+pub const MOST_PIPS: u8 = 8;
+
 /// How many bytes a handling model has for itself on each craft.
 pub const MODEL_BYTES: usize = 64;
 
 /// How many shots of crafts fly in one cell at most. A gun that would fire one
 /// more waits.
 pub const MAX_SHOTS: usize = 4_096;
+
+/// How many guided missiles fly in one cell at most. A launcher that would fire
+/// one more waits.
+pub const MAX_MISSILES: usize = 128;
 
 /// How many crafts one cell has at most. A snapshot with more is damaged.
 pub const MAX_CRAFTS: usize = 4_096;
@@ -78,6 +86,26 @@ impl RigidState {
     pub fn point(&self, at: [f32; 3]) -> [f64; 3] {
         let (middle, turned) = (self.pos.metres(), self.rot.turn(at.map(f64::from)));
         std::array::from_fn(|axis| middle[axis] + turned[axis])
+    }
+
+    /// Whether the body has a place in the frame that `way` leads to.
+    pub fn reaches(&self, way: RigidXform) -> bool {
+        way.apply_craft(self.pos).is_some()
+    }
+
+    /// The body on its way to where it is as `to`. A `share` of 0 is this one and
+    /// one of 1 is `to`. The speeds are those of `to`, because a body gets its new
+    /// speed before it moves.
+    pub fn between(&self, to: &Self, share: f64) -> Self {
+        if share >= 1.0 {
+            return *to;
+        }
+        let way = to.pos.minus(self.pos).map(|part| f64::from(part) * share);
+        Self {
+            pos: self.pos.past(way).unwrap_or(self.pos),
+            rot: self.rot.towards(to.rot, share),
+            ..*to
+        }
     }
 
     /// The body `local`, which is seen from this one, as the frame of this one
@@ -288,7 +316,7 @@ impl CraftBody {
 
     /// Whether the craft has a place in the frame that `way` leads to.
     pub fn reaches(&self, way: RigidXform) -> bool {
-        way.apply_craft(self.body.pos).is_some()
+        self.body.reaches(way)
     }
 
     fn encode(&self, out: &mut Writer) {
@@ -324,18 +352,67 @@ pub mod triggers {
     pub const FIRST: u8 = 1 << 0;
     /// The second group of guns of the seat.
     pub const SECOND: u8 = 1 << 1;
+    /// How many groups of guns a seat has a button for.
+    pub const GROUPS: usize = 2;
+    /// The engines, the shields, the weapons and the systems get power before the
+    /// others, or no longer do. Each is set only in the tick in which its key went
+    /// down.
+    pub const POWER: [u8; 4] = [1 << 3, 1 << 4, 1 << 5, 1 << 6];
+    /// The seat wants to lock its missiles on another target. It is set only in
+    /// the tick in which the key went down.
+    pub const NEXT: u8 = 1 << 7;
+}
+
+/// Whether a player plays the character in a seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Presence {
+    /// No player has played it since it sat down.
+    #[default]
+    Never,
+    Here,
+    /// The player lost the connection so many milliseconds ago.
+    Away(u32),
+}
+
+impl Presence {
+    fn encode(self, out: &mut Writer) {
+        out.u32(match self {
+            Self::Never => 0,
+            Self::Here => 1,
+            Self::Away(for_ms) => for_ms.saturating_add(2),
+        });
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(match input.u32()? {
+            0 => Self::Never,
+            1 => Self::Here,
+            more => Self::Away(more - 2),
+        })
+    }
 }
 
 /// One seat of a vehicle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SeatState {
     pub occupant: Option<SimId>,
-    /// Where a turret seat aims, pitch and yaw. A full turn has 65,536 steps.
+    /// Where the turrets of the seat point, up and to the left from the front of the
+    /// vehicle. A full turn has 65,536 steps.
     pub aim: [i16; 2],
     /// Which of its guns the seat fires now, as bits of [`triggers`].
     pub fires: u8,
+    /// The craft that the missiles of the seat are being locked on.
+    pub lock: Option<SimId>,
+    /// For how long that has been going on. The record of the missile says how
+    /// long it takes.
+    pub lock_ms: u16,
     /// How long an animation of entering or leaving still takes.
     pub busy_ms: u16,
+    /// The craft that the AI gunner of the seat fires at.
+    pub prey: Option<SimId>,
+    /// How far this gunner aims past it, to the left and up.
+    pub error: [i16; 2],
+    pub player: Presence,
 }
 
 /// The seats of a vehicle or of a riding creature, in the order of its record.
@@ -358,7 +435,14 @@ impl Seats {
                 out.u16(value as u16);
             }
             out.u8(seat.fires);
+            encode_id(seat.lock, out);
+            out.u16(seat.lock_ms);
             out.u16(seat.busy_ms);
+            encode_id(seat.prey, out);
+            for value in seat.error {
+                out.u16(value as u16);
+            }
+            seat.player.encode(out);
         }
     }
 
@@ -374,7 +458,12 @@ impl Seats {
                 occupant: decode_id(input)?,
                 aim: [input.u16()? as i16, input.u16()? as i16],
                 fires: input.u8()?,
+                lock: decode_id(input)?,
+                lock_ms: input.u16()?,
                 busy_ms: input.u16()?,
+                prey: decode_id(input)?,
+                error: [input.u16()? as i16, input.u16()? as i16],
+                player: Presence::decode(input)?,
             });
         }
         Ok(Self(seats))
@@ -446,10 +535,13 @@ pub struct FittedPart {
     pub integrity: u16,
     /// Its heat, in thousandths of what it can take.
     pub heat: u16,
-    /// How long until its effect or its gun is ready again.
+    /// How long until its effect or its gun is ready again. While an effect lasts,
+    /// the rest of its time is part of this number.
     pub wait_ms: u16,
     /// Whether it is switched on.
     pub on: bool,
+    /// It got too hot and does not work until it has cooled down.
+    pub hot: bool,
 }
 
 /// The parts of a craft and the state of its power, shields and hull.
@@ -457,14 +549,16 @@ pub struct FittedPart {
 pub struct CraftSystems {
     /// In the order of their hardpoints in the record.
     pub parts: Vec<FittedPart>,
-    /// How much power goes to the engines, the shields, the weapons and the
-    /// systems, from 0 to 8.
+    /// How much of the power goes to the engines, the shields, the weapons and the
+    /// systems, from 0 to [`MOST_PIPS`] each.
     pub pips: [u8; 4],
     /// The hull's points that are left.
     pub hull: i32,
     /// The points of each shield. A fighter has a front and a rear one, and a
     /// capital ship has four.
     pub shields: [i32; 4],
+    /// How long each shield still waits after a hit until it charges.
+    pub shield_wait_ms: [u16; 4],
 }
 
 impl CraftSystems {
@@ -477,13 +571,16 @@ impl CraftSystems {
             for value in [part.integrity, part.heat, part.wait_ms] {
                 out.u16(value);
             }
-            out.u8(u8::from(part.on));
+            out.u8(u8::from(part.on) | u8::from(part.hot) << 1);
         }
         for pips in self.pips {
             out.u8(pips);
         }
         for points in [self.hull].iter().chain(&self.shields) {
             out.u32(*points as u32);
+        }
+        for wait_ms in self.shield_wait_ms {
+            out.u16(wait_ms);
         }
     }
 
@@ -501,6 +598,11 @@ impl CraftSystems {
                 InternId::decode(input)?,
             );
             let (integrity, heat, wait_ms) = (input.u16()?, input.u16()?, input.u16()?);
+            let at = input.at();
+            let flags = input.u8()?;
+            if flags > 3 {
+                return Err(input.invalid("state of a part", at));
+            }
             parts.push(FittedPart {
                 instance,
                 hardpoint,
@@ -508,10 +610,15 @@ impl CraftSystems {
                 integrity,
                 heat,
                 wait_ms,
-                on: decode_flag(input)?,
+                on: flags & 1 != 0,
+                hot: flags & 2 != 0,
             });
         }
-        let pips = input.array()?;
+        let at = input.at();
+        let pips: [u8; 4] = input.array()?;
+        if pips.iter().any(|pips| *pips > MOST_PIPS) {
+            return Err(input.invalid("power of a craft", at));
+        }
         let hull = input.u32()? as i32;
         let shields = [input.u32()?, input.u32()?, input.u32()?, input.u32()?];
         Ok(Self {
@@ -519,6 +626,7 @@ impl CraftSystems {
             pips,
             hull,
             shields: shields.map(|points| points as i32),
+            shield_wait_ms: [input.u16()?, input.u16()?, input.u16()?, input.u16()?],
         })
     }
 }
@@ -599,6 +707,75 @@ impl CraftStats {
     }
 }
 
+/// The place of a craft in a squad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wing {
+    /// The craft that leads the squad. A player can steer it.
+    pub leader: SimId,
+    /// Which place of the formation the craft has. The leader has 0.
+    pub slot: u8,
+    /// The record of the formation.
+    pub formation: InternId,
+}
+
+impl Wing {
+    fn encode(&self, out: &mut Writer) {
+        out.u32(self.leader.0);
+        out.u8(self.slot);
+        self.formation.encode(out);
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            leader: SimId(input.u32()?),
+            slot: input.u8()?,
+            formation: InternId::decode(input)?,
+        })
+    }
+}
+
+/// What an AI pilot was told to do.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Order {
+    /// It attacks the enemies that it finds.
+    #[default]
+    Free,
+    /// It keeps its place in the squad and attacks nobody.
+    Follow,
+    /// It attacks this craft and nobody else.
+    Attack(SimId),
+    /// It goes to this place, stays there and attacks nobody.
+    Hold(CraftPos),
+}
+
+impl Order {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Free => out.u8(0),
+            Self::Follow => out.u8(1),
+            Self::Attack(craft) => {
+                out.u8(2);
+                out.u32(craft.0);
+            }
+            Self::Hold(place) => {
+                out.u8(3);
+                place.encode(out);
+            }
+        }
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Free,
+            1 => Self::Follow,
+            2 => Self::Attack(SimId(input.u32()?)),
+            3 => Self::Hold(CraftPos::decode(input)?),
+            _ => return Err(input.invalid("order of a pilot", at)),
+        })
+    }
+}
+
 /// An AI pilot of a craft. It flies the craft whenever no player steers it. The
 /// pilot can be a character in the pilot's seat, or somebody who is there only in
 /// name.
@@ -608,6 +785,13 @@ pub struct CraftPilot {
     pub skill: InternId,
     /// The faction that the craft fights for: a row of `repute.2da`.
     pub faction: u8,
+    /// The craft fights for the party of the players. Its faction does not matter
+    /// then.
+    pub party: bool,
+    /// It flies only until the player comes back who lost the connection.
+    pub stands_in: bool,
+    pub wing: Option<Wing>,
+    pub order: Order,
     /// The craft that it attacks.
     pub target: Option<SimId>,
     /// What it does now. The pilot's model gives the numbers their meaning.
@@ -642,6 +826,12 @@ impl CraftPilot {
     fn encode(&self, out: &mut Writer) {
         self.skill.encode(out);
         out.u8(self.faction);
+        let flags = [self.party, self.stands_in, self.wing.is_some()];
+        out.u8((flags.iter().enumerate()).fold(0, |all, (bit, is)| all | u8::from(*is) << bit));
+        if let Some(wing) = &self.wing {
+            wing.encode(out);
+        }
+        self.order.encode(out);
         encode_id(self.target, out);
         out.u8(self.mode);
         out.u64(self.until_ms);
@@ -658,6 +848,13 @@ impl CraftPilot {
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let (skill, faction) = (InternId::decode(input)?, input.u8()?);
+        let at = input.at();
+        let flags = input.u8()?;
+        if flags >= 1 << 3 {
+            return Err(input.invalid("flags of a pilot", at));
+        }
+        let wing = (flags & 1 << 2 != 0).then(|| Wing::decode(input));
+        let (wing, order) = (wing.transpose()?, Order::decode(input)?);
         let (target, mode) = (decode_id(input)?, input.u8()?);
         let (until_ms, seen_ms) = (input.u64()?, input.u64()?);
         let (place, at) = (CraftPos::decode(input)?, input.at());
@@ -669,6 +866,10 @@ impl CraftPilot {
         Ok(Self {
             skill,
             faction,
+            party: flags & 1 != 0,
+            stands_in: flags & 1 << 1 != 0,
+            wing,
+            order,
             target,
             mode,
             until_ms,
@@ -686,13 +887,54 @@ impl CraftPilot {
 /// again soon.
 impl Rebase for CraftPilot {
     fn rebase(&mut self, way: RigidXform) {
-        for place in [&mut self.place, &mut self.away] {
+        let held = match &mut self.order {
+            Order::Hold(place) => Some(place),
+            _ => None,
+        };
+        for place in [&mut self.place, &mut self.away].into_iter().chain(held) {
             if let Some(there) = way.apply_craft(*place) {
                 *place = there;
             }
         }
         way.turn_kept(&mut self.vel);
         way.turn_kept(&mut self.accel);
+    }
+}
+
+/// A guided missile. It is an entity with a [`CraftBody`] whose class is the record
+/// of the shot. It turns on its way, so nobody can work out from its start where it
+/// is, as with a [`CraftShot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
+pub struct CraftMissile {
+    /// The craft that fired.
+    pub shooter: SimId,
+    /// Which part of the craft is the launcher.
+    pub gun: u8,
+    /// Who fired it.
+    pub gunner: Option<SimId>,
+    /// The craft that it follows. Without one it flies straight on.
+    pub target: Option<SimId>,
+    /// The time of the cell at which it was fired.
+    pub start_ms: u64,
+}
+
+impl CraftMissile {
+    fn encode(&self, out: &mut Writer) {
+        out.u32(self.shooter.0);
+        out.u8(self.gun);
+        encode_id(self.gunner, out);
+        encode_id(self.target, out);
+        out.u64(self.start_ms);
+    }
+
+    fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            shooter: SimId(input.u32()?),
+            gun: input.u8()?,
+            gunner: decode_id(input)?,
+            target: decode_id(input)?,
+            start_ms: input.u64()?,
+        })
     }
 }
 
@@ -705,6 +947,7 @@ pub struct CraftState {
     pub stats: Option<CraftStats>,
     pub attached: Option<Attached>,
     pub pilot: Option<CraftPilot>,
+    pub missile: Option<CraftMissile>,
 }
 
 impl CraftState {
@@ -750,6 +993,7 @@ impl CraftState {
             self.stats.is_some(),
             self.attached.is_some(),
             self.pilot.is_some(),
+            self.missile.is_some(),
         ];
         out.u8((has.iter().enumerate()).fold(0, |mask, (bit, has)| mask | u8::from(*has) << bit));
         if let Some(body) = &self.body {
@@ -770,12 +1014,15 @@ impl CraftState {
         if let Some(pilot) = &self.pilot {
             pilot.encode(out);
         }
+        if let Some(missile) = &self.missile {
+            missile.encode(out);
+        }
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let at = input.at();
         let mask = input.u8()?;
-        if mask == 0 || mask >= 1 << 6 {
+        if mask == 0 || mask >= 1 << 7 {
             return Err(input.invalid("parts of a craft", at));
         }
         let has = |bit: u8| mask & 1 << bit != 0;
@@ -786,6 +1033,7 @@ impl CraftState {
             stats: has(3).then(|| CraftStats::decode(input)).transpose()?,
             attached: has(4).then(|| Attached::decode(input)).transpose()?,
             pilot: has(5).then(|| CraftPilot::decode(input)).transpose()?,
+            missile: has(6).then(|| CraftMissile::decode(input)).transpose()?,
         })
     }
 }
@@ -811,19 +1059,28 @@ pub struct CraftShot {
     pub gun: u8,
     /// Who fired the gun of the craft.
     pub gunner: Option<SimId>,
-    /// Where it was at `start_ms`.
+    /// Where it was at [`Self::from_ms`].
     pub from: CraftPos,
     /// Metres per second, along the axes of the frame.
     pub vel: [f32; 3],
     /// The time of the cell at which it was fired.
     pub start_ms: u64,
+    /// How far behind the host the gunner saw the others then, in milliseconds.
+    /// The shot flies as if it had been fired that much earlier. The gunner then
+    /// sees it hit what the host says that it hits.
+    pub lag_ms: u16,
 }
 
 impl CraftShot {
+    /// The time from which on the shot flies.
+    pub fn from_ms(&self) -> u64 {
+        self.start_ms.saturating_sub(u64::from(self.lag_ms))
+    }
+
     /// Where the shot is at the time `at_ms`. There is no such place out of the
     /// reach of the cell.
     pub fn at(&self, at_ms: u64) -> Option<CraftPos> {
-        let flown = u32::try_from(at_ms.saturating_sub(self.start_ms)).ok()?;
+        let flown = u32::try_from(at_ms.saturating_sub(self.from_ms())).ok()?;
         self.from.moved(self.vel, flown)
     }
 
@@ -842,6 +1099,7 @@ impl CraftShot {
             out.f32(value);
         }
         out.u64(self.start_ms);
+        out.u16(self.lag_ms);
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -861,6 +1119,7 @@ impl CraftShot {
             from,
             vel,
             start_ms: input.u64()?,
+            lag_ms: input.u16()?,
         })
     }
 
@@ -898,6 +1157,8 @@ impl Rebase for CraftShot {
 pub struct CraftHit {
     /// The craft that was hit.
     pub craft: SimId,
+    /// Where it was hit, in metres from its middle and along its axes.
+    pub at: [f32; 3],
     /// The place of the part that was hit in the list of the craft's hardpoints.
     pub part: Option<usize>,
     pub shot: CraftShot,

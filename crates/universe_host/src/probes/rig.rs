@@ -48,7 +48,7 @@ const UNUSED: u64 = 125;
 
 /// Where the first character begins, in metres. The others begin beside it
 /// along x, and all of them on the first cell's side of the doorway.
-const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
+pub const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
 
 /// The place of a cell in the universe: `APART` units along x for each.
 pub const APART: i32 = 200;
@@ -185,8 +185,10 @@ fn place(id: CellId, level: &Level) -> CellFrame {
         false => CellKind::Module,
     };
     let apart = match level.module() {
-        Some(_) => MODULES_APART,
-        None => APART,
+        // A module without objects belongs to a level that a check built, which
+        // is as small as one without a module.
+        Some(module) if !module.placements.is_empty() => MODULES_APART,
+        _ => APART,
     };
     CellFrame::at_units(id, [apart * id.0 as i32, 0, 0]).of_kind(kind)
 }
@@ -266,7 +268,8 @@ impl Cells for RigCells {
         changes
     }
 
-    fn failed(&mut self, cell: CellId, _: &str) {
+    fn failed(&mut self, cell: CellId, error: &str) {
+        eprintln!("{cell:?}: {error}");
         self.cells.remove(&cell);
     }
 }

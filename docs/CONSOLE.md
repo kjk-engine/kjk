@@ -67,6 +67,12 @@ Show the kjk version.
 
 Available: anywhere. Example: `version`
 
+### `joystick [USE] [CHANGE]`
+
+Set up a joystick, a throttle or pedals for vehicles. With a USE, such as pitch, the game waits for the axis or the button that you move next. "reverse" turns an axis round. "middle" lets a throttle stand still in the middle of its way and go backward below it. "off" takes the axis away. Without a USE, the command lists your devices and what each use has.
+
+Available: anywhere. Example: `joystick pitch`
+
 ## Character
 
 ### `god`

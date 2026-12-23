@@ -370,7 +370,9 @@ pub(super) fn containers(
             | Action::CrossLink { .. }
             | Action::InCell { .. }
             | Action::CellReady { .. }
-            | Action::EnterSeat { .. } => continue,
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::OrderWing(_) => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

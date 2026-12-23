@@ -622,7 +622,12 @@ fn settle(
     mut pads: Query<(Entity, Ref<Gamepad>, &mut Sticks)>,
     mut changes: MessageReader<GamepadAxisChangedEvent>,
     feel: Option<Res<PadFeel>>,
+    joystick: Option<Res<crate::joystick::Joystick>>,
 ) {
+    // A vehicle has the axes of a joystick that steers it.
+    let taken = |pad: Entity, axis: GamepadAxis| {
+        (joystick.as_ref()).is_some_and(|joystick| joystick.takes(pad, axis.into()))
+    };
     // Never under `SETTLE_MIDDLE`, so a dead zone of None does not take a
     // stick's first small move for a parked axis.
     let dead = feel
@@ -642,6 +647,9 @@ fn settle(
         let Ok((entity, _, mut sticks)) = pads.get_mut(change.entity) else {
             continue;
         };
+        if taken(entity, change.axis) {
+            continue;
+        }
         let was = sticks.settle[i];
         sticks.settle[i].hear(change.value, dead);
         let value = sticks.settle[i].take(change.value);
@@ -653,9 +661,16 @@ fn settle(
                 "axis off its middle, ignored until it comes back");
         }
     }
-    for (_, pad, mut sticks) in &mut pads {
-        let [lx, ly, rx, ry] =
-            std::array::from_fn(|i| sticks.settle[i].take(pad.get(STICK_AXES[i]).unwrap_or(0.0)));
+    for (entity, pad, mut sticks) in &mut pads {
+        let [lx, ly, rx, ry] = std::array::from_fn(|i| {
+            let axis = STICK_AXES[i];
+            let reading = if taken(entity, axis) {
+                0.0
+            } else {
+                pad.get(axis).unwrap_or(0.0)
+            };
+            sticks.settle[i].take(reading)
+        });
         sticks.left = Vec2::new(lx, ly);
         sticks.right = Vec2::new(rx, ry);
     }
@@ -3056,7 +3071,9 @@ impl Plugin for PadPlugin {
             .init_resource::<ScriptedPad>()
             .init_resource::<PadPresses>()
             .init_resource::<crate::input_devices::Reading>()
+            .init_resource::<crate::joystick::Joystick>()
             .add_message::<Rumble>()
+            .add_message::<bevy::input::gamepad::GamepadButtonChangedEvent>()
             // Bevy's, which a run without its gamepad plugin (headless)
             // lacks.
             .add_message::<GamepadRumbleRequest>()
@@ -3071,9 +3088,20 @@ impl Plugin for PadPlugin {
             )
             .add_systems(
                 PreUpdate,
+                crate::joystick::read
+                    .after(crate::input_devices::lock)
+                    .before(Settled)
+                    .before(crate::swallow::hold_up),
+            )
+            .add_systems(
+                PreUpdate,
                 // Photo mode keeps the actions for itself and leaves play
                 // none while it is on.
-                (sample, crate::photo_mode::take_keys)
+                (
+                    sample,
+                    crate::joystick::press,
+                    crate::photo_mode::take_keys,
+                )
                     .chain()
                     .in_set(Sampled)
                     .after(Settled)

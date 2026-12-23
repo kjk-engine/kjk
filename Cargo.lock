@@ -4015,6 +4015,7 @@ dependencies = [
  "sp-fidelity-wgpu",
  "space_api",
  "space_builtin",
+ "space_kotor",
  "store",
  "sysinfo",
  "toml_edit",
@@ -5011,6 +5012,7 @@ dependencies = [
  "sim",
  "space_api",
  "space_builtin",
+ "space_kotor",
  "store",
  "studio_core",
  "ui",
@@ -5048,6 +5050,7 @@ dependencies = [
  "map_build",
  "notify",
  "record",
+ "record_types",
  "resvg",
  "rfd",
  "script_ncs",
@@ -5059,6 +5062,7 @@ dependencies = [
  "studio_core",
  "toml_edit",
  "transform-gizmo-egui",
+ "vehicle_api",
  "vfs",
  "windows-sys 0.61.2",
 ]
@@ -7834,6 +7838,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "space_kotor"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "vfs",
+]
+
+[[package]]
 name = "space_lab"
 version = "0.0.0"
 dependencies = [
@@ -7972,10 +7984,15 @@ dependencies = [
  "level_data",
  "map_build",
  "record",
+ "record_types",
  "script_ncs",
  "serde",
+ "sim_core",
+ "sim_world",
  "store",
  "toml_edit",
+ "vehicle_api",
+ "vehicle_builtin",
  "vfs",
 ]
 
@@ -8712,6 +8729,7 @@ name = "universe_host"
 version = "0.0.0"
 dependencies = [
  "collision",
+ "combat_builtin",
  "net",
  "sim",
 ]
@@ -8862,6 +8880,7 @@ version = "0.0.0"
 dependencies = [
  "collision",
  "record_types",
+ "rules",
  "sim_core",
  "sim_world",
 ]
@@ -8891,8 +8910,11 @@ dependencies = [
 name = "vehicle_probes"
 version = "0.0.0"
 dependencies = [
+ "asset_odyssey",
  "blake3",
  "collision",
+ "collision_odyssey",
+ "fmt_odyssey",
  "net",
  "record",
  "rules",
@@ -8902,9 +8924,13 @@ dependencies = [
  "sim_world",
  "space_api",
  "space_builtin",
+ "space_kotor",
+ "studio_core",
  "universe_host",
  "vehicle_api",
  "vehicle_builtin",
+ "vehicle_handling",
+ "vfs",
 ]
 
 [[package]]

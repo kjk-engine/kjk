@@ -1,0 +1,184 @@
+//! The parts of crafts: how they share the power, how hot they get, and what the
+//! effects do that their keys start.
+//!
+//! `VehicleCatalog::supply` says which parts work. A client that runs ahead of the
+//! host does the same for the crafts with somebody in them, because the speed of the
+//! own craft depends on it. Only the host charges the shields and decides which
+//! missiles chaff leads astray.
+
+use bevy_ecs::prelude::{DetectChangesMut, World};
+use sim_core::SimId;
+use sim_core::math::fmax;
+use sim_world::craft::{
+    CraftBody, CraftMissile, CraftStats, CraftSystems, Seats, triggers, vehicle_buttons,
+};
+use sim_world::{Clock, Id};
+use vehicle_api::{Channel, Effect, PartRules, VehicleCatalog, VehicleDef};
+
+use super::{RuleBookRes, Static, StepReason, Streams};
+use rules::RuleBook;
+
+/// The channel of a seat that shares the power.
+const POWER: &str = "power";
+
+/// The channel of a seat that uses the parts with effects besides the pilot.
+pub(super) const SYSTEMS: &str = "systems";
+
+/// The keys of a pilot that a seat with the channel [`SYSTEMS`] has too.
+pub(super) const OF_SYSTEMS: u16 = vehicle_buttons::COUNTERMEASURES | vehicle_buttons::SPECIAL;
+
+/// The numbers of `book` about the parts of crafts.
+pub fn part_rules(book: &RuleBook) -> PartRules {
+    let rules = &book.vehicles;
+    let power = &rules.power;
+    PartRules {
+        worn_at: rules.guns.worn_at,
+        gain: [
+            power.engine_gain,
+            power.shield_gain,
+            power.weapon_gain,
+            power.sensor_gain,
+        ],
+        favoured: power.favoured_pips,
+        cool_per_s: rules.heat.cool_per_s,
+        cooled_at: rules.heat.cooled_at,
+        burst: [rules.effects.burst_speed, rules.effects.burst_push],
+        overcharge: rules.effects.overcharge,
+        cloaked: rules.effects.cloaked,
+    }
+}
+
+/// How many times as long a gun needs between two shots because of the power of the
+/// weapons.
+pub(super) fn slower_guns(
+    catalog: &VehicleCatalog,
+    systems: &CraftSystems,
+    rules: &PartRules,
+) -> f32 {
+    // Without any power the guns do not work at all.
+    1.0 / fmax(catalog.boosted(systems, Channel::Weapons, rules), 0.1)
+}
+
+/// The parts of every craft do their work for one tick, and what each craft can do
+/// is worked out anew.
+pub(super) fn run(world: &mut World) {
+    let predicts = world.resource::<Clock>().reason == StepReason::Predict;
+    let rules = part_rules(&world.resource::<RuleBookRes>().0);
+    let decoys = parts(world, &rules, predicts);
+    if !predicts {
+        lead_astray(world, &decoys);
+        shields(world, &rules);
+    }
+    stats(world, &rules, predicts);
+}
+
+/// The channel of the power that the crew of a craft wants to go first.
+fn asked(vehicle: &VehicleDef, seats: &Seats) -> Option<usize> {
+    let has_power = (vehicle.seats.iter().zip(&seats.0))
+        .position(|(seat, state)| seat.controls(POWER) && state.occupant.is_some());
+    let seat = seats.0[has_power.or_else(|| vehicle.steering(seats))?];
+    (triggers::POWER.iter()).position(|bit| seat.fires & bit != 0)
+}
+
+/// The crew shares the power, effects start and end, and parts get hot and cool
+/// down. Returns the crafts that dropped chaff in this tick.
+fn parts(world: &mut World, rules: &PartRules, predicts: bool) -> Vec<SimId> {
+    let level = world.resource::<Static>().0.clone();
+    let catalog = level.vehicles();
+    let clock = world.resource::<Clock>();
+    let tick = (clock.time_ms, clock.msec);
+    let mut decoys = Vec::new();
+    let mut crafts = world.query::<(&Id, &CraftBody, &mut CraftSystems, Option<&Seats>)>();
+    for (id, craft, mut systems, seats) in crafts.iter_mut(world) {
+        if systems.parts.is_empty() || predicts && !has_crew(seats) {
+            continue;
+        }
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        // Whether the parts changed is known only afterwards.
+        let own = systems.bypass_change_detection();
+        let mut changed = false;
+        if let Some(first) = seats.and_then(|seats| asked(vehicle, seats)) {
+            own.pips = VehicleCatalog::favoured(own.pips, first, rules);
+            changed = true;
+        }
+        let ran = catalog.run_parts(own, &craft.control, tick, rules);
+        if changed || ran.changed {
+            systems.set_changed();
+        }
+        if ran.started.contains(&Effect::Chaff) {
+            decoys.push(id.0);
+        }
+    }
+    decoys.sort_unstable();
+    decoys
+}
+
+fn has_crew(seats: Option<&Seats>) -> bool {
+    seats.is_some_and(|seats| seats.0.iter().any(|seat| seat.occupant.is_some()))
+}
+
+/// Missiles that follow one of `decoys` can lose it. How likely that is stands in the
+/// guidance record of the missile.
+fn lead_astray(world: &mut World, decoys: &[SimId]) {
+    if decoys.is_empty() {
+        return;
+    }
+    let level = world.resource::<Static>().0.clone();
+    let catalog = level.vehicles();
+    let mut missiles = world.query::<(&Id, &CraftBody, &CraftMissile)>();
+    let mut fooled: Vec<(SimId, u32)> = (missiles.iter(world))
+        .filter(|(.., missile)| {
+            (missile.target).is_some_and(|target| decoys.binary_search(&target).is_ok())
+        })
+        .filter_map(|(id, craft, _)| {
+            let guidance = catalog.guidance(catalog.shot(craft.class)?)?;
+            Some((id.0, u32::from(guidance.decoyed_thousandths)))
+        })
+        .collect();
+    fooled.sort_unstable();
+    let dice = &mut world.resource_mut::<Streams>().authority;
+    fooled.retain(|(_, chance)| dice.below(1_000) < *chance);
+    let mut missiles = world.query::<(&Id, &mut CraftMissile)>();
+    for (id, mut missile) in missiles.iter_mut(world) {
+        if fooled.binary_search_by_key(&id.0, |(id, _)| *id).is_ok() {
+            missile.target = None;
+        }
+    }
+}
+
+fn shields(world: &mut World, rules: &PartRules) {
+    let level = world.resource::<Static>().0.clone();
+    let clock = world.resource::<Clock>();
+    let tick = (clock.time_ms, clock.msec);
+    let catalog = level.vehicles();
+    let mut crafts = world.query::<(&CraftBody, &mut CraftSystems)>();
+    for (craft, mut systems) in crafts.iter_mut(world) {
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        let (points, wait_ms) = catalog.charged(vehicle, &systems, tick, rules);
+        if (points, wait_ms) != (systems.shields, systems.shield_wait_ms) {
+            (systems.shields, systems.shield_wait_ms) = (points, wait_ms);
+        }
+    }
+}
+
+fn stats(world: &mut World, rules: &PartRules, predicts: bool) {
+    let level = world.resource::<Static>().0.clone();
+    let mut crafts = world.query::<(
+        &CraftBody,
+        Option<&CraftSystems>,
+        Option<&Seats>,
+        &mut CraftStats,
+    )>();
+    for (craft, systems, seats, mut stats) in crafts.iter_mut(world) {
+        if predicts && !has_crew(seats) {
+            continue;
+        }
+        if let Some(now) = level.vehicles().stats(craft, systems, rules) {
+            stats.set_if_neq(now);
+        }
+    }
+}

@@ -1175,7 +1175,8 @@ title = "Lag"
 summary = """
 In co-op, a player on another machine sees the world a little late. The
 game checks that player's shots and blades against other characters where
-the player saw them, up to {sabers.lag.rewind_ms:s} in the past. When a
+the player saw them, up to {sabers.lag.rewind_ms:s} in the past. The same
+holds for the guns of vehicles and ships. When a
 blade hits a player who could block it, the game waits up to
 {sabers.lag.grace_ms:s} for that player's block.
 """
@@ -1191,7 +1192,7 @@ name = "Lag Allowance"
 type = "u64"
 value = 400
 unit = "ms"
-range = [0, 512]
+range = [0, 1000]
 summary = "A player's attacks are checked against the world as that player saw it, up to {sabers.lag.rewind_ms:s} ago."
 source = "ours"
 see = "sim::world::history::History::view_tick"

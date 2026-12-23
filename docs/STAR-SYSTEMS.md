@@ -3,8 +3,9 @@
 A star system is a set of records, like the records of a vehicle. One record is the
 system. Each star, planet, moon and station is a record of its own, and so is every
 place where a player can land. kjk comes with one small system, Halvane
-(`crates/space_builtin/records/halvane.rec.toml`). A mod can add a system, add a
-planet to a system of kjk or of another mod, or move a station.
+(`crates/space_builtin/records/halvane.rec.toml`), and with the planets of KOTOR and
+TSL (`crates/space_kotor/records/`). A mod can add a system, add a moon to Dantooine,
+or move a station.
 
 The first parts of this page are for people who make mods. The rest, from "The
 crates" on, is for people who work on kjk.
@@ -67,8 +68,8 @@ On the Ebon Hawk the map then still opens on the planet where the party was befo
 
 A record's ID is `<owner>:<kind>/<name>`. The owner is the ID of the mod. A file with
 such records is in the folder `records` of the mod, its name ends with `.rec.toml`,
-and it starts with `schema = 1`. `kjk mod schemas <folder>` writes a schema of every
-kind and every field for a text editor.
+and it starts with `schema = 1`. `kjk mod schemas <folder>` writes a file that lets a
+text editor show the fields of every kind.
 
 | Kind | What it is |
 |---|---|
@@ -110,6 +111,10 @@ radius_km = 18_000
 When two mods change the same field, the mod that is loaded later decides, and the
 list of conflicts names both.
 
+A new record can name a planet of the game as its `parent`. The IDs of the games'
+planets are in `crates/space_kotor/records/k1.rec.toml` and `tsl.rec.toml`. A site
+with `galaxy_map` on such a planet gives the galaxy map a second place to go to there.
+
 ## Galaxies that a generator fills
 
 A `galaxy` record can name a generator. The generator writes the systems of one
@@ -121,6 +126,10 @@ A generator has a version. A better version of a generator would change a galaxy
 someone already plays in. kjk therefore keeps every version that a release had, and
 the record's `generator_version` names the one to use.
 
+A game remembers the generator, the version and the seed of each galaxy that it began
+with, and its save has them too. They win over the record. When a mod asks for a newer
+version later, old saves keep their galaxy and new games get the new one.
+
 kjk has one generator, `kjk.space:frontier`. No galaxy of kjk uses it yet. A program
 that is built on kjk can add its own (`space_api::SystemGenerator`).
 
@@ -130,14 +139,16 @@ that is built on kjk can add its own (`space_api::SystemGenerator`).
 |---|---|
 | `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), and the trait and the registry of generators. |
 | `space_builtin` | The records of Halvane, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
+| `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL. |
 
-Neither crate depends on `sim`. `Level::with_universe` gives a level its catalogue.
+None of the three depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky.
 
-The checks are the group `star systems` of `kjk sim probes`, and the galaxy map has
-the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
+The checks are the groups `star systems` and `planets of the games` of `kjk sim
+probes`. The second one needs the installed games, because it compares the records with
+`planetary.2da` and with the areas. The galaxy map has the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 
 ### Numbers
 
@@ -164,9 +175,11 @@ the check `galaxy_map_site_of_a_mod` in `kjk gui probes`.
 - Flying between planets, cruise, jumps, landing with a ship, and lanes that a ship
   can use. `lane`, `port` and `poi` are read and checked, but nothing uses them in
   play.
-- The planets of KOTOR and TSL as records. The galaxy map still takes them from
-  `planetary.2da`.
+- A galaxy map that shows the games' own planets from their records. It still takes
+  them from `planetary.2da`.
+- Records of the Ebon Hawk and of the large ships of the two games.
 - The transition `masked`. It is loaded like `loading`. `seamless` is refused.
-- The version and the seed of a generator in a save. The record decides alone.
+- Visiting a system that a generator made. A save can hold the sectors that somebody
+  was in, but no player can get into one yet.
 - Belts and rings in the sky.
 - A sky that moves. The space stage shows the sky of one moment.

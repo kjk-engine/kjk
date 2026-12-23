@@ -34,6 +34,7 @@ use net::{NetTime, Peer, Transport};
 use sim::{Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_thread::{NetThread, Shared, lock};
+use crate::own_character::Turn;
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -81,6 +82,8 @@ pub struct Joining {
     pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
     pub plan_delay: Duration,
+    /// The character that the player brings along, until the host made it.
+    pub brought: Option<crate::own_character::Brought>,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
 }
@@ -508,6 +511,7 @@ fn attempt_through_lobby(
                         ja_assets,
                         rules: Arc::clone(&rules),
                         plan_delay: Duration::ZERO,
+                        brought: None,
                         recv_buffer,
                     });
                 }
@@ -895,9 +899,27 @@ pub(crate) fn advance(
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
     let mut woke = false;
+    // The player's own character, once the host's world is here.
+    let seat = joined.joining.seat;
+    let turn = (joined.joining.brought.as_mut())
+        .filter(|_| joined.generation > 0)
+        .map_or(Turn::Wait, |own| {
+            own.turn(&authority.0, seat, Instant::now())
+        });
+    if matches!(turn, Turn::Made | Turn::Refused) {
+        joined.joining.brought = None;
+        info!(target: "net", made = turn == Turn::Made, "the player's own character");
+    }
+    if let (Turn::Refused, Some(told)) = (&turn, told.as_deref_mut()) {
+        told.0.push(crate::own_character::REFUSED.into());
+    }
     let events: Vec<ClientEvent> = {
         let mut client = joined.joining.client();
         client.hold_loaded(unseen);
+        if let Turn::Ask(action) = turn {
+            client.act(action);
+            woke = true;
+        }
         if let Some(outgoing) = outgoing.as_deref_mut() {
             for action in outgoing.0.drain(..) {
                 client.act(action);

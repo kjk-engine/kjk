@@ -13,9 +13,17 @@ collision = { workspace = true, optional = true }
 net.workspace = true
 sim.workspace = true
 
+# Only the example `sessions` needs a combat system. The game chooses its own.
+[dev-dependencies]
+combat_builtin.workspace = true
+
 [features]
 # The probes (`kjk net probes`): checks, not the game.
-probes = ["dep:collision", "net/probes"]
+probes = ["dep:collision", "net/probes", "sim/probes"]
+
+[[example]]
+name = "sessions"
+required-features = ["probes"]
 
 [lints]
 workspace = true

@@ -4,12 +4,14 @@
 //! command that [`steer`] makes from the keys that are held and from where the
 //! player looks, as the host's own ticks do.
 
+use bevy::math::{DVec3, Vec3};
 use sim::probe::{Checks, check};
 use sim::{Command, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
 use super::{
-    Actions, DetQuat, Key, Look, VehicleUse, look_view_angles, seated, side_turn, steer, turn_rates,
+    Actions, Chase, DetQuat, DrawnCraft, Key, Look, Quat, VehicleUse, angles_of, look_view_angles,
+    looking, seated, side_turn, steer, turn_rates,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -194,6 +196,111 @@ fn others() -> Result<String, String> {
     )
 }
 
+/// A joystick flies a whole loop and a whole roll, which the view of the mouse
+/// cannot do. The camera's angles show each of the ship's directions.
+fn stick() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::flying()?);
+    pilot.used.by_stick = true;
+    pilot.used.flight.throttle = Some(1.0);
+    pilot.used.flight.turn = [0.0; 3];
+    pilot.settle(2.0)?;
+    let mut turned = [0.0_f32; 2];
+    let mut wrong: f32 = 0.0;
+    let speed = pilot.drive.body()?.body.vel[0];
+    for (at, turn) in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].into_iter().enumerate() {
+        pilot.used.flight.turn = turn;
+        let mut before = pilot.drive.body()?.body.rot;
+        for _ in 0..8_000 / TICK_MS {
+            pilot.step()?;
+            let now = pilot.drive.body()?.body.rot;
+            // How far the ship turned around the axis of this tick.
+            let [_, y, z] = before.inverse().turn_f32(now.turn_f32(match at {
+                0 => [1.0, 0.0, 0.0],
+                _ => [0.0, 1.0, 0.0],
+            }));
+            turned[at] += if at == 0 { z.asin() } else { z.atan2(y) };
+            before = now;
+            let quat = Quat::from_array(now.unit().map(|part| part as f32));
+            let (forward, right, up) = sim::math::angle_vectors(angles_of(quat));
+            for (own, shown) in [
+                ([1.0, 0.0, 0.0], forward),
+                ([0.0, -1.0, 0.0], right),
+                ([0.0, 0.0, 1.0], up),
+            ] {
+                for (own, shown) in now.turn_f32(own).into_iter().zip(shown) {
+                    wrong = wrong.max((own - shown).abs());
+                }
+            }
+        }
+        pilot.used.flight.turn = [0.0; 3];
+        pilot.settle(1.0)?;
+    }
+    let [up, right] = turned.map(f32::to_degrees);
+    let view = angles_of(looking([20.0, -130.0, 0.0]));
+    let same = (view[0] - 20.0).abs() < 0.01 && (view[1] + 130.0).abs() < 0.01;
+    check(
+        up > 360.0 && right > 360.0 && wrong < 0.01 && same && speed > 50.0,
+        format!(
+            "8 s with the stick pulled turned the ship up by {up:.0} degrees, and 8 s with the stick to the right rolled it by {right:.0} degrees to the right. The camera was at most {wrong:.4} off its directions"
+        ),
+    )
+}
+
+/// A ship far from the middle of its area stands still in the picture. The
+/// camera's place next to the ship is compared with the one that 64-bit numbers
+/// give, for each frame of a flight.
+fn far() -> Result<String, String> {
+    let mut drive = Drive::flying()?;
+    let (body, catalog) = (drive.body()?, drive.catalog());
+    let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
+    let mut origin = crate::scene::RenderOrigin::default();
+    let (mut moves, mut worst, mut plain) = (0, 0.0_f64, 0.0_f64);
+    let mut home = 0;
+    for frame in 0..20_000_u32 {
+        // Out for the first half of the frames, and back for the second.
+        let along = f64::from(frame.min(20_000 - frame)) * 11.713;
+        let at = DVec3::new(along, -0.31 * along, 0.07 * along);
+        let turn = frame as f32 * 0.003;
+        let craft = DrawnCraft {
+            class: body.class,
+            at: at.as_vec3(),
+            exact: at,
+            rot: Quat::from_rotation_z(turn),
+            vel: Vec3::X * 100.0,
+            moving: catalog.moving(&body),
+            aims: Vec::new(),
+        };
+        let chase = Chase::behind(
+            vehicle,
+            100.0,
+            &craft,
+            ([10.0, turn.to_degrees() % 360.0, 0.0], None, 1.0),
+            60.0,
+        );
+        let stands = chase.stands(chase.at);
+        let camera = crate::scene::to_bevy_exact(stands, Some(&origin));
+        let drawn = crate::scene::to_bevy_exact(craft.exact, Some(&origin));
+        let axes = crate::scene::game_to_bevy().inverse();
+        let truth = at - stands;
+        let off = |camera: Vec3, drawn: Vec3| {
+            ((axes * (drawn - camera)).as_dvec3() - truth).length() * 1_000.0
+        };
+        worst = worst.max(off(camera, drawn));
+        let plainly = |at: Vec3| crate::scene::to_bevy_world(at, None);
+        plain = plain.max(off(plainly(Vec3::from_array(chase.at)), plainly(craft.at)));
+        // The game moves the origin before the next frame.
+        moves += u32::from(origin.follow_camera(camera).is_some());
+        home = origin.origin_mm.into_iter().map(i64::abs).sum();
+    }
+    check(
+        moves > 10 && worst < 1.0 && plain > 4.0 * worst && home == 0,
+        format!(
+            "on a flight of {:.0} km and back the origin moved {moves} times and returned to the middle. The ship was at most {worst:.2} mm off its place before the camera. Without this it was up to {plain:.0} mm off",
+            10_000.0 * 11.713 * 1.05 / 1_000.0
+        ),
+    )
+}
+
 /// The probe group `vehicle keys`.
 pub fn probes() -> Checks {
     vec![
@@ -203,6 +310,8 @@ pub fn probes() -> Checks {
             "the ship turns to where the player looks",
             ship_follows_view(),
         ),
+        ("a joystick flies a loop and a roll", stick()),
+        ("a ship far away does not tremble", far()),
         ("the use key leaves on its second press", use_key()),
         ("a passenger and a character on foot do not steer", others()),
     ]

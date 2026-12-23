@@ -1,0 +1,18 @@
+# The courier for somebody who does not want to be seen. It has ion cannons, no
+# missiles, and equipment that hides it and charges its shields.
+schema = 1
+record = "kjk.vehicles:loadout/courier_scout"
+
+[fields]
+name = "Scout"
+vehicle = "kjk.vehicles:vehicle/courier"
+
+[fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+utility_1 = "kjk.vehicles:part/sensor_cloak"
+utility_2 = "kjk.vehicles:part/shield_overcharger"
+gun_left = "kjk.vehicles:part/light_ion_cannon"
+gun_right = "kjk.vehicles:part/light_ion_cannon"
+shield = "kjk.vehicles:part/light_shield"

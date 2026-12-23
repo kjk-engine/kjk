@@ -1792,9 +1792,9 @@ impl Save {
         out.0
     }
 
-    /// Encodes the save without any `authority_only` mod state (neither active
-    /// nor stashed `authority_components`, `authority_kv`, or
-    /// `deferred_mod_events`), for co-op save copies sent to peers so
+    /// Encodes the save without any `authority_only` state (neither active
+    /// nor stashed `authority_components`, `authority_kv`,
+    /// `deferred_mod_events`, or `contacts`), for co-op save copies sent to peers so
     /// host-only state never leaves the host.
     pub fn encode_without_authority(&self) -> Vec<u8> {
         let has_active_comp = !self.snapshot.authority_components.is_empty();
@@ -1805,13 +1805,15 @@ impl Save {
             .stash
             .iter()
             .any(|m| !m.authority_components.is_empty());
-        if !has_active_comp && !has_active_kv && !has_deferred && !has_stashed {
+        let has_contacts = !self.snapshot.contacts.is_empty();
+        if !has_active_comp && !has_active_kv && !has_deferred && !has_contacts && !has_stashed {
             return self.encode();
         }
         let mut shared = self.clone();
         shared.snapshot.authority_components.clear();
         shared.snapshot.authority_kv.clear();
         shared.snapshot.deferred_mod_events.clear();
+        shared.snapshot.contacts.clear();
         if has_stashed {
             let mut stripped = shared.snapshot.stash.to_vec();
             for stashed in &mut stripped {

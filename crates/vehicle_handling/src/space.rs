@@ -154,6 +154,10 @@ impl HandlingModel for Space {
         "space"
     }
 
+    fn flies(&self) -> bool {
+        true
+    }
+
     fn keys(&self) -> &'static [ModelKey] {
         &Self::KEYS
     }

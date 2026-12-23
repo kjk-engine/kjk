@@ -1,0 +1,21 @@
+schema = 1
+record = "kjk.vehicles:handling/courier_air"
+
+[fields]
+model = "atmosphere"
+top_speed_m_s = 90.0
+boost_speed_m_s = 150.0
+reverse_speed_m_s = 15.0
+strafe_speed_m_s = 15.0
+climb_speed_m_s = 12.0
+stall_speed_m_s = 35.0
+accel_m_s2 = 25.0
+brake_m_s2 = 30.0
+coast_m_s2 = 15.0
+strafe_accel_m_s2 = 20.0
+repulsor_m_s2 = 40.0
+most_lift_g = 4.0
+pitch_deg_s = 60.0
+yaw_deg_s = 45.0
+roll_deg_s = 90.0
+turn_response_hz = 3.0

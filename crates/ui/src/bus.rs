@@ -101,11 +101,40 @@ pub struct VehicleValues<'a> {
     /// What is left of the hull, and how much the whole hull is. A vehicle that
     /// cannot be damaged has none.
     pub hull: Option<(i32, i32)>,
+    /// What is left of the shields at the front, the rear, the left and the right.
+    /// A vehicle can have the first two, or all four, or none.
+    pub shields: [Option<i32>; 4],
+    /// How many points a whole shield has.
+    pub shield_points: i32,
+    /// What is left of the stamina of a creature that the player rides, from 0
+    /// to 1. A vehicle has none.
+    pub stamina: Option<f32>,
+    /// How much of the lock of the seat's missiles is done, from 0 to 1. There is
+    /// none without a target.
+    pub lock: Option<f32>,
+    /// The name of the craft that the missiles are locked on.
+    pub target: Option<&'a str>,
+    /// How far away that craft is, in metres.
+    pub target_m: Option<f32>,
+    /// How many missiles follow the vehicle.
+    pub missiles: usize,
+    /// How far away the nearest of these is, in metres.
+    pub missile_m: Option<f32>,
+    /// The 16 pips of the power as the engines, the shields, the weapons and the
+    /// other systems have them. A vehicle without parts has none.
+    pub power: Option<[u8; 4]>,
+    /// The heat of the hottest part, from 0 to 1. A part stops at 1.
+    pub heat: Option<f32>,
+    /// Whether the part of the key for special parts can be used now. There is none
+    /// without such a part.
+    pub special_ready: Option<bool>,
+    /// The same for the key for countermeasures.
+    pub countermeasures_ready: Option<bool>,
 }
 
 impl VehicleValues<'_> {
     /// The keys that are there only in a seat.
-    const KEYS: [&'static str; 11] = [
+    const KEYS: [&'static str; 28] = [
         "core.vehicle.name",
         "core.vehicle.seat",
         "core.vehicle.steering",
@@ -117,7 +146,43 @@ impl VehicleValues<'_> {
         "core.vehicle.assist",
         "core.vehicle.hull",
         "core.vehicle.hull_ratio",
+        "core.vehicle.stamina",
+        "core.vehicle.lock",
+        "core.vehicle.target",
+        "core.vehicle.target_m",
+        "core.vehicle.missiles",
+        "core.vehicle.missile_m",
+        Self::POWER[0],
+        Self::POWER[1],
+        Self::POWER[2],
+        Self::POWER[3],
+        "core.vehicle.heat",
+        "core.vehicle.special_ready",
+        "core.vehicle.countermeasures_ready",
+        Self::SHIELDS[0],
+        Self::SHIELDS[1],
+        Self::SHIELDS[2],
+        Self::SHIELDS[3],
     ];
+
+    /// The keys of the shields, in the order of [`Self::shields`].
+    const SHIELDS: [&'static str; 4] = [
+        "core.vehicle.shield_front",
+        "core.vehicle.shield_rear",
+        "core.vehicle.shield_left",
+        "core.vehicle.shield_right",
+    ];
+
+    /// The keys of the power, in the order of [`Self::power`].
+    const POWER: [&'static str; 4] = [
+        "core.vehicle.power_engines",
+        "core.vehicle.power_shields",
+        "core.vehicle.power_weapons",
+        "core.vehicle.power_systems",
+    ];
+
+    /// The most pips that one channel of the power can have.
+    const MOST_PIPS: f32 = 8.0;
 }
 
 impl BusValue {
@@ -411,6 +476,66 @@ impl UiDataBus {
         } else {
             self.remove_internal("core.vehicle.hull");
             self.remove_internal("core.vehicle.hull_ratio");
+        }
+        for (key, points) in VehicleValues::SHIELDS.into_iter().zip(now.shields) {
+            match points {
+                Some(points) => {
+                    let whole = now.shield_points.max(1) as f32;
+                    self.set_core_ref(key, BusValue::Ratio(points as f32, whole));
+                }
+                None => self.remove_internal(key),
+            }
+        }
+        if let Some(stamina) = now.stamina {
+            self.set_core_ref("core.vehicle.stamina", BusValue::Ratio(stamina, 1.0));
+        } else {
+            self.remove_internal("core.vehicle.stamina");
+        }
+        if let Some(lock) = now.lock {
+            self.set_core_ref("core.vehicle.lock", BusValue::Ratio(lock, 1.0));
+        } else {
+            self.remove_internal("core.vehicle.lock");
+        }
+        if let Some(target) = now.target {
+            self.set_core_str("core.vehicle.target", target);
+        } else {
+            self.remove_internal("core.vehicle.target");
+        }
+        let missiles = i64::try_from(now.missiles).unwrap_or(i64::MAX);
+        self.set_core_ref("core.vehicle.missiles", BusValue::Int(missiles));
+        for (key, metres) in [
+            ("core.vehicle.target_m", now.target_m),
+            ("core.vehicle.missile_m", now.missile_m),
+        ] {
+            match metres {
+                Some(metres) => self.set_core_ref(key, BusValue::Float(metres)),
+                None => self.remove_internal(key),
+            }
+        }
+        for (nth, key) in VehicleValues::POWER.into_iter().enumerate() {
+            match now.power {
+                Some(pips) => {
+                    let share = BusValue::Ratio(f32::from(pips[nth]), VehicleValues::MOST_PIPS);
+                    self.set_core_ref(key, share);
+                }
+                None => self.remove_internal(key),
+            }
+        }
+        match now.heat {
+            Some(heat) => self.set_core_ref("core.vehicle.heat", BusValue::Ratio(heat, 1.0)),
+            None => self.remove_internal("core.vehicle.heat"),
+        }
+        for (key, is_ready) in [
+            ("core.vehicle.special_ready", now.special_ready),
+            (
+                "core.vehicle.countermeasures_ready",
+                now.countermeasures_ready,
+            ),
+        ] {
+            match is_ready {
+                Some(is_ready) => self.set_core_ref(key, BusValue::Bool(is_ready)),
+                None => self.remove_internal(key),
+            }
         }
     }
 

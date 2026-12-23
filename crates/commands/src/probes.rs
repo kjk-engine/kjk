@@ -2,7 +2,7 @@
 //! test `commands`).
 
 use sim::SimId;
-use sim::action::{Action, ArenaOrder, CheatOrder, Mark, ScriptParams};
+use sim::action::{Action, ArenaOrder, Call, CheatOrder, Mark, ScriptParams, WingOrder};
 use sim::cheats::Rule;
 
 use crate::{Effect, Facts, Place, complete, help, run, table, words};
@@ -573,10 +573,20 @@ fn cheat_orders() -> Result<String, String> {
     let facts = story();
     let cheat = |order: CheatOrder| Ok(vec![Effect::Order(Action::Cheat(order))]);
     let vehicle = |id: &str| {
-        cheat(CheatOrder::Vehicle {
+        cheat(CheatOrder::Vehicle(Call {
             vehicle: sim::InternId::of(id),
             pilot: None,
-        })
+            count: 1,
+            is_ally: false,
+        }))
+    };
+    let courier = |count, is_ally| {
+        cheat(CheatOrder::Vehicle(Call {
+            vehicle: sim::InternId::of("kjk.vehicles:vehicle/courier"),
+            pilot: Some(sim::InternId::of("kjk.vehicles:pilot/regular")),
+            count,
+            is_ally,
+        }))
     };
     let item = |template: &str, count| {
         cheat(CheatOrder::Item {
@@ -661,13 +671,19 @@ fn cheat_orders() -> Result<String, String> {
                 "vehicle speeder_bike",
                 Err("More than one vehicle is called \"speeder_bike\". Use the full name, such as kjk.vehicles:vehicle/speeder_bike or modder.swoops:vehicle/speeder_bike.".into()),
             ),
-            ("vehicle x_wing", Err("Unknown vehicle \"x_wing\".".into())),
             (
-                "vehicle courier regular",
-                cheat(CheatOrder::Vehicle {
-                    vehicle: sim::InternId::of("kjk.vehicles:vehicle/courier"),
-                    pilot: Some(sim::InternId::of("kjk.vehicles:pilot/regular")),
-                }),
+                "refit courier",
+                cheat(CheatOrder::Refit(sim::InternId::of(
+                    "kjk.vehicles:vehicle/courier",
+                ))),
+            ),
+            ("vehicle x_wing", Err("Unknown vehicle \"x_wing\".".into())),
+            ("vehicle courier regular", courier(1, false)),
+            ("vehicle courier regular 3", courier(3, false)),
+            ("wingman courier regular 2", courier(2, true)),
+            (
+                "wing attack",
+                Ok(vec![Effect::Order(Action::OrderWing(WingOrder::Attack))]),
             ),
             (
                 "vehicle courier ace",

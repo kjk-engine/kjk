@@ -11,10 +11,11 @@ covers what holds for every vehicle.
 [seats]
 title = "Seats"
 summary = """
-A character can enter a seat within {vehicles.seats.reach_m} of the seat or of
-one of its exits. A character that leaves a seat steps to the first exit of the
-seat that is not blocked. If every exit is blocked, the character stays in the
-seat. A character that is knocked out or dies in a seat falls out of it.
+A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of
+the seat or of one of the seat's exits. A character that leaves a seat steps to
+the first exit of the seat that is not blocked. If every exit is blocked, the
+character stays in the seat. A character that is knocked out or dies in a seat
+falls out of it.
 """
 
 [seats.reach_m]
@@ -22,7 +23,7 @@ name = "Seat Reach"
 value = 3.0
 unit = "m"
 range = [0.5, 20.0]
-summary = "A character can enter a seat within {vehicles.seats.reach_m} of the seat or of one of its exits."
+summary = "A character can enter a vehicle within {vehicles.seats.reach_m} of its hull, of the seat or of one of the seat's exits."
 source = "ours"
 see = "sim::world::craft_seats::vehicle_seats"
 
@@ -97,10 +98,13 @@ title = "Guns and Damage"
 summary = """
 A gun fires along the direction in which it is fitted, for as long as the player
 holds the button. A shot flies with its own speed and with that of the vehicle
-that fired it. It takes points from the hull of the vehicle that it hits. When
-it hits the place of a part, that part gets damage too. A hull without points
-puts the vehicle out of action. Nobody can steer it then, and its guns do not
-fire.
+that fired it. When the vehicle that it hits has a shield on that side, the
+shield takes the damage first. What the shield does not take goes to the hull,
+and to a part when the shot hits the place of one. How much a shot does depends
+on the kind of damage and on how strong the armour is. A hull without points puts
+the vehicle out of action. Some large ships work until their most important parts
+are destroyed. Nobody can steer a vehicle that is out of action, and its guns do
+not fire.
 """
 
 [guns.part_depth_m]
@@ -130,6 +134,207 @@ summary = "A gun that is about to break needs {vehicles.guns.worn_delay} times a
 source = "ours"
 see = "sim::world::craft_guns::vehicle_weapons"
 
+[sensors]
+title = "Sensors"
+summary = """
+A ship with sensors finds other ships within the range in its record. A planet or
+a station between two ships hides them from each other. Closer to another ship the
+sensors identify it, and still closer they scan it. An AI pilot attacks only a
+ship that the sensors of the pilot's own ship have found. A ship knows of up to 64
+others. When there are more, it keeps the nearest ones.
+"""
+
+[sensors.identify_share]
+name = "Range of Identification"
+value = 0.6
+range = [0.0, 1.0]
+summary = "Sensors identify a ship from {vehicles.sensors.identify_share} of their range on."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.scan_share]
+name = "Range of a Scan"
+value = 0.15
+range = [0.0, 1.0]
+summary = "Sensors scan a ship from {vehicles.sensors.scan_share} of their range on."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.scan_ms]
+name = "Length of a Scan"
+value = 5000
+type = "u32"
+unit = "ms"
+range = [0, 600000]
+summary = "A ship has to stay within the range of a scan for {vehicles.sensors.scan_ms} until the scan is complete."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.keep_share]
+name = "Edge of the Range"
+value = 1.1
+range = [1.0, 3.0]
+summary = "Sensors lose a ship that they have found only when it is more than {vehicles.sensors.keep_share} times their range away."
+source = "ours"
+see = "vehicle_api::sensors::PlainSensors"
+
+[sensors.forget_ms]
+name = "Memory of the Sensors"
+value = 3000
+type = "u64"
+unit = "ms"
+range = [0, 60000]
+summary = "A ship that the sensors do not see any more stays in their list for {vehicles.sensors.forget_ms}."
+source = "ours"
+see = "sim::world::craft_sensors::look_around"
+
+[missiles]
+title = "Guided Missiles"
+summary = """
+A missile launcher locks on a ship that the sensors have found and that is in front
+of the launcher. The lock is complete when the ship has stayed there for long
+enough. Each kind of missile has its own time, angle and distance for this. A
+missile that is fired after that follows the ship. A missile that is fired earlier
+flies straight on, and so does a missile that has lost its target. A missile turns
+only so fast, and a ship that gets behind it is lost. At most 128 missiles can fly
+in one place at the same time. A launcher waits while there are so many.
+"""
+
+[missiles.lock_loss]
+name = "Loss of a Lock"
+value = 2
+type = "u16"
+range = [1, 100]
+summary = "While the target is not in front of the launcher, the lock gets weaker {vehicles.missiles.lock_loss} times as fast as it got stronger."
+source = "ours"
+see = "sim::world::craft_missiles::lock"
+
+[power]
+title = "Power"
+summary = """
+A reactor makes power for the other parts of its vehicle. The engines, the
+shields, the weapons and the systems share this power by 16 points. At first each of
+them has 4 points. The pilot or the engineer can give one of them
+{vehicles.power.favoured_pips} points, and the other three then share the rest. A
+part that gets too little power does not work until it has enough again. A vehicle
+without a reactor always has enough power, and the points change nothing there.
+"""
+
+[power.favoured_pips]
+name = "Points of What Goes First"
+value = 7
+type = "u8"
+range = [4, 8]
+summary = "The engines, shields, weapons or systems that the crew picks get {vehicles.power.favoured_pips} of the 16 points of power."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::favoured"
+
+[power.engine_gain]
+name = "Power of the Engines"
+value = 0.25
+range = [0.0, 1.0]
+summary = "With 8 points of power a vehicle is faster by {vehicles.power.engine_gain} of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up changes in the same way."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[power.shield_gain]
+name = "Power of the Shields"
+value = 1.0
+range = [0.0, 3.0]
+summary = "With 8 points of power the shields charge faster by {vehicles.power.shield_gain} times their usual rate than with 4. With no points they charge more slowly by as much."
+source = "ours"
+see = "vehicle_api::damage::VehicleCatalog::shield"
+
+[power.weapon_gain]
+name = "Power of the Weapons"
+value = 0.5
+range = [0.0, 0.9]
+summary = "With 8 points of power the guns fire more often by {vehicles.power.weapon_gain} of their usual rate than with 4. With no points they fire less often by as much."
+source = "ours"
+see = "sim::world::craft_systems::slower_guns"
+
+[power.sensor_gain]
+name = "Power of the Sensors"
+value = 0.25
+range = [0.0, 1.0]
+summary = "With 8 points of power for the systems the sensors reach further by {vehicles.power.sensor_gain} of their usual range than with 4. With no points they reach less far by as much."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::senses"
+
+[heat]
+title = "Heat"
+summary = """
+Some parts get hot while they work. A part that is as hot as it can get stops and
+has to cool down before it works again. A part has {vehicles.heat.cool_per_s} of
+the heat that it can take less after each second.
+"""
+
+[heat.cool_per_s]
+name = "Cooling"
+value = 100
+type = "u32"
+unit = "‰"
+range = [1, 1000]
+summary = "In a second a part gets rid of {vehicles.heat.cool_per_s} of the heat that it can take."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::run_parts"
+
+[heat.cooled_at]
+name = "Restart of a Hot Part"
+value = 500
+type = "u16"
+unit = "‰"
+range = [0, 999]
+summary = "A part that got too hot works again when it has no more than {vehicles.heat.cooled_at} of the heat that it can take."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::run_parts"
+
+[effects]
+title = "Effects of Parts"
+summary = """
+Some parts do something when the pilot presses a key. The record of the part says
+how long the effect lasts and how long the part rests after that. An afterburner
+makes a vehicle {vehicles.effects.burst_speed} times as fast and makes it speed up
+{vehicles.effects.burst_push} times as hard. An overcharged shield charges
+{vehicles.effects.overcharge} times as fast and does not wait after a hit. The
+sensors of others find a cloaked vehicle only from {vehicles.effects.cloaked} of the
+usual distance. Chaff makes missiles lose the vehicle that they follow. How often
+this works depends on the kind of missile. Nobody can lock a missile on the vehicle
+while its chaff lasts.
+"""
+
+[effects.burst_speed]
+name = "Speed of an Afterburner"
+value = 1.5
+range = [1.0, 5.0]
+summary = "An afterburner makes a vehicle {vehicles.effects.burst_speed} times as fast."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[effects.burst_push]
+name = "Thrust of an Afterburner"
+value = 2.0
+range = [1.0, 10.0]
+summary = "An afterburner makes a vehicle speed up {vehicles.effects.burst_push} times as hard."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::tuned"
+
+[effects.overcharge]
+name = "Overcharged Shield"
+value = 4.0
+range = [1.0, 100.0]
+summary = "An overcharged shield charges {vehicles.effects.overcharge} times as fast."
+source = "ours"
+see = "vehicle_api::damage::VehicleCatalog::shield"
+
+[effects.cloaked]
+name = "Sensor Cloak"
+value = 0.3
+range = [0.0, 1.0]
+summary = "Sensors find a cloaked vehicle only within {vehicles.effects.cloaked} of the distance from which they usually find it."
+source = "ours"
+see = "vehicle_api::power::VehicleCatalog::senses"
+
 [console]
 title = "Vehicles from the Console"
 summary = """
@@ -148,6 +353,16 @@ summary = "A vehicle from the console appears at least {vehicles.console.gap_m} 
 source = "ours"
 see = "sim::world::craft_spawn::call_in"
 
+[console.most_called]
+name = "Vehicles in One Order"
+value = 8
+type = "u8"
+unit = ""
+range = [1, 64]
+summary = "One vehicle or wingman command puts at most {vehicles.console.most_called} vehicles with AI pilots into the area. They form a squad."
+source = "ours"
+see = "sim::world::cheats"
+
 [limits]
 title = "Speed Limits"
 summary = """
@@ -163,6 +378,51 @@ range = [10.0, 1000.0]
 summary = "A swoop bike or a landspeeder can go up to {vehicles.limits.hover_m_s}."
 source = "ours"
 see = "vehicle_handling::hover::Hover"
+
+[limits.wheeled_m_s]
+name = "Fastest Wheeled Vehicle"
+value = 150.0
+unit = "m/s"
+range = [10.0, 1000.0]
+summary = "A vehicle with wheels or tracks can go up to {vehicles.limits.wheeled_m_s}."
+source = "ours"
+see = "vehicle_handling::wheeled::Wheeled"
+
+[limits.walker_m_s]
+name = "Fastest Walker"
+value = 40.0
+unit = "m/s"
+range = [1.0, 1000.0]
+summary = "A vehicle that walks can go up to {vehicles.limits.walker_m_s}."
+source = "ours"
+see = "vehicle_handling::walker::Walker"
+
+[limits.mount_m_s]
+name = "Fastest Mount"
+value = 30.0
+unit = "m/s"
+range = [1.0, 200.0]
+summary = "A creature that somebody rides can go up to {vehicles.limits.mount_m_s}."
+source = "ours"
+see = "vehicle_api::mount::MountDef"
+
+[limits.rail_m_s]
+name = "Fastest Vehicle on a Path"
+value = 1000.0
+unit = "m/s"
+range = [10.0, 10000.0]
+summary = "A vehicle that follows a path can go up to {vehicles.limits.rail_m_s}."
+source = "ours"
+see = "vehicle_handling::rail::Rail"
+
+[limits.air_m_s]
+name = "Fastest Ship in Air"
+value = 600.0
+unit = "m/s"
+range = [50.0, 3000.0]
+summary = "A ship that flies in air can go up to {vehicles.limits.air_m_s}."
+source = "ours"
+see = "vehicle_handling::atmosphere::Atmosphere"
 
 [limits.space_m_s]
 name = "Fastest Ship"

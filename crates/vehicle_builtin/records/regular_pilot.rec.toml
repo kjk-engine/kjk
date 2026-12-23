@@ -12,3 +12,4 @@ fire_range_share = 0.7
 break_m = 120.0
 break_ms = 3500
 chase_m = 450.0
+chaff_m = 600.0

@@ -9,7 +9,9 @@ use sim_core::universe::{
     CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
     TransitionRule, UniverseMode,
 };
-use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, DetQuat, SimId, SnapshotHash};
+use sim_core::{
+    CampaignIdAllocator, CellId, CellIds, CellKind, DecodeError, DetQuat, SimId, SnapshotHash,
+};
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
 use crate::input::{Seat, TickInput};
@@ -17,6 +19,7 @@ use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
+use crate::universe_space::SpaceLife;
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
@@ -200,6 +203,9 @@ pub struct UniverseHead {
     /// A replay goes on with both. A loaded game keeps only the first, because
     /// its players' clients have loaded nothing yet.
     pub waits: PortalWaits,
+    /// Whether the cells of open space meet and part by themselves, and what the
+    /// universe remembers of them.
+    pub space: SpaceLife,
     pub campaign_scripts_bytes: Vec<u8>,
     /// The modules that the party left before it had several cells. The
     /// snapshots of the cells do not repeat them.
@@ -276,6 +282,7 @@ impl UniverseHead {
             encode_portal(portal, out);
         }
         self.waits.encode(out);
+        self.space.encode(out);
 
         out.section(&self.campaign_scripts_bytes);
         out.section(self.modules_left.bytes());
@@ -365,6 +372,7 @@ impl UniverseHead {
             portals.push(portal);
         }
         let waits = PortalWaits::decode(r)?;
+        let space = SpaceLife::decode(r)?;
 
         let campaign_scripts_bytes = r.section()?.to_vec();
         let modules_left = Stash::decode_stored(r.section()?, versions)?;
@@ -403,6 +411,7 @@ impl UniverseHead {
             frames,
             portals,
             waits,
+            space,
             campaign_scripts_bytes,
             modules_left,
             active_cells,
@@ -783,6 +792,11 @@ impl UniverseRecording {
             .active_cells
             .get(&cell_id)
             .ok_or_else(|| format!("cell {cell_id:?} not active in initial_head"))?;
+        if self.initial_head.space.on && parts.frame.kind == CellKind::Space {
+            return Err(format!(
+                "{cell_id:?} cannot go on alone, because it meets other cells and parts from them"
+            ));
+        }
         let state = parts.decode_state().map_err(|e| e.to_string())?;
         let campaign = (self.initial_head.campaign_scripts()).map_err(|e| e.to_string())?;
         let mut cell = parts
@@ -898,6 +912,7 @@ impl Universe {
             frames: self.frames().clone(),
             portals: self.portals().to_vec(),
             waits: self.waits.clone(),
+            space: self.space.clone(),
             campaign_scripts_bytes: cw.0,
             modules_left: self.modules_left(),
             active_cells,
@@ -939,6 +954,8 @@ impl Universe {
     where
         F: FnMut(CellId) -> Level,
     {
+        // The host does not know the cells that the universe made by itself.
+        let mut level_for_cell = |cell| level_for_cell(head.space.like(cell));
         // Decode all active cells first to inspect live seat placement for `M9`/`S13`.
         let mut decoded_cells: BTreeMap<CellId, (CellState, &CellParts)> = BTreeMap::new();
         let mut seat_cells: BTreeMap<Seat, CellId> = BTreeMap::new();

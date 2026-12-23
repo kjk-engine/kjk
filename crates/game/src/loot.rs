@@ -896,7 +896,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
 /// reads it. The simulation sends no notice for an order carried out
 /// (`Outcome::Done`): the console has already printed what the command
 /// does.
-const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 8] = {
+const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 9] = {
     use sim::cheats::Outcome;
     [
         (Outcome::Off, "Cheats are disabled in this game."),
@@ -921,6 +921,10 @@ const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 8] = {
         (
             Outcome::WrongPlace,
             "That vehicle cannot move here. Ships fly only in space, and ground vehicles need ground.",
+        ),
+        (
+            Outcome::WrongVehicle,
+            "Sit in the vehicle that these parts are for, and try again.",
         ),
     ]
 };

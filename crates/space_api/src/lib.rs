@@ -8,7 +8,8 @@
 //! - [`Orbit`] and [`Spin`] say where a place is at a moment of the galaxy's time.
 //! - [`SystemGenerator`] is what a crate implements to fill a galaxy with star
 //!   systems that nobody made by hand. [`GeneratorRegistry`] has every version of
-//!   every generator, so that an old save keeps its own galaxy.
+//!   every generator, and [`GeneratedGalaxies`] says which one a running game uses,
+//!   so that an old save keeps its own galaxy.
 
 mod catalog;
 mod generator;
@@ -20,8 +21,8 @@ pub use catalog::{
     SystemDef, UniverseCatalog,
 };
 pub use generator::{
-    GeneratedRecord, GeneratorRegistry, LIGHT_YEAR_KM, SECTOR_KM, SpaceEngine, SystemGenerator,
-    sector_of,
+    GeneratedGalaxies, GeneratedRecord, Generation, GeneratorRegistry, LIGHT_YEAR_KM, MadeBy,
+    SECTOR_KM, SpaceEngine, SystemGenerator, sector_of,
 };
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};

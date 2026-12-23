@@ -397,6 +397,30 @@ pub enum Action {
         vehicle: crate::snapshot::SimId,
         seat: u8,
     },
+    /// A guest says who its own character is, as its player chose it in
+    /// character creation (`world::scripts::own_character`). It counts once.
+    MakeCharacter(Box<crate::creation::Creation>),
+    /// What the AI pilots do who fly in the squad of the player's ship.
+    OrderWing(WingOrder),
+}
+
+/// An order that a player gives to the AI pilots in the own squad
+/// (`Action::OrderWing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WingOrder {
+    /// They attack the enemies that they find.
+    Free = 0,
+    /// They stay in the formation and attack nobody.
+    Follow = 1,
+    /// They attack the target of the player's missiles. Without one they attack the
+    /// enemy that is closest to where the player's ship points.
+    Attack = 2,
+    /// They stay where they are and attack nobody.
+    Hold = 3,
+}
+
+impl WingOrder {
+    pub const ALL: [Self; 4] = [Self::Free, Self::Follow, Self::Attack, Self::Hold];
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -491,17 +515,31 @@ pub enum CheatOrder {
         who: Option<crate::snapshot::SimId>,
         params: ScriptParams,
     },
-    /// The vehicle of this record put next to the character that the player
-    /// plays now. With the record of a pilot, an AI pilot who is an enemy flies
-    /// it.
-    Vehicle {
-        vehicle: sim_core::InternId,
-        pilot: Option<sim_core::InternId>,
-    },
+    /// Vehicles of this record put next to the character that the player plays now
+    /// (`Call`).
+    Vehicle(Call),
+    /// Other parts for the vehicle that the player's character sits in. The record
+    /// is that of a set of parts, or that of the vehicle for its usual parts.
+    Refit(sim_core::InternId),
     /// Changes nothing but the mark that the game was cheated. The console's
     /// `warp` sends it, because a warp skips parts of the story outside the
     /// simulation.
     Warped,
+}
+
+/// Vehicles that a player asks for (`CheatOrder::Vehicle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Call {
+    /// The record of the vehicle. The record of a set of parts (`loadout`) stands for
+    /// its vehicle with these parts.
+    pub vehicle: sim_core::InternId,
+    /// The record of the AI pilot who flies each of them.
+    pub pilot: Option<sim_core::InternId>,
+    /// How many there are. Several ones with AI pilots are a squad.
+    pub count: u8,
+    /// The pilots fight for the party, and the ship that the player sits in leads
+    /// them. Otherwise they are enemies.
+    pub is_ally: bool,
 }
 
 /// The parameters a console command gives the script it runs
@@ -779,6 +817,8 @@ const IN_CELL: u8 = 88;
 const CELL_READY: u8 = 89;
 const ENTER_SEAT: u8 = 90;
 const TRAVEL_TO: u8 = 91;
+const MAKE_CHARACTER: u8 = 92;
+const ORDER_WING: u8 = 93;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -854,13 +894,19 @@ impl CheatOrder {
                 out.string(&params.text);
             }
             CheatOrder::Warped => out.u8(9),
-            CheatOrder::Vehicle { vehicle, pilot } => {
+            CheatOrder::Vehicle(call) => {
                 out.u8(11);
-                vehicle.encode(out);
-                out.u8(u8::from(pilot.is_some()));
-                if let Some(pilot) = pilot {
+                call.vehicle.encode(out);
+                out.u8(u8::from(call.pilot.is_some()));
+                if let Some(pilot) = call.pilot {
                     pilot.encode(out);
                 }
+                out.u8(call.count);
+                out.u8(u8::from(call.is_ally));
+            }
+            CheatOrder::Refit(parts) => {
+                out.u8(12);
+                parts.encode(out);
             }
         }
     }
@@ -914,13 +960,16 @@ impl CheatOrder {
                     params: ScriptParams { numbers, text },
                 }
             }
-            11 => CheatOrder::Vehicle {
+            11 => CheatOrder::Vehicle(Call {
                 vehicle: sim_core::InternId::decode(input)?,
                 pilot: match flag(input)? {
                     true => Some(sim_core::InternId::decode(input)?),
                     false => None,
                 },
-            },
+                count: input.u8()?,
+                is_ally: flag(input)?,
+            }),
+            12 => CheatOrder::Refit(sim_core::InternId::decode(input)?),
             _ => return Err(input.invalid("cheat order", at)),
         })
     }
@@ -1325,6 +1374,14 @@ impl Action {
                 out.u32(vehicle.0);
                 out.u8(*seat);
             }
+            Action::MakeCharacter(creation) => {
+                out.u8(MAKE_CHARACTER);
+                creation.encode(out);
+            }
+            Action::OrderWing(order) => {
+                out.u8(ORDER_WING);
+                out.u8(*order as u8);
+            }
         }
     }
 
@@ -1645,6 +1702,16 @@ impl Action {
                 vehicle: crate::snapshot::SimId(input.u32()?),
                 seat: input.u8()?,
             },
+            MAKE_CHARACTER => {
+                Action::MakeCharacter(Box::new(crate::creation::Creation::decode(input)?))
+            }
+            ORDER_WING => {
+                let at = input.at();
+                let code = usize::from(input.u8()?);
+                let order = (WingOrder::ALL.get(code))
+                    .ok_or_else(|| input.invalid("order for a squad", at))?;
+                Action::OrderWing(*order)
+            }
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1707,8 +1774,14 @@ impl Action {
     ) -> ActionRoute {
         match self {
             // Whoever sits down in a ship from its inside is in the ship's cell by
-            // now, and not in the one that the client named.
-            Action::InCell { action, .. } if matches!(**action, Action::EnterSeat { .. }) => {
+            // now, and not in the one that the client named. A guest who says who
+            // its character is can also have walked on into another cell.
+            Action::InCell { action, .. }
+                if matches!(
+                    **action,
+                    Action::EnterSeat { .. } | Action::MakeCharacter(_)
+                ) =>
+            {
                 ActionRoute::SeatCell
             }
             Action::InCell { cell, .. } => ActionRoute::TargetCell(*cell),
@@ -1788,7 +1861,9 @@ impl Action {
             | Action::DialogPick(_)
             | Action::Mod { .. }
             | Action::CrossLink { .. }
-            | Action::EnterSeat { .. } => ActionRoute::SeatCell,
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::OrderWing(_) => ActionRoute::SeatCell,
         }
     }
 
@@ -1865,7 +1940,9 @@ impl Action {
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
             | Action::CellReady { .. }
-            | Action::EnterSeat { .. } => None,
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::OrderWing(_) => None,
         }
     }
 

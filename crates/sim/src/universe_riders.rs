@@ -80,11 +80,7 @@ impl Universe {
         from: CellId,
         to: CellId,
     ) -> Vec<SimId> {
-        let Some(cell) = self.cell_mut(from) else {
-            return Vec::new();
-        };
-        let mut all = vec![sim_id];
-        all.extend((Riders::of(cell).with(sim_id)).iter().map(|(id, _)| *id));
+        let mut all = self.with_riders(sim_id, from);
         if !self.all_can_go(&all, from, to) {
             return Vec::new();
         }
@@ -96,6 +92,21 @@ impl Universe {
             }
         }
         all
+    }
+
+    /// Whether [`Self::rehome_with_riders`] moves anybody.
+    pub(crate) fn can_go_with_riders(&mut self, sim_id: SimId, from: CellId, to: CellId) -> bool {
+        let all = self.with_riders(sim_id, from);
+        self.all_can_go(&all, from, to)
+    }
+
+    /// `sim_id`, and after it all who are attached to it.
+    fn with_riders(&mut self, sim_id: SimId, cell: CellId) -> Vec<SimId> {
+        let riders = self
+            .cell_mut(cell)
+            .map(|cell| Riders::of(cell).with(sim_id));
+        let riders = riders.into_iter().flatten().map(|(id, _)| id);
+        std::iter::once(sim_id).chain(riders).collect()
     }
 
     /// Whether each of `all` has a place in the cell `to`. Nobody goes into a

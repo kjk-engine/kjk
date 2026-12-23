@@ -1,0 +1,95 @@
+[chapter]
+title = "Open Space"
+order = 86
+summary = """
+Ships in open space fly in cells. A cell is a bubble around a group of ships, and
+not a fixed box. Two groups that meet come into one cell, and a group that flies
+away gets a cell of its own. Nobody sees any of this. These rules count only in a
+game whose host turns them on.
+"""
+
+[cells]
+title = "Cells in Open Space"
+summary = """
+Two cells become one when a ship of one is within {space.cells.merge_m} of a ship
+of the other. A cell becomes two when two groups of its ships have been more than
+{space.cells.split_m} apart for {space.cells.split_after_ms:s}. It stays whole while
+a shot or a pilot's target connects the groups. A cell that no player needs is
+stored after {space.cells.empty_after_ms:s}, and it comes back when a ship comes
+close to where its ships are.
+"""
+
+[cells.merge_m]
+name = "Distance to Meet"
+value = 10_000.0
+unit = "m"
+range = [100.0, 50000.0]
+summary = "Two groups of ships come into one cell when they are within {space.cells.merge_m} of each other."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.tell_m]
+name = "Distance to Tell Clients"
+value = 14_000.0
+unit = "m"
+range = [100.0, 100000.0]
+summary = "In a session, the clients of the players get the other cell when two groups are within {space.cells.tell_m} of each other."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.client_wait_ms]
+name = "Longest Wait for a Client"
+type = "u64"
+value = 4_000
+unit = "ms"
+range = [0, 60000]
+summary = "Ships that change to another cell wait for the clients of their players for at most {space.cells.client_wait_ms:s}."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.split_m]
+name = "Distance to Part"
+value = 20_000.0
+unit = "m"
+range = [200.0, 100000.0]
+summary = "Two groups of ships get cells of their own when they are more than {space.cells.split_m} apart."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.split_after_ms]
+name = "Time to Part"
+type = "u64"
+value = 10_000
+unit = "ms"
+range = [0, 600000]
+summary = "The groups have to be apart for {space.cells.split_after_ms:s} first."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.widest_m]
+name = "Widest Group"
+value = 200_000.0
+unit = "m"
+range = [1000.0, 200000.0]
+summary = "A group of ships that is wider than {space.cells.widest_m} is parted at its widest gap at once."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.origin_m]
+name = "Distance to Move the Origin"
+value = 50_000.0
+unit = "m"
+range = [2000.0, 100000.0]
+summary = "The origin of a cell moves to the middle of its ships when one of them is more than {space.cells.origin_m} away from it on one axis."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.empty_after_ms]
+name = "Time to Store"
+type = "u64"
+value = 10_000
+unit = "ms"
+range = [0, 600000]
+summary = "A cell that no player needs is stored after {space.cells.empty_after_ms:s}."
+source = "ours"
+see = "sim::universe_space"

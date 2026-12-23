@@ -35,7 +35,7 @@ use sim_world::craft::{
 use sim_world::input::VehicleAxes;
 use universe_host::host::{CellChange, Cells, NewCell, Used};
 use universe_host::probes::rig::{Begun, Levels, Rig, Saved};
-use vehicle_api::{GunReach, PilotView, SeenCraft, VehicleCatalog};
+use vehicle_api::{GunReach, Orders, PilotView, SeenCraft, VehicleCatalog};
 
 use crate::docks::{
     ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, INSIDE, Voyage, frame_of, level_at, level_of, port_of,
@@ -45,8 +45,8 @@ use crate::{
 };
 
 /// The places of the two players in [`Rig::guests`]. They are their seats too.
-const PILOT: usize = 0;
-const WALKER: usize = 1;
+pub const PILOT: usize = 0;
+pub const WALKER: usize = 1;
 
 /// The numbers of the seats in the courier.
 const COPILOT_SEAT: u8 = 1;
@@ -54,7 +54,7 @@ const COPILOT_SEAT: u8 = 1;
 const PLAYERS: u8 = 2;
 
 /// One frame of the players' games, in seconds.
-const FRAME_S: f64 = 0.008;
+pub const FRAME_S: f64 = 0.008;
 
 /// An order works this many ticks after the host's newest one. It is the time that
 /// the order needs to get to the host.
@@ -86,21 +86,21 @@ fn line() -> Conditions {
 
 /// What a player does in one frame.
 #[derive(Default)]
-struct Doing {
-    command: Command,
-    asks: Option<Action>,
-    is_done: bool,
+pub struct Doing {
+    pub command: Command,
+    pub asks: Option<Action>,
+    pub is_done: bool,
 }
 
 impl Doing {
-    fn done() -> Self {
+    pub fn done() -> Self {
         Self {
             is_done: true,
             ..Self::default()
         }
     }
 
-    fn steers(command: Command) -> Self {
+    pub fn steers(command: Command) -> Self {
         Self {
             command,
             ..Self::default()
@@ -180,21 +180,21 @@ impl Cells for ShipCells {
 }
 
 /// A player's own character, as the player's computer has it.
-struct Own {
-    cell: CellId,
-    at: [f32; 3],
+pub struct Own {
+    pub cell: CellId,
+    pub at: [f32; 3],
     vel: [f32; 3],
     /// What the sim adds to the direction of the command.
     turned: i16,
 }
 
-/// The session with both players.
-struct Crew {
-    rig: Rig,
-    catalog: Arc<VehicleCatalog>,
+/// The session of the players in one ship.
+pub struct Crew {
+    pub rig: Rig,
+    pub catalog: Arc<VehicleCatalog>,
     levels: Levels,
-    ship: SimId,
-    station: SimId,
+    pub ship: SimId,
+    pub station: SimId,
     /// How often a cell was stored and ran again later.
     woke: u32,
     runs: BTreeSet<CellId>,
@@ -214,7 +214,7 @@ impl Crew {
         let space = level_of("void", BoxWorld::new(), &catalog).with_module(empty_module()?);
         let drive = Drive::with_seats(space.clone(), true, PLAYERS)?;
         let mut voyage = Voyage::from_drive(drive, START_GAP_M, 4.0)?;
-        let (ship, station) = (voyage.drive.craft, voyage.station);
+        let ship = voyage.drive.craft;
         let mut input = TickInput::default();
         for seat in (0..PLAYERS).map(Seat) {
             input.insert(seat, Command::default());
@@ -238,18 +238,25 @@ impl Crew {
         let levels: Levels = [SPACE, ABOARD, INSIDE]
             .map(|cell| (cell, level_at(cell, &space, &catalog)))
             .into();
+        Ok(Self::begin(voyage, catalog, levels, PLAYERS))
+    }
+
+    /// The session of `seats` players with the ship and the station of `voyage`,
+    /// which have their insides already.
+    pub fn begin(voyage: Voyage, catalog: Arc<VehicleCatalog>, levels: Levels, seats: u8) -> Self {
+        let (ship, station) = (voyage.drive.craft, voyage.station);
         let mut universe = voyage.drive.universe;
         universe.set_portals_wait(true);
         let mut rig = Rig::begin(Begun {
-            seats: PLAYERS,
+            seats,
             link: line(),
             universe,
             cells: ShipCells::new(&levels, ship, station),
             levels: levels.clone(),
             added: AddedInterest::default(),
         });
-        rig.gather(usize::from(PLAYERS));
-        Ok(Self {
+        rig.gather(usize::from(seats));
+        Self {
             rig,
             catalog,
             levels,
@@ -259,16 +266,16 @@ impl Crew {
             runs: BTreeSet::new(),
             off_floor_m: 0.0,
             fastest: [0.0; 2],
-        })
+        }
     }
 
     /// The newest snapshot of `cell` that a player's computer has.
-    fn sees(&self, player: usize, cell: CellId) -> Option<&Snapshot> {
+    pub fn sees(&self, player: usize, cell: CellId) -> Option<&Snapshot> {
         let cell = self.rig.guests[player].client.cells.cells.get(&cell)?;
         Some(&cell.ring.newest()?.snapshot)
     }
 
-    fn own(&self, player: usize) -> Option<Own> {
+    pub fn own(&self, player: usize) -> Option<Own> {
         let client = &self.rig.guests[player].client;
         let cell = client.home()?;
         let state = self.sees(player, cell)?.body(client.seat?)?.player?;
@@ -281,25 +288,25 @@ impl Crew {
     }
 
     /// A craft in space, as the pilot's computer has it.
-    fn craft(&self, id: SimId) -> Option<CraftBody> {
+    pub fn craft(&self, id: SimId) -> Option<CraftBody> {
         craft_in(self.sees(PILOT, SPACE)?, id)?.body
     }
 
     /// How long it takes from what a player sees in `cell` until the player's next
     /// order works, in seconds. A good player gets used to it and acts for where
     /// things will be.
-    fn late(&self, player: usize, cell: CellId) -> f32 {
+    pub fn late(&self, player: usize, cell: CellId) -> f32 {
         let works = self.rig.host.tick() + ORDER_TICKS;
         let seen = (self.sees(player, cell)).map_or(works, |snapshot| snapshot.tick);
         works.saturating_sub(seen) as f32 * FRAME_S as f32
     }
 
-    /// Lets both players play until both are done.
-    fn play(
+    /// Lets the players play until all of them are done.
+    pub fn play<const PLAYERS: usize>(
         &mut self,
         what: &str,
         most_s: f64,
-        mut each: impl FnMut(&Self) -> Result<[Doing; 2], String>,
+        mut each: impl FnMut(&Self) -> Result<[Doing; PLAYERS], String>,
     ) -> Result<f64, String> {
         let frames = (most_s / FRAME_S) as u32;
         for frame in 0..frames {
@@ -316,9 +323,11 @@ impl Crew {
             self.rig.run(FRAME_S);
             self.watch();
         }
-        let at = self.own(WALKER).map(|own| (own.cell, own.at));
+        let at: Vec<_> = (0..PLAYERS)
+            .map(|player| self.own(player).map(|own| (own.cell, own.at)))
+            .collect();
         Err(format!(
-            "{what} took more than {most_s} s. The second player is at {at:.2?}, and wrong: {:?}",
+            "{what} took more than {most_s} s. The players are at {at:.2?}, and wrong: {:?}",
             self.rig.faults()
         ))
     }
@@ -387,6 +396,8 @@ impl Crew {
                 parts += 1;
                 PartInstanceId(parts)
             });
+            // The fight has to end soon, so the enemy has no shields.
+            crate::guns::only_guns(&catalog, &mut craft);
             if let Some(systems) = &mut craft.systems {
                 systems.hull = ENEMY_HULL;
             }
@@ -402,22 +413,23 @@ impl Crew {
     }
 
     /// What the host sent to each player, in kilobytes per second.
-    fn sent(&self) -> Vec<f64> {
+    pub fn sent(&self) -> Vec<f64> {
         let seconds = self.rig.host.tick() as f64 * FRAME_S;
-        let links = (0..PLAYERS).filter_map(|seat| self.rig.connection(seat));
+        let seats = 0..self.rig.guests.len() as u8;
+        let links = seats.filter_map(|seat| self.rig.connection(seat));
         links
             .map(|view| view.link.bytes_sent as f64 / 1_000.0 / seconds)
             .collect()
     }
 }
 
-fn craft_in(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
+pub fn craft_in(snapshot: &Snapshot, id: SimId) -> Option<&CraftState> {
     let at = snapshot.crafts.binary_search_by_key(&id, |(id, _)| *id);
     Some(&snapshot.crafts[at.ok()?].1)
 }
 
 /// Where a body will be after so many seconds.
-fn later(body: &RigidState, seconds: f32) -> RigidState {
+pub fn later(body: &RigidState, seconds: f32) -> RigidState {
     let way = body.vel.map(|vel| f64::from(vel * seconds));
     RigidState {
         pos: body.pos.past(way).unwrap_or(body.pos),
@@ -428,50 +440,61 @@ fn later(body: &RigidState, seconds: f32) -> RigidState {
 
 /// A place that a character walks to.
 #[derive(Clone, Copy)]
-struct Goal {
+pub struct Goal {
     at: [f32; 2],
     /// The character goes on until it is in this cell. Without one it stops at the
     /// place.
     into: Option<CellId>,
 }
 
-const fn to(at: [f32; 2]) -> Goal {
+pub const fn to(at: [f32; 2]) -> Goal {
     Goal { at, into: None }
 }
 
-const fn through(at: [f32; 2], cell: CellId) -> Goal {
+pub const fn through(at: [f32; 2], cell: CellId) -> Goal {
     Goal {
         at,
         into: Some(cell),
     }
 }
 
-/// The second player on foot.
-struct Walk(VecDeque<Goal>);
+/// A player on foot.
+pub struct Walk {
+    player: usize,
+    goals: VecDeque<Goal>,
+}
 
 impl Walk {
+    /// The way of the second player.
     fn along(goals: &[Goal]) -> Self {
-        Self(goals.iter().copied().collect())
+        Self::of(WALKER, goals)
     }
 
-    fn next(&mut self, crew: &Crew) -> Doing {
-        let Some(goal) = self.0.front().copied() else {
+    pub fn of(player: usize, goals: &[Goal]) -> Self {
+        Self {
+            player,
+            goals: goals.iter().copied().collect(),
+        }
+    }
+
+    pub fn next(&mut self, crew: &Crew) -> Doing {
+        let Some(goal) = self.goals.front().copied() else {
             return Doing::done();
         };
-        let Some(own) = crew.own(WALKER) else {
+        let Some(own) = crew.own(self.player) else {
             return Doing::default();
         };
         if goal.into == Some(own.cell) {
-            self.0.pop_front();
+            self.goals.pop_front();
             return Doing::default();
         }
-        let late = crew.late(WALKER, own.cell);
+        let late = crew.late(self.player, own.cell);
         let way: [f32; 2] =
             std::array::from_fn(|axis| goal.at[axis] - own.at[axis] - own.vel[axis] * late);
         let far = way[0].hypot(way[1]);
         if goal.into.is_none() && far < NEAR_M {
             if length(own.vel) < 0.1 {
-                self.0.pop_front();
+                self.goals.pop_front();
             }
             return Doing::default();
         }
@@ -487,21 +510,28 @@ impl Walk {
     }
 }
 
-/// The second player leaves the seat. The key is pressed again when nothing
-/// happened for two seconds.
-struct StandUp(u32);
+/// A player leaves the seat. The key is pressed again when nothing happened for two
+/// seconds.
+pub struct StandUp {
+    player: usize,
+    frames: u32,
+}
 
 impl StandUp {
-    fn next(&mut self, crew: &Crew) -> Doing {
-        if crew.own(WALKER).is_some_and(|own| own.cell == ABOARD) {
+    pub const fn of(player: usize) -> Self {
+        Self { player, frames: 0 }
+    }
+
+    pub fn next(&mut self, crew: &Crew) -> Doing {
+        if (crew.own(self.player)).is_some_and(|own| own.cell == ABOARD) {
             return Doing::done();
         }
-        self.0 += 1;
+        self.frames += 1;
         let press = Command {
             buttons: buttons::USE,
             ..Command::default()
         };
-        if self.0 % 250 == 1 {
+        if self.frames % 250 == 1 {
             Doing::steers(press)
         } else {
             Doing::default()
@@ -512,7 +542,7 @@ impl StandUp {
 /// The share of a full turn, from -1 to 1, that brings `own` closer to the
 /// direction `nose` and turns its top to `top`. The order is that of
 /// [`VehicleAxes::new`].
-fn turn_to(own: DetQuat, nose: DVec3, top: DVec3) -> [f32; 3] {
+pub fn turn_to(own: DetQuat, nose: DVec3, top: DVec3) -> [f32; 3] {
     let into = own.inverse();
     let (nose, top) = (into.turn(nose), into.turn(top));
     let errors = [
@@ -525,13 +555,13 @@ fn turn_to(own: DetQuat, nose: DVec3, top: DVec3) -> [f32; 3] {
 
 /// The first player docks the ship by hand.
 #[derive(Default)]
-struct Docking {
+pub struct Docking {
     /// The key is not pressed again for so many frames.
     waits: u32,
 }
 
 impl Docking {
-    fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
+    pub fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
         let crafts = crew.craft(crew.ship).zip(crew.craft(crew.station));
         let Some((mut own, mut hub)) = crafts else {
             return Ok(Doing::default());
@@ -587,12 +617,12 @@ impl Docking {
 
 /// The first player leaves the port and flies to the right, away from the station.
 #[derive(Default)]
-struct Leaving {
+pub struct Leaving {
     frames: u32,
 }
 
 impl Leaving {
-    fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
+    pub fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
         let crafts = crew.craft(crew.ship).zip(crew.craft(crew.station));
         let Some((own, hub)) = crafts else {
             return Ok(Doing::default());
@@ -700,6 +730,10 @@ impl Fighting {
                 reach_m: shot.speed_m_s * shot.life_ms as f32 / 1_000.0,
             }),
             others: &seen,
+            orders: Orders::default(),
+            // The players of this check have no missiles.
+            locked: None,
+            missile_m: None,
         };
         (skill.model).plan(&mut self.mind, &view, &mut self.dice);
         let steering = skill.model.steer(&self.mind, &view);
@@ -722,7 +756,7 @@ fn plays() -> Result<String, String> {
     let mut said = Vec::new();
 
     // The ship flies to the station while the second player walks to the airlock.
-    let (mut docking, mut stand_up) = (Docking::default(), StandUp(0));
+    let (mut docking, mut stand_up) = (Docking::default(), StandUp::of(WALKER));
     let mut stands = false;
     let mut walk = Walk::along(&[to([-5.0, 0.0]), to([3.0, 0.4])]);
     let took = crew.play("docking", 60.0, |crew| {
@@ -774,7 +808,7 @@ fn plays() -> Result<String, String> {
     let mut fighting = Fighting::new(enemy, &crew.catalog)?;
     let mut walk = Walk::along(&[]);
     let took = crew.play("the fight", 180.0, |crew| {
-        if walk.0.is_empty() {
+        if walk.goals.is_empty() {
             walk = Walk::along(&[to([-6.0, 0.0]), to([4.0, 0.8])]);
         }
         let fights = fighting.next(crew)?;

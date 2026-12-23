@@ -603,6 +603,7 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
         authority_components: sim::components::empty_sections_bytes(),
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
+        contacts: Parts::default().contacts,
         stash,
     })
 }

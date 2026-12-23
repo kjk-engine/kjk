@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:shot/light_ion"
+
+[fields]
+speed_m_s = 500.0
+life_ms = 1600
+radius_m = 0.12
+damage = 20
+damage_type = "kjk.vehicles:damage_type/ion"
+color = [0.25, 0.55, 1.0]
+length_m = 5.0
+width_m = 0.2
+sound = "mgs_sith_fire"
+hit_sound = "mgs_sith_hit"

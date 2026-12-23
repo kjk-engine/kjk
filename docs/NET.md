@@ -553,6 +553,7 @@ kjk host --stage end_m01aa --steam   # Steam friends join too, no port forwarded
 kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join "Bastila"
 kjk host --stage end_m01aa --relay [--relay-url URL]  # short join code (`XXX-XXX`), direct UDP hole-punching
 kjk join K7P-4MX [--relay-url URL]                     # or `code:K7P-4MX`
+kjk join 127.0.0.1 --made scout:po_pfha2:Mira   # with a character of your own, on a host with --guests avatars
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo

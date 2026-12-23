@@ -34,6 +34,7 @@
 use std::collections::BTreeMap;
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use sim::{OutOfLimits, within};
@@ -890,6 +891,14 @@ const _: () = {
     assert!(ORIGIN_SNAP_Y_MM / DDGI_FAR_Y_MM == DDGI_FAR_CELLS_PER_BLOCK.y as i64);
 };
 
+/// How far the camera gets from the render origin before the origin follows, in
+/// metres. At this distance a 32-bit float steps by a quarter of a millimetre.
+/// Each move costs one frame of the temporal filters.
+pub const ORIGIN_FOLLOWS_M: f64 = 4_000.0;
+
+/// How near the middle of the area the camera is when the origin returns to it.
+pub const ORIGIN_RETURNS_M: f64 = 3_000.0;
+
 /// Floating-origin state (`L4`, `Seam 1`).
 ///
 /// Inactive (`frame == None`, `enabled == false`, `origin_mm == [0, 0, 0]`,
@@ -953,6 +962,29 @@ impl RenderOrigin {
         self.last_shift_mm = snapped;
         self.generation = self.generation.wrapping_add(1).max(1);
         Some(self.last_shift_bevy())
+    }
+
+    /// Moves the origin to the camera when the camera is more than
+    /// [`ORIGIN_FOLLOWS_M`] from it. `camera` is where the camera is drawn, so
+    /// it counts from the origin. Near the middle of the area the origin goes
+    /// back to that middle. An area of the games never leaves it.
+    pub fn follow_camera(&mut self, camera: Vec3) -> Option<Vec3> {
+        let from_origin = game_to_bevy().inverse() * camera;
+        let mm = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
+        let from_origin = from_origin.to_array().map(mm);
+        let from_middle: [i64; 3] = std::array::from_fn(|i| self.origin_mm[i] + from_origin[i]);
+        let within = |mm: [i64; 3], metres: f64| {
+            let metres_of = |mm: i64| mm as f64 * 0.001;
+            DVec3::from_array(mm.map(metres_of)).length() < metres
+        };
+        if self.origin_mm != [0; 3] && within(from_middle, ORIGIN_RETURNS_M) {
+            return self.rebase_by_mm(self.origin_mm.map(|mm| -mm));
+        }
+        if within(from_origin, ORIGIN_FOLLOWS_M) {
+            return None;
+        }
+        self.enabled = true;
+        self.rebase_by_mm(from_origin)
     }
 
     /// Resets the origin back to `(None, [0, 0, 0])` (e.g. on `uninstall()`),
@@ -1387,6 +1419,13 @@ pub fn to_bevy_world(game_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
         _ => game_m,
     };
     game_to_bevy() * local_game
+}
+
+/// [`to_bevy_world`] for a place that is known to more digits than a 32-bit
+/// float has. It is subtracted from the origin before it is made shorter.
+pub fn to_bevy_exact(game_m: DVec3, origin: Option<&RenderOrigin>) -> Vec3 {
+    let origin = origin.map_or([0.0; 3], RenderOrigin::origin_game_m_f64);
+    game_to_bevy() * (game_m - DVec3::from_array(origin)).as_vec3()
 }
 
 /// Converts a shifted Bevy render-space point (metres, +Y up) back into

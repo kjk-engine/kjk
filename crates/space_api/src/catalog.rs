@@ -166,7 +166,7 @@ pub struct UniverseCatalog {
 }
 
 /// The kind in the id of a record, such as `system`.
-fn kind_of(name: &str) -> &str {
+pub(crate) fn kind_of(name: &str) -> &str {
     (name.split_once(':'))
         .and_then(|(_, path)| path.split_once('/'))
         .map_or("", |(kind, _)| kind)
@@ -682,6 +682,11 @@ impl UniverseCatalog {
 
     pub fn galaxy(&self, id: InternId) -> Option<&GalaxyDef> {
         self.galaxies.get(&id)
+    }
+
+    /// The galaxies that a generator fills.
+    pub fn generated_galaxies(&self) -> impl Iterator<Item = (&GalaxyDef, &str)> {
+        (self.galaxies()).filter_map(|galaxy| Some((galaxy, galaxy.record.generator.as_deref()?)))
     }
 
     pub fn systems(&self) -> impl Iterator<Item = &SystemDef> {

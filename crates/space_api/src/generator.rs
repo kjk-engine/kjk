@@ -9,11 +9,15 @@
 //! version, a save names it, and [`GeneratorRegistry`] keeps every version that
 //! kjk was released with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use record_types::Value;
+use record_types::{CatalogError, FieldError, Value};
+use sim_core::InternId;
 use sim_world::engine::{EngineBuilder, EngineError};
+
+use crate::catalog::UniverseCatalog;
+use crate::records::GALAXY;
 
 /// A light year in kilometres.
 pub const LIGHT_YEAR_KM: i64 = 9_460_730_472_581;
@@ -51,6 +55,55 @@ pub trait SystemGenerator: Send + Sync {
     fn sector(&self, galaxy: &str, seed: u32, sector: [i32; 3]) -> Vec<GeneratedRecord>;
 }
 
+/// The generated galaxies of a running game. A save keeps them, so they stay the
+/// same when their records or their generators change later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GeneratedGalaxies {
+    /// What made each galaxy, by the id of the galaxy's record.
+    pub made_by: BTreeMap<String, MadeBy>,
+    /// The sectors that somebody was in, each with the number of its galaxy's
+    /// record.
+    pub sectors: BTreeSet<(InternId, [i32; 3])>,
+}
+
+/// What made a galaxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeBy {
+    /// The id of the generator.
+    pub generator: String,
+    pub version: u32,
+    pub seed: u32,
+}
+
+impl GeneratedGalaxies {
+    /// Keeps what made the galaxies of `universe`. A galaxy that is already known
+    /// stays as it is.
+    pub fn keep(&mut self, universe: &UniverseCatalog) {
+        for (galaxy, generator) in universe.generated_galaxies() {
+            if !self.made_by.contains_key(&galaxy.name) {
+                let made_by = MadeBy {
+                    generator: generator.to_string(),
+                    version: galaxy.record.generator_version,
+                    seed: galaxy.record.seed,
+                };
+                self.made_by.insert(galaxy.name.clone(), made_by);
+            }
+        }
+    }
+}
+
+/// What the generators add to the records of a game.
+#[derive(Debug, Default)]
+pub struct Generation {
+    /// The records of the galaxies as this game has them. They replace those with
+    /// the same ids.
+    pub galaxies: BTreeMap<String, Value>,
+    /// The records of every sector that somebody was in.
+    pub records: Vec<GeneratedRecord>,
+    /// The galaxies whose generator is not in the engine.
+    pub errors: Vec<CatalogError>,
+}
+
 /// Every version of every generator of an engine.
 #[derive(Clone, Default)]
 pub struct GeneratorRegistry(BTreeMap<(&'static str, u32), Arc<dyn SystemGenerator>>);
@@ -69,6 +122,76 @@ impl GeneratorRegistry {
             .filter(|(own, _)| *own == id)
             .map(|(_, version)| *version)
             .collect()
+    }
+
+    /// Runs the generators of the galaxies among `records`. `kept` says how the
+    /// galaxies of a running game came to be, and it wins over their records. A
+    /// galaxy in `kept` that no record has any more is left out.
+    pub fn generate<'a>(
+        &self,
+        records: impl IntoIterator<Item = (&'a str, &'a Value)>,
+        kept: &GeneratedGalaxies,
+    ) -> Generation {
+        let mut out = Generation::default();
+        for (name, fields) in records {
+            if crate::catalog::kind_of(name) != GALAXY {
+                continue;
+            }
+            let made_by = kept.made_by.get(name);
+            let mut fields = fields.clone();
+            if let Some(made_by) = made_by {
+                fields["generator"] = made_by.generator.as_str().into();
+                fields["generator_version"] = made_by.version.into();
+                fields["seed"] = made_by.seed.into();
+            }
+            // A field of a wrong type is reported when the record is read.
+            let number = |field: &str, without: u32| match fields.get(field) {
+                Some(value) => value.as_u64().and_then(|value| u32::try_from(value).ok()),
+                None => Some(without),
+            };
+            let generator = fields.get("generator").and_then(Value::as_str);
+            if let (Some(id), Some(version), Some(seed)) =
+                (generator, number("generator_version", 1), number("seed", 0))
+            {
+                match self.get(id, version) {
+                    Some(generator) => {
+                        let galaxy = InternId::of(name);
+                        for (_, sector) in kept.sectors.iter().filter(|(of, _)| *of == galaxy) {
+                            out.records.extend(generator.sector(name, seed, *sector));
+                        }
+                    }
+                    None => out.errors.push(CatalogError {
+                        record: name.to_string(),
+                        field: self.missing(id, version, made_by.is_some()),
+                    }),
+                }
+            }
+            if made_by.is_some() {
+                out.galaxies.insert(name.to_string(), fields);
+            }
+        }
+        out
+    }
+
+    /// Says that the engine does not have this version of a generator.
+    fn missing(&self, id: &str, version: u32, in_save: bool) -> FieldError {
+        let who = if in_save {
+            "the saved game"
+        } else {
+            "the galaxy"
+        };
+        let has: Vec<String> = (self.iter())
+            .map(|(id, version)| format!("`{id}` version {version}"))
+            .collect();
+        let has = if has.is_empty() {
+            "This program has no generators".to_string()
+        } else {
+            format!("This program has {}", has.join(", "))
+        };
+        FieldError::new(
+            "generator",
+            format!("{who} needs version {version} of the generator `{id}`. {has}"),
+        )
     }
 
     /// The id and the version of every generator.

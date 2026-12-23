@@ -7,6 +7,8 @@ kind = "weapon"
 size = 1
 mass_kg = 180
 points = 150
+power_draw = 3
+heat_per_s = 14
 
 [fields.gun]
 shot = "kjk.vehicles:shot/light_laser"

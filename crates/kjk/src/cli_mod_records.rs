@@ -3,11 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use record::{ContentRecords, RECORD_SCHEMA, RecordPatch, list_problems};
+use record::{
+    ContentFiles, ContentRecords, ModManifest, ModSource, RECORD_SCHEMA, RecordPatch,
+    list_problems, mod_files_in,
+};
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
-use space_api::UniverseCatalog;
+use space_api::{GeneratedGalaxies, GeneratorRegistry, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
+use vfs::Game;
 
 /// The file that `kjk mod schemas` writes.
 const SCHEMA_FILE: &str = "kjk-records.schema.json";
@@ -21,10 +25,27 @@ fn kinds() -> Vec<(&'static str, Shape)> {
         .collect()
 }
 
-/// The records of this program with the changes in `patches` on top.
-pub(crate) fn with(patches: &[(String, Vec<RecordPatch>)]) -> Result<ContentRecords, String> {
+/// The records of this program for `game` with the changes in `patches` on top, and
+/// the `files` that they name.
+pub(crate) fn with(
+    game: Game,
+    patches: &[(String, Vec<RecordPatch>)],
+    files: ContentFiles,
+) -> Result<ContentRecords, String> {
     let own = crate::engine().registry::<ContentRecords>();
-    own.cloned().unwrap_or_default().with(patches)
+    let mut own = own.cloned().unwrap_or_default();
+    own.add(space_kotor::records(game)?)?;
+    Ok(own.with(patches)?.with_files(files))
+}
+
+/// The files of `mods` that their records can name. Each mod is its manifest and its
+/// folder or packed archive.
+pub(crate) fn files(mods: &[(&ModManifest, &Path)]) -> Result<ContentFiles, String> {
+    let mut files = ContentFiles::new();
+    for (manifest, root) in mods {
+        files.extend(mod_files_in(&ModSource::open(root)?, &manifest.id)?);
+    }
+    Ok(files)
 }
 
 /// The vehicles in `records`. The error has a line for each wrong field.
@@ -38,18 +59,31 @@ fn universe(
     records: &ContentRecords,
     vehicles: &VehicleCatalog,
 ) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(records, vehicles).map_err(|problems| list_problems(&problems))
+    let generators = crate::engine().registry::<GeneratorRegistry>();
+    let generators = generators.cloned().unwrap_or_default();
+    space_builtin::catalog(
+        records,
+        vehicles,
+        &generators,
+        &GeneratedGalaxies::default(),
+    )
+    .map_err(|problems| list_problems(&problems))
 }
 
-/// Checks the records of new content in `patches` together with those of kjk.
-/// The error has a line for each wrong field.
-pub(crate) fn check(patches: &[(String, RecordPatch)]) -> Result<(), String> {
+/// Checks the records of new content in `patches` and the `files` that they name,
+/// together with those of kjk. The error has a line for each wrong field. What works
+/// but is probably not wanted comes back as warnings.
+pub(crate) fn check(
+    game: Game,
+    patches: &[(String, RecordPatch)],
+    files: ContentFiles,
+) -> Result<Vec<String>, String> {
     let content: Vec<(String, Vec<RecordPatch>)> = (patches.iter())
         .filter(|(_, patch)| patch.record.is_content())
         .map(|(mod_id, patch)| (mod_id.clone(), vec![patch.clone()]))
         .collect();
-    if content.is_empty() {
-        return Ok(());
+    if content.is_empty() && files.is_empty() {
+        return Ok(Vec::new());
     }
     let kinds = kinds();
     let known: Vec<&str> = kinds.iter().map(|(kind, _)| *kind).collect();
@@ -66,9 +100,13 @@ pub(crate) fn check(patches: &[(String, RecordPatch)]) -> Result<(), String> {
             }
         }
     }
-    let records = with(&content)?;
+    let records = with(game, &content, files)?;
     let vehicles = vehicles(&records)?;
-    universe(&records, &vehicles).map(|_| ())
+    universe(&records, &vehicles)?;
+    let own: Vec<String> = (content.iter().flat_map(|(_, patches)| patches))
+        .map(|patch| patch.record.to_string())
+        .collect();
+    Ok(vehicles.power_warnings(|id| own.iter().any(|own| own == id)))
 }
 
 /// Writes the schema of the record files into `dir`, and says how an editor

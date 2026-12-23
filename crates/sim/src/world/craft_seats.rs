@@ -20,15 +20,17 @@ use script_ncs::vm::ObjectId;
 use sim_core::math::{Vec3, add, scale, sub};
 use sim_core::{CraftPos, SimId};
 use sim_world::Id;
-use sim_world::craft::{AttachSlot, Attached, CraftBody, MAX_SEATS, RigidState, Seats};
+use sim_world::craft::{AttachSlot, Attached, CraftBody, MAX_SEATS, Presence, RigidState, Seats};
 use vehicle_api::{VehicleDef, turned};
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
-use super::{Avatar, Fighting, Inputs, Object, Player, RuleBookRes, Static, Talking};
+use super::{Avatar, Fighting, Inputs, Object, Player, PlayerSheet, RuleBookRes, Static, Talking};
 use crate::action::Action;
+use crate::combat::Relation;
 use crate::combat::Sheath;
 use crate::input::{Seat, buttons};
+use crate::module::Side;
 use crate::motion::{self, Anim};
 use crate::notice::{Notice, Notices};
 
@@ -60,6 +62,8 @@ pub(crate) struct Person {
     origin: Vec3,
     used_before: bool,
     on: Option<Attached>,
+    /// Whom the character stands with.
+    side: Side,
 }
 
 /// A vehicle with seats.
@@ -68,6 +72,20 @@ struct Vehicle {
     id: SimId,
     craft: CraftBody,
     seats: Seats,
+    /// A creature that carries riders stands with somebody too.
+    creature: Option<Side>,
+}
+
+/// Whether `vehicle` is a creature that fights `person`. Nobody rides such a
+/// creature.
+fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
+    let Some(creature) = vehicle.creature else {
+        return false;
+    };
+    let level = &world.resource::<Static>().0;
+    let standing = (level.module())
+        .map(|module| (module.repute).with(&world.resource::<Scripts>().state.reputation));
+    crate::module::relation(standing, creature, person.side) == Relation::Hostile
 }
 
 /// `Stage::InputVehicleSeats`: entering, leaving and changing seats.
@@ -77,9 +95,11 @@ struct Vehicle {
 ///   already changes to that seat from anywhere in it.
 /// - A press of the use key leaves the seat.
 /// - A character that is dead or knocked out falls out of its seat.
+/// - A creature that becomes the enemy of its rider throws the rider off.
 ///
 /// Nobody leaves a craft with an inside here.
 pub(super) fn vehicle_seats(world: &mut World) {
+    super::craft_mounts::saddle(world);
     let mut people = people(world);
     let mut vehicles = vehicles(world);
     free_the_lost(world, &mut people, &mut vehicles);
@@ -106,8 +126,11 @@ pub(super) fn vehicle_seats(world: &mut World) {
             (person.seat).is_some_and(|seat| pressed.contains(&seat) && !person.used_before);
         // Who changes the seat in this tick does not leave the vehicle.
         let stays = asked.iter().any(|(seat, ..)| person.seat == Some(*seat));
-        if (leaves && !stays) || !person.able {
-            leave(world, &mut people, at, &mut vehicles, !person.able);
+        let falls = !person.able
+            || (vehicles.iter())
+                .any(|vehicle| vehicle.id == on.parent && is_enemy(world, vehicle, &person));
+        if (leaves && !stays) || falls {
+            leave(world, &mut people, at, &mut vehicles, falls);
         }
     }
     for (seat, vehicle, nth) in asked {
@@ -133,9 +156,10 @@ fn people(world: &mut World) -> Vec<Person> {
         &Player,
         &Fighting,
         Option<&Attached>,
+        (Option<&PlayerSheet>, Option<&Object>),
     )>();
     let mut people: Vec<Person> = (rows.iter(world))
-        .map(|(entity, id, avatar, player, fighting, on)| Person {
+        .map(|(entity, id, avatar, player, fighting, on, own)| Person {
             entity,
             id: id.0,
             seat: super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent),
@@ -145,6 +169,7 @@ fn people(world: &mut World) -> Vec<Person> {
             origin: player.0.origin,
             used_before: fighting.0.last_command.buttons & buttons::USE != 0,
             on: on.copied(),
+            side: super::side_of(id.0, avatar, &fighting.0, &super::sheet_of(own.0, own.1)),
         })
         .collect();
     people.sort_unstable_by_key(|person| person.id);
@@ -152,13 +177,24 @@ fn people(world: &mut World) -> Vec<Person> {
 }
 
 fn vehicles(world: &mut World) -> Vec<Vehicle> {
-    let mut rows = world.query::<(Entity, &Id, &CraftBody, &Seats)>();
+    let mut rows = world.query::<(
+        Entity,
+        &Id,
+        &CraftBody,
+        &Seats,
+        Option<&Fighting>,
+        Option<&Object>,
+    )>();
     let mut vehicles: Vec<Vehicle> = (rows.iter(world))
-        .map(|(entity, id, craft, seats)| Vehicle {
+        .map(|(entity, id, craft, seats, fighting, object)| Vehicle {
             entity,
             id: id.0,
             craft: *craft,
             seats: seats.clone(),
+            creature: fighting.map(|fighting| {
+                let sheet = super::sheet_of(None, object);
+                super::side_of(id.0, None, &fighting.0, &sheet)
+            }),
         })
         .collect();
     vehicles.sort_unstable_by_key(|vehicle| vehicle.id);
@@ -231,7 +267,12 @@ fn seat_for(
         return Err(Notice::CannotUse);
     };
     let taken = state.occupant.is_some() || seat.is_shut();
-    if !person.able || person.grapples || person.talks || taken {
+    // A creature that talks to somebody or fights the character does not let
+    // it up.
+    let talking = &world.resource::<Talking>().0;
+    let refuses = vehicle.creature.is_some()
+        && (talking.holding(ObjectId(vehicle.id.0)).is_some() || is_enemy(world, vehicle, person));
+    if !person.able || person.grapples || person.talks || taken || refuses {
         return Err(Notice::CannotUse);
     }
     match person.on.map(|on| (on.parent, on.slot)) {
@@ -278,7 +319,8 @@ fn enter(
     if let Some(AttachSlot::Seat(old)) = person.on.map(|on| on.slot) {
         vehicles[which].seats.0[usize::from(old)].occupant = None;
     }
-    vehicles[which].seats.0[usize::from(nth)].occupant = Some(person.id);
+    let seat = &mut vehicles[which].seats.0[usize::from(nth)];
+    (seat.occupant, seat.player) = (Some(person.id), Presence::Never);
     put_seats(world, &vehicles[which]);
     people[at].on = Some(on);
     let mut em = world.entity_mut(person.entity);

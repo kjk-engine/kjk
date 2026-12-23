@@ -43,6 +43,7 @@ mod state;
 mod theme;
 mod thumbs;
 mod ui;
+mod vehicle;
 mod viewport;
 mod watch;
 mod workspace;
@@ -72,13 +73,13 @@ const STUDIO_WINDOW: &str = "kjk Studio";
 #[derive(Parser)]
 #[command(name = "kjk-studio")]
 struct Cli {
-    /// `k1`, `tsl`, `ja`, or `import` (to convert an old `kjk-editor` 0.20.x
-    /// project or `override/kjk-*` export into a mod folder). Omit to open the
-    /// project and level picker.
+    /// `k1`, `tsl`, `ja`, `vehicle` (the vehicle editor), or `import` (to convert
+    /// an old `kjk-editor` 0.20.x project or `override/kjk-*` export into a mod
+    /// folder). Omit to open the project and level picker.
     game: Option<String>,
     /// Module name (e.g. `ebo_m12aa`, or `course` for the install-free proving
     /// ground); for `ja`, a level such as `t1_sour`; for `import`, the source
-    /// folder path.
+    /// folder path; for `vehicle`, the folder of the mod.
     module: Option<String>,
     /// Project id or mod folder path (defaults to `studio/projects/<module>/`,
     /// created if missing).
@@ -123,7 +124,8 @@ struct Cli {
     /// `.tpc`/`.tga`/`.txi`, `models/*.toml`, `.2da`).
     #[arg(long)]
     watch: bool,
-    /// Loose mod folder(s) to mount ephemerally in `kjk-studio character` mode.
+    /// Loose mod folder(s) to mount ephemerally in `kjk-studio character` mode. The
+    /// vehicle editor uses the records and the models of these mods too.
     #[arg(long = "mod", value_name = "DIR")]
     mod_folders: Vec<PathBuf>,
     /// Profile `.toml` to mount in `kjk-studio character` mode.
@@ -273,6 +275,15 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         .is_some_and(|g| g.eq_ignore_ascii_case("character"))
     {
         return run_character(&cli);
+    }
+
+    // `kjk-studio vehicle <mod folder>`, the vehicle editor.
+    if cli
+        .game
+        .as_deref()
+        .is_some_and(|g| g.eq_ignore_ascii_case("vehicle"))
+    {
+        return run_vehicle(&cli);
     }
 
     // `kjk-studio import <folder> [--out <dest>] [--id <mod-id>]` (decision D10).
@@ -457,6 +468,48 @@ fn parse_at_arg(raw: &str) -> Result<([f32; 3], f32), String> {
         [x, y, z, yaw] => Ok(([*x, *y, *z], *yaw)),
         _ => Err(format!("--at {raw:?}: expected X,Y,Z or X,Y,Z,YAW")),
     }
+}
+
+/// The vehicle editor with the mod in the folder that the command line names.
+fn run_vehicle(cli: &Cli) -> ExitCode {
+    let Some(folder) = cli.module.as_deref() else {
+        eprintln!("kjk-studio vehicle: name the folder of a mod");
+        return ExitCode::from(2);
+    };
+    let script = cli.cmds.clone().unwrap_or_default();
+    let commands = match console::parse_with_edits(&script) {
+        Ok(commands) => commands,
+        Err(error) => {
+            eprintln!("--cmds: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let folder = std::path::Path::new(folder);
+    let workshop = match vehicle::Workshop::open(folder, cli.mod_folders.clone()) {
+        Ok(workshop) => workshop,
+        Err(says) => {
+            eprintln!("kjk-studio vehicle: {says}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let headless = cli.headless;
+    run_game(runtime::RunOptions {
+        commands,
+        script,
+        headless,
+        size: cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE),
+        games: Box::new(|| serde_json::Value::Null),
+        scene: runtime::Scene::Loaded(Box::default()),
+        plugins: Some(Box::new(move |app| {
+            vehicle::install(app, workshop, headless);
+        })),
+        asks_before_closing: true,
+        sound: false,
+        tool_window: Some(NAME),
+        profile: None,
+        bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
+    })
 }
 
 fn run_character(cli: &Cli) -> ExitCode {

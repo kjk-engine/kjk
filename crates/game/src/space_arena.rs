@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use asset_odyssey::texture::TextureIr;
+use bevy::math::Quat;
 use collision::nav::NavMesh;
 use collision::{Brush, BrushWorld, Ground, Surface};
 use sim::{InternId, LevelCraft};
@@ -51,6 +52,13 @@ const SKY_HALF: f32 = 60_000.0;
 
 /// How far the camera sees, in metres.
 const FAR: f32 = 20_000.0;
+
+/// The light on a side that the star does not reach.
+const SHADE: [f32; 3] = [0.24, 0.25, 0.29];
+
+/// How far the pad leans against the plane of the planets, in degrees. The star
+/// is that high over the pad.
+const LEAN_DEG: f32 = 28.0;
 
 /// The station that the stage is beside.
 const BESIDE: &str = "kjk.space:station/halvane_waystation";
@@ -119,12 +127,16 @@ pub fn crafts() -> Vec<LevelCraft> {
     ]
 }
 
-/// The stage as a scene: the pad, and the sky at the start of the galaxy's time.
+/// The stage as a scene: the pad, the sky at the start of the galaxy's time, and
+/// the light of the star in it.
 /// A mod can take the station out of the records. The sky is then missing.
 pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
     let (pad, textures) = crate::course::model(world);
     let mut textures: BTreeMap<String, TextureIr> = textures.into_iter().collect();
+    let mut sun = None;
     let sky = Sky::seen_from(universe, InternId::of(BESIDE), 0).map(|sky| {
+        let sky = sky.leaning(Quat::from_rotation_x(LEAN_DEG.to_radians()));
+        sun = sky.sun();
         let (sky, pictures) = sky.model(NAME, SKY_HALF);
         textures.extend(pictures);
         sky
@@ -140,6 +152,10 @@ pub fn scene(world: &BrushWorld, universe: &UniverseCatalog) -> LoadedScene {
         start,
         Vec::new(),
     );
+    // Only the star shines, and a little light comes from the gas around.
+    if sun.is_some() {
+        (scene.lit, scene.sun, scene.ambient) = (true, sun, SHADE);
+    }
     let look = format!("view_far = {FAR:.1}\n");
     scene.look = crate::look_file::Look::parse(&look).ok().map(Into::into);
     scene

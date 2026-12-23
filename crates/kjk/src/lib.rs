@@ -25,6 +25,7 @@ compile_error!(
 pub mod anim_audit;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
+pub mod cli_bake;
 mod cli_host;
 mod cli_join;
 pub mod cli_mdl;
@@ -123,6 +124,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod space_probes;
 #[cfg(feature = "probes")]
 mod trace_m4;
 
@@ -352,6 +355,12 @@ enum Command {
     Mdl {
         #[command(subcommand)]
         cmd: cli_mdl::MdlCommand,
+    },
+    /// Make files from a model that a game needs, such as the shape of a station.
+    /// Opens no window.
+    Bake {
+        #[command(subcommand)]
+        cmd: cli_bake::BakeCommand,
     },
     /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
     Mod {
@@ -1904,6 +1913,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
+        Some(Command::Bake { cmd }) => cli_bake::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),

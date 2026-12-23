@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use record::{ContentRecords, list_problems, parse_record_toml};
 use serde_json::Value;
-use sim::galaxy::{SiteTrip, site_trip};
+use sim::galaxy::{SiteTrip, galaxies_after_a_load, site_trip};
 use sim::probe::Checks;
 use sim_core::InternId;
 use sim_world::engine::EngineBuilder;
 use space_api::{
-    GeneratedRecord, GeneratorRegistry, ShownText, SpaceEngine, SystemGenerator, UniverseCatalog,
-    sector_of,
+    GeneratedGalaxies, GeneratedRecord, GeneratorRegistry, ShownText, SpaceEngine, SystemGenerator,
+    UniverseCatalog, sector_of,
 };
 use space_builtin::FrontierV1;
 
@@ -23,6 +23,7 @@ const PRIME: &str = "kjk.space:body/halvane_prime";
 const MOON: &str = "kjk.space:body/orsk";
 const STATION: &str = "kjk.space:station/halvane_waystation";
 const FRONTIER: &str = "kjk.space:frontier";
+const FAR: &str = "probe:galaxy/far";
 
 const DAY_MS: u64 = 86_400_000;
 const MM_PER_KM: i64 = 1_000_000;
@@ -220,18 +221,31 @@ fields = { name = "A", kind = "planet", parent = "kjk.space:body/halvane_sun", r
 pub fn probes() -> Checks {
     vec![
         ("the star system of kjk", own_system()),
+        ("the star systems of the games", games()),
         ("orbits", orbits()),
         ("what a ship moves along with", spaces()),
         ("a mod adds a planet and moves a station", modded()),
         ("wrong records of space are named", wrong()),
         ("a mod's planet is on the galaxy map", on_map()),
         ("a generated galaxy", generated()),
-        ("an old save keeps its own galaxy", versions()),
+        ("the first generator writes the same", versions()),
+        ("an old save keeps its own galaxy", old_save()),
     ]
 }
 
 fn catalog(records: &ContentRecords) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(records, &vehicles()?).map_err(|problems| list_problems(&problems))
+    grown(records, &generators()?, &GeneratedGalaxies::default())
+}
+
+/// The star systems of `records` with those that `generators` make for a game that
+/// keeps `kept`.
+fn grown(
+    records: &ContentRecords,
+    generators: &GeneratorRegistry,
+    kept: &GeneratedGalaxies,
+) -> Result<UniverseCatalog, String> {
+    space_builtin::catalog(records, &vehicles()?, generators, kept)
+        .map_err(|problems| list_problems(&problems))
 }
 
 fn own() -> Result<UniverseCatalog, String> {
@@ -275,6 +289,57 @@ fn own_system() -> Result<String, String> {
         system.record.stars[0],
         vehicle.name
     ))
+}
+
+/// The planets of KOTOR and KOTOR 2 beside the star system of kjk, and a mod that adds
+/// a moon to a planet that both games have.
+fn games() -> Result<String, String> {
+    let moon = r#"
+schema = 1
+record = "probe.moon:body/dantooine_moon"
+
+[fields]
+name = "Second moon"
+kind = "moon"
+parent = "kjk.space:body/dantooine"
+radius_km = 900
+orbit = { radius_km = 200_000, period_days = 20 }
+"#;
+    let mut says = Vec::new();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let mut records = space_builtin::records()?;
+        records.add(space_kotor::records(game)?)?;
+        let patches = parse_record_toml(moon, "moon.rec.toml")?;
+        let catalog = catalog(&records.with(&[("probe.moon".into(), patches)])?)?;
+        let moon = id("probe.moon:body/dantooine_moon");
+        let system = catalog.place(moon).map(|place| place.system);
+        if system != Some(id("kjk.space:system/dantooine")) {
+            return Err(format!("the moon of the mod is in {system:?}"));
+        }
+        if catalog.on_galaxy_map().next().is_some() {
+            return Err("a planet of the game would be on the galaxy map twice".into());
+        }
+        // Two planets at one place would hide each other on a map of the galaxy.
+        let systems: Vec<_> = catalog.systems().collect();
+        for (nth, one) in systems.iter().enumerate() {
+            for other in &systems[nth + 1..] {
+                let apart = catalog.light_years(one.id, other.id).unwrap_or(0.0);
+                if apart < 100.0 {
+                    return Err(format!(
+                        "{} and {} are only {apart:.0} light years apart",
+                        one.name, other.name
+                    ));
+                }
+            }
+        }
+        says.push(format!(
+            "{} has {} systems with {} areas",
+            game.key(),
+            systems.len(),
+            catalog.sites().count()
+        ));
+    }
+    Ok(says.join(", "))
 }
 
 fn orbits() -> Result<String, String> {
@@ -490,10 +555,31 @@ fn generators() -> Result<GeneratorRegistry, String> {
     Ok(std::mem::take(engine.registry()))
 }
 
+/// The records of kjk with a mod's galaxy. The mod asks for the generator's version
+/// `version`.
+fn far(version: u32) -> Result<ContentRecords, String> {
+    let text = format!(
+        "schema = 1\nrecord = \"{FAR}\"\n[fields]\nname = \"Far\"\ngenerator = \"{FRONTIER}\"\n\
+         generator_version = {version}\nseed = {SEED}\n"
+    );
+    let patches = parse_record_toml(&text, "far.rec.toml").map_err(|error| error.to_string())?;
+    space_builtin::records()?.with(&[("probe".into(), patches)])
+}
+
+/// What a game keeps when it began with the galaxies of `universe` and somebody was
+/// in [`SECTORS`].
+fn visited(universe: &UniverseCatalog) -> GeneratedGalaxies {
+    let mut kept = GeneratedGalaxies::default();
+    kept.keep(universe);
+    let sectors = SECTORS.map(|sector| (InternId::of(FAR), sector));
+    kept.sectors.extend(sectors);
+    kept
+}
+
 /// What a galaxy with this generator has in [`SECTORS`].
 fn galaxy(generator: &dyn SystemGenerator, seed: u32) -> Vec<GeneratedRecord> {
     (SECTORS.iter())
-        .flat_map(|sector| generator.sector("probe:galaxy/far", seed, *sector))
+        .flat_map(|sector| generator.sector(FAR, seed, *sector))
         .collect()
 }
 
@@ -533,14 +619,12 @@ fn generated() -> Result<String, String> {
     if digest(&records) == digest(&galaxy(&FrontierV1, SEED + 1)) {
         return Err("two seeds give the same galaxy".into());
     }
-    let mut with_galaxy = records.clone();
-    with_galaxy.push(GeneratedRecord {
-        id: "probe:galaxy/far".into(),
-        fields: serde_json::json!({ "name": "Far", "generator": FRONTIER }),
-    });
-    let own = space_builtin::records()?;
-    let catalog = space_builtin::explored(&own, &with_galaxy, &vehicles()?)
-        .map_err(|problems| list_problems(&problems))?;
+    let kept = visited(&grown(
+        &far(1)?,
+        &generators()?,
+        &GeneratedGalaxies::default(),
+    )?);
+    let catalog = grown(&far(1)?, &generators()?, &kept)?;
     let mut counts = Vec::new();
     for sector in SECTORS {
         let systems: Vec<_> = (catalog.systems())
@@ -592,8 +676,8 @@ impl SystemGenerator for FrontierV2 {
     }
 }
 
-/// A game that has a newer generator still makes the galaxy of an old save with
-/// the old one.
+/// The first version of the generator still writes what it wrote when kjk was
+/// released with it.
 fn versions() -> Result<String, String> {
     let generators = generators()?;
     if generators.versions(FRONTIER) != [1, 2] {
@@ -614,4 +698,48 @@ fn versions() -> Result<String, String> {
         ));
     }
     Ok(format!("version 1 still writes {}", &old[..16]))
+}
+
+/// A game begins in a galaxy of the generator's first version. It is saved and loaded
+/// in a newer program, where the mod asks for the second version. The game still has
+/// its own galaxy, and a new game has the other one.
+fn old_save() -> Result<String, String> {
+    let nothing = GeneratedGalaxies::default();
+    let first = grown(&far(1)?, &generators()?, &nothing)?;
+    let later = grown(&far(2)?, &generators()?, &nothing)?;
+    let sectors = SECTORS.map(|sector| (InternId::of(FAR), sector));
+    let before = grown(&far(1)?, &generators()?, &visited(&first))?;
+    let kept = galaxies_after_a_load(Arc::new(first), sectors, Arc::new(later.clone()))?;
+    let after = grown(&far(2)?, &generators()?, &kept)?;
+    if after != before {
+        return Err(format!("the saved game has another galaxy now: {kept:?}"));
+    }
+    let new_game = grown(&far(2)?, &generators()?, &visited(&later))?;
+    if new_game == before {
+        return Err("a new game has the galaxy of the old version".into());
+    }
+    // A program without the first version says so.
+    let mut engine = EngineBuilder::new();
+    (engine.system_generator(FrontierV2)).map_err(|error| error.to_string())?;
+    let without = grown(&far(2)?, engine.registry(), &kept);
+    let wanted = format!("the saved game needs version 1 of the generator `{FRONTIER}`");
+    match without {
+        Err(says) if says.contains(&wanted) => {}
+        other => return Err(format!("without the old generator: {other:?}")),
+    }
+    // The mod is gone, and the game keeps its galaxy for when the mod comes back.
+    let gone = grown(&space_builtin::records()?, &generators()?, &kept)?;
+    if gone.galaxies().next().is_some() {
+        return Err("the galaxy of a mod that is gone is still there".into());
+    }
+    let count = |catalog: &UniverseCatalog| {
+        (catalog.systems())
+            .filter(|system| system.record.galaxy.is_some())
+            .count()
+    };
+    Ok(format!(
+        "the {} systems of the save are the same, and a new game has {} others",
+        count(&after),
+        count(&new_game)
+    ))
 }

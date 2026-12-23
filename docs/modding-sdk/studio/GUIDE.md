@@ -148,6 +148,45 @@ Jedi Academy levels are single large worlds rather than separate rooms. Open a J
 
 Cuts are saved in `ja/cuts/<level>.toml` together with the source Jedi Academy level's digest. When a KOTOR map places a cut room, Studio references it right beside KOTOR rooms inside `maps/<module>.toml`. If a player has a different version of that Jedi Academy level (a mismatched digest), `kjk` and `kjk mod check` report the exact level name instead of building mismatched geometry.
 
+## Vehicles and Ships
+
+The vehicle editor is a window of its own. Start it with the folder of a mod.
+
+```text
+kjk mod new my_ship --template ship --game k1
+kjk-studio vehicle my_ship
+```
+
+The list on the left has the records of the mod: its vehicles, sets of parts, parts and handling. The button New makes a record in a file of its own. A new record can be a copy of any other one, also of one that comes with kjk.
+
+A vehicle is shown from above, from the right and from the front. The grey lines are its model, and the brown lines are the models of its parts. They appear when the game is installed.
+
+| Colour | Item |
+|---|---|
+| Blue | A box of the hull. Shots and walls hit these boxes. |
+| Green | A seat. The line shows where the character looks. The green rings are the places where the character gets out. |
+| Orange | A hardpoint, which is a place for a part. The line shows where the part looks. |
+| Cyan | A dock port. |
+| Purple | A wheel. |
+| Red | An item with a mistake in one of its fields. |
+
+- Drag an item to move it. Its place snaps to multiples of 5 cm. Hold Alt for exact places.
+- Click a box, and drag one of its squares to make it longer, wider or higher. A box that is turned has no squares, and its size can be changed in the form.
+- Turn the wheel to see more or less of the vehicle. Drag with the right mouse button to move the view. The button "Fit the view" shows the whole vehicle again.
+- The button Mirror adds a copy of an item on the other side of the vehicle. A hardpoint named `gun_left` gets a copy named `gun_right`.
+- The button Copy (Ctrl+D) adds a copy at the same place, and Remove (Delete) takes the item away.
+- Changing the name of a hardpoint also changes it in the sets of parts of the mod.
+
+The form on the right has every field of the picked item. Without a picked item it has the fields of the whole vehicle. Point at the name of a field to read what the field does. "Set" adds a field that the record does not have, and "×" takes one away. A field that names another record has a list of the records that fit. For a hardpoint these are the parts of the right kind and size.
+
+The line at the bottom says at once what is wrong with the records, in the same words as `kjk mod check`. Click a message to go to the item. When nothing is wrong, the line shows the mass, the speed, the shields and the power of the vehicle with its parts.
+
+Undo (Ctrl+Z) and Redo (Ctrl+Y) work on all files of the mod. Save (Ctrl+S) writes only the files that changed. Comments and the order of the fields stay as they are. When another program changed a file in the meantime, the editor does not write over it and says so.
+
+A mod that uses parts of another mod needs that mod too. Name its folder with `--mod`, which can be there more than once. The editor knows the handling models that come with kjk. It does not know those that a project adds with its own Rust code.
+
+`--headless` runs the editor without a window, and `--cmds` gives it commands, such as `edit pick seats.pilot; edit set seats.pilot.at [2.0, 0.0, 0.3]; edit save; quit`. The commands are `show ID`, `pick PATH`, `set PATH VALUE`, `add hull|wheels|seats|hardpoints`, `copy`, `mirror`, `rename NAME`, `remove`, `create KIND NAME [LIKE]`, `undo`, `redo` and `save`.
+
 ## Lighting, Lamps, Sun, and Bakes
 
 - **Built-in vs. mod lights.** For an installed level, Studio displays kjk's built-in placed lights and lamps as read-only entries. Any `[[light]]` or `[[lamp]]` you add is saved in `areas/<module>.toml` and adds on top of the built-in lights. Set `own_lights = true` in the Lighting menu to turn off the level's built-in lights and replace them with your own. New maps have no built-in lights.

@@ -576,7 +576,7 @@ fn opened(
             None,
         ),
     };
-    let content = content_of(record_db.as_deref())?;
+    let content = content_of(found.game, record_db.as_deref())?;
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
         .flatten()
@@ -633,8 +633,10 @@ fn engine() -> &'static sim::Engine {
 }
 
 /// The records of new content that the program itself brings.
-fn own_records() -> record::ContentRecords {
-    (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone)
+fn own_records(game: Game) -> Result<record::ContentRecords, String> {
+    let mut own = (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone);
+    own.add(space_kotor::records(game)?)?;
+    Ok(own)
 }
 
 /// The checked records of new content.
@@ -649,7 +651,11 @@ fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
         (engine().registry()).map_or_else(vehicle_api::VehicleModels::default, Clone::clone);
     let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
     let vehicles = vehicle_builtin::catalog(records, &models).map_err(says)?;
-    let universe = space_builtin::catalog(records, &vehicles).map_err(says)?;
+    let generators =
+        (engine().registry()).map_or_else(space_api::GeneratorRegistry::default, Clone::clone);
+    // Nobody can visit a generated system yet, so no sector is in it.
+    let kept = space_api::GeneratedGalaxies::default();
+    let universe = space_builtin::catalog(records, &vehicles, &generators, &kept).map_err(says)?;
     Ok(Content {
         vehicles: Arc::new(vehicles),
         universe: Arc::new(universe),
@@ -659,14 +665,19 @@ fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
 /// The vehicles and the star systems of the program with what the mods of
 /// `record_db` change and add. Every wrong record is named in the error, with its
 /// mod and its file.
-fn content_of(record_db: Option<&record::RecordDB>) -> Result<Content, String> {
-    static OWN: OnceLock<Result<Content, String>> = OnceLock::new();
+fn content_of(game: Game, record_db: Option<&record::RecordDB>) -> Result<Content, String> {
+    static KOTOR: OnceLock<Result<Content, String>> = OnceLock::new();
+    static TSL: OnceLock<Result<Content, String>> = OnceLock::new();
+    let own = match game {
+        Game::Kotor2 => &TSL,
+        _ => &KOTOR,
+    };
     match record_db.filter(|db| db.has_content()) {
         Some(db) => {
-            let records = db.content_over(own_records());
+            let records = db.content_over(own_records(game)?);
             catalogue(&records.map_err(|error| error.to_string())?)
         }
-        None => (OWN.get_or_init(|| catalogue(&own_records()))).clone(),
+        None => (own.get_or_init(|| own_records(game).and_then(|own| catalogue(&own)))).clone(),
     }
 }
 
@@ -927,6 +938,7 @@ fn materialize_profile_records(
     for solved in solved_mods {
         let source = loaded.sources.get(&solved.root)?;
         has_content |= !source.list_subdir("records", "")?.is_empty()
+            || !source.list_subdir("collision", "")?.is_empty()
             || !source.list_subdir("text", "")?.is_empty()
             || !record::mod_scripts_in(&source, game)?.is_empty();
     }
@@ -1781,7 +1793,7 @@ impl Install {
     /// players could thus have the same digest and different vehicles, so only a
     /// game played alone may call this.
     pub fn reload_vehicles(&self) -> Result<usize, String> {
-        let own = own_records();
+        let own = own_records(self.game)?;
         let records = match &self.loaded {
             Some(loaded) => {
                 let (mods, sources) = (&loaded.solved_mods, &loaded.sources);

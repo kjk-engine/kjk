@@ -11,6 +11,7 @@ description = "Contract between the simulation and vehicles: records, handling m
 [dependencies]
 collision.workspace = true
 record_types.workspace = true
+rules.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
 

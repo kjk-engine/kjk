@@ -90,7 +90,10 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// and 31 (`session::cells_msg`). A session with one active cell has the same
 /// bytes as before.
 /// 26: the axes of a pilot (`Command::vehicle_axes`, bit 11 of a command's
-/// mask), and entering a seat of a vehicle (`Action::EnterSeat`, tag 90).
+/// mask), entering a seat of a vehicle (`Action::EnterSeat`, tag 90), a trip to
+/// a place of the records (`Action::TravelTo`, tag 91), a guest's own
+/// character (`Action::MakeCharacter`, tag 92), and an order for a squad of
+/// ships (`Action::OrderWing`, tag 93).
 pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.

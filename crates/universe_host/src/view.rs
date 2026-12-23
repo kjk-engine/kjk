@@ -36,6 +36,9 @@ pub struct UniverseView {
     /// Every portal at rest (`Portal::at_rest`). It is the same list as before
     /// until a portal changes.
     pub portals: Arc<[Portal]>,
+    /// The active cells that the universe itself makes, stores and ends, each with
+    /// the cell of the game that it is like (`Universe::living_cells`).
+    pub living: BTreeMap<CellId, CellId>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
@@ -80,6 +83,7 @@ impl Viewer {
                 .filter_map(|cell| Some((*cell, *universe.frames().get(cell)?)))
                 .collect(),
             portals: self.portals.clone(),
+            living: universe.living_cells(),
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),

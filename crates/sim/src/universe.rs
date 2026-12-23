@@ -26,7 +26,9 @@ use sim_core::{
     CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, PartInstanceId, SimId, SimRng,
     SnapshotHash,
 };
+use sim_world::contacts::Contacts;
 use sim_world::craft::{Attached, CellPhysics, CraftBody, CraftState, CraftSystems, FittedPart};
+use sim_world::craft_history::CraftHistory;
 use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
@@ -62,6 +64,7 @@ use crate::universe_band::{Band, Candidate};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_riders::{Riders, is_measured_from};
+use crate::universe_space::SpaceLife;
 use crate::universe_stash::encode_cell_frame;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
@@ -127,6 +130,7 @@ pub struct Universe {
     /// How many times a cell did a tick again ([`Self::redone_ticks`]).
     redone_ticks: u64,
     pub(crate) waits: PortalWaits,
+    pub(crate) space: SpaceLife,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -388,6 +392,7 @@ impl Universe {
             crossing_cooldown: BTreeMap::new(),
             redone_ticks: 0,
             waits: PortalWaits::default(),
+            space: SpaceLife::default(),
         };
         universe.rebuild_entity_index();
         universe
@@ -504,6 +509,28 @@ impl Universe {
         }
     }
 
+    /// Gives a cell that this universe knows another frame. Its portals stay
+    /// where they are.
+    pub(crate) fn set_frame(&mut self, frame: CellFrame) {
+        self.frames.insert(frame.id, frame);
+        self.settle_portals(frame.id);
+    }
+
+    /// The portals of the cell `gone` are portals of `keep` from now on, and stay
+    /// where they are. A portal between the two cells is of no use any longer.
+    pub(crate) fn hand_over_portals(&mut self, gone: CellId, keep: CellId) {
+        let Some(way) = frame_xform(&self.frames, gone, keep) else {
+            return;
+        };
+        let frames = &self.frames;
+        self.portals.retain_mut(|portal| {
+            if !portal.joins(gone) {
+                return true;
+            }
+            !portal.joins(keep) && portal.hand_over((gone, keep), way, frames).is_some()
+        });
+    }
+
     /// Lets the portals of `cell_id`, whose frame is new, stay where they are.
     fn settle_portals(&mut self, cell_id: CellId) {
         for portal in (self.portals.iter_mut()).filter(|portal| portal.joins(cell_id)) {
@@ -557,6 +584,7 @@ impl Universe {
         self.frames = head.frames.clone();
         self.portals = head.portals.clone();
         self.waits.on = head.waits.on;
+        self.space = head.space.clone();
         self.stashed_cells = head.stashed.clone();
         self.campaign.clock.tick = head.tick;
         self.campaign.clock.time_ms = head.time_ms;
@@ -1398,6 +1426,7 @@ impl Universe {
         let mut crossings = band_crossings;
         if !universe_paused {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
+            crossings.extend(self.live_of_space());
         }
         self.last_crossings = crossings;
 
@@ -2013,6 +2042,7 @@ impl Universe {
             mut src_motion,
             src_lifetime,
             rehomed_history,
+            (craft_past, craft_contacts),
             all_peers_comp,
             authority_comp,
             nav_goal,
@@ -2056,6 +2086,9 @@ impl Universe {
             let rehomed_history = src_world
                 .resource_mut::<History>()
                 .take_and_rebase(sim_id, way);
+            let craft_past = (craft.is_some())
+                .then(|| src_world.resource_mut::<CraftHistory>().take(sim_id, way));
+            let craft_contacts = src_world.resource_mut::<Contacts>().take(sim_id);
             let (mut all_peers_comp, mut authority_comp) = src_world
                 .resource_mut::<ModComponentTables>()
                 .take_non_game_entities(|id| id == sim_id);
@@ -2088,6 +2121,7 @@ impl Universe {
                 src_motion,
                 src_lifetime,
                 rehomed_history,
+                (craft_past, craft_contacts),
                 all_peers_comp,
                 authority_comp,
                 nav_goal,
@@ -2179,6 +2213,14 @@ impl Universe {
                 .resource_mut::<History>()
                 .insert_rehomed(sim_id, hist);
         }
+        if let Some(past) = craft_past {
+            dst_world.resource_mut::<CraftHistory>().put(sim_id, past);
+        }
+        // Who stayed behind is no contact any more. The next look of the sensors
+        // takes these out.
+        if let Some(contacts) = craft_contacts {
+            dst_world.resource_mut::<Contacts>().put(contacts);
+        }
         if let Some(ng) = nav_goal {
             dst_world
                 .resource_mut::<crate::world::sim_v7::ModNavGoals>()
@@ -2207,7 +2249,7 @@ impl Universe {
 
     /// Puts the origin of every cell that follows an entity where that entity
     /// is now.
-    fn follow_anchors(&mut self) {
+    pub(crate) fn follow_anchors(&mut self) {
         let (cells, homes) = (&mut self.cells, &self.index.entities);
         anchor::follow(&mut self.frames, &mut self.portals, cells, homes);
     }
@@ -2359,6 +2401,10 @@ impl Universe {
         // could.
         if self.waits.on {
             self.waits.encode(&mut facts);
+        }
+        // The same goes for one whose cells of open space do not live.
+        if self.space.on {
+            self.space.encode(&mut facts);
         }
         hasher.update(&facts.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());

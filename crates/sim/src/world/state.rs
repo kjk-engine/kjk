@@ -285,6 +285,7 @@ impl SimWorld {
             mod_kv: sim_world::SharedSections::new(),
             authority_kv: sim_world::SharedSections::new(),
             deferred_mod_events: Vec::new(),
+            contacts: Default::default(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -450,6 +451,7 @@ impl SimWorld {
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
         world.insert_resource(deferred_mod_events);
+        world.insert_resource(snapshot.contacts.clone());
         populate_resources(&mut world, snapshot, &level, &instances);
         let allow_hybrid = world
             .resource::<super::RuleBookRes>()
@@ -964,6 +966,7 @@ impl SimWorld {
                 ev.0.extend(snapshot.deferred_mod_events.iter().cloned());
             }
         }
+        *(self.world).resource_mut::<sim_world::contacts::Contacts>() = snapshot.contacts.clone();
         self.needs_full_prune = !self
             .world
             .resource::<crate::components::ModComponentTables>()
@@ -1265,6 +1268,10 @@ impl SimWorld {
             mod_kv,
             authority_kv,
             deferred_mod_events,
+            contacts: self
+                .world
+                .resource::<sim_world::contacts::Contacts>()
+                .clone(),
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
@@ -1451,6 +1458,7 @@ fn populate_resources(
     });
     world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
     world.insert_resource(sim_world::craft::CraftHits::default());
+    world.insert_resource(history::crafts_of(snapshot));
     world.insert_resource(super::craft_seats::Insides::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));

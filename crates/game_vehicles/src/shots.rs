@@ -3,7 +3,8 @@
 //! A shot is a streak of light along its way, and where it hits something there is
 //! a short flash. The sim says only that a shot is gone. A shot that is gone
 //! before its time has hit something, and the place comes from the hulls as they
-//! are drawn. The colour, the size and the sounds are in the record of the shot.
+//! are drawn. The colour, the size and the sounds are in the record of the shot. A
+//! hit on a shield has the colour of the shield instead.
 
 use std::collections::BTreeMap;
 
@@ -14,13 +15,16 @@ use bevy::prelude::*;
 use kjk_game::ambience::HeardAt;
 use kjk_game::fx_model::{Model, Spawned, Spawning};
 use kjk_game::heat_haze::HeatHazeMaterial;
-use kjk_game::hud_api::{DrawnCrafts, DrawnShot, DrawnShots, SceneSwap, ShotKey};
+use kjk_game::hud_api::{
+    DrawnCrafts, DrawnShot, DrawnShots, PresentedSnapshot, SceneSwap, ShotKey,
+};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub};
 use kjk_game::scene::{PrimaryScene, RenderOrigin, SceneRoot, to_bevy_world};
-use sim::{InternId, SimId};
+use sim::craft::{CraftState, FittedPart};
+use sim::{InternId, SimId, Snapshot};
 use vehicle_api::VehicleCatalog;
-use vehicle_api::records::ShotRecord;
+use vehicle_api::records::{ShieldRecord, ShotRecord};
 
 use crate::boxes;
 use crate::looks::plain_model;
@@ -30,6 +34,10 @@ const FLASH_S: f32 = 0.22;
 
 /// How wide this flash is for each metre of the streak's length.
 const FLASH_WIDE: f32 = 0.35;
+
+/// The light of a shield where it is hit is as large as the flash of a shot with
+/// a streak of this length, in metres.
+const SHIELD_FLASH_M: f32 = 8.0;
 
 /// How wide the glow around the streak is, in widths of the shot. The texture
 /// fades out long before its edge.
@@ -57,7 +65,8 @@ const SPARE: usize = 4;
 pub struct Shots {
     /// The scene that the models belong to.
     generation: u32,
-    /// The look of each record of a shot that was seen.
+    /// The look of each record of a shot, and of each shield generator, that was
+    /// seen.
     looks: BTreeMap<InternId, Look>,
     /// The shots of the last frame.
     flying: BTreeMap<ShotKey, DrawnShot>,
@@ -80,6 +89,7 @@ struct Copies {
 
 /// A hit.
 struct Flash {
+    /// The record of the shot, or of the generator whose shield stopped it.
     kind: InternId,
     /// The craft that was hit. The flash stays at this place of it.
     on: Option<SimId>,
@@ -132,18 +142,27 @@ fn sheets(sheets: &[(Vec3, Vec3)], texture: &str) -> MeshIr {
 
 impl Look {
     fn of(shot: &ShotRecord) -> Self {
-        let bytes = shot.color.map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8);
+        Self::new(shot.color, [shot.length_m, shot.width_m])
+    }
+
+    /// The light of a shield that is hit. Nothing of it flies.
+    fn of_shield(shield: &ShieldRecord) -> Self {
+        Self::new(shield.color, [SHIELD_FLASH_M, 0.1])
+    }
+
+    fn new(color: [f32; 3], [length_m, width_m]: [f32; 2]) -> Self {
+        let bytes = color.map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8);
         let paint = boxes::paint_name(bytes);
         let (line, spot) = (format!("{paint}_line"), format!("{paint}_spot"));
-        let half = shot.length_m / 2.0;
-        let wide = shot.width_m / 2.0 * GLOW_WIDE;
+        let half = length_m / 2.0;
+        let wide = width_m / 2.0 * GLOW_WIDE;
         let (x, y, z) = (Vec3::X * half, Vec3::Y * wide, Vec3::Z * wide);
         // Who looks along the way of the shot sees only the last sheet.
         let streak = vec![
             sheets(&[(x, y), (x, z)], &line),
             sheets(&[(Vec3::Y * wide, Vec3::Z * wide)], &spot),
         ];
-        let size = shot.length_m * FLASH_WIDE;
+        let size = length_m * FLASH_WIDE;
         let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| axis * size);
         let flash = vec![sheets(&[(x, y), (y, z), (z, x)], &spot)];
         let copies = |name: &str, meshes| Copies {
@@ -155,11 +174,8 @@ impl Look {
             flash: copies("hit", flash),
             textures: BTreeMap::from([
                 // The ends of the streak are thin.
-                (line, glow([64, 32], shot.color, |x, y| y.abs() + x.powi(4))),
-                (
-                    spot,
-                    glow([32, 32], shot.color, |x, y| (x * x + y * y).sqrt()),
-                ),
+                (line, glow([64, 32], color, |x, y| y.abs() + x.powi(4))),
+                (spot, glow([32, 32], color, |x, y| (x * x + y * y).sqrt())),
             ]),
         }
     }
@@ -190,9 +206,27 @@ impl Copies {
     }
 }
 
+/// The generator of the shield that stopped a shot at the place `at` of `craft`,
+/// if one did.
+fn shield_at(craft: &CraftState, at: Vec3, catalog: &VehicleCatalog) -> Option<InternId> {
+    let (body, systems) = (craft.body.as_ref()?, craft.systems.as_ref()?);
+    let side = catalog.vehicle(body.class)?.side_of(at.to_array());
+    let makes = |part: &&FittedPart| {
+        let record = catalog.part(part.part).map(|part| &part.record);
+        part.on && !part.hot && record.is_some_and(|record| record.shield.is_some())
+    };
+    let generator = systems.parts.iter().find(makes)?;
+    (systems.shields[side] > 0).then_some(generator.part)
+}
+
 /// Where a shot that is gone hit something. That is a craft, or the place where
 /// the shot was drawn last.
-fn hit(key: ShotKey, shot: &DrawnShot, crafts: &DrawnCrafts, catalog: &VehicleCatalog) -> Flash {
+fn hit(
+    (key, shot): (ShotKey, &DrawnShot),
+    crafts: &DrawnCrafts,
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+) -> Flash {
     let radius = (catalog.shot(shot.kind)).map_or(0.0, |shot| shot.record.radius_m);
     // The craft can be drawn at a slightly different time than the shot.
     let ends = [-LAST_WAY_S, LAST_WAY_S].map(|seconds| shot.at + shot.vel * seconds);
@@ -206,8 +240,12 @@ fn hit(key: ShotKey, shot: &DrawnShot, crafts: &DrawnCrafts, catalog: &VehicleCa
             Some((struck.fraction, *id, from.lerp(to, struck.fraction)))
         })
         .reduce(|a, b| if b.0 < a.0 { b } else { a });
+    let shield = struck.and_then(|(_, id, at)| {
+        let (_, craft) = snapshot.crafts.iter().find(|(other, _)| *other == id)?;
+        shield_at(craft, at, catalog)
+    });
     Flash {
-        kind: shot.kind,
+        kind: shield.unwrap_or(shot.kind),
         on: struck.map(|(_, id, _)| id),
         at: struck.map_or(shot.at, |(.., at)| at),
         age_s: 0.0,
@@ -243,7 +281,7 @@ impl Flash {
 pub fn draw<H: RenderHub>(
     mut shots: ResMut<Shots>,
     (drawn, crafts): (Res<DrawnShots>, Res<DrawnCrafts>),
-    (swap, time): (Res<SceneSwap>, Res<Time>),
+    (presented, swap, time): (Res<PresentedSnapshot>, Res<SceneSwap>, Res<Time>),
     primary: PrimaryScene,
     roots: Query<Entity, With<SceneRoot>>,
     (cameras, origin): (
@@ -290,8 +328,12 @@ pub fn draw<H: RenderHub>(
         if drawn.0.contains_key(key) || left_ms <= LAST_WAY_S * 1_000.0 {
             continue;
         }
-        let flash = hit(*key, shot, &crafts, catalog);
+        let flash = hit((*key, shot), &crafts, presented.0.current(), catalog);
         hear(record.hit_sound.as_ref(), flash.place(&crafts));
+        let generator = catalog.part(flash.kind);
+        if let Some(shield) = generator.and_then(|part| part.record.shield.as_ref()) {
+            (shots.looks.entry(flash.kind)).or_insert_with(|| Look::of_shield(shield));
+        }
         shots.flashes.push(flash);
     }
     let mut last = None;

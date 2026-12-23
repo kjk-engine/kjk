@@ -4,13 +4,18 @@
 //! points at the place where the shots will meet it. Close to the enemy the pilot
 //! breaks away, gets some distance and comes back. The pilot sees where the enemy
 //! is only now and then, so an enemy that turns quickly is harder to hit.
+//!
+//! A pilot in a squad attacks whom the squad picks for it (`PilotView::orders`).
+//! While there is nobody to attack it flies in its place of the formation.
 
 use collision::trig::{atan2_deg, sin_cos_deg};
 use sim_core::SimRng;
 use sim_core::math::{Vec3, add, dot, fclamp, fmax, mad, scale, sub};
 use sim_core::quat::cross;
 use sim_world::craft::{ControlFrame, CraftPilot, triggers, vehicle_buttons};
-use vehicle_api::{GunReach, ModelKey, PilotModel, PilotView, SeenCraft, Steering};
+use vehicle_api::{
+    ModelKey, PilotModel, PilotView, Place, SeenCraft, Steering, Targets, apart, meeting,
+};
 
 /// Fights in open space: `model = "fighter"`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -28,7 +33,8 @@ mod key {
     pub const BREAK_TIME: usize = 7;
     pub const CHASE: usize = 8;
     pub const AVOID: usize = 9;
-    pub const COUNT: usize = 10;
+    pub const CHAFF: usize = 10;
+    pub const COUNT: usize = 11;
 }
 
 /// What the pilot does now ([`CraftPilot::mode`]).
@@ -39,6 +45,8 @@ mod mode {
     pub const ATTACK: u8 = 1;
     /// The craft gets away from its target, to come back later.
     pub const BREAK: u8 = 2;
+    /// The craft flies to its place in the formation and stays there.
+    pub const FORM_UP: u8 = 3;
 }
 
 /// The largest values of the axes of a [`ControlFrame`].
@@ -57,6 +65,26 @@ const AWAY: f32 = 6.0;
 /// A target that is lost only when it is this many times as far away as the pilot
 /// can see. The pilot thus does not change its mind at the edge.
 const LET_GO: f32 = 1.2;
+
+/// A ship out of its place comes back by this share of the distance in a second.
+const CLOSING_HZ: f32 = 0.5;
+
+/// A ship in a formation flies at a point this many seconds ahead of its place, or
+/// this many metres when the squad is slow. A shorter way would make it swing from one
+/// side to the other.
+const AHEAD_S: f32 = 1.5;
+const AHEAD_M: f32 = 60.0;
+
+/// A ship that is this far from its place and looks at it uses its boost.
+const CATCH_UP_M: f32 = 600.0;
+const CATCH_UP_DEG: f32 = 15.0;
+
+/// The thrusters to the sides push with full strength when the place is this far to
+/// one side.
+const FULL_STRAFE_M: f32 = 25.0;
+
+/// A ship in a formation rolls with full deflection from this many degrees on.
+const FULL_ROLL_DEG: f32 = 60.0;
 
 const RADIANS: f32 = std::f32::consts::PI / 180.0;
 
@@ -125,6 +153,12 @@ impl Fighter {
             [0.0, 30.0],
             "How many seconds ahead the pilot looks for other ships in the way.",
         ),
+        ModelKey::with(
+            "chaff_m",
+            500.0,
+            [0.0, 10_000.0],
+            "The pilot drops chaff when a missile that follows the ship is closer than this.",
+        ),
     ];
 }
 
@@ -137,24 +171,40 @@ impl PilotModel for Fighter {
         &Self::KEYS
     }
 
+    fn looks_ahead_s(&self, numbers: &[f32]) -> f32 {
+        numbers[key::AVOID]
+    }
+
     fn plan(&self, pilot: &mut CraftPilot, view: &PilotView<'_>, dice: &mut SimRng) {
         let (n, own) = (view.numbers, &view.own);
         let far = |craft: &SeenCraft<'_>| length(craft.body.pos.minus(own.body.pos));
         let is_target = |craft: &&SeenCraft<'_>| craft.is_foe && !craft.is_disabled;
-        let kept = (pilot.target)
-            .and_then(|id| view.craft(id))
-            .filter(|craft| is_target(craft) && far(craft) <= n[key::SIGHT] * LET_GO);
-        let target = kept.or_else(|| {
-            (view.others.iter())
-                .filter(is_target)
-                .map(|craft| (far(craft), craft))
-                .filter(|(far, _)| *far <= n[key::SIGHT])
-                .reduce(|a, b| if b.0 < a.0 { b } else { a })
-                .map(|(_, craft)| craft)
-        });
+        let nearest = || {
+            let kept = (pilot.target)
+                .and_then(|id| view.craft(id))
+                .filter(|craft| is_target(craft) && far(craft) <= n[key::SIGHT] * LET_GO);
+            kept.or_else(|| {
+                (view.others.iter())
+                    .filter(is_target)
+                    .map(|craft| (far(craft), craft))
+                    .filter(|(far, _)| *far <= n[key::SIGHT])
+                    .reduce(|a, b| if b.0 < a.0 { b } else { a })
+                    .map(|(_, craft)| craft)
+            })
+        };
+        let target = match view.orders.targets {
+            Targets::Own => nearest(),
+            // Who has the order to attack a craft does so, also when its side is not an
+            // enemy.
+            Targets::Only(id) => view.craft(id).filter(|craft| !craft.is_disabled),
+            Targets::Nobody => None,
+        };
         let Some(target) = target else {
             pilot.target = None;
-            pilot.mode = mode::WAIT;
+            pilot.mode = match view.orders.place {
+                Some(_) => mode::FORM_UP,
+                None => mode::WAIT,
+            };
             return;
         };
         let is_new = pilot.target != Some(target.id);
@@ -183,12 +233,15 @@ impl PilotModel for Fighter {
             pilot.mode = mode::ATTACK;
             return;
         }
-        // Past the enemy and to one side, so that the two do not collide.
-        let sideways = [
-            1.0,
-            if signed(dice) < 0.0 { -1.0 } else { 1.0 },
-            signed(dice),
-        ];
+        // Past the enemy and to one side, so that the two do not collide. The ships of
+        // a squad take turns with the sides, so that they do not get in each other's
+        // way.
+        let chance = signed(dice);
+        let is_left = match view.orders.slot {
+            0 => chance >= 0.0,
+            slot => slot % 2 == 1,
+        };
+        let sideways = [1.0, if is_left { 1.0 } else { -1.0 }, signed(dice)];
         let way = own.body.rot.turn_f32(scale(sideways, near * AWAY));
         pilot.mode = mode::BREAK;
         pilot.until_ms = view.now_ms + n[key::BREAK_TIME] as u64;
@@ -198,14 +251,32 @@ impl PilotModel for Fighter {
     }
 
     fn steer(&self, pilot: &CraftPilot, view: &PilotView<'_>) -> Steering {
+        let mut steering = self.flown(pilot, view);
+        if (view.missile_m).is_some_and(|far| far < view.numbers[key::CHAFF]) {
+            steering.control.buttons |= vehicle_buttons::COUNTERMEASURES;
+        }
+        steering
+    }
+}
+
+impl Fighter {
+    /// How the pilot flies and fires.
+    fn flown(self, pilot: &CraftPilot, view: &PilotView<'_>) -> Steering {
         let (n, own) = (view.numbers, &view.own);
         if pilot.mode == mode::WAIT {
             return Steering::default();
         }
+        if pilot.mode == mode::FORM_UP {
+            let control = (view.orders.place).map(|place| self.in_formation(pilot, view, &place));
+            return Steering {
+                control: control.unwrap_or_default(),
+                fires: 0,
+            };
+        }
         if pilot.mode == mode::BREAK {
             let way = pilot.away.minus(own.body.pos);
             let mut control = towards(self.past(pilot, view, way), [0.0; 3], 1.0, view);
-            control.buttons = vehicle_buttons::BOOST;
+            control.buttons = vehicle_buttons::BOOST | vehicle_buttons::SPECIAL;
             return Steering { control, fires: 0 };
         }
         let since = view.now_ms.saturating_sub(pilot.seen_ms) as f32 / 1_000.0;
@@ -215,7 +286,7 @@ impl PilotModel for Fighter {
         let far = length(to_target);
         let away = sub(vel, own.body.vel);
         let aim = view.guns.map_or(to_target, |guns| {
-            let flight = meeting(to_target, away, guns);
+            let flight = meeting(to_target, away, guns.speed_m_s);
             curve(to_target, away, pilot.accel, flight)
         });
         // How fast the direction to the target turns. A pilot who only turned
@@ -235,18 +306,49 @@ impl PilotModel for Fighter {
         let least = sin_cos_deg(n[key::FIRE_ANGLE]).1;
         let points = dot(nose, aim) >= least * length(aim);
         let reaches = (view.guns).is_some_and(|guns| far <= guns.reach_m * n[key::FIRE_RANGE]);
-        Steering {
-            control,
-            fires: if points && reaches {
-                triggers::FIRST
-            } else {
-                0
-            },
+        let mut fires = if points && reaches {
+            triggers::FIRST
+        } else {
+            0
+        };
+        if let Some((_, button)) = view.locked.filter(|(on, _)| pilot.target == Some(*on)) {
+            fires |= button;
         }
+        Steering { control, fires }
     }
-}
 
-impl Fighter {
+    /// The controls that bring the craft to `place` and keep it there.
+    fn in_formation(self, pilot: &CraftPilot, view: &PilotView<'_>, place: &Place) -> ControlFrame {
+        let own = &view.own;
+        let way = place.at.minus(own.body.pos);
+        let front = place.rot.turn_f32([1.0, 0.0, 0.0]);
+        let ahead = fmax(AHEAD_M, length(place.vel) * AHEAD_S);
+        let aim = mad(way, ahead, front);
+        let nose = own.body.rot.turn_f32([1.0, 0.0, 0.0]);
+        // The speed of the place, and more or less of it to get there.
+        let speed = dot(place.vel, nose) + CLOSING_HZ * dot(way, nose);
+        let share = speed / fmax(view.stats.top_speed, 1.0);
+        let mut control = towards(self.past(pilot, view, aim), [0.0; 3], 1.0, view);
+        let share = fclamp(share, -0.5, 1.0);
+        control.translate[0] = (share * FULL_TRANSLATE) as i8;
+        control.throttle = (fmax(share, 0.0) * FULL_THROTTLE) as u8;
+        let own_way = own.body.rot.inverse().turn_f32(way);
+        let push = |metres: f32| (fclamp(metres / FULL_STRAFE_M, -1.0, 1.0) * FULL_TRANSLATE) as i8;
+        // The second axis of the controls points to the right.
+        control.translate[1] = push(-own_way[1]);
+        control.translate[2] = push(own_way[2]);
+        if length(way) > CATCH_UP_M && apart(nose, way) < CATCH_UP_DEG {
+            control.buttons |= vehicle_buttons::BOOST;
+        }
+        // The top of the craft turns to where the top of the leader is. A positive roll
+        // lowers the right side.
+        let above = place.rot.turn_f32([0.0, 0.0, 1.0]);
+        let above = own.body.rot.inverse().turn_f32(above);
+        let lean = atan2_deg(-above[1], above[2]);
+        control.rotate[2] = (fclamp(lean / FULL_ROLL_DEG, -1.0, 1.0) * FULL_ROTATE) as i16;
+        control
+    }
+
     /// The direction `way`, but past every other craft that would be hit.
     fn past(self, pilot: &CraftPilot, view: &PilotView<'_>, way: Vec3) -> Vec3 {
         let own = &view.own;
@@ -288,23 +390,6 @@ impl Fighter {
 /// and changes this speed by `accel` per second.
 fn curve(from: Vec3, vel: Vec3, accel: Vec3, seconds: f32) -> Vec3 {
     mad(mad(from, seconds, vel), 0.5 * seconds * seconds, accel)
-}
-
-/// How long a shot flies until it meets a target that is at `to` and moves away
-/// with `away`. A shot that never gets there takes as long as to a target that
-/// stands still.
-fn meeting(to: Vec3, away: Vec3, guns: GunReach) -> f32 {
-    let speed = fmax(guns.speed_m_s, 1.0);
-    let straight = length(to) / speed;
-    let a = dot(away, away) - speed * speed;
-    let b = dot(to, away);
-    let c = dot(to, to);
-    let root = b * b - a * c;
-    if a >= 0.0 || root < 0.0 {
-        return straight;
-    }
-    // The shot is faster than the target, so exactly one time is positive.
-    (-b - root.sqrt()) / a
 }
 
 /// The direction `aim` turned by the pilot's mistake: to the left and up.

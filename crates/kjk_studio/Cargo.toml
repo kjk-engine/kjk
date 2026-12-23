@@ -35,6 +35,7 @@ level_data.workspace = true
 map_build.workspace = true
 notify.workspace = true
 record.workspace = true
+record_types.workspace = true
 rfd.workspace = true
 script_ncs.workspace = true
 serde.workspace = true
@@ -45,6 +46,7 @@ combat_builtin = { workspace = true, features = ["combat-action"] }
 store.workspace = true
 studio_core.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+vehicle_api.workspace = true
 vfs.workspace = true
 # The window's panels: egui on Bevy 0.20 (bevy_egui 0.43 is the release for
 # it), without egui's own fonts, whose licences are not kjk's.

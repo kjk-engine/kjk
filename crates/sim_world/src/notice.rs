@@ -76,6 +76,9 @@ pub enum CheatOutcome {
     /// The vehicle that the order names cannot move where the player's character
     /// is. It is a spaceship on a planet, or a ground vehicle in space.
     WrongPlace,
+    /// The parts that the order names are not for the vehicle that the player's
+    /// character sits in, or the character sits in none.
+    WrongVehicle,
 }
 
 /// Per-tick collector enforcing hard count and byte limits on discrete

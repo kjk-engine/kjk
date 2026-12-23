@@ -139,11 +139,12 @@ fn picks_sides() -> Result<String, String> {
     )
 }
 
-/// A station is between the pilot and its target. The pilot flies around it.
+/// A station is between the pilot and its target. The pilot sees the target just
+/// over the station, and flies around the station.
 fn flies_around() -> Result<String, String> {
     let mut fight = Fight::new()?;
     let station = fight.target(STATION, [900.0, 5.0, 3.0], 90.0, [0.0; 3])?;
-    let hunter = raider(&mut fight, [2_400.0, 0.0, 0.0], 180.0, factions::HOSTILE_1)?;
+    let hunter = raider(&mut fight, [2_400.0, 0.0, 60.0], 180.0, factions::HOSTILE_1)?;
     let mut closest = f32::MAX;
     let mut nearest = f32::MAX;
     let own = fight.drive.craft;

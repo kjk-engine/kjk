@@ -11,7 +11,7 @@
 
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
-use bevy::math::{DQuat, DVec3, Vec3};
+use bevy::math::{DQuat, DVec3, Quat, Vec3};
 use sim::InternId;
 use space_api::records::{BodyKind, LookRecord};
 use space_api::{PlaceKind, UniverseCatalog};
@@ -32,6 +32,16 @@ const NIGHT: f32 = 0.015;
 /// How much thicker than in the record the air of a planet is drawn. A thin line
 /// would be less than a texel wide.
 const AIR_SHOWN: f32 = 2.2;
+
+/// How far from the middle of the area its star is put, in metres. The way to it
+/// turns by less than half a degree over the longest flight.
+const SUN_AWAY: f32 = 2.0e7;
+
+/// How strongly the star lights a side that faces it.
+const SUN_LIGHT: f32 = 1.15;
+
+/// How much of the star's own colour its light has. The rest is white.
+const SUN_TINT: f32 = 0.6;
 
 /// A planet with a larger radius than this has bands of clouds, as Jupiter has.
 const GIANT_KM: f64 = 20_000.0;
@@ -82,6 +92,36 @@ pub struct Sky {
 }
 
 impl Sky {
+    /// The same sky for a viewer who leans against the plane in which the planets
+    /// go round, as a station can.
+    pub fn leaning(mut self, lean: Quat) -> Self {
+        for sun in &mut self.suns {
+            sun.way = lean * sun.way;
+        }
+        for ball in &mut self.balls {
+            ball.way = lean * ball.way;
+            ball.to_sun = lean * ball.to_sun;
+            ball.turned = lean.as_dquat() * ball.turned;
+        }
+        for point in &mut self.points {
+            point.way = lean * point.way;
+        }
+        self
+    }
+
+    /// The star that lights this place most, as the sun of a scene. It is far
+    /// outside of any area, so its light comes from the same side everywhere.
+    pub fn sun(&self) -> Option<level_data::area::Sun> {
+        let bright = |sun: &Sun| sun.light * sun.wide * sun.wide;
+        let sun = (self.suns.iter()).max_by(|a, b| bright(a).total_cmp(&bright(b)))?;
+        Some(level_data::area::Sun {
+            at: (sun.way * SUN_AWAY).to_array(),
+            colour: Vec3::ONE.lerp(sun.color, SUN_TINT).to_array(),
+            multiplier: SUN_LIGHT,
+            radius: SUN_AWAY * 100.0,
+        })
+    }
+
     /// The sky at the body or the station `place` at `galaxy_ms`. A body that the
     /// viewer is inside of is left out.
     pub fn seen_from(catalog: &UniverseCatalog, place: InternId, galaxy_ms: u64) -> Option<Self> {

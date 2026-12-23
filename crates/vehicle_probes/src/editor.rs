@@ -1,0 +1,304 @@
+//! Checks of the record files as kjk Studio's vehicle editor changes them
+//! (`studio_core::records`).
+
+use std::path::PathBuf;
+
+use serde_json::json;
+use sim::probe::{Checks, check};
+use studio_core::records::{ContentMod, Entry};
+
+const MANIFEST: &str = r#"[mod]
+id = "probe_ships"
+name = "Ships of the check"
+version = "0.1.0"
+game = "k1"
+tier = 1
+engine_api = "0.1"
+"#;
+
+/// A ship with comments in all the places where somebody may write one.
+const SHIP: &str = r#"# The first line is about the file.
+schema = 1
+record = "probe_ships:vehicle/tug"
+
+[fields]
+name = "Tug" # what the player reads
+mass_kg = 9000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [4.0, 1.5, 1.0] }, # the body
+    { at = [-1.0, 2.5, 0.0], half = [1.0, 1.0, 0.4] }, # the left wing
+]
+tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+
+# Who flies it.
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [2.0, 0.0, 0.2] # behind the window
+channels = ["flight"]
+
+[fields.hardpoints.gun_left]
+order = 0
+kinds = ["weapon"]
+size = 1
+at = [3.0, 1.0, -0.5]
+turn_deg = [5.0, 0.0, 0.0]
+
+[fields.loadout]
+gun_left = "kjk.vehicles:part/light_laser_cannon" # the usual gun
+"#;
+
+/// A few changes of a ship that comes with kjk.
+const COURIER: &str = r#"schema = 1
+record = "kjk.vehicles:vehicle/courier"
+
+[fields]
+hull_points = 2500
+"#;
+
+const LOADOUT: &str = r#"schema = 1
+record = "probe_ships:loadout/bare_tug"
+
+[fields]
+name = "Bare tug"
+vehicle = "probe_ships:vehicle/tug"
+
+[fields.parts]
+gun_left = "kjk.vehicles:part/light_ion_cannon"
+"#;
+
+/// A mod in a folder of its own, which goes away with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Result<Self, String> {
+        let folder = format!("kjk-vehicle-editor-{}-{name}", std::process::id());
+        let made = Self(std::env::temp_dir().join(folder));
+        std::fs::create_dir_all(made.0.join("records")).map_err(|error| error.to_string())?;
+        for (file, text) in [
+            ("mod.toml", MANIFEST),
+            ("records/tug.rec.toml", SHIP),
+            ("records/courier.rec.toml", COURIER),
+            ("records/bare_tug.rec.toml", LOADOUT),
+        ] {
+            made.write(file, text)?;
+        }
+        Ok(made)
+    }
+
+    fn write(&self, file: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(file), text).map_err(|error| error.to_string())
+    }
+
+    fn read(&self, file: &str) -> Result<String, String> {
+        std::fs::read_to_string(self.0.join(file)).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // A folder that stays costs a few hundred bytes of the temporary files.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("a change of a record keeps the rest of its file", keeps()),
+        ("items are added, renamed and taken away", items()),
+        ("a mod changes a vehicle of kjk", patches()),
+        ("the check says at once what is wrong", problems()),
+        ("the editor saves what it changed and nothing else", saves()),
+    ]
+}
+
+fn open(folder: &Folder, id: &str) -> Result<(ContentMod, Entry), String> {
+    let held = ContentMod::open(&folder.0, &[])?;
+    let entry = (held.entries().into_iter())
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| format!("{id} is not in the list"))?;
+    Ok((held, entry))
+}
+
+const TUG: &str = "probe_ships:vehicle/tug";
+
+fn keeps() -> Result<String, String> {
+    let folder = Folder::new("keeps")?;
+    let (mut held, entry) = open(&folder, TUG)?;
+    if held.text_of(&entry) != SHIP {
+        return Err("the text changed when it was opened".into());
+    }
+    held.set(&entry, "seats.pilot.at", &json!([2.5, 0.0, 0.2]))?;
+    held.set(&entry, "hull[1].half[0]", &json!(1.25))?;
+    held.set(&entry, "mass_kg", &json!(9500.0))?;
+    let wanted = SHIP
+        .replace("at = [2.0, 0.0, 0.2]", "at = [2.5, 0.0, 0.2]")
+        .replace("half = [1.0, 1.0, 0.4]", "half = [1.25, 1.0, 0.4]")
+        .replace("mass_kg = 9000", "mass_kg = 9500");
+    let text = held.text_of(&entry);
+    let is_right = text == wanted;
+    held.undo();
+    let after = held.text_of(&entry);
+    held.redo();
+    check(
+        is_right && after == SHIP && held.text_of(&entry) == wanted,
+        format!(
+            "three numbers changed, and one step of undo gives the old text again. The text is now:\n{text}"
+        ),
+    )
+}
+
+fn items() -> Result<String, String> {
+    let folder = Folder::new("items")?;
+    let (mut held, entry) = open(&folder, TUG)?;
+    let wing = json!({ "at": [-1.0, -2.5, 0.0], "half": [1.0, 1.0, 0.4] });
+    held.set(&entry, "hull[2]", &wing)?;
+    let seat = json!({ "order": 1, "kind": "passenger", "at": [1.0, 0.0, 0.2] });
+    held.set(&entry, "seats.guest", &seat)?;
+    held.end_step();
+    let with_both = held.text_of(&entry);
+    let left = "half = [1.0, 1.0, 0.4] }, # the left wing\n";
+    let new_wing = "    { at = [-1.0, -2.5, 0.0], half = [1.0, 1.0, 0.4] },\n";
+    let new_seat = r#"channels = ["flight"]
+
+[fields.seats.guest]
+order = 1
+kind = "passenger"
+at = [1.0, 0.0, 0.2]
+"#;
+    let wanted_both = SHIP
+        .replace(left, &format!("{left}{new_wing}"))
+        .replace("channels = [\"flight\"]\n", new_seat);
+    held.rename(&entry, "hardpoints.gun_left", "nose_gun")?;
+    held.end_step();
+    let part = |held: &ContentMod, entry: &Entry, path: &str| {
+        (held.get(entry, path).and_then(|part| part.as_str())).map(str::to_string)
+    };
+    let own = part(&held, &entry, "loadout.nose_gun");
+    let entries = held.entries();
+    let bare = entries.iter().find(|entry| entry.kind == "loadout");
+    let bare = bare.and_then(|bare| part(&held, bare, "parts.nose_gun"));
+    let problems = held.checked.problems.len();
+    held.remove(&entry, "hull[0]")?;
+    held.remove(&entry, "seats.guest")?;
+    let boxes = held.get(&entry, "hull").and_then(|hull| hull.as_array());
+    let boxes = boxes.map_or(0, Vec::len);
+    let is_gone = held.get(&entry, "seats.guest").is_none();
+    let numbers = held.numbers(&entry);
+    let after = held.text_of(&entry);
+    let body = "    { at = [0.0, 0.0, 0.0], half = [4.0, 1.5, 1.0] }, # the body\n";
+    let hull = |text: &str| {
+        let hull = text.split_once("hull = ").map(|(_, hull)| hull);
+        let hull = hull.and_then(|hull| hull.split_once("\n]"));
+        hull.map(|(hull, _)| hull.to_string())
+    };
+    let is_hull_right = hull(&after) == hull(&wanted_both.replace(body, ""));
+    check(
+        with_both == wanted_both
+            && is_hull_right
+            && own.as_deref() == Some("kjk.vehicles:part/light_laser_cannon")
+            && bare.as_deref() == Some("kjk.vehicles:part/light_ion_cannon")
+            && problems == 0
+            && boxes == 2
+            && is_gone
+            && !numbers.is_empty(),
+        format!(
+            "the parts went along with the hardpoint ({own:?}, {bare:?}), {problems} problems, {boxes} boxes, and the numbers are {numbers:?}. With the new items the text was:\n{with_both}\nWithout them it is:\n{after}"
+        ),
+    )
+}
+
+fn patches() -> Result<String, String> {
+    let folder = Folder::new("patches")?;
+    let (mut held, entry) = open(&folder, "kjk.vehicles:vehicle/courier")?;
+    let boxes = |held: &ContentMod| {
+        let hull = held.get(&entry, "hull").and_then(|hull| hull.as_array());
+        hull.cloned().unwrap_or_default()
+    };
+    let before = boxes(&held);
+    held.set(&entry, "hull[1].at[2]", &json!(0.5))?;
+    let after = boxes(&held);
+    held.remove(&entry, "seats.copilot")?;
+    let text = held.text_of(&entry);
+    let is_gone = held.get(&entry, "seats.copilot").is_none();
+    check(
+        before.len() == 3
+            && after.len() == 3
+            && after[0] == before[0]
+            && after[1]["at"][2] == json!(0.5)
+            && is_gone
+            && held.checked.problems.is_empty(),
+        format!(
+            "the whole hull is in the file of the mod now, and the copilot's seat is gone:\n{text}"
+        ),
+    )
+}
+
+fn problems() -> Result<String, String> {
+    let folder = Folder::new("problems")?;
+    let (mut held, entry) = open(&folder, TUG)?;
+    let before = held.checked.problems.len();
+    held.set(&entry, "hull[1].half", &json!([1.0, -1.0, 0.4]))?;
+    held.end_step();
+    let first = held.checked.problems.first().map(ToString::to_string);
+    let line = held
+        .checked
+        .problems
+        .first()
+        .and_then(|problem| problem.line);
+    held.set(
+        &entry,
+        "loadout.gun_left",
+        &json!("kjk.vehicles:part/light_shield"),
+    )?;
+    held.end_step();
+    let both = held.checked.problems.len();
+    let fits = held.choices(&entry, "loadout.gun_left");
+    held.undo();
+    held.undo();
+    let after = held.checked.problems.len();
+    check(
+        before == 0
+            && line == Some(8)
+            && both > 0
+            && after == 0
+            && fits.iter().any(|part| part.ends_with("light_ion_cannon"))
+            && !fits.iter().any(|part| part.ends_with("light_shield")),
+        format!(
+            "the first problem is {first:?}, {both} after a second wrong field, and none after undo. These parts fit: {fits:?}"
+        ),
+    )
+}
+
+fn saves() -> Result<String, String> {
+    let folder = Folder::new("saves")?;
+    let (mut held, entry) = open(&folder, TUG)?;
+    held.set(&entry, "name", &json!("Harbour tug"))?;
+    let new = held.create(
+        "vehicle",
+        "racer",
+        Some("kjk.vehicles:vehicle/speeder_bike"),
+    )?;
+    held.set(&new, "mass_kg", &json!(180.0))?;
+    let written = held.save()?;
+    let tug = folder.read("records/tug.rec.toml")?;
+    let racer = folder.read("records/racer_vehicle.rec.toml")?;
+    let courier = folder.read("records/courier.rec.toml")?;
+    let (again, _) = open(&folder, "probe_ships:vehicle/racer")?;
+    let problems = again.checked.problems.len();
+    // Somebody else changes the file, and the editor does not write over it.
+    folder.write("records/tug.rec.toml", SHIP)?;
+    held.set(&entry, "name", &json!("Tugboat"))?;
+    let refused = held.save();
+    check(
+        written == 2
+            && tug == SHIP.replace("\"Tug\"", "\"Harbour tug\"")
+            && courier == COURIER
+            && problems == 0
+            && refused.is_err()
+            && folder.read("records/tug.rec.toml")? == SHIP,
+        format!(
+            "{written} files were written, and a file that changed on the disk is refused: {refused:?}. The copy of the bike is:\n{racer}"
+        ),
+    )
+}
