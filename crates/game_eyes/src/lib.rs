@@ -75,6 +75,8 @@ struct EyesNow {
     step: f32,
     /// The eyes are used to the picture at once, as after a camera cut.
     settled: bool,
+    /// How much of a quick turn of the head this frame is, from 0 to 1.
+    turning: f32,
     debug: bool,
 }
 
@@ -84,6 +86,7 @@ struct Before {
     of: Option<Arc<AreaEyes>>,
     seconds: f32,
     camera: Transform,
+    turning: f32,
     /// Frames for which the eyes still settle at once.
     settling: u32,
 }
@@ -94,6 +97,12 @@ const FIRST_FRAMES: u32 = 20;
 /// turned this far.
 const CUT_METRES: f32 = 3.0;
 const CUT_DEGREES: f32 = 45.0;
+/// Below the first speed a turn of the view is part of walking, and above the
+/// second it is a quick look around, in degrees a second.
+const TURNS: (f32, f32) = (40.0, 160.0);
+/// The eye sees a change a little late, so a turn counts on for this long, in
+/// seconds.
+const TURN_LASTS: f32 = 0.3;
 
 struct EyesPlugin;
 
@@ -150,12 +159,21 @@ fn follow(
     let jumped = camera.translation.distance(last.camera.translation) > CUT_METRES
         || turned.to_degrees() > CUT_DEGREES;
     let seconds = animation_seconds(&time, &held);
+    let step = (seconds - last.seconds).clamp(0.0, 0.25);
+    let turning = if step > 0.0 {
+        let speed = turned.to_degrees() / step;
+        let now = ((speed - TURNS.0) / (TURNS.1 - TURNS.0)).clamp(0.0, 1.0);
+        (now * now * (3.0 - 2.0 * now)).max(last.turning * (-step / TURN_LASTS).exp())
+    } else {
+        last.turning
+    };
     *now = EyesNow {
         eyes: Some(AreaEyes {
             adapt: eyes.adapt * more,
             ..*eyes
         }),
-        step: (seconds - last.seconds).clamp(0.0, 0.25),
+        step,
+        turning,
         settled: jumped || last.settling > 0 || cut.is_some_and(|cut| cut.0),
         debug: kjk_game::live_env::var("KJK_EYES_DEBUG").is_some(),
     };
@@ -163,6 +181,7 @@ fn follow(
         of: Some(eyes),
         seconds,
         camera,
+        turning,
         settling: last.settling.saturating_sub(1),
     };
 }

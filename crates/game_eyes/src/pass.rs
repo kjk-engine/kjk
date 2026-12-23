@@ -77,7 +77,8 @@ struct EyesParams {
     /// x the darkest and y the brightest, in stops, z the strength, w the
     /// seconds since the last frame.
     eye: Vec4,
-    /// x 1 when the eye settles at once, y 1 for the debug view.
+    /// x 1 when the eye settles at once, y 1 for the debug view,
+    /// z how much of a quick turn this frame is, from 0 to 1.
     more: Vec4,
 }
 
@@ -171,7 +172,7 @@ fn upload(
         more: Vec4::new(
             f32::from(u8::from(settled)),
             f32::from(u8::from(now.debug)),
-            0.0,
+            now.turning,
             0.0,
         ),
     };

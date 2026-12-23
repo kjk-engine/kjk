@@ -346,7 +346,7 @@ These parts are taste:
 
 The `[eyes]` table gives the player eyes that need a moment to get used to the light. After a step from a dark street into the sun, the picture is much too bright for one to two seconds. After a step back into the shade it is too dark for a moment. Then it settles.
 
-The graphics card measures the finished picture in every frame. It leaves out the darkest 35% and the brightest 8% of it, so that black corners, the suns and flashes do not count. A change of less than about half a stop is hardly felt, so a small turn of the head changes nothing. After a camera cut, a load or a jump the eyes are settled at once. The eyes run under Enhanced lighting, after the hot air and before the bloom, and the interface keeps its brightness. Without the table nothing is measured or drawn.
+The graphics card measures the finished picture in every frame. It leaves out the darkest 35% and the brightest 8% of it, so that black corners, the suns and flashes do not count. A change of less than about half a stop is hardly felt, so a small turn of the head changes nothing. A quick look around changes little too, because the light around the player stays the same: the eyes feel only 15% of a change that comes from a turn faster than 160 degrees a second, and all of it below 40 degrees a second. After a camera cut, a load or a jump the eyes are settled at once. The eyes run under Enhanced lighting, after the hot air and before the bloom, and the interface keeps its brightness. Without the table nothing is measured or drawn.
 
 | Key | Default | What it sets |
 |---|---|---|

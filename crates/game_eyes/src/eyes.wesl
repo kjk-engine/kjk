@@ -11,7 +11,8 @@ struct Eyes {
     // x the darkest and y the brightest the eye gets used to, in stops,
     // z the strength, w the seconds since the last frame.
     eye: vec4<f32>,
-    // x 1 when the eye settles at once, y 1 for the debug view.
+    // x 1 when the eye settles at once, y 1 for the debug view,
+    // z how much of a quick turn this frame is, from 0 to 1.
     more: vec4<f32>,
 }
 
@@ -51,15 +52,18 @@ const SKIP_BRIGHT: f32 = 0.08;
 // How fast the eye sees a change, in seconds, and how fast it gets used to
 // more and to less light.
 const SEES: f32 = 0.12;
-const TO_BRIGHT: f32 = 0.8;
+const TO_BRIGHT: f32 = 0.6;
 const TO_DARK: f32 = 1.3;
 // A change smaller than this many stops is not felt.
 const CALM: f32 = 0.5;
 // How many stops of the picture a stop of change is worth, and the most.
-const FELT_BRIGHT: f32 = 3.6;
+const FELT_BRIGHT: f32 = 4.6;
 const FELT_DARK: f32 = 1.3;
-const MOST_BRIGHT: f32 = 3.0;
+const MOST_BRIGHT: f32 = 3.2;
 const MOST_DARK: f32 = 1.4;
+// A quick turn of the head shows other things, but the light around the
+// player stays the same. This share of its change is not felt.
+const TURN_UNFELT: f32 = 0.85;
 // How many stops brighter the darkest place is shown to settled eyes.
 const LIFT: f32 = 0.45;
 
@@ -110,7 +114,11 @@ fn settle() {
         used.between = seen;
         used.slow = seen;
     } else {
-        used.quick = mix(used.quick, seen, 1.0 - exp(-step / SEES));
+        let new_light = (seen - used.quick) * (1.0 - exp(-step / SEES));
+        let unfelt = new_light * eyes.more.z * TURN_UNFELT;
+        used.quick += new_light;
+        used.between += unfelt;
+        used.slow += unfelt;
         let time = select(TO_DARK, TO_BRIGHT, used.quick > used.slow);
         let share = 1.0 - exp(-step / time);
         used.between = mix(used.between, used.quick, share);
