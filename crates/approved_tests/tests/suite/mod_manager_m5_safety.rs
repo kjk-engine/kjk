@@ -568,7 +568,9 @@ fn one_mistake_is_one_line() {
 
 /// `pack` refuses a mod that has an error in `check`, with the same words, and
 /// an older package stays. A new package replaces the older one in one step, so
-/// a stopped `pack` leaves no half of a package.
+/// a stopped `pack` leaves no half of a package. The limits of a package are in
+/// the help of `pack` and in its answer about a mod that is too large, and not
+/// in its answer about a mod that fits.
 #[test]
 fn a_package_has_no_mistake_of_check() {
     let temp = Temp::new("safety-pack");
@@ -631,6 +633,30 @@ fn a_package_has_no_mistake_of_check() {
         .expect("the folder")
         .count();
     assert_eq!(left, 1);
+
+    let limits = kjk::cli_mod_pkg::pack_limits_text();
+    assert!(
+        limits.contains("one file can have at most 32 MB"),
+        "{limits}"
+    );
+    let commands = kjk::commands();
+    let help = (commands.find_subcommand("mod"))
+        .and_then(|group| group.find_subcommand("pack"))
+        .and_then(|command| command.get_after_help())
+        .expect("the help of pack");
+    assert_eq!(help.to_string(), limits);
+    let said = || {
+        let format = OutputFormat::Text;
+        exec_pack(&dir, Some(&out), PackCompression::Store, None, format).1
+    };
+    let fits = said();
+    assert!(fits.starts_with("Packed ours v1.0.0 (2 files, "), "{fits}");
+    assert!(!fits.contains("at most"), "{fits}");
+    write(&dir, "override/small.2da", "2DA V2.0\n\n\n");
+    let large = fs::File::create(dir.join("override/large.bin"));
+    (large.and_then(|file| file.set_len((32 << 20) + 1))).expect("makes a large file");
+    let refused = said();
+    assert!(refused.contains(&limits), "{refused}");
 }
 
 /// Somebody can put a link into a folder between the check of the path and the

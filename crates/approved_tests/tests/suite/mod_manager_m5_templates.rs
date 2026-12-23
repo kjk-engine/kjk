@@ -69,7 +69,7 @@ fn a_new_mod_of_every_template_passes_the_check() {
                 let new = plain(&dir, (template, kind), game);
                 let refused = mod_templates::make(&new, &|_, _| Taken::default());
                 let why = refused.expect_err(&what);
-                assert!(why.contains("not supported for Jedi Academy"), "{why}");
+                assert!(why.contains("cannot make a mod for Jedi Academy"), "{why}");
                 assert!(!dir.exists(), "{what}");
                 continue;
             }
@@ -212,7 +212,10 @@ fn a_lesson_names_only_things_of_the_games() {
         })
         .collect();
     let mut found = 0;
-    for (lesson, text) in mod_templates::lessons() {
+    for mod_templates::Lesson {
+        name: lesson, text, ..
+    } in mod_templates::lessons()
+    {
         let words = text.split('`').skip(1).step_by(2);
         let named = words.filter(|word| {
             let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';

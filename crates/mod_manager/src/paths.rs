@@ -110,6 +110,14 @@ impl Paths {
         agent_guard::inside(folder, my_mods).is_ok() || !self.is_managed(folder)
     }
 
+    /// Whether `kjk mod init` may add files to the mod in `folder`. A mod in
+    /// My mods, in the Downloads folder or in a folder of the player's is fine.
+    /// kjk itself manages the library and every other file in the kjk folder.
+    pub fn may_complete(&self, folder: &Path) -> bool {
+        let is_in = |roots: &[PathBuf]| agent_guard::inside(folder, roots).is_ok();
+        is_in(std::slice::from_ref(&self.projects)) || !is_in(&[self.root.clone(), self.library()])
+    }
+
     /// `<kjk>/profiles`, the folder of the profiles.
     pub fn profiles(&self) -> PathBuf {
         self.root.join("profiles")

@@ -1,6 +1,6 @@
 # The template `ui`
 
-The template `ui` makes a mod with other colours in the menus. The menus become amber.
+The template `ui` makes a mod that changes the colours of the menus. The menus become amber.
 
 ## The files
 

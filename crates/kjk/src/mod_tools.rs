@@ -172,6 +172,7 @@ impl Maker for Tools {
                         true => Window::LeaveOpen,
                         false => Window::None,
                     },
+                    mcp: true,
                     out: None,
                 };
                 let answer = mod_try::try_mod(service, &wish, &who, &mut || {})?;

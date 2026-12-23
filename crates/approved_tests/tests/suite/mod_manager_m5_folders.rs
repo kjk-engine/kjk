@@ -496,6 +496,27 @@ mod made_with_kjk {
                 named.sort_unstable();
                 files.sort_unstable();
                 assert_eq!(named, files, "{what}");
+                // The README names the template, and the command that shows the
+                // mod or lets a person hear it.
+                let of_kind = kind.map(|kind| format!(" (`{}`).", kind.as_str()));
+                let from = format!(
+                    "The mod was made from kjk's template `{}`{}",
+                    template.as_str(),
+                    of_kind.unwrap_or_else(String::new)
+                );
+                assert!(readme.contains(&from), "{what}: {readme}");
+                let trial = match template {
+                    _ if game == Game::JediAcademy => "",
+                    ModTemplate::Look | ModTemplate::Texture => "kjk mod preview .",
+                    ModTemplate::Music => "kjk mod try . --window",
+                    _ => "kjk mod try .",
+                };
+                let mut shown = (readme.lines()).filter(|line| {
+                    line.starts_with("kjk mod try") || line.starts_with("kjk mod preview")
+                });
+                let shown = shown.next().unwrap_or("");
+                assert!(shown.starts_with(trial), "{what}: {readme}");
+                assert_eq!(shown.is_empty(), trial.is_empty(), "{what}: {readme}");
                 for name in &made.files {
                     let bytes = fs::read(dir.join(name)).expect("a file of the mod");
                     let text = String::from_utf8_lossy(&bytes);
@@ -507,8 +528,8 @@ mod made_with_kjk {
 
                 let printed = guide(Some("templates"), Some(made.lesson)).expect("the lesson");
                 let printed = printed.text.trim().trim_start_matches('#');
-                let own = mod_templates::lessons().find(|(name, _)| *name == made.lesson);
-                let own = own.expect("a lesson").1;
+                let own = mod_templates::lessons().find(|lesson| lesson.name == made.lesson);
+                let own = own.expect("a lesson").text;
                 assert_eq!(lesson, lesson_text(own, true), "{what}");
                 assert_eq!(
                     printed,
@@ -639,6 +660,33 @@ mod made_with_kjk {
                 assert!(note.to_string().contains(words), "{note}: {words}");
             }
         }
+        // A person reads one line about what the check found. It leaves out what
+        // the mod does not have.
+        for (template, game, found) in [
+            (
+                ModTemplate::Music,
+                Game::Kotor2,
+                "(KOTOR II, graphics and sound only): 0 warnings.",
+            ),
+            (
+                ModTemplate::Code,
+                Game::Kotor1,
+                "(KOTOR, affects saves and co-op): 1 WASM hook, 0 warnings.",
+            ),
+            (
+                ModTemplate::Rules,
+                Game::JediAcademy,
+                "(Jedi Academy, affects saves and co-op): 2 rule changes, 0 warnings.",
+            ),
+        ] {
+            let name = called((template, None), game);
+            let dir = temp.0.join(&name);
+            make(&dir, (template, None), game);
+            let (games, format) = (Discovery::default(), OutputFormat::Text);
+            let said = exec_check_with_discovery(&dir, format, false, &games).1;
+            let line = format!("OK: {name} v0.1.0 {found}");
+            assert_eq!(said.lines().next(), Some(&line[..]), "{said}");
+        }
     }
 
     /// The game runs the module of a mod with code, so a clone must have it. The
@@ -690,15 +738,18 @@ mod made_with_kjk {
         }
     }
 
-    /// `kjk mod init` completes a mod in My mods and in any other folder of a
-    /// person. It leaves the mods of the library alone, and an AI needs the
-    /// permission of the player.
+    /// `kjk mod init` completes a mod in My mods, in the Downloads folder and in
+    /// a person's own folder. It leaves the library and kjk's other folders
+    /// alone. An AI needs the permission of the player, and it may use only My
+    /// mods and the Downloads folder.
     #[test]
     fn init_completes_the_mods_of_a_person() {
         let kjk = kjk("folder-init");
         let mine = kjk.paths().projects.join("mine");
         let other = kjk.temp.0.join("other");
-        for dir in [&mine, &other] {
+        let loaded = kjk.download("loaded");
+        let managed = kjk.paths().root.join("elsewhere/ours");
+        for dir in [&mine, &other, &loaded, &managed] {
             by_hand(dir, &[]);
         }
         let person = who("You", Caller::Person);
@@ -713,9 +764,13 @@ mod made_with_kjk {
         assert_eq!(refused.code, ErrorCode::AccessDisabled);
         assert!(!mine.join("README.md").exists());
         allow(access::Mode::Allow);
+        let denied = init(&other, &ai).expect_err("a folder that is not for an AI");
+        assert_eq!(denied.code, ErrorCode::PathDenied);
         for (named, who, added) in [
             (Path::new("mine"), &ai, &ADDED[..]),
             (Path::new("mine"), &person, &[]),
+            (&loaded, &ai, &ADDED),
+            (&loaded, &person, &[]),
             (&other, &person, &ADDED),
             (&other, &person, &[]),
         ] {
@@ -729,10 +784,13 @@ mod made_with_kjk {
         }
         kjk.run(vec![add(&other)]);
         let entries = library::entries(kjk.paths()).expect("the library");
-        let inside = entries[0].content(kjk.paths());
-        let before = tree(&inside);
-        let refused = init(&inside, &person).expect_err("a mod of the library");
-        assert_eq!(refused.code, ErrorCode::PathDenied);
-        assert_eq!(tree(&inside), before);
+        for inside in [entries[0].content(kjk.paths()), managed] {
+            let before = tree(&inside);
+            let refused = init(&inside, &person).expect_err("a folder that kjk manages");
+            assert_eq!(refused.code, ErrorCode::PathDenied);
+            let why = "is in a folder that kjk manages, so kjk does not change it.";
+            assert!(refused.message.ends_with(why), "{}", refused.message);
+            assert_eq!(tree(&inside), before);
+        }
     }
 }

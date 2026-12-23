@@ -566,7 +566,7 @@ fn item_checked(
         .collect();
     if !missing.is_empty() {
         let why = format!(
-            "the game shows the clothes {} with their first picture, because it has no picture with this number. Add {}",
+            "the game shows the clothes {} with their default picture, because no picture has this TextureVar number. Add {}",
             item.template,
             missing.join(" and ")
         );

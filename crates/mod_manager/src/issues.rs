@@ -349,7 +349,7 @@ impl Health {
 }
 
 /// The warnings that "Keep this order" answers. `M202` means that one mod
-/// replaces a file of another mod. `M208` means that two mods ship different
+/// replaces a file of another mod. `M208` means that two mods have different
 /// compiled scripts with the same name.
 pub const ORDER_WARNINGS: [&str; 2] = ["M202", "M208"];
 
@@ -901,7 +901,7 @@ fn solve_advice(error: &record::SolveError, named: &dyn Fn(&str) -> String) -> S
             mod_id,
             jedi_academy: JediAcademy::Missing,
         } => format!(
-            "Install Jedi Academy, or choose its folder in kjk's setup, to use {}.",
+            "Install Jedi Academy, or choose its folder in Settings → Games, to use {}.",
             named(mod_id)
         ),
         E::NeedsJediAcademy { mod_id, .. } => {
@@ -1003,16 +1003,25 @@ pub fn purity(purity: &InstallPurity) -> Option<Issue> {
     let InstallPurity::Dirty { modified, extra } = purity else {
         return None;
     };
-    let (changed, added) = (modified.len(), extra.len());
-    let body = format!(
-        "{} {} changed, and {} {} added. kjk never changes or deletes files in the game folder. Turn off the Override folder in the profile to leave out its files.",
-        count(changed, "game file"),
-        one_or_many(changed, "was", "were"),
-        count(added, "file"),
-        one_or_many(added, "was", "were"),
-    );
+    let found = |files: &[String], what: &str, happened: &str| {
+        let n = files.len();
+        let (files, were) = (count(n, what), one_or_many(n, "was", "were"));
+        (n > 0).then(|| format!("{files} {were} {happened}."))
+    };
+    let in_override = extra.iter().any(|file| file.starts_with("override/"));
+    let body: Vec<String> = [
+        found(modified, "game file", "changed or deleted"),
+        found(extra, "file", "added to the game folder"),
+        Some("kjk never changes or deletes files in the game folder.".to_string()),
+        in_override.then(|| {
+            "Turn off the Override folder in the profile to leave out the files in it.".to_string()
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let title = "The game folder has files from before kjk.".to_string();
-    Some(Issue::new("M205", title, Vec::new()).with_body(body))
+    Some(Issue::new("M205", title, Vec::new()).with_body(body.join(" ")))
 }
 
 /// `M107` for each `tsl_patch` layer that failed or panicked: its name,
@@ -1035,7 +1044,7 @@ pub fn patch_failures<'a>(
             )
             .pausing(
                 layer,
-                "Pick another install option for the mod, or turn it off.",
+                "Read the error. Then pick another install option if the mod has one, or turn the mod off.",
             )
             .fix(
                 format!("Turn off {layer}"),
@@ -1325,19 +1334,19 @@ fn replaced(
     };
     let (these, copies) = (
         one_or_many(n, "this file", "these files"),
-        one_or_many(n, "the copy", "the copies"),
+        one_or_many(n, "copy", "copies"),
     );
     let body = match code {
         "M208" => format!(
-            "Both mods ship {} with different contents. The game runs {} of {winner}, because it loads later. kjk cannot merge compiled scripts.",
+            "Both mods include {} with different contents. The game runs {winner}'s {}, because that mod loads later. kjk cannot merge compiled scripts.",
             one_or_many(n, "this script", "these scripts"),
-            one_or_many(n, "the script", "the scripts"),
+            one_or_many(n, "script", "scripts"),
         ),
         "M207" => format!(
-            "The game uses {copies} of {winner}, so it does not get the changes that the installer of {loser} made to {these}. When {winner} loads first, the installer changes the copies of {winner} instead."
+            "The game uses {winner}'s {copies}, so it ignores the changes that {loser}'s installer made to {these}. When {winner} loads first, {loser}'s installer changes {winner}'s {copies} instead."
         ),
         _ => format!(
-            "Both mods ship {these} with different contents. The game uses {copies} of {winner}, because it loads later."
+            "Both mods include {these} with different contents. The game uses {winner}'s {copies}, because that mod loads later."
         ),
     };
     let mut issue =
@@ -1353,7 +1362,7 @@ fn replaced(
             let commands: Vec<String> = (files.iter())
                 .map(|file| format!("prefer {} {}", quote(loser), quote(file)))
                 .collect();
-            issue = issue.fix(format!("Use the {label} of {loser}"), &commands);
+            issue = issue.fix(format!("Use {loser}'s {label}"), &commands);
         }
         issue = issue.fix(
             "Keep this order",

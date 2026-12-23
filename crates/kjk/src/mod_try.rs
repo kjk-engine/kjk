@@ -54,6 +54,8 @@ pub struct TryWish {
     /// Whether the other mods of the active profile are there too.
     pub in_profile: bool,
     pub window: Window,
+    /// Whether an MCP client asks ([`Job::mcp`]).
+    pub mcp: bool,
     /// The folder for the pictures, or `None` for a folder that kjk empties
     /// by itself.
     pub out: Option<PathBuf>,
@@ -232,6 +234,7 @@ pub fn try_mod(
     let job = Job {
         mod_dir: found.dir.clone(),
         window,
+        mcp: wish.mcp,
         wish: wish.trial.clone(),
     };
     mod_making::write_json(&folder.join(mod_trial::JOB), &job)?;
@@ -289,10 +292,11 @@ pub fn try_mod(
 }
 
 /// The one of the `pictures` of a trial for the mod's card in the launcher:
-/// the item in the hand from nearby, or else the first one.
+/// the close-up of the item in the hand, or else the first one.
 pub fn for_card(pictures: &[String]) -> Option<&String> {
-    let nearby = |file: &&String| Path::new(file).file_stem() == Some(mod_trial::NEARBY.as_ref());
-    pictures.iter().find(nearby).or(pictures.first())
+    let close_up =
+        |file: &&String| Path::new(file).file_stem() == Some(mod_trial::CLOSE_UP.as_ref());
+    pictures.iter().find(close_up).or(pictures.first())
 }
 
 /// The log file in the folder of a run.

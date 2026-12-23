@@ -244,11 +244,11 @@ pub enum ModCommand {
     LibraryDelete {
         key: String,
     },
-    /// Takes back the newest change that is not taken back yet.
+    /// Undoes the newest change that is not undone yet.
     Undo,
-    /// Applies the newest taken-back change again.
+    /// Redoes the change that was undone last.
     Redo,
-    /// Puts every profile back as it was at revision `rev`.
+    /// Restores every profile to its state at revision `rev`.
     Restore {
         rev: u64,
     },
@@ -492,7 +492,7 @@ impl Service {
             return Err(Error::new(
                 ErrorCode::RevConflict,
                 own!(
-                    "the mods changed since revision {expected}. The newest revision is {}.",
+                    "The mods changed since revision {expected}. The newest revision is {}.",
                     state.rev
                 ),
             )
@@ -848,7 +848,7 @@ impl Service {
                 path.display()
             );
             Error::new(ErrorCode::PathDenied, message)
-                .hint("give the name of a mod in My mods, or a folder inside one of the two")
+                .hint("name a mod in My mods, or a folder inside one of the two")
         })
     }
 
@@ -1251,7 +1251,7 @@ pub fn describe(cmd: &ModCommand) -> String {
         ModCommand::Lock { on: false } => "Unlocked the profile.".to_string(),
         ModCommand::ProfileNew { name, .. } => format!("Made the profile {name}."),
         ModCommand::ProfileCopy { from, name } => format!("Copied the profile {from} as {name}."),
-        ModCommand::ProfileUse { slug } => format!("Started to use the profile {slug}."),
+        ModCommand::ProfileUse { slug } => format!("Switched to the profile {slug}."),
         ModCommand::ProfileRename { slug, name } => {
             format!("Renamed the profile {slug} to {name}.")
         }
@@ -1264,11 +1264,9 @@ pub fn describe(cmd: &ModCommand) -> String {
             )
         ),
         ModCommand::LibraryDelete { key } => format!("Deleted {key} from the library."),
-        ModCommand::Undo => "Took back a change.".to_string(),
-        ModCommand::Redo => "Applied a change again.".to_string(),
-        ModCommand::Restore { rev } => {
-            format!("Put the profiles back as they were at revision {rev}.")
-        }
+        ModCommand::Undo => "Undid a change.".to_string(),
+        ModCommand::Redo => "Redid a change.".to_string(),
+        ModCommand::Restore { rev } => format!("Restored the profiles to revision {rev}."),
     }
 }
 
@@ -1830,8 +1828,8 @@ impl<'a> Work<'a> {
                 let game = self.profile(slug)?.game;
                 if store::active_in(&self.settings, game).as_deref() == Some(slug.as_str()) {
                     return Err(Error::bad(own!(
-                        "{slug} is the active profile of {}",
-                        game.key()
+                        "{slug} is the active profile for {}.",
+                        issues::game_name(game)
                     ))
                     .hints(
                         "kjk profile use <another profile>, then delete it",
@@ -1894,13 +1892,13 @@ impl<'a> Work<'a> {
                     })
                     .collect();
                 if !users.is_empty() {
-                    return Err(Error::bad(own!(
-                        "the profiles {} use {}",
-                        users.join(", "),
-                        entry.key();
-                        &users.join(", ")
-                    ))
-                    .hint("remove the mod from those profiles first"));
+                    let (named, key) = (users.join(", "), entry.key());
+                    return Err(match users.len() {
+                        1 => Error::bad(own!("The profile {named} uses {key}."))
+                            .hint("remove the mod from that profile first"),
+                        _ => Error::bad(own!("The profiles {named} use {key}."; &named))
+                            .hint("remove the mod from those profiles first"),
+                    });
                 }
                 self.library_deletes.push(entry.key());
                 Ok(json!({ "changed": true, "library": entry.key() }))
@@ -1909,7 +1907,7 @@ impl<'a> Work<'a> {
                 let rev = *state
                     .undo
                     .last()
-                    .ok_or_else(|| Error::bad("there is no change to take back"))?;
+                    .ok_or_else(|| Error::bad("There is no change to undo."))?;
                 self.revert(Revision::read(self.paths, rev)?, true)?;
                 self.undo_of = Some(rev);
                 Ok(json!({ "changed": true, "undid": rev }))
@@ -1918,14 +1916,14 @@ impl<'a> Work<'a> {
                 let rev = *state
                     .redo
                     .last()
-                    .ok_or_else(|| Error::bad("there is no taken-back change to apply again"))?;
+                    .ok_or_else(|| Error::bad("There is no change to redo."))?;
                 self.revert(Revision::read(self.paths, rev)?, false)?;
                 self.redo_of = Some(rev);
                 Ok(json!({ "changed": true, "redid": rev }))
             }
             ModCommand::Restore { rev } => {
                 if *rev > state.rev {
-                    return Err(Error::bad(own!("revision {rev} does not exist yet"))
+                    return Err(Error::bad(own!("Revision {rev} does not exist yet."))
                         .hints("kjk mod history", call_hint("history", &[])));
                 }
                 // The state at `rev` is the `before` of the first later
@@ -2070,10 +2068,7 @@ impl<'a> Work<'a> {
         if let Some(option) = option
             && !entry.options.iter().any(|known| known.name == option)
         {
-            return Err(
-                Error::bad(own!("{} has no install option {option:?}", entry.id))
-                    .hints(own!("kjk mod inspect {}", entry.key()), LISTS_OPTIONS),
-            );
+            return Err(Error::no_option(&entry.id, option));
         }
         let namespace = option
             .map(str::to_string)
@@ -2086,10 +2081,10 @@ impl<'a> Work<'a> {
                 && game != profile.game
             {
                 return Err(Error::bad(own!(
-                    "{} is a mod for {}, and the profile is for {}",
+                    "{} is a mod for {}, and the profile is for {}.",
                     entry.id,
-                    game.key(),
-                    profile.game.key()
+                    issues::game_name(game),
+                    issues::game_name(profile.game)
                 )));
             }
             if let Some(layer) = profile
@@ -2160,11 +2155,17 @@ pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
         })
 }
 
-/// The hint of an MCP call that names an unknown install option.
-const LISTS_OPTIONS: &str =
-    "call the tool library, which lists the install options of each mod in untrusted_metadata";
-
 impl Error {
+    /// The refusal of the install option `option`, which the mod `name` does
+    /// not have.
+    fn no_option(name: &str, option: &str) -> Error {
+        let option = crate::text::quote(option);
+        Error::bad(own!("{name} has no install option {option}.")).hints(
+            "kjk mod library --json lists the install options of each mod in untrusted_metadata",
+            "call the tool library, which lists the install options of each mod in untrusted_metadata",
+        )
+    }
+
     /// This error with the hint to move the mod `name` after the mod `other`.
     fn move_after(self, name: &str, other: &str) -> Error {
         let quote = crate::text::quote;
@@ -2248,14 +2249,7 @@ fn set_option(
     // The names of the install options come from the mod, so the error
     // leaves them out. The library lists them in `untrusted_metadata`.
     if !known.iter().any(|namespace| namespace.name == value) {
-        return Err(Error::bad(own!(
-            "{name} has no install option {}.",
-            crate::text::quote(value)
-        ))
-        .hints(
-            "kjk mod library --json lists the install options of each mod in untrusted_metadata",
-            LISTS_OPTIONS,
-        ));
+        return Err(Error::no_option(name, value));
     }
     layer.namespace = Some(value.to_string());
     Ok(())
@@ -2563,7 +2557,7 @@ fn patcher_makes(folder: &Path, wanted: &Wanted) -> bool {
     })
 }
 
-/// Whether the `.kjkmod` file `path` ships the file.
+/// Whether the `.kjkmod` file `path` has the file.
 fn kjkmod_ships(path: &Path, wanted: &Wanted) -> bool {
     vfs::kjkm::KjkmArchive::open(path).is_ok_and(|archive| {
         archive
@@ -2630,7 +2624,7 @@ pub(crate) fn combat_mode(mode: &str) -> Result<String> {
 }
 
 /// The name that the player knows for the combat mode `mode`.
-fn mode_name(mode: &str) -> &str {
+pub fn mode_name(mode: &str) -> &str {
     match mode {
         "ja" => "Jedi Academy",
         "advanced" => "Advanced",

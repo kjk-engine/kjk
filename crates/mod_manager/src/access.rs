@@ -186,14 +186,14 @@ impl Access {
         if self.mode == Mode::Off {
             return Err(Error::new(
                 ErrorCode::AccessDisabled,
-                "AI access is off, and only you can turn it on, in the launcher's Activity panel or with kjk mod access allow --actor You in a terminal.",
+                "AI access is off, and only you can turn it on, in the launcher's Activity panel or Settings → AI, or with kjk mod access allow --actor You in a terminal.",
             )
             .hint("ask the player to turn AI access on. Until then an AI may read, for example with status, list, issues and guide, and check a mod"));
         }
         if self.paused {
             return Err(Error::new(
                 ErrorCode::AiPaused,
-                "AI changes are paused, and only you can turn Pause AI off, in the launcher's Activity panel or with kjk mod access resume --actor You in a terminal.",
+                "AI changes are paused, and only you can turn Pause AI off, in the launcher's Activity panel or Settings → AI, or with kjk mod access resume --actor You in a terminal.",
             )
             .hint("ask the player to turn Pause AI off, then send the change again"));
         }
@@ -233,13 +233,13 @@ pub fn in_ai_tool_refusal() -> Error {
 pub const ONLY_YOU_DELETE: &str = "Only you can delete a mod's files from the library, with Delete from disk in the launcher's Library or with kjk mod library delete --actor You in a terminal.";
 
 /// The message of the refusal to change the access mode.
-pub const ONLY_YOU_MODE: &str = "Only you can change the AI access mode, in the launcher's Activity panel or with kjk mod access allow, ask or off --actor You in a terminal.";
+pub const ONLY_YOU_MODE: &str = "Only you can change the AI access mode, in the launcher's Activity panel or Settings → AI, or with kjk mod access allow, ask or off --actor You in a terminal.";
 
 /// The message of the refusal to turn Pause AI off.
-pub const ONLY_YOU_RESUME: &str = "Only you can turn Pause AI off, in the launcher's Activity panel or with kjk mod access resume --actor You in a terminal.";
+pub const ONLY_YOU_RESUME: &str = "Only you can turn Pause AI off, in the launcher's Activity panel or Settings → AI, or with kjk mod access resume --actor You in a terminal.";
 
 /// The message of the refusal to approve or reject a plan.
-pub const ONLY_YOU_DECIDE: &str = "Only you can approve or reject a plan, in the launcher's Mods tab or with kjk mod approve or kjk mod reject --actor You in a terminal.";
+pub const ONLY_YOU_DECIDE: &str = "Only you can approve or reject a plan, on the launcher's Mods page or with kjk mod approve or kjk mod reject --actor You in a terminal.";
 
 /// Refuses each command of `commands` that only the player may run, when
 /// `caller` is not the player. This rule applies in every access mode.

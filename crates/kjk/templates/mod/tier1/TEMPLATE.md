@@ -2,7 +2,7 @@
 
 These three templates are older and shorter than `rules` and `records`. `kjk mod guide templates rules` and `kjk mod guide templates records` say more about the same files.
 
-- `tier1-rules` makes a mod with two other numbers in the rules.
+- `tier1-rules` makes a mod that changes two numbers of the game's rules.
 - `tier1-records` makes a mod with a new Force power and a feat.
 - `tier1-hybrid` makes a mod with a new Force power and a number of its own.
 

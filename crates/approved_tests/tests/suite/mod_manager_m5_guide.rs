@@ -150,6 +150,12 @@ fn every_guide_prints() {
             }
         }
     }
+    // The list of the templates says what each of them makes.
+    let list = guide(Some("templates"), None).expect("the templates").text;
+    for lesson in kjk::mod_templates::lessons() {
+        let line = format!("- `{}`: {}.\n", lesson.name, lesson.about);
+        assert!(lesson.about.len() > 10 && list.contains(&line), "{line}");
+    }
     for (topic, section, words) in [
         ("records", "power shapes", "[[power]]"),
         ("records", "5", "[[power]]"),

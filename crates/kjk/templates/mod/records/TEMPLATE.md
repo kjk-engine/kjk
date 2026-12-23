@@ -26,10 +26,10 @@ An impact script is a script in the game's own language. The game runs it when t
 
 | | The shape alone | The shape and an impact script |
 | --- | --- | --- |
-| Real-time combat | The shape finds the targets, shows the power and does the damage. | The shape finds the targets, shows the power, and pushes, lifts or holds them. The script does everything else: damage, healing and other effects. |
+| Jedi Academy combat | The shape finds the targets, shows the power and does the damage. | The shape finds the targets, shows the power, and pushes, lifts or holds them. The script does everything else: damage, healing and other effects. |
 | Classic combat | kjk runs the script of the game's own power with the same shape and level. | Only the script runs. Nothing pushes, lifts or holds the target. |
 
-So a script must do all of the damage and all of the healing, also the damage of the shape. Let the script stun an enemy that the shape pushes. The enemy then loses its turn in Classic combat too.
+So a script must do all of the damage and all of the healing, including the damage that the shape does without a script. Let the script stun an enemy that the shape pushes. The enemy then loses its turn in Classic combat too.
 
 This example pushes the enemy, does 12 points of damage, stuns the enemy for 3 seconds, and heals the caster by 15 points. It needs four changes.
 

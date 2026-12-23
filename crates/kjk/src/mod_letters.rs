@@ -1,6 +1,6 @@
-//! The letters in a mod's texts. The games keep a text as single bytes, and
-//! their fonts have one picture for each byte. `kjk mod check` finds a letter
-//! that the game cannot show.
+//! The characters in a mod's texts. The games keep a text as single bytes, and
+//! their fonts have one picture for each byte. `kjk mod check` finds a
+//! character that the game cannot show.
 
 use std::cell::OnceCell;
 
@@ -65,12 +65,12 @@ fn hidden<'a>(
     })?;
     let why = match nowhere(letter) {
         true => {
-            "the game has no picture of it and shows a question mark. Use other words or another sign. The games have the letters of Western Europe and of Russian, dashes, curly quotes and the ellipsis"
+            "the game cannot show it and shows a question mark instead. Use letters of Western Europe or of Russian, dashes, curly quotes or the ellipsis"
         }
         false => otherwise,
     };
     let word = text.split_whitespace().find(|word| word.contains(letter));
-    let why = format!("the text has the letter {letter:?}, but {why}");
+    let why = format!("the text has the character {letter:?}, but {why}");
     Some((word.unwrap_or(text), why))
 }
 
@@ -87,7 +87,7 @@ pub fn letters_checked(checked: &Checked, discovery: &Discovery) -> Vec<Failure>
         }
         let file = checked.own_path(&patch.source_file);
         let written = |_, letter: char| written_bytes(letter.encode_utf8(&mut [0; 4])).pop();
-        let otherwise = "the game on this computer shows another letter in its place, because the game has another language";
+        let otherwise = "the game on this computer shows another character in its place, because the game has another language";
         for text in texts {
             let Some((word, why)) = hidden(text, &page, written, otherwise) else {
                 continue;
@@ -104,7 +104,7 @@ pub fn letters_checked(checked: &Checked, discovery: &Discovery) -> Vec<Failure>
     for (file, text) in files.into_iter().flatten() {
         let lines = record::parse_text_toml(&text, &file, &checked.manifest.id);
         for line in lines.into_iter().flatten() {
-            let otherwise = "the game on this computer has another language without that letter and shows a question mark";
+            let otherwise = "the game on this computer has another language without that character and shows a question mark";
             let Some((_, why)) = hidden(&line.text, &page, CodePage::byte, otherwise) else {
                 continue;
             };

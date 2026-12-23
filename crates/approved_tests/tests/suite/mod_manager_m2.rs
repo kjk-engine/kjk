@@ -1456,7 +1456,7 @@ fn the_health_line_counts_the_last_full_check() {
 #[test]
 fn explain_names_the_copies_and_the_order_and_never_a_fix() {
     let kjk = kjk("m2-explain");
-    // Both mods ship appearance.2da and feat.2da with different bytes, and
+    // Both mods have appearance.2da and feat.2da with different bytes, and
     // portraits.2da with the same bytes.
     for (name, text) in [("alpha", "a"), ("beta", "b")] {
         write_files(
@@ -3357,12 +3357,12 @@ fn each_pair_of_mods_has_one_replacement_warning() {
     assert_eq!(
         shown,
         [
-            "M202 alpha,beta | beta replaces 2 files of alpha. | files=2 | Use the files of alpha (2), Keep this order (1)",
+            "M202 alpha,beta | beta replaces 2 files of alpha. | files=2 | Use alpha's files (2), Keep this order (1)",
             "M202 alpha,packed | packed replaces 1 file of alpha. | files=1 | Keep this order (1)",
             "M202 many,beta | beta replaces 17 files of many. | files=17 | Keep this order (1)",
             "M202 odd,beta | beta replaces 1 file of odd. | files=1 | Keep this order (1)",
             "M207 patch,beta | beta replaces 1 file that the installer of patch changed. | files=1 | Load beta first (1)",
-            "M208 alpha,beta | beta replaces 1 compiled script of alpha. | files=1 | Use the file of alpha (1), Keep this order (1)",
+            "M208 alpha,beta | beta replaces 1 compiled script of alpha. | files=1 | Use alpha's file (1), Keep this order (1)",
         ]
     );
     assert_eq!(warnings[0].files, ["a.2da", "b.2da"]);
@@ -3455,10 +3455,18 @@ fn every_issue_has_a_body_and_keeps_paths_out_of_its_text() {
         false,
         "the error at /home/someone/x",
     )]));
-    all.extend(issues::purity(&vfs::profile::InstallPurity::Dirty {
-        modified: vec!["a.2da".into()],
-        extra: vec!["b.2da".into(), "c.2da".into()],
-    }));
+    // The Override folder is only in the text when it has one of the files.
+    for (modified, extra) in [
+        (&["dialog.tlk"][..], &["override/b.2da", "c.2da"][..]),
+        (&[], &["c.2da"]),
+    ] {
+        let [modified, extra] =
+            [modified, extra].map(|files| files.iter().map(ToString::to_string).collect());
+        all.extend(issues::purity(&vfs::profile::InstallPurity::Dirty {
+            modified,
+            extra,
+        }));
+    }
     all.extend(issues::replacement_warnings(
         [
             replaced_file("M202", "alpha", "beta", "a.2da"),
@@ -3476,11 +3484,12 @@ fn every_issue_has_a_body_and_keeps_paths_out_of_its_text() {
         [
             "M109 | The files of alpha are missing. | kjk pauses alpha, and the game starts without it. Add the mod again, or remove it from the profile.",
             "M109 | kjk cannot read the mod broken. | kjk pauses broken, and the game starts without it. Add a new copy of the mod, or remove it from the profile.",
-            "M107 | The installer of patch failed. | kjk pauses patch, and the game starts without it. Pick another install option for the mod, or turn it off.",
-            "M205 | The game folder has files from before kjk. | 1 game file was changed, and 2 files were added. kjk never changes or deletes files in the game folder. Turn off the Override folder in the profile to leave out its files.",
-            "M202 | beta replaces 1 file of alpha. | Both mods ship this file with different contents. The game uses the copy of beta, because it loads later.",
-            "M207 | beta replaces 1 file that the installer of patch changed. | The game uses the copy of beta, so it does not get the changes that the installer of patch made to this file. When beta loads first, the installer changes the copies of beta instead.",
-            "M208 | beta replaces 2 compiled scripts of alpha. | Both mods ship these scripts with different contents. The game runs the scripts of beta, because it loads later. kjk cannot merge compiled scripts.",
+            "M107 | The installer of patch failed. | kjk pauses patch, and the game starts without it. Read the error. Then pick another install option if the mod has one, or turn the mod off.",
+            "M205 | The game folder has files from before kjk. | 1 game file was changed or deleted. 2 files were added to the game folder. kjk never changes or deletes files in the game folder. Turn off the Override folder in the profile to leave out the files in it.",
+            "M205 | The game folder has files from before kjk. | 1 file was added to the game folder. kjk never changes or deletes files in the game folder.",
+            "M202 | beta replaces 1 file of alpha. | Both mods include this file with different contents. The game uses beta's copy, because that mod loads later.",
+            "M207 | beta replaces 1 file that the installer of patch changed. | The game uses beta's copy, so it ignores the changes that patch's installer made to this file. When beta loads first, patch's installer changes beta's copy instead.",
+            "M208 | beta replaces 2 compiled scripts of alpha. | Both mods include these scripts with different contents. The game runs beta's scripts, because that mod loads later. kjk cannot merge compiled scripts.",
         ]
     );
     // The path and the error text stay out of the title and the body, and

@@ -1,5 +1,5 @@
 # Changes to one area of the game. The name of this file and `module` are the
-# name of the area's module in small letters. For another area, change both.
+# name of the area's module in lowercase letters. For another area, change both.
 schema_version = 1
 module = "{{MODULE}}"
 

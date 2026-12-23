@@ -315,7 +315,7 @@ pub struct FileSearch {
     pub matches: Vec<FileSearchMatch>,
 }
 
-/// One mod whose shipped files match `files`.
+/// One mod with files that match `files`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSearchMatch {
     /// The layer name of the mod.
@@ -340,7 +340,7 @@ impl Serialize for FileSearchMatch {
     }
 }
 
-/// Searches the file names shipped by the mods of the profile `target`.
+/// Searches the names of the files in the mods of the profile `target`.
 /// Case does not matter. Parts of the game are skipped.
 pub fn files(service: &Service, target: &Target, raw_query: &str) -> Result<FileSearch> {
     let query = raw_query.trim().to_string();
@@ -383,7 +383,7 @@ pub fn files(service: &Service, target: &Target, raw_query: &str) -> Result<File
     })
 }
 
-/// The relative file paths shipped by one mod layer, with forward slashes.
+/// The relative paths of the files in one mod layer, with forward slashes.
 fn layer_files(kind: LayerKind, full: &Path) -> Vec<String> {
     match kind {
         LayerKind::ModFolder | LayerKind::TslPatch if full.is_dir() => crate::import::walk(full)

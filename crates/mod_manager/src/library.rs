@@ -335,11 +335,11 @@ pub fn find(paths: &Paths, key: &str) -> Result<Entry> {
         1 => Ok(matches.remove(0)),
         0 => Err(Error::new(
             ErrorCode::ModNotFound,
-            own!("the library has no mod {key:?}"),
+            own!("The library has no mod named \"{key}\"."),
         )
         .hints("kjk mod library", call_hint("library", &[]))),
         _ => Err(
-            Error::bad(own!("the library has several versions of {key:?}"))
+            Error::bad(own!("The library has several versions of \"{key}\"."))
                 .hint(own!("name one as {id}@<version>")),
         ),
     }

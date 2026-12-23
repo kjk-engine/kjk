@@ -73,6 +73,23 @@ pub fn quote(word: &str) -> String {
     quoted
 }
 
+/// A number of bytes as a person reads it, such as `300 bytes`, `2.1 KB` or
+/// `128 MB`. A KB has 1,024 bytes.
+pub fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} {}", if bytes == 1 { "byte" } else { "bytes" });
+    }
+    let (mut size, mut unit) = (bytes as f64 / 1024.0, "KB");
+    for larger in ["MB", "GB"] {
+        // 1,023.96 KB would become "1024.0 KB".
+        if size >= 1023.95 {
+            (size, unit) = (size / 1024.0, larger);
+        }
+    }
+    let size = format!("{size:.1}");
+    format!("{} {unit}", size.strip_suffix(".0").unwrap_or(&size))
+}
+
 /// The flags that take a value.
 const VALUE_FLAGS: [&str; 8] = [
     "--option", "--at", "--game", "--from", "--name", "--before", "--after", "--take",

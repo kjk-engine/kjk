@@ -11,7 +11,7 @@ The template `code` makes a mod with code of its own. The code makes lightsabers
 | `mod.wasm` | The built code, which the game runs. |
 | `mod.toml` | Which functions of the code kjk calls (`[wasm.hooks]`). |
 
-`mod.wasm` came with the template, and it does the same as the code in `wasm`. So the mod works at once, also on a computer without Rust. Keep `mod.wasm` in the folder and in git, because players run this file and not the source code.
+`mod.wasm` came with the template, and it does the same as the code in `wasm`. So the mod works at once, even on a computer without Rust. Keep `mod.wasm` in the folder and in git, because players run this file and not the source code.
 
 ## Change the code
 

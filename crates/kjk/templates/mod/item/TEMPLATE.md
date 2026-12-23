@@ -1,6 +1,6 @@
 # The template `item`
 
-The template `item` makes a mod with one weapon. `--kind sword` makes a sword, which is the usual kind. `--kind pistol` makes a blaster pistol. The mod has a model, an icon and an item with a bonus, and it puts the weapon where a player finds it.
+The template `item` makes a mod with one weapon. `--kind sword` makes a sword, which is the default. `--kind pistol` makes a blaster pistol. The mod has a model, an icon and an item with a bonus, and it puts the weapon where a player finds it.
 
 ## The files
 
@@ -42,7 +42,7 @@ The hand holds a weapon at `[0.0, 0.0, 0.0]` of its model. All numbers are in me
 
 1. Look for its row with `kjk mod find base-items --game k1`, and write the row into `BaseItem`.
 2. Give the model and the icon the names of that row, such as `w_blstrrfl_101.kjkmdl.toml` and `iw_blstrrfl_101.png`.
-3. Compare your model with one of the game. `kjk mod preview . --name w_blstrrfl_001 --json` draws the game's blaster rifle, and it answers with its ends in `from` and `to` and with the end of its barrel in `muzzle`.
+3. Compare your model with one of the game. `kjk mod preview . w_blstrrfl_001 --json` draws the game's blaster rifle, and it answers with its ends in `from` and `to` and with the end of its barrel in `muzzle`.
 
 ## See the result
 

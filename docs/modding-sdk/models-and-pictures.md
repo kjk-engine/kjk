@@ -175,7 +175,7 @@ An item finds its model and its icon by a number. The item's kind decides the fi
 
 Two mods with the same number replace each other's models. Use a number from 101 to 255, because the games' own models have lower numbers and the games store the number in one byte.
 
-`kjk mod check` finds a number that is taken. It looks at the game's own files, at every mod in the active profile, also the ones that are off, and at the other mods in My mods. The warning names the file and the line with the number, the other mod, and a number that is free.
+`kjk mod check` finds a number that is taken. It looks at the game's own files, at every mod in the active profile, including the mods that are turned off, and at the other mods in My mods. The warning names the file and the line with the number, the other mod, and a number that is free.
 
 ## Models from a modelling program
 
@@ -197,7 +197,7 @@ Leave out `name` and `game` in `[model]`, because kjk knows both from the file's
 
 ## Pictures
 
-kjk reads `.png` pictures of up to 8,192 by 8,192 pixels. Sides that are powers of two, such as 512 or 1,024, work best. A picture that is larger than 128 pixels is compressed when both sides are a multiple of 4. A picture with see-through parts keeps them.
+kjk reads `.png` pictures of up to 8,192 by 8,192 pixels. The width and the height work best as powers of two, such as 512 or 1024. A picture that is larger than 128 pixels is compressed when both sides are a multiple of 4. A picture with transparent parts keeps them.
 
 The `.txi` file has the same settings as in other KOTOR mods. For example, `envmaptexture cm_baremetal` makes metal shine, and `blending additive` makes a picture glow.
 

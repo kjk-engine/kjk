@@ -1,6 +1,6 @@
 # The template `music`
 
-The template `music` makes a mod with other music in the main menu.
+The template `music` makes a mod that replaces the music of the main menu.
 
 ## The files
 

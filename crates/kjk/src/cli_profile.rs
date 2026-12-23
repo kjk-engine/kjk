@@ -1,4 +1,4 @@
-//! `kjk profile`: validate virtual mod staging profiles (`check`) and
+//! `kjk profile`: validate profiles (`check`) and
 //! check/capture read-only install purity manifests (`purity`).
 
 use std::fs;
