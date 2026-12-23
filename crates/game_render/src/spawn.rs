@@ -4457,6 +4457,16 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
 }
 
+/// An entity of a cell, for `activate_area`: whether it sleeps, whether it is a
+/// model, and whether it is a room that rays can meet.
+type MemberRow = (
+    Entity,
+    &'static CellMember,
+    Has<DormantCell>,
+    Has<SceneModel>,
+    Has<crate::ray_structures::RayRoom>,
+);
+
 /// Phase 2 of multi-cell mounting (`B4`): runs ONLY when `ActiveScenes` marks
 /// a primary cell change (`replace_primary`, `promote_primary`, or
 /// `evict_cell(primary)`). Moves `SceneRoot` uniquely to the primary cell's
@@ -4476,13 +4486,7 @@ pub(crate) fn activate_area(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut cameras: Query<&mut Projection, kjk_game::lifecycle_view::SceneCamera>,
     cell_roots: Query<(Entity, &CellSceneRoot)>,
-    cell_members: Query<(
-        Entity,
-        &CellMember,
-        Has<DormantCell>,
-        Has<SceneModel>,
-        Has<crate::ray_structures::RayRoom>,
-    )>,
+    cell_members: Query<MemberRow>,
     mut state: ActivateAreaState,
 ) {
     if scenes.has_pending_messages() {

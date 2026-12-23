@@ -565,7 +565,9 @@ pub(crate) fn ids_probe() -> Result<String, String> {
     let ran_out = {
         ids.fill();
         let allocator = ids.world.entity_allocator();
-        let _ = (0..=ids.left.len()).map(|_| allocator.alloc()).count();
+        for _ in 0..=ids.left.len() {
+            allocator.alloc();
+        }
         ids.count_used();
         ids.ran_out
     };
