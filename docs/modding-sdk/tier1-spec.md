@@ -193,6 +193,58 @@ A letter that neither set has becomes `?` in the game. A letter that only the se
 
 For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, kjk records a conflict shown by `kjk mod check` and mod notices.
 
+### Shops (`.utm`)
+
+A shop is a file of the kind `utm`, and a record such as `k1:override/utm/my_shop` makes a new one. The name after the last slash is the shop's template.
+
+| Field | What it means |
+| --- | --- |
+| `ResRef` | The template again. |
+| `Tag` | The name with which a script finds the shop, `GetObjectByTag("my_shop")`. |
+| `LocName` | The name of the shop, such as `{ text = "Daro's Goods" }`. |
+| `MarkUp` | The price for the player in percent of an item's value. With 150, an item with the value 100 has the price 150. |
+| `MarkDown` | What the player gets for an item, in percent of its value. |
+| `BuySellFlag` | 1 for a shop that only sells, 2 for a shop that only buys, and 3 for a shop that does both. |
+| `ItemList` | The goods. |
+| `OnOpenStore` | A script that runs when the shop opens. Leave it out when the shop needs none. |
+
+Each struct in `ItemList` is one item. `InventoryRes` is the template of the item. With `Infinite = 1` the shop never runs out of it. With `Infinite = 0` the shop has one.
+
+```toml
+[[records]]
+record = "k1:override/utm/my_shop"
+
+[records.fields]
+ResRef = "my_shop"
+Tag = "my_shop"
+LocName = { text = "Daro's Goods" }
+MarkUp = 100
+MarkDown = 25
+BuySellFlag = 3
+ItemList = { add = [
+    { __struct_id = 0, InventoryRes = "g_i_medeqpmnt01", Infinite = 1 },
+    { __struct_id = 1, InventoryRes = "g_w_blstrpstl001", Infinite = 0 },
+] }
+```
+
+A script opens the shop. A line of a conversation names the script in its field `Script`, and the player sees the goods when the conversation is over. The shop has to stand in the area first, so the script makes it on the first visit:
+
+```c
+// override/my_shop.nss
+void main()
+{
+    object oShop = GetObjectByTag("my_shop");
+    if (!GetIsObjectValid(oShop)) {
+        oShop = CreateObject(OBJECT_TYPE_STORE, "my_shop", GetLocation(OBJECT_SELF));
+    }
+    OpenStore(oShop, GetPCSpeaker());
+}
+```
+
+`kjk mod new <name> --template conversation --kind merchant` makes a mod with a character who opens such a shop. `kjk mod try <mod> --talk <tag> --picks 1` shows the shop in its last picture when the first reply leads to it.
+
+A shop that the game already has takes more goods from a record for the same file. `kjk mod find shops --game k1 --module <module>` finds its template, and `kjk mod find goods` lists what it sells.
+
 ### Merging & Provenance
 
 1. **Stage 1 (2DA merge):** All 2DA patches merge in solved mod order; missing rows and columns are appended cleanly. Disjoint column writes by different mods merge cleanly with zero conflicts; same-column collisions emit a field conflict diagnostic (last writer wins).

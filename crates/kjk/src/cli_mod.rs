@@ -24,7 +24,7 @@ use vfs::{DirIndex, Game};
 use crate::cli_manager;
 use crate::mod_find::{FindKind, FindWish};
 use crate::mod_reports::{self, CHECK_TEXT, WORK_TEXT};
-use crate::mod_templates::{self, NewMod, WeaponKind};
+use crate::mod_templates::{self, NewMod, TemplateKind};
 
 pub use crate::mod_templates::ModTemplate;
 
@@ -87,9 +87,9 @@ pub enum ModCommand {
         /// What the mod is about.
         #[arg(long, value_enum)]
         template: ModTemplate,
-        /// Which weapon the templates item and saber make.
+        /// Which kind of mod the templates item, saber and conversation make.
         #[arg(long, value_enum)]
-        kind: Option<WeaponKind>,
+        kind: Option<TemplateKind>,
         /// Target game key (`k1`, `tsl`, or `ja`).
         #[arg(long, default_value = "k1")]
         game: String,

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use kjk::mod_making::{NewAnswer, NewWish, Who, new_mod};
-use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, WeaponKind};
+use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, TemplateKind};
 use kjk::model_numbers::Taken;
 use mod_manager::access::{self, Change};
 use mod_manager::bus::unnamed;
@@ -20,12 +20,12 @@ use crate::mod_manager_m5_content::warnings;
 /// A name with signs that a TOML file must write in another way.
 const NAME: &str = r#"Revan "Reborn" \ 2"#;
 
-/// A template, and which of its weapons to make.
-pub(crate) type Kind = (ModTemplate, Option<WeaponKind>);
+/// A template, and which of its kinds of mods to make.
+pub(crate) type Kind = (ModTemplate, Option<TemplateKind>);
 
 /// What a message and a folder call a new mod.
 fn called((template, kind): Kind, game: Game) -> String {
-    let kind = kind.map_or("usual", WeaponKind::as_str);
+    let kind = kind.map_or("usual", TemplateKind::as_str);
     format!("{}-{kind}-{}", template.as_str(), game.key())
 }
 
@@ -93,7 +93,7 @@ fn a_new_mod_of_every_template_passes_the_check() {
     }
 }
 
-/// Only the templates `item` and `saber` have kinds. A wrong kind is refused
+/// Only some of the templates have kinds. A wrong kind is refused
 /// before kjk writes anything, and the message has the kinds of the template.
 #[test]
 fn a_template_refuses_the_kind_of_another() {
@@ -105,7 +105,7 @@ fn a_template_refuses_the_kind_of_another() {
             .any(|(one, kind)| *one == template && kind.is_some())
     };
     for template in ModTemplate::all() {
-        for kind in WeaponKind::all() {
+        for kind in TemplateKind::all() {
             let (one, game) = ((*template, Some(*kind)), Game::Kotor2);
             let what = called(one, game);
             let dir = temp.0.join(&what);

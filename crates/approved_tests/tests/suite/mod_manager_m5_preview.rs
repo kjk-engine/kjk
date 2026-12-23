@@ -10,7 +10,7 @@ use glam::{Vec3, Vec4};
 use kjk::mod_making::{Found, find_mod, out_folder, trial_profile};
 use kjk::mod_preview::{MOST_TURNS, PreviewWish, preview, scene_of};
 use kjk::mod_scene::{self, Job, Places, Preview, Shown, camera};
-use kjk::mod_templates::{self, ModTemplate, WeaponKind};
+use kjk::mod_templates::{self, ModTemplate, TemplateKind};
 use kjk::model_numbers::Taken;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
@@ -408,6 +408,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
         ModTemplate::every()
             .into_iter()
             .filter_map(|(template, kind)| Some((template, kind?)))
+            .filter(|(_, kind)| *kind != TemplateKind::Merchant)
     };
     for game in [Game::Kotor1, Game::Kotor2] {
         if here.get(game).is_none() {
@@ -451,7 +452,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
             };
             let apart = (ends(own) - ends(theirs)).abs().max_element();
             assert!(apart < 0.06, "{what}: {own:?} and {theirs:?}");
-            assert_eq!(own.muzzle.is_some(), kind == WeaponKind::Pistol, "{what}");
+            assert_eq!(own.muzzle.is_some(), kind == TemplateKind::Pistol, "{what}");
             if let Some((own, theirs)) = own.muzzle.zip(theirs.muzzle) {
                 let apart = Vec3::from_array(own).distance(Vec3::from_array(theirs));
                 assert!(apart < 0.01, "{what}: {own:?} and {theirs:?}");
@@ -460,16 +461,16 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
             // The row of the kind in the README. A cell has one number for a
             // size, or the smallest and the largest.
             let start = match kind {
-                WeaponKind::Sword => continue,
-                WeaponKind::Pistol => "| Blaster pistol |",
-                WeaponKind::Single => "| Single |",
-                WeaponKind::Short => "| Short |",
-                WeaponKind::Double => "| Double-bladed |",
+                TemplateKind::Sword | TemplateKind::Merchant => continue,
+                TemplateKind::Pistol => "| Blaster pistol |",
+                TemplateKind::Single => "| Single |",
+                TemplateKind::Short => "| Short |",
+                TemplateKind::Double => "| Double-bladed |",
             };
             let row = readme.lines().find(|line| line.starts_with(start));
             let cells: Vec<Vec<f32>> = row.expect(&what).split('|').map(numbers).collect();
             let [back, front, low, high] = ends(theirs).to_array();
-            let sizes: Vec<(&[f32], f32)> = if kind == WeaponKind::Pistol {
+            let sizes: Vec<(&[f32], f32)> = if kind == TemplateKind::Pistol {
                 let muzzle = theirs.muzzle.expect("a muzzle");
                 let ends = cells[4].iter().chain(&cells[5]).chain(&cells[6]);
                 let sizes = [back, front, low, high].into_iter().chain(muzzle);

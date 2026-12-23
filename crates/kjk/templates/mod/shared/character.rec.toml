@@ -9,7 +9,7 @@ FirstName = { text = "Daro Venn" }
 
 # What the character looks like is a row of appearance.2da. Row 17 is a man in
 # plain clothes, and row 14 is a woman in plain clothes. Set Gender to 1 for a
-# woman. The voice is a row of soundset.2da.
+# woman. The voice is a row of soundset.2da. kjk mod find soundsets lists them.
 Appearance_Type = 17
 Gender = 0
 {{K1}}SoundSetFile = 38

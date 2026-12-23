@@ -11,7 +11,7 @@ use kjk::mod_making::{Found, NewWish, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
 use kjk::mod_scene::{BACKGROUND, Picture, Shown};
-use kjk::mod_templates::{ModTemplate, WeaponKind};
+use kjk::mod_templates::{ModTemplate, TemplateKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
 use mod_manager::{Caller, Error, Service, mcp, projects, serve, trials};
@@ -211,10 +211,10 @@ fn an_ai_can_use_every_template() {
     own.sort_unstable();
     offered.sort_unstable();
     assert_eq!(offered, own);
-    let kinds: Vec<&str> = (WeaponKind::all().iter())
+    let kinds: Vec<&str> = (TemplateKind::all().iter())
         .map(|kind| kind.as_str())
         .collect();
-    assert_eq!(mcp::WEAPON_KINDS.to_vec(), kinds);
+    assert_eq!(mcp::TEMPLATE_KINDS.to_vec(), kinds);
     let kjk = kjk("tools-templates");
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
     let tools = mcp.modern("tools/list", json!({}))["result"]["tools"].clone();

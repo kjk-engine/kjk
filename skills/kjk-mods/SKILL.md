@@ -157,6 +157,7 @@ Call `my_mods` to find a mod from an earlier session. To change a mod of another
 | Another look for a character of the game | `look` | `preview` |
 | Another picture on a thing of the game | `texture` | `preview` |
 | A character who talks to the player | `conversation` | `try`, and once more with `picks` for each other reply |
+| A merchant with a shop | `conversation` with the `kind` `merchant` | `try` with `talk` and `picks` `[1]`. The last picture shows the shop. |
 | A quest | `quest` | `try` with `talk`, `picks` and `quests`, and with `script` for one script |
 | New things or lights in an area | `area` | `try` |
 | A Force power, or a change to the game's tables and files | `records` | `try` with `power` |

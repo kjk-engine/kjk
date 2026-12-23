@@ -19,7 +19,7 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 | `texture` | A picture that replaces one of the game's pictures. | KOTOR, KOTOR II |
 | `rules` | Two numbers, how fast the player's character runs and the time in which the Force comes back. | KOTOR, KOTOR II, Jedi Academy |
 | `records` | A Force power with a name, a description and an effect. | KOTOR, KOTOR II |
-| `conversation` | A character who talks to the player, with two scripts. | KOTOR, KOTOR II |
+| `conversation` | A character who talks to the player, with two scripts. It can also be a merchant with a shop. | KOTOR, KOTOR II |
 | `quest` | A quest in the journal with a character, a conversation and four scripts. | KOTOR, KOTOR II |
 | `area` | A change to one area of the game. | KOTOR, KOTOR II |
 | `code` | A WebAssembly module in Rust. | KOTOR, KOTOR II |
@@ -28,15 +28,16 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 
 The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
 
-Two templates make more than one kind of weapon. `--kind` chooses the kind:
+Three templates make more than one kind of mod. `--kind` chooses the kind:
 
-| Command | The weapon |
+| Command | What the mod has |
 | --- | --- |
 | `--template item --kind sword` | A sword. The template `item` makes a sword without `--kind` too. |
 | `--template item --kind pistol` | A blaster pistol. |
 | `--template saber --kind single` | A lightsaber with one long blade. The template `saber` makes this lightsaber without `--kind` too. |
 | `--template saber --kind double` | A double-bladed lightsaber. |
 | `--template saber --kind short` | A short lightsaber. |
+| `--template conversation --kind merchant` | A merchant whose shop sells one item. Without `--kind` the character only talks. |
 
 `--expect-rev <rev>` refuses the command when the mods changed after this revision. `--dry-run` says what the command would do and makes nothing.
 
