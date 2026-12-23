@@ -1115,7 +1115,7 @@ fn paused_equip(
                     if let Some(script) = &area_user_defined {
                         let mut pending = crate::script::Pending::new(script, crate::script::AREA);
                         pending.number = crate::script::party::forfeit::EVENT;
-                        state.pending.push(pending);
+                        state.pending.push_back(pending);
                     }
                 }
             };

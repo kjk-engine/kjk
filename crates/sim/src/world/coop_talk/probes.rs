@@ -673,7 +673,7 @@ impl Run {
         let mut state = self.world.script_state().clone();
         state
             .pending
-            .push(crate::script::Pending::new(script, ObjectId(hooked.0)));
+            .push_back(crate::script::Pending::new(script, ObjectId(hooked.0)));
         self.world.set_script_state(state);
         self.step(&[]);
         Ok(())
@@ -5307,7 +5307,7 @@ fn one_seat_leading_shops() -> Result<Vec<Case>, String> {
     let left = run.trading(buddy);
     let merchant = object(&run.last, MERCHANT)?;
     let mut state = run.world.script_state().clone();
-    state.pending.push(crate::script::Pending::new(
+    state.pending.push_back(crate::script::Pending::new(
         "probe_store",
         ObjectId(merchant.0),
     ));
@@ -5387,7 +5387,7 @@ fn led_back_to_talk() -> Result<Vec<Case>, String> {
     run.lead(Some(BUDDY))?;
     let pc = run.last.own(Seat(0)).map(|own| own.id).ok_or("no PC")?;
     let mut state = run.world.script_state().clone();
-    state.pending.push(crate::script::Pending::new(
+    state.pending.push_back(crate::script::Pending::new(
         "probe_lead_back",
         ObjectId(buddy.0),
     ));

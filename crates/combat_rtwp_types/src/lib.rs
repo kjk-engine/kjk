@@ -16,7 +16,7 @@ pub use rows::{
     ACTOR_BYTES, ACTOR_BYTES_V1, ACTOR_BYTES_V3, ACTOR_BYTES_V4, ActorRowBytes, ActorState, Blow,
     COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID, HUD_BYTES,
     HudSync, MOST_BLOWS, PARTY_BYTES, PartyMemory, PendingItem, QUEUE_SLOTS, Slot, blow_bits,
-    flags, hud_flags, kind, slot_flags, to_dm,
+    flags, hud_flags, kind, rebase_actor_row, slot_flags, to_dm,
 };
 
 /// Stable mode identifier for Classic KOTOR combat.

@@ -208,6 +208,9 @@ pub struct Conversation {
     /// It holds every seat (R1): the game started it, or the host accepted a
     /// request.
     pub party: bool,
+    /// It began in a cell that never stops (`TimeRule::Shared`), such as open
+    /// space. It then stops nobody but the bodies that stand in it.
+    pub runs_on: bool,
     /// A story step happened in it, or it is a cutscene (R6): no Leave.
     pub locked: bool,
     /// The body asking the host in (R5), `INVALID` for none.
@@ -345,13 +348,15 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one.
+/// one) stands in one. One in a cell that never stops (`runs_on`) does not
+/// count.
 fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
-    conversations.iter().any(|c| c.party)
+    let stopping = conversations.iter().filter(|c| !c.runs_on);
+    stopping.clone().any(|c| c.party)
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
-                .all(|body| conversations.iter().any(|c| c.holds(*body)))
+                .all(|body| stopping.clone().any(|c| c.holds(*body)))
 }
 
 /// How long the line `node` lasts (ms): with a `Delay`, that delay; with
@@ -525,6 +530,130 @@ pub struct Talk {
     pub picked: Option<PickedReply>,
 }
 
+/// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCampaign {
+    pub tokens: BTreeMap<i32, String>,
+    pub next: u32,
+    pub heard: BTreeMap<u32, u8>,
+    pub quiet: BTreeSet<u8>,
+    pub screens: BTreeSet<u8>,
+    pub hide_replies: bool,
+}
+
+/// Per-cell fields of [`Talk`] (`PR 4.0a`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TalkCell {
+    pub conversations: Vec<Conversation>,
+    pub asked: Vec<Start>,
+    pub barks: Vec<Bark>,
+    pub(super) running: Option<ObjectId>,
+    pub(super) current: Option<u32>,
+    pub(super) user: Option<ObjectId>,
+    pub(super) ending: Option<ObjectId>,
+    pub(super) pending_entry: BTreeMap<u32, u32>,
+    pub(super) missed_script: BTreeMap<u32, String>,
+    pub(crate) hurt: Vec<ObjectId>,
+    pub(crate) released: Vec<(ObjectId, Release)>,
+    pub picked: Option<PickedReply>,
+}
+
+impl Talk {
+    /// Exhaustively splits [`Talk`] into its campaign-global and per-cell halves.
+    pub fn split_campaign_cell(self) -> (TalkCampaign, TalkCell) {
+        let Talk {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = self;
+        (
+            TalkCampaign {
+                tokens,
+                next,
+                heard,
+                quiet,
+                screens,
+                hide_replies,
+            },
+            TalkCell {
+                conversations,
+                asked,
+                barks,
+                running,
+                current,
+                user,
+                ending,
+                pending_entry,
+                missed_script,
+                hurt,
+                released,
+                picked,
+            },
+        )
+    }
+
+    /// Rejoins [`TalkCampaign`] and [`TalkCell`] losslessly into [`Talk`].
+    pub fn join_campaign_cell(campaign: TalkCampaign, cell: TalkCell) -> Self {
+        let TalkCampaign {
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+        } = campaign;
+        let TalkCell {
+            conversations,
+            asked,
+            barks,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        } = cell;
+        Self {
+            conversations,
+            asked,
+            barks,
+            tokens,
+            next,
+            heard,
+            quiet,
+            screens,
+            hide_replies,
+            running,
+            current,
+            user,
+            ending,
+            pending_entry,
+            missed_script,
+            hurt,
+            released,
+            picked,
+        }
+    }
+}
+
 /// Why a seat let go of the body it drove (`world::drivers`), for the
 /// conversation that body stands in (R12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,6 +775,7 @@ impl Default for Conversation {
             listener: ObjectId::INVALID,
             joined: Vec::new(),
             party: false,
+            runs_on: false,
             locked: false,
             asking: ObjectId::INVALID,
             waits_for: ObjectId::INVALID,

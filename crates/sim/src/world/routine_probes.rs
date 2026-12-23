@@ -200,7 +200,7 @@ fn ran_on(level: super::Level, script: &str) -> Result<Snapshot, String> {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new(script, crate::script::MODULE));
+        .push_back(Pending::new(script, crate::script::MODULE));
     world.set_script_state(state);
     Ok(step(&mut world))
 }
@@ -364,7 +364,7 @@ int GetLoadFromSaveGame();
         state.load_from_save |= set;
         state
             .pending
-            .push(Pending::new(LOAD_FROM_SAVE, crate::script::MODULE));
+            .push_back(Pending::new(LOAD_FROM_SAVE, crate::script::MODULE));
         world.set_script_state(state);
         let after = step(&mut world);
         seen.push((read(&after, 1), world.script_state().load_from_save));
@@ -861,7 +861,7 @@ fn world() -> Result<World, String> {
     }
     state
         .pending
-        .push(Pending::new("probe_mod_world", crate::script::MODULE));
+        .push_back(Pending::new("probe_mod_world", crate::script::MODULE));
     world.set_script_state(state);
     let tokens = step(&mut world);
     let mut notices: Vec<Notice> = Vec::new();
@@ -883,10 +883,10 @@ fn world() -> Result<World, String> {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new("probe_mod_world_after", crate::script::MODULE));
+        .push_back(Pending::new("probe_mod_world_after", crate::script::MODULE));
     state
         .pending
-        .push(Pending::new("probe_mod_boss", ObjectId(boss)));
+        .push_back(Pending::new("probe_mod_boss", ObjectId(boss)));
     world.set_script_state(state);
     let after = step(&mut world);
     let state = world.script_state();
@@ -1283,7 +1283,9 @@ fn left_world(raised: bool) -> Result<(SimWorld, BTreeMap<&'static str, u32>), S
 /// `script` queued for `caller`.
 fn run_as(world: &mut SimWorld, script: &str, caller: u32) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, ObjectId(caller)));
+    state
+        .pending
+        .push_back(Pending::new(script, ObjectId(caller)));
     world.set_script_state(state);
 }
 
@@ -1891,10 +1893,10 @@ fn k1() -> Result<K1, String> {
     }
     state
         .pending
-        .push(Pending::new("probe_k1_before", ObjectId(target)));
+        .push_back(Pending::new("probe_k1_before", ObjectId(target)));
     state
         .pending
-        .push(Pending::new("probe_k1_world", crate::script::MODULE));
+        .push_back(Pending::new("probe_k1_world", crate::script::MODULE));
     world.set_script_state(state);
     let tokens = step(&mut world);
     let area_visual = world.script_state().applied.iter().any(|applied| {
@@ -1919,7 +1921,7 @@ fn k1() -> Result<K1, String> {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new("probe_k1_reads", ObjectId(target)));
+        .push_back(Pending::new("probe_k1_reads", ObjectId(target)));
     world.set_script_state(state);
     let after = step(&mut world);
     let dealt = (60..=63).map(|n| read(&after, n)).collect();

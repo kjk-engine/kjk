@@ -29,15 +29,16 @@ pub use id::{
 };
 pub use level::{check_level_files, mod_level_files};
 pub use manifest::{
-    ActionPausePolicy, AnimDriver, ClientCapability, EngineApi, HudSlotKind, LEVEL_DATA_ENGINE_API,
-    LocomotionMode, MAX_MOD_SETTINGS, MAX_SETTING_CHOICES, MAX_SETTING_TEXT_BYTES,
-    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentLifetime,
-    ModComponentMirror, ModComponentSize, ModComponentSpec, ModComponentSync, ModFileReadError,
-    ModInputKind, ModInputSpec, ModKvSpec, ModManifest, ModSettingKind, ModSettingSpec,
-    ModSettingValue, ModSimImpact, PresentationSection, ProvidedInterface, SIM_REPLACE_ENGINE_API,
-    SUPPORTED_ENGINE_API, SUPPORTED_ENGINE_APIS, SUPPORTED_TIER, SUPPORTED_TIERS, ScriptsSection,
-    SimSection, SimStageKey, ViewWasmSection, WASM_HOOKS, WasmSection, classify_mod_sim_impact,
-    classify_mod_sim_impact_in, classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files,
+    ActionPausePolicy, AnimDriver, BUILTIN_MULTI_CELL_MODES, ClientCapability, EngineApi,
+    HudSlotKind, LEVEL_DATA_ENGINE_API, LocomotionMode, MAX_MOD_SETTINGS, MAX_SETTING_CHOICES,
+    MAX_SETTING_TEXT_BYTES, MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities,
+    ModComponentLifetime, ModComponentMirror, ModComponentSize, ModComponentSpec, ModComponentSync,
+    ModFileReadError, ModInputKind, ModInputSpec, ModKvSpec, ModManifest, ModSettingKind,
+    ModSettingSpec, ModSettingValue, ModSimImpact, PresentationSection, ProvidedInterface,
+    SIM_REPLACE_ENGINE_API, SUPPORTED_ENGINE_API, SUPPORTED_ENGINE_APIS, SUPPORTED_TIER,
+    SUPPORTED_TIERS, ScriptsSection, SimSection, SimStageKey, StreamingSection, ViewWasmSection,
+    WASM_HOOKS, WasmSection, classify_mod_sim_impact, classify_mod_sim_impact_in,
+    classify_mod_sim_impact_with_stock, is_multi_cell_allowed, mod_has_txi_or_tpc_files,
     read_mod_file_bounded, read_view_wasm_module, read_wasm_module, sim_mod_index_map,
     sim_mod_indices, sim_mod_indices_with_stock, validate_mod_id,
 };

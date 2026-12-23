@@ -786,6 +786,14 @@ impl Recording {
         } else {
             Snapshot::decode(input.section()?)?
         };
+        // A recording says which snapshot version it has, but not which save
+        // version, and its scripts are written as a save writes them. Both
+        // versions changed together for world streaming, so a snapshot from
+        // before it comes with the scripts from before it.
+        let m4 = crate::since::snapshot::M4_WORLD_STREAMING;
+        if converting && versions.snapshot < m4.1 {
+            versions.save = crate::since::save::M4_WORLD_STREAMING.1 - 1;
+        }
         let mut section =
             Reader::new("recording's scripts", input.section()?).with_versions(versions);
         let script = ScriptVmState::decode(&mut section)?;

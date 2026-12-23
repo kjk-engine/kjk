@@ -287,7 +287,7 @@ fn carry(
                     string: fmt_odyssey::code_page_bytes(&params.text),
                 })
             });
-            state.pending.push(pending);
+            state.pending.push_back(pending);
             Outcome::Done
         }
     }
@@ -322,8 +322,9 @@ fn kill(view: &View, state: &mut State, acting: ObjectId, who: &Mark) -> Outcome
     if character.party || character.sheet.flags & (flags::PLOT | flags::IMMORTAL) != 0 {
         return Outcome::Protected;
     }
-    let id = state.next_effect;
-    state.next_effect = state.next_effect.wrapping_add(1);
+    let Some(id) = state.next_effect.take() else {
+        return Outcome::Unknown;
+    };
     state.applied.push(script::effects::Applied {
         target: thing.id,
         by: acting,

@@ -292,7 +292,7 @@ fn run(world: &mut SimWorld, script: &str, n: i32) -> (Vec<Notice>, Option<Strin
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new(script, crate::script::MODULE));
+        .push_back(Pending::new(script, crate::script::MODULE));
     world.set_script_state(state);
     let told = step(world, &[]);
     let token = world.snapshot().talk.tokens.get(&n).cloned();

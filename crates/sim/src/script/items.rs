@@ -17,7 +17,7 @@ use crate::combat::passive;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::inventory::properties::Wearer;
 use crate::inventory::{
-    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade,
+    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, Items, PARTY, has_upgrade,
     properties, rewear, slots, upgrade_bit,
 };
 use crate::notice::Notice;
@@ -227,11 +227,82 @@ pub(crate) fn wearer(
     }
 }
 
+impl Items {
+    /// How `count` of an item of `kind` go onto the stacks of that kind that
+    /// `holder` carries, in id order, each filled up to `most` before the
+    /// next, as both games merge an item into an inventory. `may_join` says
+    /// which stacks count. Each stack with how many it takes, and how many
+    /// are left over for a stack of their own.
+    fn room_in_stacks(
+        &self,
+        holder: u32,
+        kind: Kind,
+        most: u16,
+        count: u16,
+        may_join: impl Fn(u32) -> bool,
+    ) -> (Vec<(u32, u16)>, u16) {
+        let mut left = count;
+        let mut stacks = Vec::new();
+        if most <= 1 {
+            return (stacks, left);
+        }
+        for (id, item) in self.held_by(holder) {
+            if !joinable(item, kind, holder) || !may_join(id) {
+                continue;
+            }
+            let room = most.saturating_sub(item.stack).min(left);
+            stacks.push((id, room));
+            left -= room;
+            if left == 0 {
+                break;
+            }
+        }
+        (stacks, left)
+    }
+
+    /// Puts onto each stack what `room_in_stacks` found room for. The last
+    /// stack joined.
+    fn fill_stacks(&mut self, stacks: &[(u32, u16)]) -> Option<ObjectId> {
+        for (id, count) in stacks {
+            if let Some(mut item) = self.get_mut(id) {
+                item.stack += count;
+            }
+        }
+        stacks.last().map(|(id, _)| ObjectId(*id))
+    }
+
+    /// `item` added to `holder`'s carried items, as the games add an item
+    /// to an inventory: it fills the stacks of the same kind (`joinable`)
+    /// that `may_join` allows up to `most`, and what is left of it is a stack
+    /// of its own there. Nine of ten and three more are ten and two.
+    pub(crate) fn add_to(
+        &mut self,
+        item: u32,
+        holder: u32,
+        most: u16,
+        may_join: impl Fn(u32) -> bool,
+    ) {
+        let Some(adding) = self.get(&item).cloned() else {
+            return;
+        };
+        let others = |id| id != item && may_join(id);
+        let (stacks, left) =
+            self.room_in_stacks(holder, kind_of(&adding), most, adding.stack, others);
+        self.fill_stacks(&stacks);
+        if left == 0 {
+            self.remove(&item);
+        } else if let Some(mut moved) = self.get_mut(&item) {
+            (moved.holder, moved.slot, moved.stack) = (holder, None, left);
+        }
+    }
+}
+
 impl State {
     /// A new item of `template` with `holder`, unless the template is not
     /// known. A carried stackable item joins a stack of the same template
     /// the holder has room on (the rest a new stack); the item made or
-    /// joined. `restore_item_unstacked` is the one that never joins.
+    /// joined. `restore_item_unstacked` is the one that never joins. Nothing
+    /// is made when the rest cannot be numbered (`take_item_id`).
     pub fn make_item(
         &mut self,
         catalog: &Catalog,
@@ -240,12 +311,23 @@ impl State {
         stack: u16,
         slot: Option<u8>,
     ) -> Option<ObjectId> {
-        let template = key(template);
-        let facts = self.item_facts(catalog, &template)?.clone();
-        let facts = &facts;
-        let mut left = stack.max(1);
-        let mut joined = None;
-        if slot.is_none() {
+        let (item, _) = self.make_or_join(catalog, template, holder, stack, slot)?;
+        Some(item)
+    }
+
+    /// What `make_item` does: the item made or joined, and the new stack if
+    /// it made one.
+    fn make_or_join(
+        &mut self,
+        catalog: &Catalog,
+        template: &str,
+        holder: u32,
+        stack: u16,
+        slot: Option<u8>,
+    ) -> Option<(ObjectId, Option<ObjectId>)> {
+        let facts = self.item_facts(catalog, &key(template))?.clone();
+        let stack = stack.max(1);
+        let (stacks, left) = if slot.is_none() {
             let new = Kind {
                 template: facts.template.as_str(),
                 upgrades: 0,
@@ -253,52 +335,23 @@ impl State {
                 plot: facts.plot,
                 charges: facts.charges,
             };
-            (left, joined) = self.fill_stacks(holder, new, facts.stacking, left, None);
-            if left == 0 {
-                return joined;
-            }
-        }
-        let rest = self.new_item(facts, holder, left, slot);
-        Some(joined.unwrap_or(rest))
+            (self.items).room_in_stacks(holder, new, facts.stacking, stack, |_| true)
+        } else {
+            (Vec::new(), stack)
+        };
+        let made = if left > 0 {
+            Some(self.new_item(&facts, holder, left, slot)?)
+        } else {
+            None
+        };
+        let joined = self.items.fill_stacks(&stacks);
+        Some((joined.or(made)?, made))
     }
 
-    /// `count` of an item of `kind` put onto the stacks of that kind that
-    /// `holder` carries, in id order, each filled up to `most` before the
-    /// next, as both games merge an item into an inventory. `skip` is the
-    /// item being added, which never joins itself. How many are left over
-    /// for a stack of their own, and the last stack joined.
-    fn fill_stacks(
-        &mut self,
-        holder: u32,
-        kind: Kind,
-        most: u16,
-        count: u16,
-        skip: Option<u32>,
-    ) -> (u16, Option<ObjectId>) {
-        if most <= 1 {
-            return (count, None);
-        }
-        let stacks: Vec<u32> = self
-            .items
-            .held_by(holder)
-            .filter(|(id, item)| Some(*id) != skip && joinable(item, kind, holder))
-            .map(|(id, _)| id)
-            .collect();
-        let mut left = count;
-        let mut joined = None;
-        for id in stacks {
-            let Some(mut item) = self.items.get_mut(&id) else {
-                continue;
-            };
-            let room = most.saturating_sub(item.stack).min(left);
-            item.stack += room;
-            left -= room;
-            joined = Some(ObjectId(id));
-            if left == 0 {
-                break;
-            }
-        }
-        (left, joined)
+    /// The id of one more item, or `None` when this cell has none left. Take
+    /// it before changing anything.
+    pub(crate) fn take_item_id(&mut self) -> Option<u32> {
+        self.next_item.take().map(|number| FIRST_ITEM + number)
     }
 
     /// A new item of `template` as a save held it, never joining a stack,
@@ -314,14 +367,14 @@ impl State {
         slot: Option<u8>,
     ) -> Option<ObjectId> {
         let facts = self.item_facts(catalog, &key(template))?.clone();
-        Some(self.new_item(&facts, holder, stack.max(1), slot))
+        self.new_item(&facts, holder, stack.max(1), slot)
     }
 
     /// One of `item`'s stack, as its own item where the stack is more than
     /// one (the rest left where it was, one fewer), else the item itself:
     /// what equipping wears, one of a stack, as `wear` takes one for a
-    /// player.
-    pub(crate) fn one_of(&mut self, item: ObjectId) -> ObjectId {
+    /// player. `None` as for `part_of`.
+    pub(crate) fn one_of(&mut self, item: ObjectId) -> Option<ObjectId> {
         self.part_of(item, 1)
     }
 
@@ -332,25 +385,27 @@ impl State {
     /// (`CSWSItem::SplitItem` copies the item). This is the only way to take
     /// items off a stack. An item made anew from its template would lose
     /// what the bench fitted to the stack.
-    fn part_of(&mut self, item: ObjectId, count: u16) -> ObjectId {
+    ///
+    /// `None`, and the stack as it was, when the part cannot be numbered
+    /// (`take_item_id`).
+    fn part_of(&mut self, item: ObjectId, count: u16) -> Option<ObjectId> {
         let Some(from) = self
             .items
             .get(&item.0)
             .filter(|from| from.stack > count && count > 0 && from.slot.is_none())
         else {
-            return item;
+            return Some(item);
         };
         let part = Item {
             stack: count,
             ..from.clone()
         };
+        let id = self.take_item_id()?;
         if let Some(mut rest) = self.items.get_mut(&item.0) {
             rest.stack -= count;
         }
-        let id = FIRST_ITEM + self.next_item;
-        self.next_item += 1;
         self.items.insert(id, part);
-        ObjectId(id)
+        Some(ObjectId(id))
     }
 
     /// Record a datapad template as previously carried by `PARTY`.
@@ -384,9 +439,8 @@ impl State {
         holder: u32,
         stack: u16,
         slot: Option<u8>,
-    ) -> ObjectId {
-        let id = FIRST_ITEM + self.next_item;
-        self.next_item += 1;
+    ) -> Option<ObjectId> {
+        let id = self.take_item_id()?;
         self.record_seen(holder, slot, facts.datapad, &facts.template);
         self.items.insert(
             id,
@@ -405,7 +459,7 @@ impl State {
                 fitted: facts.parts.clone(),
             },
         );
-        ObjectId(id)
+        Some(ObjectId(id))
     }
 
     /// A copy of `item` (its template, stack, charges, upgrades and flags)
@@ -416,8 +470,7 @@ impl State {
             slot,
             ..self.items.get(&item)?.clone()
         };
-        let id = FIRST_ITEM + self.next_item;
-        self.next_item += 1;
+        let id = self.take_item_id()?;
         self.items.insert(id, copy);
         Some(id)
     }
@@ -434,7 +487,7 @@ impl State {
         (at, yaw): ([f32; 3], f32),
     ) -> Option<ObjectId> {
         let facts = self.item_facts(catalog, &key(template))?.clone();
-        let made = self.new_item(&facts, super::AREA.0, facts.stack.max(1), None);
+        let made = self.new_item(&facts, super::AREA.0, facts.stack.max(1), None)?;
         let lying = crate::inventory::Lying { at, yaw };
         self.floor.insert(made.0, (module.to_string(), lying));
         Some(made)
@@ -458,24 +511,17 @@ impl State {
         (of == module && held).then_some(*lying)
     }
 
-    /// `item` added to `holder`'s carried items, as the games add an item
-    /// to an inventory: it fills the stacks of the same kind (`joinable`)
-    /// up to their most (`fill_stacks`), and what is left of it is a stack
-    /// of its own there. Nine of ten and three more are ten and two.
+    /// `item` added to `holder`'s carried items (`Items::add_to`).
     pub(crate) fn add_to(&mut self, catalog: &Catalog, item: u32, holder: u32) {
-        let Some(adding) = self.items.get(&item).cloned() else {
+        let Some(adding) = self.items.get(&item) else {
             return;
         };
-        let facts = self.item_facts(catalog, &adding.template);
+        let template = adding.template.clone();
+        let facts = self.item_facts(catalog, &template);
         let most = facts.map_or(1, |facts| facts.stacking);
         let datapad = facts.is_some_and(|facts| facts.datapad);
-        let (left, _) = self.fill_stacks(holder, kind_of(&adding), most, adding.stack, Some(item));
-        if left == 0 {
-            self.items.remove(&item);
-        } else if let Some(mut moved) = self.items.get_mut(&item) {
-            (moved.holder, moved.slot, moved.stack) = (holder, None, left);
-        }
-        self.record_seen(holder, None, datapad, &adding.template);
+        self.items.add_to(item, holder, most, |_| true);
+        self.record_seen(holder, None, datapad, &template);
     }
 
     /// `object`'s starting items (a module's first visit, or as it is
@@ -487,24 +533,20 @@ impl State {
     pub fn stock(&mut self, library: &Library, object: u32, held: &[Held], creature: bool) {
         let catalog = library.items();
         for held in held {
-            let first_new = FIRST_ITEM + self.next_item;
-            if held.infinite {
+            let made = if held.infinite {
                 let facts = catalog.get(&held.template);
                 let had = self.items.held_by(object).any(|(_, item)| {
                     item.infinite && facts.is_some_and(|facts| item.template == facts.template)
                 });
-                if let Some(facts) = facts.filter(|_| !had) {
-                    self.new_item(facts, object, held.stack.max(1), None);
-                }
+                (facts.filter(|_| !had))
+                    .and_then(|facts| self.new_item(facts, object, held.stack.max(1), None))
             } else {
-                self.make_item(catalog, &held.template, object, held.stack, held.slot);
-            }
-            let made: Vec<u32> = self.items.range(first_new..).map(|(id, _)| *id).collect();
-            for id in made {
-                if let Some(mut item) = self.items.get_mut(&id) {
-                    item.droppable = held.droppable;
-                    item.infinite = held.infinite;
-                }
+                self.make_or_join(catalog, &held.template, object, held.stack, held.slot)
+                    .and_then(|(_, made)| made)
+            };
+            if let Some(mut item) = made.and_then(|made| self.items.get_mut(&made.0)) {
+                item.droppable = held.droppable;
+                item.infinite = held.infinite;
             }
         }
         if creature {
@@ -607,18 +649,20 @@ impl State {
     /// One of `item` to `holder`'s carried items (`add_to`): the item
     /// itself when it is the last of its stack, else one split off it with
     /// its upgrades and flags (one fewer left); one that never runs out (a
-    /// store's) a new one of its template.
-    pub(crate) fn hand_over(&mut self, catalog: &Catalog, item: u32, holder: u32) {
+    /// store's) a new one of its template. Whether one was handed over.
+    pub(crate) fn hand_over(&mut self, catalog: &Catalog, item: u32, holder: u32) -> bool {
         let Some(from) = self.items.get(&item) else {
-            return;
+            return false;
         };
         if from.infinite {
             let template = from.template.clone();
-            self.make_item(catalog, &template, holder, 1, None);
-            return;
+            return (self.make_item(catalog, &template, holder, 1, None)).is_some();
         }
-        let one = self.part_of(ObjectId(item), 1).0;
-        self.add_to(catalog, one, holder);
+        let Some(one) = self.one_of(ObjectId(item)) else {
+            return false;
+        };
+        self.add_to(catalog, one.0, holder);
+        true
     }
 
     /// One of `item` gone: its stack one less, the last of it out of play
@@ -651,7 +695,7 @@ impl State {
         if let Some(script) = hook.in_scripts(super::Holder::Module, &module.module_scripts) {
             let mut pending = super::Pending::new(script, super::MODULE);
             pending.entering = Some(ObjectId(kit));
-            self.pending.push(pending);
+            self.pending.push_back(pending);
         }
     }
 
@@ -863,10 +907,10 @@ impl State {
             let had = catalog
                 .crystal_of(&facts.template)
                 .map(|crystal| crystal.template.clone());
-            self.refit(out, item, |held| held.template = colour);
             if let Some(had) = had {
-                self.make_item(catalog, &had, PARTY, 1, None);
+                self.part_back(catalog, &had)?;
             }
+            self.refit(out, item, |held| held.template = colour);
             if other_kind {
                 self.rehold(catalog, out, item, book);
             }
@@ -935,15 +979,15 @@ impl State {
         let facts = self
             .item_facts(catalog, &held.template)
             .ok_or(Notice::CannotUpgrade)?;
-        let template = if facts.slot_kinds.is_empty() {
+        if facts.slot_kinds.is_empty() {
             let bit = upgrade_bit(row).ok_or(Notice::CannotUpgrade)?;
             let template = facts
                 .takes(row)
                 .filter(|_| held.upgrades & bit != 0)
                 .map(|upgrade| upgrade.template.clone())
                 .ok_or(Notice::CannotUpgrade)?;
+            self.part_back(catalog, &template)?;
             self.refit(out, item, |held| held.upgrades &= !bit);
-            template
         } else {
             let slot = usize::from(row);
             let template = held
@@ -952,10 +996,22 @@ impl State {
                 .filter(|template| !template.is_empty())
                 .cloned()
                 .ok_or(Notice::CannotUpgrade)?;
+            self.part_back(catalog, &template)?;
             self.refit(out, item, |held| held.fitted[slot].clear());
-            template
-        };
-        self.make_item(catalog, &template, PARTY, 1, None);
+        }
+        Ok(())
+    }
+
+    /// One of `template`, which the bench takes out of an item, back to the
+    /// party. Nothing comes back of a template that is not known. Refused
+    /// when it cannot be numbered (`take_item_id`), so it comes before the
+    /// change to the item.
+    fn part_back(&mut self, catalog: &Catalog, template: &str) -> Result<(), Notice> {
+        let known = self.item_facts(catalog, &key(template)).is_some();
+        let made = self.make_item(catalog, template, PARTY, 1, None);
+        if known && made.is_none() {
+            return Err(Notice::CannotUpgrade);
+        }
         Ok(())
     }
 
@@ -979,7 +1035,9 @@ impl State {
         (wearer, book): (Option<&Wearer>, &rules::RuleBook),
     ) -> Result<(), Notice> {
         let before = (self.items.clone(), self.next_item);
-        let item = self.one_of(ObjectId(item)).0;
+        let item = (self.one_of(ObjectId(item)))
+            .ok_or(Notice::CannotUpgrade)?
+            .0;
         let made = changes.iter().try_for_each(|change| match *change {
             Fitting::In { upgrade, replace } => {
                 self.fit(catalog, out, item, upgrade, replace, book)
@@ -1073,8 +1131,8 @@ impl State {
 
     /// `item`, carried by the party, into `container` (a player's put,
     /// `world::containers`): its whole stack, or `count` of it split off as
-    /// an item of its own (`part_of`); anything else stays where it is.
-    /// The item that went in.
+    /// an item of its own (`part_of`); anything else stays where it is. The
+    /// item that went in, or `item`.
     pub(crate) fn put_in(&mut self, item: u32, container: u32, count: Option<u16>) -> u32 {
         let carried = self
             .items
@@ -1083,11 +1141,13 @@ impl State {
         if !carried {
             return item;
         }
-        let item = count.map_or(item, |count| self.part_of(ObjectId(item), count).0);
-        if let Some(mut held) = self.items.get_mut(&item) {
+        let Some(part) = self.part_of(ObjectId(item), count.unwrap_or(0)) else {
+            return item;
+        };
+        if let Some(mut held) = self.items.get_mut(&part.0) {
             held.holder = container;
         }
-        item
+        part.0
     }
 
     /// What `container` holds that a player may take, in id order: what it
@@ -1112,9 +1172,10 @@ impl State {
         item: u32,
         count: Option<u16>,
     ) -> workbench::Acquired {
-        if self.loot(container).any(|(id, _)| id == item) {
-            let item = count.map_or(item, |count| self.part_of(ObjectId(item), count).0);
-            self.hand_stack(library.items(), item);
+        if self.loot(container).any(|(id, _)| id == item)
+            && let Some(part) = self.part_of(ObjectId(item), count.unwrap_or(0))
+        {
+            self.hand_stack(library.items(), part.0);
         }
         self.pool_carried(library, PARTY)
     }
@@ -1149,7 +1210,9 @@ impl State {
             self.items.remove(&item);
         } else {
             for _ in 0..stack.max(1) {
-                self.hand_over(catalog, item, PARTY);
+                if !self.hand_over(catalog, item, PARTY) {
+                    break;
+                }
             }
         }
     }
@@ -1344,7 +1407,7 @@ impl State {
                 };
                 // One of a stack, split off as a copy (`one_of`), so the
                 // upgrades fitted to the stack stay on the item worn.
-                let one = self.one_of(ObjectId(item));
+                let one = self.one_of(ObjectId(item)).ok_or(Notice::CannotEquip)?;
                 self.equip(catalog, out, one, who, slot, PARTY);
                 if let Some(off) = unpaired {
                     self.stow(catalog, out, off, PARTY);

@@ -1,0 +1,75 @@
+# Types and fields that the sim keeps between two ticks and that `sim_core::Rebase` leaves as
+# they are when the origin of a cell moves or a character crosses into another cell:
+# `file Type  # why`, or `file Type.field  # why` for one field. A tuple's fields are numbers.
+# The approved test `kept_places_move` starts at the components, the resources, the snapshot
+# and the universe, and follows the types of their fields. It fails on a place that `Rebase`
+# does not move and that is not listed here, and on a line that it does not need. It does not
+# look inside a listed type, but it looks at the type of a listed field.
+
+# A level and its parts. An origin moves only in a cell whose level has none (`Level::is_open_space`).
+crates/collision/src/nav.rs NavMesh  # a level's part
+crates/sim/src/minigame/course.rs Course  # a minigame runs in a level of its own
+crates/sim/src/walk.rs MadeWalls  # worked out again when a made placeable has another place
+crates/sim/src/world/level.rs Level  # a level
+crates/sim_world/src/object.rs ObjectData  # facts from a template, in the numbers of its own module
+
+# The shape of a body, measured from the body itself.
+crates/sim_world/src/motion.rs MotionState.maxs_z  # a body's height
+crates/sim_world/src/skeleton/data.rs SkeletonData  # a shape
+
+# Speeds and directions.
+crates/sim/src/remote.rs Remote.velocity  # a speed
+crates/sim/src/snapshot.rs EntityState.velocity  # a speed
+crates/sim/src/world.rs Motion.velocity  # a speed
+crates/sim_world/src/combat/hits.rs Hit.direction  # a direction
+crates/sim_world/src/combat/idle.rs Rest  # a direction to look in
+crates/sim_world/src/combat/missiles.rs Missile.velocity  # a speed
+crates/sim_world/src/motion.rs MotionState.velocity  # a speed
+crates/sim_world/src/motion.rs MotionState.view  # angles
+crates/sim_world/src/saber/blades.rs Trail.direction  # a direction
+crates/sim_world/src/saber/grace.rs Held.direction  # a direction
+crates/sim_world/src/saber/sweep.rs Contact.direction  # a direction
+crates/sim_world/src/saber/throw.rs Thrown.velocity  # a speed
+crates/sim_world/src/skeleton/mod.rs Blade.direction  # a direction
+
+# What `SimWorld::rebase` moves in the snapshot, from which the cell is then made again.
+crates/sim/src/world.rs Holding.0  # moved as `Snapshot::goods`
+crates/sim/src/world.rs Leaving.0  # moved as `Snapshot::departing`
+crates/sim/src/world/ground_nav.rs ActiveForceLeaps.0  # moved as `Snapshot::force_leaps`
+crates/sim/src/world/ground_nav.rs ActiveLinkCrossings.0  # moved as `Snapshot::link_crossings`
+crates/sim/src/world/remote.rs Remotes.0  # moved as `Snapshot::remotes`
+crates/sim_world/src/combat/fighter.rs Fighting.0  # moved as `EntityState::fighter`
+crates/sim_world/src/combat/missiles.rs Bolt.0  # moved as `EntityState::missile`
+crates/sim_world/src/ground_nav.rs ModNavGoals.0  # moved as `Snapshot::mod_nav_goals`
+crates/sim_world/src/motion.rs Player.0  # moved as `EntityState::player`
+
+# What `SimWorld::rebase` moves beside the snapshot.
+crates/sim/src/world/remote.rs Launched.0  # moved with what a snapshot does not have
+crates/sim/src/world/scripts.rs Casts.0  # moved with what a snapshot does not have
+crates/sim/src/world/scripts.rs Gathered  # compared with the state, and then worked out again
+crates/sim/src/world/scripts.rs Scripts.notices  # empty between two ticks
+crates/sim/src/world/scripts.rs Scripts.state  # moved by the scripts' state
+crates/sim/src/world/scripts.rs ShapedCasts.0  # moved with what a snapshot does not have
+crates/sim_world/src/notice.rs Notices.0  # moved one by one
+
+# What belongs to the campaign, to the universe, to another area or to the player.
+crates/sim/src/cell_world.rs CellWorld.as_is  # taken again after the cell changed
+crates/sim/src/input.rs TickInput  # a player's orders, which name things by their numbers
+crates/sim/src/script/state.rs CampaignScriptState.places  # each names its cell (`Universe::rebase_frame`)
+crates/sim/src/script/state.rs Left  # an area that the party left, in the numbers of its own cell
+crates/sim/src/script/state.rs State.places  # the campaign's
+crates/sim/src/snapshot.rs Stashed  # an area that the party left, in the numbers of its own cell
+crates/sim_core/src/universe.rs PortalSpec  # `Portal::move_box` keeps how far its boxes moved
+
+# What is worked out again in every tick.
+crates/sim/src/script/mod.rs Change  # carried out in the tick in which a script asked for it
+crates/sim/src/script/mod.rs Made  # put into the world in the tick in which a script made it
+crates/sim/src/script/mod.rs Thing  # gathered again before the scripts run
+crates/sim_world/src/universe_views.rs PortalNeighborView  # from the frames as they are now
+crates/sim_world/src/universe_views.rs UniversePartyView  # from the frames as they are now
+
+# What has the name or the shape of a place and is none.
+crates/collision/src/audit.rs Move  # a step of the level audit, which has the same name as a saber move
+crates/sim/src/snapshot.rs Fade  # a colour
+crates/sim/src/world.rs SimWorld.rows  # a query, which finds components and stores none
+crates/sim_world/src/saber/sweep.rs Delivery  # a blow within one step

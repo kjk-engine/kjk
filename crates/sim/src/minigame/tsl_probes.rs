@@ -618,7 +618,7 @@ fn routines() -> Result<Result<String, String>, String> {
         crate::script::set_global(&mut state.numbers, "UPGRADE", 7);
         state
             .pending
-            .push(Pending::new("probe_routines", ObjectId(super::id(0, 0))));
+            .push_back(Pending::new("probe_routines", ObjectId(super::id(0, 0))));
         world.set_script_state(state);
         advance(&mut world, 0, 1, &TickInput::default());
         let course = course_of(&mut world)?;

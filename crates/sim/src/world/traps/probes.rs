@@ -5,7 +5,7 @@ use crate::action::{Action, Verb};
 use crate::combat::Sheet;
 use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1, PLAYER};
 use crate::input::Seat;
-use crate::inventory::{Catalog, FIRST_ITEM, Item, PARTY};
+use crate::inventory::{Catalog, Item, PARTY};
 use crate::math::DetFloat as _;
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};
 use crate::notice::Notice;
@@ -610,8 +610,9 @@ fn mark(world: &mut crate::world::SimWorld, index: u32, bits: u8) {
 /// Gives the party the key.
 fn give_key(world: &mut crate::world::SimWorld) {
     let mut state = world.script_state().clone();
-    let id = FIRST_ITEM + state.next_item;
-    state.next_item += 1;
+    let Some(id) = state.take_item_id() else {
+        return;
+    };
     state.items.insert(
         id,
         Item {
@@ -2982,13 +2983,9 @@ fn shoot(aim: Aim) -> Result<Shot, String> {
     let velocity = crate::math::scale(way, SHOT_SPEED);
     let weapon = Sheet::dev_soldier().main_weapon();
     for _ in 0..aim.bolts {
-        let id = {
-            let mut next = world.world.resource_mut::<NextId>();
-            next.0 += 1;
-            next.0 - 1
-        };
+        let id = (world.world.resource_mut::<NextId>().take()).ok_or("no entity ids left")?;
         world.world.spawn((
-            Id(crate::SimId(id)),
+            Id(id),
             Bolt(crate::combat::missiles::Missile {
                 owner,
                 weapon,
@@ -3194,13 +3191,9 @@ fn shot_past_companion_saber(middle: &[f32; 3]) -> Result<String, String> {
         StepReason::Authority,
     );
     let base = [floor[0], floor[1], floor[2] + SHOT_LIFT_M].map(|m| m / collision::UNIT);
-    let id = {
-        let mut next = world.world.resource_mut::<NextId>();
-        next.0 += 1;
-        next.0 - 1
-    };
+    let id = (world.world.resource_mut::<NextId>().take()).ok_or("no entity ids left")?;
     world.world.spawn((
-        Id(crate::SimId(id)),
+        Id(id),
         Bolt(crate::combat::missiles::Missile {
             owner: player,
             weapon: Sheet::dev_soldier().main_weapon(),

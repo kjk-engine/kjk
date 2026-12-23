@@ -1980,6 +1980,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(crate::sim_host::SceneSwap {
                 generation: 1,
                 session_generation: 1,
+                cell_rev: 0,
                 body: None,
                 level: sim::Level::arena(),
                 scene: false,
@@ -2253,6 +2254,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     listener: script_ncs::vm::ObjectId(2),
                     joined: Vec::new(),
                     party: true,
+                    runs_on: false,
                     locked: false,
                     asking: script_ncs::vm::ObjectId::INVALID,
                     waits_for: script_ncs::vm::ObjectId::INVALID,

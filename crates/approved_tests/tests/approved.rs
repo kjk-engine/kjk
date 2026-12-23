@@ -11764,7 +11764,7 @@ object GetFirstPC();
         )
     };
     let mut state = world.script_state().clone();
-    state.pending.push(sim::script::Pending::new(
+    state.pending.push_back(sim::script::Pending::new(
         "k2_sp2_icontest",
         sim::script::MODULE,
     ));
@@ -11782,7 +11782,7 @@ object GetFirstPC();
     );
 
     let mut state = world.script_state().clone();
-    state.pending.push(sim::script::Pending::new(
+    state.pending.push_back(sim::script::Pending::new(
         "k_mod_icontest",
         sim::script::MODULE,
     ));

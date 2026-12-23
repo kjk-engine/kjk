@@ -218,7 +218,6 @@ fn run_cast_global(
         seats: &[],
         module,
         instances: &instances,
-        next_id: 100,
         now_ms: 1000,
         intents: &intents,
         picks: &picks,
@@ -243,6 +242,8 @@ fn run_cast_global(
         combat_ai_replaced: false,
         script_delivers: false,
         has_nav_links: false,
+        cell_id: sim::CellId::ROOT,
+        party_view: None,
     };
     let mut state = State::default();
     let mut report = Report::default();

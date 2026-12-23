@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
+use sim::{OutOfLimits, within};
 
 use crate::hardware_budget::{HardwareBudget, StreamingTier};
 use crate::lights::GpuLight;
@@ -392,21 +393,22 @@ impl ActiveScenes {
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`), bounded by the PR 1.3
-    /// standby guardrail (`1 + MAX_STANDBY_CELLS`) and accounting for any
-    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`).
+    /// (`HardwareBudget::max_resident_render_cells`), accounting for any
+    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`). A limit
+    /// above the PR 1.3 standby guardrail (`1 + MAX_STANDBY_CELLS`) is an error.
     pub fn can_admit_hidden_with_draining(
         &self,
         max_resident: usize,
         draining_cells: usize,
-    ) -> bool {
-        let cap = max_resident.clamp(1, 1 + crate::preload::MAX_STANDBY_CELLS);
-        self.resident_count().saturating_add(draining_cells) < cap
+    ) -> Result<bool, OutOfLimits> {
+        let most = 1 + crate::preload::MAX_STANDBY_CELLS;
+        let cap = within("the limit of resident render cells", max_resident, 1..=most)?;
+        Ok(self.resident_count().saturating_add(draining_cells) < cap)
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
     /// (`HardwareBudget::max_resident_render_cells`).
-    pub fn can_admit_hidden(&self, max_resident: usize) -> bool {
+    pub fn can_admit_hidden(&self, max_resident: usize) -> Result<bool, OutOfLimits> {
         self.can_admit_hidden_with_draining(max_resident, 0)
     }
 
@@ -980,6 +982,21 @@ impl RenderOrigin {
         self.generation = self.generation.wrapping_add(1).max(1);
     }
 
+    /// Follows [`Self::frame`], whose own origin moved
+    /// (`sim::Universe::rebase_frame`). `way` leads from that frame as it was to
+    /// the frame as it is now. The render origin moves by the same distance, so
+    /// nothing that is drawn changes its place. This begins a new `epoch`,
+    /// because the consumers have no shift to apply. The light probes, whose
+    /// numbers count from the frame's origin, are lit anew.
+    pub fn follow_frame(&mut self, way: sim::RigidXform) {
+        for (mm, moved) in self.origin_mm.iter_mut().zip(way.delta_mm) {
+            *mm = mm.saturating_add(moved);
+        }
+        self.last_shift_mm = [0, 0, 0];
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
     /// Current origin in unshifted game-space metres (f64 for full precision),
     /// expressed in the root frame ([`Self::frame`]).
     pub fn origin_game_m_f64(&self) -> [f64; 3] {
@@ -1132,6 +1149,82 @@ impl FrameResolver for FlatFrames {
             (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
             (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
             (Some(_), Some(_)) => None,
+        }
+    }
+}
+
+/// Live Bevy resource resolving relative rigid transforms between active cell
+/// frames (`Seam 1` / `Seam 2`).
+///
+/// Defaults to [`FlatFrames`] semantics when no multi-cell frame graph is
+/// registered; populated by Milestone 4's `Universe` coordinator when multiple
+/// cells share a coordinate hierarchy.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActiveFrameResolver {
+    /// Optional per-cell `(parent, translation_game_m, frame_rotation)` entries.
+    /// Empty in classic single-cell mode (zero lookup cost).
+    pub frames: std::collections::BTreeMap<sim::CellId, (Option<sim::CellId>, [f64; 3], Quat)>,
+}
+
+impl ActiveFrameResolver {
+    fn chain_to_root(&self, mut id: sim::CellId) -> Option<(sim::CellId, [f64; 3], Quat)> {
+        let mut trans = [0.0f64; 3];
+        let mut rot = Quat::IDENTITY;
+        for _ in 0..32 {
+            let &(parent, offset, q) = self.frames.get(&id)?;
+            let rotated = rot * Vec3::new(trans[0] as f32, trans[1] as f32, trans[2] as f32);
+            if rot == Quat::IDENTITY {
+                trans[0] += offset[0];
+                trans[1] += offset[1];
+                trans[2] += offset[2];
+            } else {
+                trans[0] = offset[0] + f64::from(rotated.x);
+                trans[1] = offset[1] + f64::from(rotated.y);
+                trans[2] = offset[2] + f64::from(rotated.z);
+            }
+            rot = (q * rot).normalize();
+            match parent {
+                Some(p) => id = p,
+                None => return Some((id, trans, rot)),
+            }
+        }
+        None
+    }
+}
+
+impl FrameResolver for ActiveFrameResolver {
+    #[inline]
+    fn frame_xform(
+        &self,
+        cell_frame: Option<sim::CellId>,
+        root_frame: Option<sim::CellId>,
+    ) -> Option<(Vec3, Quat)> {
+        if self.frames.is_empty() {
+            return FlatFrames.frame_xform(cell_frame, root_frame);
+        }
+        match (cell_frame, root_frame) {
+            (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (Some(src), Some(dst)) => {
+                let (root_a, pos_a, rot_a) = self.chain_to_root(src)?;
+                let (root_b, pos_b, rot_b) = self.chain_to_root(dst)?;
+                if root_a != root_b {
+                    return None;
+                }
+                let inv_b = rot_b.inverse();
+                let diff_game = [
+                    pos_a[0] - pos_b[0],
+                    pos_a[1] - pos_b[1],
+                    pos_a[2] - pos_b[2],
+                ];
+                let diff_bevy = game_to_bevy()
+                    * Vec3::new(
+                        diff_game[0] as f32,
+                        diff_game[1] as f32,
+                        diff_game[2] as f32,
+                    );
+                Some((inv_b * diff_bevy, (inv_b * rot_a).normalize()))
+            }
         }
     }
 }

@@ -21,7 +21,7 @@ use ragdoll::Material as DollMaterial;
 
 use game_render::material::OdysseyMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
-use kjk_game::scene::{SceneEntity, game_to_bevy};
+use kjk_game::scene::{RenderOrigin, SceneEntity, game_to_bevy, to_bevy_world, to_game_world};
 use kjk_game::sim_host::{PresentedSnapshot, SceneSwap, view_ms};
 use kjk_game::sound::{Added, Cue, Cues};
 use kjk_game::surface::Surface;
@@ -736,6 +736,7 @@ pub fn step_and_draw(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut vis: Query<&mut Visibility, With<SeverFxMesh>>,
     mut cues: Option<ResMut<Cues>>,
+    origin: Option<Res<RenderOrigin>>,
     mut commands: Commands,
 ) {
     let now_s = held
@@ -773,9 +774,9 @@ pub fn step_and_draw(
     }
 
     // Trigger intermittent droid stump sparkers using view time.
+    let origin_ref = origin.as_deref();
     if let Some(presented) = presented.as_deref() {
         let now_ms = view_ms(&presented.0);
-        let to_game = game_to_bevy().inverse();
         let mut to_emit: Vec<(Vec3, f32, u64)> = Vec::new();
         fx.droid_sparkers.retain_mut(|sp| {
             if now_ms > sp.until_ms {
@@ -785,7 +786,7 @@ pub fn step_and_draw(
                 return false;
             };
             if now_ms >= sp.next_ms {
-                let at_game = to_game * gt.transform_point(sp.local);
+                let at_game = to_game_world(gt.transform_point(sp.local), origin_ref);
                 to_emit.push((at_game, sp.floor_z, sp.seed));
                 sp.seed = sim::rng::mix64(sp.seed.wrapping_add(1));
                 let frac = (sp.seed >> 40) as f32 / ((1u32 << 24) as f32);
@@ -965,7 +966,7 @@ pub fn step_and_draw(
     // 4-tier ballistic sparks & settled glowing floor ember dots.
     for sp in sparks.iter() {
         let frac = (sp.age / sp.life).clamp(0.0, 1.0);
-        let head = to_bevy * sp.pos;
+        let head = to_bevy_world(sp.pos, origin_ref);
         let fade = (1.0 - frac).powf(1.55);
 
         if sp.settled {

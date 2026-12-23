@@ -5,7 +5,6 @@
 use std::sync::Mutex;
 
 use script_ncs::vm::ObjectId;
-use sim::SimId;
 use sim::combat::Fighter;
 use sim::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use sim::combat::effects::{self, Lasting, Modifies, POISON_ID};
@@ -23,6 +22,7 @@ use sim::hooks::{
 };
 use sim::script::effects::Effect;
 use sim::script::{Cast, State};
+use sim::{EffectIds, SimId};
 
 /// A character whose temporary vitality fell below 0 takes a hit without a
 /// panic, and the temporary vitality takes none of the hit. A power hook's
@@ -228,7 +228,7 @@ fn put_status_keeps_safe_kinds() {
     approved_tests::init_stage_plugins();
     for (modifies, amount, duration_ms, wanted) in LASTING_ASKS {
         let mut fighter = Fighter::fresh(100, 50);
-        let mut next = 7;
+        let mut next = EffectIds::alone(7);
         let status = StatusRequest {
             duration_ms,
             spell: 282,
@@ -250,7 +250,7 @@ fn put_status_keeps_safe_kinds() {
             .into_iter()
             .collect();
         assert_eq!(put, expected, "{modifies:?} {amount}");
-        assert_eq!(next, if wanted.is_some() { 8 } else { 7 });
+        assert_eq!(next.peek(), if wanted.is_some() { 8 } else { 7 });
     }
 }
 
@@ -727,7 +727,7 @@ fn put_status_refuses_force_toggles() {
     ];
     for spell in toggle_rows {
         let mut fighter = Fighter::fresh(100, 50);
-        let mut next = 7;
+        let mut next = EffectIds::alone(7);
         let status = StatusRequest {
             duration_ms: 5_000,
             spell,
@@ -754,13 +754,13 @@ fn put_status_refuses_force_toggles() {
             (0, 0, 0, 0, 0, 0),
             "{spell}"
         );
-        assert_eq!(next, 7, "{spell}");
+        assert_eq!(next.peek(), 7, "{spell}");
     }
 
     let mut protected = Fighter::fresh(100, 50);
     protected.force.protect_until = 5_000;
     protected.force.protect_level = 2;
-    let mut next = 7;
+    let mut next = EffectIds::alone(7);
     put_status(
         &mut protected,
         StatusRequest {
@@ -777,7 +777,7 @@ fn put_status_refuses_force_toggles() {
     );
     assert!(!protected.effects.scripted(Power::Protect, 500));
     assert_eq!(protected.effects.lasting.iter().flatten().count(), 0);
-    assert_eq!(next, 7);
+    assert_eq!(next.peek(), 7);
 
     let mut plain = Fighter::fresh(100, 50);
     put_status(
@@ -795,7 +795,7 @@ fn put_status_refuses_force_toggles() {
         500,
     );
     assert_eq!(plain.effects.lasting.iter().flatten().count(), 1);
-    assert_eq!(next, 8);
+    assert_eq!(next.peek(), 8);
 }
 
 /// A damage hook status request that adds temporary vitality or temporary
@@ -806,7 +806,7 @@ fn put_status_refuses_force_toggles() {
 fn put_status_adds_temporary_points() {
     approved_tests::init_stage_plugins();
     let mut fighter = Fighter::fresh(100, 50);
-    let mut next = 1;
+    let mut next = EffectIds::alone(1);
     let request = |modifies: Modifies, amount: i16| StatusRequest {
         duration_ms: 5_000,
         spell: 282,

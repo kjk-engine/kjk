@@ -381,6 +381,7 @@ fn dummy_scene_swap(
     SceneSwap {
         generation,
         session_generation,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,
@@ -2193,6 +2194,7 @@ fn spike_m3_15_potato_cap_sim_only_and_dormant_picking() -> Result<String, Strin
         .world()
         .resource::<ActiveScenes>()
         .can_admit_hidden(potato.max_resident_render_cells)
+        .map_err(|e| e.to_string())?
     {
         return Err(
             "M5: Potato (max_resident_render_cells=1) admitted a second hidden cell!".into(),
@@ -2202,6 +2204,7 @@ fn spike_m3_15_potato_cap_sim_only_and_dormant_picking() -> Result<String, Strin
         .world()
         .resource::<ActiveScenes>()
         .can_admit_hidden(standard.max_resident_render_cells)
+        .map_err(|e| e.to_string())?
     {
         return Err("Standard (max_resident_render_cells=2) refused a second hidden cell!".into());
     }
@@ -2525,7 +2528,8 @@ fn spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform() -> Result<S
         )),
         [0, 0, 0],
     );
-    if !scenes.can_admit_hidden_with_draining(2, 0) || scenes.can_admit_hidden_with_draining(2, 1) {
+    let admits = [0, 1].map(|draining| scenes.can_admit_hidden_with_draining(2, draining));
+    if admits != [Ok(true), Ok(false)] {
         return Err("S3 M5 violation: can_admit_hidden_with_draining ignored draining cell".into());
     }
 

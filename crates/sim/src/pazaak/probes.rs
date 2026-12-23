@@ -547,7 +547,7 @@ pub(crate) fn decks() -> Decks {
 /// Also the last snapshot's hash.
 fn scripted(seed: u64, spent: bool) -> Result<(Result<String, String>, String), String> {
     let mut ground = Ground::new(seed, 1, 100)?;
-    ground.edit(|state| state.pending.push(Pending::new("start", MODULE)));
+    ground.edit(|state| state.pending.push_back(Pending::new("start", MODULE)));
     let (mut phases, mut told, mut offered) = (Vec::new(), false, false);
     let mut held = None;
     for _ in 0..PLAYED_OUT {
@@ -724,8 +724,8 @@ fn two_matches() -> Result<String, String> {
     let bodies = [ground.body(0)?, ground.body(1)?];
     ground.deal(bodies[1], 0, "done2");
     ground.edit(|state| {
-        state.pending.push(Pending::new("start", MODULE));
-        state.pending.push(Pending::new("start", MODULE));
+        state.pending.push_back(Pending::new("start", MODULE));
+        state.pending.push_back(Pending::new("start", MODULE));
     });
     ground.step(&[]);
     let dealt: Vec<u32> = ground
@@ -820,7 +820,7 @@ fn paused_resumes() -> Result<String, String> {
 /// the party's 100 credits.
 fn under_way(seed: u64) -> Result<Ground, String> {
     let mut ground = Ground::new(seed, 1, 100)?;
-    ground.edit(|state| state.pending.push(Pending::new("start", MODULE)));
+    ground.edit(|state| state.pending.push_back(Pending::new("start", MODULE)));
     for _ in 0..PLAYED_OUT {
         ground.advised();
         if ground
@@ -863,7 +863,7 @@ fn quit_on_module_change() -> Result<String, String> {
     let mut ground = under_way(5)?;
     ground.edit(|state| {
         state.pazaak_won = true;
-        state.pending.push(Pending::new("leave", MODULE));
+        state.pending.push_back(Pending::new("leave", MODULE));
     });
     ground.advised();
     let ended = ground.world.script_state().pazaak.is_empty() && ground.last.pazaak.is_empty();
@@ -902,7 +902,7 @@ fn decided_settles() -> Result<String, String> {
     let kept = quit.phase == Phase::Over { won: true } && quit.wager == 50;
     ground.edit(|state| {
         state.pazaak.iter_mut().for_each(decide);
-        state.pending.push(Pending::new("leave", MODULE));
+        state.pending.push_back(Pending::new("leave", MODULE));
     });
     ground.advised();
     let state = ground.world.script_state();
