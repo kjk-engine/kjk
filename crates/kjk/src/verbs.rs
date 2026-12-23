@@ -880,7 +880,7 @@ pub(crate) fn run(
             CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
-            NetVerb::Probes => net_verbs::probes(),
+            NetVerb::Probes { only } => net_verbs::probes(only.as_deref()),
             NetVerb::Cells(args) => net_verbs::cells(&args),
             NetVerb::Feel { host, player } => net_feel_verb::feel_verb(&host, &player),
             NetVerb::Margins { seconds, rtt, only } => {
@@ -1495,7 +1495,11 @@ pub(crate) enum CombatVerb {
 pub(crate) enum NetVerb {
     /// The network core's probes: reliable delivery under loss, RTT, the
     /// handshake and its refusals, decoders against corrupt bytes.
-    Probes,
+    Probes {
+        /// Only the groups and the sessions with cells whose name contains this
+        #[arg(long)]
+        only: Option<String>,
+    },
     /// The long experiments on sessions with several cells: four players with a
     /// bad connection, and a player who sends lies
     Cells(net_verbs::CellsArgs),

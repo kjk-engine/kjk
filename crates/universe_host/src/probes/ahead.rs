@@ -36,7 +36,7 @@ fn far_away(seats: u8, wanderers: u32) -> Setup {
 }
 
 /// What the players saw of their own characters since the last call.
-fn own(rig: &mut Rig) -> Vec<Own> {
+pub fn own(rig: &mut Rig) -> Vec<Own> {
     let players = rig.players.iter_mut();
     players
         .map(|player| std::mem::take(&mut player.drawn.own))

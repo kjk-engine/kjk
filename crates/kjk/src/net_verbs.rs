@@ -10,10 +10,22 @@ use std::time::Instant;
 use net::probes::Probes;
 use universe_host::probes::{bad_link, hostile_cells};
 
-/// The network's probes.
-pub fn probes() -> ExitCode {
+/// The network's probes, or only the groups and the sessions with cells whose
+/// name contains `only`.
+pub fn probes(only: Option<&str>) -> ExitCode {
     let groups = net::probes::groups().into_iter();
-    report("net probes", groups.chain(universe_host::probes::groups()))
+    let Some(only) = only else {
+        return report("net probes", groups.chain(universe_host::probes::groups()));
+    };
+    let mut sessions = universe_host::probes::sessions();
+    sessions.retain(|(name, _)| name.contains(only));
+    let sessions = (!sessions.is_empty()).then(|| {
+        let run = move || universe_host::probes::play(&sessions);
+        ("sessions with cells", play(run))
+    });
+    let groups = groups.filter(|(name, _)| name.contains(only));
+    let groups = groups.map(|(name, run)| (name, play(run)));
+    report("net probes", groups.chain(sessions))
 }
 
 /// An experiment of `kjk net cells`.

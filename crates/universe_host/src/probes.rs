@@ -8,6 +8,7 @@ mod compared;
 mod corrections;
 pub mod craft;
 mod drawn;
+mod fights;
 mod hostile;
 mod liar;
 mod limits;
@@ -55,6 +56,7 @@ pub fn sessions() -> Vec<Session> {
         waits::SESSIONS,
         players::SESSIONS,
         ahead::SESSIONS,
+        fights::SESSIONS,
         ship::SESSIONS,
         visitors::SESSIONS,
     ]

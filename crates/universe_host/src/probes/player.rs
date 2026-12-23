@@ -139,6 +139,7 @@ pub struct Player {
     pub events: Vec<(NetTime, ClientEvent)>,
     pub ended: Option<Refusal>,
     frame_at: NetTime,
+    on_threads: bool,
     /// How long the client's calls worked since its last frame, in microseconds
     /// (`worked_us`).
     busy_us: f64,
@@ -154,8 +155,10 @@ impl Player {
         levels: BTreeMap<CellId, Level>,
         config: ClientConfig,
     ) -> Player {
+        let on_threads = config.rebase_on == RebaseOn::Thread;
         let client = Client::connect(credentials("player"), HOST, number.into(), now, config);
         Player {
+            on_threads,
             client: client.expect("a probe's handshake"),
             line: Line::new(number, link),
             goal: None,
@@ -177,6 +180,15 @@ impl Player {
             frame_at: now,
             busy_us: 0.0,
             frames_us: Vec::new(),
+        }
+    }
+
+    /// The configuration of the game's client. The commands do not follow from
+    /// the host's packets alone, so a session is another one in each run.
+    pub fn on_threads() -> ClientConfig {
+        ClientConfig {
+            rebase_on: RebaseOn::Thread,
+            ..Player::config()
         }
     }
 
@@ -213,6 +225,11 @@ impl Player {
                 for (angle, offset) in command.angles.iter_mut().zip(offset) {
                     *angle = angle.wrapping_sub(offset);
                 }
+            }
+            // A session runs faster than the threads would in the game. Every
+            // second frame finds them at whatever they do then.
+            if self.on_threads && (now.0 / FRAME_US).is_multiple_of(2) {
+                self.client.wait_for_threads(now);
             }
             let begun = worked_us();
             let frame = self.client.frame(now, command);
