@@ -96,10 +96,8 @@ pub fn build_test_profile(
                 .ok_or("The test-play profile is missing. Choose one in kjk Studio's Play menu.")?;
             if base.game != game {
                 return Err(format!(
-                    "Base profile {:?} targets {}, not {}.",
-                    base.name,
-                    base.game.key(),
-                    game.key()
+                    "The test-play profile \"{}\" is for another game. Choose another profile in the Play menu.",
+                    base.name
                 ));
             }
             Profile {

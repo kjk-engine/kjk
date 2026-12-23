@@ -53,7 +53,9 @@ fn list<'a>(ui: &mut egui::Ui, title: &str, lines: impl IntoIterator<Item = &'a 
     for line in lines {
         ui.horizontal_top(|ui| {
             ui.label("•");
-            ui.label(line);
+            // A label beside another one wraps only when it is told to. Without
+            // that, a long line would make the log narrow.
+            ui.add(egui::Label::new(line).wrap());
         });
     }
 }
@@ -61,7 +63,7 @@ fn list<'a>(ui: &mut egui::Ui, title: &str, lines: impl IntoIterator<Item = &'a 
 /// The whole workspace.
 pub(crate) fn show_workspace(root: &mut egui::Ui, ui_state: &mut UiState) {
     egui::Panel::left("agent_ws_sidebar")
-        .default_size(340.0)
+        .default_size(560.0)
         .resizable(true)
         .show(root, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| about(ui, ui_state));

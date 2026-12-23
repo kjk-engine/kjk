@@ -235,8 +235,8 @@ The edits between `begin` and `end` are one undo step. `studio_run` makes one un
 
 - `begin` (view): Starts a batch. When a command of the batch fails, the rest of the batch does not run.
 - `end` (view): Ends the batch.
-- `undo` (edit): Takes back the last undo step, whoever made it.
-- `redo` (edit): Makes the last undone step again.
+- `undo` (edit): Undoes the last undo step, whoever made it.
+- `redo` (edit): Redoes the last undone step.
 - `save` (disk): Checks the project and writes it to the mod's folder.
 
 ### Questions
@@ -370,7 +370,7 @@ A colour is three numbers from 0 to 1: red, green and blue.
 - `kind lamp on|off` (edit): Says whether the selected kind shines at all.
 - `kind reason <text...>` (edit): Changes the note of the selected kind.
 - `level <room> <level>` (edit): Changes how bright a room is in a bake. `none` takes the number away.
-- `bake` (disk): Saves the project and works out the light of the level. It can take minutes.
+- `bake` (disk): Saves the project and bakes the lightmaps of the level. This can take several minutes.
 - `bake renew` (disk): Does the same as `bake`, and then keeps the bake in the project.
 - `bake keep` (disk): Copies the bake that the view shows into the project.
 - `bake drop` (disk): Removes the bake from the project.
@@ -406,7 +406,7 @@ These commands change the template of the selected object. `-` takes a script, a
 - `blocks <event> add <block> [<values...>]` (edit): Adds a logic block to an event. The catalog lists the blocks and their values.
 - `link none` (edit): Makes the door or the trigger lead nowhere.
 - `link <module> [<tag>]` (edit): Makes the door or the trigger lead to another level, and to the waypoint or door with the tag.
-- `entrance drop <area>` (edit): Takes back the project's changes of another level.
+- `entrance drop <area>` (edit): Removes the project's changes to another level.
 - `entrance add <module> <template> <x> <y> <z> [<tag...>]` (edit): Adds a trigger to another level that leads into this one.
 - `entrance <module> <kind> <index> [<tag>]` (edit): Makes a door or a trigger of another level lead into this one.
 
@@ -450,8 +450,8 @@ The project's own items are copies of items of the game. The project's quests ar
 - `conversation <name> text line|reply <number> [<text...>]` (edit): Changes the text of a line.
 - `conversation <name> speaker line|reply <number> <tag>` (edit): Changes who says the line.
 - `conversation <name> listener line|reply <number> <tag>` (edit): Changes who the line is said to.
-- `conversation <name> link start <to>` (edit): Makes the conversation start with a line that is there already.
-- `conversation <name> link line|reply <number> <to>` (edit): Makes a line lead to a reply, or a reply to a line, that is there already.
+- `conversation <name> link start <to>` (edit): Makes the conversation start at an existing line.
+- `conversation <name> link line|reply <number> <to>` (edit): Links a line to an existing reply, or a reply to an existing line.
 - `conversation <name> unlink <link...>` (edit): Removes a link.
 - `conversation <name> up <link...>` (edit): Moves a link up in its list.
 - `conversation <name> down <link...>` (edit): Moves a link down in its list.
@@ -495,7 +495,7 @@ These commands change the whole level. `-` takes a script away.
 
 ### Testing
 
-These commands save the project first. The play commands open the game in a window of its own.
+`play`, `play here`, `walk`, `walk here`, `audit`, `mod version` and `export` save the project first. The commands that start the game open it in its own window.
 
 - `play` (disk): Starts the game at the entry of the level.
 - `play here` (disk): Starts the game where the camera is.
@@ -505,19 +505,19 @@ These commands save the project first. The play commands open the game in a wind
 - `walk here` (disk): Starts the walk where the camera is.
 - `audit` (disk): Checks whether a character can leave the level through its walls.
 - `mod version <version>` (disk): Changes the version of the mod.
-- `export [<file...>]` (disk): Packs the mod into a `.kjkmod` file in Studio's folder `exports`. Only scripts need this command. The game and the mod manager use the mod's folder.
+- `export [<file...>]` (disk): Packs the mod into a `.kjkmod` file in kjk Studio's folder `exports`. Only automated command-line runs need this command. The game and the mod manager use the mod's folder.
 - `recover write` (disk): Writes the copy that Studio offers after a crash.
 
 ### Levels and projects
 
 When the project has unsaved changes, Studio asks the player first. Only the player answers.
 
-- `ui file open [<project>]` (view): Opens another project of My mods, by its name or its folder, or shows the list of the projects.
+- `ui file open [<project>]` (view): Opens another project of My mods, by its name or its folder, or shows the list of projects.
 - `ui file level <module>` (view): Opens another level of the project. A level of the game that the project does not have yet is added to the project and written to the mod's folder. When the player chose Ask first, an AI only opens the levels that the project has.
 - `ui file new <name>` (disk): Makes a new map and opens it.
 - `ui quit` (view): Closes Studio.
 - `reload` (view): Reads the files of the project again and draws them.
-- `ui mods` (player): Opens the launcher on the mods of test play.
+- `ui mods` (player): Opens the kjk launcher on the mods of test play.
 
 ### The view
 
@@ -564,11 +564,11 @@ Studio refuses these commands from an AI in every mode. The player uses Studio's
 
 - `ui confirm save|discard|cancel` (player): Answers the question about unsaved changes.
 - `ui link on` (player): Turns AI access on.
-- `recover` (player): Takes the recovery copy that Studio offers after a crash.
-- `recover discard` (player): Throws the recovery copy away.
+- `recover` (player): Restores the recovery copy that kjk Studio offers after a crash.
+- `recover discard` (player): Deletes the recovery copy.
 - `keys set <action> <keys...>` (player): Changes a keyboard shortcut.
 - `keys clear <action>` (player): Removes a keyboard shortcut.
-- `keys reset [<action>]` (player): Sets the keyboard shortcuts back.
+- `keys reset [<action>]` (player): Resets the keyboard shortcuts to their defaults.
 
 ### The character preview
 
@@ -588,7 +588,7 @@ Only `kjk-studio character` has these commands.
 - `physics on|off|reset` (view): Turns the movement of the cloth on or off, or starts it again.
 - `physics wind <force>` (view): Adds wind.
 - `physics impulse spin|hop|shake` (view): Moves the character once, so that the cloth swings.
-- `debug off|wireframe|bones|dangly|capsules` (view): Shows the wires, the bones, the cloth or the shapes that the cloth touches. `off` stops it.
+- `debug off|wireframe|bones|dangly|capsules` (view): Shows the wireframe, the bones, the cloth or the collision capsules. `off` hides them.
 - `debug channel albedo|normal|roughness|metalness|cavity|coat` (view): Shows one channel of the picture.
 
 <!-- end of commands -->
