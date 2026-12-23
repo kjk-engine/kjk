@@ -75,8 +75,7 @@ After importing:
    kjk --profile <profile.toml> play --stage <module>
    ```
 3. If you imported from a game install's `override/` folder, delete the old files listed by the importer so your game folder stays clean.
-4. Pack the mod when ready to share:
+4. Add a `README.md`, a `CHANGELOG.md` and the files for git before you share the folder:
    ```sh
-   kjk mod pack <imported-mod-folder> --out <mod-id>.kjkmod
-   kjk mod verify <mod-id>.kjkmod
+   kjk mod init <imported-mod-folder>
    ```

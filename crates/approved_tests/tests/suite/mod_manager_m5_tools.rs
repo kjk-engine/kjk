@@ -228,23 +228,29 @@ fn an_ai_can_use_every_template() {
 }
 
 /// An AI makes a mod, checks it and packs it with the tools alone. The mod is
-/// in My mods and in the active profile, and it names the AI.
+/// in My mods and in the active profile. It names the player who asked for it,
+/// and an AI cannot write its own name there.
 #[test]
 fn an_ai_makes_a_mod_with_the_tools() {
     let kjk = kjk("tools-whole");
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
-    let made = mcp.call(
-        "new",
-        json!({ "id": "fast-feet", "template": "rules", "game": "tsl", "name": "Fast feet" }),
-    );
-    let made = &made["structuredContent"];
+    let mut new = |author: &str| {
+        let args = json!({ "id": "fast-feet", "template": "rules", "game": "tsl", "name": "Fast feet", "author": author });
+        mcp.call("new", args)["structuredContent"].clone()
+    };
+    let refused = new("claude code");
+    assert_eq!(refused["error_code"], "BAD_REQUEST", "{refused}");
+    let made = new("Mira");
     let folder = kjk.paths().projects.join("fast-feet");
     let folder = folder.canonicalize().expect("the new folder");
     assert_eq!(made["path"], json!(folder), "{made}");
     assert!(made["added"]["rev"].as_u64().is_some(), "{made}");
     assert_eq!(kjk.mods(), [("fast-feet".to_string(), true)]);
     let manifest = ModManifest::from_file(&folder.join("mod.toml")).expect("a manifest");
-    assert_eq!(manifest.authors, ["Claude Code"]);
+    assert_eq!(manifest.authors, ["Mira"]);
+    let hint = made["hint"].as_str().expect("a hint about the folder");
+    assert!(hint.contains("Nothing is committed yet"), "{hint}");
+    assert!(folder.join(".git/HEAD").is_file());
 
     // The report quotes the mod, so an AI gets those parts as data.
     write_files(&folder, &[("streammusic/mus_x.wav", b"no sound")]);
@@ -257,8 +263,7 @@ fn an_ai_makes_a_mod_with_the_tools() {
     fs::remove_dir_all(folder.join("streammusic")).expect("removes the sound");
 
     let packed = mcp.call("pack", json!({ "mod": "fast-feet" }));
-    let file = format!("fast-feet-{}.kjkmod", manifest.version);
-    let file = kjk.paths().projects.join(file);
+    let file = folder.join(format!("dist/fast-feet-{}.kjkmod", manifest.version));
     assert_eq!(
         packed["structuredContent"]["output"],
         json!(file.canonicalize().expect("the package")),
@@ -527,6 +532,8 @@ fn the_launcher_lists_my_mods() {
         game: "tsl".into(),
         id: None,
         name: Some(format!("The mod {id}")),
+        author: (id == "beta-mod").then(|| "Mira".to_string()),
+        git: false,
         add,
         profile: None,
         expect_rev: None,
@@ -592,7 +599,7 @@ fn the_launcher_lists_my_mods() {
             "untrusted_metadata": {
                 "untrusted": true,
                 "name": "The mod beta-mod",
-                "authors": ["Claude"],
+                "authors": ["Mira"],
                 "description": beta["untrusted_metadata"]["description"],
             },
         })
@@ -602,7 +609,7 @@ fn the_launcher_lists_my_mods() {
     assert_eq!(alpha["studio"], true);
     assert_eq!(alpha["used_by"], json!([]));
     assert_eq!(alpha["picture"], Value::Null);
-    assert_eq!(alpha["untrusted_metadata"]["authors"], json!(["You"]));
+    assert_eq!(alpha["untrusted_metadata"]["authors"], json!([]));
     assert_eq!(broken["game"], Value::Null);
     assert!(broken["untrusted_metadata"]["error"].is_string());
     assert_eq!(old["folder"], json!(projects.join("old-folder")));

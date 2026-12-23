@@ -390,7 +390,7 @@ fn a_preview_says_where_the_hand_and_the_barrel_are() {
     }
 }
 
-/// The numbers in a cell of a table in a README, such as `-0.07 to 0.30`.
+/// The numbers in a cell of a table in a lesson, such as `-0.07 to 0.30`.
 fn numbers(cell: &str) -> Vec<f32> {
     cell.split(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.'))
         .filter_map(|word| word.parse().ok())
@@ -398,7 +398,7 @@ fn numbers(cell: &str) -> Vec<f32> {
 }
 
 /// Every weapon that `kjk mod new` makes is as large as the game's own of its
-/// kind, and the hand holds both at the same place. The sizes in the README
+/// kind, and the hand holds both at the same place. The sizes in the lesson
 /// are the sizes of the game's models. The models are read from the games on
 /// this computer.
 #[test]
@@ -420,9 +420,10 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                 let new = plain(dir, (template, Some(kind)), game);
                 mod_templates::make(&new, &|_, _| Taken::default()).expect(&what);
             };
-            let temp = Temp::new("weapon-readme");
+            let temp = Temp::new("weapon-lesson");
             write(&temp.0.join("ours"));
-            let readme = fs::read_to_string(temp.0.join("ours/README.md")).expect("the README");
+            let lesson = temp.0.join("ours").join(mod_templates::LESSON_FILE);
+            let lesson = fs::read_to_string(lesson).expect("the lesson");
             let models = temp.0.join("ours/models");
             let model = fs::read_dir(models)
                 .expect("the models")
@@ -458,7 +459,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                 assert!(apart < 0.01, "{what}: {own:?} and {theirs:?}");
             }
 
-            // The row of the kind in the README. A cell has one number for a
+            // The row of the kind in the lesson. A cell has one number for a
             // size, or the smallest and the largest.
             let start = match kind {
                 TemplateKind::Sword | TemplateKind::Merchant => continue,
@@ -467,7 +468,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                 TemplateKind::Short => "| Short |",
                 TemplateKind::Double => "| Double-bladed |",
             };
-            let row = readme.lines().find(|line| line.starts_with(start));
+            let row = lesson.lines().find(|line| line.starts_with(start));
             let cells: Vec<Vec<f32>> = row.expect(&what).split('|').map(numbers).collect();
             let [back, front, low, high] = ends(theirs).to_array();
             let sizes: Vec<(&[f32], f32)> = if kind == TemplateKind::Pistol {
@@ -485,7 +486,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                     panic!("{what}: {cells:?}");
                 };
                 let right = (least - 0.011..most + 0.011).contains(&size);
-                assert!(right, "{what}: the README says {cell:?} for {size}");
+                assert!(right, "{what}: the lesson says {cell:?} for {size}");
             }
         }
     }

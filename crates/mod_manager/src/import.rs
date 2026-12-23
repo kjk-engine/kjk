@@ -174,7 +174,6 @@ pub fn inspect(
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
     let (root, staging) = if meta.is_dir() {
-        check_folder(source, limits)?;
         (source.to_path_buf(), None)
     } else {
         match extension.as_deref() {
@@ -208,6 +207,9 @@ pub fn inspect(
         }
     };
     let root = content_root(&root).map_err(|error| Error::io(root.display(), error))?;
+    if staging.is_none() {
+        check_folder(&root, limits)?;
+    }
     let stem = source.file_stem().map_or_else(
         || "mod".to_string(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -587,8 +589,9 @@ fn un7z(
 /// Checks a folder before kjk reads it. It refuses a folder with a link that
 /// leaves it, and one that passes `limits` or has two paths that differ
 /// only in case. A link to a folder inside it is allowed, but kjk does not
-/// follow it ([`walk`]).
+/// follow it ([`walk`]). What is not part of a kjk mod does not count.
 fn check_folder(root: &Path, limits: Limits) -> Result<()> {
+    let left_out = left_out_of(root);
     let canonical = root
         .canonicalize()
         .map_err(|error| Error::io(root.display(), error))?;
@@ -602,6 +605,9 @@ fn check_folder(root: &Path, limits: Limits) -> Result<()> {
             let kind = entry
                 .file_type()
                 .map_err(|error| Error::io(path.display(), error))?;
+            if left_out(&path, &with_slash(&rel, path.is_dir())) {
+                continue;
+            }
             if kind.is_symlink() {
                 let target = path
                     .canonicalize()
@@ -690,11 +696,33 @@ pub(crate) fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Every file under `root` as its relative path with `/` and its path on
-/// disk, sorted by the relative path. A link to a file counts as that file.
+/// Whether kjk leaves a file or a folder of a mod out: its path on the disk,
+/// and its path in the mod, which ends with `/` for a folder.
+type LeftOut = fn(&Path, &str) -> bool;
+
+/// What kjk leaves out of the mod in `root`. A folder with a `mod.toml` is a kjk
+/// mod, and its git repository, its packages and the other files that
+/// [`vfs::left_out_of_mod`] names are not part of it. So a clone, a folder, and
+/// a `.zip` file of either one have the same files. kjk keeps every file of
+/// any other mod.
+fn left_out_of(root: &Path) -> LeftOut {
+    match root.join("mod.toml").is_file() {
+        true => vfs::left_out_of_mod,
+        false => |_, _| false,
+    }
+}
+
+/// `rel` with a `/` at its end when it is the path of a folder.
+fn with_slash(rel: &str, folder: bool) -> String {
+    format!("{rel}{}", if folder { "/" } else { "" })
+}
+
+/// Every file of the mod in `root` as its relative path with `/` and its path
+/// on disk, sorted by the relative path. A link to a file counts as that file.
 /// A link to a folder is never followed, so a link that points at a folder
 /// above it cannot make the walk go round forever.
 pub fn walk(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let left_out = left_out_of(root);
     let mut out = Vec::new();
     let mut stack = vec![(String::new(), root.to_path_buf())];
     while let Some((prefix, dir)) = stack.pop() {
@@ -703,6 +731,9 @@ pub fn walk(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
             let kind = entry.file_type()?;
             let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
             let path = entry.path();
+            if left_out(&path, &with_slash(&rel, kind.is_dir())) {
+                continue;
+            }
             if kind.is_dir() {
                 stack.push((format!("{rel}/"), path));
             } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {

@@ -170,9 +170,8 @@ impl Drop for Prepared {
 }
 
 /// Copies the mod that `found` inspected into a staging folder, checking
-/// `limits` while it copies. An archive that kjk unpacked is moved instead
-/// of copied. Nothing is copied when the library already has the same
-/// content.
+/// `limits` while it copies. Files that kjk unpacked are moved instead of
+/// copied. Nothing is copied when the library already has the same content.
 pub fn prepare(paths: &Paths, found: Inspection, limits: Limits) -> Result<Prepared> {
     let digest = digest_of(&found.root)?;
     if entries(paths)?.iter().any(|entry| entry.digest == digest) {
@@ -194,8 +193,11 @@ pub fn prepare(paths: &Paths, found: Inspection, limits: Limits) -> Result<Prepa
         ModKind::Packed => fs::copy(&found.root, staged.join(PACKED_FILE))
             .map(drop)
             .map_err(|error| Error::io(found.root.display(), error))?,
-        _ if found.is_staged() && fsio::rename(&found.root, &staged.join("files")).is_ok() => {}
-        _ => copy_tree(&found.root, &staged.join("files"), limits)?,
+        // A kjk mod can have files that are not part of it, so kjk takes its
+        // files one by one.
+        ModKind::TslPatch | ModKind::PlainFiles
+            if found.is_staged() && fsio::rename(&found.root, &staged.join("files")).is_ok() => {}
+        _ => copy_tree(found, &staged.join("files"), limits)?,
     }
     Ok(prepared)
 }
@@ -289,13 +291,19 @@ pub fn commit(paths: &Paths, mut prepared: Prepared, entry: &Entry) -> Result<()
     moved.map_err(|error| Error::io(entry.dir(paths).display(), error))
 }
 
-/// Copies every file under `from` into `to`, checking `limits` while it
-/// copies. It follows links to files and never links to folders ([`walk`]).
-fn copy_tree(from: &Path, to: &Path, limits: Limits) -> Result<()> {
+/// Copies every file of the mod `found` into `to`, checking `limits` while it
+/// copies. It follows links to files and never links to folders ([`walk`]). A
+/// file that kjk unpacked itself is moved, because it passed `limits` then.
+fn copy_tree(found: &Inspection, to: &Path, limits: Limits) -> Result<()> {
+    let from = &found.root;
     let mut budget = Budget::new(limits);
     fs::create_dir_all(to).map_err(|error| Error::io(to.display(), error))?;
     for (rel, path) in walk(from).map_err(|error| Error::io(from.display(), error))? {
         let target = budget.place(to, &rel, false, false)?;
+        let folder = target.parent().map_or(Ok(()), fs::create_dir_all);
+        if found.is_staged() && folder.is_ok() && fsio::rename(&path, &target).is_ok() {
+            continue;
+        }
         let mut file = fs::File::open(&path).map_err(|error| Error::io(path.display(), error))?;
         budget.write(&target, &mut file)?;
     }

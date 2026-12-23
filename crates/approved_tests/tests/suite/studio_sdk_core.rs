@@ -2194,11 +2194,25 @@ fn engine_api_versions_compare_as_numbers() {
 const MOD_PATHS: &[(&str, bool)] = &[
     ("override/bleed_table.2da", false),
     ("mod.toml", false),
-    (".gitignore", false),
+    ("README.md", false),
+    ("CHANGELOG.md", false),
+    ("LICENSE", false),
+    ("mod.wasm", false),
+    ("docs/TEMPLATE.md", false),
+    ("ui/dist/reticle.tga", false),
     ("ui/target/reticle.tga", false),
     ("wasm/target/release/mod.wasm", false),
     ("target/release/mod.wasm", true),
     ("Target/", true),
+    ("dist/ours-1.0.0.kjkmod", true),
+    ("Dist/notes.txt", true),
+    ("TEMPLATE.md", true),
+    (".gitignore", true),
+    (".gitattributes", true),
+    ("override/.gitignore", true),
+    (".github/workflows/check.yml", true),
+    ("__MACOSX/._mod.toml", true),
+    ("override/._bleed_table.2da", true),
     (".git/HEAD", true),
     ("wasm/.git", true),
     (".claude/settings.json", true),
@@ -2208,9 +2222,8 @@ const MOD_PATHS: &[(&str, bool)] = &[
     ("nav/danm13.ndb", true),
 ];
 
-/// `vfs::not_part_of_mod` leaves out system files, `.git/`, `.claude/`,
-/// `.kjk-studio/`, a top-level `target/` and `*.ndb` files, and keeps
-/// every other path.
+/// `vfs::not_part_of_mod` leaves out what `vfs::LEFT_OUT_OF_MODS` lists, and
+/// keeps every other path.
 #[test]
 fn mod_path_filter_names_what_is_not_part_of_a_mod() {
     approved_tests::init_stage_plugins();

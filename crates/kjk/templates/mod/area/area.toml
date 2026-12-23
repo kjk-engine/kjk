@@ -1,5 +1,6 @@
 # Changes to one area of the game. The name of this file and `module` are the
-# name of the area's module. {{MODULE}} is this place: {{PLACE}}.
+# name of the area's module. The footlocker below stands
+# {{PLACE}}.
 schema_version = 1
 module = "{{MODULE}}"
 

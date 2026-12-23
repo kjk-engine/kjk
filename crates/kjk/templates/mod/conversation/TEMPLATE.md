@@ -1,6 +1,6 @@
-# {{NAME}}
+# The template `conversation`
 
-This mod adds a character with a conversation to {{GAME_NAME}}. The character's name is Daro Venn, and he stands here: {{PLACE}}. kjk made the mod from the template `conversation`.
+The template `conversation` makes a mod with a character who talks with the player. The character's name is Daro Venn. He stands near the entrance of the South Apartments on Taris in KOTOR, and near the entrance of Dock Module 126 on Citadel Station in KOTOR II. `--kind merchant` makes a merchant with a shop, which `kjk mod guide templates merchant` describes.
 
 ## The files
 
@@ -8,8 +8,8 @@ This mod adds a character with a conversation to {{GAME_NAME}}. The character's 
 | --- | --- |
 | `records/character.rec.toml` | The character: his name, his looks and the place where he stands. |
 | `records/conversation.rec.toml` | Everything that he and the player can say. |
-| `override/{{BASE}}_gift.nss` | A script that a line of the conversation runs. The player gets 100 credits. |
-| `override/{{BASE}}_met.nss` | A script that decides which line comes first. |
+| `override/my_mod_gift.nss` | A script that a line of the conversation runs. The player gets 100 credits. |
+| `override/my_mod_met.nss` | A script that decides which line comes first. |
 
 kjk compiles the `.nss` files when it loads the mod.
 
@@ -27,5 +27,5 @@ A script's name has at most 16 characters, without `.nss`.
 This command runs the conversation without a window and prints every line and every script that ran. `--picks 1` always chooses the player's first answer.
 
 ```sh
-kjk mod try {{HERE}} --talk {{BASE}} --picks 1
+kjk mod try . --talk my_mod --picks 1
 ```

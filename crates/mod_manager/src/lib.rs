@@ -38,6 +38,7 @@ pub mod library;
 pub mod live;
 pub mod making;
 pub mod mcp;
+pub mod mod_folder;
 pub mod paths;
 pub mod pending;
 pub mod projects;

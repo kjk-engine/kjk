@@ -5,6 +5,9 @@
 ```text
 my_mod/
 ├── mod.toml                # Required manifest
+├── README.md               # Optional page about the mod for other people
+├── CHANGELOG.md            # Optional list of the versions and their changes
+├── LICENSE                 # Optional text of the licence
 ├── rules/*.toml            # Optional top-level rule overlays (sorted lexicographically; subfolders ignored)
 ├── records/*.rec.toml      # Optional record patches (k1/tsl only; sorted recursively)
 ├── powers/*.toml           # Optional power shapes for the mod's own spells.2da rows (k1/tsl only)
@@ -37,8 +40,11 @@ version = "0.1.0"            # Required version string
 game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
 tier = 1                     # Optional (defaults to 1, must be 1)
 engine_api = "0.4"           # Required: "0.1", "0.2", "0.3" or "0.4"
-authors = ["Author"]         # Optional string array
+authors = ["Author"]         # Optional string array with the names of the makers as other players see them
 description = "..."          # Optional description
+license = "CC-BY-4.0"        # Optional short name of the licence (letters, digits, `.`, `-` and `+`, at most 64)
+repository = "https://github.com/author/my-mod" # Optional address of the mod's repository (`https` only, no login, at most 200 characters)
+redistributable = false      # Optional: true when others may pass the mod on
 
 [requires]
 mods = []                    # Hard dependencies (must be active & load before this mod)
@@ -523,6 +529,7 @@ Opening the profile against an actual game install additionally checks install-d
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
   - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
+  - The JSON output of a single mod has `notes`, which say what is missing before a public release: a name in `authors`, a `license` for a mod with `redistributable = true`, and a part in `CHANGELOG.md` about the version in `mod.toml`. A note is no warning, so it does not fail `--strict`. `diagnostics` has the file, the line and the code of a warning about `README.md` (`KJK-M005`).
   - The summary line of a single mod also counts its level files, for example `1 level file(s)`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
@@ -531,7 +538,9 @@ Opening the profile against an actual game install additionally checks install-d
   - By default, compares the full union of files in both directories (best when comparing two overlay trees or two full game trees).
   - Pass `--only-source` when comparing a virtual overlay (such as a cached `<store>/vpatch-v2/<prefix>/<digest>/files` directory) directly against a full HoloPatcher/TSLPatcher-patched game install so untouched vanilla files in `--against` are ignored.
   - Exit `0` on full semantic parity, `2` on missing files or semantic differences.
-- `kjk mod pack <dir>` packs a mod folder into a `.kjkmod` archive. It refuses a mod that has an error in `kjk mod check`. It also refuses level files and map cut references that do not fit together. The new archive replaces an older one only when it is complete. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
+- `kjk mod new <id or folder> --template <template> [--kind <kind>] --game <k1|tsl|ja> [--name <name>] [--author <name>] [--no-git] [--no-add]` makes a mod that works at once ([Making a Mod](making-a-mod.md) describes the folder).
+- `kjk mod init [<dir>] [--no-git] [--json]` adds `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and an empty git repository to a mod folder. It adds only what is not there, and it changes no file.
+- `kjk mod pack <dir>` packs a mod folder into a `.kjkmod` archive. No mod needs it, because kjk also loads and installs the folder. The archive is `dist/<id>-<version>.kjkmod` in the mod folder, unless `--out` names another file. The same files make the same archive on every computer. It refuses a mod that has an error in `kjk mod check`. It also refuses level files and map cut references that do not fit together. The new archive replaces an older one only when it is complete. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. `kjk mod check` finds the same copies. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
   - A mod with models or pictures of its own gets the converted files in its archive, and not the `.glb`, `.kjkmdl.toml`, `.png` and `.txi` files that they were made from. [Models and Pictures](models-and-pictures.md) describes this.
 - `kjk mod build <dir>` converts the mod's models and pictures ahead of time and keeps them in kjk's store. It also builds the module of a mod with a `wasm/` crate, as [the Tier-3 specification](tier3-spec.md) describes.
 - `kjk mod verify <archive>` checks an archive's entries, its manifest, its level files and capabilities, and its signature. It refuses an archive that has any of the files of section 13.
@@ -638,13 +647,17 @@ A mod changes the simulation when one of its level files has a collision box, a 
 
 ## 13. Files That Are Not Part of a Mod
 
-A mod folder may hold files that belong to the author's tools rather than to the mod. kjk leaves these out of every walk of a mod folder:
+A mod folder can have files that belong to the maker's tools rather than to the mod. kjk leaves these out of every walk of a mod folder:
 
 - the system files that a file browser leaves in a folder: `.DS_Store`, `Thumbs.db` and `desktop.ini`;
+- the files whose names start with `._`, and a `__MACOSX/` folder, anywhere in the mod, which macOS adds to a `.zip` file and to some disks;
 - a `.git/` folder or `.git` file, anywhere in the mod;
+- the files `.gitignore` and `.gitattributes`, and a `.github/` folder, anywhere in the mod;
 - a `.claude/` folder, anywhere in the mod;
 - a `.kjk-studio/` folder, anywhere in the mod, which holds a kjk Studio project's own settings;
-- a `target/` folder at the top of the mod, where a Rust mod built inside its own folder writes its build;
+- a `target/` folder at the top of the mod, where a Rust mod built inside its own folder writes its build, and a `target/` folder beside a `Cargo.toml` anywhere in the mod;
+- a `dist/` folder at the top of the mod, where `kjk mod pack` writes the archive;
+- the file `TEMPLATE.md` at the top of the mod, which is the lesson about the template of `kjk mod new`;
 - every file that ends in `.ndb`, which holds a compiled script's debug notes.
 
-The game does not read these files. They are not part of a profile's digests, so a commit to the mod's git repository or a change to the kjk Studio project leaves co-op checks and the install cache the same. A walk of a game install keeps every file. `kjk mod pack` leaves these files out, and `kjk mod verify` refuses an archive that has any of them.
+The game does not read these files. They are not part of a profile's digests, so a commit to the mod's git repository or a change to the kjk Studio project leaves co-op checks and the install cache the same. The mod manager leaves them out too when it copies a mod into the library, so a folder, a clone of it and a `.zip` file of either one become the same library entry. A walk of a game install keeps every file. `kjk mod pack` leaves these files out, and `kjk mod verify` refuses an archive that has any of them.

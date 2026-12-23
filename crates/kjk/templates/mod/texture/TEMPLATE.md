@@ -1,6 +1,6 @@
-# {{NAME}}
+# The template `texture`
 
-This mod changes the paint of the footlockers in {{GAME_NAME}}. kjk made the mod from the template `texture`.
+The template `texture` makes a mod with a new picture on the game's things. The picture is the paint of the footlockers.
 
 ## The files
 
@@ -13,8 +13,8 @@ A picture in `textures` replaces the game's picture with the same name everywher
 
 ## What to change first
 
-1. Paint `textures/plc_footlker.png`. It is painted metal now. `kjk mod preview {{HERE}} --stock plc_footlker --out <folder>` writes the game's own picture, which shows where each part of the footlocker is.
-2. Add more pictures with the names of other pictures of the game. `kjk mod preview {{HERE}} <model>` draws one of the game's models and lists the pictures on it.
+1. Paint `textures/plc_footlker.png`. It is painted metal at first. `kjk mod preview . --stock plc_footlker --out <folder>` writes the game's own picture, which shows where each part of the footlocker is.
+2. Add more pictures with the names of other pictures of the game. `kjk mod preview . <model>` draws one of the game's models and lists the pictures on it.
 
 Sides that are powers of two, such as 512 or 1,024, work best. Delete the `.txi` file when the picture must not shine. `kjk mod guide models` describes pictures and their settings.
 
@@ -22,4 +22,4 @@ A picture that you paint over one of the game's pictures still has the game's ar
 
 ## See the result
 
-`kjk mod preview {{HERE}}` draws the footlocker with the new picture from several sides.
+`kjk mod preview .` draws the footlocker with the new picture from several sides.

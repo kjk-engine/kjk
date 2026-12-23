@@ -278,6 +278,7 @@ pub(crate) fn warnings(
     let among = Among {
         paths,
         may_build: &never,
+        rooms: true,
     };
     let check = |strict| exec_check_among(path, OutputFormat::Json, strict, discovery, &among);
     let (code, text) = check(false);

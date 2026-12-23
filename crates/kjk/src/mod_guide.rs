@@ -8,6 +8,8 @@ use mod_manager::{Error, Result, own};
 use rules::{Entry, Kind};
 use serde::Serialize;
 
+use crate::mod_templates;
+
 /// The longest document that a guide prints whole, in bytes. A longer one
 /// needs a section.
 const WHOLE: usize = 16 * 1024;
@@ -21,6 +23,8 @@ enum Source {
     Document(&'static str, &'static str),
     /// The rulebook.
     Rules,
+    /// The lessons about the templates of `kjk mod new`.
+    Templates,
 }
 
 struct Topic {
@@ -40,7 +44,7 @@ macro_rules! document {
     };
 }
 
-static TOPICS: [Topic; 11] = [
+static TOPICS: [Topic; 12] = [
     document!(
         "skill",
         "The rules and the way of working for an AI that changes or makes mods",
@@ -48,9 +52,14 @@ static TOPICS: [Topic; 11] = [
     ),
     document!(
         "making-a-mod",
-        "How to make a mod, check it, draw it, try it and pack it, and what each template makes",
+        "How to make a mod, check it, draw it, try it and share it, and what each template makes",
         "docs/modding-sdk/making-a-mod.md"
     ),
+    Topic {
+        name: "templates",
+        about: "What to change first in a mod from each template of `kjk mod new`, with examples",
+        source: Source::Templates,
+    },
     document!(
         "models",
         "Models, lightsabers with their blades, and pictures",
@@ -157,6 +166,7 @@ pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> 
     let (text, sections) = match topic.source {
         Source::Document(text, _) => document(topic.name, without_header(text), section)?,
         Source::Rules => rulebook(section)?,
+        Source::Templates => templates(section)?,
     };
     Ok(GuideAnswer {
         topic: Some(topic.name),
@@ -330,8 +340,45 @@ fn topic_of(target: &str) -> Option<&'static str> {
     let has = |topic: &&Topic| match topic.source {
         Source::Document(_, own) => name_of(own) == file,
         Source::Rules => file == "RULEBOOK.md",
+        Source::Templates => file == mod_templates::LESSON_FILE,
     };
     TOPICS.iter().find(has).map(|topic| topic.name)
+}
+
+/// The list of the lessons about the templates, or the lesson that `section`
+/// names. A lesson has the name of its template. It also has a number in the
+/// list, and the words of its heading find it too.
+fn templates(section: Option<&str>) -> Result<(String, Vec<Section>)> {
+    let lessons = || mod_templates::lessons().zip(1..);
+    let title = |lesson: &str| {
+        let line = lesson.lines().next().unwrap_or_default();
+        line.trim_start_matches("# ").to_string()
+    };
+    if let Some(section) = section {
+        let wanted = section.to_lowercase();
+        let named = |name: &str, number: usize| name == wanted || number.to_string() == wanted;
+        let found = lessons()
+            .find(|((name, _), number)| named(name, *number))
+            .or_else(|| {
+                lessons().find(|((_, lesson), _)| title(lesson).to_lowercase().contains(&wanted))
+            });
+        let ((_, lesson), _) = found.ok_or_else(|| no_section("templates", section))?;
+        let text = mod_templates::lesson_text(lesson, false);
+        return Ok((for_players(&text), Vec::new()));
+    }
+    let sections: Vec<Section> = mod_templates::lessons()
+        .map(|(name, lesson)| Section {
+            section: name.to_string(),
+            title: title(lesson),
+        })
+        .collect();
+    let mut text = String::from(
+        "`kjk mod new` makes a new mod from a template. kjk has a lesson about each template. It says what the files do, what to change first and how to see the result. `kjk mod guide templates saber` prints the lesson about the template `saber`. The file `TEMPLATE.md` in the folder of a new mod has the same text.\n\n",
+    );
+    for Section { section, title } in &sections {
+        let _ = writeln!(text, "- `{section}`: {title}");
+    }
+    Ok((text, sections))
 }
 
 /// The parts of the rulebook, or the rules that `section` names.

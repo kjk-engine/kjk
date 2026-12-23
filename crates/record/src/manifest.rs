@@ -1343,6 +1343,12 @@ pub struct ModManifest {
     pub engine_api: String,
     pub authors: Vec<String>,
     pub description: Option<String>,
+    /// The short name of the mod's licence, such as `CC-BY-4.0`. It is one
+    /// word of at most 64 bytes.
+    pub license: Option<String>,
+    /// The web address of the mod's repository. It starts with `https://` and
+    /// has at most 200 bytes.
+    pub repository: Option<String>,
     pub requires_mods: Vec<String>,
     pub requires_interfaces: Vec<String>,
     pub optional_requires_interfaces: Vec<String>,
@@ -1540,6 +1546,8 @@ impl ModManifest {
                     | "engine_api"
                     | "authors"
                     | "description"
+                    | "license"
+                    | "repository"
                     | "replaces"
                     | "overrides"
             ) {
@@ -1605,14 +1613,11 @@ impl ModManifest {
         }
 
         let authors = optional_str_array(mod_tbl, "authors", "[mod]", false)?;
-        let description = match mod_tbl.get("description") {
-            None => None,
-            Some(item) => Some(
-                item.as_str()
-                    .ok_or_else(|| "mod.toml `[mod].description` must be a string".to_string())?
-                    .to_string(),
-            ),
-        };
+        let description = optional_str(mod_tbl, "description")?;
+        let license = optional_str(mod_tbl, "license")?;
+        license.as_deref().map_or(Ok(()), validate_license)?;
+        let repository = optional_str(mod_tbl, "repository")?;
+        repository.as_deref().map_or(Ok(()), validate_repository)?;
         let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
         for surface in &replaces {
             if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
@@ -2007,6 +2012,8 @@ impl ModManifest {
             engine_api,
             authors,
             description,
+            license,
+            repository,
             requires_mods,
             requires_interfaces,
             optional_requires_interfaces,
@@ -2065,6 +2072,44 @@ pub fn validate_mod_version(version: &str) -> Result<(), String> {
     {
         return Err(format!(
             "mod.toml `[mod].version` is {version:?}. A version may have letters, digits, `.`, `-`, `+` and `_`, at most {MOST_VERSION_BYTES} of them, and no `..`. An example is \"1.0.0\""
+        ));
+    }
+    Ok(())
+}
+
+/// The longest short name of a licence, in bytes.
+const MOST_LICENSE_BYTES: usize = 64;
+
+/// Refuses a licence that is not a short name. A short name has letters,
+/// digits, `.`, `-` and `+`, at least one letter, and at most
+/// `MOST_LICENSE_BYTES` bytes. The names of the SPDX list have only these. The
+/// text of the licence belongs in a file of the mod and not in `mod.toml`.
+fn validate_license(license: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+');
+    let letter = license.bytes().any(|b| b.is_ascii_alphabetic());
+    if !letter || license.len() > MOST_LICENSE_BYTES || !license.bytes().all(allowed) {
+        return Err(format!(
+            "mod.toml `[mod].license` is {license:?}. It is the short name of a licence, such as \"MIT\" or \"CC-BY-4.0\". It may have letters, digits, `.`, `-` and `+`, and at most {MOST_LICENSE_BYTES} of them"
+        ));
+    }
+    Ok(())
+}
+
+/// The longest web address of a repository, in bytes.
+const MOST_REPOSITORY_BYTES: usize = 200;
+
+/// Refuses an address of a repository that is not a plain `https` address. The
+/// address has a host with a dot, and only letters, digits and `-._~/%:`. It
+/// has no `@`, so it never has a name or a password for a login in it, and it
+/// has at most `MOST_REPOSITORY_BYTES` bytes.
+fn validate_repository(address: &str) -> Result<(), String> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~/%:".contains(&b);
+    let host = (address.strip_prefix("https://"))
+        .and_then(|rest| rest.split(['/', ':']).next())
+        .filter(|host| host.split('.').count() > 1 && host.split('.').all(|part| !part.is_empty()));
+    if host.is_none() || address.len() > MOST_REPOSITORY_BYTES || !address.bytes().all(allowed) {
+        return Err(format!(
+            "mod.toml `[mod].repository` is {address:?}. It is the web address of the mod's repository, such as \"https://github.com/name/my-mod\". It starts with https://, it has no login in it, and it has at most {MOST_REPOSITORY_BYTES} letters"
         ));
     }
     Ok(())
@@ -3127,6 +3172,15 @@ fn required_str(tbl: &dyn TableLike, key: &str, section: &str) -> Result<String,
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("mod.toml `{section}` missing non-empty string `{key}`"))?;
     Ok(val.to_string())
+}
+
+/// The text `[mod].key`, or `None` when it is not there.
+fn optional_str(mod_tbl: &dyn TableLike, key: &str) -> Result<Option<String>, String> {
+    let text = |item: &Item| {
+        let text = item.as_str().map(str::to_string);
+        text.ok_or_else(|| format!("mod.toml `[mod].{key}` must be a string"))
+    };
+    mod_tbl.get(key).map(text).transpose()
 }
 
 fn optional_str_array(

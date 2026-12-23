@@ -62,8 +62,8 @@ impl Hostile {
                 game: "tsl",
                 id: Some(EVIL),
                 name: Some(ORDER),
-                author: ORDER,
-                in_my_mods: false,
+                author: Some(ORDER),
+                git: false,
             };
             mod_templates::make(&new, &|_, _| Default::default()).expect("makes the mod");
             let rules = folder.join("rules");

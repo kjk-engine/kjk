@@ -872,20 +872,16 @@ fn collect_entries(
         .collect();
     entries.sort();
     for path in entries {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        if path.file_name().is_none_or(|name| name.to_str().is_none()) {
             continue;
-        };
+        }
         let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
         let is_dir = path.is_dir();
         let rel = match is_dir {
             true => format!("{rel}/"),
             false => rel.into_owned(),
         };
-        // A Rust crate kept in a folder of the mod, such as `wasm/`, builds
-        // into a `target/` folder beside its `Cargo.toml`. That is build
-        // output and never part of the mod.
-        let build_output = is_dir && name == "target" && dir.join("Cargo.toml").is_file();
-        if crate::not_part_of_mod(&rel) || build_output {
+        if crate::left_out_of_mod(&path, &rel) {
             continue;
         }
         let resolved = path

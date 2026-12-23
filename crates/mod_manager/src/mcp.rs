@@ -79,10 +79,14 @@ The kjk-mods skill explains the rules, the error codes and how to recover from e
 These limits prevent accidents. They are not a sandbox.";
 
 /// What [`INSTRUCTIONS`] go on with when the program can make mods.
-pub const MAKING_INSTRUCTIONS: &str = " The tools guide, find, new, check, preview, try, build and pack make a new mod. \
+pub const MAKING_INSTRUCTIONS: &str = " The tools guide, find, new, check, preview, try and build make a new mod. \
 guide prints the kjk-mods skill and the other guides. Read the skill's section about making a mod first, with the topic skill. \
 find has the names of the things in the player's game. Look a name up with it before you write the name in a file. \
 new writes the files of the mod to a folder in My mods, and you change those files with your own file tools. \
+The folder is the finished mod, and it is ready to share as it is. \
+Before you say that a mod is finished, write its README.md, its CHANGELOG.md and the description in mod.toml again, so that they say what the mod does now. \
+new also starts a git repository in the folder. Commit each finished step there with the player's name in git, and never push without being asked. The skill's section about versions with git has the rules. \
+The mod is the player's. Never write your own name into its files or into a message of git. \
 While the player has turned AI access off or paused AI, only guide, find and check work of these tools.";
 
 /// A JSON-RPC error.
@@ -1538,9 +1542,10 @@ const IN_PROFILE: Arg = flag(
 );
 
 /// The topics of `guide`, by their names in `kjk mod guide`.
-pub const GUIDES: [&str; 11] = [
+pub const GUIDES: [&str; 12] = [
     "skill",
     "making-a-mod",
+    "templates",
     "models",
     "records",
     "rules",
@@ -1603,12 +1608,12 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Guide,
         "guide",
-        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a package), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and scripts), rules (every number of the rules), menus (colours and layouts of the menus), code (WebAssembly), hooks (the functions of WebAssembly and their data) and studio (areas, maps and light). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one.",
+        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a mod on GitHub), templates (what to change first in a mod from each template of new, with the name of the template as the section), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and scripts), rules (every number of the rules), menus (colours and layouts of the menus), code (WebAssembly), hooks (the functions of WebAssembly and their data) and studio (areas, maps and light). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one.",
         &[
             maybe_pick("topic", "The guide to print.", &GUIDES),
             maybe(
                 "section",
-                "The number of a section, or words of its heading. In the topic rules it is the name of a part, such as force.pool, or words that a rule must have, such as force points.",
+                "The number of a section, or words of its heading. In the topic templates it is the name of a template, or merchant. In the topic rules it is the name of a part, such as force.pool, or words that a rule must have, such as force points.",
             ),
         ],
     ),
@@ -1643,7 +1648,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::New,
         "new",
-        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path, and the README.md in that folder explains every file. Change those files with your own file tools. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
+        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path. TEMPLATE.md in that folder explains the template and every file, and the guide templates prints the same text. README.md is the page of the mod for other people. Change the files with your own file tools. kjk also starts a git repository in the folder, unless the folder is in one, and it commits nothing. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
         &[
             need(
                 "id",
@@ -1658,16 +1663,21 @@ static MAKING_TOOLS: [Tool; 9] = [
             pick("game", "The game of the mod.", &["k1", "tsl"]),
             maybe("name", "The name that players see. The default is the ID."),
             maybe(
+                "author",
+                "The name of the player as other players see it, for authors in mod.toml. Set it only to a name that the player asked for, and never to your own name. Without it, the list is empty, and the player can write the name later.",
+            ),
+            maybe(
                 "profile",
                 "The slug of the profile that gets the mod. The default is the active profile of the game.",
             ),
             flag("no_add", "Leave the profiles as they are."),
+            flag("no_git", "Start no git repository in the new folder."),
         ],
     ),
     make(
         Making::Check,
         "check",
-        "Looks for mistakes in a mod, such as a hilt without a blade, a texture that no file has, or a model number that another mod uses. ok is false when the game would not load the mod, and error then says why. warnings lists everything else that is wrong, with the file and the line where kjk knows them. sim_impact says whether saved games and co-op depend on the mod.",
+        "Looks for mistakes in a mod, such as a hilt without a blade, a texture that no file has, or a model number that another mod uses. ok is false when the game would not load the mod, and error then says why. warnings lists everything else that is wrong, with the file and the line where kjk knows them. notes says what is missing before the player shares the mod with everybody, such as the name of the author, and a mod with notes is a good mod. sim_impact says whether saved games and co-op depend on the mod.",
         &[OWN],
     ),
     make(
@@ -1752,12 +1762,12 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Pack,
         "pack",
-        "Packs a mod into one .kjkmod file, which other players can add.",
+        "Makes one .kjkmod file from a mod. Use this only when the player asks for such a file, because the folder of the mod and a .zip file of it can be shared and installed as they are.",
         &[
             OWN,
             maybe(
                 "out",
-                "The absolute path of the new file, in the Downloads folder or in My mods. Its name must end in .kjkmod. The default is <id>-<version>.kjkmod beside the mod's folder.",
+                "The absolute path of the new file, in the Downloads folder or in My mods. Its name must end in .kjkmod. The default is dist/<id>-<version>.kjkmod in the mod's folder, and the folder dist is not part of the mod.",
             ),
         ],
     ),

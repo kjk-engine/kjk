@@ -1,6 +1,7 @@
 //! The templates of `kjk mod new`. Each template makes a small mod that works
 //! at once. Its files are in `templates/mod/`, and kjk makes the pictures, the
-//! tune and the code module itself (`mod_template_art`).
+//! tune and the code module itself (`mod_template_art`). The files that every
+//! mod has, such as `README.md`, come from [`mod_manager::mod_folder`].
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use serde::Serialize;
 use vfs::Game;
 
 use mod_manager::fsio::WriteFolder;
+use mod_manager::mod_folder::{self, About, Repository};
 pub use mod_manager::projects::TEMPLATE_FILE;
 
 use crate::mod_template_art as art;
@@ -19,6 +21,13 @@ use crate::model_numbers::{self, Taken};
 /// The longest short name of a mod. The game's names have at most 16
 /// characters, and the templates add up to six.
 const SHORT_NAME: usize = 10;
+
+/// The version of a new mod.
+const FIRST_VERSION: &str = "0.1.0";
+
+/// The file of a new mod with the lesson about its template. It is a reference
+/// for the maker, and it is not part of the mod ([`vfs::not_part_of_mod`]).
+pub const LESSON_FILE: &str = "TEMPLATE.md";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum ModTemplate {
@@ -146,9 +155,9 @@ enum Content {
 
 use Content::{Made, Text};
 
-/// A file of a template: its path, which can have places to fill in too, and
-/// its content.
-type File = (&'static str, Content);
+/// A file of a template: its path, what it does, and its content. The path and
+/// the text can have places to fill in too.
+type File = (&'static str, &'static str, Content);
 
 /// Which number a template needs.
 #[derive(Clone, Copy)]
@@ -180,16 +189,32 @@ impl Number {
     }
 }
 
-/// What a template makes.
+/// What a template makes. Its texts can have places to fill in.
 struct Spec {
-    /// What the mod does, for `mod.toml`. It is empty for the older templates,
-    /// which have a `mod.toml` of their own.
-    description: String,
+    /// What the mod does, for `mod.toml` and `README.md`.
+    description: &'static str,
     /// The lines of `mod.toml` from `[capabilities]` on.
     capabilities: &'static str,
+    engine_api: &'static str,
     number: Option<Number>,
+    /// What a person who changes the mod has to know about its files, in one
+    /// sentence for `README.md`.
+    more: &'static str,
+    /// The options with which `kjk mod try` shows the mod.
+    try_with: &'static str,
     files: Vec<File>,
 }
+
+/// What most templates have in common.
+const PLAIN: Spec = Spec {
+    description: "",
+    capabilities: "",
+    engine_api: "0.1",
+    number: None,
+    more: "",
+    try_with: "",
+    files: Vec::new(),
+};
 
 macro_rules! text {
     ($path:literal) => {
@@ -197,35 +222,132 @@ macro_rules! text {
     };
 }
 
-/// The files of a mod with the weapon `weapon`.
-fn weapon_files(weapon: &Weapon, item: &'static str, readme: &'static str) -> Vec<File> {
-    let mut files = item_files(item, readme);
-    files.extend([
+/// The capabilities of a mod with an item or a character.
+const ITEM: &str = "records = true\nassets = true";
+
+/// The option of `kjk mod try` for a mod with an item, and the one for a mod
+/// with a character.
+const GIVE: &str = "--give {{BASE}}";
+const TALK: &str = "--talk {{BASE}} --picks 1";
+
+/// What the README of a mod with a script says about it.
+const SCRIPTS: &str = "kjk compiles the scripts, whose names end in `.nss`, when it loads the mod.";
+
+/// What the README of a mod with a picture of the game's own name says about it.
+const PICTURES: &str =
+    "A picture in `textures` replaces the picture of the game that has the same name.";
+
+/// The mod with the weapon `weapon`.
+fn weapon_spec(weapon: &Weapon) -> Spec {
+    let (description, item) = match weapon.template {
+        ModTemplate::Saber => (
+            "Adds a red {{WEAPON}} with a bonus of 1 to attack and damage and 2 points of extra energy damage. {{FOUND}}",
+            text!("saber/item.rec.toml"),
+        ),
+        _ => (
+            "Adds a {{WEAPON}} with a bonus of 1 to attack and damage. {{FOUND}}",
+            text!("item/item.rec.toml"),
+        ),
+    };
+    let mut files = vec![
         (
             "models/{{CLASS}}_{{NUMBER3}}.kjkmdl.toml",
+            "The model of the {{WEAPON}}, described with shapes.",
             Text(weapon.model),
         ),
-        ("textures/i{{CLASS}}_{{NUMBER3}}.png", Made(weapon.icon)),
-        ("textures/{{BASE}}_metal.png", Made(art::metal)),
-        ("textures/{{BASE}}_grip.png", Made(art::grip)),
-    ]);
-    files
+        (
+            "textures/{{BASE}}_metal.png",
+            "The metal on the model.",
+            Made(art::metal as fn() -> Vec<u8>),
+        ),
+        (
+            "textures/{{BASE}}_grip.png",
+            "The grip on the model.",
+            Made(art::grip),
+        ),
+        (
+            "textures/i{{CLASS}}_{{NUMBER3}}.png",
+            "The icon in the inventory.",
+            Made(weapon.icon),
+        ),
+    ];
+    files.extend(item_files(item));
+    Spec {
+        description,
+        capabilities: ITEM,
+        number: Some(Number::Model(weapon.class)),
+        more: "The game finds the model and the icon by the number {{NUMBER}}, which is `ModelVariation` in `records/item.rec.toml`.",
+        try_with: GIVE,
+        files,
+        ..PLAIN
+    }
 }
 
 /// The files of a mod with an item: the item, and where a player finds it.
-fn item_files(item: &'static str, readme: &'static str) -> Vec<File> {
-    vec![
-        ("README.md", Text(readme)),
-        ("records/item.rec.toml", Text(item)),
+fn item_files(item: Content) -> [File; 3] {
+    const PLACE: &str = "Where a player finds the item.";
+    [
+        (
+            "records/item.rec.toml",
+            "The item: its name, its description, its price and its bonuses.",
+            item,
+        ),
         (
             "{{K1}}records/place.rec.toml",
+            PLACE,
             text!("shared/place.k1.rec.toml"),
         ),
         (
             "{{TSL}}records/place.rec.toml",
+            PLACE,
             text!("shared/place.tsl.rec.toml"),
         ),
     ]
+}
+
+/// The files of a mod with a character: the character and the conversation
+/// `lines`, and then the files `more`.
+fn character_files(lines: Content, more: impl IntoIterator<Item = File>) -> Vec<File> {
+    let mut files = vec![
+        (
+            "records/character.rec.toml",
+            "The character: his name, his looks and the place where he stands.",
+            text!("shared/character.rec.toml"),
+        ),
+        (
+            "records/conversation.rec.toml",
+            "Everything that he and the player can say.",
+            lines,
+        ),
+    ];
+    files.extend(more);
+    files
+}
+
+/// The lesson about each template, or about one of its kinds, with its name for
+/// `kjk mod guide templates`. The three oldest templates have one lesson.
+pub fn lessons() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let kinds = [None, Some(TemplateKind::Merchant)];
+    let every = ModTemplate::all().iter().flat_map(move |template| {
+        let own = kinds.into_iter().filter(|kind| {
+            let kinds = template.kinds();
+            kind.is_none_or(|kind| kinds.contains(&kind))
+        });
+        own.map(|kind| (template.lesson_name(kind), template.lesson(kind)))
+    });
+    every
+}
+
+/// `lesson` as `kjk mod guide templates` prints it. `reference` adds the text
+/// that says what the file [`LESSON_FILE`] of a mod is.
+pub fn lesson_text(lesson: &str, reference: bool) -> String {
+    let (title, rest) = lesson.split_once('\n').unwrap_or((lesson, ""));
+    let mut text = format!("{title}\n\n");
+    if reference {
+        text.push_str(include_str!("../templates/mod/shared/reference.md"));
+        text.push('\n');
+    }
+    text + include_str!("../templates/mod/shared/examples.md") + rest
 }
 
 impl ModTemplate {
@@ -262,14 +384,54 @@ impl ModTemplate {
         game != Game::JediAcademy || matches!(self, ModTemplate::Rules | ModTemplate::Tier1Rules)
     }
 
-    /// Whether this is one of the older templates, whose files are always the
-    /// same.
+    /// Whether this is one of the older templates, whose files have no name that
+    /// another mod can have too.
     fn is_old(self) -> bool {
         use ModTemplate as T;
         matches!(
             self,
             T::Tier1Rules | T::Tier1Records | T::Tier1Hybrid | T::Studio
         )
+    }
+
+    /// The name of the lesson about a mod of the kind `kind`, for
+    /// `kjk mod guide templates`.
+    pub fn lesson_name(self, kind: Option<TemplateKind>) -> &'static str {
+        match kind {
+            Some(kind @ TemplateKind::Merchant) => kind.as_str(),
+            _ => self.as_str(),
+        }
+    }
+
+    /// The lesson about the template, or about its kind `kind`.
+    fn lesson(self, kind: Option<TemplateKind>) -> &'static str {
+        macro_rules! lesson {
+            ($folder:literal) => {
+                include_str!(concat!("../templates/mod/", $folder, "/TEMPLATE.md"))
+            };
+        }
+        match self {
+            ModTemplate::Item => lesson!("item"),
+            ModTemplate::Saber => lesson!("saber"),
+            ModTemplate::Armor => lesson!("armor"),
+            ModTemplate::Look => lesson!("look"),
+            ModTemplate::Texture => lesson!("texture"),
+            ModTemplate::Rules => lesson!("rules"),
+            ModTemplate::Records => lesson!("records"),
+            ModTemplate::Conversation if kind == Some(TemplateKind::Merchant) => {
+                lesson!("merchant")
+            }
+            ModTemplate::Conversation => lesson!("conversation"),
+            ModTemplate::Quest => lesson!("quest"),
+            ModTemplate::Area => lesson!("area"),
+            ModTemplate::Code => lesson!("code"),
+            ModTemplate::Music => lesson!("music"),
+            ModTemplate::Ui => lesson!("ui"),
+            ModTemplate::Tier1Rules | ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid => {
+                lesson!("tier1")
+            }
+            ModTemplate::Studio => lesson!("studio"),
+        }
     }
 
     /// Every mod that `kjk mod new` can make: each template, and each kind of
@@ -313,241 +475,342 @@ impl ModTemplate {
     }
 
     fn spec(self, wish: &Wish) -> Spec {
-        const ITEM: &str = "records = true\nassets = true";
-        let spec = |description: &str, capabilities, number, files| Spec {
-            description: description.into(),
-            capabilities,
-            number,
-            files,
-        };
         if let Some(weapon) = wish.weapon {
-            let (item, readme) = match self {
-                ModTemplate::Saber => (
-                    include_str!("../templates/mod/saber/item.rec.toml"),
-                    include_str!("../templates/mod/saber/README.md"),
-                ),
-                _ => (
-                    include_str!("../templates/mod/item/item.rec.toml"),
-                    include_str!("../templates/mod/item/README.md"),
-                ),
-            };
-            let adds = format!("Adds a {}.", weapon.name);
-            let number = Some(Number::Model(weapon.class));
-            return spec(&adds, ITEM, number, weapon_files(weapon, item, readme));
+            return weapon_spec(weapon);
         }
-        // An older template, which has its own `mod.toml`.
-        let old = |files| spec("", "", None, files);
+        let hybrid = self == ModTemplate::Tier1Hybrid;
         match self {
             ModTemplate::Item | ModTemplate::Saber => {
                 unreachable!("a template with weapons makes one of them")
             }
             ModTemplate::Armor => {
-                let mut files = item_files(
-                    include_str!("../templates/mod/armor/item.rec.toml"),
-                    include_str!("../templates/mod/armor/README.md"),
-                );
-                files.extend([
+                let mut files = vec![
                     (
                         "textures/pfbi{{NUMBER}}.png",
+                        "What the robe looks like on a woman.",
                         Made(art::cloth as fn() -> Vec<u8>),
                     ),
-                    ("textures/pmbi{{NUMBER}}.png", Made(art::cloth)),
-                    ("textures/ia_jedirobe_{{NUMBER3}}.png", Made(art::robe_icon)),
-                ]);
-                spec("Adds a robe.", ITEM, Some(Number::Robe), files)
+                    (
+                        "textures/pmbi{{NUMBER}}.png",
+                        "What the robe looks like on a man.",
+                        Made(art::cloth),
+                    ),
+                    (
+                        "textures/ia_jedirobe_{{NUMBER3}}.png",
+                        "The icon in the inventory.",
+                        Made(art::robe_icon),
+                    ),
+                ];
+                files.extend(item_files(text!("armor/item.rec.toml")));
+                Spec {
+                    description: "Adds a robe of plain cloth with a bonus of 1 to defense. {{FOUND}}",
+                    capabilities: ITEM,
+                    number: Some(Number::Robe),
+                    more: "The game finds the pictures by the number {{NUMBER}}, which is `TextureVar` in `records/item.rec.toml`.",
+                    try_with: GIVE,
+                    files,
+                    ..PLAIN
+                }
             }
-            ModTemplate::Look => spec(
-                "Changes the look of HK-47.",
-                "assets = true",
-                None,
-                vec![
-                    ("README.md", text!("look/README.md")),
-                    ("textures/p_hk47_01.png", Made(art::droid_paint)),
-                ],
-            ),
-            ModTemplate::Texture => spec(
-                "Changes the look of footlockers.",
-                "assets = true",
-                None,
-                vec![
-                    ("README.md", text!("texture/README.md")),
-                    ("textures/plc_footlker.png", Made(art::crate_paint)),
+            ModTemplate::Look => Spec {
+                description: "Changes the paint of HK-47 to plain metal.",
+                capabilities: "assets = true",
+                more: PICTURES,
+                files: vec![(
+                    "textures/p_hk47_01.png",
+                    "The paint of HK-47.",
+                    Made(art::droid_paint),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::Texture => Spec {
+                description: "Changes the paint of every footlocker to painted metal.",
+                capabilities: "assets = true",
+                more: PICTURES,
+                files: vec![
+                    (
+                        "textures/plc_footlker.png",
+                        "The paint of the footlockers.",
+                        Made(art::crate_paint),
+                    ),
                     (
                         "textures/plc_footlker.txi",
+                        "The settings of the picture, which make it shine.",
                         text!("texture/plc_footlker.txi"),
                     ),
                 ],
-            ),
-            ModTemplate::Rules => spec(
-                "Makes the player run faster and Force points come back sooner.",
-                match wish.game {
+                ..PLAIN
+            },
+            ModTemplate::Rules => Spec {
+                description: match wish.game {
+                    Game::JediAcademy => {
+                        "Characters run 20% faster, and Force points come back in 10 seconds instead of 15."
+                    }
+                    _ => {
+                        "The player's character runs 20% faster, and Force points come back in 10 seconds instead of 15."
+                    }
+                },
+                capabilities: match wish.game {
                     Game::JediAcademy => "rules = true",
                     _ => "rules = true\nrecords = true",
                 },
-                None,
-                vec![
-                    ("README.md", text!("rules/README.md")),
-                    ("rules/balance.toml", text!("rules/balance.toml")),
+                more: "Every number that these files do not name keeps its normal value.",
+                files: vec![
                     (
-                        "{{K1}}records/speed.rec.toml",
+                        "rules/balance.toml",
+                        "The numbers of kjk's rules that the mod changes.",
+                        text!("rules/balance.toml"),
+                    ),
+                    (
+                        "{{KOTOR}}records/speed.rec.toml",
+                        "The running speed of the player's character.",
                         text!("rules/speed.rec.toml"),
                     ),
-                    (
-                        "{{TSL}}records/speed.rec.toml",
-                        text!("rules/speed.rec.toml"),
-                    ),
                 ],
-            ),
-            ModTemplate::Records => spec(
-                "Adds a dark side Force power.",
-                "records = true\npowers = true",
-                None,
-                vec![
-                    ("README.md", text!("records/README.md")),
-                    ("records/power.rec.toml", text!("records/power.rec.toml")),
-                    ("powers/power.toml", text!("records/power.toml")),
-                    ("text/strings.toml", text!("records/strings.toml")),
-                ],
-            ),
-            ModTemplate::Conversation if wish.kind == Some(TemplateKind::Merchant) => spec(
-                "Adds a merchant with a shop.",
-                ITEM,
-                None,
-                vec![
-                    ("README.md", text!("merchant/README.md")),
+                ..PLAIN
+            },
+            ModTemplate::Records => Spec {
+                description: "Adds a dark side Force power that strikes one enemy with lightning. It uses 10 Force points, and a character can pick it at level-up.",
+                capabilities: "records = true\npowers = true",
+                try_with: "--power {{LABEL}}",
+                files: vec![
                     (
-                        "records/character.rec.toml",
-                        text!("shared/character.rec.toml"),
+                        "records/power.rec.toml",
+                        "The power's row in the game's table of powers.",
+                        text!("records/power.rec.toml"),
                     ),
                     (
-                        "records/conversation.rec.toml",
-                        text!("merchant/conversation.rec.toml"),
-                    ),
-                    ("records/shop.rec.toml", text!("merchant/shop.rec.toml")),
-                    ("override/{{BASE}}_shop.nss", text!("merchant/shop.nss")),
-                ],
-            ),
-            ModTemplate::Conversation => spec(
-                "Adds a character with a conversation.",
-                ITEM,
-                None,
-                vec![
-                    ("README.md", text!("conversation/README.md")),
-                    (
-                        "records/character.rec.toml",
-                        text!("shared/character.rec.toml"),
+                        "powers/power.toml",
+                        "How kjk casts the power.",
+                        text!("records/power.toml"),
                     ),
                     (
-                        "records/conversation.rec.toml",
-                        text!("conversation/conversation.rec.toml"),
+                        "text/strings.toml",
+                        "The power's name and description.",
+                        text!("records/strings.toml"),
                     ),
-                    ("override/{{BASE}}_gift.nss", text!("conversation/gift.nss")),
-                    ("override/{{BASE}}_met.nss", text!("conversation/met.nss")),
                 ],
-            ),
-            ModTemplate::Quest => spec(
-                "Adds a small quest.",
-                ITEM,
-                None,
-                vec![
-                    ("README.md", text!("quest/README.md")),
+                ..PLAIN
+            },
+            ModTemplate::Conversation if wish.kind == Some(TemplateKind::Merchant) => Spec {
+                description: "Adds the merchant Daro Venn, who sells medpacs and buys what the player sells. He stands {{PLACE}}.",
+                capabilities: ITEM,
+                more: SCRIPTS,
+                try_with: TALK,
+                files: character_files(
+                    text!("merchant/conversation.rec.toml"),
+                    [
+                        (
+                            "records/shop.rec.toml",
+                            "The shop: its goods and its prices.",
+                            text!("merchant/shop.rec.toml"),
+                        ),
+                        (
+                            "override/{{BASE}}_shop.nss",
+                            "A script that opens the shop.",
+                            text!("merchant/shop.nss"),
+                        ),
+                    ],
+                ),
+                ..PLAIN
+            },
+            ModTemplate::Conversation => Spec {
+                description: "Adds the character Daro Venn, who offers the player 100 credits. He stands {{PLACE}}.",
+                capabilities: ITEM,
+                more: SCRIPTS,
+                try_with: TALK,
+                files: character_files(
+                    text!("conversation/conversation.rec.toml"),
+                    [
+                        (
+                            "override/{{BASE}}_gift.nss",
+                            "A script that adds 100 credits to the player's credits.",
+                            text!("conversation/gift.nss"),
+                        ),
+                        (
+                            "override/{{BASE}}_met.nss",
+                            "A script that decides which line comes first.",
+                            text!("conversation/met.nss"),
+                        ),
+                    ],
+                ),
+                ..PLAIN
+            },
+            ModTemplate::Quest => Spec {
+                description: "Adds a quest. Daro Venn asks the player for a medpac, and the reward is 200 credits and 100 experience points. He stands {{PLACE}}.",
+                capabilities: ITEM,
+                more: SCRIPTS,
+                try_with: TALK,
+                files: character_files(
+                    text!("quest/conversation.rec.toml"),
+                    [
+                        (
+                            "records/quests.rec.toml",
+                            "The quest's name and its entries in the journal.",
+                            text!("quest/quests.rec.toml"),
+                        ),
+                        (
+                            "override/{{BASE}}_wait.nss",
+                            "A script that decides whether the quest runs.",
+                            text!("quest/wait.nss"),
+                        ),
+                        (
+                            "override/{{BASE}}_has.nss",
+                            "A script that decides whether the player has a medpac.",
+                            text!("quest/has.nss"),
+                        ),
+                        (
+                            "override/{{BASE}}_pay.nss",
+                            "A script that takes the medpac and rewards the player.",
+                            text!("quest/pay.nss"),
+                        ),
+                        (
+                            "override/{{BASE}}_done.nss",
+                            "A script that decides whether the quest is finished.",
+                            text!("quest/done.nss"),
+                        ),
+                    ],
+                ),
+                ..PLAIN
+            },
+            ModTemplate::Area => Spec {
+                description: "Adds a closed footlocker {{PLACE}}. It is only for show, and nobody can open it.",
+                capabilities: "areas = true",
+                engine_api: record::LEVEL_DATA_ENGINE_API,
+                files: vec![(
+                    "areas/{{MODULE}}.toml",
+                    "What the mod adds to the area.",
+                    text!("area/area.toml"),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::Code => Spec {
+                description: "Lightsabers deal 10% more damage.",
+                capabilities: "wasm = true\n\n[wasm]\nmodule = \"mod.wasm\"\n\n# The functions of the module that kjk calls, each with its place in the order\n# of the mods.\n[wasm.hooks]\nkjk_on_damage = 0",
+                more: "The game runs `mod.wasm`, which is the code of the folder `wasm` after a build. So the mod works on a computer without Rust.",
+                files: vec![
                     (
-                        "records/character.rec.toml",
-                        text!("shared/character.rec.toml"),
+                        "wasm/src/lib.rs",
+                        "The code of the mod, in Rust.",
+                        text!("code/lib.rs"),
                     ),
                     (
-                        "records/conversation.rec.toml",
-                        text!("quest/conversation.rec.toml"),
+                        "wasm/Cargo.toml",
+                        "The name and the settings of the Rust code.",
+                        text!("code/Cargo.toml.txt"),
                     ),
-                    ("records/quests.rec.toml", text!("quest/quests.rec.toml")),
-                    ("override/{{BASE}}_done.nss", text!("quest/done.nss")),
-                    ("override/{{BASE}}_wait.nss", text!("quest/wait.nss")),
-                    ("override/{{BASE}}_has.nss", text!("quest/has.nss")),
-                    ("override/{{BASE}}_pay.nss", text!("quest/pay.nss")),
-                ],
-            ),
-            ModTemplate::Area => spec(
-                "Changes an area.",
-                "areas = true",
-                None,
-                vec![
-                    ("README.md", text!("area/README.md")),
-                    ("areas/{{MODULE}}.toml", text!("area/area.toml")),
-                ],
-            ),
-            ModTemplate::Code => spec(
-                "Makes lightsabers deal 10% more damage.",
-                "wasm = true\n\n[wasm]\nmodule = \"mod.wasm\"\n\n# The functions of the module that kjk calls, each with its place in the order\n# of the mods.\n[wasm.hooks]\nkjk_on_damage = 0",
-                None,
-                vec![
-                    ("README.md", text!("code/README.md")),
-                    ("mod.wasm", Made(art::code_module)),
-                    ("wasm/Cargo.toml", text!("code/Cargo.toml.txt")),
-                    ("wasm/.cargo/config.toml", text!("code/config.toml")),
-                    ("wasm/src/lib.rs", text!("code/lib.rs")),
-                ],
-            ),
-            ModTemplate::Music => spec(
-                "Changes the music of the main menu.",
-                "assets = true",
-                None,
-                vec![
-                    ("README.md", text!("music/README.md")),
                     (
-                        "{{K1}}streammusic/mus_theme_cult.wav",
-                        Made(art::tune as fn() -> Vec<u8>),
+                        "wasm/.cargo/config.toml",
+                        "How Rust builds the code for kjk.",
+                        text!("code/config.toml"),
                     ),
-                    ("{{TSL}}streammusic/mus_sion.wav", Made(art::tune)),
+                    (
+                        "mod.wasm",
+                        "The built code, which the game runs.",
+                        Made(art::code_module),
+                    ),
                 ],
-            ),
-            ModTemplate::Ui => spec(
-                "Changes the colours of the menus.",
-                "ui = true",
-                None,
-                vec![
-                    ("README.md", text!("ui/README.md")),
-                    ("ui/tokens.json", text!("ui/tokens.json")),
-                ],
-            ),
-            ModTemplate::Tier1Rules => old(vec![
-                ("mod.toml", text!("tier1-rules/mod.toml")),
-                (
+                ..PLAIN
+            },
+            ModTemplate::Music => {
+                const MENU: &str = "The music of the main menu.";
+                Spec {
+                    description: "Replaces the music of the main menu with a short tune.",
+                    capabilities: "assets = true",
+                    more: "A file in `streammusic` replaces the track of the game that has the same name.",
+                    files: vec![
+                        (
+                            "{{K1}}streammusic/mus_theme_cult.wav",
+                            MENU,
+                            Made(art::tune as fn() -> Vec<u8>),
+                        ),
+                        ("{{TSL}}streammusic/mus_sion.wav", MENU, Made(art::tune)),
+                    ],
+                    ..PLAIN
+                }
+            }
+            ModTemplate::Ui => Spec {
+                description: "Changes the colours of the menus to amber.",
+                capabilities: "ui = true",
+                files: vec![(
+                    "ui/tokens.json",
+                    "The colours of the menus.",
+                    text!("ui/tokens.json"),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::Tier1Rules => Spec {
+                description: "Force points come back in 10 seconds instead of 15, and the attacks of a combat round deal half of their normal damage.",
+                capabilities: "rules = true",
+                more: "Every number that the file does not name keeps its normal value.",
+                files: vec![(
                     "rules/balance.toml",
+                    "The numbers of kjk's rules that the mod changes.",
                     text!("tier1-rules/rules/balance.toml"),
-                ),
-                ("README.md", text!("tier1-rules/README.md")),
-            ]),
-            ModTemplate::Tier1Records => old(vec![
-                ("mod.toml", text!("tier1-records/mod.toml")),
-                (
-                    "records/spells.rec.toml",
-                    text!("tier1-records/records/spells.rec.toml"),
-                ),
-                (
-                    "text/strings.toml",
-                    text!("tier1-records/text/strings.toml"),
-                ),
-                ("README.md", text!("tier1-records/README.md")),
-            ]),
-            ModTemplate::Tier1Hybrid => old(vec![
-                ("mod.toml", text!("tier1-hybrid/mod.toml")),
-                (
-                    "rules/balance.toml",
-                    text!("tier1-hybrid/rules/balance.toml"),
-                ),
-                (
-                    "records/spells.rec.toml",
-                    text!("tier1-hybrid/records/spells.rec.toml"),
-                ),
-                ("text/strings.toml", text!("tier1-hybrid/text/strings.toml")),
-                ("README.md", text!("tier1-hybrid/README.md")),
-            ]),
-            ModTemplate::Studio => old(vec![
-                ("mod.toml", text!("studio/mod.toml")),
-                ("areas/example.toml", text!("studio/areas/example.toml")),
-                ("lighting/kinds.toml", text!("studio/lighting/kinds.toml")),
-                ("README.md", text!("studio/README.md")),
-            ]),
+                )],
+                ..PLAIN
+            },
+            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid => {
+                let mut files = vec![
+                    (
+                        "records/spells.rec.toml",
+                        "The new rows in the game's tables.",
+                        match hybrid {
+                            true => text!("tier1-hybrid/records/spells.rec.toml"),
+                            false => text!("tier1-records/records/spells.rec.toml"),
+                        },
+                    ),
+                    (
+                        "text/strings.toml",
+                        "The texts of the mod.",
+                        match hybrid {
+                            true => text!("tier1-hybrid/text/strings.toml"),
+                            false => text!("tier1-records/text/strings.toml"),
+                        },
+                    ),
+                ];
+                if hybrid {
+                    files.push((
+                        "rules/balance.toml",
+                        "A number of the mod's own.",
+                        text!("tier1-hybrid/rules/balance.toml"),
+                    ));
+                }
+                Spec {
+                    description: match hybrid {
+                        true => {
+                            "Adds the Force power Force Spark, which uses 20 Force points, and a number of the mod's own for its damage."
+                        }
+                        false => {
+                            "Adds the Force power Force Spark, which uses 15 Force points, and the feat Spark Adept."
+                        }
+                    },
+                    capabilities: match hybrid {
+                        true => "rules = true\nrecords = true",
+                        false => "records = true",
+                    },
+                    files,
+                    ..PLAIN
+                }
+            }
+            ModTemplate::Studio => Spec {
+                description: "A mod for areas and lights. It changes nothing in the game yet.",
+                capabilities: "areas = true\nlighting = true",
+                engine_api: record::LEVEL_DATA_ENGINE_API,
+                files: vec![
+                    (
+                        "areas/{{MODULE}}.toml",
+                        "What the mod adds to one area.",
+                        text!("studio/areas/example.toml"),
+                    ),
+                    (
+                        "lighting/kinds.toml",
+                        "The kinds of lamps and their light.",
+                        text!("studio/lighting/kinds.toml"),
+                    ),
+                ],
+                ..PLAIN
+            },
         }
     }
 }
@@ -565,11 +828,12 @@ pub struct NewMod<'a> {
     pub id: Option<&'a str>,
     /// The name that players see. Without one it is the ID.
     pub name: Option<&'a str>,
-    /// Who makes the mod.
-    pub author: &'a str,
-    /// Whether the folder lies in My mods, where `kjk mod` commands find the
-    /// mod by its ID.
-    pub in_my_mods: bool,
+    /// The name of the maker that other players see. Without one, the list of
+    /// the makers in `mod.toml` is empty, and the maker writes the name there.
+    pub author: Option<&'a str>,
+    /// Whether kjk starts a git repository in the folder, unless the folder is
+    /// in one already.
+    pub git: bool,
 }
 
 /// A mod that [`make`] made.
@@ -584,15 +848,28 @@ pub struct NewlyMade {
     pub kind: Option<&'static str>,
     pub path: PathBuf,
     pub files: Vec<String>,
+    /// What kjk did about a git repository for the mod.
+    pub git: Repository,
     /// The template of the item that the mod adds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
     /// The number of the item's model or pictures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_number: Option<u16>,
+    /// The name of the lesson about the template.
+    #[serde(skip)]
+    pub lesson: &'static str,
 }
 
 impl NewlyMade {
+    /// What the maker of the mod should know about the folder.
+    pub fn hint(&self) -> String {
+        let (git, lesson) = (self.git.said(), self.lesson);
+        format!(
+            "{git} README.md is the page of the mod for other people. {LESSON_FILE} explains the template, and `kjk mod guide templates {lesson}` prints the same text."
+        )
+    }
+
     pub fn said(&self) -> String {
         let count = self.files.len();
         format!(
@@ -649,25 +926,29 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
         id: &id,
         name,
         game,
-        author: new.author,
-        named: new.in_my_mods.then_some(id.as_str()),
+        author: new.author.map(str::trim).filter(|name| !name.is_empty()),
         taken: &taken,
     })?;
     let note = format!("template = \"{}\"\n", template.as_str()).into_bytes();
+    let lesson = lesson_text(template.lesson(kind), true).into_bytes();
+    let beside = [
+        (LESSON_FILE.to_string(), lesson),
+        (TEMPLATE_FILE.to_string(), note),
+    ];
+    let failed = |rel: &str, why| format!("writing {}: {why}", dir.join(rel).display());
     let written = WriteFolder::at(dir)
-        .map_err(|why| (String::new(), why))
+        .map_err(|why| failed("", why))
         .and_then(|folder| {
-            (scaffold.files.iter())
-                .chain([&(TEMPLATE_FILE.to_string(), note)])
-                .try_for_each(|(rel, bytes)| {
-                    folder.write(rel, bytes).map_err(|why| (rel.clone(), why))
-                })
+            for (rel, bytes) in scaffold.files.iter().chain(&beside) {
+                folder.write(rel, bytes).map_err(|why| failed(rel, why))?;
+            }
+            mod_folder::complete(&folder, &scaffold.about, new.git).map_err(|why| why.to_string())
         });
-    if let Err((rel, why)) = written {
+    let completed = written.inspect_err(|_| {
         // A mod with half of its files helps nobody.
         clear(dir, was_there);
-        return Err(format!("writing {}: {why}", dir.join(rel).display()));
-    }
+    })?;
+    let own = scaffold.files.into_iter().map(|(rel, _)| rel);
     Ok(NewlyMade {
         name: name.to_string(),
         id,
@@ -675,9 +956,14 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
         template: template.as_str(),
         kind: kind.map(TemplateKind::as_str),
         path: dir.to_path_buf(),
-        files: scaffold.files.into_iter().map(|(rel, _)| rel).collect(),
+        files: (completed.added.into_iter())
+            .chain(own)
+            .chain([LESSON_FILE.to_string()])
+            .collect(),
+        git: completed.repository,
         item: scaffold.item,
         model_number: scaffold.number,
+        lesson: template.lesson_name(kind),
     })
 }
 
@@ -719,18 +1005,16 @@ struct Wish<'a> {
     id: &'a str,
     name: &'a str,
     game: Game,
-    author: &'a str,
-    /// How the commands in the README name the mod: its ID when it lies in My
-    /// mods, or `None` when they run in the mod's folder.
-    named: Option<&'a str>,
+    author: Option<&'a str>,
     /// The names that the game and the other mods use.
     taken: &'a Taken,
 }
 
-/// The files of a new mod.
+/// The files of a new mod, and what its `README.md` says about it.
 struct Scaffold {
     /// Each file's path in the mod and its content.
     files: Vec<(String, Vec<u8>)>,
+    about: About,
     item: Option<String>,
     number: Option<u16>,
 }
@@ -740,6 +1024,7 @@ struct Scaffold {
 struct Place {
     module: &'static str,
     area: &'static str,
+    /// Where it is, as a part of a sentence.
     name: &'static str,
     at: [&'static str; 3],
     /// The direction of the player.
@@ -755,7 +1040,7 @@ fn place(game: Game) -> Place {
         Game::Kotor2 => Place {
             module: "201tel",
             area: "201tel",
-            name: "Citadel Station, Dock Module 126, near the entrance",
+            name: "near the entrance of Dock Module 126 on Citadel Station",
             at: ["-12.18", "9.45", "13.137"],
             facing: ["-0.556", "0.831"],
             lamp: "15.6",
@@ -763,11 +1048,24 @@ fn place(game: Game) -> Place {
         _ => Place {
             module: "tar_m02aa",
             area: "m02aa",
-            name: "Taris, South Apartments, near the entrance",
+            name: "near the entrance of the South Apartments on Taris",
             at: ["93.72", "130.97", "0.0"],
             facing: ["-0.707", "0.707"],
             lamp: "2.5",
         },
+    }
+}
+
+/// Where a player finds the item of a new mod. The records in
+/// `shared/place.<game>.rec.toml` put it there.
+fn found(game: Game) -> &'static str {
+    match game {
+        Game::Kotor2 => {
+            "A player finds it in a container on Peragus and in shops on Citadel Station, Nar Shaddaa, Onderon and Dantooine."
+        }
+        _ => {
+            "A player finds it in a footlocker on the Endar Spire and in shops on Taris, Dantooine, Tatooine, Kashyyyk and Yavin Station."
+        }
     }
 }
 
@@ -782,28 +1080,46 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
             Some(free.ok_or("every number for the item's model is taken")?)
         }
     };
-    let fill = Fill::of(wish, &spec, number);
-    let mut files = Vec::new();
-    if !spec.description.is_empty() {
-        let manifest = include_str!("../templates/mod/shared/mod.toml");
-        files.push(("mod.toml".to_string(), fill.text("mod.toml", manifest)));
-    }
-    for (path, content) in &spec.files {
-        let Some(path) = fill.line(path, false) else {
+    let mut fill = Fill::of(wish, &spec, number);
+    let filled = |fill: &Fill, text: &str| fill.line(text).unwrap_or_default();
+    let description = filled(&fill, spec.description);
+    fill.values.push(("DESCRIPTION", description.clone()));
+    let mut files = vec![(
+        "mod.toml".to_string(),
+        fill.text(include_str!("../templates/mod/shared/mod.toml")),
+    )];
+    let mut listed = Vec::new();
+    for (path, what, content) in &spec.files {
+        let Some(path) = fill.line(path) else {
             continue;
         };
-        let mut bytes = match content {
-            Text(text) => fill.text(&path, text),
+        let bytes = match content {
+            Text(text) => fill.text(text),
             Made(make) => make(),
         };
-        if path == "README.md" && !spec.description.is_empty() {
-            let end = include_str!("../templates/mod/shared/README-end.md");
-            bytes.extend(fill.text(&path, end));
-        }
+        listed.push((path.clone(), filled(&fill, what)));
         files.push((path, bytes));
     }
+    let template = wish.template.as_str();
+    let kind = (wish.kind).map(|kind| format!(" with the kind `{}`", kind.as_str()));
+    let made = format!(
+        "The mod started from the template `{template}` of kjk{}. {}",
+        kind.unwrap_or_default(),
+        filled(&fill, spec.more)
+    );
+    let about = About {
+        name: wish.name.to_string(),
+        description,
+        game: wish.game,
+        version: FIRST_VERSION.to_string(),
+        made: made.trim_end().to_string(),
+        files: listed,
+        try_with: filled(&fill, spec.try_with),
+        first: "The first version.",
+    };
     Ok(Scaffold {
         files,
+        about,
         item: number.map(|_| fill.short.clone()),
         number,
     })
@@ -822,31 +1138,15 @@ impl Fill {
         let Wish { id, game, .. } = *wish;
         let short = short_name(id, wish.taken);
         let place = place(game);
-        let here = wish.named.unwrap_or(".");
-        let wherein = if wish.named.is_some() {
-            ""
-        } else {
-            " in the mod's folder"
-        };
-        let api = match wish.template {
-            ModTemplate::Area => record::LEVEL_DATA_ENGINE_API,
-            _ => "0.1",
-        };
         let mut values = vec![
             ("ID", id.to_string()),
-            ("NAME", wish.name.to_string()),
             ("NAME_TOML", quoted(wish.name)),
-            ("AUTHOR", wish.author.to_string()),
-            ("DESCRIPTION", spec.description.clone()),
+            ("AUTHORS", wish.author.map(quoted).unwrap_or_default()),
             ("CAPABILITIES", spec.capabilities.to_string()),
-            ("ENGINE_API", api.to_string()),
+            ("ENGINE_API", spec.engine_api.to_string()),
+            ("VERSION", FIRST_VERSION.to_string()),
             ("GAME", game.key().to_string()),
-            (
-                "GAME_NAME",
-                mod_manager::issues::game_name(game).to_string(),
-            ),
-            ("HERE", here.to_string()),
-            ("WHERE", wherein.to_string()),
+            ("FOUND", found(game).to_string()),
             ("LABEL", short.to_ascii_uppercase()),
             ("CRATE", format!("mod_{short}")),
             ("ABI", mod_abi::wasm::ABI_VERSION.to_string()),
@@ -879,26 +1179,20 @@ impl Fill {
         }
     }
 
-    /// `text` with its places filled in, for the file `path`. The mod's name
-    /// and its author stand between quotes in a TOML file, so their own quotes
-    /// are escaped there.
-    fn text(&self, path: &str, text: &str) -> Vec<u8> {
-        let toml = path.ends_with(".toml");
-        let mut out = String::with_capacity(text.len());
-        for line in text.lines() {
-            if let Some(line) = self.line(line, toml) {
-                out.push_str(&line);
-                out.push('\n');
-            }
-        }
-        out.into_bytes()
+    /// `text` with its places filled in.
+    fn text(&self, text: &str) -> Vec<u8> {
+        let lines = text.lines().filter_map(|line| self.line(line));
+        lines
+            .fold(String::new(), |out, line| out + &line + "\n")
+            .into_bytes()
     }
 
     /// One line with its places filled in, or `None` for a line that starts
     /// with the mark of another game or of another kind of weapon.
-    fn line(&self, line: &str, toml: bool) -> Option<String> {
+    fn line(&self, line: &str) -> Option<String> {
         let kind = |kind| self.kind == Some(kind);
         let marks = [
+            ("{{KOTOR}}", self.game != Game::JediAcademy),
             ("{{K1}}", self.game == Game::Kotor1),
             ("{{TSL}}", self.game == Game::Kotor2),
             ("{{JA}}", self.game == Game::JediAcademy),
@@ -908,36 +1202,14 @@ impl Fill {
             ("{{DOUBLE}}", kind(TemplateKind::Double)),
             ("{{SHORT}}", kind(TemplateKind::Short)),
         ];
-        let mut rest = line;
-        for (mark, wanted) in marks {
-            if let Some(after) = line.strip_prefix(mark) {
-                if !wanted {
-                    return None;
-                }
-                rest = after;
-            }
-        }
-        let mut out = String::with_capacity(rest.len());
-        while let Some((before, after)) = rest.split_once("{{") {
-            out.push_str(before);
-            let filled = after.split_once("}}").and_then(|(key, after)| {
-                let (_, value) = self.values.iter().find(|(known, _)| *known == key)?;
-                let quote = toml && matches!(key, "NAME" | "AUTHOR");
-                Some((if quote { escaped(value) } else { value.clone() }, after))
-            });
-            match filled {
-                Some((value, after)) => {
-                    out.push_str(&value);
-                    rest = after;
-                }
-                None => {
-                    out.push_str("{{");
-                    rest = after;
-                }
-            }
-        }
-        out.push_str(rest);
-        Some(out)
+        let marked =
+            (marks.iter()).find_map(|(mark, wanted)| Some((line.strip_prefix(mark)?, *wanted)));
+        let (rest, wanted) = marked.unwrap_or((line, true));
+        let value = |place: &str| {
+            let mut values = self.values.iter();
+            values.find_map(|(known, value)| (*known == place).then(|| value.clone()))
+        };
+        wanted.then(|| mod_folder::filled(rest, value))
     }
 }
 

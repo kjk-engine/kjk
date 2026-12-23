@@ -93,7 +93,7 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/ebon-hawk-demo" \
   --cmds "wait 30f; dump play_dump; quit"
 ```
 
-3. **Check, pack, and verify** the `.kjkmod` release archive:
+3. **Check the mod.** The mod folder is finished after this. The other two commands show that the folder also makes a valid `.kjkmod` file, which a maker can share in place of the folder:
 
 ```bash
 ./target/release/kjk mod check "$MOD"

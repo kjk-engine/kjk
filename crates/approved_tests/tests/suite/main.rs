@@ -21,6 +21,7 @@ mod mod_manager_m4_coop;
 mod mod_manager_m5_content;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_find;
+mod mod_manager_m5_folders;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_guide;
 #[cfg(feature = "rig")]

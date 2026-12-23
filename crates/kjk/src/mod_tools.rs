@@ -49,9 +49,12 @@ struct NewArgs {
     kind: Option<String>,
     game: String,
     name: Option<String>,
+    author: Option<String>,
     profile: Option<String>,
     #[serde(default)]
     no_add: bool,
+    #[serde(default)]
+    no_git: bool,
     expect_rev: Option<u64>,
     #[serde(default)]
     dry_run: bool,
@@ -131,6 +134,8 @@ impl Maker for Tools {
                     game: args.game,
                     id: None,
                     name: args.name,
+                    author: args.author,
+                    git: !args.no_git,
                     add: !args.no_add,
                     profile: args.profile,
                     expect_rev: args.expect_rev,
