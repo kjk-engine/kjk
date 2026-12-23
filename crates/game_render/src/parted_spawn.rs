@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bevy::asset::Asset;
 use bevy::ecs::entity::{EntityNotSpawnedError, RemoteAllocator};
@@ -24,7 +24,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use kjk_game::active_scenes::{ActiveScenes, CellRenderState, RenderCell};
 use kjk_game::asset_shelf::{Group, Kept, Shelf};
 use kjk_game::dangly::{Dangly, SwaySlots};
-use kjk_game::hardware_budget::HardwareBudget;
+use kjk_game::hardware_budget::{HardwareBudget, Slice};
 use kjk_game::video_memory::{self, Pressure};
 use kjk_game::viewer::LoadedScene;
 use kjk_game::vram_pool::{AssetTexturePool, image_vram_bytes, mesh_vram_bytes};
@@ -257,15 +257,11 @@ impl Made {
     /// Puts parts into the world, up to the limits of `budget`. Without it, all
     /// of them. The images go first, because the materials need them.
     fn place(&mut self, world: &mut World, budget: Option<&HardwareBudget>) {
-        let started = Instant::now();
-        let (mut used, mut longest_part, mut bytes) = (Duration::ZERO, Duration::ZERO, 0);
+        let mut slice = Slice::new(budget.map_or(Duration::MAX, HardwareBudget::spawn_slice));
+        let most_bytes = budget.map_or(usize::MAX, |budget| budget.upload_budget_bytes_normal);
+        let mut bytes = 0;
         while let Some(next) = self.next_bytes() {
-            if used > Duration::ZERO
-                && budget.is_some_and(|budget| {
-                    used + longest_part > budget.spawn_slice()
-                        || bytes + next > budget.upload_budget_bytes_normal
-                })
-            {
+            if !slice.has_room() || (bytes > 0 && bytes + next > most_bytes) {
                 break;
             }
             if let Some((handle, image)) = self.images.pop_front() {
@@ -276,12 +272,10 @@ impl Made {
                 step.place(world);
             }
             bytes += next;
-            let now = started.elapsed();
-            longest_part = longest_part.max(now - used);
-            used = now;
+            slice.end_part();
         }
         self.frames += 1;
-        self.longest = self.longest.max(used);
+        self.longest = self.longest.max(slice.used());
     }
 }
 

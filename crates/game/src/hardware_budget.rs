@@ -503,10 +503,10 @@ impl HardwareBudget {
         }
     }
 
-    /// The most time per frame for putting the entities and assets of a hidden
-    /// cell into the world while the game runs.
-    pub fn spawn_slice(&self) -> std::time::Duration {
-        std::time::Duration::from_micros(match self.tier {
+    /// The most time per frame for preparing hidden cells while the game runs,
+    /// such as putting their entities and assets into the world.
+    pub fn spawn_slice(&self) -> Duration {
+        Duration::from_micros(match self.tier {
             StreamingTier::Potato => 1500,
             StreamingTier::Standard | StreamingTier::High => 2000,
         })
@@ -516,6 +516,43 @@ impl HardwareBudget {
     /// required to launch or continue speculative preloading.
     pub fn has_memory_headroom(&self) -> bool {
         live_mem_available_bytes() >= self.low_mem_floor_bytes
+    }
+}
+
+/// The time that work in parts may take in one frame. The first part is always
+/// done. Another part is done while one as long as the longest so far still
+/// fits.
+pub struct Slice {
+    most: Duration,
+    began: Instant,
+    used: Duration,
+    longest_part: Duration,
+}
+
+impl Slice {
+    pub fn new(most: Duration) -> Slice {
+        Slice {
+            most,
+            began: Instant::now(),
+            used: Duration::ZERO,
+            longest_part: Duration::ZERO,
+        }
+    }
+
+    pub fn has_room(&self) -> bool {
+        self.used == Duration::ZERO || self.used + self.longest_part <= self.most
+    }
+
+    /// A part is done.
+    pub fn end_part(&mut self) {
+        let now = self.began.elapsed();
+        self.longest_part = self.longest_part.max(now - self.used);
+        self.used = now;
+    }
+
+    /// The time of all parts so far.
+    pub fn used(&self) -> Duration {
+        self.used
     }
 }
 

@@ -803,14 +803,20 @@ fn creature_basis(CreatureLight(plain): CreatureLight) -> impl Iterator<Item = S
 /// The pairs a mesh of `shape` draws with `material`: the material's own,
 /// and its motion proxy's when it has one (`motion_proxy`).
 pub(crate) fn own_lines(material: &OdysseyMaterial, shape: &str) -> Vec<String> {
-    let spec = material.warmup_spec();
-    let proxy = material
-        .wants_proxy()
-        .then(|| spec.motion_proxy(material.has_discard_zero_alpha()));
+    let (spec, proxy) = own_specs(material);
     std::iter::once(spec)
         .chain(proxy)
         .map(|spec| format_odyssey_pair(spec, shape))
         .collect()
+}
+
+/// The specs of `own_lines`.
+fn own_specs(material: &OdysseyMaterial) -> (WarmupSpec, Option<WarmupSpec>) {
+    let spec = material.warmup_spec();
+    let proxy = material
+        .wants_proxy()
+        .then(|| spec.motion_proxy(material.has_discard_zero_alpha()));
+    (spec, proxy)
 }
 
 fn collect_pairs<'a>(
@@ -836,6 +842,8 @@ fn collect_pairs<'a>(
     };
     let mut has_skinned = false;
     let mut creature_light = None;
+    // Most meshes of a scene draw the same pairs as a mesh before them.
+    let mut known = HashSet::new();
     for (mesh, mat_handle, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
@@ -843,10 +851,13 @@ fn collect_pairs<'a>(
         let Some(mat) = odyssey_assets.get(&mat_handle.0) else {
             continue;
         };
+        let (spec, proxy) = own_specs(mat);
+        if !known.insert((shape_of(read.0, read.1, &mesh.0), spec, proxy)) {
+            continue;
+        }
         let Some((shape, skinned)) = shape_line(read, &mesh.0) else {
             continue;
         };
-        let spec = mat.warmup_spec();
         for line in own_lines(mat, &shape) {
             push(line);
         }

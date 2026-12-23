@@ -2538,7 +2538,7 @@ pub fn uninstall(world: &mut World) {
         *r = RetiredBlades::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::RoomSurfaces>() {
-        r.0.clear();
+        *r = Default::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::Casters>() {
         *r = Default::default();

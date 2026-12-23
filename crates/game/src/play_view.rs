@@ -43,6 +43,7 @@ use sim::module::ObjectKind;
 use sim::motion;
 use sim::{Instances, SimId, Snapshot};
 
+use crate::active_scenes::CellRenderState;
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
@@ -53,6 +54,7 @@ use crate::cast::{
 use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
+use crate::hardware_budget::{HardwareBudget, Slice};
 use crate::left_scenes::Left;
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
@@ -877,10 +879,12 @@ pub struct View {
     stance_sent: std::collections::BTreeMap<SimId, (u8, u64)>,
 }
 
-/// What a scene that the player left keeps for this view (`left_scenes`).
+/// What this view keeps for a hidden scene (`left_scenes`).
 #[derive(Default)]
 struct InScene {
     cast: cast::InScene,
+    /// The scene's models for `Cast::make_ready`, as in `View::models`.
+    models: Vec<Option<(Entity, Vec<Entity>)>>,
     /// Its blades to retire once it is shown again.
     retired: Vec<usize>,
     /// Its seats dressed again whose new bodies are not hung yet.
@@ -1095,6 +1099,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for PlayViewPlugin<H> {
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
+                    prepare_hidden,
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
@@ -2345,6 +2350,7 @@ impl View {
                 .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
             let mut scene = InScene {
                 cast: self.cast.leave(),
+                models: Vec::new(),
                 retired: std::mem::take(&mut retired),
                 redressed: old,
             };
@@ -2717,6 +2723,55 @@ type Pace<'w> = (
     (Option<Res<'w, OwnScreen>>, Option<Res<'w, ClashShake>>),
     Option<Res<'w, WeaponSounds>>,
 );
+
+/// Makes the bodies of the characters in hidden scenes, a few in each frame.
+/// The frame that shows such a scene is short then.
+fn prepare_hidden(
+    scenes: Option<Res<ActiveScenes>>,
+    swap: Res<SceneSwap>,
+    models: Query<(Entity, &SceneModel)>,
+    blasters: Option<Res<crate::blaster_view::BlasterView>>,
+    mut view: ResMut<View>,
+    mut commands: Commands,
+) {
+    // The frame that shows another scene has enough to do, and so do those after
+    // it that make the models of the shots.
+    let is_busy = swap.is_changed() || blasters.is_some_and(|blasters| blasters.is_making);
+    let Some(scenes) = scenes.filter(|_| !is_busy) else {
+        return;
+    };
+    let is = |state| scenes.iter().any(|(_, entry)| entry.state == state);
+    // The entities of a scene come first in the time that a frame has.
+    if !is(CellRenderState::ResidentHidden) || is(CellRenderState::PendingSpawn { hidden: true }) {
+        return;
+    }
+    let View {
+        cast, elsewhere, ..
+    } = &mut *view;
+    let mut slice = Slice::new(HardwareBudget::current().spawn_slice());
+    for (&cell, entry) in scenes.iter() {
+        if entry.state != CellRenderState::ResidentHidden {
+            continue;
+        }
+        let hidden = elsewhere.of(cell);
+        let scene = &entry.scene;
+        if hidden.models.len() != scene.models.len() {
+            hidden.models = cast::model_index(&models, cell, scene.models.len());
+        }
+        let seats = &entry.bodies;
+        while cast.make_ready(
+            &mut hidden.cast,
+            (scene, seats),
+            &hidden.models,
+            &mut commands,
+        ) {
+            slice.end_part();
+            if !slice.has_room() {
+                return;
+            }
+        }
+    }
+}
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw(

@@ -33,13 +33,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use sim::{OutOfLimits, within};
 
-use crate::hardware_budget::{HardwareBudget, StreamingTier};
+use crate::hardware_budget::{HardwareBudget, Slice, StreamingTier};
 use crate::lights::GpuLight;
 use crate::scene::{Culling, game_to_bevy};
 use crate::shadows::Surface;
@@ -77,14 +78,21 @@ impl RenderCell {
 pub struct CellSceneRoot(pub RenderCell);
 
 /// Ownership tag placed on every entity belonging to a mounted render cell
-/// (rooms, models, grass, laid-out FX, blades, runtime spawns).
+/// (rooms, models, grass, laid-out FX, blades, runtime spawns). The nodes of a
+/// model do not have it, only the model's root and its meshes.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellMember(pub RenderCell);
 
 /// Marker placed on hidden resident cells (and cells queued for teardown) so
 /// per-frame animation, `ShownDuring`, `FollowPath`, `own_fx`, RT, and shadow
 /// systems skip dormant cells cleanly without spending CPU or TLAS slots.
+///
+/// The models and blades of a cell that the player left get it at once, and
+/// its other members in the frames after (`mark_hidden`). A cell that is shown
+/// loses it in one frame. Sparse storage makes that cheap, because the
+/// entities' other components stay where they are.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[component(storage = "SparseSet")]
 pub struct DormantCell;
 
 /// Append-only model handle within a specific [`RenderCell`].
@@ -124,7 +132,7 @@ pub struct CellAreaData {
     pub culling: Culling,
     pub lights: Vec<GpuLight>,
     pub light_rooms: Vec<Option<usize>>,
-    pub room_surfaces: Vec<Vec<Surface>>,
+    pub room_surfaces: Arc<Vec<Vec<Surface>>>,
     pub static_handles: Vec<CellStaticHandle>,
     pub textures: BTreeMap<String, Handle<Image>>,
     pub area_maps_bytes: usize,
@@ -167,9 +175,36 @@ pub struct CellSceneEntry {
     pub room_base: u32,
     pub area_data: Option<CellAreaData>,
     pub pixels_pruned: bool,
+    /// The bodies of the players' seats among the models of a hidden scene.
+    pub bodies: Vec<usize>,
 }
 
 impl CellSceneEntry {
+    /// A cell whose entities are not spawned yet.
+    fn new(
+        (cell, key): (RenderCell, Option<CellKey>),
+        scene: Box<LoadedScene>,
+        origin_mm: [i64; 3],
+        hidden: bool,
+    ) -> CellSceneEntry {
+        CellSceneEntry {
+            cell,
+            key,
+            sim_cell: None,
+            frame: None,
+            scene: scene.into(),
+            origin_mm,
+            root: None,
+            state: CellRenderState::PendingSpawn { hidden },
+            content_rev: 1,
+            probe_base: 0,
+            room_base: 0,
+            area_data: None,
+            pixels_pruned: false,
+            bodies: Vec::new(),
+        }
+    }
+
     /// The scene, to change it. None while another thread still makes the
     /// cell's entities from it.
     pub fn scene_mut(&mut self) -> Option<&mut LoadedScene> {
@@ -320,6 +355,12 @@ impl ActiveScenes {
         self.entries.contains_key(&cell)
     }
 
+    /// Whether `cell` has its entities, and is not the cell that is shown.
+    pub fn is_hidden(&self, cell: RenderCell) -> bool {
+        let entry = self.entry(cell);
+        entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
+    }
+
     /// Returns the active primary cell's [`LoadedScene`], if any.
     pub fn primary(&self) -> Option<&LoadedScene> {
         let id = self.primary?;
@@ -400,6 +441,16 @@ impl ActiveScenes {
             .values()
             .filter(|e| e.state != CellRenderState::Teardown)
             .count()
+    }
+
+    /// The time in one frame for a view to add its own models to the scene that
+    /// is shown. There is no limit while no other scene is there. The scene came
+    /// behind a loading screen then, and not while the game ran.
+    pub fn slice(&self) -> Slice {
+        Slice::new(match self.resident_count() {
+            0..=1 => Duration::MAX,
+            _ => HardwareBudget::current().spawn_slice(),
+        })
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
@@ -486,19 +537,8 @@ impl ActiveScenes {
         self.entries.insert(
             cell,
             CellSceneEntry {
-                cell,
-                key,
                 sim_cell,
-                frame: None,
-                scene: scene.into(),
-                origin_mm,
-                root: None,
-                state: CellRenderState::PendingSpawn { hidden: false },
-                content_rev: 1,
-                probe_base: 0,
-                room_base: 0,
-                area_data: None,
-                pixels_pruned: false,
+                ..CellSceneEntry::new((cell, key), scene, origin_mm, false)
             },
         );
         self.primary = Some(cell);
@@ -528,21 +568,7 @@ impl ActiveScenes {
     ) -> RenderCell {
         self.entries.insert(
             cell,
-            CellSceneEntry {
-                cell,
-                key,
-                sim_cell: None,
-                frame: None,
-                scene: scene.into(),
-                origin_mm,
-                root: None,
-                state: CellRenderState::PendingSpawn { hidden: true },
-                content_rev: 1,
-                probe_base: 0,
-                room_base: 0,
-                area_data: None,
-                pixels_pruned: false,
-            },
+            CellSceneEntry::new((cell, key), scene, origin_mm, true),
         );
         self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
         self.pending_added.push(CellAdded { cell, hidden: true });

@@ -94,12 +94,7 @@ pub fn free_unseen(
         .unpinned_oldest_first()
         .into_iter()
         .map(RenderCell)
-        .filter(|cell| {
-            active.primary_cell() != Some(*cell)
-                && active
-                    .entry(*cell)
-                    .is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
-        })
+        .filter(|cell| active.primary_cell() != Some(*cell) && active.is_hidden(*cell))
         .collect();
     let take = if pressure == Pressure::Tight {
         1

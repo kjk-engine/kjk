@@ -32,7 +32,7 @@ use net::session::client::cells::{CellView, Stage};
 use sim::{CellId, Level};
 use vfs::resolver::Resolver;
 
-use crate::active_scenes::{ActiveScenes, CellRenderState, RenderCell};
+use crate::active_scenes::{ActiveScenes, RenderCell};
 use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, ModuleLoader};
 use crate::hardware_budget::HardwareBudget;
@@ -147,11 +147,7 @@ impl Cell {
 
     /// Whether the entities of its scene are there.
     fn has_entities(&self, scenes: &ActiveScenes) -> bool {
-        let Scene::Spawned(spawned) = &self.scene else {
-            return false;
-        };
-        let entry = scenes.entry(spawned.render);
-        entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
+        matches!(&self.scene, Scene::Spawned(spawned) if scenes.is_hidden(spawned.render))
     }
 
     fn take(&mut self, loaded: Result<LoadedModule, String>) {
@@ -272,6 +268,15 @@ impl NetCells {
     /// The frames around each time that another cell came in.
     pub fn crossings(&self) -> &[Crossing] {
         self.frames.crossings()
+    }
+
+    /// The names of the modules of the cells that may be shown next.
+    pub fn next_modules(&self) -> Vec<&str> {
+        let others = (self.cells.iter()).filter(|(cell, _)| self.shown != Some(**cell));
+        others
+            .filter_map(|(_, had)| had.level.as_ref()?.as_ref().ok()?.module())
+            .map(|module| module.name.as_str())
+            .collect()
     }
 
     /// Whether the loading screen is up because the player waits for a cell.
@@ -643,6 +648,7 @@ fn spawn(scenes: &mut ActiveScenes, cell: CellId, dressed: DressedScene) -> Spaw
     scenes.mount_hidden(render, None, dressed.scene, [0; 3]);
     if let Some(entry) = scenes.entry_mut(render) {
         entry.sim_cell = Some(cell);
+        entry.bodies.clone_from(&dressed.bodies);
     }
     Spawned {
         render,

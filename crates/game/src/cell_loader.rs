@@ -13,8 +13,10 @@ use net::session::InstallRequest;
 use sim::{CellId, Level, WorldConfig};
 use vfs::resolver::Resolver;
 
+use crate::drawn_floor::DrawnFloor;
 use crate::host_cells::{LoadedCell, LoadsCells};
 use crate::lifecycle::{Installer, LoadingScreen};
+use crate::light_probes::SampleHeights;
 use crate::net_join::planned;
 use crate::play::{BodyScene, Wear, compose};
 use crate::stream_loader::{
@@ -209,7 +211,12 @@ fn prepare(
         let dressed = body.dressed.lock().unwrap_or_else(PoisonError::into_inner);
         let wears = dressed.wears.clone();
         drop(dressed);
-        let (scene, bodies) = compose(Some(scene), body, None);
+        let (mut scene, bodies) = compose(Some(scene), body, None);
+        // The frame that shows the cell needs these.
+        let floor = DrawnFloor::of(&scene);
+        let heights = SampleHeights::of(&scene.models);
+        scene.builds.insert(Arc::new(floor));
+        scene.builds.insert(Arc::new(heights));
         DressedScene {
             scene: Box::new(scene),
             bodies,

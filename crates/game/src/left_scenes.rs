@@ -14,6 +14,8 @@
 //!
 //! What a view changed on the scene's own models, it changes back when another
 //! scene comes, as it does when the same scene starts over.
+//!
+//! A view also uses a [`Left`] to prepare a hidden scene before it is shown.
 
 use std::collections::BTreeMap;
 
@@ -67,13 +69,19 @@ impl<T: Default> Left<T> {
         if let Some(kept) = (scenes.primary_cell()).and_then(|now| self.lists.remove(&now)) {
             *here = kept;
         }
-        self.lists.retain(|cell, _| scenes.contains(*cell));
     }
 
     /// The view draws the scene that is shown now. Called in every frame, after
-    /// [`Left::turn`].
+    /// [`Left::turn`]. Lists of scenes that are gone are dropped.
     pub fn note(&mut self, scenes: Option<&ActiveScenes>) {
         self.drew = scenes.and_then(ActiveScenes::primary_cell);
+        (self.lists).retain(|cell, _| scenes.is_some_and(|scenes| scenes.contains(*cell)));
+    }
+
+    /// The list for the hidden scene `cell`, which the player may not have seen
+    /// yet. A view prepares it, so that the scene can be shown in a short frame.
+    pub fn of(&mut self, cell: RenderCell) -> &mut T {
+        self.lists.entry(cell).or_default()
     }
 
     /// [`Left::turn`] when `is_new`, and [`Left::note`].
