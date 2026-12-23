@@ -679,7 +679,7 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
 /// of `studio_query`.
 fn written(desk: &Desk, name: &str, json: Value, says: impl Into<String>) -> Result<Answer, No> {
     let file = serde_json::json!({ untrusted::KEY: metadata([("answer", json.clone())]) });
-    crate::agent::write_for_ai(&desk.folder, name, file)?;
+    crate::agent::write_for_ai(desk.folder, name, file)?;
     Ok(Answer {
         says: says.into(),
         json: Some(json),
