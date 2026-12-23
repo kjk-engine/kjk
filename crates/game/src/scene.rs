@@ -9,6 +9,7 @@
 #[cfg(feature = "probes")]
 pub mod camera_room_probes;
 
+use crate::asset_shelf::Shelf;
 use crate::lights::GpuLight;
 use crate::transforms::Transforms;
 use crate::viewer::{LoadedScene, Placed, RoomView};
@@ -1200,9 +1201,9 @@ impl SharedImages {
     }
 
     /// The image of `key` when it is still loaded.
-    fn loaded(&self, key: &ImageKey, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    fn loaded(&self, key: &ImageKey, images: &mut dyn Shelf<Image>) -> Option<Handle<Image>> {
         let id = *self.known().get(key)?;
-        images.get_strong_handle(id)
+        images.handle_of(id)
     }
 
     fn remember(&self, key: ImageKey, id: AssetId<Image>) {
@@ -1297,6 +1298,25 @@ impl SharedImages {
         })
     }
 
+    /// The images of texture `name` and of its flip-book frames that `pool`
+    /// has, with their keys and their bytes.
+    pub fn find_in_pool(
+        &self,
+        (name, texture): (&str, &TextureIr),
+        images: &mut dyn Shelf<Image>,
+        pool: &mut crate::vram_pool::AssetTexturePool,
+    ) -> Vec<(crate::vram_pool::TexturePoolKey, Handle<Image>, usize)> {
+        let frames = flipbook_rate(texture).map_or(0, |(count, _)| count as u16);
+        let builder = crate::vram_pool::ImageBuilder::Material;
+        (0..=frames)
+            .filter_map(|frame| {
+                let key = self.pool_key(name, texture, 0, frame, builder)?;
+                let (handle, bytes) = pool.lookup(&key, images)?;
+                Some((key, handle, bytes))
+            })
+            .collect()
+    }
+
     /// Acquires the stock (`variant = 0`, `frame = 0`) image of `name`,
     /// consulting `pool` (unless `bypass_pool` is set, e.g. in Studio) before
     /// uploading. Returns `(handle, vram_bytes, pool_key_if_static)`.
@@ -1304,7 +1324,7 @@ impl SharedImages {
         &self,
         name: &str,
         texture: &TextureIr,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
         bypass_pool: bool,
     ) -> (
@@ -1385,7 +1405,7 @@ impl SharedImages {
         &self,
         name: &str,
         texture: &TextureIr,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
         mut pool: Option<&mut crate::vram_pool::AssetTexturePool>,
         bypass_pool: bool,
     ) -> Option<(
@@ -1493,7 +1513,7 @@ pub fn reserve_variant(
     shared: Option<&SharedImages>,
     (name, texture): (&str, &TextureIr),
     variant: u8,
-    images: &mut Assets<Image>,
+    images: &mut dyn Shelf<Image>,
 ) -> (VariantImages, bool) {
     let mut pending = false;
     let mut take = |frame: u16| {
@@ -1502,7 +1522,7 @@ pub fn reserve_variant(
             return handle;
         }
         pending = true;
-        let handle = images.reserve_handle();
+        let handle = images.reserve();
         if let Some(shared) = shared {
             shared.remember(key, handle.id());
         }
@@ -1521,12 +1541,12 @@ pub fn fill_variant(
     texture: &TextureIr,
     rescale: bool,
     (base, frames): &VariantImages,
-    images: &mut Assets<Image>,
+    images: &mut dyn Shelf<Image>,
 ) {
     let frames = frames
         .as_ref()
         .map_or(&[][..], |(frames, _)| frames.as_slice());
-    if images.contains(base.id()) && frames.iter().all(|frame| images.contains(frame.id())) {
+    if images.has(base.id()) && frames.iter().all(|frame| images.has(frame.id())) {
         return;
     }
     let texture = match rescale {
@@ -1536,12 +1556,12 @@ pub fn fill_variant(
         )),
         false => Cow::Borrowed(texture),
     };
-    if !images.contains(base.id()) {
-        let _ = images.insert(base.id(), material_image(&texture));
+    if !images.has(base.id()) {
+        images.put(base, material_image(&texture));
     }
     for (frame, mips) in frames.iter().zip(&texture.frame_mips) {
-        if !images.contains(frame.id()) {
-            let _ = images.insert(frame.id(), frame_image(&texture, mips));
+        if !images.has(frame.id()) {
+            images.put(frame, frame_image(&texture, mips));
         }
     }
 }
@@ -2587,7 +2607,7 @@ pub fn uninstall(world: &mut World) {
         *r = RetiredBlades::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::RoomSurfaces>() {
-        r.0.clear();
+        *r = Default::default();
     }
     if let Some(mut r) = world.get_resource_mut::<crate::shadows::Casters>() {
         *r = Default::default();

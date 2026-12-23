@@ -29,6 +29,8 @@ use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
+use crate::asset_shelf::Shelf;
+
 /// Render-side monotonic streaming slot identifier, deliberately distinct from
 /// `sim_core::CellId` (which is persistent game-state identity across saves).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -359,6 +361,8 @@ pub struct AssetTexturePool {
     dormant_bytes: usize,
     next_seq: u64,
     forget_generation: u64,
+    /// See [`AssetTexturePool::aside`].
+    is_aside: bool,
     pub hits: u64,
     pub live_hits: u64,
     pub dormant_hits: u64,
@@ -378,6 +382,7 @@ impl Default for AssetTexturePool {
             dormant_bytes: 0,
             next_seq: 0,
             forget_generation: crate::viewer::forget_generation(),
+            is_aside: false,
             hits: 0,
             live_hits: 0,
             dormant_hits: 0,
@@ -390,10 +395,37 @@ impl Default for AssetTexturePool {
 }
 
 impl AssetTexturePool {
+    /// A pool for a scene that is made on another thread. It knows only the
+    /// images that are registered with it. It leaves the images that were changed
+    /// in place to the game's own pool, which has to hear of each of them.
+    pub fn aside() -> AssetTexturePool {
+        AssetTexturePool {
+            is_aside: true,
+            ..Default::default()
+        }
+    }
+
+    /// Takes the images that were made with a pool of [`AssetTexturePool::aside`].
+    /// They are not taken when the game's files changed since that pool was made.
+    pub fn take_aside(&mut self, aside: AssetTexturePool) {
+        self.drain_mutations();
+        if aside.forget_generation != self.forget_generation {
+            return;
+        }
+        for (key, (id, bytes)) in aside.live {
+            if self.key_of(id).is_none() {
+                self.register_live(key, id, bytes);
+            }
+        }
+    }
+
     /// Applies any pending in-place mutation invalidations recorded by
     /// `SharedImages::replace*` and flushes the pool if `viewer::forget_all()`
     /// advanced `forget_generation` (e.g. archive replaced in place).
     pub fn drain_mutations(&mut self) {
+        if self.is_aside {
+            return;
+        }
         let cur_gen = crate::viewer::forget_generation();
         if cur_gen != self.forget_generation {
             self.forget_generation = cur_gen;
@@ -412,7 +444,7 @@ impl AssetTexturePool {
     pub fn lookup(
         &mut self,
         key: &TexturePoolKey,
-        images: &mut Assets<Image>,
+        images: &mut dyn Shelf<Image>,
     ) -> Option<(Handle<Image>, usize)> {
         self.drain_mutations();
         if let Some(entry) = self.dormant.remove(key) {
@@ -430,7 +462,7 @@ impl AssetTexturePool {
             return Some((entry.handle, entry.bytes));
         }
         if let Some(&(id, bytes)) = self.live.get(key) {
-            if let Some(handle) = images.get_strong_handle(id) {
+            if let Some(handle) = images.handle_of(id) {
                 self.hits += 1;
                 self.live_hits += 1;
                 return Some((handle, bytes));

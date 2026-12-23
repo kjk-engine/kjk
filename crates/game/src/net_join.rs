@@ -830,12 +830,29 @@ fn waiting_screen(level: &Level, lifecycle: Option<&Lifecycle>) -> Loading {
 }
 
 impl Joined {
-    /// Live network facts + `feel` samples for bug reports (`report::make`)
-    /// before the run exits and writes `net.json` to disk.
+    /// Live network facts, the frames around the crossings and the `feel`
+    /// samples, for bug reports (`report::make`) and for the run's `net.json`.
     pub fn live_net_json(&mut self) -> serde_json::Value {
         let mut report = self.facts.clone();
+        report["crossings"] = serde_json::json!(self.cells.crossings());
         report["feel"] = self.feel.report();
         report
+    }
+
+    /// Ends the session from this side. The host is told that the player left,
+    /// and the player reads `why`. Does nothing when the session ended before.
+    pub(crate) fn end(&mut self, why: String, told: Option<&mut crate::loot::Told>) {
+        if self.ended.is_some() {
+            return;
+        }
+        error!(target: "net", "{why}");
+        if let Some(told) = told {
+            told.0.push(format!("Session ended: {why}."));
+        }
+        let now = self.joining.now();
+        let left = net::handshake::Refusal::Left;
+        self.joining.client().leave(now, left);
+        self.ended = Some(why);
     }
 
     /// Non-blocking snapshot of client network counters for `net_graph`.
@@ -1114,15 +1131,7 @@ pub(crate) fn advance(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
                 );
-                error!(target: "net", "{why}");
-                if let Some(told) = told.as_deref_mut() {
-                    told.0.push(format!("Session ended: {why}."));
-                }
-                joined
-                    .joining
-                    .client()
-                    .leave(now, net::handshake::Refusal::Left);
-                joined.ended = Some(why);
+                joined.end(why, told.as_deref_mut());
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
@@ -1643,9 +1652,7 @@ fn flush_joined(joined: &mut Joined, folder: &std::path::Path) {
     if let Some(file) = &mut joined.rebuilt {
         let _ = file.flush();
     }
-    let mut report = joined.facts.clone();
-    report["feel"] = joined.feel.report();
-    crate::solo::write_json(&folder.join("net.json"), &report);
+    crate::solo::write_json(&folder.join("net.json"), &joined.live_net_json());
 }
 
 /// Flushes and removes the joined client state when returning to the main

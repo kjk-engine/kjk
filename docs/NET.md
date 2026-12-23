@@ -651,28 +651,41 @@ session in the classic form does not run this code.
   (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
   room is loaded, and is spawned at the crossing behind the loading screen.
 - A crossing puts the other scene in and starts the views over, as a module change
-  does. The scene that was left is taken down, because the views put their own
-  models into it. When its cell stays in the set, it is loaded once more.
+  does. The scene that was left stays, hidden, with the creatures, clothes and
+  weapons that the views put into it (`game::left_scenes`). A player who turns
+  round sees it again without a loading screen. When there is no room for it, it is
+  taken down, and its cell is loaded once more. A cell for which a character waits
+  takes the place of a hidden scene that nobody waits for.
 - What is drawn: only the cell with the player's own character. The level and the
   creatures behind a doorway are not drawn yet, and the sounds and explosions of
   other cells are not played.
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.
+- A scene that cannot be loaded again: when a scene was taken down and its second
+  load fails, the client keeps the level of the cell. The game tries the scene
+  again after 2 seconds, and at most 3 times. The tries start over when the
+  character waits for the cell or comes into it. When the character is in the cell
+  and the last try failed, the session ends with a message.
 - A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
   loaded yet. When a character needs such a place, the session ends with a message.
 - What a run writes: `net.json` has under `cells` how often the player came into
-  another cell, how many of the scenes were spawned before, how often there was a
-  loading screen, and the longest work of the main thread for a frame: once for
-  the second after each crossing, and once for all other frames. `rebuilt.txt`
-  has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of a cell.
+  another cell, how many of the scenes were spawned before, and how often there was
+  a loading screen. Under `crossings` it has the times of the frames around each
+  crossing. They are the frames before it, those in which a hidden scene waited for
+  its entities, the one that shows the cell, and those of the second after it.
+  `rebuilt.txt` has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of
+  a cell.
 
 `kjk net host-cells` is a host without a picture for such a game. It runs two
 modules as two cells and makes a doorway between them, because no module has one.
-`cargo xtask duo --cells` starts it with two headless games. Each player walks
+`cargo xtask duo --cells` starts it with three headless games. Each player walks
 through the doorway and back three times. The second one has a slow disk and a bad
-link. The run compares the players' snapshots with the host's worlds, and it
-measures the work of each tick in the replay of the host's recording.
+link. The third one turns round at once after each way. The run compares the
+players' snapshots with the host's worlds, and it measures the work of each tick in
+the replay of the host's recording. It fails when a player saw a loading screen,
+when a scene was not spawned before its crossing, and when a frame around a
+crossing was too long.
 
 ## Mod component bandwidth and limits
 
@@ -728,7 +741,7 @@ kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trac
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo
 #   host + player as processes: rebuilds, replay, installs, avatars, net-feel.md
 cargo xtask duo --stage duel   # two Jedi facing off, fighting
-cargo xtask duo --cells [--modules korr_m33ab,tat_m17aa] [--rounds 3]   # two games walk through a doorway between two modules
+cargo xtask duo --cells [--modules korr_m33ab,tat_m17aa] [--rounds 3]   # three games walk through a doorway between two modules
 kjk net cells [--only bad_link --minutes 10 | --only hostile_cells --seed 1..200]   # the long experiments with several cells
 kjk net client-time | kjk net host-time   # the work of a client's frame, and of a host's tick, with several cells
 kjk net pilot SPACE.kjkr INTERIOR.kjkr --ping 250 --count 300   # the time of one correction, with recordings of two modules

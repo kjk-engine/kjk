@@ -46,8 +46,9 @@ use game_render::material::OdysseyMaterial;
 use game_render::mesh_shapes::{HeldSkin, Shapes, is_jointed, skin_for_copy};
 use game_render::motion_proxy::MotionProxy;
 use game_render::warmup::StandIn;
-use kjk_game::active_scenes::DormantCell;
+use kjk_game::left_scenes::Left;
 use kjk_game::lifecycle_view::{OverlayCamera, SceneCamera};
+use kjk_game::scene::{ActiveScenes, DormantCell};
 use kjk_game::sim_host::SceneSwap;
 use kjk_game::surface::Surface;
 use kjk_game::target_view::{GLOW_FADE_SECONDS, GlowTarget};
@@ -258,12 +259,8 @@ fn fade(
     target: Res<GlowTarget>,
     mut glows: ResMut<Glows>,
     (swap, mut seen_swap): (Option<Res<SceneSwap>>, Local<Option<u32>>),
-    (children, meshes, copies, dormant): (
-        Query<&Children>,
-        SceneMeshes,
-        Query<(), With<MaskCopy>>,
-        Query<(), With<DormantCell>>,
-    ),
+    (scenes, mut left): (Option<Res<ActiveScenes>>, Local<Left<()>>),
+    (children, meshes, copies): (Query<&Children>, SceneMeshes, Query<(), With<MaskCopy>>),
     (mesh_assets, shapes): (Res<Assets<Mesh>>, Option<Res<Shapes>>),
     (odyssey, mut materials, mut images): (
         Res<Assets<OdysseyMaterial>>,
@@ -282,13 +279,9 @@ fn fade(
             &MeshMaterial3d<OdysseyMaterial>,
             Option<&bevy::mesh::skinning::SkinnedMesh>,
             Option<&HeldSkin>,
+            Has<DormantCell>,
         ),
-        (
-            Without<MaskCopy>,
-            Without<StandIn>,
-            Without<MotionProxy>,
-            Without<DormantCell>,
-        ),
+        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
     >,
 ) {
     let glows = &mut *glows;
@@ -302,10 +295,15 @@ fn fade(
             slot.level = 0.0;
             slot.rising = false;
         }
-        for (_, copy) in glows.occluders.drain() {
-            commands.entity(copy).try_despawn();
+        // The copies in a scene that stays, hidden, are used again when the
+        // player comes back.
+        if !left.stays(scenes.as_deref()) {
+            for (_, copy) in glows.occluders.drain() {
+                commands.entity(copy).try_despawn();
+            }
         }
     }
+    left.note(scenes.as_deref());
     let seconds = time.delta_secs();
     let wanted = target.0;
     let chosen = wanted.map(|(root, _)| slot_for(&glows.slots, root));
@@ -372,7 +370,6 @@ fn fade(
                 shapes.as_deref(),
                 &odyssey,
                 &copies,
-                &dormant,
                 &mut materials,
             ),
             &mut commands,
@@ -479,21 +476,16 @@ fn occlude(
             &MeshMaterial3d<OdysseyMaterial>,
             Option<&bevy::mesh::skinning::SkinnedMesh>,
             Option<&HeldSkin>,
+            Has<DormantCell>,
         ),
-        (
-            Without<MaskCopy>,
-            Without<StandIn>,
-            Without<MotionProxy>,
-            Without<DormantCell>,
-        ),
+        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
     >,
-    (children, mesh_assets, shapes, odyssey, copies, dormant, materials): (
+    (children, mesh_assets, shapes, odyssey, copies, materials): (
         &Query<&Children>,
         &Assets<Mesh>,
         Option<&Shapes>,
         &Assets<OdysseyMaterial>,
         &Query<(), With<MaskCopy>>,
-        &Query<(), With<DormantCell>>,
         &mut Assets<GlowMaterial>,
     ),
     commands: &mut Commands,
@@ -505,7 +497,7 @@ fn occlude(
         .flat_map(|root| std::iter::once(root).chain(children.iter_descendants(root)))
         .collect();
     glows.occluders.retain(|mesh, copy| {
-        let kept = copies.contains(*copy) && !targets.contains(mesh) && !dormant.contains(*mesh);
+        let kept = copies.contains(*copy) && !targets.contains(mesh);
         if !kept {
             commands.entity(*copy).try_despawn();
         }
@@ -516,9 +508,13 @@ fn occlude(
         .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
         .clone();
     let mut spawned = 0usize;
-    for (entity, mesh, made, skin, held_skin) in scene {
+    for (entity, mesh, made, skin, held_skin, is_dormant) in scene {
         if !showing && spawned >= BACKGROUND_OCCLUDERS_PER_FRAME {
             break;
+        }
+        // Hidden scenes hide nothing now. Their copies can wait.
+        if showing && is_dormant {
+            continue;
         }
         if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
             continue;

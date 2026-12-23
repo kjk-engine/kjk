@@ -1952,9 +1952,15 @@ impl BindCache {
         acts.bind(&shared_nodes)
     }
 
-    /// Drops all cached entries (on area teardown).
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    /// Drops the entries whose clips no body uses any more, so that the clips
+    /// of scenes that are gone do not stay for the rest of the session.
+    pub fn forget_unused(&mut self) {
+        self.entries.retain(|_, bucket| {
+            bucket.retain(|entry| {
+                (entry.unbound.0.iter()).any(|(_, acts)| Arc::strong_count(acts) > 1)
+            });
+            !bucket.is_empty()
+        });
     }
 }
 

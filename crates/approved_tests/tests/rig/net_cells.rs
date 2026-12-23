@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kjk_game::active_scenes::{ActiveScenes, CellRenderState};
+use kjk_game::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use kjk_game::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress};
 use kjk_game::lifecycle::LoadingScreen;
-use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, Screen, Told};
+use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told};
 use kjk_game::stream_loader::StreamPriority;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
@@ -93,6 +93,8 @@ struct Game {
     here: Level,
     views: BTreeMap<CellId, CellView>,
     home: Option<CellId>,
+    /// The time of the next frame.
+    now: Instant,
 }
 
 impl Game {
@@ -106,6 +108,7 @@ impl Game {
             here: level(A),
             views: BTreeMap::new(),
             home: Some(A),
+            now: Instant::now(),
         };
         if let Some(scenes) = &mut game.scenes {
             // The area that the run loaded before it joined.
@@ -119,6 +122,7 @@ impl Game {
     /// The game after its first frame with several cells.
     fn playing(draws: bool, most_scenes: usize) -> Game {
         let mut game = Game::new(draws, most_scenes);
+        game.add_entities();
         assert_eq!(game.frame().0, ["level 0", "scene 0"]);
         game.is_ready(A);
         game
@@ -172,8 +176,8 @@ impl Game {
     fn frame(&mut self) -> (Vec<String>, Option<Entered>) {
         let views: Vec<CellView> = self.views.values().copied().collect();
         let shows = self.cells.shows(self.home, &self.here);
-        let (told, entered) =
-            (self.cells).follow(&views, self.home, &self.here, self.scenes.as_mut());
+        let here = (&self.here, self.now);
+        let (told, entered) = (self.cells).follow(&views, self.home, here, self.scenes.as_mut());
         if let Some(entered) = &entered {
             self.here = entered.level.clone();
         }
@@ -194,10 +198,41 @@ impl Game {
     /// The scene world adds the entities of the cells that wait for them.
     fn add_entities(&mut self) {
         for (_, entry) in self.scenes.iter_mut().flat_map(ActiveScenes::iter_mut) {
-            if matches!(entry.state, CellRenderState::PendingSpawn { hidden: true }) {
-                entry.state = CellRenderState::ResidentHidden;
+            if let CellRenderState::PendingSpawn { hidden } = entry.state {
+                entry.state = match hidden {
+                    true => CellRenderState::ResidentHidden,
+                    false => CellRenderState::Active,
+                };
             }
         }
+    }
+
+    /// Loads `cell`, and gives its scene entities when there is room for it.
+    fn bring(&mut self, cell: CellId) {
+        self.frame();
+        self.finish(cell, true);
+        self.frame();
+        self.add_entities();
+        self.frame();
+    }
+
+    /// Video memory is short, and the scene of `cell` goes.
+    fn take_down(&mut self, cell: CellId) {
+        let scenes = self.scenes.as_mut().expect("it draws");
+        let own = |(render, entry): (&RenderCell, &CellSceneEntry)| {
+            (entry.sim_cell == Some(cell)).then_some(*render)
+        };
+        let render = scenes.iter().find_map(own).expect("it is spawned");
+        scenes.evict_cell(render, false);
+    }
+
+    /// The cells whose scenes have entities, beside the area that the run loaded
+    /// first.
+    fn spawned(&self) -> Vec<CellId> {
+        let scenes = self.scenes.iter().flat_map(ActiveScenes::iter);
+        let mut cells: Vec<CellId> = scenes.filter_map(|(_, entry)| entry.sim_cell).collect();
+        cells.sort_unstable();
+        cells
     }
 
     /// How many scenes have entities and are not taken down.
@@ -212,7 +247,8 @@ impl Game {
 }
 
 /// A named cell is loaded, its scene is spawned hidden, and the client hears of
-/// both. The character walks in and out again, and no loading screen comes up.
+/// both. The character walks in and out again, from one frame to the next. No
+/// scene is loaded again for that, and no loading screen comes up.
 #[test]
 fn a_cell_is_loaded_before_the_character_enters_it() {
     for draws in [true, false] {
@@ -238,30 +274,124 @@ fn a_cell_is_loaded_before_the_character_enters_it() {
         }
 
         // B stays in the set while the character goes there and comes back.
-        for (home, left) in [(B, A), (A, B), (B, A)] {
+        for (home, left) in [(B, A), (A, B), (B, A), (A, B)] {
+            assert_eq!(game.cells.next_modules(), [name(home)]);
             game.home = Some(home);
             let (told, entered) = game.frame();
             assert!(told.is_empty(), "{told:?}");
             let entered = entered.expect("the cell comes in");
             assert!(entered.was_spawned);
+            assert_eq!(
+                (entered.level.name(), entered.left),
+                (&*name(home), Some(left))
+            );
             assert_eq!(game.screen(Instant::now()), Screen::Same);
-            assert!(game.frame().1.is_none(), "it comes in once");
-            // A run that draws loads the scene that it left once more.
-            assert_eq!(game.loads().runs.contains_key(&left), draws);
-            if draws {
-                assert_eq!(entered.made, [name(home)]);
-                game.finish(left, true);
-                game.frame();
-                game.add_entities();
-                assert!(game.frame().0.is_empty(), "the client has it already");
-                assert_eq!(game.residents(), 2);
-            }
+            assert_eq!(game.residents(), if draws { 2 } else { 0 });
         }
+        assert!(game.frame().1.is_none(), "it comes in once");
+        assert_eq!(game.loads().starts, 1);
         let counts = game.cells.counts().expect("cells");
         assert_eq!(
             (counts.entered, counts.were_spawned, counts.screens),
-            (3, 3, 0)
+            (4, 4, 0)
         );
+    }
+}
+
+/// While another scene is there, the views add their models to the scene that is
+/// shown in parts, over many frames. Without another scene they add all of them
+/// at once, because the scene came behind a loading screen.
+#[test]
+fn the_views_have_little_time_beside_another_scene() {
+    for has_other in [false, true] {
+        let mut game = Game::playing(true, 3);
+        if has_other {
+            game.need(B, false);
+            game.bring(B);
+        }
+        let mut slice = game.scenes.as_ref().expect("it draws").slice();
+        assert!(slice.has_room(), "the first part is always done");
+        // Longer than the time in one frame on every hardware tier.
+        std::thread::sleep(Duration::from_millis(5));
+        slice.end_part();
+        assert_eq!(slice.has_room(), !has_other);
+    }
+}
+
+/// A scene goes for a scene that is needed more. It is loaded again, so that
+/// the player can still go there without waiting for the disk.
+#[test]
+fn a_scene_that_was_taken_down_is_loaded_again() {
+    let urgent = |game: &mut Game| {
+        game.need(C, true);
+        game.bring(C);
+        vec![C]
+    };
+    let crosses = |game: &mut Game| {
+        game.need(C, false);
+        game.bring(C);
+        game.home = Some(C);
+        assert!(!game.frame().1.expect("the cell comes in").was_spawned);
+        vec![C]
+    };
+    let short_of_memory = |game: &mut Game| {
+        game.take_down(B);
+        game.frame();
+        vec![]
+    };
+    let cases: [fn(&mut Game) -> Vec<CellId>; 3] = [urgent, crosses, short_of_memory];
+    for (number, change) in cases.into_iter().enumerate() {
+        let mut game = Game::playing(true, 2);
+        game.need(B, false);
+        game.bring(B);
+        assert_eq!(game.spawned(), [B]);
+        assert_eq!(change(&mut game), game.spawned(), "case {number}");
+        assert!(game.residents() <= 2, "case {number}");
+        game.frame();
+        assert!(game.loads().runs.contains_key(&B), "case {number}");
+    }
+}
+
+/// The second load of a cell can fail. The client keeps the level that it has,
+/// and the scene is tried again after a pause. The tries start over when the
+/// character waits for the cell, and when it is in the cell. The game gives up
+/// when it is in the cell and no try worked.
+#[test]
+fn a_scene_that_cannot_be_loaded_again_is_tried_a_few_times() {
+    let moment = Duration::from_millis(1);
+    for last_works in [true, false] {
+        let mut game = Game::playing(true, 2);
+        game.need(B, false);
+        game.bring(B);
+        game.is_ready(B);
+        game.take_down(B);
+        let later: fn(&mut Game) = |_| {};
+        let waits: fn(&mut Game) = |game| game.need(B, true);
+        let is_there: fn(&mut Game) = |game| game.home = Some(B);
+        for (needs, is_last) in [(later, false), (waits, false), (is_there, true)] {
+            needs(&mut game);
+            for number in 1..=TRIES {
+                assert!(game.frame().1.is_none());
+                assert_eq!(game.cells.gave_up(game.home), None);
+                assert!(game.loads().runs.contains_key(&B), "try {number}");
+                game.finish(B, is_last && last_works && number == TRIES);
+                let (told, entered) = game.frame();
+                assert!(told.is_empty(), "{told:?}");
+                assert!(!game.loads().runs.contains_key(&B), "the pause");
+                if let Some(entered) = entered {
+                    assert_eq!(entered.level.name(), name(B));
+                }
+                game.now += PAUSE - moment;
+                game.frame();
+                assert!(!game.loads().runs.contains_key(&B), "the pause");
+                game.now += moment;
+            }
+            game.frame();
+            assert!(!game.loads().runs.contains_key(&B), "no more tries");
+        }
+        let why = (!last_works).then_some("a broken file");
+        assert_eq!(game.cells.gave_up(game.home), why);
+        assert_eq!(game.here.name() == name(B), last_works);
     }
 }
 
@@ -337,17 +467,18 @@ fn few_scenes_have_entities_at_the_same_time() {
         told.sort_unstable();
         assert_eq!(told, ["level 1", "level 2", "scene 1", "scene 2"]);
         assert_eq!(game.residents(), 1 + spawned.len(), "at most {most}");
-        let scenes = game.scenes.as_ref().expect("it draws").iter();
-        let mut cells: Vec<CellId> = scenes.filter_map(|(_, entry)| entry.sim_cell).collect();
-        cells.sort_unstable();
-        assert_eq!(cells, spawned, "at most {most}");
+        assert_eq!(game.spawned(), spawned, "at most {most}");
 
-        for home in [C, B] {
+        for (home, left) in [(C, A), (B, C)] {
             game.home = Some(home);
             let entered = game.frame().1.expect("the cell comes in");
             let was_spawned = spawned.contains(&home);
             assert_eq!(entered.was_spawned, was_spawned, "at most {most}");
-            assert!(game.residents() <= most, "at most {most}");
+            // The scene that was left stays when there can be two.
+            assert_eq!(game.residents(), most);
+            assert_eq!(game.spawned().contains(&left), most > 1 && left != A);
+            // The host says that nobody waits for it any more.
+            game.need(left, false);
         }
     }
 }

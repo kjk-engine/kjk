@@ -1006,7 +1006,10 @@ pub(crate) fn tick_cell_teardown_queue(
     mut active: ResMut<kjk_game::scene::ActiveScenes>,
     mut queue: ResMut<CellTeardownQueue>,
     policy: Option<Res<kjk_game::scene::TeardownPolicy>>,
-    members: Query<(Entity, &kjk_game::scene::CellMember)>,
+    (members, awake): (
+        Query<(Entity, &kjk_game::scene::CellMember)>,
+        Query<(Entity, &kjk_game::scene::CellMember), Without<kjk_game::scene::DormantCell>>,
+    ),
     orphan_scene: Query<
         Entity,
         (
@@ -1056,11 +1059,12 @@ pub(crate) fn tick_cell_teardown_queue(
             dead.0.insert(item.slot);
         }
         let entities = collect_cell_entities_bottom_up(item.cell, item.root, &members, &children_q);
-        // Frame 0 (`M5`): mark EVERY entity in the departing cell `DormantCell`
+        // Frame 0 (`M5`): mark EVERY member of the departing cell `DormantCell`
         // so `SceneModel`, `RayRoom`, and `Blade` queries filtered by
         // `Without<DormantCell>` skip them immediately during sliced teardown.
+        // A cell that was hidden before is marked already.
         if !item.immediate {
-            for &entity in &entities {
+            for (entity, _) in (awake.iter()).filter(|(_, member)| member.0 == item.cell) {
                 commands
                     .entity(entity)
                     .try_insert(kjk_game::scene::DormantCell);
