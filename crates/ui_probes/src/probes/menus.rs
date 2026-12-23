@@ -5730,7 +5730,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 15]| {
+    let rows = |rows: [(&str, bool, bool, bool); 16]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -5925,7 +5925,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 6]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 7]].concat(),
             )
         })
         .and_then(|()| {
