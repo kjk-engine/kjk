@@ -431,7 +431,8 @@ fn the_client_hears_why_a_cell_cannot_be_loaded() {
         game.need(A, true);
         game.need(B, true);
     };
-    let cases: [(fn(&mut Game), &str); 3] = [
+    type Case = (fn(&mut Game), &'static str);
+    let cases: [Case; 3] = [
         (broken, "a broken file"),
         (no_module, CANNOT_LOAD),
         (no_loader, "this run plans no modules"),
