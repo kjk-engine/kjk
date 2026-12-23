@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use mod_manager::bus::DEFAULT_ACTOR;
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Health, Issue};
-use mod_manager::projects::Project;
+use mod_manager::projects::{self, Project};
 use mod_manager::query::{issue_line, issues_text};
 use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
+use crate::mod_tools::Tools;
 use crate::mod_try::{self, TryAnswer, TryWish};
 
 /// The flags that every manager command takes.
@@ -255,6 +256,12 @@ pub enum ManageCommand {
         /// List only the mods that no profile uses.
         #[arg(long)]
         unused: bool,
+        #[command(flatten)]
+        flags: Flags,
+    },
+    /// List the mods in My mods, which are the mods that the player and their
+    /// AI make, with their folders and the profiles that use them.
+    MyMods {
         #[command(flatten)]
         flags: Flags,
     },
@@ -596,6 +603,40 @@ pub(crate) fn try_mod(wish: &TryWish, actor: Option<String>, json: bool) -> Exit
     code.unwrap_or(printed)
 }
 
+/// The folder of the mod `dir` for `kjk mod build`, and with `package` also
+/// the file for `kjk mod pack`. An AI that names itself as the actor, as the
+/// skill kjk-mods says, has the limits of the MCP tools. Everybody else can
+/// name any folder.
+pub(crate) fn work_paths(
+    actor: Option<String>,
+    dir: &Path,
+    package: Option<Option<&Path>>,
+) -> mod_manager::Result<(PathBuf, Option<PathBuf>)> {
+    let who = who(actor);
+    if who.caller != Caller::Ai || who.actor == DEFAULT_ACTOR {
+        return Ok((check_target(dir), package.flatten().map(Path::to_path_buf)));
+    }
+    let service = service()?;
+    access::Access::read(&service.paths)?.allows_ai_changes()?;
+    match package {
+        None => Ok((mod_making::build_folder(&service, dir, &who)?, None)),
+        Some(out) => {
+            let dir = mod_making::mod_folder(&service, dir, &who)?;
+            let file = mod_making::package_file(&service, &dir, out, &who)?;
+            Ok((dir, Some(file)))
+        }
+    }
+}
+
+/// Prints why kjk refused a command, and answers the exit code.
+pub(crate) fn refused(json: bool, error: Error) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    finish::<Value>(&flags, Err(error), |_| String::new())
+}
+
 /// Whether an AI coding tool runs this command
 /// ([`access::AI_TOOL_VARS`]).
 fn in_ai_tool() -> bool {
@@ -613,6 +654,14 @@ fn caller_of(actor: &str) -> Caller {
 /// Who sends a command with the flags `flags`.
 fn caller(flags: &Flags) -> Caller {
     caller_of(&actor(flags))
+}
+
+/// The profiles that use a mod, as text.
+fn used_by(profiles: &[String]) -> String {
+    match profiles {
+        [] => "used by no profile".to_string(),
+        profiles => format!("used by {}", profiles.join(", ")),
+    }
 }
 
 /// `count` and `noun`, with the noun in the plural unless the count is 1.
@@ -1014,6 +1063,20 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             };
             built(&flags, command)
         }
+        C::MyMods { flags } => {
+            let answer = service().map(|service| projects::my_mods(&service.paths));
+            finish(&flags, answer, |mods| {
+                if mods.is_empty() {
+                    return "My mods is empty.".to_string();
+                }
+                let lines = mods.iter().map(|one| {
+                    let game = one.game.unwrap_or("broken mod.toml");
+                    let used = used_by(&one.used_by);
+                    format!("{}  {game}  {used}  {}", one.id, one.folder.display())
+                });
+                lines.collect::<Vec<_>>().join("\n")
+            })
+        }
         C::Library {
             words,
             unused,
@@ -1028,16 +1091,13 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     }
                     rows.iter()
                         .map(|row| {
-                            let used = match row.used_by.as_slice() {
-                                [] => "used by no profile".to_string(),
-                                profiles => format!("used by {}", profiles.join(", ")),
-                            };
                             format!(
-                                "{}  {}  {}  {:.1} MB  {used}",
+                                "{}  {}  {}  {:.1} MB  {}",
                                 row.entry.key(),
                                 untrusted::clean(&row.entry.name),
                                 row.entry.layer_kind,
-                                row.entry.bytes as f64 / 1e6
+                                row.entry.bytes as f64 / 1e6,
+                                used_by(&row.used_by)
                             )
                         })
                         .collect::<Vec<_>>()
@@ -1232,10 +1292,10 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             Ok(service) => {
                 let out: Out = Arc::new(Mutex::new(std::io::stdout()));
                 let stdin = std::io::stdin().lock();
-                let checks = GameChecks;
                 match mcp::serve(
                     &service,
-                    Some(&checks),
+                    Some(&GameChecks),
+                    Some(&Tools),
                     env!("CARGO_PKG_VERSION"),
                     stdin,
                     out,

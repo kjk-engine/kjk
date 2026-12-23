@@ -10,6 +10,8 @@ use record::validate_mod_id;
 use serde::Serialize;
 use vfs::Game;
 
+pub use mod_manager::projects::TEMPLATE_FILE;
+
 use crate::mod_template_art as art;
 use crate::model_numbers::{self, Taken};
 
@@ -462,10 +464,6 @@ impl NewlyMade {
         )
     }
 }
-
-/// The file with the name of the template that a mod was made from. It lies
-/// in a folder that is no part of the mod.
-pub const TEMPLATE_FILE: &str = ".kjk-studio/template.toml";
 
 /// Makes the mod `new`. `taken` reads the names that the game and the other
 /// mods use. It runs only for a template that needs them.

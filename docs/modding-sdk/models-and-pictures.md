@@ -82,7 +82,7 @@ length = 0.2
 texture = "w_lsabrered01"
 ```
 
-- `start` is the place where the blade leaves the hilt.
+- `start` is the place where the blade leaves the hilt. When it is inside the hilt, the game moves the start of the blade to the hilt's opening.
 - `direction` is where the blade points. It points up, `[0.0, 0.0, 1.0]`, when you leave it out.
 - `length` is between 0.05 and 10 metres.
 - `texture` is the name of a blade picture of the game. kjk takes the blade's colour from it. Every blade of one hilt has the same texture, because the game draws them in one colour. The games have `w_lsabreblue01`, `w_lsabrered01`, `w_lsabregren01`, `w_lsabreyelo01`, `w_lsabrepurp01`, `w_lsabregold01` and `w_lsabreturq01`. KOTOR II also has `w_lsabredgrn01` and `w_lsabresilv01`.

@@ -25,6 +25,8 @@ mod mod_manager_m5_preview;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_templates;
 #[cfg(feature = "rig")]
+mod mod_manager_m5_tools;
+#[cfg(feature = "rig")]
 mod mod_manager_m5_try;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;

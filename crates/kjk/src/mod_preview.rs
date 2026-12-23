@@ -8,14 +8,16 @@ use std::time::Duration;
 
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
-use mod_manager::{Error, Result, Service, trials};
+use mod_manager::{Error, Result, Service, trials, untrusted};
 use record::ModManifest;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+use serde_json::json;
 use vfs::{Discovery, Game};
 
 use crate::child_run::ChildRun;
 use crate::mod_checks::{self, Checked};
 use crate::mod_making::{self, Found, Who};
+use crate::mod_pictures;
 use crate::mod_scene::{self, Job, Picture, Preview, Shown};
 
 /// How long the drawing may take.
@@ -50,23 +52,46 @@ pub struct PreviewWish {
     pub out: Option<PathBuf>,
 }
 
-/// The answer of `kjk mod preview`.
-#[derive(Debug, Serialize)]
+/// The answer of `kjk mod preview`. In JSON, what the pictures show goes in
+/// `untrusted_metadata`, because it has names from the mod.
+#[derive(Debug)]
 pub struct PreviewAnswer {
-    #[serde(rename = "mod")]
     pub id: String,
     pub game: &'static str,
     /// Every picture, in the order of `shown`.
     pub pictures: Vec<String>,
     pub shown: Vec<Shown>,
     /// The settings in the game's `.txi` file for the texture of `--stock`.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub txi: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
+impl Serialize for PreviewAnswer {
+    fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        let answer = json!({
+            "mod": self.id,
+            "game": self.game,
+            "pictures": self.pictures,
+            "shown": self.shown,
+            "txi": self.txi,
+            "notes": self.notes,
+        });
+        untrusted::moved(answer, &["shown"]).serialize(out)
+    }
+}
+
 impl PreviewAnswer {
+    /// Every picture, with the name of the thing in what it shows.
+    pub fn named_pictures(&self) -> Vec<Picture> {
+        let named = |one: &Shown, picture: &Picture| Picture {
+            file: picture.file.clone(),
+            shows: format!("{}, {}", one.name, picture.shows),
+        };
+        (self.shown.iter())
+            .flat_map(|one| one.pictures.iter().map(move |picture| named(one, picture)))
+            .collect()
+    }
+
     /// The answer as text.
     pub fn said(&self) -> String {
         let mut lines = Vec::new();
@@ -200,7 +225,20 @@ pub fn preview(
         return Err(Error::bad(why));
     }
     answer.notes.extend(ended.failure);
+    // A picture of one thing can be a thing of the game.
+    let first = answer.shown.first().filter(|_| wish.name.is_none());
+    let picture = first.and_then(|shown| for_card(shown, wish.turn));
+    mod_pictures::keep_cover(service, &found, picture);
     Ok(answer)
+}
+
+/// The picture of `shown` for the mod's card in the launcher, when kjk drew
+/// it from `turn` sides. It shows the side blades of a hilt from their side.
+fn for_card(shown: &Shown, turn: u32) -> Option<&String> {
+    let directions: Vec<[f32; 3]> = shown.blades.iter().map(|blade| blade.direction).collect();
+    let turns = mod_scene::broadside(&directions) / 360.0 * turn as f32;
+    let picture = shown.pictures.get(turns.round() as usize);
+    picture.map(|picture| &picture.file)
 }
 
 /// Writes the game's own texture `name` to `folder`, as it is without any

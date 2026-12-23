@@ -82,6 +82,7 @@ pub(crate) struct Played {
 /// command looks the arrival's way and carries the answers, each offer
 /// answered by `run.picks` once its line has played and `run.read_ms`
 /// more have passed.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn play(installer: &Installer, module: &str, run: &Run) -> Result<Played, String> {
     play_watched(installer, module, run, &mut |_| true)
 }

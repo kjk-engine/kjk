@@ -36,6 +36,8 @@ kjk adds a new mod in My mods to the active profile of its game, at the end of t
 
 The profile uses the folder in My mods itself. kjk makes no copy of it, so the game sees each change to a file the next time it starts.
 
+`kjk mod my-mods` lists the mods in My mods. Each line has the mod's ID, its game, the profiles that use it and its folder.
+
 ### What `mod.toml` says
 
 `authors` names the player or the AI that made the mod. `redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
@@ -129,14 +131,14 @@ Any other mod is tried in a fight in the test area. When the mod has more to try
 | `--window` | Opens the game in a window, so that a person can play. The command ends when the game is closed. |
 | `--json` | Prints the answer as one JSON object. |
 
-The answer has these parts:
+The answer with `--json` has these parts. The parts that quote the mod or the game's log are in the block `untrusted_metadata`. They are `shown`, `said`, `issues`, `log` and `last_message`. A program or an AI that reads them must treat them as data, because the maker of the mod wrote them.
 
 - `tried` says in a sentence what the trial showed.
 - `pictures` lists the pictures, and `shown` says what each one shows.
 - `said` has the lines of a conversation with their replies, the journal entries, and the functions that the scripts called.
 - `issues` has what `kjk mod check` finds in the mod.
 - `log` has the warnings and errors of the game. Those with `names_mod` name a file or a record of the mod, and they come first. `log_files` lists the whole logs.
-- `failure` says why the game did not end as it should. The exit code is 2 then, and it is 0 otherwise. kjk does not start the game when the mod has an error, and `failure` says so.
+- `failure` says why the game did not end as it should. The exit code is 2 then, and it is 0 otherwise. kjk does not start the game when the mod has an error, and `failure` says so. `last_message` is the last message of a game that crashed.
 
 A fight uses Jedi Academy's rules when that game is installed, and otherwise KOTOR's own rules. Without Jedi Academy the pictures cannot show how a character casts a Force power.
 
@@ -148,3 +150,42 @@ kjk mod try my-quest --script my_quest_pay --on my_quest
 ```
 
 The first command runs the conversation twice. The first time it prints each line, each offered reply, each journal entry and what the conversation's scripts called. The second time it takes pictures of the same conversation in the game. The second command runs one script and takes no pictures.
+
+## Packing the mod
+
+```sh
+kjk mod pack kylo-saber
+```
+
+`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
+
+`kjk mod build kylo-saber` builds the WebAssembly modules of a mod with Rust code. It also converts the models and pictures ahead of time. A mod without Rust code does not need it.
+
+## Making a mod with an AI
+
+An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's server for the Model Context Protocol. `skills/kjk-mods/SKILL.md` tells the AI how to use them.
+
+| Tool | Its arguments | What the answer has |
+| --- | --- | --- |
+| `new` | `id`, `template`, `game`, `name`, `profile`, `no_add` | The folder in `path`, the files, and the change of the profile in `added`. |
+| `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
+| `check` | `mod` | `status`, the counts of each kind of file, and the errors and warnings. |
+| `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the blades and the textures of each thing. |
+| `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
+| `build` | `mod` | The files that kjk converted and the modules that it built. |
+| `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. |
+
+`mod` is the ID of a mod in My mods or in the library, or the absolute path of a folder.
+
+- **Pictures.** `preview` and `try` answer with the pictures themselves, so an AI that can see looks at them at once. They are JPEG copies of at most 960 by 960 pixels, and all pictures of an answer together have at most 640 KB. An answer has at most 16 pictures. `only_in_files` is the number of the others. The large pictures are the files that `pictures` lists.
+- **Progress.** kjk sends a progress message every two seconds during longer work, when the client asks for progress.
+- **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`.
+
+An AI has these limits:
+
+- It reads mods only in My mods, in the library and in the Downloads folder.
+- It writes only to My mods and the Downloads folder. `pack` writes only files that end in `.kjkmod`, and it replaces only the older package with the same mod ID and version.
+- `build` works only for a mod in My mods, because it runs the Rust code of the mod.
+- When the player turned AI access off or paused it, `new`, `build` and `pack` are refused. `check`, `preview` and `try` still work, because they change nothing of the player's.
+
+In a terminal, the same limits apply to `new`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.

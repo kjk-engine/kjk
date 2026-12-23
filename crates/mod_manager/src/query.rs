@@ -5,7 +5,7 @@
 //! `untrusted_metadata` (plan section 9.5).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
 use serde_json::json;
@@ -453,27 +453,43 @@ impl Serialize for LibraryRow {
     }
 }
 
+/// Every profile that kjk can read, with its slug.
+pub(crate) struct Profiles {
+    base: PathBuf,
+    all: Vec<(String, Profile)>,
+}
+
+impl Profiles {
+    pub(crate) fn read(paths: &Paths) -> Profiles {
+        let slugs = store::profile_slugs(paths).into_iter();
+        Profiles {
+            base: paths.profiles(),
+            all: slugs
+                .filter_map(|slug| {
+                    let profile = store::read_profile(paths, &slug).ok()?;
+                    Some((slug, profile))
+                })
+                .collect(),
+        }
+    }
+
+    /// The slugs of the profiles with a mod in the folder `dir`.
+    pub(crate) fn using(&self, dir: &Path) -> Vec<String> {
+        (self.all.iter())
+            .filter(|(_, profile)| crate::bus::uses_dir(profile, &self.base, dir))
+            .map(|(slug, _)| slug.clone())
+            .collect()
+    }
+}
+
 /// The library. With `unused`, only the entries that no profile uses.
 pub fn library(paths: &Paths, unused: bool) -> Result<Vec<LibraryRow>> {
-    let base = paths.profiles();
-    let profiles: Vec<(String, Profile)> = store::profile_slugs(paths)
-        .into_iter()
-        .filter_map(|slug| {
-            store::read_profile(paths, &slug)
-                .ok()
-                .map(|profile| (slug, profile))
-        })
-        .collect();
+    let profiles = Profiles::read(paths);
     Ok(library::entries(paths)?
         .into_iter()
-        .map(|entry| {
-            let dir = entry.dir(paths);
-            let used_by = profiles
-                .iter()
-                .filter(|(_, profile)| crate::bus::uses_dir(profile, &base, &dir))
-                .map(|(slug, _)| slug.clone())
-                .collect();
-            LibraryRow { entry, used_by }
+        .map(|entry| LibraryRow {
+            used_by: profiles.using(&entry.dir(paths)),
+            entry,
         })
         .filter(|row| !unused || row.used_by.is_empty())
         .collect())

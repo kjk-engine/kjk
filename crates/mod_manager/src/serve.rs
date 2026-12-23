@@ -42,6 +42,7 @@
 //!   cannot find the game, and the issues then stay as they were. When the
 //!   input ends, `serve` first finishes the checks that a client asked for.
 //! - `files` (`query`), which searches the names of the mods' files.
+//! - `my_mods`, which lists the mods in My mods ([`crate::projects::MyMod`]).
 //! - `profile_export` with `path`, the `.kjkprofile` file to write
 //!   ([`crate::export`]).
 //! - `folders` with an optional `library` (a folder to move the library to)
@@ -64,7 +65,7 @@ use crate::checker::{Checker, SharedChecks};
 use crate::import;
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
-use crate::{Error, Paths, Result, explain, folders, pending, query, text, untrusted};
+use crate::{Error, Paths, Result, explain, folders, pending, projects, query, text, untrusted};
 
 /// The version of the protocol. A client that does not know it shows a
 /// short message instead of the manager.
@@ -130,6 +131,8 @@ pub fn start_error_line(error: &Error) -> String {
 /// - `library_missing`: `folders` says in `library_exists` whether the
 ///   library folder is there, and a move away from a missing library is
 ///   refused with `LIBRARY_MISSING` unless `without_old_files` is `true`.
+/// - `my_mods`: the `my_mods` request lists the mods in My mods, and the
+///   commands `kjk mod new`, `preview` and `try` make, draw and try a mod.
 pub const FEATURES: &[&str] = &[
     "touched_profiles",
     "start_error",
@@ -148,6 +151,7 @@ pub const FEATURES: &[&str] = &[
     "check",
     "game_setup",
     "library_missing",
+    "my_mods",
 ];
 
 /// How often the watcher reads the revision, in addition to the file
@@ -446,6 +450,7 @@ impl Session<'_> {
             "list" => to_value(query::list(self.service, &message.target)?),
             "library" => to_value(query::library(paths, message.unused)?),
             "profiles" => to_value(query::profiles(paths)?),
+            "my_mods" => to_value(projects::my_mods(paths)),
             "history" => to_value(query::history_lines(paths, message.count.unwrap_or(20))?),
             "issues" => to_value(query::issues(self.service, &message.target, None)?),
             "files" => {

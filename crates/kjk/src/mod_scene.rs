@@ -92,6 +92,21 @@ pub struct Shown {
     pub pictures: Vec<Picture>,
 }
 
+/// How many degrees round from the front a camera stands, so that it sees the
+/// side blades of a hilt from their side. `directions` is where the blades of
+/// the hilt point. Without a side blade it is 0.
+pub fn broadside(directions: &[[f32; 3]]) -> f32 {
+    let aside = |[x, y, _]: &[f32; 3]| x.hypot(*y);
+    let widest = (directions.iter()).max_by(|a, b| aside(a).total_cmp(&aside(b)));
+    match widest {
+        Some(direction) if aside(direction) > 0.5 => {
+            let [x, y, _] = direction;
+            (y.atan2(*x).to_degrees() + 90.0 - FRONT).rem_euclid(180.0)
+        }
+        _ => 0.0,
+    }
+}
+
 /// A blade of a lightsaber, in metres in the space of its model.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blade {
@@ -531,9 +546,10 @@ impl Stage<'_> {
                     corners: with_blades(&|length| length.min(start)),
                 },
             );
+            let directions: Vec<[f32; 3]> = blades.iter().map(|blade| blade.dir).collect();
             pictures.push(self.shot(
                 name,
-                0.0,
+                broadside(&directions),
                 &View {
                     name: "whole".into(),
                     shows: "the whole lightsaber".into(),

@@ -188,6 +188,11 @@ pub enum ModCommand {
         /// Shorthand for `--format json`.
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
+        /// Who asks. The default is the KJK_ACTOR variable, or "Command
+        /// line". An AI that names itself here may use only a mod in My
+        /// mods.
+        #[arg(long)]
+        actor: Option<String>,
     },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
     Bench {
@@ -280,6 +285,11 @@ pub enum ModCommand {
         /// Shorthand for `--format json`.
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
+        /// Who asks. The default is the KJK_ACTOR variable, or "Command
+        /// line". An AI that names itself here may use only My mods, the
+        /// library and the Downloads folder.
+        #[arg(long)]
+        actor: Option<String>,
     },
     /// Sign an existing `.kjkmod` archive with an Ed25519 secret key (`SIG1` trailer).
     Sign {
@@ -418,9 +428,19 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 exec_check_among(&path, effective, strict, &discovery, paths.as_ref());
             (code, effective == OutputFormat::Json, text)
         }
-        ModCommand::Build { dir, format, json } => {
+        ModCommand::Build {
+            dir,
+            format,
+            json,
+            actor,
+        } => {
             let effective = if json { OutputFormat::Json } else { format };
-            let dir = crate::cli_manager::check_target(&dir);
+            let dir = match crate::cli_manager::work_paths(actor, &dir, None) {
+                Ok((dir, _)) => dir,
+                Err(error) => {
+                    return crate::cli_manager::refused(effective == OutputFormat::Json, error);
+                }
+            };
             let (code, text) = crate::cli_mod_pkg::exec_build(&dir, effective);
             (code, effective == OutputFormat::Json, text)
         }
@@ -480,9 +500,16 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             key,
             format,
             json,
+            actor,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
-            let dir = crate::cli_manager::check_target(&dir);
+            let paths = crate::cli_manager::work_paths(actor, &dir, Some(out.as_deref()));
+            let (dir, out) = match paths {
+                Ok(paths) => paths,
+                Err(error) => {
+                    return crate::cli_manager::refused(effective == OutputFormat::Json, error);
+                }
+            };
             let (code, text) = crate::cli_mod_pkg::exec_pack(
                 &dir,
                 out.as_deref(),

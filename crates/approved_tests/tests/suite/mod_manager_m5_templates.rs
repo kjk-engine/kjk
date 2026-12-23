@@ -267,6 +267,27 @@ fn a_new_mod_follows_the_limits_of_the_player() {
     );
 }
 
+/// kjk writes a new mod only to a new or an empty folder. When the profile
+/// cannot get the mod, a folder that was there before stays.
+#[test]
+fn a_new_mod_replaces_no_file() {
+    let kjk = kjk("new-mod-full");
+    let folder = |name: &str| kjk.paths().projects.join(name);
+    made(&kjk, &wish("mine"), &person()).expect("makes the mod");
+    fs::write(folder("mine/README.md"), "my notes").expect("writes a file");
+    let refused = made(&kjk, &wish("mine"), &person()).expect_err("the folder is full");
+    assert!(refused.message.contains("already contains files"));
+    let notes = fs::read_to_string(folder("mine/README.md")).expect("the file");
+    assert_eq!(notes, "my notes");
+
+    fs::create_dir(folder("empty")).expect("makes a folder");
+    kjk.run(vec![ModCommand::Lock { on: true }]);
+    let ai = who("Claude", Caller::Ai);
+    made(&kjk, &wish("empty"), &ai).expect_err("the profile is locked");
+    let left = fs::read_dir(folder("empty")).expect("the folder").count();
+    assert_eq!(left, 0);
+}
+
 /// `mod.toml` names who made the mod, and it says that the mod may not be
 /// passed on until its maker allows it.
 #[test]

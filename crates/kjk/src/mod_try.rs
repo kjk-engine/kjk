@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use mod_manager::{Error, Result, Service, trials};
+use mod_manager::{Error, Result, Service, trials, untrusted};
 use record::RecordId;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+use serde_json::json;
 use vfs::DirIndex;
 
 use crate::child_run::{ChildRun, Ended};
-use crate::cli_mod::OutputFormat;
 use crate::mod_checks;
 use crate::mod_making::{self, Found, Who};
+use crate::mod_pictures;
 use crate::mod_scene::Picture;
 use crate::mod_trial::{self, Job, Plan, TrialWish};
 
@@ -57,10 +58,10 @@ pub struct TryWish {
     pub out: Option<PathBuf>,
 }
 
-/// The answer of `kjk mod try`.
-#[derive(Debug, Default, Serialize)]
+/// The answer of `kjk mod try`. In JSON, the parts that quote the mod go in
+/// `untrusted_metadata`.
+#[derive(Debug, Default)]
 pub struct TryAnswer {
-    #[serde(rename = "mod")]
     pub id: String,
     pub game: &'static str,
     /// What the trial showed, in a sentence.
@@ -82,6 +83,32 @@ pub struct TryAnswer {
     pub notes: Vec<String>,
     /// Why the game did not end as it should.
     pub failure: Option<String>,
+    /// The last thing that the game printed before it failed.
+    pub last_message: Option<String>,
+}
+
+/// The parts of the answer that quote the mod.
+const ANSWER_TEXT: [&str; 5] = ["shown", "said", "issues", "log", "last_message"];
+
+impl Serialize for TryAnswer {
+    fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        let answer = json!({
+            "mod": self.id,
+            "game": self.game,
+            "tried": self.tried,
+            "pictures": self.pictures,
+            "shown": self.shown,
+            "said": self.said,
+            "issues": self.issues,
+            "log": self.log,
+            "log_left_out": self.log_left_out,
+            "log_files": self.log_files,
+            "notes": self.notes,
+            "failure": self.failure,
+            "last_message": self.last_message,
+        });
+        untrusted::moved(answer, &ANSWER_TEXT).serialize(out)
+    }
 }
 
 /// A warning or an error in the game's log.
@@ -120,6 +147,7 @@ impl TryAnswer {
         part("The game's log:", self.log_files.clone());
         lines.extend(self.notes.iter().cloned());
         lines.extend(self.failure.iter().cloned());
+        lines.extend((self.last_message.iter()).map(|last| format!("The last message: {last}")));
         lines.join("\n")
     }
 
@@ -211,8 +239,9 @@ pub fn try_mod(
             answer.collect(&planned.pictures, &ended, &to);
         }
         log.push_str(&ended.log);
-        if let Some(failure) = failure_of(&ended) {
-            answer.failure = Some(failure);
+        if let Some(failure) = Failure::of(&ended) {
+            answer.failure = Some(failure.why);
+            answer.last_message = failure.last;
             break;
         }
         run += 1;
@@ -224,7 +253,15 @@ pub fn try_mod(
     answer
         .said
         .extend(played.map(|file| format!("The game played the mod's music file {file}.")));
+    mod_pictures::keep_cover(service, &found, for_card(&answer.pictures));
     Ok(answer)
+}
+
+/// The one of the `pictures` of a trial for the mod's card in the launcher:
+/// the item in the hand from nearby, or else the first one.
+pub fn for_card(pictures: &[String]) -> Option<&String> {
+    let nearby = |file: &&String| Path::new(file).file_stem() == Some(mod_trial::NEARBY.as_ref());
+    pictures.iter().find(nearby).or(pictures.first())
 }
 
 /// The log file in the folder of a run.
@@ -316,7 +353,7 @@ impl Trial<'_> {
     /// when it is so.
     fn plan(&self, ended: &Ended) -> Result<Plan> {
         let made = self.planned().unwrap_or_else(|| {
-            Err(failure_of(ended).unwrap_or_else(|| "The game did not start.".into()))
+            Err(Failure::of(ended).map_or_else(|| "The game did not start.".into(), Failure::said))
         });
         made.map_err(Error::bad)
     }
@@ -333,7 +370,8 @@ impl Trial<'_> {
         match self.child(0, open)? {
             Some(ended) => {
                 self.plan(&ended)?;
-                let why = failure_of(&ended).unwrap_or_else(|| "The game closed at once.".into());
+                let failure = Failure::of(&ended);
+                let why = failure.map_or_else(|| "The game closed at once.".into(), Failure::said);
                 Err(Error::bad(why))
             }
             None => self
@@ -344,11 +382,33 @@ impl Trial<'_> {
     }
 }
 
-/// Why the run did not end as it should, with the last thing that the game
-/// printed outside its log.
-fn failure_of(ended: &Ended) -> Option<String> {
-    let failure = ended.failure.as_ref()?;
-    let log = plain(&ended.log);
+/// Why a run did not end as it should.
+struct Failure {
+    why: String,
+    /// The last thing that the game printed outside its log.
+    last: Option<String>,
+}
+
+impl Failure {
+    fn of(ended: &Ended) -> Option<Failure> {
+        Some(Failure {
+            why: ended.failure.clone()?,
+            last: last_message(&ended.log),
+        })
+    }
+
+    fn said(self) -> String {
+        match self.last {
+            Some(last) => format!("{} The last message: {last}", self.why),
+            None => self.why,
+        }
+    }
+}
+
+/// The last thing in `log` that the game printed outside its log, or the
+/// message of its crash.
+fn last_message(log: &str) -> Option<String> {
+    let log = plain(log);
     let panic = log.lines().position(|line| line.contains("panicked at"));
     let words = match panic {
         // The line after the place of the panic says what went wrong.
@@ -361,30 +421,17 @@ fn failure_of(ended: &Ended) -> Option<String> {
             last.unwrap_or("").trim().to_string()
         }
     };
-    Some(match words.as_str() {
-        "" => failure.clone(),
-        words => format!("{failure} The last message: {words}"),
-    })
+    (!words.is_empty()).then_some(words)
 }
 
 /// What `kjk mod check` finds in the mod: warnings, or errors in `Err`.
 fn issues_of(found: &Found, service: &Service) -> std::result::Result<Vec<String>, Vec<String>> {
-    let discovery = kjk_game::discover();
-    let (_, text) = crate::cli_mod::exec_check_among(
-        &found.dir,
-        OutputFormat::Json,
-        false,
-        &discovery,
-        Some(&service.paths),
-    );
-    let report: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    let report = mod_making::check_report(service, &found.dir);
     let warnings = report["warnings"].as_array().into_iter().flatten();
     let texts = warnings.filter_map(|text| text.as_str().map(str::to_string));
     match report["status"].as_str() {
         Some("ok") => Ok(texts.collect()),
-        _ => Err((report["error"].as_str())
-            .map_or(text.as_str(), |error| error)
-            .lines()
+        _ => Err((report["error"].as_str().unwrap_or("").lines())
             .map(str::to_string)
             .collect()),
     }

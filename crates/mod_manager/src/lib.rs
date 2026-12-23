@@ -35,6 +35,7 @@ pub mod import;
 pub mod issues;
 pub mod library;
 pub mod live;
+pub mod making;
 pub mod mcp;
 pub mod paths;
 pub mod pending;

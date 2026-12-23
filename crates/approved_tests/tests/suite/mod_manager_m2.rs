@@ -14,6 +14,7 @@ use mod_manager::access::{self, Access, Caller, Change, Mode};
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, InstallCheck, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
+use mod_manager::making::Maker;
 use mod_manager::pending::{self, Reason, Status};
 use mod_manager::scan::Checks;
 use mod_manager::serve::{self, Out};
@@ -964,6 +965,14 @@ impl<'a> Mcp<'a> {
         }
     }
 
+    /// The server with the tools that make mods, which `maker` does.
+    pub(crate) fn with_maker(self, maker: &'a dyn Maker) -> Mcp<'a> {
+        Mcp {
+            server: self.server.with_maker(Some(maker)),
+            ..self
+        }
+    }
+
     /// Sends one message and answers the server's answer.
     fn send(&mut self, message: Value) -> Option<Value> {
         self.server.line(&message.to_string())
@@ -971,7 +980,7 @@ impl<'a> Mcp<'a> {
 
     /// A request of version 2026-07-28 from the client `AI`. The fields of
     /// `params["_meta"]`, such as a progress token, stay.
-    fn modern(&mut self, method: &str, mut params: Value) -> Value {
+    pub(crate) fn modern(&mut self, method: &str, mut params: Value) -> Value {
         let meta = [
             ("protocolVersion", json!(mcp::MODERN)),
             ("clientCapabilities", json!({})),
@@ -993,7 +1002,7 @@ impl<'a> Mcp<'a> {
         answer["result"].clone()
     }
 
-    fn written(&self) -> String {
+    pub(crate) fn written(&self) -> String {
         String::from_utf8(self.written.lock().expect("the output").clone()).expect("text")
     }
 }
@@ -1635,6 +1644,14 @@ fn the_readme_and_the_skill_teach_the_rules() {
         );
     }
     assert!(skill.contains("only when the player asks"));
+    // The skill names every template and every tool that makes a mod.
+    let tools = ["new", "check", "preview", "try", "build", "pack", "my_mods"];
+    for word in mcp::TEMPLATES.iter().chain(&tools) {
+        assert!(
+            skill.contains(&format!("`{word}`")),
+            "the skill lacks {word}"
+        );
+    }
 }
 
 // The tests below check the fixes of the M2 review (19 December 2026).

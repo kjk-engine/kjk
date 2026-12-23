@@ -1,6 +1,6 @@
-//! The commands with which a person or an AI makes a mod: `new`, `preview`
-//! and `try`. The command line and the MCP server of `kjk mod mcp` use the
-//! same functions.
+//! What the commands have in common with which a person or an AI makes a mod:
+//! `new`, `check`, `preview`, `try`, `build` and `pack`. The command line and
+//! the MCP server of `kjk mod mcp` use the same functions.
 
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,10 @@ use mod_manager::{
 };
 use record::ModManifest;
 use serde::Serialize;
+use serde_json::{Value, json};
 use vfs::profile::{LayerKind, Profile};
 
+use crate::cli_mod::OutputFormat;
 use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade};
 use crate::model_numbers::Taken;
 
@@ -131,10 +133,10 @@ pub struct Found {
     pub dir: PathBuf,
 }
 
-/// The mod that `named` names: a folder with a `mod.toml`, or the name or ID
-/// of a mod in My mods or in the library. An AI may name only a folder that
-/// it may read ([`Service::check_ai_path`]).
-pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
+/// The folder of the mod that `named` names: a folder, or the name or ID of a
+/// mod in My mods or in the library. An AI may name only a folder that it may
+/// read ([`Service::check_ai_path`]).
+pub fn mod_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf> {
     let paths = &service.paths;
     let ai = who.caller == Caller::Ai;
     let is_path = !bare_name(named) || (!ai && named.exists());
@@ -152,20 +154,89 @@ pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
             None => library::find(paths, &name)?.content(paths),
         }
     };
-    let file = dir.join("mod.toml");
-    if !file.is_file() {
+    if !dir.join("mod.toml").is_file() {
         return Err(Error::new(
             ErrorCode::ModNotFound,
-            format!("{} has no mod.toml, so kjk cannot show it.", dir.display()),
+            format!("{} has no mod.toml, so it is no mod.", dir.display()),
         ));
     }
-    let manifest = ModManifest::from_file(&file).map_err(Error::bad)?;
+    Ok(dir)
+}
+
+/// The mod that `named` names ([`mod_folder`]), when it is a mod for KOTOR or
+/// KOTOR II.
+pub fn find_mod(service: &Service, named: &Path, who: &Who) -> Result<Found> {
+    let dir = mod_folder(service, named, who)?;
+    let manifest = ModManifest::from_file(&dir.join("mod.toml")).map_err(Error::bad)?;
     if manifest.game == vfs::Game::JediAcademy {
         return Err(Error::bad(
             "This works only with mods for KOTOR and KOTOR II, and this mod is for Jedi Academy.",
         ));
     }
     Ok(Found { manifest, dir })
+}
+
+/// The report of `kjk mod check` about the mod in `dir`, as JSON.
+pub fn check_report(service: &Service, dir: &Path) -> Value {
+    let (_, report) = crate::cli_mod::exec_check_among(
+        dir,
+        OutputFormat::Json,
+        false,
+        &kjk_game::discover(),
+        Some(&service.paths),
+    );
+    serde_json::from_str(&report).unwrap_or_else(|_| json!({ "status": "error", "error": report }))
+}
+
+/// The folder of the mod `named` that `kjk mod build` builds for an AI. The
+/// build writes files into the folder, and it runs the Rust code of the mod.
+/// So an AI may build only a mod in My mods, and not one that somebody else
+/// made and that is in the library or the Downloads folder.
+pub fn build_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf> {
+    let dir = mod_folder(service, named, who)?;
+    if who.caller == Caller::Ai && Project::at(&service.paths, &dir)?.is_none() {
+        return Err(Error::new(
+            ErrorCode::PathDenied,
+            format!(
+                "An AI may build only a mod in My mods, and {} is elsewhere.",
+                dir.display()
+            ),
+        )
+        .hint("ask the player to build the mod"));
+    }
+    Ok(dir)
+}
+
+/// The file that `kjk mod pack` writes for the mod in `dir`: `out`, or the
+/// default. An AI may name only a new `.kjkmod` file, in a folder that it may
+/// write to ([`Service::check_ai_target`]).
+pub fn package_file(
+    service: &Service,
+    dir: &Path,
+    out: Option<&Path>,
+    who: &Who,
+) -> Result<PathBuf> {
+    let manifest = ModManifest::from_file(&dir.join("mod.toml")).map_err(Error::bad)?;
+    let default = crate::cli_mod_pkg::default_package(&manifest, dir);
+    let file = out.map_or_else(|| default.clone(), Path::to_path_buf);
+    if who.caller != Caller::Ai {
+        return Ok(file);
+    }
+    let file = std::path::absolute(&file).unwrap_or(file);
+    if file.extension().is_none_or(|ending| ending != "kjkmod") {
+        return Err(Error::bad("The name of a package must end in .kjkmod."));
+    }
+    let file = service.check_ai_target(&file)?;
+    // The default name has the mod's ID and version, so a file with it is an
+    // older package of the same mod.
+    if file.exists() && file.file_name() != default.file_name() {
+        return Err(Error::bad(format!(
+            "There already is a file {}, and kjk does not replace it for an AI.",
+            file.display()
+        ))
+        .hint("choose another name"));
+    }
+    Ok(file)
 }
 
 /// The folder `out` for the files that a command writes, which it makes. An

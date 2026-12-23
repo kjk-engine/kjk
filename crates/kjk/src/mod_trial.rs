@@ -26,6 +26,9 @@ use crate::talk_run;
 pub const JOB: &str = "job.json";
 pub const PLAN: &str = "plan.json";
 
+/// The name of the picture that shows an item in the hand from nearby.
+pub const NEARBY: &str = "hand";
+
 /// The size of the pictures.
 const SIZE: &str = "960x600";
 
@@ -450,7 +453,7 @@ impl Trial<'_> {
             )
             .from(
                 HAND,
-                "hand",
+                NEARBY,
                 format!("The hand with {template}, from nearby"),
             );
         let shows = format!("A fight with {template}");

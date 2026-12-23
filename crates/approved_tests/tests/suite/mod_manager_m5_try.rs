@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
 use kjk::mod_making::trial_profile;
 use kjk::mod_trial::{Job, Plan, TrialWish, plan};
-use kjk::mod_try::{TryWish, read_log, try_mod};
+use kjk::mod_try::{TryWish, for_card, read_log, try_mod};
 use kjk_game::profile::LoadedProfile;
 use mod_manager::access::{self, Change, Mode};
 use mod_manager::{Caller, ErrorCode};
@@ -508,5 +508,22 @@ fn an_item_has_a_button_in_the_equipment_screen() {
         (0x0, None),
     ] {
         assert_eq!(slot_button(slots), button, "{slots:#x}");
+    }
+}
+
+/// The mod's card in the launcher shows an item in the hand from nearby, and
+/// anything else as in the trial's first picture.
+#[test]
+fn the_card_shows_the_item_from_nearby() {
+    for (names, want) in [
+        (&["front", "side", "hand", "equipment"][..], Some("hand")),
+        (&["front", "side"], Some("front")),
+        (&[], None),
+    ] {
+        let files: Vec<String> = (names.iter())
+            .map(|name| format!("/pictures/{name}.png"))
+            .collect();
+        let want = want.map(|name| format!("/pictures/{name}.png"));
+        assert_eq!(for_card(&files), want.as_ref());
     }
 }

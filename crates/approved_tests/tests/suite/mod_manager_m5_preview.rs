@@ -9,7 +9,7 @@ use std::time::Duration;
 use glam::Vec3;
 use kjk::mod_making::{Found, find_mod, out_folder, trial_profile};
 use kjk::mod_preview::{MOST_TURNS, PreviewWish, preview, scene_of};
-use kjk::mod_scene::{Job, Preview, Shown, camera};
+use kjk::mod_scene::{self, Job, Preview, Shown, camera};
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
 use mod_manager::access::{self, Change, Mode};
@@ -113,6 +113,23 @@ struct Drawn {
     scene: LoadedScene,
     script: String,
     preview: Preview,
+}
+
+/// The picture of a whole lightsaber, and the one on the mod's card in the
+/// launcher, show the side blades of a crossguard from their side.
+#[test]
+fn a_crossguard_is_shown_from_its_side() {
+    let up = [0.0, 0.0, 1.0];
+    for (blades, want) in [
+        (vec![up], 0.0),
+        (vec![up, [0.0, 0.0, -1.0]], 0.0),
+        (vec![up, [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]], 90.0),
+        (vec![up, [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], 0.0),
+        (vec![up, [0.7, 0.7, 0.1]], 45.0),
+    ] {
+        let angle = mod_scene::broadside(&blades);
+        assert!((angle - want).abs() < 0.01, "{blades:?} {angle}");
+    }
 }
 
 fn drawn(

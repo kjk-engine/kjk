@@ -99,6 +99,12 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
     (ExitCode::SUCCESS, out)
 }
 
+/// The file of `kjk mod pack` without `--out`, beside the mod's folder `dir`.
+pub(crate) fn default_package(manifest: &record::ModManifest, dir: &Path) -> PathBuf {
+    let parent = dir.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!("{}-{}.kjkmod", manifest.id, manifest.version))
+}
+
 /// Packs a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (`kjk mod pack`),
 /// optionally signing it with an Ed25519 key in one step.
 pub fn exec_pack(
@@ -226,10 +232,7 @@ pub fn exec_pack_with_discovery(
             );
         }
     };
-    let target: PathBuf = out_path.map(Path::to_path_buf).unwrap_or_else(|| {
-        let parent = dir.parent().unwrap_or_else(|| Path::new("."));
-        parent.join(format!("{}-{}.kjkmod", manifest.id, manifest.version))
-    });
+    let target = out_path.map_or_else(|| default_package(&manifest, dir), Path::to_path_buf);
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
         && let Err(err) = fs::create_dir_all(parent)

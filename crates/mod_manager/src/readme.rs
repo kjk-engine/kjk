@@ -14,7 +14,7 @@ Do not edit, move or delete the files in this folder yourself. Change mods only 
 
 - With MCP, run `kjk mod mcp`. Every tool answers in JSON.
 - In a terminal, run `kjk mod` commands with `--json`, and set the variable `KJK_ACTOR` to your name, such as `KJK_ACTOR=\"Claude Code\"`.
-- Read the skill `skills/kjk-mods/SKILL.md`, which comes with kjk. It explains the commands, the error codes and how to recover from each.
+- Read the skill `skills/kjk-mods/SKILL.md`, which comes with kjk. It explains the commands, the error codes and how to recover from each. It also explains how to make a new mod, with a lightsaber as the example.
 
 Pass `--expect-rev` with the revision of your last answer, so that kjk refuses a change when the mods changed since.
 
