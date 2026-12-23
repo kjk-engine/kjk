@@ -316,10 +316,17 @@ fn ground_surface_at(
             if sand {
                 wall_light = dot(st.tilt, -normalize(ground.hex_look.zw));
             }
-            in_sand.colour = mix(in_sand.colour, ground_bed * 0.9, 0.6 * smooth_mud);
-            in_sand.normal = mix(in_sand.normal, st.tilt * 0.67, st.boot);
-            in_sand.colour = mix(in_sand.colour, ground_bed, 0.99 * st.boot);
-            in_sand.colour *= 1.0 - select(0.10, 0.32, sand) * hollow + 0.29 * st.rim + 0.34 * wall_light;
+            if sand {
+                in_sand.colour = mix(in_sand.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+                in_sand.normal = mix(in_sand.normal, st.tilt * 0.67, st.boot);
+                in_sand.colour = mix(in_sand.colour, ground_bed, 0.99 * st.boot);
+            } else {
+                // A layer of loose sand keeps its grain, or the floor turns
+                // into a flat patch of the picture's mean colour.
+                in_sand.normal = mix(in_sand.normal, st.tilt + 0.35 * in_sand.normal, st.boot);
+                in_sand.colour = mix(in_sand.colour, ground_bed, 0.25 * st.boot);
+            }
+            in_sand.colour *= 1.0 - select(0.10, 0.32, sand) * hollow + select(0.07, 0.29, sand) * st.rim + 0.34 * wall_light;
             in_sand.occlusion *= 1.0 - select(0.06, 0.19, sand) * hollow;
             in_sand.roughness = mix(in_sand.roughness, 0.84, st.boot);
         }
