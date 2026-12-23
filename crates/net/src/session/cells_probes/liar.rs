@@ -452,6 +452,16 @@ const TRICKS: &[Trick] = &[
         Then::PlaysOn,
     ),
     (
+        "100 reliable changes between two frames",
+        |liar| {
+            let sent = &liar.tape.0[liar.at];
+            for _ in 0..100 {
+                liar.parts(HOME, EPOCH, sent.tick, &sent.change);
+            }
+        },
+        Then::Counts(|stats| stats.malformed),
+    ),
+    (
         "20 changes from a snapshot that the client never had",
         |liar| {
             for sent in &liar.tape.0[liar.at..][..20] {
