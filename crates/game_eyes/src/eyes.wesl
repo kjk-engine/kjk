@@ -61,9 +61,9 @@ const TO_DARK: f32 = 1.3;
 // A change smaller than this many stops is not felt.
 const CALM: f32 = 0.5;
 // How many stops of the picture a stop of change is worth, and the most.
-const FELT_BRIGHT: f32 = 4.6;
+const FELT_BRIGHT: f32 = 4.0;
 const FELT_DARK: f32 = 1.3;
-const MOST_BRIGHT: f32 = 3.2;
+const MOST_BRIGHT: f32 = 2.8;
 const MOST_DARK: f32 = 1.4;
 // A quick turn of the head shows other things, but the light around the
 // player stays the same. This share of its change is not felt.
