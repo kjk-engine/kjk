@@ -3516,17 +3516,49 @@ fn bytes_eq(a: &std::sync::Arc<[u8]>, b: &std::sync::Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || *a == *b
 }
 
+/// Counts differing bytes between equal-length slices 8 bytes at a time.
+fn diff_bytes(a: &[u8], b: &[u8]) -> usize {
+    debug_assert_eq!(a.len(), b.len());
+    let (a_chunks, a_rest) = a.as_chunks::<8>();
+    let (b_chunks, b_rest) = b.as_chunks::<8>();
+    let mut diff = 0usize;
+    for (ac, bc) in a_chunks.iter().zip(b_chunks) {
+        let x = u64::from_le_bytes(*ac) ^ u64::from_le_bytes(*bc);
+        if x != 0 {
+            let t = (x & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f;
+            diff += ((t | x) & 0x8080_8080_8080_8080).count_ones() as usize;
+        }
+    }
+    for (&ab, &bb) in a_rest.iter().zip(b_rest) {
+        diff += usize::from(ab != bb);
+    }
+    diff
+}
+
+/// Guaranteed lower bound on [`est_entity_delta`] for a row known to differ
+/// from `base` without scanning any payload bytes.
+pub(super) fn min_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
+    if Arc::ptr_eq(&base.cold, &now.cold) && Arc::ptr_eq(&base.mods, &now.mods) {
+        if base.hot.len() == now.hot.len() {
+            now.hot.len().div_ceil(64) + 4
+        } else {
+            now.hot.len() + 4
+        }
+    } else {
+        4
+    }
+}
+
 pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
-    let hot_cost = if bytes_eq(&base.hot, &now.hot) {
+    let hot_cost = if Arc::ptr_eq(&base.hot, &now.hot) {
         0
     } else if base.hot.len() == now.hot.len() {
-        let diff = base
-            .hot
-            .iter()
-            .zip(now.hot.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.hot.len().div_ceil(64) + diff + (diff / 3).max(1) + 2
+        let diff = diff_bytes(&base.hot, &now.hot);
+        if diff == 0 {
+            0
+        } else {
+            now.hot.len().div_ceil(64) + diff + (diff / 3).max(1) + 2
+        }
     } else {
         now.hot.len() + 4
     };
@@ -3535,16 +3567,15 @@ pub(super) fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) ->
     } else {
         now.cold.len() + 4
     };
-    let mods_cost = if bytes_eq(&base.mods, &now.mods) {
+    let mods_cost = if Arc::ptr_eq(&base.mods, &now.mods) {
         0
     } else if base.mods.len() == now.mods.len() {
-        let diff = base
-            .mods
-            .iter()
-            .zip(now.mods.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        now.mods.len().div_ceil(64) + diff + (diff / 3).max(1) + 4
+        let diff = diff_bytes(&base.mods, &now.mods);
+        if diff == 0 {
+            0
+        } else {
+            now.mods.len().div_ceil(64) + diff + (diff / 3).max(1) + 4
+        }
     } else {
         now.mods.len() + 4
     };

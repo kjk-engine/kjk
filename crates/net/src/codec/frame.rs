@@ -376,20 +376,34 @@ pub const MAX_DELTA: usize = 32 << 20;
 /// A delta packed for the wire: one byte, then the delta as it is or, when
 /// smaller, `varint(uncompressed_len) + lz4_flex::block`.
 pub fn pack(delta: &[u8]) -> Vec<u8> {
+    let mut scratch = Vec::new();
+    let mut out = Vec::with_capacity(1 + delta.len());
+    pack_into(delta, &mut scratch, &mut out);
+    out
+}
+
+/// Appends [`pack`]`(delta)` directly to `out`, reusing `scratch` for LZ4
+/// compression to avoid intermediate heap allocations.
+pub(super) fn pack_into(delta: &[u8], scratch: &mut Vec<u8>, out: &mut Vec<u8>) {
     if delta.len() >= 16 {
-        let compressed = lz4_flex::block::compress(delta);
-        let mut header = Vec::with_capacity(11);
-        header.push(LZ4);
-        put_varint(&mut header, delta.len() as u64);
-        if header.len() + compressed.len() < 1 + delta.len() {
-            header.extend_from_slice(&compressed);
-            return header;
+        let max_len = lz4_flex::block::get_maximum_output_size(delta.len());
+        if scratch.len() < max_len {
+            scratch.resize(max_len, 0);
+        }
+        if let Ok(compressed_len) = lz4_flex::block::compress_into(delta, scratch) {
+            let header_len = 1 + wire::varint_len(delta.len() as u64);
+            if header_len + compressed_len < 1 + delta.len() {
+                out.reserve(header_len + compressed_len);
+                out.push(LZ4);
+                put_varint(out, delta.len() as u64);
+                out.extend_from_slice(&scratch[..compressed_len]);
+                return;
+            }
         }
     }
-    let mut out = Vec::with_capacity(1 + delta.len());
+    out.reserve(1 + delta.len());
     out.push(RAW);
     out.extend_from_slice(delta);
-    out
 }
 
 /// The delta a packed one holds (`pack`), unpacked at most to `MAX_DELTA`.

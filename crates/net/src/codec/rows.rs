@@ -29,14 +29,16 @@
 //! row in an older state than it had before keeps the newer one
 //! (`CellRebuilt::newest`).
 
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 
 use sim::{CellFrame, EntityPart, EntityState, Parts, Redacted, SimId, Snapshot};
 
-use super::cell::put_part;
+use super::cell::put_part_with_scratch;
 use super::frame::proved;
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode_blob, encode_row,
@@ -141,23 +143,37 @@ impl CellState {
             Some(before) if Arc::ptr_eq(before.parts.shared()[at], now[at]) => before.shared[at],
             _ => part_hash(now[at]),
         });
-        let mut outline = Vec::with_capacity(
-            512 + frame.len() + parts.head.len() + parts.tail.len() + 20 * rows.len(),
-        );
-        put_bytes(&mut outline, &frame);
-        put_bytes(&mut outline, &parts.head);
-        put_varint(&mut outline, rows.len() as u64);
-        for (row, hash) in parts.entities.iter().zip(rows.iter()) {
-            outline.extend_from_slice(&row.id.0.to_le_bytes());
-            outline.extend_from_slice(hash);
+        thread_local! {
+            static OUTLINE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         }
-        put_bytes(&mut outline, &parts.tail);
-        outline.extend_from_slice(shared.as_flattened());
-        outline.extend_from_slice(&parts.stash.digest());
-        outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
+        let check = OUTLINE.with_borrow_mut(|outline| {
+            outline.clear();
+            let need = 512 + frame.len() + parts.head.len() + parts.tail.len() + 20 * rows.len();
+            if outline.capacity() < need {
+                outline.reserve(need - outline.capacity());
+            }
+            put_bytes(outline, &frame);
+            put_bytes(outline, &parts.head);
+            put_varint(outline, rows.len() as u64);
+            let rows_start = outline.len();
+            outline.resize(rows_start + rows.len() * 20, 0);
+            for ((dst, row), hash) in outline[rows_start..]
+                .chunks_exact_mut(20)
+                .zip(parts.entities.iter())
+                .zip(rows.iter())
+            {
+                dst[..4].copy_from_slice(&row.id.0.to_le_bytes());
+                dst[4..].copy_from_slice(hash);
+            }
+            put_bytes(outline, &parts.tail);
+            outline.extend_from_slice(shared.as_flattened());
+            outline.extend_from_slice(&parts.stash.digest());
+            outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
+            Check::first_of(blake3::hash(outline).as_bytes())
+        });
         CellState {
             tick,
-            check: Check::first_of(blake3::hash(&outline).as_bytes()),
+            check,
             parts: Arc::new(parts),
             frame,
             rows,
@@ -175,6 +191,15 @@ impl CellState {
     pub fn since(&self, at: usize) -> u64 {
         let found = (self.waiting).binary_search_by_key(&at, |row| row.at as usize);
         found.map_or(self.tick, |found| self.waiting[found].since)
+    }
+
+    /// A linear cursor for calling [`WaitingCursor::since`] in rising row order.
+    pub fn waiting_cursor(&self) -> WaitingCursor<'_> {
+        WaitingCursor {
+            waiting: &self.waiting,
+            tick: self.tick,
+            at: 0,
+        }
     }
 
     /// Whether the row at `at` has the bytes of the row at `other_at` of
@@ -213,22 +238,70 @@ impl CellState {
         if whole {
             return self.clone();
         }
-        let (entities, rows): (Vec<EntityPart>, Vec<PartHash>) = (picks.iter())
-            .filter_map(|pick| match *pick {
-                Pick::Now(at) => Some((self, at)),
-                Pick::Kept(at) => base.map(|base| (base, at)),
-            })
-            .map(|(state, at)| (state.parts.entities[at].clone(), state.rows[at]))
-            .unzip();
-        let waiting: Vec<Waiting> = (picks.iter().zip(0..))
-            .filter_map(|(pick, at)| match *pick {
-                Pick::Now(_) => None,
-                Pick::Kept(had) => base.map(|base| Waiting {
-                    at,
-                    since: base.since(had),
-                }),
-            })
-            .collect();
+        let mut entities = Vec::with_capacity(picks.len());
+        let (rows, waiting): (Arc<[PartHash]>, Arc<[Waiting]>) = if let Some(base) = base {
+            let waiting_len = picks.iter().filter(|p| matches!(p, Pick::Kept(_))).count();
+            let rows = Arc::from_iter(picks.iter().map(|pick| {
+                let (state, at) = match *pick {
+                    Pick::Now(at) => (self, at),
+                    Pick::Kept(had) => (base, had),
+                };
+                entities.push(state.parts.entities[at].clone());
+                state.rows[at]
+            }));
+            let waiting = if waiting_len == 0 {
+                Arc::default()
+            } else {
+                struct ExactWaiting<'a> {
+                    picks: std::slice::Iter<'a, Pick>,
+                    cursor: WaitingCursor<'a>,
+                    out_at: u32,
+                    remaining: usize,
+                }
+                impl Iterator for ExactWaiting<'_> {
+                    type Item = Waiting;
+                    #[inline]
+                    fn next(&mut self) -> Option<Waiting> {
+                        if self.remaining == 0 {
+                            return None;
+                        }
+                        for pick in self.picks.by_ref() {
+                            let at = self.out_at;
+                            self.out_at += 1;
+                            if let Pick::Kept(had) = *pick {
+                                self.remaining -= 1;
+                                return Some(Waiting {
+                                    at,
+                                    since: self.cursor.since(had),
+                                });
+                            }
+                        }
+                        None
+                    }
+                    #[inline]
+                    fn size_hint(&self) -> (usize, Option<usize>) {
+                        (self.remaining, Some(self.remaining))
+                    }
+                }
+                impl ExactSizeIterator for ExactWaiting<'_> {}
+                Arc::from_iter(ExactWaiting {
+                    picks: picks.iter(),
+                    cursor: base.waiting_cursor(),
+                    out_at: 0,
+                    remaining: waiting_len,
+                })
+            };
+            (rows, waiting)
+        } else {
+            let mut row_hashes = Vec::with_capacity(picks.len());
+            for pick in picks {
+                if let Pick::Now(at) = *pick {
+                    entities.push(self.parts.entities[at].clone());
+                    row_hashes.push(self.rows[at]);
+                }
+            }
+            (row_hashes.into(), Arc::default())
+        };
         // A row names the sections of its mod components by their numbers, so
         // an old row is wrong under another list of sections.
         debug_assert!(
@@ -241,14 +314,33 @@ impl CellState {
         );
         let parts = parts_with(&self.parts, entities, redacted);
         CellState {
-            waiting: waiting.into(),
-            ..CellState::with_rows(
-                self.tick,
-                parts,
-                rows.into(),
-                self.frame.clone(),
-                Some(self),
-            )
+            waiting,
+            ..CellState::with_rows(self.tick, parts, rows, self.frame.clone(), Some(self))
+        }
+    }
+}
+
+/// Linear-scan lookup of [`CellState::since`] when queried in rising row order.
+pub struct WaitingCursor<'a> {
+    waiting: &'a [Waiting],
+    tick: u64,
+    at: usize,
+}
+
+impl WaitingCursor<'_> {
+    #[inline]
+    pub fn since(&mut self, row: usize) -> u64 {
+        let target = row as u32;
+        while self.at < self.waiting.len() && self.waiting[self.at].at < target {
+            self.at += 1;
+        }
+        if self.at < self.waiting.len() && self.waiting[self.at].at == target {
+            self.waiting[self.at].since
+        } else if self.at > 0 && self.waiting[self.at - 1].at >= target {
+            let found = self.waiting.binary_search_by_key(&target, |entry| entry.at);
+            found.map_or(self.tick, |found| self.waiting[found].since)
+        } else {
+            self.tick
         }
     }
 }
@@ -269,10 +361,36 @@ pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Re
             None => whole.tail_cold.clone(),
         },
         mod_kv: whole.mod_kv.clone(),
+        authority_components: sim::components::empty_sections_bytes(),
+        authority_kv: sim::kv::empty_kv_bytes(),
+        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         stash: whole.stash.clone(),
         entities,
         mod_components,
-        ..Parts::default()
+    }
+}
+
+/// Fast non-cryptographic hasher for `[usize; 2]` pointer pairs.
+#[derive(Default)]
+struct PtrHasher(u64);
+
+impl Hasher for PtrHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks_exact(8) {
+            let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+            self.0 = (self.0 ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0 ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
     }
 }
 
@@ -285,7 +403,9 @@ pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Re
 #[derive(Debug, Default)]
 pub struct RowCache<'a> {
     bytes: Vec<u8>,
-    rows: HashMap<[usize; 2], Encoded<'a>>,
+    rows: HashMap<[usize; 2], Encoded<'a>, BuildHasherDefault<PtrHasher>>,
+    exact: Vec<u8>,
+    lz4: Vec<u8>,
 }
 
 /// A row that a receiver has, the row that it gets, and where the cache has
@@ -298,6 +418,29 @@ struct Encoded<'a> {
 }
 
 impl<'a> RowCache<'a> {
+    /// Creates a row cache with pre-reserved capacity, reusing scratch buffers.
+    pub fn with_buffers(
+        rows_cap: usize,
+        mut bytes: Vec<u8>,
+        mut exact: Vec<u8>,
+        mut lz4: Vec<u8>,
+    ) -> Self {
+        bytes.clear();
+        exact.clear();
+        lz4.clear();
+        RowCache {
+            bytes,
+            rows: HashMap::with_capacity_and_hasher(rows_cap, BuildHasherDefault::default()),
+            exact,
+            lz4,
+        }
+    }
+
+    /// Returns the reusable scratch buffers so the next send job avoids heap allocations.
+    pub fn into_buffers(self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        (self.bytes, self.exact, self.lz4)
+    }
+
     /// Appends what `encode_row` writes for this row.
     fn put(&mut self, kind: u64, before: &'a EntityPart, after: &'a EntityPart, out: &mut Vec<u8>) {
         let key = [before, after].map(|row| Arc::as_ptr(&row.hot).cast::<u8>() as usize);
@@ -331,7 +474,8 @@ pub fn encode_state<'a>(
     out: &mut Vec<u8>,
 ) -> usize {
     let base = base.filter(|base| base.tick < now.tick);
-    let mut exact = Vec::new();
+    let mut exact = std::mem::take(&mut cache.exact);
+    exact.clear();
     encode_blob(base.map(|base| &base.frame[..]), &now.frame, &mut exact);
     encode_with(
         base.map(|base| &*base.parts),
@@ -340,7 +484,9 @@ pub fn encode_state<'a>(
         &mut exact,
     );
     let back = base.map_or(0, |base| now.tick - base.tick);
-    put_part(back, now.check, &exact, out)
+    let len = put_part_with_scratch(back, now.check, &exact, &mut cache.lz4, out);
+    cache.exact = exact;
+    len
 }
 
 /// The newest state of an entity that a client has seen: a row of one of its

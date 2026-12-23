@@ -20,7 +20,7 @@ use sim::Parts;
 use super::frame::rebuilt;
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode, encode_blob,
-    pack, put_varint, rebuild, unpack,
+    put_varint, rebuild, unpack,
 };
 
 /// The frame of a classic session's only cell: 51 fixed bytes that both sides
@@ -85,11 +85,48 @@ pub fn encode_cell(
 /// Appends a snapshot in the cell form from its parts. Returns the length of
 /// `exact`, which was not packed yet.
 pub(super) fn put_part(back: u64, check: Check, exact: &[u8], out: &mut Vec<u8>) -> usize {
+    let mut scratch = Vec::new();
+    put_part_with_scratch(back, check, exact, &mut scratch, out)
+}
+
+/// [`put_part`] reusing `scratch` for LZ4 compression and writing directly to
+/// `out` with one length patch instead of allocating a temporary packed buffer.
+pub(super) fn put_part_with_scratch(
+    back: u64,
+    check: Check,
+    exact: &[u8],
+    scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> usize {
     put_varint(out, back);
     out.extend_from_slice(&check.0);
-    let packed = pack(exact);
-    put_varint(out, packed.len() as u64);
-    out.extend_from_slice(&packed);
+    // Pack into a small staging slice? We need varint(packed.len()) BEFORE packed.
+    // Most cell deltas pack under 16 KiB (varint len 1-2 bytes); write into
+    // `out` with a 1-byte placeholder when small, or pack into `out` after
+    // sizing via `lz4` in `scratch`.
+    if exact.len() >= 16 {
+        let max_len = lz4_flex::block::get_maximum_output_size(exact.len());
+        if scratch.len() < max_len {
+            scratch.resize(max_len, 0);
+        }
+        if let Ok(compressed_len) = lz4_flex::block::compress_into(exact, scratch) {
+            let header_len = 1 + crate::wire::varint_len(exact.len() as u64);
+            let packed_len = header_len + compressed_len;
+            if packed_len < 1 + exact.len() {
+                put_varint(out, packed_len as u64);
+                out.reserve(packed_len);
+                out.push(1); // LZ4
+                put_varint(out, exact.len() as u64);
+                out.extend_from_slice(&scratch[..compressed_len]);
+                return exact.len();
+            }
+        }
+    }
+    let packed_len = 1 + exact.len();
+    put_varint(out, packed_len as u64);
+    out.reserve(packed_len);
+    out.push(0); // RAW
+    out.extend_from_slice(exact);
     exact.len()
 }
 

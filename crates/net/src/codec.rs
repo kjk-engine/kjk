@@ -372,37 +372,69 @@ fn encode_blob(base: Option<&[u8]>, now: &[u8], out: &mut Vec<u8>) {
 /// `now` XOR `base` (equal lengths) as masks and the non-zero bytes.
 fn put_masked(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
     let groups = now.len().div_ceil(8);
+    let mask_bytes = groups.div_ceil(8);
     let mask_at = out.len();
-    out.resize(mask_at + groups.div_ceil(8), 0);
-    // Eight bytes as one number, the last group filled up with zeros.
-    let number = |bytes: &[u8]| {
-        let mut whole = [0; 8];
-        whole[..bytes.len()].copy_from_slice(bytes);
-        u64::from_le_bytes(whole)
-    };
-    let mut put = |group: usize, mut change: u64| {
-        if change == 0 {
-            return;
-        }
-        out[mask_at + group / 8] |= 1 << (group % 8);
-        let bytes_at = out.len();
-        out.push(0);
+    out.reserve(mask_bytes + now.len() + groups);
+    out.resize(mask_at + mask_bytes, 0);
+
+    #[inline]
+    fn put_group(mut change: u64, out: &mut Vec<u8>) {
+        let mut buf = [0u8; 9];
+        let mut mask = 0u8;
+        let mut len = 1usize;
         while change != 0 {
             let byte = change.trailing_zeros() / 8;
-            out[bytes_at] |= 1 << byte;
-            out.push((change >> (byte * 8)) as u8);
-            change &= !(0xff << (byte * 8));
+            mask |= 1u8 << byte;
+            buf[len] = (change >> (byte * 8)) as u8;
+            len += 1;
+            change &= !(0xffu64 << (byte * 8));
         }
-    };
+        buf[0] = mask;
+        out.extend_from_slice(&buf[..len]);
+    }
+
     let (before, before_rest) = base.as_chunks::<8>();
     let (after, after_rest) = now.as_chunks::<8>();
-    for (group, (before, after)) in before.iter().zip(after).enumerate() {
-        put(
-            group,
-            u64::from_le_bytes(*before) ^ u64::from_le_bytes(*after),
-        );
+    let full = after.len();
+    let mut g = 0usize;
+    while g + 8 <= full {
+        let mut gmask = 0u8;
+        for bit in 0..8 {
+            let change = u64::from_le_bytes(before[g + bit]) ^ u64::from_le_bytes(after[g + bit]);
+            if change != 0 {
+                gmask |= 1u8 << bit;
+                put_group(change, out);
+            }
+        }
+        if gmask != 0 {
+            out[mask_at + (g >> 3)] = gmask;
+        }
+        g += 8;
     }
-    put(after.len(), number(before_rest) ^ number(after_rest));
+    let mut tail_mask = 0u8;
+    let tail_base = g;
+    while g < full {
+        let change = u64::from_le_bytes(before[g]) ^ u64::from_le_bytes(after[g]);
+        if change != 0 {
+            tail_mask |= 1u8 << (g - tail_base);
+            put_group(change, out);
+        }
+        g += 1;
+    }
+    if !after_rest.is_empty() {
+        let mut b = [0u8; 8];
+        let mut a = [0u8; 8];
+        b[..before_rest.len()].copy_from_slice(before_rest);
+        a[..after_rest.len()].copy_from_slice(after_rest);
+        let change = u64::from_le_bytes(b) ^ u64::from_le_bytes(a);
+        if change != 0 {
+            tail_mask |= 1u8 << (g - tail_base);
+            put_group(change, out);
+        }
+    }
+    if tail_mask != 0 {
+        out[mask_at + (tail_base >> 3)] = tail_mask;
+    }
 }
 
 /// Appends `after`, a record that the baseline has as `before`, as `kind`.
@@ -469,6 +501,15 @@ impl<'a, F: FnMut(u64, &'a EntityPart, &'a EntityPart, &mut Vec<u8>)> Walk<'a, '
                     j += 1;
                 }
                 (Some(before), Some(after)) => {
+                    if Arc::ptr_eq(&before.hot, &after.hot)
+                        && Arc::ptr_eq(&before.cold, &after.cold)
+                        && Arc::ptr_eq(&before.mods, &after.mods)
+                    {
+                        self.add(OP_KEEP, i, j);
+                        i += 1;
+                        j += 1;
+                        continue;
+                    }
                     let same_cold = cold_eq(&before.cold, &after.cold);
                     let same_mods = mods_eq(&before.mods, &after.mods);
                     if !same_mods {
