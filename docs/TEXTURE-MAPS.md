@@ -163,13 +163,25 @@ An eye, a wet line and hair are drawn under Classic lighting too. A texture with
 | `skin_micro_strength` | 0.42 | 0 to 1.5 | How deep the pores are. |
 | `skin_oil_roughness` | 0.28 | 0.12 to 0.65 | The roughness of the thin film of oil on the skin. |
 | `skin_oil_strength` | 0.45 | 0 to 1.5 | How bright the highlight of that oil is. |
+| `skin_film` | 0 | 0 to 1 | How much of a film of water lies on the surface, as on teeth, gums and the tongue. The film mirrors the lamps and the room. The green of the `_rm` map then says how wet each place is. 255 is fully wet, and 0 is dry. |
+| `skin_film_size` | 0.12 | 0.02 to 0.5 | The size of a lamp's reflection in that film. |
 | `skin_def_masks` | 0 | 0 to 1 | Above 0.5, the green of the `_rm` map holds the masks of the muscle definition. |
 | `skin_tone` | 1 1 1 | 0 to 4 for each | A colour that the skin's texture is multiplied by. Texels that are not skin keep their colour. |
 | `skin_thin` | 0 | 0 to 1 | How much light shines through thin parts, such as ears and nostrils. The green of the `_rm` map is then the thinness. 255 is the thinnest, and 0 lets nothing through. It does nothing together with `skin_def_masks`. |
+| `wrinkles` | 1 | 0 to 3 | How deep the wrinkles of a moving face are. The `_w` picture holds their shape. 0 turns them off. |
 
 A small change of `skin_tone` shows clearly. On the light skin of the mannequin, `skin_tone 0.55 0.54 0.52` gives a dark brown skin. A red of 0.58 looks too red there, and a red of 0.50 looks green.
 
 The alpha of a skin's `_rm` map is 0. Many image programs multiply the colours by the alpha when they resize a picture, which turns the whole map black. Resize each channel on its own.
+
+A head with a face file (`docs/FACE.md`) can have a `_w` picture, which holds the wrinkles that its face makes when it moves. Grey 128 is the skin at rest. White stands 0.6 mm above it, and black lies 0.6 mm below it, when `wrinkles` is 1. Each channel holds one group of wrinkles, and the engine sets the depth of each group on each side of the face.
+
+| Channel | Wrinkles |
+|---|---|
+| Red | The lines across the forehead. |
+| Green | The folds between the brows and on the nose. |
+| Blue | The lines beside and under the eyes. |
+| Alpha | The folds beside the nose and the mouth. |
 
 ### Eye
 

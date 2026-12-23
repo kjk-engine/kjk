@@ -41,6 +41,7 @@ use the file of the head when they have none of their own.
 | `control` | 6 rows for each face bone. Each row has one number for each control. |
 | `visemes` | 16 rows, one for each mouth shape of a `.lip` file. Each row has one strength for each control. This key may be left out. |
 | `blink` | `{"left": …, "right": …}`, the controls that close the left and the right eye. This key may be left out. |
+| `tuck` | `{"toward": [A, B], "jaw": J, "suck": S}`, how the lower lip of this head reaches its upper teeth for F and V. The jaw opens to `J` at most, `lips_toward` gets `A + B * jaw`, and `lip_suck` gets `S`. `tools/hero_human/lip_tuck.py` measures these numbers. This key may be left out. |
 
 Six numbers describe how a bone moved from its rest. The first three are its
 position minus its rest position, in metres. The last three are the rotation
@@ -81,6 +82,111 @@ mixes the 16 mouth shapes as it does for `[speech] coarticulation = true`
 The driver bones themselves stay where the clip has them. A mesh that hangs on
 `f_jaw_g` directly, such as the lower teeth of a stock head, therefore does not
 move with speech. Hang the teeth and the tongue on face bones.
+
+## Acted lines
+
+A mod can bring an acted performance for a voice line. The file is
+`lines/<voice>.kjkline` in the mod, where `<voice>` is the name of the voice
+recording. When the character speaks that line, the head plays the performance
+in place of the mouth shapes of the `.lip` file. Every other line speaks as the
+chapter above says.
+
+A **take** is a finished performance. It holds the strength of every control,
+the turn of the head and the eyes, and the lids, 60 times a second. The crate
+`face_act` makes a take from a line file. The same line file always gives the
+same take, on every head.
+
+### The line file
+
+The file is JSON.
+
+| Key | What it holds |
+|---|---|
+| `text` | The words, for the reader. |
+| `length` | How long the recording is, in seconds. |
+| `sounds` | Each sound with the second at which it begins, such as `["AH", 0.02]`. The names are those of the ARPAbet, and `SIL` is a pause. |
+| `words` | Each word with its beginning and its end, in seconds. |
+| `rate` | How many values `loudness` and `pitch` have a second. |
+| `loudness` | How loud the voice is, in decibels below or above its loud syllables. |
+| `pitch` | How high the voice is, in semitones below or above its middle. |
+| `lead` | How long before the recording the performance begins. It is 0.6 seconds when the file does not say it. |
+| `effort` | How much further the mouth opens than in an ordinary voice. It is 1 when the file does not say it. |
+| `acting` | What the actor does at which word. |
+
+The sounds, the loudness and the pitch are measured in the voice recording.
+Only `acting` is written by hand. Each entry of `acting` belongs to one word.
+Everything in it stays until a later entry changes it.
+
+| Key | What it does |
+|---|---|
+| `at` | The word, as it is written. `truth#2` is the second "truth" of the line. An empty text is the start of the line, `.` is its end, and `@2.5` is 2.5 seconds after the start. |
+| `early` | How long before the word it happens. It is 0.12 seconds when the entry does not say it. |
+| `over` | How long the change takes. It is 0.4 seconds when the entry does not say it. |
+| `feel` | The feelings and their strengths, such as `{"sad": 0.7, "afraid": 0.2}`. The names are those of the 14 expressions. |
+| `hold` | Single controls and their strengths, such as `{"inner_brow_raiser": 0.3}`. A name without `_l` or `_r` moves both sides. |
+| `look` | Where the eyes look. It is `you`, `down`, `away`, `aside`, `up`, or two numbers, which are the degrees to the left and up. |
+| `head` | How the head is held, in degrees to the left, up, and tilted to the left. |
+| `stress` | How much the head and the brows stress this word. 1 is an ordinary stress, and 0 takes away the stress that the voice would give the word. |
+| `speak` | How large the mouth moves. 1 is ordinary speech. |
+| `lively` | How much the head follows the voice. 1 is ordinary. |
+| `blink` | `true` blinks at this word. `false` keeps the eyes open near it. |
+| `breath` | Takes a breath that ends here, as deep as this number. |
+| `parts` | How far the lips stay apart in the pauses, as a share of the distance between the pupils. A character who cries or pants needs 0.1 to 0.25. |
+| `shake` | Shakes the head by this many degrees. A number below 0 nods. |
+
+This is an example.
+
+```json
+"acting": [
+  {"at": "", "feel": {"sad": 0.5}, "look": "down", "breath": 0.8},
+  {"at": "father", "feel": {"sad": 0.8}, "look": "you", "stress": 1.4},
+  {"at": ".", "look": "away", "head": [4, -3, 2]}
+]
+```
+
+### What the engine adds
+
+A script stays short because the program does the rest.
+
+- **Lips.** Every sound has a target for the opening, the width and the
+  rounding of the mouth, a strength, and a time that it needs to come and go.
+  The neighbours of a sound pull at it, so the lips are already round in the S
+  of "sue". A louder syllable opens the mouth more. The lips meet on every B, M
+  and P, and the lower lip meets the upper teeth on every F and V.
+- **Head.** The head nods and turns with the pitch and the loudness of the
+  voice, and it stresses the loud words.
+- **Eyes.** The eyes move before the head. They leave the listener now and
+  then, and come back.
+- **Blinks.** The eyes blink about 26 times a minute. Most blinks come in a
+  pause, at the end of a phrase, or with a large movement of the eyes.
+- **Breath.** Before a phrase the lips part, and the head and the brows rise a
+  little.
+- **Life.** The strength of a feeling goes up and down a little. A character who
+  is very sad or very afraid trembles in the lips and the chin.
+
+A line without `acting` works too. The program then moves the mouth and the
+head from the sound alone and shows no feeling.
+
+### Making a take by hand
+
+```
+cargo run -p face_act -- LINE.json TAKE.json
+```
+
+`face take TAKE.json` shows it in Studio, and `face take off` ends it. The agent
+link's `film JOB.json` films it with its sound. Both read files of the agent
+link's folder.
+
+### Where the speech table comes from
+
+`crates/face_act/src/speech.json` holds the targets and times of the sounds.
+They were fitted to how the lips of filmed people move. The table holds no
+film, no picture and no data of a single person. It uses two collections.
+
+- CREMA-D by Cao, Cooper, Keutmann, Gur, Nenkova and Verma, under the Open
+  Database License 1.0 (<https://github.com/CheyneyComputerScience/CREMA-D>).
+- The audio-visual Lombard GRID corpus by Alghamdi, Maddock, Marxer, Barker and
+  Brown, under CC BY 4.0 (<https://spandh.dcs.shef.ac.uk/avlombard/>).
 
 ## Blinking and eye movement
 
@@ -128,15 +234,45 @@ lid_follow = 1.0  # how far the lids follow the eyes
 
 ```rust
 rig.set_control("cheek_puff_l", 0.8, Fade::held(2.0));
-rig.show(Emotion::Smile, 1.0, Fade::default());
-rig.clear(0.35);
+rig.show(Emotion::Smile, 1.0, Emotion::Smile.fade());
+rig.relax(0.35);
 ```
 
 A `Fade` has the seconds to rise, to hold and to fall. A control always moves
-on from the strength it has, so the face does not jump. The expressions are
-`smile`, `happy`, `sad`, `angry`, `afraid`, `surprised`, `disgusted`,
-`contempt` and `pain`. While the character speaks, an expression opens the
-mouth half as much and presses the lips a quarter as much.
+on from the strength it has, so the face does not jump. While the character
+speaks, an expression opens the mouth half as much and presses the lips a
+quarter as much.
+
+There are 14 expressions. Seven of them are smiles.
+
+| Expression | What the face does |
+|---|---|
+| `smile` | Smiles warmly with closed lips. |
+| `polite` | Smiles a little with the mouth alone. The eyes do not take part. |
+| `shy` | Presses the lips together to hold a smile back, and looks down. |
+| `smirk` | Smiles with one side of the mouth. |
+| `happy` | Smiles openly and shows the upper teeth. |
+| `grin` | Smiles as widely as it can, with narrow eyes. |
+| `laughing` | Laughs with an open mouth. |
+| `sad`, `angry`, `afraid`, `surprised`, `disgusted`, `contempt`, `pain` | Shows that feeling. |
+
+`Emotion::fade` gives the time that a living face takes for an expression. An
+open smile rises in 0.75 seconds and fades out in 1 second. A surprised face
+rises in 0.2 seconds. `relax` ends an expression in that time, and `clear`
+ends it in the time that you give.
+
+The parts of a smile do not move at the same time. The corners of the mouth
+start, the cheeks and the eyes follow, and the lips part last. The smile ends
+in the opposite order.
+
+A face that holds an expression is never quite still. The expression gets up to
+6% weaker and stronger again over a few seconds, and the parting of the lips up
+to 14%. One side of the face shows it up to 10% weaker than the other. Laughter
+comes in bouts of short bursts, which close the jaw by up to 35%. A face with
+`saccades = 0` does none of this.
+
+A smile brings the eyelids closer together. A blink then closes only the rest
+of the way, so the lids meet and do not cross.
 
 ## Trying it in Studio
 
@@ -146,11 +282,15 @@ link, which gives what they answer in `live.json` under `messages`.
 | Command | What it does |
 |---|---|
 | `face control NAME 0..1 [SECONDS]` | Sets a control. Without seconds it stays. |
-| `face emotion NAME [0..1] [SECONDS]` | Shows an expression. |
+| `face emotion NAME [0..1] [SECONDS]` | Shows an expression. It comes and goes as fast as on a living face. |
 | `face clear` | Lets go of all controls and of the expression. |
+| `face step SECONDS` | Moves the face's time on by this much and then holds it. Use it to film a face picture by picture. |
+| `face run` | Lets the face's time go by itself again. |
 | `face life on` or `face life off` | Turns blinking and small eye movements on or off. |
 | `face blink N`, `face saccades N`, `face lids N` | Scales them, in place of the settings in `models/<head>.toml`. |
 | `face list` | Names the controls of this head and the expressions. |
+| `face look viewer`, `face look off` or `face look X Y Z` | Turns the eyes to the viewer, nowhere, or to a point. A number at the end says how much of the way the head turns. |
+| `face take TAKE.json` or `face take off` | Plays a finished performance from the agent link's folder, or ends it. |
 | `face status` | Shows what the face does now. The same is in `live.json` under `character.face`. |
 
 `talk VO_RESREF [SECONDS]` lets the head speak a line. Studio reads the face
