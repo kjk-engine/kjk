@@ -1,6 +1,6 @@
 # The template `rules`
 
-The template `rules` makes a mod with other numbers in the rules. The player's character runs 20% faster, and Force points come back in 10 seconds instead of 15. In a mod for Jedi Academy, every character runs faster.
+The template `rules` makes a mod that changes the numbers of the game's rules. The player's character runs 20% faster, and Force points come back in 10 seconds instead of 15. In a mod for Jedi Academy, every character runs faster.
 
 ## The files
 

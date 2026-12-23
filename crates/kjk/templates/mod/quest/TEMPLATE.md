@@ -20,7 +20,7 @@ kjk compiles the `.nss` files when it loads the mod.
 
 1. The player says "I will bring you one." The line after it writes entry 10 into the journal.
 2. The player comes back with a medpac and says "Here it is." The line after it writes entry 90 and runs the script `my_mod_pay`.
-3. Entry 90 has `End = 1`, so the journal moves the quest to the finished ones.
+3. Entry 90 has `End = 1`, so the journal moves the quest to the completed quests.
 
 ## What to change first
 

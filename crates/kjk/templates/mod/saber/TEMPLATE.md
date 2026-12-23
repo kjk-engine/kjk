@@ -1,6 +1,6 @@
 # The template `saber`
 
-The template `saber` makes a mod with one lightsaber. `--kind single` makes a lightsaber with one long blade, which is the usual kind. `--kind double` makes a double-bladed one, and `--kind short` makes a short one. The mod has a hilt, blades, an icon and an item with bonuses, and it puts the lightsaber where a player finds it.
+The template `saber` makes a mod with one lightsaber. `--kind single` makes a lightsaber with one long blade, which is the default. `--kind double` makes a double-bladed one, and `--kind short` makes a short one. The mod has a hilt, blades, an icon and an item with bonuses, and it puts the lightsaber where a player finds it.
 
 ## The files
 
@@ -37,7 +37,7 @@ The blades of a double-bladed lightsaber end 1.1 from the middle, however long t
 
 ## Other kinds of lightsabers
 
-- **Single, double-bladed or short.** Make a new mod with the kind that you want, for example with `kjk mod new my-saber --template saber --kind double --game k1`. `--game tsl` makes a mod for KOTOR II. That is better than a change of the kind in a finished mod, because each kind has models, icons and an item of its own.
+- **Single, double-bladed or short.** Make a new mod with the kind that you want, for example with `kjk mod new my-saber --template saber --kind double --game k1`. `--game tsl` makes a mod for KOTOR II. A new mod is easier than a new kind for a finished mod, because each kind has its own model, icon and item.
 - **Crossguard.** Start with a single or a short lightsaber. Remove the `#` signs in front of the two side blades and the shape `crossguard` in the model's file.
 
 `kjk mod guide models` describes blades, models and pictures.
