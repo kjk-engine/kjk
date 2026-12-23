@@ -117,17 +117,14 @@ impl LineMap {
                     .ok_or_else(|| format!("`[line_map]`: no layer is named `{name}`"))?
             }
         };
-        let file = folder.join(&table.picture);
-        let picture = image::open(&file)
-            .map_err(|e| format!("`[line_map]`: {}: {e}", file.display()))?
-            .to_rgba8();
+        let (size, texels) = read_picture("[line_map]", &folder.join(&table.picture))?;
         let colour = |c: [f32; 3], w: f32| {
             let [r, g, b] = c.map(|v| v.clamp(0.0, 4.0));
             Vec4::new(r, g, b, w)
         };
         Ok(LineMap {
-            size: UVec2::new(picture.width(), picture.height()),
-            texels: Arc::new(picture.into_raw()),
+            size,
+            texels: Arc::new(texels),
             rows: [
                 Vec4::new(
                     table.corner[0],
@@ -153,6 +150,17 @@ impl LineMap {
     pub fn image(&self) -> Image {
         texture(self.size, self.texels.to_vec())
     }
+}
+
+/// The size and the RGBA texels of the picture `file` that `table` names.
+pub(crate) fn read_picture(table: &str, file: &Path) -> Result<(UVec2, Vec<u8>), String> {
+    let picture = image::open(file)
+        .map_err(|e| format!("`{table}`: {}: {e}", file.display()))?
+        .to_rgba8();
+    Ok((
+        UVec2::new(picture.width(), picture.height()),
+        picture.into_raw(),
+    ))
 }
 
 /// One blank texel, for an area without a map.

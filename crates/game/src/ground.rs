@@ -152,6 +152,18 @@
 //!
 //! `line_map` explains each key.
 //!
+//! A file may also lay values over the area with a picture (`drawn_map`), for
+//! what no measure knows, such as the ways people walk. The vars and the
+//! layers read them by name:
+//!
+//! ```toml
+//! [drawn_map]
+//! picture = "ways.png"
+//! corner = [80, 50]
+//! size_m = [195, 115]
+//! names = ["ways", "lee"]
+//! ```
+//!
 //! The ground canvas (`GroundCanvasFrame`) holds the floor's relief seen from
 //! above around the camera, in levels whose texel doubles from one to the
 //! next, drawn on the graphics card as the camera moves
@@ -290,6 +302,7 @@ struct FileToml {
     sand_wakes: Vec<crate::sand_relief::SandWake>,
     sand_rise: Option<crate::sand_rise::SandRiseToml>,
     line_map: Option<crate::line_map::LineMapToml>,
+    drawn_map: Option<crate::drawn_map::DrawnMapToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -517,6 +530,9 @@ pub struct Ground {
     /// The map of the distances to its long cracks (`line_map`), from the
     /// file's `[line_map]` table, or none.
     pub line_map: Option<crate::line_map::LineMap>,
+    /// The values a picture lays over the area for the rules (`drawn_map`),
+    /// from the file's `[drawn_map]` table, or none.
+    pub drawn_map: Option<crate::drawn_map::DrawnMap>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -627,6 +643,11 @@ impl Ground {
             })
             .transpose()?;
         let green_slot = names.define("green");
+        let folder = file.parent().unwrap_or(Path::new("."));
+        let drawn_map = parsed
+            .drawn_map
+            .map(|table| crate::drawn_map::DrawnMap::read(table, folder, &mut names))
+            .transpose()?;
         let mut vars = Vec::new();
         for var in &parsed.vars {
             let (name, expr) = var
@@ -645,7 +666,6 @@ impl Ground {
         if !(5.0..=1000.0).contains(&parsed.variation_large_m) {
             return Err("`variation_large_m` is from 5 to 1000".into());
         }
-        let folder = file.parent().unwrap_or(Path::new("."));
         let mut prints = vec![("mud".to_string(), crate::surface_ground::PrintLook::MUD)];
         let relief_m = parsed.relief_m.clamp(0.0, 0.3);
         let layers = parsed
@@ -826,6 +846,7 @@ impl Ground {
             sand_wakes: parsed.sand_wakes,
             sand_rise,
             line_map,
+            drawn_map,
             shape: parsed.shape,
             prints,
         })
@@ -980,6 +1001,9 @@ impl Ground {
         if let Some(green) = &self.green {
             let own: [f32; MEASURES.len()] = std::array::from_fn(|i| measures[i]);
             slots[self.green_slot] = green.at(&own, at);
+        }
+        if let Some(map) = &self.drawn_map {
+            map.fill(&mut slots, at);
         }
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);

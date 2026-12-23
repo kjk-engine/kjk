@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use glam::Vec2;
+use kjk_game::flora_rules::MEASURES;
 use kjk_game::ground::{Ground, GroundMask, Kind, MARGIN_CELLS, PLANTS_FAR_M, distance_to};
 
 const FILE: &str = r#"
@@ -256,5 +257,62 @@ fn reads_a_line_map_and_says_what_is_wrong_with_one() {
     assert!(parse("").unwrap().line_map.is_none());
     let none = kjk_game::ground::GroundParams::default().lines;
     assert!(none.iter().all(|row| row.to_array() == [0.0; 4]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const DRAWN_MAP: &str = r#"
+textures = ["lta_wall00"]
+vars = ["path = smooth(0.2, 0.8, ways)"]
+[[layers]]
+name = "clay"
+kind = "surface"
+map = [1, 1, 1]
+when = "1 - path"
+[[layers]]
+name = "sand"
+kind = "surface"
+map = [1, 0.5, 0]
+when = "lee"
+[drawn_map]
+picture = "ways.png"
+corner = [10, 20]
+size_m = [4, 2]
+names = ["ways", "lee"]
+"#;
+
+#[test]
+fn a_drawn_map_gives_the_rules_its_values_by_name() {
+    let dir = std::env::temp_dir().join(format!("kjk-drawn-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two texels of 2 m: a way on the left, the lee of a wall on the right.
+    let mut picture = image::RgbaImage::new(2, 1);
+    picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+    picture.put_pixel(1, 0, image::Rgba([0, 255, 0, 255]));
+    picture.save(dir.join("ways.png")).unwrap();
+    let parse = |text: &str| Ground::parse(text, &dir.join("tat_m17aa.toml"));
+
+    let ground = parse(DRAWN_MAP).unwrap();
+    let at = |x: f32, y: f32| {
+        let w = ground.weights([0.0; MEASURES.len() + 1], Vec2::new(x, y));
+        [w[0], w[1]]
+    };
+    assert_eq!(at(11.0, 21.0), [0.0, 0.0]);
+    assert_eq!(at(13.0, 21.0), [1.0, 1.0]);
+    // Halfway between the texels both values are a half.
+    assert!((at(12.0, 21.0)[0] - 0.5).abs() < 1e-5);
+    assert!((at(12.0, 21.0)[1] - 0.5).abs() < 1e-5);
+    // Outside the picture both are 0.
+    assert_eq!(at(9.9, 21.0), [1.0, 0.0]);
+    assert_eq!(at(13.0, 22.1), [1.0, 0.0]);
+
+    let why = |from: &str, to: &str| parse(&DRAWN_MAP.replace(from, to)).unwrap_err();
+    assert!(why("ways.png", "gone.png").contains("gone.png"));
+    assert!(why("size_m = [4, 2]", "size_m = [4, 0]").contains("`size_m` is over 0"));
+    assert!(why("\"ways\", \"lee\"", "\"track\", \"lee\"").contains("`track` is taken"));
+    assert!(why("\"ways\", \"lee\"", "\"my ways\"").contains("`my ways` is not a name"));
+    // Without the table its names are unknown, and a file that uses none
+    // reads as before.
+    assert!(parse(DRAWN_MAP.split("[drawn_map]").next().unwrap()).is_err());
+    assert!(parse(FILE).unwrap().drawn_map.is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }

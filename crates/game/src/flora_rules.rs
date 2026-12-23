@@ -83,6 +83,11 @@ impl Names {
         self.0.is_empty()
     }
 
+    /// Whether `name` is a measure or a value defined before.
+    pub fn knows(&self, name: &str) -> bool {
+        self.slot(name).is_some()
+    }
+
     fn slot(&self, name: &str) -> Option<usize> {
         // The latest definition wins.
         self.0.iter().rposition(|n| n == name)

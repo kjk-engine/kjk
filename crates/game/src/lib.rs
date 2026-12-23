@@ -90,6 +90,7 @@ mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
+pub mod drawn_map;
 pub mod emitter_view;
 mod executors;
 pub mod exposure;
