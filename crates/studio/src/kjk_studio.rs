@@ -20,5 +20,5 @@ fn main() -> std::process::ExitCode {
         version: env!("KJK_VERSION"),
         git_sha: env!("KJK_GIT_SHA"),
     };
-    kjk_studio::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM, game_water::SYSTEM, game_impostors::SYSTEM, game_fires::SYSTEM, game_sky::SYSTEM, game_distance::SYSTEM, game_blown_sand::SYSTEM])
+    kjk_studio::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM, game_water::SYSTEM, game_impostors::SYSTEM, game_fires::SYSTEM, game_sky::SYSTEM, game_distance::SYSTEM, game_blown_sand::SYSTEM, game_heat::SYSTEM])
 }

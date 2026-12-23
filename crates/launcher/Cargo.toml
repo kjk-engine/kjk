@@ -24,6 +24,7 @@ game_fires.workspace = true
 game_sky.workspace = true
 game_distance.workspace = true
 game_blown_sand.workspace = true
+game_heat.workspace = true
 game_impostors.workspace = true
 # Bevy's own features from the command line (`--features bevy/...`), as CI's
 # screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
@@ -38,14 +39,14 @@ default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "s
 checks = ["kjk/checks"]
 combat-action = ["kjk/combat-action"]
 combat-rtwp = ["kjk/combat-rtwp"]
-probes = ["kjk/probes", "game_grass/probes", "game_effects/probes", "game_water/probes", "game_fires/probes", "game_impostors/probes", "game_sky/probes", "game_distance/probes", "game_blown_sand/probes"]
+probes = ["kjk/probes", "game_grass/probes", "game_effects/probes", "game_water/probes", "game_fires/probes", "game_impostors/probes", "game_sky/probes", "game_distance/probes", "game_blown_sand/probes", "game_heat/probes"]
 editor_tools = ["kjk/editor_tools"]
 steam = ["kjk/steam"]
 relay = ["kjk/relay"]
 dlss = ["kjk/dlss"]
 wasm-mods = ["kjk/wasm-mods"]
 fsr = ["kjk/fsr"]
-disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders"]
+disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders", "game_heat/disk-shaders"]
 
 [lints]
 workspace = true

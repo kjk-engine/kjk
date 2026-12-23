@@ -4147,6 +4147,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_heat"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bevy_post_process",
+ "console",
+ "distance",
+ "game",
+ "game_render",
+ "half",
+ "vfs",
+]
+
+[[package]]
 name = "game_impostors"
 version = "0.0.0"
 dependencies = [
@@ -5194,6 +5208,7 @@ dependencies = [
  "game_effects",
  "game_fires",
  "game_grass",
+ "game_heat",
  "game_impostors",
  "game_sky",
  "game_water",
@@ -7982,6 +7997,7 @@ dependencies = [
  "game_effects",
  "game_fires",
  "game_grass",
+ "game_heat",
  "game_impostors",
  "game_sky",
  "game_water",

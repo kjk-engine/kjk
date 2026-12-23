@@ -305,3 +305,20 @@ A place blows when one of the wind's gusts crosses it, and only when it is its t
 `[[blown_sand.place]]` adds a place by hand. `from` and `to` are the two ends of its edge, and `strength` (1) is its own density. `[[blown_sand.keep_free]]` keeps a part of the area free of the places that the game finds. It has a middle, `at`, and a `radius` (5) in metres.
 
 `KJK_BLOWN_SAND=on` lets every place blow all the time, and `KJK_BLOWN_SAND=off` hides them all.
+
+## Heat
+
+The `[heat]` table makes the air waver over sunlit ground. Where the view passes low over hot ground, the picture behind it bends a little. The effect grows with the distance, so nothing near the camera ever bends. It is gone a few metres above the ground. The area's wind carries the waves, and they are stronger in a gust.
+
+The game works out where the ground lies and which parts of it the suns reach while the area loads. Ground in the shade gives 15% of the heat of sunlit ground. The hot air is drawn under Enhanced lighting, with anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. It is drawn over the finished picture, before the interface. Without the table nothing is worked out or drawn.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `strength` | 1 | How far the waves move what is seen through them, from 0 to 4. |
+| `height_m` | 1.5 | How high the hot air stands, in metres. At this height it has 37% of the heat it has at the ground. |
+| `wave_m` | 0.45 | How wide a wave is 20 metres away, in metres. Waves farther away are larger. |
+| `rise` | 0.9 | How fast the waves rise 20 metres away, in metres a second. |
+| `start_m` | 8 | Nothing bends nearer than this, in metres. The bending is whole at three times this distance. |
+| `calm` | 0.35 | How much of the movement is left between two gusts, from 0 to 1. |
+
+`KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through.
