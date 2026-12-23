@@ -1,7 +1,8 @@
 //! Host-authoritative multi-cell residency controller (`PR 4.3b` / `M4-17` / `H13`).
 //!
 //! Governs cell lifecycle transitions cleanly with spatial + temporal hysteresis,
-//! keep-alive pins, hardware-budget residency caps (`<= HardwareBudget::max_active_cells <= 3`),
+//! keep-alive pins, the universe's own limit of active cells
+//! (`UniverseMode::max_active_cells`, the same on every machine),
 //! and a last-resort deterministic portal-barrier fallback (`HoldPortalBarrier`) if an
 //! avatar sprints into a mandatory seam before off-thread `PreparedCellData` finishes.
 //!
@@ -11,19 +12,20 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
-use sim::CellId;
+use sim::{CellId, DEFAULT_ACTIVE_CELLS, OutOfLimits, UniverseMode, within};
 
 use crate::hardware_budget::{GpuStreamingClass, HardwareBudget};
 use crate::stream_loader::CellKey;
-
-/// Hard upper bound on simultaneously active sim cells in Milestone 4 (`H13`).
-pub const MAX_HARD_ACTIVE_CELLS: u8 = 3;
 
 /// Minimum temporal grace before an unpinned active cell can be demoted (5 s at 125 Hz).
 pub const MIN_COOLDOWN_TICKS: u64 = 625;
 
 /// Maximum temporal grace before an unpinned active cell can be demoted (10 s at 125 Hz).
 pub const MAX_COOLDOWN_TICKS: u64 = 1250;
+
+/// The most metres, seconds, or metres per second in a [`StreamPolicyConfig`].
+/// It is far above every useful number, and it keeps out infinity.
+const MOST: f32 = 100_000.0;
 
 /// Lifecycle state of one cell managed by [`StreamPolicy`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,35 +61,36 @@ impl CellResidencyState {
 }
 
 /// Spatial, temporal, and hardware-budget parameters for [`StreamPolicy`].
+/// Only [`StreamPolicyConfig::new`] makes one, so its numbers are always within
+/// their limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamPolicyConfig {
     /// Distance (m) from a portal seam at which a ready cell activates into `Universe`.
-    pub r_activate_m: f32,
-    /// Base preload distance (m) — enforced `>= 1.25 * r_activate_m`.
-    pub r_preload_m: f32,
-    /// Unload/cooldown entry distance (m) — enforced `>= 1.35 * effective_preload_m`.
-    pub r_unload_m: f32,
-    /// Maximum expected player traversal speed (m/s, e.g. Force Speed / JA sprint).
-    pub max_speed_mps: f32,
-    /// Worst-case off-thread sim-prep latency (s) used for speed-aware lead radius.
-    pub worst_case_sim_load_s: f32,
+    r_activate_m: f32,
+    /// Preload distance (m). It is at least `1.25 * r_activate_m`, and at least
+    /// as far as a player at the highest speed gets while a cell loads.
+    pub(crate) r_preload_m: f32,
+    /// Unload/cooldown entry distance (m), at least `1.35 * r_preload_m`.
+    pub(crate) r_unload_m: f32,
     /// Cooldown grace period (in 125 Hz ticks) before demoting an unpinned cell (`625..=1250`).
-    pub cooldown_ticks: u64,
-    /// Hard cap on simultaneously active cells (`1..=3`, aligned with `HardwareBudget`).
-    pub max_active_cells: u8,
+    pub(crate) cooldown_ticks: u64,
+    /// The universe's limit of simultaneously active cells
+    /// (`1..=sim::MAX_ACTIVE_CELLS`).
+    pub(crate) max_active_cells: u8,
     /// Whether GPU background staging (`CpuReady -> GpuStaging -> ResidentHidden`) is enabled.
-    pub gpu_staging_enabled: bool,
+    gpu_staging_enabled: bool,
 }
 
 impl Default for StreamPolicyConfig {
     fn default() -> Self {
-        Self::new(8.0, 16.0, 26.0, 9.0, 0.75, 750, 3, true)
+        Self::with(DEFAULT_ACTIVE_CELLS, true).expect("the usual numbers are within their limits")
     }
 }
 
 impl StreamPolicyConfig {
-    /// Constructs a validated policy config, clamping spatial hysteresis ratios,
-    /// temporal cooldown window (`625..=1250`), and active-cell cap (`1..=3`).
+    /// The policy with these numbers. A number outside of its limits is an error.
+    /// `max_speed_mps` is the highest speed (m/s) at which a player travels, and
+    /// `worst_case_sim_load_s` is how long (s) a cell loads at most.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         r_activate_m: f32,
@@ -98,44 +101,61 @@ impl StreamPolicyConfig {
         cooldown_ticks: u64,
         max_active_cells: u8,
         gpu_staging_enabled: bool,
-    ) -> Self {
-        let r_activate_m = r_activate_m.max(1.0);
-        let speed_lead_m = max_speed_mps.max(0.0) * worst_case_sim_load_s.max(0.0);
-        let min_preload = (r_activate_m * 1.25).max(r_activate_m + speed_lead_m);
-        let r_preload_m = r_preload_m.max(min_preload);
-        let r_unload_m = r_unload_m.max(r_preload_m * 1.35);
-        Self {
+    ) -> Result<Self, OutOfLimits> {
+        let mode = UniverseMode::multi_cell(max_active_cells)?;
+        let ticks = MIN_COOLDOWN_TICKS..=MAX_COOLDOWN_TICKS;
+        let from = |what, given, least: f32| within(what, given, least..=MOST);
+        let speed = from("the highest speed", max_speed_mps, 0.0)?;
+        let loading_s = from("the longest loading time", worst_case_sim_load_s, 0.0)?;
+        let r_activate_m = from("the distance that activates a cell", r_activate_m, 1.0)?;
+        let least_preload_m = (r_activate_m * 1.25).max(r_activate_m + speed * loading_s);
+        let r_preload_m = from(
+            "the distance that loads a cell",
+            r_preload_m,
+            least_preload_m,
+        )?;
+        let least_unload_m = r_preload_m * 1.35;
+        Ok(Self {
             r_activate_m,
             r_preload_m,
-            r_unload_m,
-            max_speed_mps: max_speed_mps.max(0.0),
-            worst_case_sim_load_s: worst_case_sim_load_s.max(0.0),
-            cooldown_ticks: cooldown_ticks.clamp(MIN_COOLDOWN_TICKS, MAX_COOLDOWN_TICKS),
-            max_active_cells: max_active_cells.clamp(1, MAX_HARD_ACTIVE_CELLS),
+            r_unload_m: from(
+                "the distance that unloads a cell",
+                r_unload_m,
+                least_unload_m,
+            )?,
+            cooldown_ticks: within("the ticks before a cell unloads", cooldown_ticks, ticks)?,
+            max_active_cells: mode.max_active_cells(),
             gpu_staging_enabled,
-        }
+        })
     }
 
-    /// Derives a policy config aligned with [`HardwareBudget`] and [`GpuStreamingClass`] (`H13`).
-    pub fn from_budget(
+    /// The usual distances and times.
+    fn with(max_active_cells: u8, gpu_staging_enabled: bool) -> Result<Self, OutOfLimits> {
+        Self::new(
+            8.0,
+            16.0,
+            26.0,
+            9.0,
+            0.75,
+            750,
+            max_active_cells,
+            gpu_staging_enabled,
+        )
+    }
+
+    /// The policy for a universe of the given mode. The hardware decides
+    /// whether the GPU gets a cell in the background (`H13`). It does not decide
+    /// how many cells are active, because everybody in a session has to step
+    /// the same ones.
+    pub fn for_universe(
+        mode: UniverseMode,
         budget: &HardwareBudget,
         gpu: &GpuStreamingClass,
-        multi_cell_explicit: bool,
-    ) -> Self {
-        let max_active = budget.max_active_cells_for(multi_cell_explicit);
-        let gpu_stage = gpu.allows_background_staging(budget);
-        Self::new(8.0, 16.0, 26.0, 9.0, 0.75, 750, max_active, gpu_stage)
-    }
-
-    /// Effective preload radius accounting for speed-aware lead (`>= max_speed * load_s`).
-    pub fn effective_preload_m(&self) -> f32 {
-        self.r_preload_m
-            .max(self.r_activate_m + self.max_speed_mps * self.worst_case_sim_load_s)
-    }
-
-    /// Effective unload radius enforcing the `>= 1.35 * R_preload` hysteresis ratio.
-    pub fn effective_unload_m(&self) -> f32 {
-        self.r_unload_m.max(self.effective_preload_m() * 1.35)
+    ) -> Result<Self, OutOfLimits> {
+        Self::with(
+            mode.max_active_cells(),
+            gpu.allows_background_staging(budget),
+        )
     }
 }
 
@@ -347,7 +367,7 @@ impl StreamPolicy {
 
     /// Evaluates one simulation tick deterministically (sorted by `CellId`) and emits
     /// all host residency actions while strictly enforcing spatial/temporal hysteresis,
-    /// keep-alive pins, `max_active_cells <= 3`, and deterministic portal-barrier fallback.
+    /// keep-alive pins, `max_active_cells`, and deterministic portal-barrier fallback.
     pub fn evaluate_tick(
         &mut self,
         tick: u64,
@@ -356,9 +376,9 @@ impl StreamPolicy {
         let mut sorted: Vec<&CellApproachSample> = samples.iter().collect();
         sorted.sort_by_key(|s| s.cell_id);
 
-        let r_preload = self.config.effective_preload_m();
+        let r_preload = self.config.r_preload_m;
         let r_activate = self.config.r_activate_m;
-        let r_unload = self.config.effective_unload_m();
+        let r_unload = self.config.r_unload_m;
         let cooldown_ticks = self.config.cooldown_ticks;
         let gpu_stage = self.config.gpu_staging_enabled;
         let max_active = usize::from(self.config.max_active_cells);

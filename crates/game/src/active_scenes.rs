@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
+use sim::{OutOfLimits, within};
 
 use crate::hardware_budget::{HardwareBudget, StreamingTier};
 use crate::lights::GpuLight;
@@ -392,21 +393,22 @@ impl ActiveScenes {
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`), bounded by the PR 1.3
-    /// standby guardrail (`1 + MAX_STANDBY_CELLS`) and accounting for any
-    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`).
+    /// (`HardwareBudget::max_resident_render_cells`), accounting for any
+    /// `draining_cells` still draining in `CellTeardownQueue` (`M5`). A limit
+    /// above the PR 1.3 standby guardrail (`1 + MAX_STANDBY_CELLS`) is an error.
     pub fn can_admit_hidden_with_draining(
         &self,
         max_resident: usize,
         draining_cells: usize,
-    ) -> bool {
-        let cap = max_resident.clamp(1, 1 + crate::preload::MAX_STANDBY_CELLS);
-        self.resident_count().saturating_add(draining_cells) < cap
+    ) -> Result<bool, OutOfLimits> {
+        let most = 1 + crate::preload::MAX_STANDBY_CELLS;
+        let cap = within("the limit of resident render cells", max_resident, 1..=most)?;
+        Ok(self.resident_count().saturating_add(draining_cells) < cap)
     }
 
     /// Whether another hidden resident cell may be admitted under `max_resident`
     /// (`HardwareBudget::max_resident_render_cells`).
-    pub fn can_admit_hidden(&self, max_resident: usize) -> bool {
+    pub fn can_admit_hidden(&self, max_resident: usize) -> Result<bool, OutOfLimits> {
         self.can_admit_hidden_with_draining(max_resident, 0)
     }
 
@@ -977,6 +979,21 @@ impl RenderOrigin {
         if frame_changed {
             self.epoch = self.epoch.wrapping_add(1).max(1);
         }
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
+    /// Follows [`Self::frame`], whose own origin moved
+    /// (`sim::Universe::rebase_frame`). `way` leads from that frame as it was to
+    /// the frame as it is now. The render origin moves by the same distance, so
+    /// nothing that is drawn changes its place. This begins a new `epoch`,
+    /// because the consumers have no shift to apply. The light probes, whose
+    /// numbers count from the frame's origin, are lit anew.
+    pub fn follow_frame(&mut self, way: sim::RigidXform) {
+        for (mm, moved) in self.origin_mm.iter_mut().zip(way.delta_mm) {
+            *mm = mm.saturating_add(moved);
+        }
+        self.last_shift_mm = [0, 0, 0];
+        self.epoch = self.epoch.wrapping_add(1).max(1);
         self.generation = self.generation.wrapping_add(1).max(1);
     }
 

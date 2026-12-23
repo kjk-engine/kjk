@@ -409,7 +409,7 @@ fn run_as(world: &mut SimWorld, seats: u8, forward: i8, reason: StepReason) -> S
 fn queue(world: &mut SimWorld, script: &str) {
     let mut scripts = world.world.resource_mut::<super::super::scripts::Scripts>();
     let pending = Pending::new(script, crate::script::MODULE);
-    scripts.state.pending.push(pending);
+    scripts.state.pending.push_back(pending);
 }
 
 /// The custom tokens `numbers` set, in order ("" for one not set).
@@ -1820,7 +1820,7 @@ fn other_seat_keeps_its_companion() -> Result<String, String> {
 /// sheet, item and body (KOTOR's companions sent away keep their gear,
 /// levels and looks); a save carries what the table kept.
 fn kept() -> Result<String, String> {
-    use crate::inventory::{FIRST_ITEM, Item};
+    use crate::inventory::Item;
     let (mut world, _, standing) = switch_world(1, true)?;
     let entity = world
         .world
@@ -1842,8 +1842,7 @@ fn kept() -> Result<String, String> {
         fighting.0.look = one_handed;
     }
     let mut state = world.script_state().clone();
-    let item = FIRST_ITEM + state.next_item;
-    state.next_item += 1;
+    let item = state.take_item_id().ok_or("no item ids left")?;
     state.items.insert(
         item,
         Item {
@@ -1937,12 +1936,11 @@ fn kept() -> Result<String, String> {
 /// of it (the table's copy goes back only to what a creature outside the
 /// party was given, `Engine::keep_lent`).
 fn taken_not_doubled() -> Result<String, String> {
-    use crate::inventory::{FIRST_ITEM, Item, PARTY};
+    use crate::inventory::{Item, PARTY};
     const ARMOUR: &str = "probe_armour";
     let (mut world, _, standing) = switch_world(1, true)?;
     let mut state = world.script_state().clone();
-    let item = FIRST_ITEM + state.next_item;
-    state.next_item += 1;
+    let item = state.take_item_id().ok_or("no item ids left")?;
     state.items.insert(
         item,
         Item {

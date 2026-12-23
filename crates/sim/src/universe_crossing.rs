@@ -5,112 +5,50 @@
 //!
 //! Each cell measures from its own origin. Everything a character keeps that
 //! names a place in the cell it leaves is moved into the frame of the cell it
-//! enters (`Crossing`): its remembered points, its queued moves, and the
+//! enters ([`Rebase`]): its remembered points, its queued moves, and the
 //! locations that its waiting script code refers to.
+//!
+//! The inside of a ship flies with the ship. A character that leaves it is as
+//! fast as the ship was (`speed_up`), and one that comes in loses that speed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
-use sim_core::LocalOwnerKey;
-use sim_core::universe::RigidXform;
-use sim_world::Fighter;
-use sim_world::combat::fighter::Event;
+use sim_core::{LocalOwnerKey, Rebase, RigidXform};
+use sim_world::saber::Flight;
 
-use crate::remains::Corpse;
+use crate::math::{Vec3, add, scale};
 use crate::script::State;
-use crate::script::actions::{Action, Queued, Target};
 use crate::script::effects::Applied;
+use crate::snapshot::EntityState;
+use crate::world::Motion;
 
-/// The way from the frame of the cell left to that of the cell entered.
-#[derive(Clone, Copy)]
-pub(crate) struct Crossing(pub RigidXform);
-
-impl Crossing {
-    /// A point in sim units.
-    pub fn units(self, at: [f32; 3]) -> [f32; 3] {
-        self.0.apply_units(at)
+/// Adds `more`, in metres per second, to the velocity of an entity, and to that
+/// of the saber it threw. Nothing is rounded when `more` is zero.
+pub(crate) fn speed_up(
+    state: &mut EntityState,
+    motion: Option<&mut Motion>,
+    more: Vec3,
+    now_ms: u64,
+) {
+    if more == [0.0; 3] {
+        return;
     }
-
-    /// A point in metres.
-    pub fn metres(self, at: [f32; 3]) -> [f32; 3] {
-        self.0.apply_metres(at, f64::from(UNIT))
+    let units = scale(more, 1.0 / UNIT);
+    if let Some(motion) = motion {
+        motion.velocity = add(motion.velocity, more);
     }
-
-    pub fn fighter(self, fighter: &mut Fighter) {
-        let mind = &mut fighter.mind;
-        // The path it walked belongs to the mesh of the cell it left. It
-        // finds a new one to its goal here.
-        mind.walker = None;
-        mind.yield_step = None;
-        let remembered = (mind.last_seen.iter_mut().map(|(at, _)| at))
-            .chain(&mut mind.pace.hide_at)
-            .chain(&mut mind.troop.spot)
-            .chain((fighter.saber.thrown.iter_mut()).map(|thrown| &mut thrown.at))
-            .chain((fighter.trails.iter_mut().flatten()).map(|trail| &mut trail.muzzle))
-            .chain((fighter.grace.iter_mut().flatten()).map(|held| &mut held.point));
-        for at in remembered {
-            *at = self.units(*at);
-        }
-        for event in fighter.events.iter_mut().flatten() {
-            event.at = event.point().map(|at| Event::units(self.units(at)));
-        }
-        if let Some(cast) = &mut fighter.force.pending_cast {
-            cast.at_bits = self.metres(cast.at()).map(f32::to_bits);
-        }
+    if let Some(player) = &mut state.player {
+        player.velocity = add(player.velocity, units);
     }
-
-    /// The places in a queue. Those that queued code refers to are the
-    /// state's (`State::take_values`).
-    pub fn queue(self, actions: &mut [Queued]) {
-        for queued in actions {
-            match &mut queued.action {
-                Action::Move { to: target, .. }
-                | Action::Jump { to: target }
-                | Action::Cast { target, .. } => {
-                    if let Target::Point(at, _) = target {
-                        *at = self.metres(*at);
-                    }
-                }
-                Action::RandomWalk { from, to } => {
-                    for at in [from, to].into_iter().flatten() {
-                        *at = self.metres(*at);
-                    }
-                }
-                Action::Code { .. }
-                | Action::Wait { .. }
-                | Action::Animate { .. }
-                | Action::Door { .. }
-                | Action::Lock { .. }
-                | Action::UseObject { .. }
-                | Action::Bash { .. }
-                | Action::Attack { .. }
-                | Action::Talent { .. }
-                | Action::Converse { .. }
-                | Action::Hold { .. }
-                | Action::Pause { .. }
-                | Action::SwitchWeapons
-                | Action::Instant { .. }
-                | Action::Surrender
-                | Action::Bark { .. }
-                | Action::Sound { .. }
-                | Action::FollowOwner { .. }
-                | Action::Follow { .. }
-                | Action::PickUp { .. }
-                | Action::PutDown { .. } => {}
-            }
-        }
+    if let Some(missile) = &mut state.missile {
+        missile.speed_up(units, now_ms);
     }
-
-    pub fn applied(self, applied: &mut [Applied]) {
-        for at in applied.iter_mut().filter_map(|applied| applied.at.as_mut()) {
-            *at = self.metres(*at);
-        }
-    }
-
-    pub fn corpse(self, corpse: &mut Corpse) {
-        if let Some(bag) = &mut corpse.bag {
-            bag.at = self.metres(bag.at);
-        }
+    let fighter = state.fighter.as_mut();
+    if let Some(saber) = fighter.and_then(|fighter| fighter.saber.thrown.as_mut())
+        && saber.flight != Flight::Lying
+    {
+        saber.velocity = add(saber.velocity, units);
     }
 }
 
@@ -120,7 +58,7 @@ pub(crate) struct Baggage(State);
 
 impl Baggage {
     /// Takes what `state` keeps of the character `id`, moved along `way`.
-    pub fn take(state: &mut State, id: u32, way: Crossing) -> Baggage {
+    pub fn take(state: &mut State, id: u32, way: RigidXform) -> Baggage {
         let mut bag = State::default();
         carry(state, &mut bag, id);
         // The items it wears count as told where it goes, if they were here.
@@ -130,19 +68,7 @@ impl Baggage {
             *told = kept;
             bag.watch.held = Some(worn);
         }
-        for goal in bag.goals.values_mut() {
-            goal.point = way.units(goal.point);
-        }
-        for corpse in bag.corpses.values_mut() {
-            way.corpse(corpse);
-        }
-        for queue in bag.actions.values_mut() {
-            way.queue(queue);
-        }
-        for (at, _) in &mut bag.locations {
-            *at = way.metres(*at);
-        }
-        way.applied(&mut bag.applied);
+        bag.rebase(way);
         Baggage(bag)
     }
 
@@ -206,7 +132,10 @@ fn carry(from: &mut State, to: &mut State, id: u32) {
 }
 
 /// Takes the entries that are `mine` out of `list`, in their order.
-fn drawn<T>(list: &mut Vec<T>, mine: impl Fn(&T) -> bool) -> Vec<T> {
+fn drawn<T, L>(list: &mut L, mine: impl Fn(&T) -> bool) -> L
+where
+    L: Default + Extend<T> + IntoIterator<Item = T>,
+{
     let (taken, kept) = std::mem::take(list).into_iter().partition(mine);
     *list = kept;
     taken

@@ -2618,9 +2618,6 @@ pub struct View<'a> {
     pub module: &'a ModuleData,
     /// Every object of the area, by number (`Thing::index`).
     pub instances: &'a crate::instance::Instances,
-    /// The id the next entity made gets (objects scripts make take the
-    /// next ones in order).
-    pub next_id: u32,
     pub now_ms: u64,
     /// Whom objects fight and what talent they use, from the last step's
     /// scripts (`GetAttemptedSpellTarget`).
@@ -2880,8 +2877,10 @@ pub struct Out {
     /// What each character whose equipment changed this step wore before
     /// (slot, template), until `items::dress_changed` dresses it anew.
     pub worn_before: BTreeMap<u32, Vec<items::Worn>>,
-    /// Objects scripts made this step, in id order from `View::next_id`.
+    /// Objects scripts made this step, in the order they were made.
     pub made: Vec<Made>,
+    /// Numbers those objects (`Out::number`).
+    pub ids: sim_world::NextId,
     /// Semantic campaign-level mutations emitted during Step 2 for Step 3 merge (`B1`/`S1`).
     pub campaign_intents: Vec<sim_world::CampaignIntent>,
     /// Objects the executable deletes at once rather than as the step
@@ -2914,6 +2913,12 @@ pub struct Out {
 }
 
 impl Out {
+    /// The id of one more object, or `None` when this world has none left.
+    /// Take it before changing anything.
+    pub(crate) fn number(&mut self) -> Option<ObjectId> {
+        self.ids.take().map(|id| ObjectId(id.0))
+    }
+
     /// The screen's fade as this step's scripts leave it so far.
     pub(super) fn fade(&self, view: &View) -> Option<crate::snapshot::Fade> {
         self.fade.or(view.fade)
@@ -3953,9 +3958,31 @@ impl Step<'_> {
         finish(self.report, script, outcome)
     }
 
+    /// Whether code that was deferred from `script` in cell `origin` can go on
+    /// here. Such code is a place in a compiled script. Somebody who came from
+    /// another cell can have code of a script that this module has in another
+    /// version, and then it is dropped.
+    fn resumes(&mut self, script: &str, code: Option<[u8; 32]>, origin: crate::CellId) -> bool {
+        if origin == self.state.current_cell || code.is_none() {
+            return true;
+        }
+        let here = self.library.script_digest(script);
+        // `run_as` reports a script that is missing.
+        let resumes = here.is_none() || here == code;
+        if !resumes {
+            let line =
+                format!("deferred code of {script} dropped, this module has another version");
+            self.report.line(line);
+        }
+        resumes
+    }
+
     /// Runs deferred code `due` for its caller, with what its deferral
     /// carried.
     fn run_delayed(&mut self, due: &Delayed) {
+        if !self.resumes(&due.script, due.code, due.origin_cell) {
+            return;
+        }
         let event = Event {
             talk: due.talk,
             cue: due.cue,
@@ -4072,14 +4099,17 @@ impl Step<'_> {
                         script,
                         deferred,
                         ai,
-                        ..
+                        code,
+                        origin_cell,
                     } => {
                         pop(self.state);
                         let event = Event {
                             ai: ai.then_some(who),
                             ..Event::default()
                         };
-                        self.run(script, who, event, Some(deferred));
+                        if self.resumes(script, *code, *origin_cell) {
+                            self.run(script, who, event, Some(deferred));
+                        }
                         *self.report.actions.entry("code").or_insert(0) += 1;
                         break;
                     }
@@ -5034,8 +5064,9 @@ impl Step<'_> {
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
-        while self.runs < RUNS_PER_STEP && !self.state.pending.is_empty() {
-            let pending = self.state.pending.remove(0);
+        while self.runs < RUNS_PER_STEP
+            && let Some(pending) = self.state.pending.pop_front()
+        {
             if self.gone(pending.caller) {
                 continue;
             }
@@ -5493,7 +5524,7 @@ pub fn run_due_with_rules(
     for &(player, planet) in view.travels {
         if state.galaxy.travels_to(planet) {
             state.galaxy.selected = Some(planet);
-            state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
+            state.pending.push_back(Pending::new(TRAVEL_SCRIPT, player));
         }
     }
 }
@@ -5623,7 +5654,6 @@ pub(super) fn beside(at: [f32; 3], yaw: f32, side: f32) -> [f32; 3] {
 /// the next), its id the step's next.
 pub(crate) fn make(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     template: &str,
@@ -5641,7 +5671,7 @@ pub(crate) fn make(
             (Arc::new(facts), yaw)
         }
     };
-    Some(make_of(library, view, state, out, facts, at, yaw))
+    make_of(library, state, out, facts, at, yaw)
 }
 
 /// A waypoint or a store of `facts` (its template's) made at `at` facing
@@ -5652,29 +5682,28 @@ pub(crate) fn make(
 /// makes its store at the player and opens it).
 pub(crate) fn make_placed(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     facts: &ObjectData,
     at: [f32; 3],
     yaw: f32,
-) -> ObjectId {
+) -> Option<ObjectId> {
     let mut facts = facts.clone();
     (facts.position, facts.yaw) = (at, yaw);
-    make_of(library, view, state, out, Arc::new(facts), at, yaw)
+    make_of(library, state, out, Arc::new(facts), at, yaw)
 }
 
-/// An object of `facts` made at `at` facing `yaw` (`make`).
+/// An object of `facts` made at `at` facing `yaw` (`make`). None is made when
+/// it cannot be numbered (`Out::number`).
 fn make_of(
     library: &Library,
-    view: &View,
     state: &mut State,
     out: &mut Out,
     facts: Arc<ObjectData>,
     at: [f32; 3],
     yaw: f32,
-) -> ObjectId {
-    let id = ObjectId(view.next_id + out.made.len() as u32);
+) -> Option<ObjectId> {
+    let id = out.number()?;
     let creature = facts.kind == crate::module::ObjectKind::Creature;
     state.stock(library, id.0, &facts.inventory, creature);
     out.made.push(Made {
@@ -5685,7 +5714,7 @@ fn make_of(
         kept: None,
         reach: crate::install::JUMP,
     });
-    id
+    Some(id)
 }
 
 /// Companion `npc` made at `at` facing `yaw` (`SpawnAvailableNPC`, the
@@ -5713,14 +5742,14 @@ fn make_npc(
     let slot = state.party.available.get(&npc)?.clone();
     // Of a template this module lacks, the one the table kept.
     let id = match library.creature(&slot.template) {
-        Some(_) => make(library, view, state, out, &slot.template, at, yaw)?,
+        Some(_) => make(library, state, out, &slot.template, at, yaw)?,
         None => {
             let facts = crate::pack::creature_of(
                 slot.template_data.as_deref()?,
                 crate::wire::Versions::THIS_BUILD,
             )
             .ok()?;
-            make_of(library, view, state, out, Arc::new(facts), at, yaw)
+            make_of(library, state, out, Arc::new(facts), at, yaw)?
         }
     };
     if let Some(kept) = slot.kept {
@@ -5818,7 +5847,7 @@ fn puppet_joins(
             out.changes.push(Change::Jump { who, to: at, yaw });
             Some(who)
         }
-        None => make(library, view, state, out, &puppet.template, at, yaw),
+        None => make(library, state, out, &puppet.template, at, yaw),
     };
     if let (Some(who), Some(slot)) = (who, state.party.puppets.get_mut(&pup)) {
         slot.object = Some(who.0);
@@ -5862,7 +5891,7 @@ pub(crate) fn forfeit(view: &View, state: &mut State, broken: u32) {
     if let Some(script) = view.hook(AREA, Hook::UserDefined) {
         let mut pending = Pending::new(&script, AREA);
         pending.number = party::forfeit::EVENT;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 

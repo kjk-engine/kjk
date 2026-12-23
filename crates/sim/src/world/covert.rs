@@ -53,7 +53,7 @@ const LIKE_ATTACKS: u16 =
 
 /// This step's new presses of the skill buttons: by seat, its body, the
 /// buttons newly down.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 
 /// See the module documentation.

@@ -462,7 +462,7 @@ fn save(level: &Level) -> Result<(Save, Before), String> {
         way_out: numbered(1)?,
         member: numbered(2)?,
         locker: numbered(3)?,
-        next_id: save.snapshot.next_id,
+        next_id: save.snapshot.ids.end(),
     };
     for entity in &mut save.snapshot.entities {
         if let (true, Some(object)) = (entity.id == before.gate, entity.object.as_mut()) {

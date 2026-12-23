@@ -199,7 +199,7 @@ impl Probe {
     pub fn queue(&mut self, script: &str, caller: sim::SimId) {
         let mut state = self.world.script_state().clone();
         state.pending.clear();
-        state.pending.push(sim::script::Pending::new(
+        state.pending.push_back(sim::script::Pending::new(
             script,
             script_ncs::vm::ObjectId(caller.0),
         ));

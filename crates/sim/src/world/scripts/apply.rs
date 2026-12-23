@@ -768,7 +768,7 @@ pub(in crate::world) fn apply(
                     let opened = (door.0, script::last::OPENED);
                     scripts.state.last.insert(opened, by.0);
                     if let Some(script) = facts.and_then(|facts| Hook::Open.of(facts)) {
-                        scripts.state.pending.push(Pending::new(script, door));
+                        scripts.state.pending.push_back(Pending::new(script, door));
                     }
                 }
             }

@@ -1534,7 +1534,7 @@ impl Save {
                 roster: &mut roster,
                 // Only a module left lists creatures to make.
                 awaited: &mut Vec::new(),
-                next_id: &mut snapshot.next_id,
+                ids: &mut snapshot.ids,
                 snap: restamp.is_some(),
             };
             let report = reconcile(held, &level, &party);
@@ -1674,7 +1674,8 @@ impl Save {
         let members = self.script.party.members.clone();
         for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
             let name = calls::dismiss(*npc)?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
             let npc = i32::from(*npc);
@@ -1687,7 +1688,8 @@ impl Save {
                 Call::Routine("AddPartyMember", 2),
             ];
             let name = calls::queued(&[step])?;
-            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+            (self.script.pending)
+                .push_back(crate::script::Pending::new(&name, crate::script::MODULE));
         }
         Ok(())
     }

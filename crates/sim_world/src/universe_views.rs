@@ -4,7 +4,8 @@
 //! can all read `UniversePartyView`, `PortalNeighborView`, and emit
 //! `CampaignIntent`s with zero dependency cycles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::Resource;
@@ -241,25 +242,48 @@ pub struct ActiveEntityEntry {
 
 /// Immutable Step 1 snapshot of ALL live entities and party seats across every
 /// active cell (`Seam 3`, `B1`, `H5`, `M2`).
-#[derive(Resource, Debug, Clone, Default)]
-pub struct UniversePartyView {
-    /// Identity of the cell currently reading this view (`CellId::ROOT` in single-cell).
-    pub local_cell: CellId,
+#[derive(Debug, Clone, Default)]
+pub struct PartyFacts {
+    /// Whether the universe can have several cells. A cell alone never gets a
+    /// view, so it has the default one.
+    pub several_cells: bool,
     /// Every live entity across all active cells (`SimId -> ActiveEntityEntry`).
     pub entities: BTreeMap<SimId, ActiveEntityEntry>,
     /// Active cell currently containing each connected seat's controlled body.
     pub seat_cells: BTreeMap<Seat, CellId>,
+    /// Every seat that sent a command for this tick, whichever cell got it.
+    pub commands: BTreeSet<Seat>,
     /// Party leader entity id and its active cell.
     pub leader: Option<(SimId, CellId)>,
     /// True if ANY active cell is currently in combat.
     pub any_in_combat: bool,
     /// True if universe Step 1 decided the world is paused/frozen this tick (`B1`).
     pub universe_paused: bool,
-    /// True if ANY active cell holds a world-freezing conversation this tick (`B1`).
-    pub world_frozen: bool,
+}
+
+/// The [`PartyFacts`] of a tick, as one cell sees them. All cells share them.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct UniversePartyView {
+    /// Identity of the cell currently reading this view (`CellId::ROOT` in single-cell).
+    pub local_cell: CellId,
+    facts: Arc<PartyFacts>,
 }
 
 impl UniversePartyView {
+    pub fn new(local_cell: CellId, facts: Arc<PartyFacts>) -> Self {
+        Self { local_cell, facts }
+    }
+}
+
+impl Deref for UniversePartyView {
+    type Target = PartyFacts;
+
+    fn deref(&self) -> &PartyFacts {
+        &self.facts
+    }
+}
+
+impl PartyFacts {
     /// Returns the active [`CellId`] owning `id`, if `id` is live in ANY active cell.
     pub fn cell_of(&self, id: SimId) -> Option<CellId> {
         self.entities.get(&id).map(|e| e.cell)

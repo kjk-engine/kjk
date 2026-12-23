@@ -170,8 +170,8 @@ pub struct Held<'a> {
     /// The creatures a story restore kept, which reconciling makes
     /// (`make_awaited`) and empties.
     pub awaited: &'a mut Vec<Awaited>,
-    /// The world's next id, which the new placements' entities take.
-    pub next_id: &'a mut u32,
+    /// Numbers the new placements' entities.
+    pub ids: &'a mut sim_world::NextId,
     /// Whether the level's data moved since the objects were saved
     /// (`Restamp`), which is when bodies it left unsupported are put back
     /// on the ground (`onto_ground`).
@@ -457,13 +457,7 @@ pub fn apply(
         held.entities.push(entity);
     }
     let instances = Instances::of(level, held.spawned);
-    let anew = crate::install::anew(
-        level,
-        &instances,
-        &renumber.added,
-        held.next_id,
-        held.entities,
-    );
+    let anew = crate::install::anew(level, &instances, &renumber.added, held.ids, held.entities);
     report.added = anew.iter().map(|entity| entity.id).collect();
     held.entities.extend(anew);
     report

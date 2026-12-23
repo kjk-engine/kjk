@@ -4,6 +4,8 @@
 use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
+use crate::visitors::Visitors;
+use sim_core::CellIds;
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -104,7 +106,11 @@ pub(crate) fn spawn_offset_m(seat: u8, total_seats: u8) -> [f32; 2] {
 pub(crate) struct Underway<'a> {
     pub cell: crate::CellId,
     pub campaign: &'a crate::CampaignState,
-    pub next: crate::universe::NextIds,
+    /// Everything the campaign has not leased yet
+    /// (`CampaignIdAllocator::open`).
+    pub ids: CellIds,
+    /// Where its deferred orders begin.
+    pub first_order: u64,
     /// Its shared and its authority stream.
     pub streams: (SimRng, SimRng),
 }
@@ -145,7 +151,10 @@ impl SimWorld {
         let campaign = underway.as_ref().map(|underway| underway.campaign);
         let clock = campaign.map(|campaign| campaign.clock);
         let mut entities = Vec::new();
-        let mut next_id = (underway.as_ref()).map_or(0, |underway| underway.next.entity());
+        let mut ids = NextId {
+            own: (underway.as_ref()).map_or_else(Default::default, |underway| underway.ids.entity),
+            shared_end: None,
+        };
         // Under `Guests::Companions` only seat 0 has a player of its own.
         let players = match config.guests {
             Guests::Avatars => config.seats,
@@ -166,8 +175,11 @@ impl SimWorld {
             player.run_speed = rules.movement.ground.base_speed;
             player.gravity = rules.movement.air.gravity;
             let sheet = config.sheet;
+            let Some(id) = ids.take() else {
+                break;
+            };
             entities.push(EntityState {
-                id: SimId(next_id),
+                id,
                 kind: Kind::Avatar(Seat(seat)),
                 position: scale(player.origin, UNIT),
                 velocity: [0.0; 3],
@@ -180,11 +192,13 @@ impl SimWorld {
                 sheet: Some(sheet),
                 missile: None,
             });
-            next_id += 1;
         }
         for _ in 0..config.wanderers {
+            let Some(id) = ids.take() else {
+                break;
+            };
             entities.push(EntityState {
-                id: SimId(next_id),
+                id,
                 kind: Kind::Wanderer,
                 position: [
                     authority.range(-ARENA, ARENA),
@@ -201,7 +215,6 @@ impl SimWorld {
                 sheet: None,
                 missile: None,
             });
-            next_id += 1;
         }
         let start = Snapshot {
             tick: clock.map_or(0, |clock| clock.tick),
@@ -251,7 +264,7 @@ impl SimWorld {
             link_crossings: Vec::new(),
             shared,
             authority,
-            next_id,
+            ids,
             next_cell: 0,
             active_sim_modes: campaign
                 .map_or_else(Vec::new, |campaign| campaign.active_sim_modes.clone()),
@@ -281,10 +294,10 @@ impl SimWorld {
         };
         let mut world = SimWorld::from_snapshot_with_rules(&start, level, rules)?;
         if let Some(underway) = &underway {
-            underway
-                .next
-                .after_entities(&world.world)
-                .put(&mut world.world);
+            let state = &mut world.world.resource_mut::<scripts::Scripts>().state;
+            state.next_item = underway.ids.item;
+            state.next_effect = underway.ids.effect;
+            state.next = underway.first_order;
             underway.campaign.apply_to_world(&mut world.world);
             // Those wait in the cells they happened in.
             world
@@ -305,6 +318,23 @@ impl SimWorld {
             state.party.restrict = party.restrict;
         }
         Ok(world)
+    }
+
+    /// The counters of what this world makes.
+    pub(crate) fn cell_ids(&self) -> CellIds {
+        let state = &self.world.resource::<scripts::Scripts>().state;
+        CellIds {
+            entity: self.world.resource::<NextId>().own,
+            item: state.next_item,
+            effect: state.next_effect,
+        }
+    }
+
+    pub(crate) fn set_cell_ids(&mut self, ids: CellIds) {
+        self.world.resource_mut::<NextId>().own = ids.entity;
+        let state = &mut self.world.resource_mut::<scripts::Scripts>().state;
+        state.next_item = ids.item;
+        state.next_effect = ids.effect;
     }
 
     /// Makes this new world the cell `cell`: all its scripts that wait to run
@@ -348,7 +378,18 @@ impl SimWorld {
         level: Level,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Self, InstallError> {
-        let instances = validate_snapshot(snapshot, &level)?;
+        Self::from_snapshot_with_visitors(snapshot, &Visitors::default(), level, rules)
+    }
+
+    /// [`Self::from_snapshot_with_rules`] for a cell of a universe, with those
+    /// who came to it from another cell.
+    pub(crate) fn from_snapshot_with_visitors(
+        snapshot: &Snapshot,
+        visitors: &Visitors,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<Self, InstallError> {
+        let instances = validate_snapshot(snapshot, visitors, &level)?;
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
@@ -386,10 +427,6 @@ impl SimWorld {
         world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
             &snapshot.mod_facing_goals,
         ));
-        world.insert_resource(sim_v7::ModWeaponSets::default());
-        world.insert_resource(sim_v7::ModCombatLogBuffer::default());
-        world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
-        world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
         world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
             &snapshot.combat_exchanges,
         ));
@@ -789,8 +826,32 @@ impl SimWorld {
     /// no hooks when `level` has no mods. When both levels have the same
     /// mods, or both have none, the world keeps the hooks it has, including
     /// hooks a caller set with `set_hooks`.
+    ///
+    /// The world keeps the facts of those who came from another cell when
+    /// `snapshot` has the same objects as the world has now.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
-        let instances = validate_snapshot(snapshot, level)?;
+        let instances = &self.world.resource::<Module>().instances;
+        let mut visitors = instances.visitors();
+        if !visitors.is_empty()
+            && !(Arc::ptr_eq(&self.level().placed, &level.placed)
+                && instances.made() == snapshot.spawned.as_slice())
+        {
+            visitors = Visitors::default();
+        }
+        let instances = validate_snapshot(snapshot, &visitors, level)?;
+        self.restore_with(snapshot, level, &instances);
+        Ok(())
+    }
+
+    /// [`Self::restore_from`] with the table of the area's objects at hand. A
+    /// character that came from another cell keeps its facts in it, also when
+    /// `level` has no template for it.
+    pub(super) fn restore_with(
+        &mut self,
+        snapshot: &Snapshot,
+        level: &Level,
+        instances: &Instances,
+    ) {
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
         let same_combat_modes =
@@ -892,7 +953,7 @@ impl SimWorld {
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
-        populate_resources(&mut self.world, snapshot, level, &instances);
+        populate_resources(&mut self.world, snapshot, level, instances);
 
         let mut target_ids: Vec<SimId> = snapshot.entities.iter().map(|e| e.id).collect();
         target_ids.sort_unstable();
@@ -962,7 +1023,7 @@ impl SimWorld {
             sync_entity(
                 &mut em,
                 entity,
-                &instances,
+                instances,
                 &snapshot.progress.careers,
                 level.scripts().map(|library| library.classes()),
                 &driving,
@@ -993,7 +1054,6 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
-        Ok(())
     }
 
     /// The state as plain values, entities ordered by id.
@@ -1002,7 +1062,7 @@ impl SimWorld {
         let (tick, time_ms) = (clock.tick, clock.time_ms);
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
-        let next_id = self.world.resource::<NextId>().0;
+        let ids = *self.world.resource::<NextId>();
         let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
@@ -1163,7 +1223,7 @@ impl SimWorld {
                 .to_snapshot(),
             shared,
             authority,
-            next_id,
+            ids,
             next_cell,
             active_sim_modes: self
                 .world
@@ -1231,7 +1291,11 @@ fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
     world.insert_resource(sim_world::MoveComponents::default());
 }
 
-fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {
+fn validate_snapshot(
+    snapshot: &Snapshot,
+    visitors: &Visitors,
+    level: &Level,
+) -> Result<Instances, InstallError> {
     let past = (snapshot.seats_held > MAX_SEATS)
         .then(|| Seat(snapshot.seats_held - 1))
         .or_else(|| {
@@ -1266,10 +1330,11 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
             level: name(&place),
         });
     }
-    let instances = Instances::in_snapshot(level, snapshot);
+    let instances =
+        Instances::with_visitors(level, snapshot, visitors).ok_or(InstallError::OtherVisitors)?;
     for entity in &snapshot.entities {
         if let Kind::Object(kind, index) = entity.kind
-            && (instances.kind(index) != Some(kind) || level.module.is_none())
+            && instances.kind(index) != Some(kind)
         {
             return Err(InstallError::UnknownObject { id: entity.id });
         }
@@ -1312,7 +1377,7 @@ fn populate_resources(
         shared: snapshot.shared,
         authority: snapshot.authority,
     });
-    world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(snapshot.ids);
     world.insert_resource(NextCell(snapshot.next_cell));
     let sim_modes = &world.resource::<crate::hooks::Hooks>().sim_modes;
     let mut active_indices = snapshot.active_sim_modes.clone();
@@ -1338,10 +1403,6 @@ fn populate_resources(
     world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
         &snapshot.mod_facing_goals,
     ));
-    world.insert_resource(sim_v7::ModWeaponSets::default());
-    world.insert_resource(sim_v7::ModCombatLogBuffer::default());
-    world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
-    world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
     world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
         &snapshot.combat_exchanges,
     ));
@@ -1352,8 +1413,8 @@ fn populate_resources(
         &snapshot.link_crossings,
     ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
-    world.insert_resource(sim_world::ClassicStepView::default());
-    world.insert_resource(sim_world::CampaignOverlay::default());
+    rewind::Beside::default().put_into(world);
+    world.insert_resource(crate::notice::Notices::default());
     world.insert_resource(sim_world::UniversePartyView::default());
     world.insert_resource(sim_world::PortalNeighborView::default());
     world.insert_resource(sim_v7::classic_sim_ops());
@@ -1361,22 +1422,12 @@ fn populate_resources(
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
-    world.insert_resource(Inputs::default());
-    world.insert_resource(sim_world::SeatInputs::default());
-    world.insert_resource(sim_world::SeatActions::default());
     world.insert_resource(instances.to_instance_names());
-    world.insert_resource(Bumped::default());
-    world.insert_resource(GrenadeHolsterKeys::default());
-    world.insert_resource(Driven::default());
-    world.insert_resource(TorsoSent::default());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
         history::reset_starting(&mut history, snapshot, instances);
     } else {
         world.insert_resource(history::starting(snapshot, instances));
     }
-    world.insert_resource(Hits::default());
-    world.insert_resource(Heals::default());
-    world.insert_resource(sim_world::Blades::default());
     let mut scripts = scripts::Scripts::default();
     scripts
         .state
@@ -1406,22 +1457,8 @@ fn populate_resources(
     world.insert_resource(regard_factions);
     world.insert_resource(shootable_mines);
     world.insert_resource(scene_strikes);
-    world.insert_resource(sim_world::Casts::default());
     scripts.told_ai_styles = Some(snapshot.ai_styles.clone());
     world.insert_resource(scripts);
-    world.insert_resource(scripts::Opened::default());
-    world.insert_resource(scripts::Blocked::default());
-    world.insert_resource(scripts::Closed::default());
-    world.insert_resource(scripts::Clicked::default());
-    world.insert_resource(crate::notice::Notices::default());
-    world.insert_resource(containers::Containers::default());
-    world.insert_resource(locks::Locks::default());
-    world.insert_resource(objects::Battering::default());
-    world.insert_resource(objects::Battered::default());
-    world.insert_resource(traps::Shot::default());
-    world.insert_resource(minigame::Struck::default());
-    world.insert_resource(covert::Presses::default());
-    world.insert_resource(scripts::Used::default());
     world.insert_resource(Talking(snapshot.talk.clone()));
     world.insert_resource(Holding(snapshot.goods.clone()));
     world.insert_resource(Progressed(snapshot.progress.clone()));
@@ -1429,34 +1466,14 @@ fn populate_resources(
     world.insert_resource(minigame::Minigame(snapshot.minigame.clone()));
     world.insert_resource(Tabled(snapshot.pazaak.clone()));
     world.insert_resource(falls::Lost(snapshot.lost));
-    world.insert_resource(falls::Reviving::default());
     world.insert_resource(InCombat(snapshot.in_combat));
-    world.insert_resource(party::Embattled::default());
     world.insert_resource(party::PartyState {
         paused_by: snapshot.paused_by,
         ready: snapshot.ready.clone(),
         zero_dt: false,
     });
     world.insert_resource(drivers::Kept(snapshot.kept.clone()));
-    world.insert_resource(drivers::Phantoms::default());
     world.insert_resource(remote::Remotes(snapshot.remotes.clone()));
-    world.insert_resource(remote::Launched::default());
-    world.insert_resource(party::Asked::default());
-    world.insert_resource(party::Refused::default());
-    world.insert_resource(party::Leaving::default());
-    world.insert_resource(scripts::SpellsAt::default());
-    world.insert_resource(scripts::Casts::default());
-    world.insert_resource(scripts::ShapedCasts::default());
-    world.insert_resource(scripts::LetGo::default());
-    world.insert_resource(scripts::Ordered::default());
-    world.insert_resource(scripts::Spent::default());
-    world.insert_resource(scripts::ItemTalents::default());
-    world.insert_resource(scripts::FeatTalents::default());
-    world.insert_resource(scripts::WeaponSwaps::default());
-    world.insert_resource(scripts::Rounds::default());
-    world.insert_resource(scripts::StatesEnded::default());
-    world.insert_resource(scripts::MoveMeter::default());
-    world.insert_resource(super::shut_in::DoorShut::default());
     world.insert_resource(Module {
         place: snapshot.place.clone(),
         pending: snapshot.transition.clone(),
@@ -1467,13 +1484,7 @@ fn populate_resources(
         video_effect: snapshot.video_effect,
         instances: instances.clone(),
         roster: snapshot.roster.clone(),
-        reconciled: None,
-        dropped_code: Vec::new(),
-        stances_gone: Vec::new(),
-        powers_gone: Vec::new(),
-        feats_gone: Vec::new(),
-        components_gone: Vec::new(),
-        arrival_fallback: None,
+        arrival: super::Arrival::default(),
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),
     });

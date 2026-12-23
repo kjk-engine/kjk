@@ -4,16 +4,19 @@
 use std::sync::Arc;
 
 use sim::fog::{Explored, of};
-use sim::hooks::ComponentLifetime;
+use sim::hooks::{ComponentLifetime, ComponentPlaces};
 use sim::inventory::{Item, PARTY};
 use sim::rng::SimRng;
 use sim::script::State;
 use sim::{
-    CampaignIntent, CellId, Level, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
+    CampaignIntent, CellId, Level, Seat, Snapshot, Stash, Stashed, StepReason, TickInput, Universe,
     UniverseHead, UniverseLoadPolicy,
 };
 
-use crate::{A, B, C, Declares, MOD, arenas, avatar, edit, library, snapshot, step, universe};
+use crate::{
+    A, B, C, Declares, arenas, avatar, edit, library, load, rows, save, snapshot, step, universe,
+    write_row,
+};
 
 /// One thing that scripts and players do to the campaign.
 #[derive(Debug, Clone)]
@@ -80,20 +83,7 @@ impl Deed {
 }
 
 fn held_by_party(stack: u16) -> Item {
-    Item {
-        template: "g_i_medeqpmnt01".into(),
-        holder: PARTY,
-        slot: None,
-        stack,
-        charges: 0,
-        droppable: true,
-        plot: false,
-        identified: true,
-        infinite: false,
-        non_equippable: false,
-        upgrades: 0,
-        fitted: Vec::new(),
-    }
+    crate::item("g_i_medeqpmnt01", PARTY, stack)
 }
 
 /// The parts of the campaign that a `Deed` can change.
@@ -119,13 +109,13 @@ fn deeds(rng: &mut SimRng, universes: &mut [&mut Universe], one_world: &mut Stat
     for cell in universes[0].active_cell_ids() {
         for _ in 0..rng.below(4) {
             let state = universes[0].cell_script_state(cell).expect("active cell");
-            let deed = Deed::pick(rng, state, state.next_item);
+            let deed = Deed::pick(rng, state, state.next_item.peek());
             let before = ledger(state);
             for universe in universes.iter_mut() {
                 universe.with_cell_script_state_mut(cell, |state| {
                     deed.happen(state);
                     if let Deed::Gain(id, _) = deed {
-                        state.next_item = id + 1;
+                        assert_eq!(state.next_item.take(), Some(id));
                     }
                 });
             }
@@ -139,7 +129,7 @@ fn deeds(rng: &mut SimRng, universes: &mut [&mut Universe], one_world: &mut Stat
 
 /// Random deeds in two or three cells end as they do in one world, whichever
 /// cell steps first, in every cell, and also after a save and a load. The party
-/// always has enough of everything, because the merge cannot refuse a purchase.
+/// always has enough of everything (`trades` has the other case).
 #[test]
 fn deeds_in_several_cells_end_as_in_one_world() {
     for (seed, ids) in (0..12).flat_map(|seed| [(seed, vec![A, B]), (seed, vec![A, B, C])]) {
@@ -196,7 +186,8 @@ fn a_cell_that_returns_has_the_campaign_of_now() {
     universe.demote_cell(B).expect("nobody is in it");
     assert!(universe.queue_cell_intent(A, CampaignIntent::GoldDelta(75)));
     universe.with_cell_script_state_mut(A, |state| {
-        state.items.insert(state.next_item, held_by_party(2));
+        let id = state.next_item.take().expect("cell A has item ids left");
+        state.items.insert(id, held_by_party(2));
     });
     step(&mut universe, 2);
     let config = sim::WorldConfig::one_seat();
@@ -211,64 +202,27 @@ fn a_cell_that_returns_has_the_campaign_of_now() {
     assert_eq!(gold, [75, 75], "what the screens show");
 }
 
-/// The ids that the cells give out next, of each kind.
-fn next_ids(universe: &Universe, cells: &[CellId]) -> [Vec<u64>; 3] {
-    let of = |next: fn(&State) -> u64| {
-        let state = |cell: &CellId| universe.cell_script_state(*cell).expect("cell");
-        cells.iter().map(|cell| next(state(cell))).collect()
-    };
-    [
-        of(|state| state.next),
-        of(|state| u64::from(state.next_item)),
-        of(|state| u64::from(state.next_effect)),
-    ]
-}
-
-/// No two cells give out the same id after a load, nor one that was given out
-/// before it.
-#[test]
-fn ids_stay_unique_after_a_load() {
-    let mut before = universe(&arenas(&[A, B]), 1);
-    step(&mut before, 1);
-    let policy = UniverseLoadPolicy::default();
-    let mut after = Universe::from_head(&before.to_head(), |_| Level::arena(), policy)
-        .expect("it loads")
-        .universe;
-    let config = sim::WorldConfig::one_seat();
-    (after.activate_cell(C, crate::frame(C, 2), Level::arena(), config)).expect("room for it");
-    let old = next_ids(&before, &[A, B]);
-    let new = next_ids(&after, &[A, B, C]);
-    for (old, mut new) in old.into_iter().zip(new) {
-        assert_eq!(new[..2], old[..], "the cells that were saved count on");
-        new.sort_unstable();
-        let apart = new.windows(2).all(|next| next[1] - next[0] >= 256);
-        assert!(apart, "each cell has a block of its own: {new:?}");
-    }
-}
-
 /// A row of a component that lasts the game is in every cell, any other only
 /// where its character is. A row that is taken away is gone everywhere.
 #[test]
 fn component_writes_go_where_the_row_belongs() {
-    let level = || {
-        let game = ("game_wide", ComponentLifetime::Game);
-        Declares(vec![game, ("on_body", ComponentLifetime::Entity)]).level()
-    };
-    let mut universe = universe(&[(A, level()), (B, level())], 1);
+    let lasting = [
+        ("game_wide", ComponentLifetime::Game),
+        ("on_body", ComponentLifetime::Entity),
+    ];
+    let level = Declares(
+        lasting
+            .map(|(name, lasts)| (name, lasts, ComponentPlaces::NONE))
+            .into(),
+    )
+    .in_level(Level::arena());
+    let mut universe = universe(&[(A, level.clone()), (B, level)], 1);
     step(&mut universe, 1);
     let body = avatar(&mut universe, Seat(0));
     for (tick, bytes) in [(2, Some(vec![1, 2, 3, 4])), (3, None)] {
         for component in ["game_wide", "on_body"] {
             // Asked for in the cell where the character is not.
-            assert!(universe.queue_cell_intent(
-                B,
-                CampaignIntent::GameComponentWrite {
-                    mod_id: MOD.into(),
-                    component_id: component.into(),
-                    entity: body,
-                    bytes: bytes.clone(),
-                },
-            ));
+            write_row(&mut universe, B, component, body, bytes.clone());
         }
         step(&mut universe, tick);
         let row = bytes.map(|bytes| vec![(body, bytes)]);
@@ -278,11 +232,8 @@ fn component_writes_go_where_the_row_belongs() {
             (A, "on_body", row),
             (B, "on_body", None),
         ] {
-            let sections = snapshot(&mut universe, cell).mod_components;
-            let rows = (sections.iter().find(|s| s.component_id == component))
-                .map(|section| section.rows.clone())
-                .filter(|rows| !rows.is_empty());
-            assert_eq!(rows, expected, "{component} in {cell:?} at tick {tick}");
+            let there = rows(&mut universe, cell, component);
+            assert_eq!(there, expected, "{component} in {cell:?} at tick {tick}");
         }
     }
 }
@@ -343,7 +294,6 @@ fn resuming_ends_the_pause_of_a_mod() {
 #[test]
 fn a_shot_from_another_cell_can_kill() {
     use sim::combat::fighter::Life;
-    let stranger = SimId(7777);
     for (player, expected) in [(false, Life::Dead), (true, Life::Downed)] {
         let mut universe = universe(&arenas(&[A, B]), 2);
         step(&mut universe, 1);
@@ -352,7 +302,7 @@ fn a_shot_from_another_cell_can_kill() {
             avatar(&mut universe, Seat(1)),
         );
         assert!(universe.rehome_entity(seated, A, B));
-        crate::commoner(&mut universe, B, stranger);
+        let stranger = crate::commoner(&mut universe, B);
         let target = if player { seated } else { stranger };
         assert!(universe.queue_cell_intent(
             A,
@@ -390,6 +340,83 @@ fn a_cell_that_fails_to_return_is_not_lost() {
     };
     assert_eq!(enter(&Level::arena()), (false, true), "the wrong level");
     assert_eq!(enter(&ground), (true, false));
+}
+
+/// What two cells changed since the last tick, and nobody has added up yet, is
+/// in a save. It is not lost either when one of the cells goes back to a
+/// checkpoint of that moment.
+#[test]
+fn changes_between_ticks_are_kept() {
+    type Keeps = fn(&mut Universe, &Level);
+    let keeps: [(&str, Keeps); 2] = [
+        ("save", |universe, level| {
+            *universe = load(&save(universe), level);
+        }),
+        ("checkpoint", |universe, level| {
+            let parts = universe.checkpoint_cell(B).expect("active cell");
+            (universe.restore_cell_checkpoint(&parts, level.clone())).expect("it restores");
+        }),
+    ];
+    let level = approved_tests::proving_ground().with_scripts(library());
+    for (name, keep) in keeps {
+        let mut universe = universe(&[A, B].map(|cell| (cell, level.clone())), 1);
+        step(&mut universe, 1);
+        universe.with_cell_script_state_mut(A, |state| state.gold = 500);
+        universe.with_cell_script_state_mut(B, |state| state.chemicals = 7);
+        assert!(universe.queue_cell_intent(B, CampaignIntent::GoldDelta(75)));
+        keep(&mut universe, &level);
+        for tick in 2..4 {
+            step(&mut universe, tick);
+            let scripts = &universe.campaign().scripts;
+            assert_eq!(
+                [scripts.gold, scripts.chemicals],
+                [575, 7],
+                "{name}, tick {tick}"
+            );
+        }
+    }
+}
+
+/// The modules that the party left before it had several cells are in a save
+/// once, and every cell has them after the load.
+#[test]
+fn the_modules_left_are_in_a_save() {
+    let level = approved_tests::proving_ground();
+    let mut live = universe(&[(A, level.clone())], 1);
+    step(&mut live, 1);
+    edit(&mut live, A, |cell| {
+        let left = Stashed {
+            place: cell.place.clone().expect("the cell has a module"),
+            entities: cell.entities.clone(),
+            spawned: Vec::new(),
+            roster: None,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
+            awaited: Vec::new(),
+        };
+        cell.stash = Stash::new(vec![left]);
+    });
+    crate::ids::enter(&mut live, B, level.clone()).expect("room for it");
+    step(&mut live, 2);
+
+    let head = save(&mut live);
+    assert_eq!(head.modules_left.len(), 1);
+    for parts in head.active_cells.values() {
+        let state = parts.decode_state().expect("it reads back");
+        assert_eq!(state.snapshot.stash.len(), 0, "it is there only once");
+    }
+    let mut loaded = load(&head, &level);
+    for tick in 3..20 {
+        let hashes = [&mut live, &mut loaded].map(|one| step(one, tick).universe_hash);
+        assert_eq!(hashes[0], hashes[1], "tick {tick}");
+    }
+    crate::ids::enter(&mut loaded, C, level).expect("room for it");
+    let before = snapshot(&mut live, A).stash;
+    assert_eq!(before.len(), 1);
+    for cell in [A, B, C] {
+        let stash = snapshot(&mut loaded, cell).stash;
+        assert_eq!(stash.bytes(), before.bytes(), "{cell:?}");
+    }
 }
 
 /// Three cells explore maps in one tick. The first cell's module is the last by

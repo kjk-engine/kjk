@@ -34,7 +34,7 @@ pub(crate) struct Lost(pub Option<u64>);
 
 /// The seats whose use this step is a revive's (bit n for seat n):
 /// `interact` uses nothing for them.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Reviving(pub u64);
 
 /// How long an untrained player holds use to revive (ms).

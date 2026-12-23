@@ -1437,10 +1437,7 @@ impl Move<'_, '_> {
     /// Notes the height a jump leaves from (never exactly 0.0, which reads
     /// as no jump).
     pub(super) fn set_jump_start(&mut self, z: f32) {
-        self.ps.takeoff_z = z;
-        if self.ps.takeoff_z == 0.0 {
-            self.ps.takeoff_z = z - 0.1;
-        }
+        self.ps.take_off_at(z);
     }
 
     fn jump_legs(&mut self) {
