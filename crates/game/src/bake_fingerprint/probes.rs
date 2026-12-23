@@ -197,6 +197,7 @@ fn mesh(
 /// A model of the nodes `nodes` and the meshes `meshes`.
 fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.into(),
         supermodel: None,
         nodes,

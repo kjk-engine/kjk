@@ -440,6 +440,15 @@ impl Step<'_, '_> {
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
     /// running block's points in the meter (`duel_rules::runs_blocking`).
+    ///
+    /// A player's character may block at its last hit point
+    /// (`duel_rules::LAST_HEALTH`), unlike in Movie Duels. In KOTOR a
+    /// character often stays at exactly 1 HP: a script's protection keeps
+    /// it there (the Endar Spire keeps the player at 1 HP or more), and a
+    /// companion that was knocked out gets up with 1 HP. Without this, such
+    /// a character could not block again until it was healed. A creature
+    /// the AI fights for still stops guarding at its last hit point
+    /// (`sabers::duel`), so a script that ends a fight there still runs.
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
         let fighter = &*arms.fighter;
@@ -459,7 +468,6 @@ impl Step<'_, '_> {
             || current.attack()
             || current.kick()
             || roll_playing(self.ps, self.ps.legs.anim)
-            || fighter.hp <= duel_rules::LAST_HEALTH
             || self.cmd.buttons & others != 0;
         let hold = duel_rules::Hold {
             blade: saber.thrown.is_none(),
@@ -1632,6 +1640,10 @@ impl Step<'_, '_> {
         // winds it up and the attack itself (`hooks::MoveSite`). A move at
         // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
+        // Its clip plays at `s / k`, so the stretched swing is the
+        // unstretched one played `k` times as slowly, and shows as much of
+        // its clip. At `2 - k * (2 - s)` the clip would cover only part of
+        // its arc (about half at `k` 1.5 and `s` 0.85) and miss.
         let stretched = (next.attack() || next.start())
             .then(|| {
                 arms.moves.eval_for_kit(
@@ -1644,11 +1656,16 @@ impl Step<'_, '_> {
                 )
             })
             .flatten();
-        let speed = match stretched {
-            Some(moves) => 2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed),
-            None => speed,
+        let (held_speed, clip_speed) = match stretched {
+            Some(moves) => {
+                let k = moves.swing_time_permille as f32 / 1000.0;
+                (2.0 - k * (2.0 - speed), speed / k)
+            }
+            None => (speed, speed),
         };
-        self.0.animator.play_at(self.0.ps, parts, anim, set, speed);
+        self.0
+            .animator
+            .play_paced(self.0.ps, parts, anim, set, held_speed, clip_speed);
         if parts != Parts::LOWER
             && matches!(self.ps.legs.anim, BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT)
             && self.ps.legs.timer > self.ps.torso.timer

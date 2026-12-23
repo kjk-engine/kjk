@@ -192,6 +192,21 @@ walker going round a body it overlapped stopped and started step by step). `moti
   Jedi Academy, Over the Shoulder, KOTOR (`camerastyle.2da`'s 3.2 m and
   55°), Close. They stand in a window, or headless with `KJK_SETTINGS`;
   other headless runs keep JA's camera.
+- The defaults are the camera overhaul's (#942): Camera Glide on Steady,
+  Camera Sway off, Camera Follow on Tight, and Interaction Stepping on
+  (UI.md). Always Face Forward is the exception and stays on, as in
+  v0.25.0. v0.25.0's camera remains available as options: Camera Glide
+  On, Camera Sway on, and Camera Follow Loose. A settings file saved
+  under older defaults migrates once on load: each value matching the
+  defaults of the version that saved it is dropped so today's defaults
+  stand, and the file is saved with `camera.revision = 2`
+  (`camera_tune::retire_old_defaults`).
+- Camera Sway (`camera.sway`, off by default) turns the camera with the
+  view at once. After a wall has pulled the camera in, it then eases back
+  out instead of jumping back (`kept_out`). With Camera Sway on, it keeps
+  v0.25.0's turn: the camera's place chases the view's, so the camera
+  trails a turn and swings round after it, as far as Camera Follow lets
+  it. While locked on, the camera always eases back out.
 - There are three cameras: the default camera, the melee camera and the
   guns' camera. The default camera is used while the watched character's
   weapons are put away. The melee camera is used while a lightsaber, a
@@ -205,8 +220,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   grayed. The melee camera uses the default camera's settings by default.
   The guns' camera has its own settings by default, over the shoulder.
 - The default camera's page has an "Always Face Forward" button
-  (`camera.face_forward`, off by default). While it is on, the character
-  always turns with the camera, as in JA. While it is off and the watched
+  (`camera.face_forward`, on by default). While it is on, the character
+  always turns with the camera, as in JA and v0.25.0. While it is off and the watched
   character stands still with its weapons put away, the mouse (a pad's
   right stick, a run's `ui look`) turns the camera around the character,
   not the character, so the player can look at it from any side. The
@@ -214,7 +229,11 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the way the movement keys or the left stick point from where the camera
   looks, and runs forward that way: never backward or aside (back runs
   toward the camera, left runs to the camera's left). It stops facing the
-  way it ran. A walk to a target starts facing where the camera looks.
+  way it ran. A walk to a target turns the character toward the target,
+  and the camera stays where it is. A movement key pressed during the walk,
+  or as it ends, turns the character to face the way the key points from
+  where the camera looks, as it does from a stand. The camera keeps its
+  tilt through the walk.
   The camera stays put throughout, turning only with the mouse: it holds
   its heading while the view it follows catches up with each turn
   (`View::pay_owed`), so it neither flicks back for a frame nor drags.
@@ -226,13 +245,28 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the melee and guns' cameras always face forward, even when
   they use the default camera's settings. A headless run keeps JA's
   behaviour unless it names a settings file. `dump` writes an `orbit` fact
-  (its turn, `held`, `may_stand`, `standing`, `running`) and the camera's heading,
+  (its turn, `held`, `may_stand`, `standing`, `running`, `walking`) and the camera's heading,
   what it still owes and its blend in `play` (`camera_looking`,
   `camera_owed`, `camera_armed`, `camera_gun`) and its framing in
   `camera_frame`, whether the crosshair looks and shows in `crosshair`,
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
-- When the watched character readies a weapon whose camera has its own
+- The Camera Glide button on the camera page (`camera.glide`,
+  `camera_tune::Glide`) has three choices: Steady (`steady`, the
+  default), On (`true`) and Off (`false`).
+- With Camera Glide On, the camera glides as v0.25.0's did. When the
+  watched character readies a weapon whose camera has its own settings,
+  the camera glides to that camera's framing over 0.3 seconds. As soon as
+  the weapon no longer counts as readied, the camera glides back to the
+  default camera over 1.2 seconds. That happens when the weapon is put
+  away, and also while the weapon is hidden for a grenade or for a clip
+  that hides the weapons, such as Security on a lock (`acting::hides_weapons`). A swap between a melee weapon
+  and a blaster, both with cameras of their own, glides the framing over
+  0.3 seconds toward the guns' camera and over 1.2 seconds toward the
+  melee camera. The steady glide below still decides the crosshair and
+  the character's facing.
+- The rest of this list is Camera Glide Steady (the default), the camera
+  overhaul's glide. When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.
   When the weapon is put away, the camera glides back to the default
   camera over the time of a single-bladed lightsaber's put-away
@@ -263,9 +297,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   glide is eased in and out (smootherstep)
   and the camera stays damped as ever, so neither end snaps. The zoom
   moves the range of the camera in use.
-- The Camera Glide button on the camera page (`camera.glide`, on by
-  default) turns the glides off. The camera then jumps to where each
-  glide would end, at the moment the glide would start. A lightsaber's
+- With Camera Glide Off, the camera jumps to where each steady glide
+  would end, at the moment the glide would start. A lightsaber's
   put-away, for example, moves the camera back to the default camera as
   the animation starts.
   The swap key (the middle mouse button) puts the shoulder on the other

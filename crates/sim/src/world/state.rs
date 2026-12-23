@@ -289,6 +289,12 @@ impl SimWorld {
             None => crate::hooks::Hooks::default(),
         };
         hooks.merge_combat_modes(level.combat_modes());
+        let locked_odyssey = level
+            .odyssey_only()
+            .then(|| hooks.lock_odyssey_modes())
+            .flatten();
+        let odyssey_reconcile = locked_odyssey
+            .is_some_and(|idx| snapshot.tick > 0 && !snapshot.active_sim_modes.contains(&idx));
         let mut mod_components =
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components.set_lifetimes(&hooks.component_lifetimes);
@@ -378,6 +384,9 @@ impl SimWorld {
                 false,
             );
         }
+        if odyssey_reconcile {
+            modes::reconcile_odyssey_load(&mut world, snapshot.time_ms);
+        }
         let schedule = build_schedule(&stage_plugins);
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
@@ -407,16 +416,25 @@ impl SimWorld {
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
     /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, mut hooks: crate::hooks::Hooks) {
-        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
+        let level = &self.world.resource::<Static>().0;
+        let combat_modes = level.combat_modes().clone();
+        let odyssey_only = level.odyssey_only();
         hooks.merge_combat_modes(&combat_modes);
+        let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
         let descriptors = hooks.components.clone();
         let lifetimes = hooks.component_lifetimes.clone();
         let kv_specs = hooks.kv_specs.clone();
         let mod_settings_defaults = hooks.mod_settings.clone();
         let mod_ids = hooks.mod_ids.clone();
-        self.world
-            .resource_mut::<modes::ActiveSimModes>()
-            .refresh(&hooks.sim_modes);
+        {
+            let mut active = self.world.resource_mut::<modes::ActiveSimModes>();
+            if let Some(idx) = locked_odyssey
+                && let Err(at) = active.active.binary_search(&idx)
+            {
+                active.active.insert(at, idx);
+            }
+            active.refresh(&hooks.sim_modes);
+        }
         install_saber_move_hooks(&mut self.world, &hooks);
         self.world.insert_resource(hooks);
         {
@@ -440,20 +458,29 @@ impl SimWorld {
     /// hooks, component tables, active modes, and settings defaults outside
     /// any step.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
-        let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+        let odyssey_only = self.world.resource::<Static>().0.odyssey_only();
+        let (sim_modes, locked_odyssey, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
+            let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
             (
                 hooks.sim_modes.clone(),
+                locked_odyssey,
                 hooks.components.clone(),
                 hooks.component_lifetimes.clone(),
                 hooks.mod_settings.clone(),
                 hooks.mod_ids.clone(),
             )
         };
-        self.world
-            .resource_mut::<modes::ActiveSimModes>()
-            .refresh(&sim_modes);
+        {
+            let mut active = self.world.resource_mut::<modes::ActiveSimModes>();
+            if let Some(idx) = locked_odyssey
+                && let Err(at) = active.active.binary_search(&idx)
+            {
+                active.active.insert(at, idx);
+            }
+            active.refresh(&sim_modes);
+        }
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
             settings.apply_defaults(&mod_settings_defaults);
@@ -695,7 +722,8 @@ impl SimWorld {
         let instances = validate_snapshot(snapshot, level)?;
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
-        let same_combat_modes = current.same_combat_modes(level);
+        let same_combat_modes =
+            current.same_combat_modes(level) && current.odyssey_only() == level.odyssey_only();
         let same_stage_plugins = current.same_stage_plugins(level);
         let same_level = current.id() == level.id()
             && Arc::ptr_eq(&current.placed, &level.placed)
@@ -721,6 +749,9 @@ impl SimWorld {
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
             hooks.merge_combat_modes(level.combat_modes());
+            if level.odyssey_only() {
+                hooks.lock_odyssey_modes();
+            }
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
             let kv_specs = hooks.kv_specs.clone();
@@ -743,6 +774,9 @@ impl SimWorld {
             let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
                 let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
                 hooks.merge_combat_modes(level.combat_modes());
+                if level.odyssey_only() {
+                    hooks.lock_odyssey_modes();
+                }
                 (
                     hooks.components.clone(),
                     hooks.component_lifetimes.clone(),
@@ -1203,11 +1237,23 @@ fn populate_resources(
     });
     world.insert_resource(NextId(snapshot.next_id));
     world.insert_resource(NextCell(snapshot.next_cell));
+    let sim_modes = &world.resource::<crate::hooks::Hooks>().sim_modes;
+    let mut active_indices = snapshot.active_sim_modes.clone();
+    if level.odyssey_only() {
+        for spec in sim_modes {
+            if !spec.switchable
+                && (spec.ground_nav || spec.caps.contains(crate::hooks::ModeCaps::KOTOR_RIG))
+                && let Err(at) = active_indices.binary_search(&spec.mod_index)
+            {
+                active_indices.insert(at, spec.mod_index);
+            }
+        }
+    }
     let modes = modes::ActiveSimModes::from_snapshot(
-        snapshot.active_sim_modes.clone(),
+        active_indices,
         snapshot.mode_epoch,
         snapshot.pending_mode_switch,
-        &world.resource::<crate::hooks::Hooks>().sim_modes,
+        sim_modes,
         snapshot.tick,
     );
     world.insert_resource(modes);

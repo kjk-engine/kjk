@@ -528,6 +528,7 @@ impl Worker {
                 let mut install: Option<Arc<Install>> = None;
                 let mut module: Option<Resolver> = None;
                 while let Ok(ask) = asked.recv() {
+                    let _audio_io = rules::task_budget::enter_audio_io();
                     match ask {
                         Ask::Module { game, module: name } => {
                             module = open(&mut install, &game, &name);
@@ -993,6 +994,7 @@ fn play(
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
+    mixing: Option<Res<crate::sound::Mixing>>,
     mut facts: ResMut<console::DumpFacts>,
     ui: Option<Res<crate::ui_view::Ui>>,
 ) {
@@ -1170,6 +1172,7 @@ fn play(
                 posed_feet: posed_feet.as_deref(),
                 clip_step_walkers: clip_step_walkers.as_deref(),
             },
+            mixing.as_deref(),
             (&mut loops, &mut cues),
         );
     }
@@ -1781,6 +1784,7 @@ fn footsteps(
     ground: Option<&crate::ground::AreaGround>,
     current: &Snapshot,
     step_context: StepPoseContext<'_>,
+    mixing: Option<&crate::sound::Mixing>,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let StepPoseContext {
@@ -1918,10 +1922,12 @@ fn footsteps(
         });
         let (falloff, gain) = step_sound(entity);
         // JA's step files keep JA's mix (`STEP`) and are heard as far as
-        // KOTOR's steps are.
+        // KOTOR's steps are; when JA footsteps are not loaded in the sound
+        // bank, fall through to KOTOR's `footstepsounds.2da` below.
         if humanoid
             && let Some(name) =
                 crate::ja_footsteps::step(looks_like, running, rng.roll_between(1, 4))
+            && mixing.as_ref().is_none_or(|m| m.has_clip(&name))
         {
             cues.0.push(Cue {
                 entity: Some(entity.id),

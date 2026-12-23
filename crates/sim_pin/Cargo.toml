@@ -1,0 +1,15 @@
+[package]
+name = "sim_pin"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Computes the pinned determinism hash and writes the current save fixture (`bumps/README.md`)."
+
+[dependencies]
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp", "probes"] }
+sim = { workspace = true, features = ["probes"] }
+
+[lints]
+workspace = true

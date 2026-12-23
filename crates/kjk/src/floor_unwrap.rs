@@ -561,6 +561,7 @@ mod tests {
     #[test]
     fn a_floor_is_hidden_and_copied_with_a_lightmap_from_above() {
         let ir = ModelIr {
+            id: 0,
             name: "room".into(),
             supermodel: None,
             nodes: Vec::new(),

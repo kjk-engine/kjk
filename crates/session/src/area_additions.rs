@@ -33,6 +33,33 @@ impl AreaAdditions {
     pub fn is_empty(&self) -> bool {
         self.area.is_none() && self.ja_prop_triangles.is_empty()
     }
+
+    /// Deterministic BLAKE3 digest of non-empty collision/nav additions, or
+    /// `None` when empty (or purely cosmetic) so stock module cache/store keys
+    /// stay untouched (N11).
+    pub fn digest(&self) -> Option<[u8; 32]> {
+        let area_sim_digest = self.area.as_deref().and_then(AreaFile::sim_digest);
+        if area_sim_digest.is_none() && self.ja_prop_triangles.is_empty() {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-area-additions-v2\0");
+        if let Some(sim_digest) = area_sim_digest {
+            hasher.update(&[1]);
+            hasher.update(&sim_digest);
+        } else {
+            hasher.update(&[0]);
+        }
+        hasher.update(&(self.ja_prop_triangles.len() as u64).to_le_bytes());
+        for tri in &self.ja_prop_triangles {
+            for v in tri {
+                for c in v {
+                    hasher.update(&c.to_bits().to_le_bytes());
+                }
+            }
+        }
+        Some(*hasher.finalize().as_bytes())
+    }
 }
 
 /// The eight corners of `shape` in world space: bottom four (`z - hz`), then

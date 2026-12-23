@@ -25,6 +25,9 @@ pub(in crate::script) fn advance(step: &mut Step) {
     for (body, why) in std::mem::take(&mut step.state.talk.released) {
         step.released(body, why);
     }
+    // The first seat's own conversation moves to the body the seat acts
+    // through now (`follow_lead`).
+    step.follow_lead();
     for start in std::mem::take(&mut step.state.talk.asked) {
         step.begin(start);
     }

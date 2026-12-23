@@ -5,14 +5,14 @@ use core::{
     ops::{Deref, Range},
 };
 
-use wgt::{math::align_to, BufferUsages, BufferUses, Features};
+use wgt::{BufferUsages, BufferUses, Features, math::align_to};
 
+use crate::{command::EncoderStateError, device::resource::CommandIndices};
 use crate::{
     command::encoder::EncodingState,
     ray_tracing::{AsAction, AsBuild, TlasBuild, ValidateAsActionsError},
     resource::InvalidResourceError,
 };
-use crate::{command::EncoderStateError, device::resource::CommandIndices};
 use crate::{
     command::{ArcCommand, ArcReferences, CommandBufferMutable},
     device::queue::TempResource,
@@ -334,7 +334,9 @@ pub(crate) fn build_acceleration_structures(
     } in &tlas_storage
     {
         if tlas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate {
-            log::warn!("build_acceleration_structures called with PreferUpdate, but only rebuild is implemented");
+            log::warn!(
+                "build_acceleration_structures called with PreferUpdate, but only rebuild is implemented"
+            );
         }
         tlas_descriptors.push(hal::BuildAccelerationStructureDescriptor {
             entries,
@@ -684,7 +686,7 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                                 BuildAccelerationStructureError::BlasIndexCountProvidedMismatch(
                                     blas.error_ident(),
                                 ),
-                            )
+                            );
                         }
                         (Some(create), Some(build)) if create < build => {
                             return Err(
@@ -693,7 +695,7 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                                     create,
                                     build,
                                 ),
-                            )
+                            );
                         }
                         _ => {}
                     }
@@ -936,8 +938,12 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
 
                 {
                     let scratch_buffer_offset = *scratch_buffer_blas_size;
+                    let scratch_needed = blas
+                        .size_info
+                        .build_scratch_size
+                        .max(blas.size_info.update_scratch_size);
                     *scratch_buffer_blas_size = scratch_buffer_blas_size.saturating_add(align_to(
-                        blas.size_info.build_scratch_size,
+                        scratch_needed,
                         u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
                     ));
 
@@ -1065,8 +1071,12 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
 
                 {
                     let scratch_buffer_offset = *scratch_buffer_blas_size;
+                    let scratch_needed = blas
+                        .size_info
+                        .build_scratch_size
+                        .max(blas.size_info.update_scratch_size);
                     *scratch_buffer_blas_size = scratch_buffer_blas_size.saturating_add(align_to(
-                        blas.size_info.build_scratch_size,
+                        scratch_needed,
                         u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
                     ));
 
@@ -1103,9 +1113,20 @@ fn map_blas<'a>(
         entries,
         scratch_buffer_offset,
     } = storage;
-    if blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate {
-        log::debug!("only rebuild implemented")
-    }
+    const REFIT_REBUILD_PERIOD: u32 = 300;
+    let can_update = blas.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
+        && blas
+            .flags
+            .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE)
+        && blas.built_index.read().is_some();
+    // Periodically run a zero-allocation in-place full Build on the existing
+    // VkAccelerationStructureKHR so BVH quality never degrades across long
+    // animations without any vkCreateAccelerationStructureKHR churn.
+    let is_update = can_update
+        && !blas
+            .refit_count
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(REFIT_REBUILD_PERIOD);
     let raw = blas.try_raw(snatch_guard)?;
 
     let state_lock = blas.compacted_state.lock();
@@ -1123,9 +1144,13 @@ fn map_blas<'a>(
     }
     Ok(hal::BuildAccelerationStructureDescriptor {
         entries,
-        mode: hal::AccelerationStructureBuildMode::Build,
+        mode: if is_update {
+            hal::AccelerationStructureBuildMode::Update
+        } else {
+            hal::AccelerationStructureBuildMode::Build
+        },
         flags: blas.flags,
-        source_acceleration_structure: None,
+        source_acceleration_structure: is_update.then_some(raw),
         destination_acceleration_structure: raw,
         scratch_buffer,
         scratch_buffer_offset: *scratch_buffer_offset,
@@ -1156,8 +1181,11 @@ fn build_blas<'a>(
         unsafe {
             cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {
                 usage: hal::StateTransition {
-                    from: hal::AccelerationStructureUses::BUILD_INPUT,
-                    to: hal::AccelerationStructureUses::BUILD_OUTPUT,
+                    from: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::BUILD_OUTPUT
+                        | hal::AccelerationStructureUses::SHADER_INPUT,
+                    to: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::BUILD_OUTPUT,
                 },
             });
 

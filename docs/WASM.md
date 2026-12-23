@@ -859,8 +859,11 @@ keys. `docs/UI-LAYOUTS.md` describes each layout key in full.
   moves to that point, or hides when the flag is off.
 - `unhide = true` shows a control of the game's own HUD again after a
   mod's layout hid it.
-- `when_mode_active = true` draws a control, and lets the player click it,
-  only while the mod's switchable `[sim]` mode is on.
+- `when_mode_active = true` (or a mod ID) draws a mod-added control, and
+  lets the player click it, only while the matching switchable `[sim]` mode
+  is on. When placed on a patched existing control, only the overlay's
+  bindings, `unhide`, and events turn off while the mode is off; the base
+  control keeps its normal visibility.
 - `on_right_click`, `on_wheel_up` and `on_wheel_down` send a right-click
   or a wheel tick over the control to one of the mod's declared inputs.
   The mod's view module also reads the event with `read_ui_events`.

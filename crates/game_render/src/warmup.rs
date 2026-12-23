@@ -37,14 +37,17 @@ use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{
-    Indices, MeshVertexAttribute, MeshVertexAttributeId, PrimitiveTopology, VertexAttributeValues,
-    VertexFormat,
+    Indices, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues, VertexFormat,
 };
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::render::RenderApp;
+use bevy::render::render_resource::{PipelineCache, SpecializedRenderPipelines};
+use bevy::render::view::ViewTarget;
+use bevy::render::view::screenshot::ScreenshotToScreenPipeline;
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::material::{OdysseyMaterial, WarmupSpec};
+use crate::mesh_shapes::{Shapes, jointed, shape, shape_of};
 use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use kjk_game::heat_haze::HeatHazeMaterial;
@@ -65,6 +68,7 @@ impl Plugin for WarmupPlugin {
         };
         let compiled = Compiled::default();
         kjk_game::pipelines::watch_render_world(render, compiled.clone());
+        render.add_systems(Render, warm_screenshots.in_set(RenderSystems::Queue));
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
@@ -84,7 +88,6 @@ impl Plugin for WarmupPlugin {
                     finish.run_if(resource_exists::<Warmup>).before(start),
                 ),
             )
-            .init_resource::<Shapes>()
             .add_systems(
                 PostUpdate,
                 (
@@ -93,7 +96,6 @@ impl Plugin for WarmupPlugin {
                 )
                     .in_set(Learned),
             )
-            .add_systems(Last, note_shapes)
             .add_systems(Last, kjk_game::pipelines::facts)
             .configure_sets(
                 PostStartup,
@@ -102,6 +104,30 @@ impl Plugin for WarmupPlugin {
             .configure_sets(Update, Prewarm.run_if(resource_exists::<PrewarmInMenu>))
             .add_systems(PostStartup, prewarm.in_set(Prewarm))
             .add_systems(Update, prewarm.in_set(Prewarm));
+    }
+}
+
+/// While a warm-up runs, the pipeline that copies a view into a picture
+/// (Bevy's screenshot) is made for the format of every view's output, so
+/// the first picture does not wait for it.
+fn warm_screenshots(
+    compiled: Res<Compiled>,
+    views: Query<&ViewTarget>,
+    screenshot: Option<Res<ScreenshotToScreenPipeline>>,
+    pipelines: Option<ResMut<SpecializedRenderPipelines<ScreenshotToScreenPipeline>>>,
+    cache: Res<PipelineCache>,
+) {
+    let (Some(screenshot), Some(mut pipelines)) = (screenshot, pipelines) else {
+        return;
+    };
+    if !compiled.warming() {
+        return;
+    }
+    for format in views
+        .iter()
+        .filter_map(|view| view.out_texture_view_format())
+    {
+        pipelines.specialize(&cache, &screenshot, format);
     }
 }
 
@@ -157,19 +183,14 @@ impl Warmup {
     }
 }
 
-/// A mesh entity's mesh, skin and layers.
-type MeshData = (
-    &'static Mesh3d,
-    Option<&'static SkinnedMesh>,
-    Option<&'static RenderLayers>,
-);
+/// A mesh entity's mesh and layers.
+type MeshData = (&'static Mesh3d, Option<&'static RenderLayers>);
 
 /// A mesh a rendering system marked for the warm-up (`WarmupMesh`), with
 /// what `MeshData` holds.
 type MarkedData = (
     &'static Mesh3d,
     &'static WarmupMesh,
-    Option<&'static SkinnedMesh>,
     Option<&'static RenderLayers>,
 );
 
@@ -201,8 +222,10 @@ fn canonical_surface(surface: Surface) -> Surface {
 }
 
 /// How many flags an `odyssey` pair line has between its surface and its
-/// shape. Each flag is written as 0 or 1.
-const ODYSSEY_FLAGS: usize = 22;
+/// shape. Each flag is written as 0 or 1. Legacy 21-flag saved lines remain
+/// accepted and zero-pad the trailing 8 material-map, cutout and built flags.
+const LEGACY_ODYSSEY_FLAGS: usize = 21;
+const ODYSSEY_FLAGS: usize = 29;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -228,6 +251,13 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.weather,
         spec.wet,
         spec.slot_tint,
+        spec.sided,
+        spec.near_cut,
+        spec.maps,
+        spec.emissive_map,
+        spec.height_map,
+        spec.packed_height,
+        spec.paint_coat,
         spec.built,
     ]
 }
@@ -256,16 +286,25 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         weather,
         wet,
         slot_tint,
+        sided,
+        near_cut,
+        maps,
+        emissive_map,
+        height_map,
+        packed_height,
+        paint_coat,
         built,
     ] = flags;
     WarmupSpec {
         surface,
         culled,
+        sided,
         particles,
         listed_quads,
         cut,
         motion_only,
         wound_cap,
+        near_cut,
         on_top,
         glowing,
         water,
@@ -278,6 +317,11 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         has_dir_lightmap,
         has_pbr_rm,
         shadowed,
+        maps,
+        emissive_map,
+        height_map,
+        packed_height,
+        paint_coat,
         weather,
         wet,
         slot_tint,
@@ -306,7 +350,7 @@ fn parse_bool_flag(word: &str) -> Option<bool> {
 }
 
 #[derive(Component)]
-pub(crate) struct StandIn;
+pub struct StandIn;
 
 /// On a mesh that a rendering system outside the scene's own materials
 /// draws: the first words of the warm-up's pairs for it, each followed by
@@ -440,15 +484,22 @@ fn spawn_pair_stand_ins(
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
         match words.as_slice() {
-            ["odyssey", surface, rest @ ..] if rest.len() == ODYSSEY_FLAGS + 3 => {
-                let (flags, shape) = rest.split_at(ODYSSEY_FLAGS);
-                let flags: Option<Vec<bool>> =
-                    flags.iter().map(|word| parse_bool_flag(word)).collect();
-                let (Some(surface), Some(Ok(flags)), [topo, skinned, attrs]) = (
-                    Surface::from_name(surface),
-                    flags.map(<[bool; ODYSSEY_FLAGS]>::try_from),
-                    shape,
-                ) else {
+            ["odyssey", surface, rest @ ..]
+                if rest.len() == ODYSSEY_FLAGS + 3 || rest.len() == LEGACY_ODYSSEY_FLAGS + 3 =>
+            {
+                let flag_count = rest.len() - 3;
+                let (flag_words, shape) = rest.split_at(flag_count);
+                let parsed: Option<Vec<bool>> = flag_words
+                    .iter()
+                    .map(|word| parse_bool_flag(word))
+                    .collect();
+                let flags = parsed.and_then(|mut v| {
+                    v.resize(ODYSSEY_FLAGS, false);
+                    <[bool; ODYSSEY_FLAGS]>::try_from(v).ok()
+                });
+                let (Some(surface), Some(flags), [topo, skinned, attrs]) =
+                    (Surface::from_name(surface), flags, shape)
+                else {
                     continue;
                 };
                 let Some(sample) = get_shape(topo, skinned, attrs) else {
@@ -503,10 +554,18 @@ fn spawn_pair_stand_ins(
             }
             ["capsule"] => {
                 if let Some(mesh) = &capsule_box {
-                    let handle = materials
-                        .capsule
-                        .add(crate::saber_capsule::CapsuleMaterial::default());
-                    spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                    for part in crate::saber_capsule::Part::ALL {
+                        let handle = materials
+                            .capsule
+                            .add(crate::saber_capsule::CapsuleMaterial {
+                                capsule: crate::saber_capsule::Capsule {
+                                    part: part as u32,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                        spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                    }
                 }
             }
             [kind, rest @ ..] => {
@@ -563,7 +622,6 @@ type OdysseyEntity<'w, 's, F> = Query<
     (
         &'static Mesh3d,
         &'static MeshMaterial3d<OdysseyMaterial>,
-        Option<&'static SkinnedMesh>,
         Option<&'static RenderLayers>,
     ),
     F,
@@ -593,7 +651,7 @@ fn rain_pairs(
 ) -> Vec<String> {
     let scene = RenderLayers::default();
     let mut out = Vec::new();
-    for ((mesh, skin, layers), runoff) in rainy {
+    for ((mesh, layers), runoff) in rainy {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
@@ -606,7 +664,7 @@ fn rain_pairs(
                 if sheet { "sheet" } else { "runoff" }
             }
         };
-        if let Some(shape) = shape_line(read, &mesh.0, skin) {
+        if let Some((shape, _)) = shape_line(read, &mesh.0) {
             let line = format!("{kind} {shape}");
             if !out.contains(&line) {
                 out.push(line);
@@ -624,18 +682,10 @@ fn collect_pairs<'a>(
         Item = (
             &'a Mesh3d,
             &'a MeshMaterial3d<OdysseyMaterial>,
-            Option<&'a SkinnedMesh>,
             Option<&'a RenderLayers>,
         ),
     >,
-    marked: impl Iterator<
-        Item = (
-            &'a Mesh3d,
-            &'a WarmupMesh,
-            Option<&'a SkinnedMesh>,
-            Option<&'a RenderLayers>,
-        ),
-    >,
+    marked: impl Iterator<Item = (&'a Mesh3d, &'a WarmupMesh, Option<&'a RenderLayers>)>,
 ) -> Vec<String> {
     let scene = RenderLayers::default();
     let mut seen = HashSet::new();
@@ -647,14 +697,14 @@ fn collect_pairs<'a>(
     };
     let mut has_skinned = false;
     const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
-    for (mesh, mat_handle, skin, layers) in odyssey {
+    for (mesh, mat_handle, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
         let Some(mat) = odyssey_assets.get(&mat_handle.0) else {
             continue;
         };
-        let Some(shape) = shape_line(read, &mesh.0, skin) else {
+        let Some((shape, skinned)) = shape_line(read, &mesh.0) else {
             continue;
         };
         let spec = mat.warmup_spec();
@@ -662,7 +712,7 @@ fn collect_pairs<'a>(
         if spec.culled
             && !spec.motion_only
             && !spec.wound_cap
-            && skin.is_some()
+            && skinned
             && matches!(
                 spec.surface,
                 Surface::Opaque | Surface::OpaqueEnvMasked | Surface::Cutout
@@ -689,7 +739,7 @@ fn collect_pairs<'a>(
         // Combat effects on characters (corpse/stealth alpha fade, Force/shield
         // glow shells, saber/blaster body marks, and Force-wave heat haze)
         // otherwise compile their first pipeline mid-fight.
-        if skin.is_some() {
+        if skinned {
             has_skinned = true;
             if matches!(
                 canonical_surface(spec.surface),
@@ -725,11 +775,11 @@ fn collect_pairs<'a>(
         }
         push(format!("heat_haze {RIGID_CHARACTER_SHAPE}"));
     }
-    for (mesh, kinds, skin, layers) in marked {
+    for (mesh, kinds, layers) in marked {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
         }
-        if let Some(shape) = shape_line(read, &mesh.0, skin) {
+        if let Some((shape, _)) = shape_line(read, &mesh.0) {
             for kind in kinds.0 {
                 push(format!("{kind} {shape}"));
             }
@@ -743,6 +793,11 @@ fn collect_pairs<'a>(
     // cut sparks/flashes) can trigger mid-fight on any enemy; prewarm them at
     // scene load so the first cut never compiles late or flashes black for 1 frame.
     for pair in DISMEMBER_PAIRS {
+        push(pair.into());
+    }
+    // Skinned cloth-draped creatures (`CLOTH_SLOT=8`) frequently spawn after the
+    // loading screen lifts (party members, dynamically spawned Sith/Jedi NPCs).
+    for pair in CLOTH_PAIRS {
         push(pair.into());
     }
     out
@@ -1024,45 +1079,54 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v13", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v14", &[normalized.as_bytes()])
 }
 
 /// Core dismemberment pipelines warmed on every scene so the first planar cut
 /// never hits a late pipeline compile or 1-frame prepass/opaque black flash.
 const DISMEMBER_PAIRS: [&str; 9] = [
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+];
+
+/// Skinned cloth pipelines (`CLOTH_SLOT=8`) warmed on every scene so robed
+/// NPCs spawning after the loading screen never trigger late PSO compiles.
+const CLOTH_PAIRS: [&str; 2] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
 ];
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
-const CORE_PAIRS: [&str; 19] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+const CORE_PAIRS: [&str; 21] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1077,75 +1141,17 @@ fn screens_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(vec![0, 1, 2]))
 }
 
-/// A mesh's vertex layout: its attributes, their formats and its topology
-/// (what a mesh brings to its pipeline).
-type Shape = (
-    Vec<(MeshVertexAttributeId, VertexFormat)>,
-    PrimitiveTopology,
-);
-
-fn shape(data: &Mesh) -> Option<Shape> {
-    let attributes = data.try_attributes().ok()?;
-    Some((
-        attributes
-            .map(|(attribute, _)| (attribute.id, attribute.format))
-            .collect(),
-        data.primitive_topology(),
-    ))
-}
-
-/// Each mesh's layout, noted when the mesh is added or changed, while its
-/// data can still be read. A mesh made for the render world only
-/// (`RenderAssetUsages::RENDER_WORLD`) has no data in the main world once
-/// it is drawn, so a warm-up after that could not tell its layout.
-#[derive(Resource, Default)]
-pub(crate) struct Shapes(HashMap<AssetId<Mesh>, Shape>);
-
-/// Notes the layout of each mesh added or changed this frame, and forgets
-/// the meshes that are gone. It runs after the asset events are sent and
-/// before the frame's meshes go to the render world.
-fn note_shapes(
-    mut events: MessageReader<AssetEvent<Mesh>>,
-    meshes: Res<Assets<Mesh>>,
-    mut shapes: ResMut<Shapes>,
-) {
-    for event in events.read() {
-        match *event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
-                // A mesh kept in the main world can be read when needed.
-                let Some(data) = meshes.get(id) else {
-                    continue;
-                };
-                if data.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)
-                    || shapes.0.contains_key(&id)
-                {
-                    continue;
-                }
-                if let Some(shape) = shape(data) {
-                    shapes.0.insert(id, shape);
-                }
-            }
-            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
-                shapes.0.remove(&id);
-            }
-            AssetEvent::LoadedWithDependencies { .. } => {}
-        }
-    }
-}
-
-/// A mesh's layout, read from its data. A mesh whose data has gone to the
-/// render world falls back to the layout noted in `Shapes`.
-fn shape_of(meshes: &Assets<Mesh>, shapes: &Shapes, mesh: &Handle<Mesh>) -> Option<Shape> {
-    (meshes.get(mesh).and_then(shape)).or_else(|| shapes.0.get(&mesh.id()).cloned())
-}
-
+/// The words a pair line gives `mesh`'s shape (`made_shape` reads them
+/// back), and whether the mesh is drawn skinned. The mesh is skinned when it
+/// has joint data, as Bevy tells it (`mesh_shapes`), whatever skin its
+/// entity has.
 fn shape_line(
     (meshes, shapes): (&Assets<Mesh>, &Shapes),
     mesh: &Handle<Mesh>,
-    skin: Option<&SkinnedMesh>,
-) -> Option<String> {
-    let (attributes, topology) = shape_of(meshes, shapes, mesh)?;
-    let topology = TOPOLOGIES.iter().find(|(_, known)| *known == topology)?.0;
+) -> Option<(String, bool)> {
+    let shape = shape_of(meshes, shapes, mesh)?;
+    let (attributes, topology) = &shape;
+    let topology = TOPOLOGIES.iter().find(|(_, known)| known == topology)?.0;
     let is_packed = attributes.iter().any(|(id, format)| {
         (ATTRIBUTES.iter()).any(|(_, known)| known.id == *id && known.format != *format)
     });
@@ -1162,8 +1168,9 @@ fn shape_line(
     if is_packed {
         names.push(PACKED);
     }
-    let skinned = if skin.is_some() { "skinned" } else { "rigid" };
-    Some(format!("{topology} {skinned} {}", names.join(",")))
+    let skinned = jointed(&shape);
+    let word = if skinned { "skinned" } else { "rigid" };
+    Some((format!("{topology} {word} {}", names.join(",")), skinned))
 }
 
 fn remembered_pairs(store: &store::Store, module: &str) -> Vec<String> {
@@ -1309,6 +1316,10 @@ fn zeros(format: VertexFormat) -> Option<VertexAttributeValues> {
 }
 
 /// A mesh of one triangle with the given topology, skinning and attributes.
+/// `None` when the skinning word disagrees with the attributes: a skinned
+/// shape without joint data, or a rigid one with it. Bevy cannot draw such
+/// a mesh (`mesh_shapes`), and a line remembered by an older build may name
+/// one.
 fn made_shape(
     topology: &str,
     skinned: &str,
@@ -1338,6 +1349,9 @@ fn made_shape(
     mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
     if attrs.split(',').any(|name| name == PACKED) {
         mesh = crate::spawn::packed(mesh);
+    }
+    if shape(&mesh).is_none_or(|shape| jointed(&shape) != skinned) {
+        return None;
     }
     let skin = skinned.then(|| SkinnedMesh {
         inverse_bindposes: bindposes.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])),
@@ -1700,4 +1714,32 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         "{} CORE_PAIRS parsed and round-tripped",
         spawned.len()
     ))
+}
+
+/// Builds a stand-in for each skinning word, with and without joint data.
+/// Only the shapes Bevy can draw are built, and each has a skin exactly
+/// when it has joint data (`made_shape`).
+#[cfg(feature = "probes")]
+pub(crate) fn stand_in_skin_probe() -> Result<String, String> {
+    let mut meshes = Assets::<Mesh>::default();
+    let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
+    let cases = [
+        ("skinned", "position,normal,joints,weights", Some(true)),
+        ("rigid", "position,normal", Some(false)),
+        ("skinned", "position,normal,uv0,uv1,colour", None),
+        ("rigid", "position,normal,joints,weights", None),
+    ];
+    let mut seen = Vec::new();
+    for (word, attrs, expected) in cases {
+        let made = made_shape("triangles", word, attrs, &mut meshes, &mut bindposes)
+            .map(|(_, skin)| skin.is_some());
+        seen.push(format!("{word} {attrs}: skin {made:?}"));
+        if made != expected {
+            return Err(format!(
+                "expected skin {expected:?}, saw {}",
+                seen.join("; ")
+            ));
+        }
+    }
+    Ok(seen.join("; "))
 }

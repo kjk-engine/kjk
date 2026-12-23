@@ -261,6 +261,18 @@ fn a_gait_change_keeps_one_fade_speed() {
     probed("gait fade", &kjk_game::gait_probes::fade_speed_probes(), 1);
 }
 
+/// A lightsaber hilt held unlit walks on KOTOR's own clips, as one put away
+/// does. A lit blade, a sword, a hilt held with a blaster and a blaster alone
+/// keep JA's pose.
+#[test]
+fn an_unlit_hilt_walks_on_kotors_clips() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("an_unlit_hilt_walks_on_kotors_clips skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    probed("unlit hilt", &kjk_game::gait_probes::unlit_hilt_probes(), 1);
+}
+
 /// Finding 19. With no view mod mounted, the game does not measure the drawn
 /// models' reticle points.
 #[test]

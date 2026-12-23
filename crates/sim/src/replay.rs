@@ -100,7 +100,23 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// (`FeatLine::ShieldBreaker`).
 /// 61: Phase 2B: mod input bits (`Command::extra`) and mod actions
 /// (`Action::Mod`, tag 81).
-const VERSION: u32 = 61 + crate::pending::REPLAY;
+/// 62: a player can turn a switchable `[sim]` mod on or off
+/// (`Action::SetModMode`, tag 82).
+/// 63: the first seat sets the co-op unpause rule or forces a resume
+/// (`Action::Unpause`, tag 83), a player sets a party member's AI style
+/// (`Action::AiStyle`, tag 84), and a player bashes a locked door or placeable
+/// (`Action::Bash`, tag 85).
+/// 64: retires `Action::Unpause` (tag 83); older replays read and drop tag 83
+/// and its byte, and any seat's `Action::Resume` ends a pause.
+/// 65: a player's routed target-walk in GroundNav mode requests a validated
+/// link crossing (`Action::CrossLink`, tag 86).
+/// 66: a command's held flags take two bytes (`Command::holds`).
+/// 67: optional trailing `CMB1` section naming the built-in combat modes `(id,
+/// version)` registered on the level that made the recording.
+/// 68: optional trailing `NOJA` section marking a JA-free recording.
+/// 69: a seat may pick the mine kit its mine key lays (`Action::PickMine`, tag
+/// 87).
+const VERSION: u32 = 69 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
@@ -147,7 +163,16 @@ pub struct Recording {
     /// `None` for older recordings made before `CMB1` and for flight-recorder
     /// segments, which are not checked.
     pub combat_modes: Option<Vec<(String, String)>>,
+    /// True when the recording was made under a JA-free (`odyssey_only`)
+    /// session policy (`NOJA` trailing tag), so a JA-owning machine replays it
+    /// on `AnimTable::stand_in()`.
+    pub ja_free: bool,
 }
+
+/// Optional trailing tag (`NOJA`) marking a recording captured in a JA-free
+/// (`odyssey_only`) session. Written only when `ja_free` is true so existing
+/// recordings stay byte-identical.
+const JA_FREE_TAG: &[u8; 4] = b"NOJA";
 
 /// Legacy pre-Phase-3 tag (`PROF`, v1) naming a recording's raw-folder mod
 /// profile digest.
@@ -203,6 +228,7 @@ impl Recorder {
                 // an empty list is kept as `None`, the value decoding gives.
                 combat_modes: Some(level.combat_modes().mode_versions())
                     .filter(|modes| !modes.is_empty()),
+                ja_free: level.odyssey_only(),
             },
             ticks: Writer::default(),
             count: 0,
@@ -714,6 +740,9 @@ impl Recording {
                 out.string(version);
             }
         }
+        if self.ja_free {
+            out.bytes(JA_FREE_TAG);
+        }
         out.0
     }
 
@@ -788,6 +817,7 @@ impl Recording {
         let mut profile_legacy_v1 = false;
         let mut seen_profile = false;
         let mut combat_modes: Option<Vec<(String, String)>> = None;
+        let mut ja_free = false;
         while input.at() < bytes.len() {
             let at = input.at();
             let tag = input.take(PROFILE_TAG.len())?;
@@ -818,6 +848,11 @@ impl Recording {
                     modes.push((id, version));
                 }
                 combat_modes = Some(modes);
+            } else if tag == JA_FREE_TAG {
+                if ja_free {
+                    return Err(input.invalid("duplicate recording JA-free tag", at));
+                }
+                ja_free = true;
             } else {
                 return Err(input.invalid("recording's trailing section tag", at));
             }
@@ -836,6 +871,7 @@ impl Recording {
             profile,
             profile_legacy_v1,
             combat_modes,
+            ja_free,
         })
     }
 }

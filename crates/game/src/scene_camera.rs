@@ -54,6 +54,7 @@ pub struct CameraPipelineKey {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct SceneCameraFeatures<'w> {
     temporal: Res<'w, crate::temporal::Temporal>,
+    force_hdr: Option<Res<'w, crate::temporal::ForceHdrTarget>>,
     display: Option<Res<'w, crate::display::Display>>,
     lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
     visual: Option<Res<'w, crate::visual_settings::VisualSettings>>,
@@ -111,7 +112,7 @@ impl SceneCameraFeatures<'_> {
         );
         let fsr_hdr = fsr || self.temporal.fsr_starting.is_some();
         let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
-        let hdr = dlss || fsr_hdr || enhanced;
+        let hdr = dlss || fsr_hdr || enhanced || self.force_hdr.as_deref().is_some_and(|f| f.0);
         let msaa = used.msaa();
         let visual = crate::visual_settings::active(self.visual.as_deref());
         let ao_level = crate::ambient_occlusion::active_level(

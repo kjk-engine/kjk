@@ -431,10 +431,124 @@ fn manifest_package_and_no_change_while_off() {
     assert_eq!(paused_state.strref, Some(48385));
     assert_eq!(paused_state.text, None);
 
+    // Real-time (JA) mode keeps `TB_SOLO` and `TB_STEALTH` visible and lit
+    // while solo / stealth are active even with Classic RTwP's built-in
+    // `mipc28x6` layer applied, and hides them when inactive.
+    let mut vm_off_active = vm_off.clone();
+    vm_off_active.hud = Some(ui::vm::HudView {
+        solo: true,
+        stealth: true,
+        can_stealth: true,
+        ..Default::default()
+    });
+    let mut vm_on_can_stealth = vm_on.clone();
+    vm_on_can_stealth.hud = Some(ui::vm::HudView {
+        can_stealth: true,
+        ..Default::default()
+    });
+    let eval_state = |gui: &Gui, tag: &str, vm: &ViewModel| {
+        let control = gui.find(tag).unwrap_or_else(|| panic!("missing {tag}"));
+        let mut st = hud::state(control, vm);
+        vm.bus.apply_bindings(control, &mut st);
+        st
+    };
+    let k1_layer = ui_dir.join("mipc28x6_k1.toml");
+    for (name, layer_path) in [("k1", k1_layer.as_path()), ("tsl", layer.as_path())] {
+        let mut test_gui = Gui {
+            tag: "mipc28x6".into(),
+            extent: fmt_odyssey::gui::Rect {
+                left: 0,
+                top: 0,
+                width: 800,
+                height: 600,
+            },
+            border: None,
+            color: None,
+            alpha: None,
+            controls: hud_tags
+                .iter()
+                .map(|tag| Control {
+                    tag: tag.clone(),
+                    extent: match tag.as_str() {
+                        "TB_SOLO" => fmt_odyssey::gui::Rect {
+                            left: 650,
+                            top: 559,
+                            width: 36,
+                            height: 36,
+                        },
+                        "TB_STEALTH" => fmt_odyssey::gui::Rect {
+                            left: 610,
+                            top: 559,
+                            width: 36,
+                            height: 36,
+                        },
+                        _ => Default::default(),
+                    },
+                    ..Control::default()
+                })
+                .collect(),
+            unread: Vec::new(),
+        };
+        let (conflicts, errors) = ui::layout_files::apply_mod_layers(
+            &mut test_gui,
+            "mipc28x6",
+            &[(MOD_ID, layer_path)],
+            &ui_tokens.as_layout_tokens(),
+            &mut |part| Err(format!("no part {part}")),
+        );
+        assert!(conflicts.is_empty(), "{name}: {conflicts:?}");
+        assert!(errors.is_empty(), "{name}: {errors:?}");
+        for tag in ["TB_SOLO", "TB_STEALTH"] {
+            assert!(
+                eval_state(&test_gui, tag, &vm_off).hidden,
+                "{name}: {tag} hidden in JA mode when off"
+            );
+            let active = eval_state(&test_gui, tag, &vm_off_active);
+            assert!(
+                !active.hidden && active.selected,
+                "{name}: {tag} shown lit in JA mode when active"
+            );
+        }
+        assert_eq!(
+            hud::hover_tag_at(&test_gui, &vm_off, [668.0, 577.0]).as_deref(),
+            None,
+            "{name}: TB_SOLO not hovered in JA mode when off"
+        );
+        assert_eq!(
+            hud::hover_tag_at(&test_gui, &vm_off_active, [668.0, 577.0]).as_deref(),
+            Some("TB_SOLO"),
+            "{name}: TB_SOLO hovered in JA mode when active"
+        );
+        assert_eq!(
+            hud::hover_tag_at(&test_gui, &vm_off_active, [628.0, 577.0]).as_deref(),
+            Some("TB_STEALTH"),
+            "{name}: TB_STEALTH hovered in JA mode when active"
+        );
+        assert!(
+            !hud::solo_at(&test_gui, &vm_off, [668.0, 577.0]),
+            "{name}: TB_SOLO not clickable in JA mode when off"
+        );
+        assert!(
+            hud::solo_at(&test_gui, &vm_off_active, [668.0, 577.0]),
+            "{name}: TB_SOLO clickable in JA mode when active"
+        );
+        assert!(
+            !eval_state(&test_gui, "TB_SOLO", &vm_on).hidden,
+            "{name}: TB_SOLO shown in Classic mode"
+        );
+        assert!(
+            eval_state(&test_gui, "TB_STEALTH", &vm_on).hidden,
+            "{name}: TB_STEALTH hidden in Classic mode without stealth capability"
+        );
+        assert!(
+            !eval_state(&test_gui, "TB_STEALTH", &vm_on_can_stealth).hidden,
+            "{name}: TB_STEALTH shown in Classic mode with stealth capability"
+        );
+    }
+
     // If real K1 / TSL game installs are available, apply each game's paired
     // built-in `mipc28x6` layer directly to its stock HUD layout and require zero errors.
     let discovery = approved_tests::discovery();
-    let k1_layer = ui_dir.join("mipc28x6_k1.toml");
     for (game, layout_resref, game_layer) in [
         (vfs::Game::Kotor1, "mipc28x6", k1_layer.as_path()),
         (vfs::Game::Kotor2, "mipc28x6_p", layer.as_path()),

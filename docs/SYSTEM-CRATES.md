@@ -89,7 +89,12 @@ Its fields:
 - **`plugin`.** A function that adds the system to an app. The game calls
   it for every app it builds, after every plugin and resource of its own,
   and after it has loaded the system's shaders. So the plugin may rely on
-  anything the game adds. The plugin adds the system's systems and materials. It is also
+  anything the game adds. An app that has the play view holds the
+  resource `kjk_game::play_view::PlayViewAdded`, which the play view
+  inserts. A system whose plugins belong to play alone, such as the combat
+  effects of `crates/game_effects`, adds them only when the app holds that
+  resource, rather than asking for a plugin's type. The plugin adds the
+  system's systems and materials. It is also
   where the system registers its warm-up stand-ins and its extract gates,
   which are resources of the app:
   - `warmup::register_stand_ins` gives the warm-up a maker of the
@@ -217,12 +222,13 @@ new set in the game.
   system, the system is not yet ready to leave the game.
 
   Many items of the game are public only because the rendering hub, a
-  crate above the game, calls them: about 150 functions and 56 modules
-  that the hub's own move opened. Rust has no way to open an item to one
-  crate alone, so a system crate can name them too. They are not an
-  interface for system crates. A system crate that needs one of them asks
-  for a hook, as above, and does not call it. Such an item is also never
-  reported as unused when the hub stops calling it.
+  crate above the game, calls them. The hub's own move opened them, and 29
+  modules and about 280 items, 150 of them functions, stay open. Rust has
+  no way to open an item to one crate alone, so a system crate can name
+  them too. They are not an interface for system crates. A system crate
+  that needs one of them asks for a hook, as above, and does not call it.
+  Such an item is also never reported as unused when the hub stops calling
+  it.
 - It must not change what the game draws or does when the program leaves
   the system out. The game runs without any system installed, in the
   approved tests and in tools.

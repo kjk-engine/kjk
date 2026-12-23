@@ -215,6 +215,11 @@ impl Bank {
         self.not_read.extend(other.not_read);
     }
 
+    /// Whether `name` is loaded in this sound bank.
+    pub fn has_clip(&self, name: &str) -> bool {
+        self.clips.contains_key(name)
+    }
+
     /// KOTOR 1's sounds by resref (WAVs), named `k1/<resref>`.
     pub fn load_kotor(
         &mut self,
@@ -646,7 +651,7 @@ pub fn install(app: &mut World, bank: Bank) {
 }
 
 #[derive(Resource)]
-struct Mixing {
+pub(crate) struct Mixing {
     /// `None` when no sound can be made (no device).
     mixer: Option<Mixer>,
     opening: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Mixer>>>>,
@@ -662,6 +667,13 @@ struct Mixing {
     started: Started,
     one_shot: OneShotSlot,
     occlusion: HoldOcclusion,
+}
+
+impl Mixing {
+    /// Whether clip `name` is loaded in the active session's sound bank.
+    pub(crate) fn has_clip(&self, name: &str) -> bool {
+        self.bank.has_clip(name)
+    }
 }
 
 /// How many of the sounds last started a dump lists (`Mixing::cued`).

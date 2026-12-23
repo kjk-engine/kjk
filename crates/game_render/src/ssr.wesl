@@ -509,7 +509,8 @@ fn rt_reflection_fallback(
             if d2 < r * r {
                 let d = sqrt(d2);
                 let fall = clamp(1.0 - d / r, 0.0, 1.0);
-                let lcol = pow(max(lgt.color_multiplier.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+                let c = max(lgt.color_multiplier.rgb, vec3<f32>(0.0));
+                let lcol = c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
                 let lscale = select(0.30, 0.45, lgt.kind.z == LIGHT_COMBAT);
                 rad = rad + lcol * (lgt.color_multiplier.w * fall * fall * lscale);
             }

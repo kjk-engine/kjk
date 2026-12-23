@@ -610,6 +610,7 @@ impl Solo {
             || items_combat_switchable
                 .iter()
                 .any(|&idx| initial_break.is_mode_active(idx));
+        let ja_assets = !level.odyssey_only();
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
@@ -622,6 +623,7 @@ impl Solo {
                     locked.items_combat_always = items_combat_always;
                     locked.items_combat_active = initial_items_combat;
                     locked.server.set_allow_client_mods(allow_client_mods);
+                    locked.server.set_ja_assets(ja_assets);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
                 let OpenNet {
@@ -640,8 +642,9 @@ impl Solo {
                     _ => None,
                 };
                 let (host_end, client_end) = Loopback::pair(clock());
-                let mut server =
-                    Server::new(config, request).with_allow_client_mods(allow_client_mods);
+                let mut server = Server::new(config, request)
+                    .with_allow_client_mods(allow_client_mods)
+                    .with_ja_assets(ja_assets);
                 // The host's own player is in this process: a long frame (a
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.

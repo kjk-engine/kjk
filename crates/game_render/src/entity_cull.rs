@@ -214,13 +214,33 @@ type AddedMarkers = Or<(Added<RoomOf>, Added<RoomPart>, Added<SkyBox>)>;
 /// Hierarchy-change signals that invalidate the per-mesh `Owner` cache.
 #[derive(SystemParam)]
 struct HierarchyChanges<'w, 's> {
-    parents: Query<'w, 's, (), Changed<ChildOf>>,
+    parents: Query<'w, 's, Entity, Changed<ChildOf>>,
+    removed_parents: RemovedComponents<'w, 's, ChildOf>,
+    children: Query<'w, 's, &'static Children>,
     markers: Query<'w, 's, (), AddedMarkers>,
 }
 
 impl HierarchyChanges<'_, '_> {
-    fn any(&self) -> bool {
-        !self.parents.is_empty() || !self.markers.is_empty()
+    /// Incrementally invalidates only reparented subtrees instead of wiping
+    /// the entire scene's `owner_cache` on every combat or FX attachment.
+    fn invalidate(&mut self, owner_cache: &mut HashMap<Entity, Owner>, stack: &mut Vec<Entity>) {
+        if !self.markers.is_empty() {
+            owner_cache.clear();
+            return;
+        }
+        stack.clear();
+        for entity in &self.parents {
+            stack.push(entity);
+        }
+        for entity in self.removed_parents.read() {
+            stack.push(entity);
+        }
+        while let Some(entity) = stack.pop() {
+            owner_cache.remove(&entity);
+            if let Ok(kids) = self.children.get(entity) {
+                stack.extend(kids.iter());
+            }
+        }
     }
 }
 
@@ -232,12 +252,13 @@ fn cull(
     mut cameras: Query<(&mut VisibleEntities, &GlobalTransform), With<FlyCamera>>,
     meshes: Query<(&GlobalTransform, Option<&Aabb>, Option<&MotionProxy>)>,
     owners_of: Owners,
-    changes: HierarchyChanges,
+    mut changes: HierarchyChanges,
     (models, own): (Query<&SceneModel>, Option<Res<OwnBody>>),
     mut tally: ResMut<Tally>,
     mut facts: ResMut<DumpFacts>,
     mut memberships: Local<HashMap<Entity, Membership>>,
     mut owner_cache: Local<HashMap<Entity, Owner>>,
+    mut invalidation_stack: Local<Vec<Entity>>,
     mut seen: Local<HashMap<Entity, Seen>>,
     mut owners: Local<Vec<Owner>>,
     mut hidden: Local<HashSet<Entity>>,
@@ -249,8 +270,11 @@ fn cull(
         *tally = Tally::default();
         memberships.clear();
         owner_cache.clear();
-    } else if changes.any() {
-        owner_cache.clear();
+    } else {
+        changes.invalidate(&mut owner_cache, &mut invalidation_stack);
+        if owner_cache.len() > 4096 {
+            owner_cache.retain(|&target, _| entities.contains(target));
+        }
     }
     let any_room_hidden = culling.shown().iter().any(|&shown| !shown);
     // When every room is shown, no object can be hidden; skip all per-mesh

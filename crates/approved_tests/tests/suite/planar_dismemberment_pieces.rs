@@ -462,9 +462,31 @@ fn cut_mesh(
     };
     let out = slice_mesh(&mesh.data, &args);
     if out.straddled {
+        for (what, half) in [("neg", &out.neg), ("pos", &out.pos)] {
+            assert_eq!(
+                !half.indices.is_empty(),
+                half.is_skinned(),
+                "skinned slice {what} half must be skinned iff non-empty (indices={}, verts={}, joints={})",
+                half.indices.len(),
+                half.positions.len(),
+                half.joints.len(),
+            );
+        }
         pieces.push(piece("half", Side::Neg, &out.neg, fallback));
         pieces.push(piece("half", Side::Pos, &out.pos, fallback));
         for (side, cap) in [(Side::Neg, &out.neg_cap), (Side::Pos, &out.pos_cap)] {
+            if !cap.indices.is_empty() {
+                assert_eq!(
+                    cap.joints.len(),
+                    cap.positions.len(),
+                    "non-empty skinned cap ({side:?}) must carry per-vertex joints"
+                );
+                assert_eq!(
+                    cap.weights.len(),
+                    cap.positions.len(),
+                    "non-empty skinned cap ({side:?}) must carry per-vertex weights"
+                );
+            }
             pieces.push(Piece {
                 mesh: mi,
                 what: "cap",
@@ -477,6 +499,18 @@ fn cut_mesh(
             });
         }
         for (side, collar) in [(Side::Neg, &out.neg_collar), (Side::Pos, &out.pos_collar)] {
+            if !collar.indices.is_empty() {
+                assert_eq!(
+                    collar.joints.len(),
+                    collar.positions.len(),
+                    "non-empty skinned collar ({side:?}) must carry per-vertex joints"
+                );
+                assert_eq!(
+                    collar.weights.len(),
+                    collar.positions.len(),
+                    "non-empty skinned collar ({side:?}) must carry per-vertex weights"
+                );
+            }
             pieces.push(Piece {
                 mesh: mi,
                 what: "collar",

@@ -223,6 +223,7 @@ pub fn light_mesh(ir: ModelIr, node: &str) -> Result<ModelIr, String> {
     }
     let name = format!("{}:{node}", ir.name);
     Ok(ModelIr {
+        id: 0,
         name: name.clone(),
         supermodel: None,
         nodes: vec![NodeIr {

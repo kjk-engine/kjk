@@ -111,18 +111,20 @@ safe: `main`'s builds number each pending file as described above, and the
 pin keeps those numbers. Pin once before each release.
 
 `.github/workflows/pin.yml` runs only when started by hand (Actions → pin →
-Run workflow, or `gh workflow run pin.yml`). It runs `cargo xtask pin`: each bump, in the order the files reached
-`main` (as `main`'s builds numbered them in between), takes the next
-version with its history line; the files are removed; the pinned determinism run's hash is written
-into both workflows. Then the approved tests run on the result, and it is
-committed as "Pinned at merge: …", naming every version and the hash
-old → new, onto the `pin` branch made anew from `main`. `main`'s ruleset
-takes no push, so the commit reaches it through `pin`'s pull request
-(opened or updated by the run, which starts `ci` on it for the required
-checks), merged by hand like any other. The run can only open that pull
-request when Settings → Actions → General allows GitHub Actions to create
-pull requests. Otherwise it pushes `pin` and fails, and the pull request
-is opened from `pin` by hand. `git log --grep "Pinned at merge"` is the history.
+Run workflow, or `gh workflow run pin.yml`). It runs `cargo run -q -p bumps --bin pin`:
+each bump, in the order the files reached `main` (as `main`'s builds numbered
+them in between), takes the next version with its history line; the files are
+removed; `sim_pin` verifies the pinned determinism checks (B through G) and
+writes the new hash into `bumps/SIM_HASH` (and a format fixture if a stored
+format moved). The result is committed as "Pinned at merge: …", naming every
+version and the hash old → new, onto the `pin` branch made anew from `main`,
+and the run dispatches `ci.yml` on `pin` for the full approved tests and
+required checks. `main`'s ruleset takes no push, so the commit reaches it
+through `pin`'s pull request (opened or updated by the run), merged by hand
+like any other. The run can only open that pull request when Settings →
+Actions → General allows GitHub Actions to create pull requests. Otherwise it
+pushes `pin`, dispatches `ci.yml` on it, and fails, and the pull request is
+opened from `pin` by hand. `git log --grep "Pinned at merge"` is the history.
 
-`cargo xtask pin` runs locally too (it edits the tree, commits nothing),
-e.g. to see the numbers a merge would give.
+`cargo xtask pin` runs the same logic locally (it edits the tree, commits
+nothing), e.g. to see the numbers a merge would give.

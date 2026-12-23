@@ -205,6 +205,64 @@ pub fn fade_speed_probes() -> Checks {
     )]
 }
 
+/// Which bodies walk on KOTOR's own clips with a weapon in hand and no blade
+/// lit (`weapons::unlit_hilt`). A living body that holds a lightsaber hilt
+/// unlit does, whether it is one hilt or a double-bladed one. A body does
+/// not when its blade is lit, when it holds a sword or a vibroblade, when it
+/// holds a blaster in its other hand as well, when it holds only a blaster,
+/// or when it is dead.
+pub fn unlit_hilt_probes() -> Checks {
+    use sim::combat::fighter::Life;
+    use sim::combat::saber::Blade;
+    use sim::combat::{Fighter, Sheet};
+    let blade = |saber: bool, double: bool| {
+        Some(Blade {
+            saber,
+            double,
+            short: false,
+            proficient: true,
+        })
+    };
+    let mut unlit = Fighter::of(&Sheet::dev_jedi());
+    unlit.saber.on = false;
+    let mut lit = unlit;
+    lit.saber.on = true;
+    let mut dead = unlit;
+    dead.life = Life::Dead;
+    let cases = [
+        ("an unlit hilt", unlit, blade(true, false), false, true),
+        (
+            "an unlit double-bladed hilt",
+            unlit,
+            blade(true, true),
+            false,
+            true,
+        ),
+        ("a lit blade", lit, blade(true, false), false, false),
+        ("a vibroblade", unlit, blade(false, false), false, false),
+        (
+            "a hilt with a blaster",
+            unlit,
+            blade(true, false),
+            true,
+            false,
+        ),
+        ("a blaster alone", unlit, None, false, false),
+        ("a dead body's hilt", dead, blade(true, false), false, false),
+    ];
+    let wrong: Vec<&str> = cases
+        .iter()
+        .filter(|(_, fighter, blade, hybrid, wanted)| {
+            crate::weapons::unlit_hilt(fighter, *blade, *hybrid) != *wanted
+        })
+        .map(|(name, ..)| *name)
+        .collect();
+    vec![(
+        "an unlit lightsaber hilt in hand walks on KOTOR's clips",
+        check(wrong.is_empty(), format!("wrong: {wrong:?}")),
+    )]
+}
+
 /// Walk-to-combat-stance stop (`walkss` -> `g2r1`): uses smoothstep easing
 /// over the full combat-stance stop blend (`>= 0.28 s`) instead of snapping in
 /// one frame.

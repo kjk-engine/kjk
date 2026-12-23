@@ -57,10 +57,10 @@ pub const CAMERA_HEIGHT_HELP: &str = "The camera's height.";
 pub const CAMERA_SHOULDER_HELP: &str =
     "Moves the camera to the left or right of your character. Press {swap_shoulder} to swap sides.";
 pub const CAMERA_FOV_HELP: &str = "The camera's viewing angle.";
-pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nTurning the camera is not smoothed: in every mode it turns at once and stops where you stop, unless Camera Sway is on.\n\nDefault: Tight.";
+pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nWhile Camera Sway is on, this option also sets how far the camera trails behind a turn. While Camera Sway is off, the camera turns at once in every mode and stops where you stop.\n\nDefault: Tight.";
 pub const CAMERA_SWAY_ON: &str = "Camera Sway: On";
 pub const CAMERA_SWAY_OFF: &str = "Camera Sway: Off";
-pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways: it trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails: Loose the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop.\n\nDefault: Off.";
+pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways. It trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails. Loose trails the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop. When a wall has pushed the camera in close, the camera also eases back out instead of jumping back.\n\nWhile you are locked on to an enemy, the camera always eases back out from a wall, whether this option is on or off.\n\nDefault: Off.";
 pub const BODY_FADE_HELP: &str = "Fades your character when a wall pushes the camera up close.";
 pub const HEALTH_EFFECTS: &str = "Health Screen Effects";
 pub const HEALTH_EFFECTS_HELP: &str = "Choose the effects drawn over the screen as your health changes: the red vignette at low health, the cyan surge when a medpac heals you or a stim takes effect, and the calm glow when a Force Heal lands on you.";
@@ -77,19 +77,20 @@ pub const DEFAULT_CAMERA_OPTIONS: &str = "Default Camera Options";
 pub const DEFAULT_CAMERA_HELP: &str = "The camera while your weapons are put away. The melee and guns cameras can use these settings too.";
 pub const MELEE_CAMERA: &str = "Melee Camera";
 pub const MELEE_CAMERA_OPTIONS: &str = "Melee Camera Options";
-pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const GUN_CAMERA: &str = "Guns Camera";
 pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
-pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const USE_DEFAULT_CAMERA_ON: &str = "Use Default Camera Settings: On";
 pub const USE_DEFAULT_CAMERA_OFF: &str = "Use Default Camera Settings: Off";
 pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.";
 pub const CAMERA_GLIDE_ON: &str = "Camera Glide: On";
+pub const CAMERA_GLIDE_STEADY: &str = "Camera Glide: Steady";
 pub const CAMERA_GLIDE_OFF: &str = "Camera Glide: Off";
-pub const CAMERA_GLIDE_HELP: &str = "When this is on, the camera glides smoothly between the Default, Melee and Guns cameras as you draw, swap and put away weapons. When it is off, the camera jumps to the new view at once.";
+pub const CAMERA_GLIDE_HELP: &str = "How the camera moves between the Default, Melee and Guns cameras as you draw, swap and put away weapons.\n\nON: The camera glides to a weapon's camera in 0.3 seconds when you ready the weapon. It glides back to the Default Camera in 1.2 seconds when you put the weapon away. It also glides back while your character puts the weapon away for a moment, to throw a grenade, to open a lock with Security, or to set, disarm or recover a mine. This is the camera of version 0.25.\n\nSTEADY: The camera glides to a weapon's camera in half a second. When you put the weapon away, the camera glides back for as long as a single-bladed lightsaber takes to be put away. A swap between a melee weapon and a blaster glides straight from one camera to the other. The camera keeps the weapon's camera while you throw a grenade, open a lock with Security, or set, disarm or recover a mine.\n\nOFF: The camera jumps to the new camera at once.\n\nDefault: Steady.";
 pub const FACE_FORWARD_ON: &str = "Always Face Forward: On";
 pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
-pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.";
+pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.\n\nDefault: On.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
@@ -619,7 +620,7 @@ pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered
 pub const NEEDS_SINGLE_SAMPLE_AA: &str =
     "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";
 pub const NEEDS_FRAME_GEN_SUPPORT: &str = "Not supported on this graphics card or build.";
-pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
+pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game displays. When Frame Generation is on, this limit caps total displayed frames, so the game renders half as many real frames. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
 pub const TAKE_ALL_PAD: &str = "Take all";
@@ -767,6 +768,17 @@ pub const LOBBY_SETTINGS_GUEST: &str =
     "The host controls combat rules, collision, shown replies, and cheat permissions.";
 pub const LOBBY_OTHER_GAME: &str =
     "Choose a save of the same game. To host the other game, leave the lobby and host again.";
+pub const LOBBY_COMBAT_CLASSIC_NO_JA: &str = "Classic KOTOR (No JA)";
+pub const LOBBY_COMBAT_LOCKED_NO_JA: &str =
+    "Classic KOTOR without Jedi Academy. Install Jedi Academy to host real-time combat.";
+pub const LOBBY_COMBAT_CLASSIC_HELP: &str = "Classic KOTOR without Jedi Academy. Players without Jedi Academy can join. Press to switch to real-time and Classic combat (requires Jedi Academy).";
+/// Shown on the host's Start button when real-time combat is selected and one
+/// or more joined guests do not have Jedi Academy installed.
+pub fn lobby_missing_ja(players: &str) -> String {
+    format!(
+        "{players} does not have Jedi Academy. Switch Combat Rules to Classic KOTOR (No JA) to start."
+    )
+}
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
 pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";

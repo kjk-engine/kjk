@@ -51,6 +51,12 @@ pub struct FrameSize(pub u32, pub u32);
 #[derive(Resource)]
 pub struct SceneContent(pub Box<LoadedScene>);
 
+/// Marker inserted by tools such as `kjk_studio` that inspect or edit
+/// `LoadedScene::textures` pixels live after scene spawn, disabling
+/// post-spawn CPU pixel pruning.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct KeepSceneTexturePixels;
+
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
 #[derive(Component)]
@@ -871,6 +877,28 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
 }
 
 pub(crate) fn upload(texture: &TextureIr) -> Image {
+    // Safety net (B3/M9): never pass a pixel-stripped or zero-dimension
+    // texture to wgpu (`mip_level_count == 0` triggers a validation error).
+    let has_pixels = if texture.faces.len() == 6 {
+        texture.faces.iter().all(|f| !f.is_empty())
+    } else {
+        !texture.mips.is_empty() && !texture.mips[0].is_empty()
+    };
+    if !has_pixels || texture.width == 0 || texture.height == 0 {
+        let mut fallback = Image::new_fill(
+            Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        fallback.texture_descriptor.mip_level_count = 1;
+        return fallback;
+    }
     // A texture read by name was fitted when it was read (`viewer::texture`);
     // this catches any other.
     if let Some(fitted) = fit_to_gpu(texture, None) {
@@ -1123,6 +1151,66 @@ impl SharedImages {
         let handle = images.add(material_image(texture));
         self.remember((name.to_string(), 0, 0), handle.id());
         handle
+    }
+
+    /// Replaces every loaded GPU variant (stock `variant = 0`, cutout rescaled
+    /// `variant = 1`, and any flipbook frames `frame = 1..=N`) of `name` in
+    /// place without recreating entities or meshes. Returns `true` if at least
+    /// one active image handle for `name` was updated.
+    pub fn replace_variants(
+        &self,
+        name: &str,
+        texture: &TextureIr,
+        images: &mut Assets<Image>,
+    ) -> bool {
+        let matching: Vec<(u8, u16, AssetId<Image>)> = self
+            .known()
+            .iter()
+            .filter_map(|((k, variant, frame), &id)| (k == name).then_some((*variant, *frame, id)))
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        let mut updated = false;
+        let mut cutout_ir: Option<TextureIr> = None;
+        for (variant, frame, id) in matching {
+            if images.get_strong_handle(id).is_none() {
+                continue;
+            }
+            let src: &TextureIr = if variant == 1 {
+                cutout_ir.get_or_insert_with(|| {
+                    rescaled_cutout_ir(texture, crate::surface::PUNCH_THROUGH_CUT)
+                })
+            } else {
+                texture
+            };
+            let img = if frame == 0 {
+                material_image(src)
+            } else if let Some(mips) = src.frame_mips.get((frame - 1) as usize) {
+                frame_image(src, mips)
+            } else {
+                continue;
+            };
+            let _ = images.insert(id, img);
+            updated = true;
+        }
+        if updated && let Ok(mut known) = self.textures.lock() {
+            known.remove(name);
+        }
+        updated
+    }
+
+    /// True when at least one variant of `name` is currently loaded in `images`.
+    pub fn has_loaded(&self, name: &str, images: &Assets<Image>) -> bool {
+        let known = self.known();
+        for variant in [0u8, 1u8] {
+            if let Some(&id) = known.get(&(name.to_string(), variant, 0))
+                && images.contains(id)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
@@ -1551,7 +1639,7 @@ impl Animator {
     }
 
     /// Puts the bound nodes back in their rest pose.
-    pub(crate) fn rest(&self, transforms: &mut impl Transforms) {
+    pub fn rest(&self, transforms: &mut impl Transforms) {
         for &(entity, rest_t, rest_r, _) in &self.bindings {
             transforms.set(entity, |now| Transform {
                 translation: rest_t,

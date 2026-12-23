@@ -370,6 +370,11 @@ pub type SceneMeshes<'w, 's> = Query<
         Option<&'static kjk_game::fixed_bounds::FixedBox>,
         Option<&'static Aabb>,
         Option<&'static DynamicSkinnedMeshBounds>,
+        Option<&'static game_render::mesh_shapes::HeldSkin>,
+    ),
+    (
+        Without<game_render::warmup::StandIn>,
+        Without<game_render::motion_proxy::MotionProxy>,
     ),
 >;
 
@@ -512,15 +517,33 @@ impl Glow {
     pub fn cover(
         &mut self,
         root: Entity,
-        (children, meshes): (&Query<&Children>, &SceneMeshes),
+        (children, meshes, mesh_assets, shapes): (
+            &Query<&Children>,
+            &SceneMeshes,
+            &Assets<Mesh>,
+            Option<&game_render::mesh_shapes::Shapes>,
+        ),
         (odyssey, glows): (&Assets<OdysseyMaterial>, &mut Assets<GlowMaterial>),
         commands: &mut Commands,
     ) {
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-            let Ok((mesh, made, skin, parent, fixed_box, aabb, dyn_bounds)) = meshes.get(entity)
+            let Ok((mesh, made, skin, parent, fixed_box, aabb, dyn_bounds, held_skin)) =
+                meshes.get(entity)
             else {
                 continue;
             };
+            let skin = game_render::mesh_shapes::skin_for_copy(
+                mesh_assets,
+                shapes,
+                &mesh.0,
+                skin,
+                held_skin,
+            );
+            if skin.is_none()
+                && game_render::mesh_shapes::is_jointed(mesh_assets, shapes, &mesh.0) == Some(true)
+            {
+                continue;
+            }
             let source_bound = fixed_box.map(|b| b.0).or_else(|| aabb.copied());
             let follow_bones = dyn_bounds.is_some() && skin.is_some();
             let made = odyssey.get(&made.0);
@@ -638,9 +661,7 @@ impl Glow {
     /// meshes it hid shown as they were once no other distortion hides them.
     pub fn remove(&self, commands: &mut Commands) {
         for &(_, shell) in &self.shells {
-            if let Ok(mut shell) = commands.get_entity(shell) {
-                shell.despawn();
-            }
+            commands.entity(shell).try_despawn();
         }
         for &mesh in &self.hidden {
             commands
@@ -796,4 +817,148 @@ fn glows_over_any(rigid: &str) -> Vec<String> {
         }
     }
     pairs
+}
+
+/// `kjk sim probes`' group for glow shells (`glow shells`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    vec![(
+        "glow shells never copy HeldSkin onto a rigid mesh and copy it onto a jointed mesh",
+        held_skin_cover_probe(),
+    )]
+}
+
+#[cfg(feature = "probes")]
+#[allow(clippy::type_complexity)]
+fn held_skin_cover_probe() -> Result<String, String> {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::ecs::system::SystemState;
+    use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+
+    let make_mesh = |joints: bool| {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+        if joints {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+        }
+        mesh.with_inserted_indices(Indices::U32(vec![0, 1, 2]))
+    };
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<GlowMaterial>>();
+    world.init_resource::<game_render::mesh_shapes::Shapes>();
+
+    let rigid = world.resource_mut::<Assets<Mesh>>().add(make_mesh(false));
+    let jointed = world.resource_mut::<Assets<Mesh>>().add(make_mesh(true));
+    let lighting = kjk_game::lights::Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let area = kjk_game::lights::AreaLight::ambient([1.0; 3]);
+    let opaque = world
+        .resource_mut::<Assets<OdysseyMaterial>>()
+        .add(OdysseyMaterial::new(
+            Vec4::ONE,
+            None,
+            None,
+            None,
+            Surface::Opaque,
+            &lighting,
+            &area,
+        ));
+    let skin = SkinnedMesh {
+        inverse_bindposes: Handle::default(),
+        joints: vec![Entity::PLACEHOLDER],
+    };
+
+    let root = world.spawn(Transform::IDENTITY).id();
+    let bound = Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE);
+    let rigid_part = world
+        .spawn((
+            Mesh3d(rigid),
+            MeshMaterial3d(opaque.clone()),
+            game_render::mesh_shapes::HeldSkin::for_probe(skin.clone()),
+            bound,
+            DynamicSkinnedMeshBounds,
+            ChildOf(root),
+        ))
+        .id();
+    let jointed_part = world
+        .spawn((
+            Mesh3d(jointed),
+            MeshMaterial3d(opaque),
+            game_render::mesh_shapes::HeldSkin::for_probe(skin),
+            bound,
+            DynamicSkinnedMeshBounds,
+            ChildOf(root),
+        ))
+        .id();
+
+    let mut glow = {
+        let mut materials = world.resource_mut::<Assets<GlowMaterial>>();
+        Glow::distortion(&mut materials)
+    };
+    let mut state: SystemState<(
+        Query<&Children>,
+        SceneMeshes,
+        Res<Assets<Mesh>>,
+        Option<Res<game_render::mesh_shapes::Shapes>>,
+        Res<Assets<OdysseyMaterial>>,
+        ResMut<Assets<GlowMaterial>>,
+        Commands,
+    )> = SystemState::new(&mut world);
+    {
+        let (children, meshes, mesh_assets, shapes, odyssey, mut glows, mut commands) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("SystemState::get_mut: {e}"))?;
+        glow.cover(
+            root,
+            (&children, &meshes, &mesh_assets, shapes.as_deref()),
+            (&odyssey, &mut glows),
+            &mut commands,
+        );
+    }
+    state.apply(&mut world);
+
+    let rigid_shell = glow
+        .shells
+        .iter()
+        .find(|(covered, _)| *covered == rigid_part)
+        .map(|(_, shell)| *shell)
+        .ok_or_else(|| "rigid part did not receive a glow shell".to_string())?;
+    let jointed_shell = glow
+        .shells
+        .iter()
+        .find(|(covered, _)| *covered == jointed_part)
+        .map(|(_, shell)| *shell)
+        .ok_or_else(|| "jointed part did not receive a glow shell".to_string())?;
+
+    if world.get::<SkinnedMesh>(rigid_shell).is_some()
+        || world.get::<DynamicSkinnedMeshBounds>(rigid_shell).is_some()
+    {
+        return Err("rigid shell wrongly inherited HeldSkin or DynamicSkinnedMeshBounds".into());
+    }
+    if world.get::<SkinnedMesh>(jointed_shell).is_none()
+        || world
+            .get::<DynamicSkinnedMeshBounds>(jointed_shell)
+            .is_none()
+    {
+        return Err("jointed shell failed to inherit HeldSkin and DynamicSkinnedMeshBounds".into());
+    }
+    Ok("rigid shell unskinned without DynamicSkinnedMeshBounds; jointed shell skinned".into())
 }

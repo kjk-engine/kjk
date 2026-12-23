@@ -33,13 +33,26 @@ pub trait WindowPresenter: Send + Sync + 'static {
     /// banning `PresentMode::Mailbox`).
     fn wants_fg_surface_config(&self) -> bool;
 
+    /// Whether the presenter owns the window's native swapchain while active
+    /// (e.g. a dedicated Vulkan present queue `Q_pres`), in which case Bevy
+    /// unconfigures `wgpu`'s swapchain before calling `on_surface_configured`.
+    fn owns_swapchain(&self) -> bool {
+        false
+    }
+
     /// Called before `surface.configure(...)` or window teardown so any
     /// presentation thread drains in-flight presents and drops acquired
     /// `SurfaceTexture`s cleanly.
     fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue);
 
-    /// Called after `surface.configure(...)` completes with the active config.
-    fn on_surface_configured(&mut self, config: &wgpu::SurfaceConfiguration);
+    /// Called after `surface.configure(...)` (or after `wgpu`'s swapchain is
+    /// unconfigured when `owns_swapchain()` is true) with the active config.
+    fn on_surface_configured(
+        &mut self,
+        device: &wgpu::Device,
+        surface: &Arc<wgpu::Surface<'static>>,
+        config: &wgpu::SurfaceConfiguration,
+    );
 
     /// Returns the offscreen texture, sRGB render view, and view format that
     /// Bevy's cameras should draw into for this frame.
@@ -110,6 +123,8 @@ pub(crate) fn apply_fg_surface_config(
         } else {
             wgpu::PresentMode::Fifo
         };
+    } else if config.present_mode == wgpu::PresentMode::FifoRelaxed {
+        config.present_mode = wgpu::PresentMode::Fifo;
     }
     config.desired_maximum_frame_latency = config.desired_maximum_frame_latency.max(2);
 }

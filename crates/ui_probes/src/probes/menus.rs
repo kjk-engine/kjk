@@ -1555,7 +1555,8 @@ pub(super) fn save_cheats() -> Vec<Check> {
 /// the bar's tab makes (`kjk_game::screens::tabs::key`).
 pub(super) fn bar_bumper_click() -> Vec<Check> {
     let mut out = Vec::new();
-    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
+    let vm = ViewModel::default();
+    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &vm, &mut out);
     vec![check(
         "bar_bumper_click",
         expect(
@@ -5585,7 +5586,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("stepping and the reticle on non-enemies are on and the one on enemies off while unset: {interaction:?}"),
+                &format!("stepping and the reticle on non-enemies are on, and the one on enemies off, while unset: {interaction:?}"),
                 interaction == (true, true, false),
             )
         })
@@ -5615,6 +5616,10 @@ pub(super) fn reticle_options() -> Vec<Check> {
 /// Camera, and Guns Camera. With nothing set, the melee camera uses the
 /// default camera's settings (its sliders and preset grayed), and the
 /// guns camera uses its own settings (its sliders and preset enabled).
+/// With nothing set, the camera options are the camera overhaul's (#942)
+/// with Always Face Forward on: Camera Glide Steady, Camera Follow Tight,
+/// Camera Sway Off and Always Face Forward On.
+/// Camera Glide steps through its three choices.
 pub(super) fn camera_options() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -5660,6 +5665,32 @@ pub(super) fn camera_options() -> Vec<Check> {
     let guns_enabled = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
         .into_iter()
         .all(|tag| !disabled(&guns, tag));
+    let camera = opened("options_camera", &mut assets, &vm);
+    let unset: Vec<_> = ["BTN_GLIDE", "BTN_FOLLOW", "BTN_SWAY"]
+        .into_iter()
+        .map(|tag| text(&camera, tag))
+        .collect();
+    let face_forward = text(
+        &opened("options_camera_default", &mut assets, &vm),
+        "BTN_SAME",
+    );
+    let unset_defaults = [
+        crate::strings::CAMERA_GLIDE_STEADY,
+        crate::strings::CAMERA_LAG_TIGHT,
+        crate::strings::CAMERA_SWAY_OFF,
+    ]
+    .map(|words| Some(words.to_string()));
+    // Camera Glide steps from Steady to On, to Off and back to Steady.
+    let glides: Vec<_> = ["steady", "true", "false"]
+        .into_iter()
+        .map(|glide| {
+            let vm = settings_vm(&[("camera.glide", glide)]);
+            let mut camera = opened("options_camera", &mut assets, &vm);
+            settings_of(&press(&mut camera, &mut assets, &vm, "BTN_GLIDE"))
+        })
+        .collect();
+    let stepped = ["true", "false", "steady"]
+        .map(|next| vec![("camera.glide".to_string(), next.to_string())]);
     vec![check("camera_options", {
         expect(
             &format!("the camera page opens all three subpages: {opened_pages:?}"),
@@ -5684,7 +5715,20 @@ pub(super) fn camera_options() -> Vec<Check> {
                     && guns_enabled,
             )
         })
-        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default".into())
+        .and_then(|()| {
+            expect(
+                &format!("unset, the camera is the overhaul's with Always Face Forward on: {unset:?}, {face_forward:?}"),
+                unset == unset_defaults
+                    && face_forward.as_deref() == Some(crate::strings::FACE_FORWARD_ON),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Camera Glide steps Steady, On, Off: {glides:?}"),
+                glides == stepped,
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default, the overhaul's camera unset, glide steps".into())
     })]
 }
 

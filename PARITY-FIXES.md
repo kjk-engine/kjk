@@ -3058,3 +3058,76 @@ grenade by the distance to the target.
   use comes before a hit reaction.
 - The approved test `built_schedule_matches_stages` now expects
   `combat.bolts` outside the real-time combat set.
+
+## Doors that stay shut after they open (GitHub #1259, 18 December 2026)
+
+A player sent one in-game bug report, kjk-report-20261216-200423, from kjk
+v0.26.0-rc.1 (commit 9686306e8) on Windows. It comes from K1's module
+`manm28ac`, the Hrakert Rift station under Manaan's sea. The fix is made on
+branch `fix/manaan-doors`.
+
+### M1. The underwater facility's doors block the player for seconds
+
+#### 1. Reported problem
+
+The note in the report: "Doors in the underwater facility on Manaan take a
+few seconds to be able to walk through after opening them". The screenshot
+shows the door `man28ac_door01` 1.5 m ahead of the player. It already looks
+open, and its menu offers Close.
+
+#### 2. What we think the problem is
+
+- Since PR #1056, an opening door keeps its closed collision and line of
+  sight for 75% of its `opening1` clip. That 75% was kjk's own guess, a rule
+  named `interaction.using.door_clear_fraction`.
+- The facility doors are generic door 13 (`genericdoors.2da`), whose model is
+  `dor_lma01`. Its `opening1` clip is 4.1 s long, so the door blocked for
+  about 3.1 s. The door's leaf is out of the way after about 0.7 s, so the
+  player ran into an empty doorway for more than 2 s.
+- A headless run of origin/main from the reporter's spot showed it. The
+  player held forward 0.4 s after the open, and moved only about 3.3 s after
+  the open.
+
+#### 3. How the original game does it
+
+- `CSWSDoor::OpenDoor` (`matching/src/f/door_s8.cpp`) calls
+  `CSWSDoor::SetOpenState` with its second argument set. That sets only the
+  door's next state (offset 0x2CD), not its current state (offset 0x2CC). The
+  door's walkmesh and the area's door state follow the current state.
+- `CSWSDoor::MoveToNextOpenState` (`matching/src/f/door_trigger.cpp`) makes
+  the next state current and tells the area through
+  `CSWSAreaGlue::SetDoorState`.
+- The only caller is the client door's model event callback
+  (`matching/src/k/sw_c_placeable_door_update.cpp`), which `CSWCDoor::LoadModel`
+  registers for every event of the door's model
+  (`matching/src/k/sw_c_door_model.cpp`). It acts on an event named `door`,
+  or on an event named `done` followed by `opening` or `closing`, in any
+  case.
+- The animation code sends `done` followed by a clip's name when the clip's
+  run ends (`src/units/0677/f91ea45a7d-anim_hierarchy.cpp`). Door clips play
+  with no blend time, so that event comes one frame after the clip ends.
+- So a door becomes passable at its opening clip's `door` event, or at the
+  end of the clip when it has none. `dor_lma01`'s `door` event is at 0.9 s.
+  K1 has 53 models with an `opening1` clip, and 11 of them have a `door`
+  event in it.
+- TSL does the same. Its Mac binary's `MoveNextDoorState` checks `door`,
+  `done`, `opening` and `closing` and calls
+  `CSWSDoor::MoveToNextOpenState`.
+
+#### 4. How kjk does it now
+
+- `session::door_open_ms` sets each door's `open_ms` to the time of its
+  `opening1` clip's first `door` (or `done…opening`/`done…closing`) event, or
+  to the clip's length when it has none.
+- `ObjectState::blocking_opening` blocks for all of `open_ms`, and the rule
+  `interaction.using.door_clear_fraction` is gone.
+- The Manaan facility doors now let a body through 0.9 s after they start to
+  open, as in K1. Doors with no `door` event now block for their whole
+  opening clip, as in K1, instead of 75% of it. A 1 s door blocks 1.0 s
+  instead of 0.75 s.
+- K1 also keeps an opened door's open walkmesh while it closes, until its
+  closing clip ends. kjk makes a closing door solid at once. That difference
+  is not part of this fix.
+- The approved tests `door_opens_at_its_door_event` and
+  `manaan_facility_doors_open_at_their_door_event` and the probe
+  `door_opening_blocks_until_clear` check it.

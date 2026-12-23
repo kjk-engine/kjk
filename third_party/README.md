@@ -130,6 +130,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      dual-frame presentation (non-sRGB view alias, `COPY_DST` when supported,
      at least 2 frames of swapchain latency, banning `PresentMode::Mailbox`), and
      drain presentation threads cleanly across resizes and surface rebuilds.
+   - Adds `WindowPresenter::owns_swapchain` and passes the device, surface, and
+     configuration to `on_surface_configured`. When the presenter owns the
+     primary swapchain on Vulkan, `create_surfaces` unconfigures wgpu's native
+     swapchain and leaves swapchain ownership to the presenter's dedicated
+     present queue.
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
@@ -245,6 +250,20 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     in many frames, and an idle kjk Studio grew by about 2 GB a minute
     (795,361 buffers in four minutes) until it passed 30 GB.
 
+11. `bevy_render/src/render_resource/pipeline_cache.rs` (`impl Drop for
+    PipelineCache`): a pipeline cache that is dropped cancels the pipelines
+    still being created on worker threads. One that has not started never
+    starts, and the cache waits for the ones that are running, for at most
+    5 s in all. A headless run that quits soon after it starts, such as CI's
+    short demo of kjk Studio on llvmpipe, otherwise ended the process while
+    the driver still compiled on those threads, and crashed at exit. The
+    cache cancels every pipeline first and then waits for them together,
+    so a queued pipeline cannot start while the cache waits for another.
+    It logs a warning when it stops waiting at the 5 s limit. On macOS a
+    new pipeline is created on the render thread. The cache waits there
+    only for pipelines that a shader reload is creating again on a worker
+    thread.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
@@ -261,7 +280,8 @@ The `gpu_image.rs` patch can be removed once upstream Bevy writes every mip
 level and layer of a replaced image. The `material_bind_groups.rs` patch can
 be removed once upstream Bevy frees a directly built bind group's old slot. The reload report, the
 declaration-level invalidation and the source hook have no upstream
-counterpart and are carried as they are.
+counterpart and are carried as they are. The wait at the cache's drop can
+be removed once upstream Bevy waits for its pipeline tasks at exit.
 
 ## wgpu-core 30.0.1
 
@@ -321,6 +341,13 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    members. The entries of resources that are not members keep the value
    that `set_size` gives new entries, as before, so trackers behave as new
    ones.
+5. `src/command/ray_tracing.rs`: implements in-place BLAS refit for
+   `AccelerationStructureUpdateMode::PreferUpdate` when the BLAS carries
+   `ALLOW_UPDATE` and has already been built (`built_index` is set). The scratch
+   allocation reserves `max(build_scratch_size, update_scratch_size)`, `map_blas`
+   passes `AccelerationStructureBuildMode::Update` with
+   `source_acceleration_structure: Some(raw)`, and the pre-build barrier covers
+   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second
@@ -329,7 +356,8 @@ transit command buffers on Metal. The third has no upstream equivalent. It
 must be carried again with every wgpu upgrade for as long as kjk keeps its
 perf server.
 The fourth can be removed once upstream `wgpu-core` stops allocating and
-walking a full tracker for every command buffer.
+walking a full tracker for every command buffer. The fifth can be removed once
+upstream `wgpu-core` implements `PreferUpdate` in `map_blas`.
 
 ## wgpu-hal 30.0.1
 
@@ -337,14 +365,23 @@ The copy is `wgpu-hal` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
 `LICENSE.APACHE` and `LICENSE.MIT` from upstream). Its `[[example]]`
 sections are removed from `Cargo.toml`, because the examples are not copied.
 
-1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`: a Vulkan surface
-   can ask for NVIDIA's low latency mode. `Surface::set_latency_mode(true)`
-   makes every later swapchain of that surface carry a
-   `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable` set. The
-   `VK_NV_low_latency2` extension needs this at swapchain creation, and
-   upstream wgpu-hal offers no way to add it. kjk calls the function only
-   when the device has the extension. A surface made through DXGI returns
-   `false` and is not changed.
+1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`:
+   - `Surface::set_latency_mode(true)` makes every later swapchain of that
+     surface carry a `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable`
+     set. The `VK_NV_low_latency2` extension needs this at swapchain creation,
+     and upstream wgpu-hal offers no way to add it. kjk calls the function only
+     when the device has the extension. A surface made through DXGI returns
+     `false` and is not changed.
+   - `Surface::set_next_present_id(u64)` chains a `VkPresentIdKHR` onto the
+     next `vkQueuePresentKHR` on native Vulkan swapchains, and
+     `set_next_submission_present_id(Option<u64>)` chains a
+     `VkLatencySubmissionPresentIdNV` onto the next `vkQueueSubmit` on the
+     calling thread. Together they bind NVIDIA low-latency markers to the
+     matching GPU submission and present call.
+   - `Surface::raw_native_surface()` exposes the raw `VkSurfaceKHR`, and
+     `Surface::unconfigure_native(&Device)` tears down wgpu's native swapchain
+     when kjk's dedicated present queue takes direct ownership of the surface's
+     swapchain for Frame Generation.
 
 2. `src/tally.rs`, `src/lib.rs` and `src/metal/device.rs`: a tally of the
    graphics card's memory by label. When the environment variable
@@ -357,8 +394,9 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    the variable, each creation and destruction only reads a flag.
 
 The first change can be removed once upstream `wgpu-hal` lets an application
-extend the swapchain's create info. The second can be removed if wgpu gains
-its own memory report on Metal.
+extend swapchain creation, queue submits, and presents, or exposes dedicated
+present queue ownership. The second can be removed if wgpu gains its own
+memory report on Metal.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer

@@ -30,6 +30,8 @@ pub mod shader_clock;
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
+#[cfg(feature = "probes")]
+pub use mesh_shapes::probes as mesh_shapes_probes;
 pub mod gpu_particles;
 pub mod hiz;
 #[cfg(feature = "disk-shaders")]
@@ -38,7 +40,8 @@ mod loose_sim;
 mod made_view;
 pub mod material;
 mod menu_offers;
-mod motion_proxy;
+pub mod mesh_shapes;
+pub mod motion_proxy;
 mod near_cut;
 pub mod own_fx;
 pub mod quad_list;

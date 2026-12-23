@@ -76,6 +76,7 @@ impl Plugin for ScenePlugin {
         kjk_game::teardown::add(app, kjk_game::teardown::Step::Warmup, crate::warmup::abort);
         kjk_game::teardown::add(app, kjk_game::teardown::Step::Scene, uninstall);
         app.add_plugins((
+            crate::mesh_shapes::MeshShapesPlugin,
             crate::warmup::WarmupPlugin,
             kjk_game::room_queries::RoomQueriesPlugin,
             kjk_game::redo::RedoPlugin,
@@ -657,44 +658,14 @@ impl LightTex {
     }
 }
 
-/// Fewest triangles `build_ray_tris` gives one thread, so a small mesh
-/// stays on the calling thread.
+/// Fewest triangles of a slice that `build_ray_tris` gives a thread. A mesh
+/// of fewer than twice as many stays on the calling thread.
 const RAY_TRIS_SLICE: usize = 4096;
-
-/// `work` done on every core over `items` cut in slices of at least `min`
-/// items, the slices' results put back in their order. A job too small for
-/// two slices runs on the calling thread alone.
-fn on_cores<T: Sync, R: Send>(
-    items: &[T],
-    min: usize,
-    work: impl Fn(&[T]) -> Vec<R> + Sync,
-) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let slices = threads.min(items.len() / min.max(1)).max(1);
-    if slices == 1 {
-        return work(items);
-    }
-    let per = items.len().div_ceil(slices);
-    let work = &work;
-    std::thread::scope(|scope| {
-        let running: Vec<_> = items
-            .chunks(per)
-            .map(|slice| scope.spawn(move || work(slice)))
-            .collect();
-        running
-            .into_iter()
-            .flat_map(|thread| {
-                thread
-                    .join()
-                    .expect("a thread of the scene's spawn panicked")
-            })
-            .collect()
-    })
-}
 
 /// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a
 /// room mesh part. Each triangle's record depends on that triangle alone, so
-/// the triangles are worked on every core (`on_cores`).
+/// the triangles are worked in slices on several threads
+/// (`session::par_slices`).
 #[allow(clippy::too_many_arguments)]
 fn build_ray_tris(
     positions: &[[f32; 3]],
@@ -707,24 +678,44 @@ fn build_ray_tris(
     diffuse: [f32; 3],
     lamp_texels: bool,
 ) -> Vec<crate::ray_structures::RayTriLocal> {
-    on_cores(indices.as_chunks::<3>().0, RAY_TRIS_SLICE, |triangles| {
+    let mesh = (positions, uv1, xform, (tex, light));
+    let glow = (self_illum, diffuse, lamp_texels);
+    build_ray_tris_cut(mesh, glow, indices, RAY_TRIS_SLICE).0
+}
+
+/// A mesh part as `build_ray_tris_cut` reads it: its positions, its second
+/// texture coordinates, its node's transform and its textures.
+type RayTriMesh<'a> = (&'a [[f32; 3]], &'a [[f32; 2]], Mat4, RayTextures<'a>);
+
+/// A mesh's texture and its lightmap with the lightmap's coordinates, for
+/// its ray tracing triangles.
+type RayTextures<'a> = (Option<&'a SmallTex>, Option<(&'a LightTex, &'a [[f32; 2]])>);
+
+/// `build_ray_tris` with slices of at least `min` triangles. It also gives
+/// how many slices were worked.
+fn build_ray_tris_cut(
+    (positions, uv1, xform, textures): RayTriMesh<'_>,
+    (self_illum, diffuse, lamp_texels): ([f32; 3], [f32; 3], bool),
+    indices: &[u32],
+    min: usize,
+) -> (Vec<crate::ray_structures::RayTriLocal>, usize) {
+    let slices = std::sync::atomic::AtomicUsize::new(0);
+    let records = session::par_slices(indices.as_chunks::<3>().0, min, |triangles| {
+        slices.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ray_tris_of(
             positions,
             uv1,
             triangles,
             xform,
-            (tex, light),
+            textures,
             (self_illum, diffuse),
             lamp_texels,
         )
-    })
+    });
+    (records, slices.into_inner())
 }
 
 /// `build_ray_tris` over `triangles` on the calling thread.
-/// A mesh's texture and its lightmap with the lightmap's coordinates, for
-/// its ray tracing triangles.
-type RayTextures<'a> = (Option<&'a SmallTex>, Option<(&'a LightTex, &'a [[f32; 2]])>);
-
 fn ray_tris_of(
     positions: &[[f32; 3]],
     uv1: &[[f32; 2]],
@@ -905,6 +896,18 @@ fn node_parent(
     }
 }
 
+/// The attributes a mesh's key reads, each with the id the key holds for
+/// it. The key also reads the indices.
+const KEY_ATTRIBUTES: [(u8, bevy::mesh::MeshVertexAttribute); 7] = [
+    (0, Mesh::ATTRIBUTE_POSITION),
+    (1, Mesh::ATTRIBUTE_NORMAL),
+    (2, Mesh::ATTRIBUTE_UV_0),
+    (3, Mesh::ATTRIBUTE_UV_1),
+    (4, Mesh::ATTRIBUTE_COLOR),
+    (5, Mesh::ATTRIBUTE_JOINT_INDEX),
+    (6, Mesh::ATTRIBUTE_JOINT_WEIGHT),
+];
+
 fn mesh_cache_key(
     mesh: &Mesh,
     usage: RenderAssetUsages,
@@ -915,16 +918,9 @@ fn mesh_cache_key(
     let mut flags =
         (usage.bits() & 0x0f) | (u8::from(whole_skin) << 4) | (u8::from(split_head) << 5);
     let mut verts = 0u32;
-    let mut buffers: Vec<&[u8]> = Vec::new();
-    for (id, attr) in [
-        (0u8, Mesh::ATTRIBUTE_POSITION),
-        (1u8, Mesh::ATTRIBUTE_NORMAL),
-        (2u8, Mesh::ATTRIBUTE_UV_0),
-        (3u8, Mesh::ATTRIBUTE_UV_1),
-        (4u8, Mesh::ATTRIBUTE_COLOR),
-        (5u8, Mesh::ATTRIBUTE_JOINT_INDEX),
-        (6u8, Mesh::ATTRIBUTE_JOINT_WEIGHT),
-    ] {
+    let mut buffers: [&[u8]; KEY_ATTRIBUTES.len() + 1] = [&[]; KEY_ATTRIBUTES.len() + 1];
+    let mut count = 0;
+    for (id, attr) in KEY_ATTRIBUTES {
         if let Some(values) = mesh.attribute(attr) {
             if id == 1 {
                 flags |= 1 << 6;
@@ -935,7 +931,8 @@ fn mesh_cache_key(
             hasher.update(&[id]);
             let bytes = values.get_bytes();
             hasher.update(&(bytes.len() as u64).to_le_bytes());
-            buffers.push(bytes);
+            buffers[count] = bytes;
+            count += 1;
             if id == 0 {
                 verts = values.len() as u32;
             }
@@ -951,10 +948,11 @@ fn mesh_cache_key(
         hasher.update(&[width]);
         hasher.update(&(indices as u64).to_le_bytes());
         if let Some(bytes) = mesh.get_index_buffer_bytes() {
-            buffers.push(bytes);
+            buffers[count] = bytes;
+            count += 1;
         }
     }
-    hash_buffers(&mut hasher, &buffers);
+    hash_buffers(&mut hasher, &buffers[..count]);
     let full = hasher.finalize();
     let mut digest = [0u8; 16];
     digest.copy_from_slice(&full.as_bytes()[..16]);
@@ -969,24 +967,39 @@ fn mesh_cache_key(
 /// Bytes of mesh data that `hash_buffers` hashes as one piece on a thread.
 const HASH_PIECE: usize = 1 << 20;
 
-/// Feeds the contents of `buffers` to `hasher`. When they hold more than
-/// two pieces of `HASH_PIECE` bytes, each buffer is cut in pieces, the
-/// pieces are hashed on every core, and their hashes are fed in their
-/// order. The cut depends only on the buffers' lengths, which the key holds
-/// before them, so equal meshes still get equal keys. A room of baked rock
-/// walls holds tens of megabytes of mesh data.
+/// Feeds the contents of `buffers` to `hasher`. It first feeds the number
+/// of buffers and each buffer's length, then one byte for the way it hashes
+/// them. When the buffers hold two pieces of `HASH_PIECE` bytes or less,
+/// their bytes are fed as they are (byte 0). Otherwise each buffer is cut
+/// in pieces of `HASH_PIECE` bytes, the pieces are hashed on several
+/// threads, and their hashes are fed in their order (byte 1). The way and
+/// the cut depend only on the lengths, which are fed first, so equal
+/// buffers always give equal hashes, and the number of threads changes
+/// nothing. A room of baked rock walls holds tens of megabytes of mesh
+/// data.
 fn hash_buffers(hasher: &mut blake3::Hasher, buffers: &[&[u8]]) {
+    hash_buffers_cut(hasher, buffers, HASH_PIECE);
+}
+
+/// `hash_buffers` with pieces of `piece` bytes.
+fn hash_buffers_cut(hasher: &mut blake3::Hasher, buffers: &[&[u8]], piece: usize) {
+    hasher.update(&(buffers.len() as u64).to_le_bytes());
+    for buffer in buffers {
+        hasher.update(&(buffer.len() as u64).to_le_bytes());
+    }
     let total: usize = buffers.iter().map(|buffer| buffer.len()).sum();
-    if total <= 2 * HASH_PIECE {
+    if total <= 2 * piece {
+        hasher.update(&[0]);
         for buffer in buffers {
             hasher.update(buffer);
         }
         return;
     }
+    hasher.update(&[1]);
     let pieces: Vec<&[u8]> = (buffers.iter())
-        .flat_map(|buffer| buffer.chunks(HASH_PIECE))
+        .flat_map(|buffer| buffer.chunks(piece))
         .collect();
-    let hashes = on_cores(&pieces, 1, |pieces| {
+    let hashes = session::par_slices(&pieces, 1, |pieces| {
         (pieces.iter())
             .map(|piece| *blake3::hash(piece).as_bytes())
             .collect()
@@ -3785,8 +3798,53 @@ pub struct SceneTextures(pub BTreeMap<String, Handle<Image>>);
 /// `WarmupStart`). A texture that no
 /// material took is then freed, as it was before the spawner published
 /// them.
-fn forget_scene_textures(mut textures: ResMut<SceneTextures>) {
+fn forget_scene_textures(
+    mut textures: ResMut<SceneTextures>,
+    scene: Option<ResMut<SceneContent>>,
+    animated: Option<Res<AnimatedMaterials>>,
+    keep_pixels: Option<Res<kjk_game::scene::KeepSceneTexturePixels>>,
+) {
     textures.0.clear();
+    if keep_pixels.is_some() {
+        return;
+    }
+    let Some(mut scene) = scene else { return };
+    // Mutate via `bypass_change_detection()` so `spawn_scene` and `game_grass`
+    // (which gate on `resource_exists_and_changed::<SceneContent>`) do NOT
+    // re-trigger on the next frame.
+    let loaded = scene.bypass_change_detection().0.as_mut();
+    if loaded.reads_textures_later() {
+        return;
+    }
+    loaded.stored_lightmaps.clear();
+    let mut keep_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(grass) = &loaded.grass {
+        keep_keys.insert(grass.texture.clone());
+        for patch in &grass.patches {
+            if let Some(lm) = patch.lightmap.as_ref().or(patch.ground_lightmap.as_ref()) {
+                keep_keys.insert(lm.clone());
+            }
+        }
+    }
+    if let Some(animated) = animated {
+        for entry in &animated.mode_swapped {
+            if let Some((name, _)) = &entry.rescaled_diffuse {
+                keep_keys.insert(name.clone());
+            }
+        }
+    }
+    // B3/M9: Retain particle emitter textures needed by `own_fx::bind` (which
+    // runs after `WarmupStart` and again on runtime `made` spawns).
+    for own in &loaded.own_fx {
+        for name in kjk_game::model_fx::texture_names((&own.fx, &own.chunks)) {
+            keep_keys.insert(name.clone());
+        }
+    }
+    for (name, tex) in &mut loaded.textures {
+        if !keep_keys.contains(name.as_str()) {
+            kjk_game::viewer::strip_texture_pixels(tex);
+        }
+    }
 }
 
 /// What `spawn_scene` shares with the systems that follow it: the scene's
@@ -3808,6 +3866,7 @@ pub(crate) fn spawn_scene(
     (mut culling, mut queries): (ResMut<Culling>, ResMut<kjk_game::room_queries::RoomQueries>),
     mut assets: ModelAssets,
     (mut scene_textures, mut light_meshes, keep_lit, mut built_places): SpawnShared,
+    mut animated: Option<ResMut<AnimatedMaterials>>,
     mut facts: ResMut<DumpFacts>,
     mut warmup_module: Option<ResMut<kjk_game::pipelines::WarmupModule>>,
 ) {
@@ -4406,9 +4465,13 @@ pub(crate) fn spawn_scene(
             "bytes": spawner.cutouts.bytes,
         }),
     );
-    let mut animated = AnimatedMaterials::default();
-    animated.adopt(&mut spawner);
-    commands.insert_resource(animated);
+    let mut next_animated = AnimatedMaterials::default();
+    next_animated.adopt(&mut spawner);
+    if let Some(animated) = animated.as_deref_mut() {
+        *animated = next_animated;
+    } else {
+        commands.insert_resource(next_animated);
+    }
     facts.0.insert(
         "effects".into(),
         serde_json::json!(loaded.effects.items.len()),
@@ -4894,6 +4957,9 @@ fn sync_lighting_mode_materials(
                 let stock = scene
                     .as_ref()
                     .and_then(|s| s.0.textures.get(name))
+                    .filter(|t| {
+                        !t.mips.is_empty() || !t.faces.is_empty() || !t.frame_mips.is_empty()
+                    })
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
                     // The shared images give each texture's images once, so
@@ -5378,7 +5444,7 @@ fn draw_blades(
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
     transforms: Query<&GlobalTransform, Without<kjk_game::passes::DynamicLegacyBounds>>,
-    cameras: Query<&GlobalTransform, With<FlyCamera>>,
+    cameras: Query<(&GlobalTransform, Has<kjk_game::passes::LinearLegacyBlend>), With<FlyCamera>>,
     mut stores: crate::quad_list::SprayStores,
     mut part_vis: Query<
         (
@@ -5393,7 +5459,7 @@ fn draw_blades(
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
     mut capsules: ResMut<Assets<crate::saber_capsule::CapsuleMaterial>>,
 ) {
-    let Ok(camera) = cameras.single() else {
+    let Ok((camera, linear_main)) = cameras.single() else {
         return;
     };
     let dump = facts.wanted();
@@ -5637,6 +5703,7 @@ fn draw_blades(
                     Part::Glow => (r, BLADE_GLOW),
                 };
                 let brightness = if enhanced { glow } else { 1.0 };
+                let linear = u32::from(linear_main && tube.part == Part::Core);
                 let placed = crate::saber_capsule::placed(origin, start, radius);
                 if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
                     part_vis.get_mut(tube.entity)
@@ -5647,12 +5714,12 @@ fn draw_blades(
                     aabb.set_if_neq(UNIT_BOX);
                     bounds.set_if_neq(kjk_game::passes::DynamicLegacyBounds::Box(UNIT_BOX));
                 }
-                if capsules
-                    .get(&tube.material)
-                    .is_some_and(|made| made.capsule.brightness != brightness)
-                    && let Some(mut made) = capsules.get_mut(&tube.material)
+                if capsules.get(&tube.material).is_some_and(|made| {
+                    made.capsule.brightness != brightness || made.capsule.linear != linear
+                }) && let Some(mut made) = capsules.get_mut(&tube.material)
                 {
                     made.capsule.brightness = brightness;
+                    made.capsule.linear = linear;
                 }
             }
             continue;
@@ -5975,6 +6042,14 @@ pub fn visual_probes() -> sim::probe::Checks {
         (
             "a mod's larger room is asked about by the box it draws",
             modded_room_box_probe(),
+        ),
+        (
+            "ray records made in slices on several threads equal those made whole",
+            ray_tris_slices_probe(),
+        ),
+        (
+            "mesh data hashed in pieces gives one key to equal meshes and another to a mesh with one vertex moved",
+            mesh_key_pieces_probe(),
         ),
     ]
 }
@@ -7191,6 +7266,7 @@ fn batching_probe_model(
 ) -> Placed {
     let mut placed = Placed::at(
         asset_odyssey::model::ModelIr {
+            id: 0,
             name: "probe_model".into(),
             supermodel: None,
             nodes,
@@ -7427,6 +7503,195 @@ fn stunt_node_unmerged_probe() -> Result<String, String> {
     )
 }
 
+/// A probe mesh part: its positions, its second texture coordinates and
+/// its triangles.
+#[cfg(feature = "probes")]
+type ProbeGrid = (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[u32; 3]>);
+
+/// A grid of `side` by `side` quads, two triangles each, with a texture
+/// coordinate of the second set at every vertex. The last triangle names a
+/// vertex that does not exist, which gets the grey record.
+#[cfg(feature = "probes")]
+fn ray_tris_probe_grid(side: u32) -> ProbeGrid {
+    let mut positions = Vec::new();
+    let mut uv1 = Vec::new();
+    for y in 0..=side {
+        for x in 0..=side {
+            let (fx, fy) = (x as f32, y as f32);
+            positions.push([fx, fy, (fx * 0.37 + fy * 0.11).sin()]);
+            uv1.push([fx / side as f32, fy / side as f32]);
+        }
+    }
+    let row = side + 1;
+    let mut triangles = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            let a = y * row + x;
+            triangles.push([a, a + 1, a + row]);
+            triangles.push([a + 1, a + row + 1, a + row]);
+        }
+    }
+    triangles.push([0, 1, row * row + 5]);
+    (positions, uv1, triangles)
+}
+
+/// The ray records of a mesh part, made by `build_ray_tris`' own code in at
+/// least two slices of at least 16 triangles on several threads, equal to
+/// the bit those made whole on one thread. A second mesh of 8,193 triangles,
+/// more than twice `RAY_TRIS_SLICE`, goes through `build_ray_tris` itself,
+/// with two trailing indices that make no triangle, and its records equal
+/// those made whole too. Every field of a record is compared. A record that depended on its
+/// triangle's place in the whole mesh would differ here. The mesh has a
+/// small texture of 4 by 4 texels, as a room surface with a texture
+/// does, so the texture's path runs. On a machine whose threads give no
+/// second slice, nothing is cut, and the probe fails and says so.
+#[cfg(feature = "probes")]
+fn ray_tris_slices_probe() -> Result<String, String> {
+    use crate::ray_structures::RayTriLocal;
+    let xform = Mat4::from_rotation_y(0.7) * Mat4::from_translation(Vec3::new(1.0, -2.0, 3.0));
+    let tex = SmallTex {
+        width: 4,
+        height: 4,
+        rgba: (0..64u32).map(|i| (i * 37 % 256) as u8).collect(),
+    };
+    let light = LightTex {
+        width: 4,
+        height: 4,
+        rgb: (0..16u32).map(|i| [i as f32 / 16.0, 0.5, 0.25]).collect(),
+    };
+    let (self_illum, diffuse) = ([0.6, 0.3, 0.1], [0.8, 0.7, 0.5]);
+    let whole_of = |positions: &[[f32; 3]], uv1: &[[f32; 2]], triangles: &[[u32; 3]]| {
+        let lights = (self_illum, diffuse);
+        ray_tris_of(
+            positions,
+            uv1,
+            triangles,
+            xform,
+            (Some(&tex), Some((&light, uv1))),
+            lights,
+            true,
+        )
+    };
+    let bits = |record: &RayTriLocal| {
+        let RayTriLocal {
+            albedo_flags,
+            emissive_rgb9e5,
+            local_normal,
+            corner_light,
+        } = *record;
+        (
+            albedo_flags,
+            emissive_rgb9e5,
+            local_normal.map(f32::to_bits),
+            corner_light,
+        )
+    };
+    let differ = |a: &[RayTriLocal], b: &[RayTriLocal]| {
+        (a.iter().zip(b))
+            .filter(|(a, b)| bits(a) != bits(b))
+            .count()
+    };
+    // Slices of at least 16 triangles, through build_ray_tris' own code.
+    let (positions, uv1, triangles) = ray_tris_probe_grid(24);
+    let indices: Vec<u32> = triangles.iter().flatten().copied().collect();
+    let whole = whole_of(&positions, &uv1, &triangles);
+    let textures = (Some(&tex), Some((&light, uv1.as_slice())));
+    let mesh = (positions.as_slice(), uv1.as_slice(), xform, textures);
+    let (sliced, slices) = build_ray_tris_cut(mesh, (self_illum, diffuse, true), &indices, 16);
+    if slices < 2 {
+        return Err(format!(
+            "nothing was cut: this machine gave {slices} slice, so the records were not made on several threads"
+        ));
+    }
+    let small_differ = differ(&whole, &sliced);
+    // build_ray_tris itself, on more than twice RAY_TRIS_SLICE triangles,
+    // with two trailing indices that make no triangle.
+    let (positions, uv1, triangles) = ray_tris_probe_grid(64);
+    let mut indices: Vec<u32> = triangles.iter().flatten().copied().collect();
+    indices.extend([0, 1]);
+    let big_whole = whole_of(&positions, &uv1, &triangles);
+    let big = build_ray_tris(
+        &positions,
+        &uv1,
+        &indices,
+        xform,
+        Some(&tex),
+        Some((&light, uv1.as_slice())),
+        self_illum,
+        diffuse,
+        true,
+    );
+    let big_differ = differ(&big_whole, &big);
+    sim::probe::check(
+        whole.len() == sliced.len()
+            && small_differ == 0
+            && triangles.len() >= 2 * RAY_TRIS_SLICE
+            && big.len() == triangles.len()
+            && big_differ == 0,
+        format!(
+            "small: triangles={} slices={slices} differ={small_differ}; big: triangles={} records={} differ={big_differ}",
+            whole.len(),
+            triangles.len(),
+            big.len()
+        ),
+    )
+}
+
+/// Mesh data hashed in pieces of 256 bytes on several threads gives the
+/// hash that the same pieces give when they are hashed one after another on
+/// one thread. The probe writes that one-thread stream out by hand (the
+/// number of buffers, their lengths, byte 1, the pieces' hashes), so it pins
+/// the format of `hash_buffers_cut` on purpose: a change of that format must
+/// change this probe too. Two copies of one mesh of more than 2 MB get one
+/// key, and a mesh that differs from them by one vertex gets another.
+#[cfg(feature = "probes")]
+fn mesh_key_pieces_probe() -> Result<String, String> {
+    let first: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+    let second: Vec<u8> = (0..1300u32).map(|i| (i * 13 % 239) as u8).collect();
+    let buffers: [&[u8]; 2] = [&first, &second];
+    let mut cut = blake3::Hasher::new();
+    hash_buffers_cut(&mut cut, &buffers, 256);
+    let mut one_thread = blake3::Hasher::new();
+    one_thread.update(&(buffers.len() as u64).to_le_bytes());
+    for buffer in buffers {
+        one_thread.update(&(buffer.len() as u64).to_le_bytes());
+    }
+    one_thread.update(&[1]);
+    for buffer in buffers {
+        for piece in buffer.chunks(256) {
+            one_thread.update(blake3::hash(piece).as_bytes());
+        }
+    }
+    let pieces_equal = cut.finalize() == one_thread.finalize();
+    let mesh = |moved: f32| {
+        let positions: Vec<[f32; 3]> = (0..200_000u32)
+            .map(|i| {
+                [
+                    i as f32,
+                    (i % 97) as f32,
+                    if i == 1234 { moved } else { 0.0 },
+                ]
+            })
+            .collect();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_indices(Indices::U32((0..199_998u32).collect()));
+        mesh_cache_key(&mesh, RenderAssetUsages::default(), false, false)
+    };
+    let (a, b, c) = (mesh(0.0), mesh(0.0), mesh(0.5));
+    sim::probe::check(
+        pieces_equal && a == b && a != c,
+        format!(
+            "pieces_equal={pieces_equal} copies_share={} moved_differs={}",
+            a == b,
+            a != c
+        ),
+    )
+}
+
 /// Five copies of one placeable: one shared mesh for all of them.
 #[cfg(feature = "probes")]
 fn mesh_cache_dedup_probe() -> Result<String, String> {
@@ -7554,4 +7819,109 @@ pub fn hidden_for_test(texture: &str) -> bool {
         })
         .iter()
         .any(|name| texture.eq_ignore_ascii_case(name))
+}
+
+/// Bevy end-to-end check of `forget_scene_textures`, `own_fx` emitter texture
+/// retention, stripped-texture upload fallback, and Studio `KeepSceneTexturePixels`
+/// opt-out (invoked by `world streaming m1` probes).
+#[cfg(feature = "probes")]
+pub fn verify_pruning_invariants() -> Result<String, String> {
+    use kjk_game::model_fx::{Emitter, ModelFx};
+    use kjk_game::viewer::{GrassPatch, LoadedScene, OwnFx, Plays, SceneGrass};
+
+    fn rgba_tex(side: u32, fill: u8) -> TextureIr {
+        TextureIr {
+            width: side,
+            height: side,
+            encoding: Encoding::Rgba8,
+            mips: vec![vec![fill; (side * side * 4) as usize]],
+            cube: false,
+            frames: 1,
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+            facts: Default::default(),
+        }
+    }
+
+    let mut scene = LoadedScene::default();
+    scene
+        .textures
+        .insert("room_diffuse".into(), rgba_tex(128, 200));
+    scene
+        .textures
+        .insert("grass_blades".into(), rgba_tex(32, 180));
+    scene.textures.insert("grass_lm".into(), rgba_tex(32, 120));
+    scene.textures.insert("fx_spark".into(), rgba_tex(32, 255));
+    scene
+        .stored_lightmaps
+        .insert("room_lm".into(), rgba_tex(64, 90));
+    scene.grass = Some(SceneGrass {
+        texture: "grass_blades".into(),
+        missing_texture: false,
+        quad_size: 0.5,
+        ambient: Vec3::ONE,
+        diffuse: Vec3::ONE,
+        emissive: Vec3::ZERO,
+        wind: 0.0,
+        patches: vec![GrassPatch {
+            room: 0,
+            tufts: Vec::new(),
+            lightmap: Some("grass_lm".into()),
+            origin: [0.0; 3],
+            ground: Vec::new(),
+            ground_lightmap: None,
+            blades: None,
+        }],
+        flora: None,
+        prepared: None,
+    });
+    let mut fx = ModelFx::default();
+    fx.emitters.push(Emitter::test_emitter("fx_spark"));
+    scene.own_fx.push(OwnFx {
+        model: 0,
+        plays: Plays::Body,
+        chunks: Arc::new(BTreeMap::new()),
+        fx: Arc::new(fx),
+    });
+
+    let mut app = App::new();
+    app.init_resource::<SceneTextures>()
+        .init_resource::<AnimatedMaterials>()
+        .insert_resource(SceneContent(Box::new(scene)))
+        .add_systems(Update, forget_scene_textures);
+    app.update();
+
+    let sc = app.world().resource::<SceneContent>();
+    if !sc.0.stored_lightmaps.is_empty()
+        || !sc.0.textures["room_diffuse"].mips.is_empty()
+        || sc.0.textures["grass_blades"].mips.is_empty()
+        || sc.0.textures["grass_lm"].mips.is_empty()
+        || sc.0.textures["fx_spark"].mips.is_empty()
+    {
+        return Err("forget_scene_textures retention/pruning mismatch".into());
+    }
+    let fallback = kjk_game::scene::material_image(&sc.0.textures["room_diffuse"]);
+    if fallback.texture_descriptor.mip_level_count != 1
+        || fallback.data.as_ref().is_none_or(Vec::is_empty)
+    {
+        return Err("stripped texture upload fallback produced invalid mip count".into());
+    }
+
+    let mut studio_scene = LoadedScene::default();
+    studio_scene
+        .textures
+        .insert("room_diffuse".into(), rgba_tex(64, 150));
+    let mut studio_app = App::new();
+    studio_app
+        .init_resource::<SceneTextures>()
+        .init_resource::<AnimatedMaterials>()
+        .insert_resource(kjk_game::scene::KeepSceneTexturePixels)
+        .insert_resource(SceneContent(Box::new(studio_scene)))
+        .add_systems(Update, forget_scene_textures);
+    studio_app.update();
+    let studio_sc = studio_app.world().resource::<SceneContent>();
+    if studio_sc.0.textures["room_diffuse"].mips.is_empty() {
+        return Err("KeepSceneTexturePixels failed to preserve Studio pixels".into());
+    }
+    Ok("rooms pruned, grass/lightmaps/own_fx emitters retained, 1x1 fallback valid, Studio opt-out preserved".into())
 }

@@ -82,9 +82,17 @@ impl ShadowAtlasConfig {
     }
 
     pub fn from_env() -> Self {
-        let low_vram = std::env::var("KJK_LOW_VRAM").as_deref() == Ok("1")
-            || std::env::var("KJK_SHADOW_ATLAS_SIZE").as_deref() == Ok("1024");
-        if low_vram {
+        match std::env::var("KJK_LOW_VRAM").as_deref() {
+            Ok("1") => return Self::low_vram_tier(),
+            Ok("0") => return Self::high_tier(),
+            _ => {}
+        }
+        match std::env::var("KJK_SHADOW_ATLAS_SIZE").as_deref() {
+            Ok("1024") => return Self::low_vram_tier(),
+            Ok("2048") => return Self::high_tier(),
+            _ => {}
+        }
+        if detected_low_vram() {
             Self::low_vram_tier()
         } else {
             Self::high_tier()
@@ -95,6 +103,42 @@ impl ShadowAtlasConfig {
         // Depth16Unorm (2 bytes/texel) * 2 array layers.
         u64::from(self.atlas_size) * u64::from(self.atlas_size) * 4
     }
+}
+
+/// Returns `true` when the primary hardware GPU reports 4.5 GiB or less of
+/// dedicated video memory, automatically selecting the smaller shadow atlas.
+fn detected_low_vram() -> bool {
+    static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOW.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Graphics::Dxgi::{
+                CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+            };
+            const LOW_VRAM_LIMIT_BYTES: u64 = 4_600_000_000;
+            let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+                return false;
+            };
+            let mut max_dedicated = 0u64;
+            for index in 0.. {
+                let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                    break;
+                };
+                let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                    continue;
+                };
+                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                    continue;
+                }
+                max_dedicated = max_dedicated.max(desc.DedicatedVideoMemory as u64);
+            }
+            max_dedicated > 0 && max_dedicated <= LOW_VRAM_LIMIT_BYTES
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
 }
 
 /// The atlas's layer of the characters' tiles, drawn every frame.

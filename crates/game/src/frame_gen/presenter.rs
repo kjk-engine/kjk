@@ -10,7 +10,7 @@
 //! - optional `KJK_FG_DUMP_DIR` PNG capture for visual QA.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -19,10 +19,13 @@ use std::time::{Duration, Instant};
 use bevy::log::{info, warn};
 use bevy::math::{UVec2, Vec2};
 use bevy::render::view::window::frame_gen::{FrameGenPresentContext, WindowPresenter};
-use sp_fidelity_wgpu::presentation::pacing::{FramePacing, FramePacingTuning};
+use sp_fidelity_wgpu::presentation::pacing::FramePacingTuning;
 
 use super::compose::{ComposeUiInputs, FgComposeSnapshot, FgCompositor, FgDeferredNoise};
 use super::gate::FgFrameAction;
+use super::pacing::{HighResWaiter, TrimmedPacer, dwm_vblank_period};
+#[cfg(any(windows, target_os = "linux"))]
+use super::vk_present::{VkPresentEngine, VkPresentSync};
 use super::worker::{
     self, CameraBasis, ContextKey, ContextReply, DispatchReply, FgDispatch, Request,
 };
@@ -32,10 +35,85 @@ use super::{FgDebugFlags, FrameGenStatus, dump_dir, dump_skip, outgoing_reconstr
 const FG_TIMED_PASSES: u32 = 32;
 
 /// Number of in-flight presentation slots and offscreen HUD-less targets.
-/// Three slots allow the render thread to record frame N while frame N-1 runs
-/// on the GPU and frame N-2 completes its paced dual-frame present, avoiding
-/// render-thread stalls inside `retire_slot`.
-const PRESENT_SLOTS: usize = 3;
+/// Two slots keep at most one real frame queued ahead of presentation while
+/// allowing the render thread to record frame N as frame N-1 finishes its
+/// paced dual-frame present, bounding end-to-end input latency.
+const PRESENT_SLOTS: usize = 2;
+
+/// Vulkan timeline semaphore used by `fg_pacer` to wait for the GPU's
+/// `fg_cmd + compose` submission with `vkWaitSemaphores` instead of a 500 us
+/// `PollType::Poll` busy loop.
+#[cfg(any(windows, target_os = "linux"))]
+struct VkGpuTimeline {
+    /// Kept alive so `raw_device` remains valid until `Drop` destroys the semaphore.
+    _device: wgpu::Device,
+    raw_device: ash::Device,
+    semaphore: ash::vk::Semaphore,
+    next_value: AtomicU64,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl VkGpuTimeline {
+    fn new(device: &wgpu::Device) -> Option<Arc<Self>> {
+        // SAFETY: `raw_device` is kept alive by `_device` for the lifetime of `VkGpuTimeline`.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let raw_device = hal.raw_device().clone();
+        let mut kind = ash::vk::SemaphoreTypeCreateInfo::default()
+            .semaphore_type(ash::vk::SemaphoreType::TIMELINE)
+            .initial_value(0);
+        let info = ash::vk::SemaphoreCreateInfo::default().push_next(&mut kind);
+        // SAFETY: wgpu enables timeline semaphores whenever Vulkan supports them.
+        let semaphore = unsafe { raw_device.create_semaphore(&info, None) }.ok()?;
+        Some(Arc::new(Self {
+            _device: device.clone(),
+            raw_device,
+            semaphore,
+            next_value: AtomicU64::new(0),
+        }))
+    }
+
+    fn next_signal(&self) -> u64 {
+        self.next_value.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn wait(&self, target: u64, stop: &AtomicBool) -> Instant {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let semaphores = [self.semaphore];
+        let values = [target];
+        let info = ash::vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        let slice_ns = Duration::from_millis(50).as_nanos() as u64;
+        loop {
+            if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return Instant::now();
+            }
+            // SAFETY: `self.semaphore` belongs to `self.raw_device`.
+            match unsafe { self.raw_device.wait_semaphores(&info, slice_ns) } {
+                Ok(()) => return Instant::now(),
+                Err(ash::vk::Result::TIMEOUT) => continue,
+                Err(_) => return Instant::now(),
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for VkGpuTimeline {
+    fn drop(&mut self) {
+        // SAFETY: no active submissions wait on or signal this semaphore after `FgPresenterInner::drop`
+        // joins the pacer/presenter threads and waits for GPU idle.
+        unsafe {
+            self.raw_device.destroy_semaphore(self.semaphore, None);
+        }
+    }
+}
+
+enum GpuDoneWait {
+    #[cfg(any(windows, target_os = "linux"))]
+    VkTimeline(Arc<VkGpuTimeline>, u64),
+    Poll(Receiver<Instant>),
+}
 
 /// Per-frame GPU inputs captured in `Core3d` and consumed by [`FgPresenter::present`].
 pub(crate) struct PendingFgFrame {
@@ -64,6 +142,9 @@ struct Slot {
     interpolated: wgpu::Texture,
     composed: [wgpu::Texture; 2],
     pending: Option<Receiver<PresentOutcome>>,
+    /// Reverse timeline value signaled by `Q_pres` after it finished reading
+    /// this slot's composed textures (`0` when unused or single-queue).
+    done_val: u64,
 }
 
 struct PresentFrameOut {
@@ -76,7 +157,9 @@ struct PresentFrameOut {
 }
 
 struct PresentJob {
-    gpu_done: Receiver<Instant>,
+    gpu_done: GpuDoneWait,
+    #[cfg(any(windows, target_os = "linux"))]
+    ready_sem: Option<(ash::vk::Semaphore, u64)>,
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
     vsync: bool,
@@ -89,18 +172,7 @@ struct PresentJob {
 
 struct PresentOutcome {
     needs_reconfigure: bool,
-}
-
-struct PacedJob {
-    surface: Arc<wgpu::Surface<'static>>,
-    surface_copy_dst: bool,
-    vsync: bool,
-    frames: Vec<PresentFrameOut>,
-    interval: Duration,
-    reset: bool,
-    generated: bool,
-    tuning: FramePacingTuning,
-    done: Sender<PresentOutcome>,
+    done_val: u64,
 }
 
 /// Handle exposed to `RenderGraphSystems::Begin` (`render.rs`) so `"fsr_fg"`
@@ -141,6 +213,7 @@ struct InFlightDispatch {
 pub(crate) struct FgPresenter {
     status: FrameGenStatus,
     bridge: FgBridge,
+    owns_vk_swapchain: bool,
     inner: Arc<Mutex<FgPresenterInner>>,
 }
 
@@ -180,6 +253,17 @@ struct FgPresenterInner {
     slot_format: Option<wgpu::TextureFormat>,
     next_slot: usize,
     last_submission: Option<wgpu::SubmissionIndex>,
+    queue_submit_lock: Arc<Mutex<()>>,
+    /// 256-byte scratch buffer used by `pin_transfer_src` to guarantee
+    /// `wgpu-core` transitions `slot.composed[k]` to `TRANSFER_SRC_OPTIMAL`
+    /// before `Q_pres` reads it.
+    layout_pin_buf: wgpu::Buffer,
+    #[cfg(any(windows, target_os = "linux"))]
+    gpu_timeline: Option<Arc<VkGpuTimeline>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    vk_present: Option<Arc<Mutex<VkPresentEngine>>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    vk_sync: Option<Arc<VkPresentSync>>,
     pacer_tx: Option<SyncSender<PresentJob>>,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
@@ -207,9 +291,14 @@ impl FgPresenter {
             ui_snapshot,
             deferred_noise,
         );
+        #[cfg(any(windows, target_os = "linux"))]
+        let owns_vk_swapchain = inner.vk_present.is_some();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let owns_vk_swapchain = false;
         Self {
             status,
             bridge,
+            owns_vk_swapchain,
             inner: Arc::new(Mutex::new(inner)),
         }
     }
@@ -245,8 +334,24 @@ impl FgPresenterInner {
         let blit_compositor = FgCompositor::new(&device, pipeline_cache);
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (pacer_tx, pacer_rx) = mpsc::sync_channel::<PresentJob>(PRESENT_SLOTS);
-        let (present_tx, present_rx) = mpsc::sync_channel::<PacedJob>(PRESENT_SLOTS);
+        let queue_submit_lock = Arc::new(Mutex::new(()));
+        let layout_pin_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fg_layout_pin_scratch"),
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        #[cfg(any(windows, target_os = "linux"))]
+        let gpu_timeline = VkGpuTimeline::new(&device);
+        #[cfg(any(windows, target_os = "linux"))]
+        let (vk_present, vk_sync) = match VkPresentEngine::try_new(&device) {
+            Some((engine, sync)) => (Some(engine), Some(sync)),
+            None => (None, None),
+        };
+        // Rendezvous channel (capacity 0): eliminates an extra full real frame
+        // of presenter-side buffering while keeping GPU execution overlapped
+        // across our 2 presentation slots.
+        let (pacer_tx, present_rx) = mpsc::sync_channel::<PresentJob>(0);
 
         let pass_timer = if crate::pass_times::wanted()
             && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -259,23 +364,26 @@ impl FgPresenterInner {
             None
         };
 
-        let pacer_device = device.clone();
-        let pacer_stop = Arc::clone(&stop);
-        let pacer = thread::Builder::new()
-            .name("fg_pacer".into())
-            .spawn(move || pacer_loop(pacer_device, pacer_rx, present_tx, pacer_stop))
-            .ok();
-
         let pres_device = device;
         let pres_queue = queue;
         let pres_stop = Arc::clone(&stop);
         let pres_status = status.clone();
+        let pres_submit_lock = Arc::clone(&queue_submit_lock);
+        #[cfg(any(windows, target_os = "linux"))]
+        let pres_vk_engine = vk_present.clone();
+        #[cfg(any(windows, target_os = "linux"))]
+        let pres_vk_sync = vk_sync.clone();
         let presenter = thread::Builder::new()
             .name("fg_presenter".into())
             .spawn(move || {
                 presenter_loop(
                     pres_device,
                     pres_queue,
+                    pres_submit_lock,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    pres_vk_engine,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    pres_vk_sync,
                     blit_compositor,
                     present_rx,
                     pres_stop,
@@ -285,9 +393,6 @@ impl FgPresenterInner {
             .ok();
 
         let mut workers = Vec::new();
-        if let Some(h) = pacer {
-            workers.push(h);
-        }
         if let Some(h) = presenter {
             workers.push(h);
         }
@@ -320,6 +425,14 @@ impl FgPresenterInner {
             slot_format: None,
             next_slot: 0,
             last_submission: None,
+            queue_submit_lock,
+            layout_pin_buf,
+            #[cfg(any(windows, target_os = "linux"))]
+            gpu_timeline,
+            #[cfg(any(windows, target_os = "linux"))]
+            vk_present,
+            #[cfg(any(windows, target_os = "linux"))]
+            vk_sync,
             pacer_tx: Some(pacer_tx),
             stop,
             workers,
@@ -420,6 +533,7 @@ impl FgPresenterInner {
                     make_composed("fg_composed_real"),
                 ],
                 pending: None,
+                done_val: 0,
             })
             .collect();
         self.slot_size = size;
@@ -429,10 +543,14 @@ impl FgPresenterInner {
 
     fn retire_slot(&mut self, idx: usize) -> bool {
         let mut needs_reconfig = false;
-        if let Some(rx) = self.slots.get_mut(idx).and_then(|s| s.pending.take())
+        if let Some(slot) = self.slots.get_mut(idx)
+            && let Some(rx) = slot.pending.take()
             && let Ok(outcome) = rx.recv()
         {
             needs_reconfig |= outcome.needs_reconfigure;
+            if outcome.done_val > 0 {
+                slot.done_val = outcome.done_val;
+            }
         }
         needs_reconfig
     }
@@ -447,6 +565,9 @@ impl FgPresenterInner {
         match rx.try_recv() {
             Ok(outcome) => {
                 slot.pending = None;
+                if outcome.done_val > 0 {
+                    slot.done_val = outcome.done_val;
+                }
                 Some(outcome.needs_reconfigure)
             }
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -484,7 +605,104 @@ impl FgPresenterInner {
         ui: Option<&ComposeUiInputs>,
         noise: Option<(f32, u32)>,
     ) -> bool {
-        let mut needs_reconfig = self.wait_for_presents(ctx.device, ctx.queue);
+        // Retire any in-flight paced FG slots so `fg_presenter` is idle before
+        // we present directly, without draining the entire GPU on every
+        // bypassed frame (menus, fades, docked screens).
+        let needs_reconfig = self.retire_all_slots();
+        let latency_frame = crate::latency::render_frame();
+
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(vk_engine) = self.vk_present.clone() {
+            let display_size = UVec2::new(
+                ctx.surface_config.width.max(1),
+                ctx.surface_config.height.max(1),
+            );
+            self.ensure_slots(ctx.device, display_size, ctx.surface_config.format);
+            let mut encoder = ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("fg_direct_present_qpres"),
+                });
+            let pacing_idx = self.debug.pacing_lines.then(|| {
+                let idx = self.debug_pacing_index;
+                self.debug_pacing_index = (self.debug_pacing_index + 1) % 6;
+                idx
+            });
+            self.compositor.encode(
+                ctx.device,
+                ctx.queue,
+                &mut encoder,
+                source,
+                ui,
+                noise,
+                &self.slots[0].composed[1],
+                pacing_idx,
+            );
+            pin_transfer_src(
+                &mut encoder,
+                &self.slots[0].composed[1],
+                &self.layout_pin_buf,
+            );
+            let slot_done_wait = self.slots[0].done_val;
+            let (ready, ready_sem) = {
+                let _submit_guard = self
+                    .queue_submit_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let ready_sem = if let Some(hal_queue) =
+                    unsafe { ctx.queue.as_hal::<wgpu::hal::api::Vulkan>() }
+                {
+                    if slot_done_wait > 0
+                        && let Some(sync) = self.vk_sync.as_ref()
+                    {
+                        hal_queue.add_wait_semaphore(
+                            sync.done_timeline,
+                            Some(slot_done_wait),
+                            ash::vk::PipelineStageFlags::ALL_COMMANDS,
+                        );
+                    }
+                    self.gpu_timeline.as_ref().map(|tl| {
+                        let v = tl.next_signal();
+                        hal_queue.add_signal_semaphore(tl.semaphore, Some(v));
+                        (tl.semaphore, v)
+                    })
+                } else {
+                    None
+                };
+                crate::latency::set_next_submission_present_id(Some(
+                    crate::latency::present_id_for(latency_frame, false),
+                ));
+                let ready = ctx.queue.submit([encoder.finish()]);
+                crate::latency::set_next_submission_present_id(None);
+                (ready, ready_sem)
+            };
+            self.last_submission = Some(ready);
+            let done_val = self
+                .vk_sync
+                .as_ref()
+                .map_or(0, |sync| sync.next_done_value());
+            let (reconfig, signaled) = vk_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .present_frame(
+                    &self.slots[0].composed[1],
+                    display_size,
+                    ready_sem,
+                    done_val,
+                    latency_frame,
+                    false,
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    true,
+                    &self.stop,
+                    &self.status,
+                );
+            if signaled {
+                self.slots[0].done_val = done_val;
+            }
+            return needs_reconfig || reconfig;
+        }
+
         let surface_tex = match ctx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -519,12 +737,27 @@ impl FgPresenterInner {
             &surface_tex.texture,
             pacing_idx,
         );
-        self.last_submission = Some(ctx.queue.submit([encoder.finish()]));
-        let latency_frame = crate::latency::render_frame();
+        let ready = {
+            let _submit_guard = self
+                .queue_submit_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::latency::set_next_submission_present_id(Some(crate::latency::present_id_for(
+                latency_frame,
+                false,
+            )));
+            let ready = ctx.queue.submit([encoder.finish()]);
+            crate::latency::set_next_submission_present_id(None);
+            ready
+        };
+        self.last_submission = Some(ready);
+        crate::latency::set_next_surface_present_id(
+            &ctx.surface,
+            crate::latency::present_id_for(latency_frame, false),
+        );
         crate::latency::presenter_present_start(latency_frame, false);
         ctx.queue.present(surface_tex);
         crate::latency::presenter_present_end(latency_frame, false);
-        needs_reconfig |= false;
         needs_reconfig
     }
 }
@@ -538,6 +771,10 @@ impl WindowPresenter for FgPresenter {
         self.active()
     }
 
+    fn owns_swapchain(&self) -> bool {
+        self.active() && self.owns_vk_swapchain
+    }
+
     fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.inner
             .lock()
@@ -545,11 +782,16 @@ impl WindowPresenter for FgPresenter {
             .before_surface_reconfigure(device, queue);
     }
 
-    fn on_surface_configured(&mut self, config: &wgpu::SurfaceConfiguration) {
+    fn on_surface_configured(
+        &mut self,
+        _device: &wgpu::Device,
+        surface: &Arc<wgpu::Surface<'static>>,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_surface_configured(config);
+            .on_surface_configured(surface, config);
     }
 
     fn prepare_offscreen_target(
@@ -678,6 +920,13 @@ impl FgPresenterInner {
     fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.drain_in_flight();
         let _ = self.wait_for_presents(device, queue);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(vk_engine) = self.vk_present.as_ref() {
+            vk_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .destroy_swapchain();
+        }
         self.offscreen.clear();
         self.offscreen_size = UVec2::ZERO;
         self.offscreen_format = None;
@@ -692,12 +941,17 @@ impl FgPresenterInner {
             self.ready_key = None;
             self.status.set_ready(false);
             self.status.set_actively_generating(false);
+            self.status.set_vrr_active(None);
             self.status.clear_present_intervals();
             let _ = self.fg_requests.send(Request::Destroy);
         }
     }
 
-    fn on_surface_configured(&mut self, config: &wgpu::SurfaceConfiguration) {
+    fn on_surface_configured(
+        &mut self,
+        surface: &Arc<wgpu::Surface<'static>>,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
         self.need_reset = true;
         // Prewarm the optical flow + frame interpolation contexts only when FG
         // is actually attached (never when `display.frame_gen = "off"` or
@@ -708,6 +962,24 @@ impl FgPresenterInner {
             && config.width >= 2
             && config.height >= 2
         {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let vk_err = self.vk_present.as_ref().and_then(|vk_engine| {
+                    vk_engine
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .configure(surface, config)
+                        .err()
+                });
+                if let Some(err) = vk_err {
+                    warn!(
+                        "fsr_fg: Q_pres swapchain configure failed, falling back to wgpu swapchain: {err}"
+                    );
+                    self.vk_present = None;
+                }
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let _ = surface;
             let display_size = UVec2::new(config.width, config.height);
             let key = ContextKey {
                 max_render: display_size,
@@ -1069,11 +1341,73 @@ impl FgPresenterInner {
             timer.resolve(&mut compose_encoder, timer_slot, timed_used);
         }
 
-        let ready = ctx.queue.submit([fg_cmd, compose_encoder.finish()]);
-        let (gpu_done_tx, gpu_done_rx) = mpsc::channel();
-        ctx.queue.on_submitted_work_done(move || {
-            let _ = gpu_done_tx.send(Instant::now());
-        });
+        // Pin composed textures into `VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL` via
+        // a 1x1 `copy_texture_to_buffer` so `Q_pres` can read them directly
+        // without changing any layout tracked by `wgpu-core`.
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.vk_present.is_some() {
+            for f in &frames {
+                pin_transfer_src(&mut compose_encoder, &f.texture, &self.layout_pin_buf);
+            }
+        }
+
+        let latency_frame = crate::latency::render_frame();
+        let slot_done_wait = self.slots[slot_idx].done_val;
+        #[cfg(any(windows, target_os = "linux"))]
+        let mut ready_sem: Option<(ash::vk::Semaphore, u64)> = None;
+        let (ready, gpu_done) = {
+            let _submit_guard = self
+                .queue_submit_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(any(windows, target_os = "linux"))]
+            let timeline_wait =
+                if let Some(hal_queue) = unsafe { ctx.queue.as_hal::<wgpu::hal::api::Vulkan>() } {
+                    if slot_done_wait > 0
+                        && let Some(sync) = self.vk_sync.as_ref()
+                    {
+                        hal_queue.add_wait_semaphore(
+                            sync.done_timeline,
+                            Some(slot_done_wait),
+                            ash::vk::PipelineStageFlags::ALL_COMMANDS,
+                        );
+                    }
+                    self.gpu_timeline.as_ref().map(|timeline| {
+                        let value = timeline.next_signal();
+                        hal_queue.add_signal_semaphore(timeline.semaphore, Some(value));
+                        ready_sem = Some((timeline.semaphore, value));
+                        GpuDoneWait::VkTimeline(Arc::clone(timeline), value)
+                    })
+                } else {
+                    None
+                };
+            crate::latency::set_next_submission_present_id(Some(crate::latency::present_id_for(
+                latency_frame,
+                false,
+            )));
+            let ready = ctx.queue.submit([fg_cmd, compose_encoder.finish()]);
+            crate::latency::set_next_submission_present_id(None);
+            #[cfg(any(windows, target_os = "linux"))]
+            let gpu_done = match timeline_wait {
+                Some(wait) => wait,
+                None => {
+                    let (gpu_done_tx, gpu_done_rx) = mpsc::channel();
+                    ctx.queue.on_submitted_work_done(move || {
+                        let _ = gpu_done_tx.send(Instant::now());
+                    });
+                    GpuDoneWait::Poll(gpu_done_rx)
+                }
+            };
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let gpu_done = {
+                let (gpu_done_tx, gpu_done_rx) = mpsc::channel();
+                ctx.queue.on_submitted_work_done(move || {
+                    let _ = gpu_done_tx.send(Instant::now());
+                });
+                GpuDoneWait::Poll(gpu_done_rx)
+            };
+            (ready, gpu_done)
+        };
         let t3 = Instant::now();
         self.last_submission = Some(ready);
 
@@ -1113,7 +1447,9 @@ impl FgPresenterInner {
             wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed | wgpu::PresentMode::AutoVsync
         );
         let job = PresentJob {
-            gpu_done: gpu_done_rx,
+            gpu_done,
+            #[cfg(any(windows, target_os = "linux"))]
+            ready_sem,
             surface: ctx.surface,
             surface_copy_dst: ctx
                 .surface_config
@@ -1226,96 +1562,120 @@ impl Drop for TimerResolutionGuard {
     }
 }
 
-fn pacer_loop(
-    device: wgpu::Device,
-    rx: Receiver<PresentJob>,
-    tx: SyncSender<PacedJob>,
-    stop: Arc<AtomicBool>,
-) {
-    #[cfg(target_os = "windows")]
-    let _timer_guard = TimerResolutionGuard::acquire();
-    // 1 GHz synthetic counter matches Duration nanoseconds cleanly for AMD's
-    // 10-sample estimator.
-    let origin = Instant::now();
-    let mut pacing = FramePacing::new(1_000_000_000);
-    while let Ok(job) = rx.recv() {
-        if stop.load(Ordering::Acquire) {
-            let _ = job.done.send(PresentOutcome {
-                needs_reconfigure: false,
-            });
-            continue;
-        }
-        if !job.generated || job.reset {
-            pacing = FramePacing::new(1_000_000_000);
-        }
-        let completed_at = wait_gpu_done(&device, &job.gpu_done, &stop);
-        let completed_ns = (completed_at
-            .saturating_duration_since(origin)
-            .as_nanos()
-            .min((i64::MAX - 1) as u128) as i64)
-            + 1;
-        let interval_ns = if job.generated {
-            pacing.sample(completed_ns, job.reset, job.tuning).max(0) as u64
-        } else {
-            0
-        };
-        let paced = PacedJob {
-            surface: job.surface,
-            surface_copy_dst: job.surface_copy_dst,
-            vsync: job.vsync,
-            frames: job.frames,
-            interval: Duration::from_nanos(interval_ns),
-            reset: job.reset,
-            generated: job.generated,
-            tuning: job.tuning,
-            done: job.done,
-        };
-        if tx.send(paced).is_err() {
-            break;
-        }
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn presenter_loop(
     device: wgpu::Device,
     queue: wgpu::Queue,
+    queue_submit_lock: Arc<Mutex<()>>,
+    #[cfg(any(windows, target_os = "linux"))] vk_present: Option<Arc<Mutex<VkPresentEngine>>>,
+    #[cfg(any(windows, target_os = "linux"))] vk_sync: Option<Arc<VkPresentSync>>,
     mut blitter: FgCompositor,
-    rx: Receiver<PacedJob>,
+    rx: Receiver<PresentJob>,
     stop: Arc<AtomicBool>,
     status: FrameGenStatus,
 ) {
     #[cfg(target_os = "windows")]
     let _timer_guard = TimerResolutionGuard::acquire();
+    let mut pacing = TrimmedPacer::new();
+    let waiter = HighResWaiter::new();
     let mut last_present: Option<Instant> = None;
-    let mut vsync_saturated = false;
-    let mut saturated_streak: u8 = 0;
-    let mut free_streak: u8 = 0;
+    let mut vblank_period = dwm_vblank_period();
+    let mut vblank_checked_at = Instant::now();
     while let Ok(job) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             let _ = job.done.send(PresentOutcome {
                 needs_reconfigure: false,
+                done_val: 0,
             });
             continue;
         }
+        if !job.generated || job.reset {
+            pacing.reset();
+        }
+        let completed_at = match &job.gpu_done {
+            #[cfg(any(windows, target_os = "linux"))]
+            GpuDoneWait::VkTimeline(timeline, target) => timeline.wait(*target, &stop),
+            GpuDoneWait::Poll(gpu_done) => wait_gpu_done(&device, gpu_done, &stop),
+        };
+        let (interval, mean_real_period) = if job.generated {
+            pacing.sample(
+                completed_at,
+                job.reset,
+                f64::from(job.tuning.safety_margin_ms),
+                f64::from(job.tuning.variance_factor),
+            )
+        } else {
+            (Duration::ZERO, Duration::ZERO)
+        };
+
+        // Fast path: dedicated Vulkan present queue (`Q_pres`, Family 0 Index 1)
+        // owning the swapchain — completely independent of Queue 0's render graph.
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(engine_arc) = vk_present.as_ref() {
+            let mut engine = engine_arc
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut needs_reconfigure = false;
+            let mut signaled_done_val = 0u64;
+            let frame_count = job.frames.len();
+            for (idx, frame) in job.frames.into_iter().enumerate() {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let is_last = idx + 1 == frame_count;
+                let done_val = if is_last {
+                    vk_sync.as_ref().map_or(0, |s| s.next_done_value())
+                } else {
+                    0
+                };
+                let size = UVec2::new(frame.texture.width(), frame.texture.height());
+                let (reconfig, signaled) = engine.present_frame(
+                    &frame.texture,
+                    size,
+                    job.ready_sem,
+                    done_val,
+                    frame.latency_frame,
+                    frame.interpolated,
+                    interval,
+                    mean_real_period,
+                    job.reset && idx == 0,
+                    &stop,
+                    &status,
+                );
+                if signaled {
+                    signaled_done_val = done_val;
+                }
+                if reconfig {
+                    needs_reconfigure = true;
+                    break;
+                }
+            }
+            drop(engine);
+            let _ = job.done.send(PresentOutcome {
+                needs_reconfigure,
+                done_val: signaled_done_val,
+            });
+            continue;
+        }
+
+        // Single-queue fallback (DX12, Metal, single-queue Vulkan, or KJK_FG_MULTI_QUEUE=0).
         if job.reset || !job.generated {
             last_present = None;
-            vsync_saturated = false;
-            saturated_streak = 0;
-            free_streak = 0;
         }
-        if !job.vsync {
-            vsync_saturated = false;
-            saturated_streak = 0;
-            free_streak = 0;
+        if vblank_checked_at.elapsed() >= Duration::from_secs(2) {
+            vblank_period = dwm_vblank_period();
+            vblank_checked_at = Instant::now();
         }
+        let at_fixed_ceiling = job.vsync
+            && vblank_period.is_some_and(|vb| {
+                !mean_real_period.is_zero()
+                    && mean_real_period.as_secs_f64() <= vb.as_secs_f64() * 2.04
+            });
         let mut needs_reconfigure = false;
-        let mut pair_swapchain_wait = Duration::ZERO;
-        let mut presented_count = 0usize;
         for frame in job.frames {
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let acquire_start = Instant::now();
             let surface_tex = match job.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -1334,7 +1694,6 @@ fn presenter_loop(
                     continue;
                 }
             };
-            pair_swapchain_wait += acquire_start.elapsed();
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some(if frame.interpolated {
                     "fg_present_interp"
@@ -1364,64 +1723,60 @@ fn presenter_loop(
                     None,
                 );
             }
-            // Submit the swapchain copy BEFORE waiting for the pacing deadline
-            // (matching AMD's presentation loop) so the copy executes in
-            // parallel with the wait and both interpolated and real frames are
-            // evenly spaced from `last_present`. When VSync is already
-            // back-pressuring swapchain acquire/present at the monitor's
-            // refresh ceiling, skip the software sleep so presents never
-            // double-wait across VBlanks; below ceiling (including VRR
-            // G-Sync/FreeSync + VSync), keep `hybrid_wait_until` active.
-            queue.submit([encoder.finish()]);
-            if !(job.vsync && vsync_saturated)
-                && let Some(prev) = last_present
-                && !job.interval.is_zero()
+            let pid = crate::latency::present_id_for(frame.latency_frame, frame.interpolated);
             {
-                hybrid_wait_until(prev + job.interval, job.tuning, &stop);
+                let _submit_guard = queue_submit_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                crate::latency::set_next_submission_present_id(Some(pid));
+                queue.submit([encoder.finish()]);
+                crate::latency::set_next_submission_present_id(None);
+            }
+            if !at_fixed_ceiling
+                && let Some(prev) = last_present
+                && !interval.is_zero()
+            {
+                waiter.wait_until(prev + interval, &stop);
             }
             let now = Instant::now();
             if let Some(prev) = last_present {
                 status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             last_present = Some(now);
-            let present_start = Instant::now();
+            crate::latency::set_next_surface_present_id(&job.surface, pid);
             crate::latency::presenter_present_start(frame.latency_frame, frame.interpolated);
             queue.present(surface_tex);
             crate::latency::presenter_present_end(frame.latency_frame, frame.interpolated);
-            pair_swapchain_wait += present_start.elapsed();
-            presented_count += 1;
         }
-        if job.vsync && presented_count > 0 {
-            if pair_swapchain_wait >= Duration::from_millis(2) {
-                saturated_streak = saturated_streak.saturating_add(1);
-                free_streak = 0;
-                if saturated_streak >= 2 {
-                    vsync_saturated = true;
-                }
-            } else {
-                free_streak = free_streak.saturating_add(1);
-                saturated_streak = 0;
-                if free_streak >= 3 {
-                    vsync_saturated = false;
-                }
-            }
-        }
-        let _ = job.done.send(PresentOutcome { needs_reconfigure });
+        let _ = job.done.send(PresentOutcome {
+            needs_reconfigure,
+            done_val: 0,
+        });
     }
 }
 
-fn hybrid_wait_until(target: Instant, tuning: FramePacingTuning, stop: &AtomicBool) {
-    let spin_window = Duration::from_millis(u64::from(tuning.hybrid_spin_ms));
-    while let Some(remaining) = target.checked_duration_since(Instant::now()) {
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        if tuning.allow_hybrid_spin && remaining > spin_window {
-            thread::sleep((remaining - spin_window).min(Duration::from_millis(1)));
-        } else {
-            std::hint::spin_loop();
-        }
-    }
+#[cfg(any(windows, target_os = "linux"))]
+fn pin_transfer_src(
+    encoder: &mut wgpu::CommandEncoder,
+    tex: &wgpu::Texture,
+    scratch: &wgpu::Buffer,
+) {
+    encoder.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: scratch,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                rows_per_image: Some(1),
+            },
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn dump_texture_png(

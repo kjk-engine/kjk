@@ -511,6 +511,30 @@ pub struct Emitter {
 }
 
 impl Emitter {
+    /// Minimal emitter fixture carrying `texture` for cross-crate unit tests.
+    #[doc(hidden)]
+    pub fn test_emitter(texture: &str) -> Self {
+        Self {
+            node: "test".into(),
+            update: Update::Fountain,
+            facing: Facing::Camera,
+            blend: Blend::Normal,
+            texture: texture.into(),
+            chunk: None,
+            grid: [1, 1],
+            looping: true,
+            world: false,
+            inherit_velocity: false,
+            wind: false,
+            bounce: false,
+            random_frame: false,
+            p2p: None,
+            distort: false,
+            rest: BTreeMap::new(),
+            clips: BTreeMap::new(),
+        }
+    }
+
     /// Its birth rate and random birth rate at rest, and the most any of
     /// its clips keys its birth rate to (`None` where none keys it).
     pub fn birth_rates(&self) -> (f32, f32, Option<f32>) {

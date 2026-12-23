@@ -105,6 +105,7 @@ const PROBES: &[Probe] = &[
     ),
     ("scene_fights_same_by_rules", scene_fights_same_by_rules),
     ("talk_moves_leader", talk_moves_leader),
+    ("lead_handed_back_in_talk", lead_handed_back_in_talk),
     ("solo_click_holds", solo_click_holds),
     ("coop_private_free", coop_private_free),
     ("private_talk_kotor_blows", private_talk_kotor_blows),
@@ -441,6 +442,12 @@ void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", 
 talent TalentFeat(int nFeat);
 // 47
 void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
+// 48
+void SetGlobalFadeIn(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
+// 49
+int SetPartyLeader(int nNPC);
+// 50
+void ActionDoCommand(action aActionToDo);
 "#;
 
 /// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
@@ -762,6 +769,60 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         asm.op(call(27, 2)).op(Op::Retn);
         asm.build()
     };
+    // A call of `SetGlobalFadeOut` (42) or `SetGlobalFadeIn` (48), with
+    // black as the colour.
+    let fade = |routine, wait: f32, length: f32| {
+        [0.0, 0.0, 0.0, length, wait]
+            .into_iter()
+            .map(Const::Float)
+            .map(Op::Const)
+            .chain([call(routine, 5)])
+    };
+    // What K1's `k_ptar_candtlk` does when a companion leads the party to
+    // Canderous in the Taris cantina. It blacks the screen out at once and
+    // hands the lead back with `SetPartyLeader(NPC_PLAYER)`. With
+    // `talker_lifts`, it then has the talker queue
+    // `ActionDoCommand(SetGlobalFadeIn(0.5, 2.0))` and
+    // `ActionStartConversation(GetFirstPC(), dialog, FALSE, 0, TRUE)`.
+    // Without it, nothing is left that would lift the fade. The players'
+    // saves of issue 1210 were in that state.
+    let hand_back = |talker_lifts: bool| {
+        let mut asm = script_ncs::probes::Asm::default();
+        for op in fade(42, 0.0, 0.0) {
+            asm.op(op);
+        }
+        asm.op(Op::Const(Const::Int(-1))).op(call(49, 1));
+        if talker_lifts {
+            asm.op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "assign_fade")
+                .op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "do_fade");
+            for op in fade(48, 0.5, 2.0) {
+                asm.op(op);
+            }
+            asm.op(Op::Retn)
+                .label("do_fade")
+                .op(call(50, 1))
+                .op(Op::Retn)
+                .label("assign_fade");
+            for op in tagged("talker") {
+                asm.op(op);
+            }
+            asm.op(call(27, 2))
+                .op(Op::StoreState { bp: 0, sp: 0 })
+                .to(Op::Jmp, "assign_talk");
+            for op in converse_to(&first_main_character, 0, 1) {
+                asm.op(op);
+            }
+            asm.op(Op::Retn).label("assign_talk");
+            for op in tagged("talker") {
+                asm.op(op);
+            }
+            asm.op(call(27, 2));
+        }
+        asm.op(Op::Retn);
+        asm.build()
+    };
     let dialogues: BTreeMap<String, Dlg> = [(dialog.to_string(), talk)].into();
     // K1's `creaturespeed.2da` rows `PLAYER` and `DEFAULT`.
     let rates = crate::script::MoveRates {
@@ -950,16 +1011,11 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_pause_spar", pause_spar),
             (
                 "probe_fade_out",
-                program(
-                    &[0.0, 0.0, 0.0, 0.2, 0.0]
-                        .into_iter()
-                        .map(Const::Float)
-                        .map(Op::Const)
-                        .chain([call(42, 5)])
-                        .collect::<Vec<_>>(),
-                ),
+                program(&fade(42, 0.0, 0.2).collect::<Vec<_>>()),
             ),
             ("probe_clear", program(&[call(21, 0)])),
+            ("probe_hand_back", hand_back(true)),
+            ("probe_hand_back_dark", hand_back(false)),
             (
                 GENERIC_AI,
                 program(
@@ -1592,8 +1648,8 @@ impl Ground {
         }
     }
 
-    /// Seat `seat`'s body clicks the talker (a player's own conversation).
-    fn click_talker(&mut self, seat: u8) -> Result<(), String> {
+    /// Seat `seat`'s body clicks the talker, for one step.
+    fn use_talker(&mut self, seat: u8) {
         let mut input = TickInput::default();
         let verb = Verb::Talk;
         input.act(
@@ -1604,6 +1660,11 @@ impl Ground {
             },
         );
         self.step_with(input);
+    }
+
+    /// Seat `seat`'s body clicks the talker (a player's own conversation).
+    fn click_talker(&mut self, seat: u8) -> Result<(), String> {
+        self.use_talker(seat);
         let body = ObjectId(self.body(seat)?.0);
         match self.last.talk.holding(body) {
             Some(_) => Ok(()),
@@ -4249,6 +4310,54 @@ fn talk_moves_leader() -> Found {
         found.iter().all(|&(.., left)| left <= range + 0.05),
         format!(
             "(seats, a companion leads, held, m left of the place, {range} m at most) {found:?}"
+        ),
+    )
+}
+
+/// A companion leads, and the player clicks the talker. The talker's first
+/// line runs a script that does what K1's `k_ptar_candtlk` does for
+/// Canderous in the Taris cantina (issue 1210). The script blacks the
+/// screen out and hands the lead back to the player's own character.
+/// `probe_hand_back` then has the talker fade the screen back in and start
+/// its conversation with that character. `probe_hand_back_dark` leaves
+/// nothing that would lift the fade, as in the players' saves. With either
+/// script, four seconds later the player's own character stands in the
+/// conversation and the screen is clear.
+fn lead_handed_back_in_talk() -> Found {
+    let mut found = Vec::new();
+    for script in ["probe_hand_back", "probe_hand_back_dark"] {
+        let talk = crate::script::dialogue_probes::talking(2, script);
+        let mut ground = Ground::staged(
+            1,
+            Stage {
+                talk,
+                ..Stage::default()
+            },
+        )?;
+        let host = ground.body(0)?;
+        let buddy = ground.befriend(BUDDY)?;
+        ground.put(host, [-7.0, -3.0]);
+        ground.put(buddy, WALK_FROM);
+        ground.lead(buddy);
+        ground.place(TALKER, [-1.0, -5.0])?;
+        ground.use_talker(0);
+        let listener = |ground: &Ground| {
+            let talks = &ground.last.talk.conversations;
+            talks.first().map(|c| c.listener.0)
+        };
+        let clicked = listener(&ground);
+        ground.idle(4000);
+        let body = ground.body(0)?;
+        let held = ground.last.talk.holding(ObjectId(body.0)).is_some();
+        let covered = (ground.last.fade).map_or(0.0, |fade| fade.alpha(ground.last.time_ms));
+        let good = body == host && held && covered == 0.0;
+        found.push((script, good, clicked, listener(&ground), covered));
+    }
+    check(
+        found.iter().all(|&(_, good, ..)| good),
+        format!(
+            "(script, the player's own character talks on a clear screen, the listener at \
+             the click, the listener 4 s later, how far the screen is covered) {found:?}"
         ),
     )
 }

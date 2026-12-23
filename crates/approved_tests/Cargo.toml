@@ -42,6 +42,8 @@ commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
+odyssey_mdl.workspace = true
+image.workspace = true
 glam.workspace = true
 level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
@@ -101,8 +103,6 @@ game_render = { workspace = true, optional = true }
 # own wgpu does.
 wgpu = { version = "30", default-features = false, features = ["wgsl"], optional = true }
 game_effects = { workspace = true, optional = true }
-# Writes the small pictures that `built_materials` reads.
-image = { workspace = true, optional = true }
 # The grass, a rendering system in a crate of its own (`grass_in_scenes`).
 game_grass = { path = "../game_grass", optional = true }
 game_action_hud = { workspace = true, optional = true }
@@ -115,7 +115,6 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 [features]
 rig = [
     "dep:bevy",
-    "dep:image",
     "dep:kjk",
     "dep:game",
     "dep:game_grass",
@@ -152,6 +151,18 @@ required-features = ["script-mods"]
 # a dismemberment cut.
 [[test]]
 name = "rig"
+required-features = ["rig"]
+
+# Client-only model facial settings (`game::model_file`) and opt-in speech
+# coarticulation (`game::speech`), run with `--features rig`.
+[[test]]
+name = "model_files"
+required-features = ["rig"]
+
+# Live asset hot-reload caches, VFS mod remounting, atomic `.mdl`/`.mdx`
+# ordering, and headless Character Preview Mode verification (`--features rig`).
+[[test]]
+name = "character_hot_reload"
 required-features = ["rig"]
 
 # The save editor's window for importing saves of the original games: only

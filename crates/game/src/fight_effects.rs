@@ -94,6 +94,115 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Procedural stand-in setup used when Jedi Academy assets are not loaded:
+    /// provides wall-drag sparks (`sparks/spark_nosnd`), wall scorch/glow marks,
+    /// and body burn/ember textures alongside the caller's flare and grenade glow.
+    pub fn stand_in(
+        mut textures: BTreeMap<String, TextureIr>,
+        mut blends: BTreeMap<String, EffectBlend>,
+    ) -> Setup {
+        use crate::weapons::{procedural_rgba8, smoothstep};
+        use asset_odyssey::texture::Blending;
+
+        const WALL_SPARKS_EFX: &[u8] = br#"
+repeatDelay 105
+Line
+{
+	count 2 4
+	life 110
+	cullrange 1000
+	origin2 6 -10 -10 12 10 10
+	alpha { start 0.35 1.0 end 0 flags linear }
+	size { start 0.25 0.5 }
+	shaders [ gfx/misc/spark ]
+}
+Tail
+{
+	count 1 2
+	life 650 900
+	cullrange 1000
+	intensity 0.3 0.5
+	velocity 120 -80 -80 250 80 80
+	gravity -360 -450
+	size { start 0.3 0.45 }
+	length { start 4 10 end 0.1 1 flags linear }
+	shaders [ gfx/misc/spark ]
+}
+"#;
+        let mut named = BTreeMap::new();
+        if let Ok(group) = fmt_ja::efx::parse(WALL_SPARKS_EFX) {
+            named.insert("sparks/spark_nosnd", fx::effect(&group));
+        }
+
+        let mut add_tex = |name: &str, blend: EffectBlend, tex: TextureIr| {
+            let key = name.to_ascii_lowercase();
+            textures.entry(key.clone()).or_insert(tex);
+            blends.entry(key).or_insert(blend);
+        };
+
+        let spark = procedural_rgba8(64, 64, Blending::Additive, |u, v| {
+            let dx = 2.0 * u - 1.0;
+            let dy = 2.0 * v - 1.0;
+            let across = (-9.0 * dx * dx).exp();
+            let along = (-3.0 * dy * dy).exp() * smoothstep(1.0, 0.8, dy.abs());
+            let s = (across * along).min(1.0);
+            [s, s * 0.82, s * 0.42, 1.0]
+        });
+        add_tex("gfx/misc/spark", EffectBlend::Add, spark);
+
+        let scorch_dot = procedural_rgba8(64, 64, Blending::Default, |u, v| {
+            let dx = 2.0 * u - 1.0;
+            let dy = 2.0 * v - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let a = (-4.5 * r * r).exp() * smoothstep(1.0, 0.72, r) * 0.85;
+            [0.03, 0.025, 0.02, a]
+        });
+        let ember_dot = procedural_rgba8(64, 64, Blending::Additive, |u, v| {
+            let dx = 2.0 * u - 1.0;
+            let dy = 2.0 * v - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let s = (-5.0 * r * r).exp() * smoothstep(1.0, 0.75, r);
+            [s, s * 0.38, s * 0.06, 1.0]
+        });
+        let scorch_band = procedural_rgba8(64, 64, Blending::Default, |u, v| {
+            let dx = (2.0 * u - 1.0).abs();
+            let dy = (2.0 * v - 1.0).abs();
+            let a = (-7.0 * dy * dy).exp()
+                * smoothstep(1.0, 0.78, dy)
+                * smoothstep(1.0, 0.82, dx)
+                * 0.82;
+            [0.03, 0.025, 0.02, a]
+        });
+        let ember_band = procedural_rgba8(64, 64, Blending::Additive, |u, v| {
+            let dx = (2.0 * u - 1.0).abs();
+            let dy = (2.0 * v - 1.0).abs();
+            let s = (-8.5 * dy * dy).exp() * smoothstep(1.0, 0.78, dy) * smoothstep(1.0, 0.82, dx);
+            [s, s * 0.36, s * 0.05, 1.0]
+        });
+        let flash = procedural_rgba8(64, 64, Blending::Additive, |u, v| {
+            let dx = 2.0 * u - 1.0;
+            let dy = 2.0 * v - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let s = (-4.0 * r * r).exp() * smoothstep(1.0, 0.8, r);
+            [s, s * 0.94, s * 0.84, 1.0]
+        });
+
+        add_tex(wall_marks::BURN, EffectBlend::Alpha, scorch_dot.clone());
+        add_tex(wall_marks::GLOW, EffectBlend::Add, ember_dot.clone());
+        add_tex(body_marks::BURN, EffectBlend::Alpha, scorch_band);
+        add_tex(body_marks::GLOW, EffectBlend::Add, ember_band);
+        add_tex(body_marks::BOLT_BURN, EffectBlend::Alpha, scorch_dot);
+        add_tex(body_marks::BOLT_EMBERS, EffectBlend::Add, ember_dot);
+        add_tex(body_marks::BOLT_FLASH, EffectBlend::Add, flash);
+
+        Setup {
+            named,
+            runners: BTreeMap::new(),
+            textures,
+            blends,
+        }
+    }
+
     /// Merges another loaded effect set (such as mod ambient effects) into this one.
     pub fn extend(&mut self, other: Setup) {
         self.named.extend(other.named);

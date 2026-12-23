@@ -4,7 +4,8 @@
 //! chain, so a woman's are the female ones) laid over the JA pose that
 //! drives it everywhere else.
 //!
-//! - **When:** alive, its weapons away (`weapons::armed`), no script's
+//! - **When:** alive, its weapons away (`weapons::armed`) or its lightsaber
+//!   hilt in hand with no blade lit (`weapons::unlit_hilt`), no script's
 //!   animation playing, and its legs in JA's plain standing (its idle
 //!   too), walking or running, forwards or sideways (`BOTH_STAND1`,
 //!   `BOTH_STAND1IDLE1`, `BOTH_WALK1`, `BOTH_RUN1`) with the torso going

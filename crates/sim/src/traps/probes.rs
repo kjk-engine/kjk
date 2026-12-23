@@ -137,7 +137,52 @@ fn best_kits() -> Vec<(&'static str, Result<String, String>)> {
                 format!("{deadly_over_strong:?} {tie:?} {every:?}"),
             ),
         ),
+        ("chosen_kit", chosen_kits(&tsl)),
     ]
+}
+
+/// A case of `chosen_kit`: its name, the rows of the kits the party
+/// carries, the layer's reach, the row picked, and the row laid.
+type Chosen = (
+    &'static str,
+    &'static [u8],
+    Option<i16>,
+    Option<u8>,
+    Option<u8>,
+);
+
+/// The kit a lay sets once the player may pick one (#1184). A picked kit
+/// the party carries is laid, even one the layer cannot set, as both
+/// games' mine menu allows. With no pick, a pick the party carries no kit
+/// of, or a picked row that is not a kit, the lay sets the best kit, as
+/// before. Rows 0, 15 and 16 of the TSL-shaped table are set against 11, 16
+/// and 26, so a layer that reaches 20 sets row 15 when it picks nothing.
+fn chosen_kits(tsl: &[TrapRow]) -> Result<String, String> {
+    let cases: [Chosen; 6] = [
+        ("no pick", &[0, 15, 16], ALL, None, Some(16)),
+        ("a carried kit", &[0, 15, 16], ALL, Some(0), Some(0)),
+        (
+            "a kit the layer cannot set",
+            &[0, 15, 16],
+            Some(20),
+            Some(16),
+            Some(16),
+        ),
+        ("a kit not carried", &[0, 15], ALL, Some(16), Some(15)),
+        ("a row that is not a kit", &[12, 0], ALL, Some(12), Some(0)),
+        ("no kit carried", &[], ALL, Some(0), None),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|&(name, rows, reach, picked, want)| {
+            let laid = super::chosen_kit(tsl, rows.iter().copied(), reach, picked);
+            (laid != want).then(|| format!("{name}: laid {laid:?}"))
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        format!("{} cases, wrong {wrong:?}", cases.len()),
+    )
 }
 
 /// KOTOR's numbers at fixed rolls (the spec's appendix).

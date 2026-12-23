@@ -97,13 +97,9 @@ fn getups_start_lying() -> Result<String, String> {
 
 /// A body model, its scripted clips, the index of its node `node` and its
 /// rest pose, from `resolver`.
-fn body(
-    resolver: &vfs::resolver::Resolver,
-    game: vfs::Game,
-    (model, node): (&str, &str),
-) -> Result<Body, String> {
+fn body(resolver: &vfs::resolver::Resolver, (model, node): (&str, &str)) -> Result<Body, String> {
     let ir = viewer::model(resolver, model)?.ok_or(format!("{model}: no model"))?;
-    let clips = viewer::scripted_clips(&mut BTreeMap::new(), resolver, (game, false), &ir)?;
+    let clips = viewer::scripted_clips(&mut BTreeMap::new(), resolver, false, &ir)?;
     let node = (ir.nodes.iter())
         .position(|n| n.name.eq_ignore_ascii_case(node))
         .ok_or(format!("{model}: no {node}"))?;
@@ -144,7 +140,7 @@ fn lying_clip_ends() -> Result<String, String> {
         return Ok(not_installed(vfs::Game::Kotor1));
     };
     let resolver = crate::k1_open(&index, None)?;
-    let body = body(&resolver, vfs::Game::Kotor1, (BODY, ROOT_DUMMY))?;
+    let body = body(&resolver, (BODY, ROOT_DUMMY))?;
     let scene = |from, ms| {
         let tilt = |world: &World, nodes: &[Entity]| leans(&body, world, nodes);
         played(&body, (DEAD, 360_000, 100), from, ms, tilt)
@@ -185,7 +181,7 @@ fn hood_stays_off() -> Result<String, String> {
         vfs::resolver::TextureQuality::High,
     )
     .map_err(|e| format!("{e:?}"))?;
-    let body = body(&resolver, vfs::Game::Kotor2, (ROBE, HOOD))?;
+    let body = body(&resolver, (ROBE, HOOD))?;
     let thrown = |from| {
         let turn = |world: &World, nodes: &[Entity]| {
             world.get::<Transform>(nodes[body.node]).map_or(0.0, |t| {

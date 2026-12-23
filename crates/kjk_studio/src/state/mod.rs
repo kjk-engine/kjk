@@ -305,7 +305,7 @@ pub struct EditorState {
     /// Unified command bus shared by GUI, `--cmds`, and agent link.
     pub bus: studio_core::bus::CommandBus,
     pub(crate) drawn: Drawn,
-    built: u64,
+    pub(crate) built: u64,
     /// The editor's count of changes after the last edit that only moved
     /// or turned things the drawing follows (`follows`), when every change
     /// since the scene was drawn was such an edit. The scene is then not
@@ -547,7 +547,8 @@ pub struct EditorState {
     /// The install's templates read so far (`template_gff`), by name and
     /// type; `None` for one that does not read. The install does not change
     /// while the editor is open, so each is read and parsed once.
-    install_templates: std::sync::Mutex<BTreeMap<(String, ResType), Option<fmt_odyssey::gff::Gff>>>,
+    pub(crate) install_templates:
+        std::sync::Mutex<BTreeMap<(String, ResType), Option<fmt_odyssey::gff::Gff>>>,
     /// What the game's other levels have that this one does not, looked
     /// for when it is first asked for.
     elsewhere: std::sync::OnceLock<crate::elsewhere::Elsewhere>,
@@ -577,6 +578,26 @@ pub struct EditorState {
     /// The kept bake's facts as last found (`bake_facts`): when, for which
     /// count of changes, its folder, and whether it is stale.
     bake_seen: std::sync::Mutex<Option<BakeSeen>>,
+    /// Monotonically incremented every time live asset hot-reload completes.
+    pub(crate) reload_generation: u64,
+    /// Elapsed wall-clock time (ms) of the most recent asset hot-reload.
+    pub(crate) last_reload_ms: f64,
+    /// Tier used by the most recent hot-reload (`tier0_toml`, `tier1_texture`,
+    /// `tier2_character`, `tier3_full_stage`, or `level_redraw`).
+    pub(crate) last_reload_tier: String,
+    /// Error message from the most recent failed hot-reload (previous scene is
+    /// retained intact until fixed).
+    pub(crate) reload_error: Option<String>,
+    /// Set by `reload` agent command or `F5` key to trigger an immediate reload.
+    pub(crate) manual_reload_requested: bool,
+    /// Forces a level-mode `redraw` on the next settle tick after mod remount.
+    pub(crate) force_redraw: bool,
+    /// Character Preview Mode commands queued by the GUI panel or agent link,
+    /// drained in `Update` before `tick_hot_reload` and `picture::hand_over`.
+    pub(crate) pending_char_commands: Vec<Vec<String>>,
+    /// True when running in Character Preview Mode (`kjk-studio character`) so
+    /// level-editor `redraw` does not clobber the character stage.
+    pub(crate) character_mode: bool,
 }
 
 /// What `bake_facts` keeps: when it looked, the editor's count of changes
@@ -584,6 +605,139 @@ pub struct EditorState {
 type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
 
 impl EditorState {
+    /// Builds an `EditorState` for Character Preview Mode (`kjk-studio character`)
+    /// without opening or creating a level project folder on disk.
+    pub(crate) fn new_character(
+        setup: EditSetup,
+        viewer: bool,
+        light_view: kjk_game::light_mode::Mode,
+    ) -> EditorState {
+        let project = setup.project.clone();
+        let editor = Editor::new(project);
+        let built = editor.changes();
+        EditorState {
+            setup,
+            editor,
+            bus: studio_core::bus::CommandBus::default(),
+            drawn: Drawn::default(),
+            built,
+            followed: u64::MAX,
+            quiet: SETTLE_FRAMES,
+            resting: false,
+            memory_mb: (0, 0),
+            prop_models: BTreeMap::new(),
+            lamp_library: Default::default(),
+            creature_talks: BTreeMap::new(),
+            made_rooms: BTreeMap::new(),
+            collision: None,
+            show_collision: false,
+            shown_collision: false,
+            viewer,
+            shown_viewer: viewer,
+            viewer_since: viewer.then(std::time::Instant::now),
+            show_nav: false,
+            shown_nav: false,
+            clay: false,
+            pose: None,
+            anim_asked: None,
+            draw_failed: None,
+            area_data: None,
+            reload_asked: false,
+            flora_asked: false,
+            watch: false,
+            watched: 0,
+            area_change: None,
+            redos_asked: Vec::new(),
+            redos: (serde_json::Value::Null, std::collections::BTreeMap::new()),
+            flora_view: kjk_game::grass_load::FloraView::Plants,
+            ground_view: kjk_game::ground::GroundView::Off,
+            hanging_view: kjk_game::hanging::HangingView::Off,
+            light_view,
+            bake: None,
+            show_lights: false,
+            play_lighting: crate::play_lighting::load(),
+            kind_originals: BTreeMap::new(),
+            bake_entry: studio_core::levels::BakeEntry::default(),
+            levels_original: BTreeMap::new(),
+            room_measures: None,
+            show_levels: false,
+            show_sky: false,
+            show_far_haze: false,
+            far_haze: None,
+            show_heat: false,
+            show_eyes: false,
+            look_draft: None,
+            sky_draft: None,
+            sky_lanes: Default::default(),
+            suns_now: Default::default(),
+            script_errors: BTreeMap::new(),
+            bake_misfit: None,
+            script_round: 0,
+            drafts: BTreeMap::new(),
+            project_scripts: std::collections::BTreeSet::new(),
+            script_try: None,
+            tried: None,
+            module_facts: BTreeMap::new(),
+            bake_job: None,
+            bake_request: None,
+            drawn_exact: false,
+            bake_from: None,
+            bake_renew: false,
+            shown_lights: (light_view, None, false),
+            nav_facts: None,
+            dragging: false,
+            pending_pick: None,
+            pending_match: None,
+            kotor_models: None,
+            pending_pick_adds: false,
+            copied: None,
+            pending_commands: Vec::new(),
+            pending_ui: Vec::new(),
+            messages: Vec::new(),
+            audit: Vec::new(),
+            recovery: None,
+            from_link: false,
+            autosave: Default::default(),
+            rules_unsaved: false,
+            tables: Default::default(),
+            install_are: Default::default(),
+            recovery_said: Default::default(),
+            active_source: studio_core::bus::CommandSource::Window,
+            opened: std::time::Instant::now(),
+            hidden: Vec::new(),
+            refusal: None,
+            shipped_lights: (Vec::new(), Vec::new()),
+            pictures_asked: Vec::new(),
+            panels: Default::default(),
+            quit_after_picture: None,
+            pictures: Vec::new(),
+            pictures_finished: 0,
+            answer: None,
+            refused: None,
+            listening: Default::default(),
+            install_templates: Default::default(),
+            elsewhere: Default::default(),
+            links: Default::default(),
+            names: Default::default(),
+            keys: crate::keys::Keys::standard(),
+            audit_job: None,
+            distance: crate::distance::Distance::default(),
+            redraws: 0,
+            released: None,
+            talks_stale: false,
+            timings: Timings::default(),
+            bake_seen: Default::default(),
+            reload_generation: 0,
+            last_reload_ms: 0.0,
+            last_reload_tier: "initial".into(),
+            reload_error: None,
+            manual_reload_requested: false,
+            force_redraw: false,
+            pending_char_commands: Vec::new(),
+            character_mode: true,
+        }
+    }
+
     /// The state `setup` starts from, with its scene drawn.
     pub fn new(setup: EditSetup) -> Result<(EditorState, LoadedScene), String> {
         Self::new_viewing(setup, false)
@@ -754,6 +908,14 @@ impl EditorState {
             talks_stale: false,
             timings: Timings::default(),
             bake_seen: Default::default(),
+            reload_generation: 0,
+            last_reload_ms: 0.0,
+            last_reload_tier: "initial".into(),
+            reload_error: None,
+            manual_reload_requested: false,
+            force_redraw: false,
+            pending_char_commands: Vec::new(),
+            character_mode: false,
         };
         let game = state.editor.project.game.clone();
         for kind in state.editor.project.kinds.clone() {

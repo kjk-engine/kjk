@@ -160,6 +160,11 @@ impl Compiled {
         self.0.quiet.load(Ordering::Relaxed)
     }
 
+    /// Whether a warm-up is under way.
+    pub fn warming(&self) -> bool {
+        self.0.stage.load(Ordering::Relaxed) == WARMING
+    }
+
     /// Notes that a warm-up is under way.
     pub fn note_warming(&self) {
         self.0.stage.store(WARMING, Ordering::Relaxed);

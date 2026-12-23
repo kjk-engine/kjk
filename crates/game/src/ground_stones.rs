@@ -241,6 +241,7 @@ pub fn build(placed: &Placed, folder: &Path) -> Result<GroundStones, String> {
         }
     }
     let model = ModelIr {
+        id: 0,
         name: "kjk_ground_pieces".into(),
         supermodel: None,
         nodes: vec![NodeIr {

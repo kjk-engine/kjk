@@ -8,10 +8,14 @@
 //! library so that a change in a crate below it compiles the small program
 //! again, not all of Studio.
 
+// `live.json` (`agent`) is one long `json!`.
+#![recursion_limit = "256"]
+
 mod agent;
 mod agent_ws;
 mod assets;
 mod bake;
+mod character;
 mod child;
 mod choose;
 mod conversations;
@@ -49,6 +53,7 @@ mod theme;
 mod thumbs;
 mod ui;
 mod viewport;
+mod watch;
 mod workspace;
 
 use std::collections::BTreeMap;
@@ -123,6 +128,58 @@ struct Cli {
     /// degrees, as the agent link's `camera` command takes them.
     #[arg(long, num_args = 5, allow_negative_numbers = true, value_names = ["X", "Y", "Z", "YAW", "PITCH"])]
     camera: Option<Vec<f32>>,
+    /// Watch mounted mod folder(s) for live asset hot-reload (`.mdl`/`.mdx`,
+    /// `.tpc`/`.tga`/`.txi`, `models/*.toml`, `.2da`).
+    #[arg(long)]
+    watch: bool,
+    /// Loose mod folder(s) to mount ephemerally in `kjk-studio character` mode.
+    #[arg(long = "mod", value_name = "DIR")]
+    mod_folders: Vec<PathBuf>,
+    /// Profile `.toml` to mount in `kjk-studio character` mode.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// Canonical base mannequin preset (`female` or `male`; legacy `k1_*`/`tsl_*` aliases accepted).
+    #[arg(long)]
+    mannequin: Option<String>,
+    /// `appearance.2da` row number for `kjk-studio character`.
+    #[arg(long)]
+    appearance: Option<u32>,
+    /// Direct body `.mdl` resref override.
+    #[arg(long)]
+    body: Option<String>,
+    /// Direct body texture resref override.
+    #[arg(long)]
+    body_tex: Option<String>,
+    /// Head override (`heads.2da` row number or direct `.mdl` resref).
+    #[arg(long)]
+    head: Option<String>,
+    /// Direct head texture resref override.
+    #[arg(long)]
+    head_tex: Option<String>,
+    /// Armor/robe override (`.uti` resref or direct body `.mdl` resref).
+    #[arg(long)]
+    armor: Option<String>,
+    /// Headgear override (`gogglehook`, `.uti` or `.mdl` resref).
+    #[arg(long)]
+    headgear: Option<String>,
+    /// Right-hand weapon (`rhand`, `.uti` or `.mdl` resref).
+    #[arg(long)]
+    rhand: Option<String>,
+    /// Left-hand weapon (`lhand`, `.uti` or `.mdl` resref).
+    #[arg(long)]
+    lhand: Option<String>,
+    /// Stage for `kjk-studio character`: `neutral` (default) or a module name.
+    #[arg(long, default_value = "neutral")]
+    stage: String,
+    /// Placement `X,Y,Z` or `X,Y,Z,YAW` (metres, degrees) for `kjk-studio character`.
+    #[arg(long, allow_hyphen_values = true)]
+    at: Option<String>,
+    /// Initial animation clip name (e.g. `pause1`, `walk`, `tlknorm`, `rest`).
+    #[arg(long)]
+    clip: Option<String>,
+    /// Lighting mode (`enhanced`, `classic`, or `baked`).
+    #[arg(long)]
+    lighting: Option<String>,
 }
 
 pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -217,6 +274,15 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
     let cli = Cli::parse();
+
+    // `kjk-studio character <k1|tsl> [...]` — Character Preview & Hot-Reload Mode.
+    if cli
+        .game
+        .as_deref()
+        .is_some_and(|g| g.eq_ignore_ascii_case("character"))
+    {
+        return run_character(&cli);
+    }
 
     // `kjk-studio import <folder> [--out <dest>] [--id <mod-id>]` (decision D10).
     if cli
@@ -318,6 +384,21 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         pitch: numbers[4],
         fov: None,
     });
+    let watch_enabled = cli.watch;
+    let watch_dirs = if watch_enabled {
+        setup
+            .install
+            .as_ref()
+            .map(|inst| {
+                inst.mod_folder_paths()
+                    .into_iter()
+                    .map(|(_, p)| p)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| vec![setup.project.folder.clone()])
+    } else {
+        Vec::new()
+    };
     let headless = cli.headless;
     run_game(runtime::RunOptions {
         commands,
@@ -355,6 +436,9 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             // scene again (`game_render::bake_swap`).
             app.insert_resource(game_render::spawn::KeepBakeLitMeshes);
             ui::install(app, state, headless);
+            if watch_enabled {
+                app.insert_resource(watch::AssetWatcher::start(watch_dirs, true));
+            }
             if let Some(pose) = camera {
                 app.add_systems(
                     bevy::app::Startup,
@@ -367,6 +451,259 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         asks_before_closing: true,
         sound: true,
         tool_window: Some(STUDIO_WINDOW),
+        profile: None,
+        bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
+    })
+}
+
+fn parse_at_arg(raw: &str) -> Result<([f32; 3], f32), String> {
+    let parts: Vec<f32> = raw
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("--at {raw:?}: expected X,Y,Z or X,Y,Z,YAW"))?;
+    if !parts.iter().all(|n| n.is_finite()) {
+        return Err("--at takes finite numbers".into());
+    }
+    match parts.as_slice() {
+        [x, y, z] => Ok(([*x, *y, *z], 0.0)),
+        [x, y, z, yaw] => Ok(([*x, *y, *z], *yaw)),
+        _ => Err(format!("--at {raw:?}: expected X,Y,Z or X,Y,Z,YAW")),
+    }
+}
+
+fn run_character(cli: &Cli) -> ExitCode {
+    let Some(game_arg) = cli.module.as_deref() else {
+        eprintln!("kjk-studio character: specify game (`k1` or `tsl`)");
+        return ExitCode::from(2);
+    };
+    let Some(game) = Game::from_key(game_arg).filter(|g| matches!(g, Game::Kotor1 | Game::Kotor2))
+    else {
+        eprintln!("kjk-studio character: expected `k1` or `tsl`, got {game_arg:?}");
+        return ExitCode::from(2);
+    };
+    if let Some(shot) = &cli.shot
+        && !shot
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        eprintln!("kjk-studio character: --shot must end in .png");
+        return ExitCode::from(2);
+    }
+    let (at, yaw_deg) = match cli.at.as_deref() {
+        Some(raw) => match parse_at_arg(raw) {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                eprintln!("kjk-studio character: {why}");
+                return ExitCode::from(2);
+            }
+        },
+        None => ([0.0, 0.0, 0.0], 0.0),
+    };
+    let mut spec = kjk_game::viewer::CharacterPreviewSpec {
+        appearance: cli.appearance,
+        body: cli.body.clone(),
+        body_tex: cli.body_tex.clone(),
+        head: cli.head.clone(),
+        head_tex: cli.head_tex.clone(),
+        armor: cli.armor.clone(),
+        headgear: cli.headgear.clone(),
+        rhand: cli.rhand.clone(),
+        lhand: cli.lhand.clone(),
+        custom_hooks: Vec::new(),
+        clip: cli.clip.clone(),
+    };
+    if let Some(preset_name) = cli.mannequin.as_deref() {
+        let Some(preset) = character::MannequinPreset::parse(preset_name) else {
+            eprintln!(
+                "kjk-studio character: unknown --mannequin {preset_name:?} (use female or male)"
+            );
+            return ExitCode::from(2);
+        };
+        preset.apply_to(&mut spec);
+        // CLI overrides take precedence over mannequin preset defaults.
+        if let Some(a) = cli.appearance {
+            spec.appearance = Some(a);
+        }
+        if let Some(b) = &cli.body {
+            spec.body = Some(b.clone());
+        }
+        if let Some(t) = &cli.body_tex {
+            spec.body_tex = Some(t.clone());
+        }
+        if let Some(h) = &cli.head {
+            spec.head = Some(h.clone());
+        }
+        if let Some(ht) = &cli.head_tex {
+            spec.head_tex = Some(ht.clone());
+        }
+        if let Some(a) = &cli.armor {
+            spec.armor = Some(a.clone());
+        }
+    }
+    let (install, watch_dirs) =
+        match character::open_character_install(game, &cli.mod_folders, cli.profile.as_deref()) {
+            Ok(opened) => opened,
+            Err(why) => {
+                eprintln!("kjk-studio character: {why}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let resolver = match install.resolver(None) {
+        Ok(r) => r,
+        Err(why) => {
+            eprintln!("kjk-studio character: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (light_view, lighting_mode) = match cli
+        .lighting
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("classic") => (
+            kjk_game::light_mode::Mode::Off,
+            kjk_game::rolloff::LightingMode::Classic,
+        ),
+        Some("baked") => (
+            kjk_game::light_mode::Mode::Baked,
+            kjk_game::rolloff::LightingMode::Baked,
+        ),
+        _ => (
+            kjk_game::light_mode::Mode::Off,
+            kjk_game::rolloff::LightingMode::Enhanced,
+        ),
+    };
+    let mut char_state =
+        character::CharacterState::new(game, spec, cli.stage.to_ascii_lowercase(), at, yaw_deg);
+    let scene =
+        match character::build_character_scene(&resolver, &install, &mut char_state, light_view) {
+            Ok(scene) => scene,
+            Err(why) => {
+                eprintln!("kjk-studio character: {why}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let ephemeral_folder = watch_dirs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| std::env::temp_dir().join("kjk-studio-character"));
+    let project = match Project::new(
+        "character-preview",
+        "Character Preview",
+        ephemeral_folder,
+        game.key(),
+        &char_state.stage,
+        &char_state.stage,
+        studio_core::git::empty(),
+    ) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("kjk-studio character: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let program = kjk_program().unwrap_or_else(|_| PathBuf::from("kjk"));
+    let tools = has_tools(&program);
+    let setup = state::EditSetup {
+        project,
+        game,
+        resolver,
+        install: Some(install),
+        proving_ground: false,
+        ja: None,
+        placeables: Vec::new(),
+        creatures: Vec::new(),
+        models: Vec::new(),
+        effects: Vec::new(),
+        scripts: Vec::new(),
+        catalog: None,
+        notes: BTreeMap::new(),
+        talk: None,
+        items: Vec::new(),
+        waypoints: Vec::new(),
+        doors: Vec::new(),
+        modules: Vec::new(),
+        globals: Vec::new(),
+        triggers: Vec::new(),
+        sounds: Vec::new(),
+        stores: Vec::new(),
+        encounters: Vec::new(),
+        rooms: Vec::new(),
+        ja_skies: Vec::new(),
+        light_data: light_data(),
+        bakes: Vec::new(),
+        program,
+        tools,
+    };
+    let mut state = state::EditorState::new_character(setup, cli.viewer, light_view);
+    if let Some(path) = &cli.shot {
+        state.pictures_asked.push(picture::Asked {
+            request: console::PictureRequest {
+                path: path.clone(),
+                of: None,
+                size: None,
+                settle: console::Settle::View,
+            },
+            bare: true,
+            quit: true,
+        });
+    }
+    let camera = cli
+        .camera
+        .as_ref()
+        .map(|numbers| console::CameraPose {
+            position: [numbers[0], numbers[1], numbers[2]],
+            yaw: numbers[3],
+            pitch: numbers[4],
+            fov: None,
+        })
+        .or_else(|| {
+            character::camera_preset_pose("front", char_state.at, char_state.yaw_deg)
+                .map(|(pose, _, _, _, _)| pose)
+        });
+    let commands = match console::parse_with_edits(cli.cmds.as_deref().unwrap_or("")) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("--cmds: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let script = cli.cmds.clone().unwrap_or_else(String::new);
+    let size = cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE);
+    let headless = cli.headless;
+    let viewer = cli.viewer;
+    let watch_enabled = cli.watch || !watch_dirs.is_empty();
+    let watcher = watch::AssetWatcher::start(watch_dirs, watch_enabled);
+    run_game(runtime::RunOptions {
+        commands,
+        script,
+        headless,
+        size,
+        games: Box::new(|| serde_json::Value::Null),
+        scene: runtime::Scene::Loaded(Box::new(scene)),
+        plugins: Some(Box::new(move |app| {
+            ui::install(app, state, headless);
+            // Apply requested lighting mode (note: interactive GUI keeps HDR camera when egui panels are shown).
+            if headless || viewer {
+                app.insert_resource(lighting_mode);
+            }
+            app.insert_resource(char_state);
+            app.insert_resource(watcher);
+            if let Some(pose) = camera {
+                app.add_systems(
+                    bevy::app::Startup,
+                    move |mut request: bevy::prelude::ResMut<console::CameraRequest>| {
+                        request.0 = Some(pose);
+                    },
+                );
+            }
+        })),
+        asks_before_closing: false,
+        sound: true,
+        tool_window: Some("kjk Studio — Character Preview"),
         profile: None,
         bake: None,
         combat_modes: sim::CombatModeRegistry::new(),

@@ -483,15 +483,20 @@ fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
         .filter(|m| m.len() >= 4)
 }
 
+/// Readies a single `_rm` map for the shader (`settle_rm_maps`).
+pub fn settle_rm_map(name: &str, ir: &mut TextureIr) {
+    if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
+        open_cavity(ir);
+    }
+}
+
 /// Readies the area's `_rm` maps for the shader. A `_rm` map's blue is the
 /// cavity: 0 is a fully closed recess and 255 open surface. A map whose blue
 /// is 0 everywhere holds no cavity at all, so its blue is set to 255, and
 /// it leaves the light whole.
 pub fn settle_rm_maps(textures: &mut BTreeMap<String, TextureIr>) {
     for (name, ir) in textures.iter_mut() {
-        if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
-            open_cavity(ir);
-        }
+        settle_rm_map(name, ir);
     }
 }
 
@@ -818,7 +823,7 @@ fn dilate_extrema_3x3(src: &[u8], w: usize, h: usize, clamp_edge: bool, is_max: 
             }
         }
     };
-    let threads = if w * h >= 1_048_576 {
+    let default_threads = if w * h >= 1_048_576 {
         std::thread::available_parallelism()
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1)
@@ -826,6 +831,7 @@ fn dilate_extrema_3x3(src: &[u8], w: usize, h: usize, clamp_edge: bool, is_max: 
     } else {
         1
     };
+    let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
     if threads <= 1 {
         horiz_rows(&mut horiz, 0);
         vert_rows(&mut out, &horiz, 0);
@@ -1210,7 +1216,7 @@ pub fn prepare_height_aux(ir: &TextureIr, look: &MaterialLook, per_metre: [f32; 
             }
         };
 
-        let threads = if aw0 * ah0 >= 262_144 {
+        let default_threads = if aw0 * ah0 >= 262_144 {
             std::thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1)
@@ -1218,6 +1224,7 @@ pub fn prepare_height_aux(ir: &TextureIr, look: &MaterialLook, per_metre: [f32; 
         } else {
             1
         };
+        let (threads, _permits) = rules::task_budget::acquire_workers(default_threads);
         if threads <= 1 {
             compute_rows(&mut r0, &mut g0, 0);
         } else {

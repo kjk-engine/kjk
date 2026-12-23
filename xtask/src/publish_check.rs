@@ -24,6 +24,8 @@ const CONTENT_EXEMPT: &[&str] = &[
     // The float mantissa mask 0x7f_ffff of sp-fidelity, a crate of others,
     // is in the range of the retail images.
     "third_party/sp-fidelity/src/gpu/core_cpu.rs",
+    // The Ko-fi frame's label names the owner's Ko-fi page, by the owner's choice.
+    "site/support.html",
 ];
 
 const APPROVED_TESTS: &str = "crates/approved_tests/";

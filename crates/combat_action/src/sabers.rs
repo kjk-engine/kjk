@@ -510,11 +510,6 @@ impl Step<'_> {
                         .freeze_with_rules(lock.anim, lock.frame, anims, self.now, self.book);
                 }
                 _ => {
-                    let speed = motion::play_speed_with_rules(
-                        man.f.saber.style,
-                        man.ps.torso.anim,
-                        self.book,
-                    );
                     let stance = duel.then(|| posed::Stance {
                         sets: anims.stances(),
                         set: man.f.stance_set,
@@ -522,7 +517,7 @@ impl Step<'_> {
                     });
                     man.f
                         .pose
-                        .follow_with_rules(&man.ps, speed, anims, stance, self.now, self.book);
+                        .follow_with_rules(&man.ps, anims, stance, self.now, self.book);
                 }
             }
         }
@@ -614,19 +609,7 @@ impl Step<'_> {
             // factor (`motion::saber`). Scale the elapsed time and hold back by
             // that factor before the whole-cadence cap so swing speed does not
             // change per-blow damage on chained swings.
-            let swing_time_permille = (mv.attack() || mv.start())
-                .then(|| {
-                    self.moves.eval_for_kit(
-                        man.id,
-                        man.f.saber.style,
-                        man.f.stance_set,
-                        mv,
-                        man.f.last_command.extra,
-                        &man.kit,
-                    )
-                })
-                .flatten()
-                .map_or(1000, |moves| moves.swing_time_permille);
+            let swing_time_permille = stretch_permille(&self.moves, man, mv);
             man.f.swing = Swing::begin_scaled(
                 &man.f.swing,
                 mv,
@@ -766,16 +749,31 @@ impl Step<'_> {
     }
 
     /// MDA's hit-confirm (`docs/SABER-RULES.md` 4.7): a blow that lands
-    /// halves its striker's weapon timer (at least `hits::CONFIRM_LEAST`),
-    /// and one on a foe winding up a swing cancels it. Special moves
-    /// (katas, spins, butterflies, jumps) keep their full weapon timer so
-    /// landing an early hit does not cancel the rest of the move.
+    /// cuts its striker's weapon timer (`confirmed_wait`), and one on a foe
+    /// winding up a swing cancels it. Special moves (katas, spins,
+    /// butterflies, jumps) keep their full weapon timer so landing an early
+    /// hit does not cancel the rest of the move. A blow that lands after its
+    /// swing ended (a held blow, C19) cuts nothing, and neither does a swing
+    /// whose clip is missing or held without end.
     fn confirmed(&mut self, at: usize, victim: SimId, swung: Move) {
         let hits = &self.book.duel.hits;
-        let striker = &mut self.men[at].f;
-        if striker.weapon_wait_ms > 0 && !swung.special() && !striker.saber.current_move.special() {
-            let halved = (striker.weapon_wait_ms as f32 * hits.confirm) as i32;
-            striker.weapon_wait_ms = halved.max(hits.confirm_least);
+        let man = &self.men[at];
+        let torso = man.ps.torso;
+        let clip = self.level.anims.get(torso.anim);
+        if man.f.weapon_wait_ms > 0
+            && !swung.special()
+            && man.f.saber.current_move == swung
+            && torso.timer > 0
+            && !clip.missing()
+        {
+            // The torso plays a stretched swing's clip at `s / k`, and the
+            // swing is held as long as a move at `2 - k * (2 - s)`
+            // (`motion::saber`'s `begin_saber_move`).
+            let k = stretch_permille(&self.moves, man, swung) as f32 / 1000.0;
+            let whole = clip.move_hold_ms(2.0 - k * (2.0 - torso.speed * k));
+            let left = torso.timer.min(whole);
+            let wait = confirmed_wait(man.f.weapon_wait_ms, left, whole, hits);
+            self.men[at].f.weapon_wait_ms = wait;
         }
         if let Some(d) = self.find(victim)
             && self.men[d].f.saber.current_move.start()
@@ -2363,6 +2361,38 @@ impl Step<'_> {
             }
         }
     }
+}
+
+/// How many thousandths of its own time `man`'s move `mv` takes, by the mod
+/// styles and move hooks (`hooks::MoveSite`): 1000 for a move they leave as
+/// it is, and for every move that is neither a start nor an attack.
+fn stretch_permille(moves: &MoveSite<'_>, man: &Man, mv: Move) -> u32 {
+    (mv.attack() || mv.start())
+        .then(|| {
+            moves.eval_for_kit(
+                man.id,
+                man.f.saber.style,
+                man.f.stance_set,
+                mv,
+                man.f.last_command.extra,
+                &man.kit,
+            )
+        })
+        .flatten()
+        .map_or(1000, |moves| moves.swing_time_permille)
+}
+
+/// The striker's weapon timer after a blow of theirs lands (`hits.confirm`).
+/// `wait` is the timer now, `left` what is left of the swing's held time,
+/// and `whole` the swing's whole held time. The hit halves `left` (at least
+/// `hits.confirm_least`), but the swing always plays all but its last
+/// `hits.confirm_tail` percent. The timer never grows, so a later hit of the
+/// same swing, on a second foe or the same one, cuts nothing more: the end
+/// it allows, `max((whole + elapsed) / 2, whole - tail)`, only moves later.
+fn confirmed_wait(wait: i32, left: i32, whole: i32, hits: &rules::DuelHitsRules) -> i32 {
+    let halved = (left as f32 * hits.confirm) as i32;
+    let tail = (i64::from(whole) * i64::from(hits.confirm_tail) / 100) as i32;
+    wait.min(halved.max(left - tail).max(hits.confirm_least))
 }
 
 /// What blocking `blow` takes from a player's bar under the Advanced rules:

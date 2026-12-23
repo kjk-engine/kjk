@@ -1170,7 +1170,7 @@ fn make_scene(
 /// into `folder/a` and `folder/b` on the graphics card, reusing what `kept`
 /// holds.
 pub(super) fn bake_lights(
-    (reader, resolver, game, level_data): (&mut Reader, &Resolver, vfs::Game, &kjk_game::level_data::LevelData),
+    (reader, resolver, level_data): (&mut Reader, &Resolver, &kjk_game::level_data::LevelData),
     (module, area): (&str, &AreaIr),
     (lights, far): (&[Fitted], &[Fitted]),
     options: &GpuOptions,
@@ -1206,7 +1206,7 @@ pub(super) fn bake_lights(
         Some(still) => still.clone(),
         None => {
             let still = std::rc::Rc::new(if options.placeables {
-                still_placeables(reader, (resolver, level_data), area, game)
+                still_placeables(reader, (resolver, level_data), area)
             } else {
                 Vec::new()
             });

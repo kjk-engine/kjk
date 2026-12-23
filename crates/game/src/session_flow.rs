@@ -437,6 +437,7 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         profile: context.loaded_profile(),
         bake: context.bake.clone(),
         combat_modes: context.combat_modes.clone(),
+        force_stand_in: false,
     })
 }
 
@@ -644,6 +645,7 @@ pub(crate) fn host_from_lobby(
     port: u16,
     net: crate::solo::OpenNet,
     context: RunContext,
+    ja_assets: bool,
 ) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
@@ -690,6 +692,7 @@ pub(crate) fn host_from_lobby(
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,
+                    force_stand_in: !ja_assets,
                 },
             )
         });
@@ -1287,6 +1290,7 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     crate::teardown::run(world, crate::teardown::Step::Scene);
 
     // 8. Reset per-process session statics, menu hold, DLSS retry, and UI back to MainMenu.
+    crate::stream_loader::StreamLoader::global().cancel_all();
     crate::lighting_bakes::return_to_menu();
     crate::crash::clear_session();
     crate::temporal::retry_dlss(world);

@@ -293,13 +293,14 @@ impl Link {
         ui: &mut crate::ui::UiState,
         cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
         camera_request: &mut console::CameraRequest,
+        char_state: Option<&crate::character::CharacterState>,
     ) {
         if self.last.elapsed() < EVERY {
             return;
         }
         self.last = Instant::now();
         self.run_inbox(state, ui, cameras, camera_request);
-        self.write_state(state, cameras);
+        self.write_state(state, cameras, char_state);
     }
 
     fn run_inbox(
@@ -334,6 +335,35 @@ impl Link {
                 why
             } else {
                 match words.as_slice() {
+                    ["reload"] if state.character_mode => {
+                        state.manual_reload_requested = true;
+                        "ok: reloading assets".to_string()
+                    }
+                    ["camera", "preset", name] if state.character_mode => {
+                        state.pending_char_commands.push(vec![
+                            "camera".into(),
+                            "preset".into(),
+                            (*name).into(),
+                        ]);
+                        format!("ok: camera preset {name}")
+                    }
+                    ["lighting", ..]
+                    | ["light_yaw", ..]
+                    | ["stage", ..]
+                    | ["character", ..]
+                    | ["clip", ..]
+                    | ["talk", ..]
+                    | ["speech", ..]
+                    | ["eyelids", ..]
+                    | ["physics", ..]
+                    | ["debug", ..]
+                        if state.character_mode =>
+                    {
+                        state
+                            .pending_char_commands
+                            .push(words.iter().map(|w| (*w).to_string()).collect());
+                        format!("ok: {}", words.join(" "))
+                    }
                     ["camera", numbers @ ..] if matches!(numbers.len(), 5 | 6) => {
                         let parsed: Vec<f32> =
                             numbers.iter().filter_map(|n| n.parse().ok()).collect();
@@ -970,6 +1000,7 @@ impl Link {
         &mut self,
         state: &EditorState,
         cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+        char_state: Option<&crate::character::CharacterState>,
     ) {
         let project = &state.editor.project;
         let selected = state.editor.selected;
@@ -979,6 +1010,33 @@ impl Link {
                 "yaw": yaw,
                 "pitch": pitch,
                 "command": format!("camera {:.2} {:.2} {:.2} {yaw:.1} {pitch:.1}", at[0], at[1], at[2]),
+            })
+        });
+        let character_json = char_state.map(|cs| {
+            let reload_history: Vec<serde_json::Value> = cs
+                .reload_history_ms
+                .iter()
+                .rev()
+                .take(20)
+                .map(|(g, t, ms)| {
+                    serde_json::json!({
+                        "generation": g,
+                        "tier": t,
+                        "ms": (ms * 100.0).round() / 100.0,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "stage": cs.stage,
+                "at": cs.at,
+                "yaw_deg": cs.yaw_deg,
+                "light_yaw_deg": cs.light_yaw_deg,
+                "active_clip": cs.active_clip,
+                "debug": cs.debug.label(),
+                "compare_vanilla": cs.compare_vanilla,
+                "stats": cs.stats,
+                "available_clips": cs.available_clips.len(),
+                "reload_history": reload_history,
             })
         });
         let mut live = serde_json::json!({
@@ -1056,6 +1114,11 @@ impl Link {
                     .map(|(system, why)| serde_json::json!({"system": system.name(), "why": why}))
                     .collect::<Vec<_>>(),
             },
+            "reload_generation": state.reload_generation,
+            "last_reload_ms": (state.last_reload_ms * 100.0).round() / 100.0,
+            "last_reload_tier": state.last_reload_tier,
+            "reload_error": state.reload_error,
+            "character": character_json,
             "pictures": state
                 .pictures
                 .iter()

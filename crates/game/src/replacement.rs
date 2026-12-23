@@ -857,6 +857,7 @@ mod tests {
 
     fn room() -> ModelIr {
         ModelIr {
+            id: 0,
             name: "room".into(),
             supermodel: None,
             nodes: vec![NodeIr {

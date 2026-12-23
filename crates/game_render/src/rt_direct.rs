@@ -70,13 +70,63 @@ fn debug_mode() -> u32 {
 
 type RtDirectBindKey = (usize, [TextureViewId; 3], [BufferId; 2]);
 
+/// Lazily allocated temporal reservoir and irradiance history buffers (~83 MiB),
+/// created only while ReSTIR DI is actually active on an unbaked or forced area.
+struct RtDirectHistory {
+    res_temp: Buffer,
+    res_history: [Buffer; 2],
+    irrad_history: [Buffer; 2],
+}
+
+impl RtDirectHistory {
+    fn new(device: &RenderDevice) -> Self {
+        let res_temp = device.create_buffer(&BufferDescriptor {
+            label: Some("rt_direct_res_temp"),
+            size: RESERVOIRS_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let res_history = [
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_res_a"),
+                size: RESERVOIRS_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_res_b"),
+                size: RESERVOIRS_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let irrad_history = [
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_irrad_a"),
+                size: IRRAD_HIST_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            device.create_buffer(&BufferDescriptor {
+                label: Some("rt_direct_irrad_b"),
+                size: IRRAD_HIST_BYTES,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        Self {
+            res_temp,
+            res_history,
+            irrad_history,
+        }
+    }
+}
+
 /// GPU buffers and compute pipelines for ReSTIR DI.
 #[derive(Resource)]
 pub struct RtDirectResources {
     output: Buffer,
-    res_temp: Buffer,
-    res_history: [Buffer; 2],
-    irrad_history: [Buffer; 2],
+    history: Option<RtDirectHistory>,
     params_buf: Buffer,
     parity: usize,
     last_gen: u32,
@@ -208,40 +258,6 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let res_temp = device.create_buffer(&BufferDescriptor {
-        label: Some("rt_direct_res_temp"),
-        size: RESERVOIRS_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let res_history = [
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_res_a"),
-            size: RESERVOIRS_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_res_b"),
-            size: RESERVOIRS_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-    ];
-    let irrad_history = [
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_irrad_a"),
-            size: IRRAD_HIST_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-        device.create_buffer(&BufferDescriptor {
-            label: Some("rt_direct_irrad_b"),
-            size: IRRAD_HIST_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }),
-    ];
     let layout = BindGroupLayoutDescriptor::new(
         "rt_direct",
         &BindGroupLayoutEntries::sequential(
@@ -292,9 +308,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
     });
     commands.insert_resource(RtDirectResources {
         output,
-        res_temp,
-        res_history,
-        irrad_history,
+        history: None,
         params_buf,
         parity: 0,
         last_gen: 0,
@@ -409,6 +423,10 @@ fn pass(
             queue.write_buffer(&res.output, 0, &[0u8; HEADER_BYTES as usize]);
             res.was_active = false;
         }
+        if !state.active && res.history.is_some() {
+            res.bind_groups.clear();
+            res.history = None;
+        }
         return;
     }
     // The view is optional so that the header reset above still runs after the marker
@@ -479,6 +497,9 @@ fn pass(
     );
     queue.write_buffer(&res.params_buf, 0, &params_bytes);
     let res = &mut *res;
+    let history = res
+        .history
+        .get_or_insert_with(|| RtDirectHistory::new(&device));
     let key = (
         prev_idx,
         [
@@ -511,12 +532,12 @@ fn pass(
                     &motion.texture.default_view,
                     structures.tlas().as_binding(),
                     fitted_buf.buffer.as_entire_binding(),
-                    res.res_history[prev_idx].as_entire_binding(),
-                    res.res_temp.as_entire_binding(),
-                    res.res_history[next_idx].as_entire_binding(),
+                    history.res_history[prev_idx].as_entire_binding(),
+                    history.res_temp.as_entire_binding(),
+                    history.res_history[next_idx].as_entire_binding(),
                     res.output.as_entire_binding(),
-                    res.irrad_history[prev_idx].as_entire_binding(),
-                    res.irrad_history[next_idx].as_entire_binding(),
+                    history.irrad_history[prev_idx].as_entire_binding(),
+                    history.irrad_history[next_idx].as_entire_binding(),
                 )),
             ),
         ));

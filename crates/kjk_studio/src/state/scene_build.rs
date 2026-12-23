@@ -340,6 +340,7 @@ pub(super) fn flat_model(
     }
     let count = positions.len();
     ModelIr {
+        id: 0,
         name: name.to_string(),
         supermodel: None,
         nodes: vec![NodeIr {
@@ -452,7 +453,6 @@ pub(super) fn clay(scene: &mut LoadedScene) {
 pub(super) fn pose(
     scene: &mut LoadedScene,
     resolver: &vfs::resolver::Resolver,
-    game: Game,
     name: &str,
 ) -> Vec<String> {
     let creatures: Vec<usize> = (scene.models.iter().enumerate())
@@ -462,7 +462,7 @@ pub(super) fn pose(
     let mut cache = std::collections::BTreeMap::new();
     let mut notes = Vec::new();
     for at in creatures {
-        match kjk_game::viewer::placed_clip(&mut cache, resolver, game, (&scene.models, at), name) {
+        match kjk_game::viewer::placed_clip(&mut cache, resolver, (&scene.models, at), name) {
             Ok(Some(clip)) => scene.models[at].clip = Some(clip),
             Ok(None) => notes.push(format!(
                 "{} has no clip {name}, so it keeps its own",
@@ -663,7 +663,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         && !state.setup.proving_ground
     {
         let resolver = state.resolver();
-        for note in pose(&mut scene, &resolver, state.setup.game, &name) {
+        for note in pose(&mut scene, &resolver, &name) {
             state.say(note);
         }
     }
@@ -1110,6 +1110,11 @@ pub(crate) fn redraw(
             Err(why) => state.say(why),
         }
     }
+    if state.character_mode {
+        // Character Preview Mode manages its own ultra-fast incremental reload
+        // in `character::tick_hot_reload` and never runs level-editor `redraw`.
+        return;
+    }
     // A bake asked for while the shown scene is drawn from the project as it
     // is starts from that scene's lights. Drawing the area again first would
     // give the same lights, and took 0.8 seconds on tat_m18aa.
@@ -1124,6 +1129,7 @@ pub(crate) fn redraw(
         && state.built == state.editor.changes()
         && state.drawn_exact
         && !state.reload_asked
+        && !state.force_redraw
         && state.shown_collision == state.show_collision
         && state.shown_viewer == state.viewer
         && state.shown_nav == state.show_nav
@@ -1144,7 +1150,9 @@ pub(crate) fn redraw(
     let measure = state.show_levels
         && state.room_measures.is_none()
         && state.light_view != kjk_game::light_mode::Mode::Baked;
-    let stale = measure
+    let forced = state.force_redraw;
+    let stale = forced
+        || measure
         || asked
         || state.reload_asked
         || state.built != state.editor.changes()
@@ -1152,13 +1160,15 @@ pub(crate) fn redraw(
         || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
-    if !stale || state.quiet < SETTLE_FRAMES || state.dragging {
+    if !stale || (!forced && (state.quiet < SETTLE_FRAMES || state.dragging)) {
         return;
     }
+    state.force_redraw = false;
     // Only moved or turned things since the drawing, which `follow` has put
     // where they are: the scene stays, and letting go of a drag does not
     // stop the editor while the whole area is drawn again.
-    let others_stale = measure
+    let others_stale = forced
+        || measure
         || asked
         || state.reload_asked
         || state.shown_collision != state.show_collision
@@ -1201,6 +1211,7 @@ pub(crate) fn redraw(
     // spawned as a new scene.
     let baked = kjk_game::light_mode::Mode::Baked;
     let bake_only = shown.is_some()
+        && !forced
         && state.released.is_none()
         && !others_stale_but_lights(&state, measure, asked)
         && state.built == state.editor.changes()
@@ -1324,7 +1335,7 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
 /// (`kjk_game::material_maps::WEAR_SUFFIX`) only asks a redo of the
 /// materials. For the other files of `override/`, the resolver first serves the mods' model
 /// files as they are now, and the caches forget what was read from the
-/// changed files (`kjk_game::viewer::forget_files`), so a character's
+/// changed files (`kjk_game::viewer::forget`), so a character's
 /// model and its textures are read again. Answers what it did, as `reload`
 /// answers.
 fn apply_reload(
@@ -1342,7 +1353,8 @@ fn apply_reload(
     if changed.has(System::ModelFiles) {
         let paths = data.model_files_changed(state.area_data.as_deref());
         wear_alone = (paths.iter()).all(|path| kjk_game::viewer::wear_light(path).is_some());
-        kjk_game::viewer::forget_files(&paths);
+        let forgotten: Vec<_> = paths.iter().cloned().collect();
+        kjk_game::viewer::forget(&forgotten);
         state.setup.resolver = data.with_model_files(&state.setup.resolver);
     }
     // A sky file changed on disk takes the place of what the Sky window has.

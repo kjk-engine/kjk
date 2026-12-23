@@ -368,13 +368,14 @@ A chosen folder goes in the settings as `install.k1`, `install.ja`,
 (`KJK_KOTOR1`, …) and before `.env`. A folder that is not that game is a
 refusal, shown with its reason, never replaced by another install.
 
-When all three are found, **Import and play** runs on a thread: Jedi
-Academy's and KOTOR II's files opened (a broken install is told here, not
-in the menu), then KOTOR's install fingerprinted and its templates and
-voices made into the store (`import_verbs::prepare`, what `kjk import k1`
-does before its checks). Then `setup.done` is saved and the program starts
-again on its main menu (`setup::restart`; a new process, as winit makes one
-event loop a process).
+When the required games (**KOTOR** and **KOTOR II**) are found, **Import and
+play** runs on a thread: Jedi Academy's files are checked when present
+(optional — without it, kjk plays Classic KOTOR combat), KOTOR II's files are
+opened (a broken install is told here, not in the menu), then KOTOR's install
+is fingerprinted and its templates and voices made into the store
+(`import_verbs::prepare`, what `kjk import k1` does before its checks). Then
+`setup.done` is saved and the program starts again on its main menu
+(`setup::restart`; a new process, as winit makes one event loop a process).
 
 Mouse, keys (arrows, Tab, Enter, Space, Escape) and gamepads (D-pad or the
 left stick, A, B) all drive it.

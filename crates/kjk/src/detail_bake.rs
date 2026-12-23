@@ -128,14 +128,14 @@ pub fn run(
     out: &Path,
 ) -> ExitCode {
     let module = module.to_ascii_lowercase();
-    let (game, install) = match install_with(discovery, &module, game, profile) {
+    let (_game, install) = match install_with(discovery, &module, game, profile) {
         Ok(found) => found,
         Err(error) => {
             eprintln!("detail-bake: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match bake_module(game, &install, &module, lights, options, out) {
+    match bake_module(&install, &module, lights, options, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("detail-bake: {error}");
@@ -150,7 +150,6 @@ pub fn default_out() -> PathBuf {
 }
 
 fn bake_module(
-    game: Game,
     install: &Install,
     module: &str,
     lights: &Path,
@@ -162,7 +161,7 @@ fn bake_module(
         ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let mut reader = Reader::new(&resolver, module);
     let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
-    bake_areas((game, install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
+    bake_areas((install, &resolver, &built, &mut reader), lights, options, out, &mut kept)
 }
 
 /// Runs `kjk detail-bake --bake-settings`: prints the `[bake]` table of
@@ -252,7 +251,7 @@ pub fn serve(
         let _ = writeln!(out, "{SERVE_TAG}\t{}", words.join("\t"));
         let _ = out.flush();
     };
-    let (game, install) = match install_with(discovery, &module, game, profile) {
+    let (_, install) = match install_with(discovery, &module, game, profile) {
         Ok(found) => found,
         Err(error) => {
             answer(&["failed", &error]);
@@ -299,7 +298,7 @@ pub fn serve(
                     levels_of.out = (!levels_out.is_empty()).then(|| PathBuf::from(levels_out));
                 }
                 let result = bake_areas(
-                    (game, &install, &resolver, &built, &mut reader),
+                    (&install, &resolver, &built, &mut reader),
                     Path::new(lights),
                     &asked,
                     Path::new(out),
@@ -319,7 +318,7 @@ pub fn serve(
 /// Bakes each area of the module `built` from the lights in `lights` into
 /// `out`, reusing what `kept` holds for each area.
 fn bake_areas(
-    (game, install, resolver, built, reader): (Game, &Install, &Resolver, &ModuleIr, &mut Reader),
+    (install, resolver, built, reader): (&Install, &Resolver, &ModuleIr, &mut Reader),
     lights: &Path,
     options: &GpuOptions,
     out: &Path,
@@ -333,7 +332,7 @@ fn bake_areas(
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let report = gpu::bake_lights(
-            (reader, resolver, game, install.level_data()),
+            (reader, resolver, install.level_data()),
             (&built.name, area),
             (&fitted, &far),
             options,
@@ -863,7 +862,6 @@ pub(crate) fn still_placeables(
     reader: &mut Reader,
     (resolver, level_data): (&Resolver, &LevelData),
     area: &AreaIr,
-    game: Game,
 ) -> Vec<Still> {
     let area_data = kjk_game::area_data::AreaData::load(level_data, &area.resref);
     let mut drawn_of: HashMap<String, std::rc::Rc<room_lights::Loaded>> = HashMap::new();
@@ -893,7 +891,7 @@ pub(crate) fn still_placeables(
             })
             .clone();
         let lit = lit_of.entry(name.clone()).or_insert_with(|| {
-            let clips = kjk_game::placeable_light::clips(&mut cache, resolver, game, &model.ir);
+            let clips = kjk_game::placeable_light::clips(&mut cache, resolver, &model.ir);
             let motions = kjk_game::placeable_light::motions(&model.ir, &clips);
             let lit = kjk_game::placeable_light::lit_meshes(&model.ir);
             let why: std::collections::BTreeSet<&str> = motions.iter().flatten().map(String::as_str).collect();

@@ -46,6 +46,7 @@ use sim::{Instances, SimId, Snapshot};
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
+use crate::camera_tune::Glide;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
@@ -187,11 +188,14 @@ struct ThirdPerson {
     /// How far the camera is from the default camera's framing into the
     /// weapon's (`armed`), and how far the weapon's framing is from the
     /// melee camera's into the guns' (`gun`), each 0 to 1 (`GLIDE_MS`); and
-    /// the framing it had this frame.
+    /// the framing it had this frame. Camera Glide On moves its own pair of
+    /// the two (`glide_on`, `glide_in_out`), and frames by them instead.
     armed: f32,
     gun: f32,
+    glide_on: [f32; 2],
     framing: crate::camera_tune::Framing,
     last_yaw: f32,
+    last_pitch: f32,
     started: bool,
     /// How far above the aim point's height the place may stand this frame
     /// (units). It follows the ceiling over the camera (`ceiling_rise`).
@@ -209,14 +213,29 @@ struct ThirdPerson {
 
 impl ThirdPerson {
     /// Where the camera looks: from its place at its aim point, keeping its
-    /// heading when straight over or under it.
+    /// heading when straight over or under it, and its pitch and heading when
+    /// collapsed onto it.
     fn looking(&self) -> [f32; 3] {
         let along: [f32; 3] = std::array::from_fn(|i| self.target[i] - self.location[i]);
+        let horiz = along[0].hypot(along[1]);
+        if horiz < LEVEL_NEAR && along[2].abs() < LEVEL_NEAR {
+            return [self.last_pitch, self.last_yaw, 0.0];
+        }
         let mut angles = angles::look_angles(along);
-        if along[0].hypot(along[1]) < LEVEL_NEAR {
+        if horiz < LEVEL_NEAR {
             angles[1] = self.last_yaw;
         }
         angles
+    }
+
+    /// How far the camera is into the weapon's framing and how far that
+    /// framing is toward the guns' (`armed`, `gun`), as `glide` frames by
+    /// them.
+    fn blends(&self, glide: Glide) -> (f32, f32) {
+        match glide {
+            Glide::On => (self.glide_on[0], self.glide_on[1]),
+            Glide::Steady | Glide::Off => (self.armed, self.gun),
+        }
     }
 }
 
@@ -249,10 +268,24 @@ const OWED_RETURN: f32 = 6.0;
 /// Within this (degrees) the view has arrived, and nothing is owed.
 const OWED_DONE: f32 = 0.5;
 
+/// With Camera Glide On, as v0.25.0's guns camera did, how long the camera
+/// takes into a weapon's camera (ms; Movie Duels' aiming camera takes 250),
+/// and back out of it once the weapon is put away, slower: the fight is
+/// over.
+const GLIDE_IN_MS: f32 = 300.0;
+const GLIDE_OUT_MS: f32 = 1200.0;
+
 /// `blend` (0 to 1) moved toward 1 while `toward` holds, else toward 0,
 /// over `GLIDE_MS`. A frame of no time (a restart) puts it at its end.
 fn glide(blend: f32, toward: bool, frame_ms: f32) -> f32 {
     glide_over(blend, toward, frame_ms, GLIDE_MS)
+}
+
+/// `glide` as Camera Glide On moves it: toward 1 over `GLIDE_IN_MS`, toward
+/// 0 over `GLIDE_OUT_MS`.
+fn glide_in_out(blend: f32, toward: bool, frame_ms: f32) -> f32 {
+    let over_ms = if toward { GLIDE_IN_MS } else { GLIDE_OUT_MS };
+    glide_over(blend, toward, frame_ms, over_ms)
 }
 
 /// `glide`, its whole way taking `over_ms`.
@@ -338,6 +371,11 @@ const CEILING_RESEARCH: f32 = 10.0;
 /// ceiling and goes back up from under a higher one.
 const RISE_DOWN: f32 = 24.0;
 const RISE_UP: f32 = 28.0;
+/// The nearest the ceiling's pull-in brings the camera (units), and how
+/// many units it pulls in along the view for each unit of height it must
+/// lose under a low ceiling.
+const BOOM_LEAST: f32 = 40.0;
+const PULL_PER_RISE: f32 = 3.0;
 
 /// The ceiling `ceiling_rise` found where the camera stood: the aim point,
 /// the place and how far up it looked, and how far over the aim point the
@@ -1433,17 +1471,21 @@ fn search_ceiling(
 /// (`CEILING_RINGS`) that a wall does not shut off. A ceiling far from a
 /// spot counts for less (`CEILING_SLOPE`). The rise follows what it finds
 /// at `RISE_DOWN` and `RISE_UP`, so the camera does not ride the ceiling's
-/// unevenness. A camera that no ceiling held down last frame takes a higher
-/// limit at once, so it does not lag a change of pitch. One that a ceiling
-/// held down goes back up at `RISE_UP`.
+/// unevenness. The search reach covers `most` (the framing's range), so
+/// looking level or up does not lower the rise to `CEILING_REACH`. A camera
+/// that no ceiling held down last frame takes a higher limit at once, even
+/// when the new pitch asks for more than the ceiling allows, so it does not
+/// lag a change of pitch. One that a ceiling held down goes back up at
+/// `RISE_UP`.
 fn ceiling_rise(
     camera: &mut ThirdPerson,
     (base, place, without_shoulder): ([f32; 3], [f32; 3], [f32; 3]),
+    most: f32,
     frame_ms: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) -> f32 {
     let wanted = (place[2] - base[2]).max(0.0);
-    let reach = wanted + CEILING_REACH;
+    let reach = most.max(wanted) + CEILING_REACH;
     let moved = |a: [f32; 3], b: [f32; 3]| {
         let apart: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
         sim::math::length(apart)
@@ -1472,7 +1514,7 @@ fn ceiling_rise(
         allowed
     } else if allowed < camera.rise {
         allowed.max(camera.rise - RISE_DOWN * seconds)
-    } else if !camera.held && allowed >= wanted {
+    } else if !camera.held {
         allowed
     } else {
         allowed.min(camera.rise + RISE_UP * seconds)
@@ -1521,13 +1563,20 @@ fn lock_reach(
 /// shoulder, which eases toward `shoulder` (units, left below 0) over
 /// `frame_ms`. It is traced from the aim point on its own and does not feed
 /// back into the chase, so a wall beside the camera does not shorten the
-/// camera's distance behind the player more each frame. A low ceiling also limits how high the place may rise
-/// (`ceiling_rise`), so the camera does not ride along an uneven ceiling.
-/// `trace` stops a move of the camera's box short of the level. With
-/// `quirks` the shoulder is added after the chase and traced on its own
-/// (`shoulder_aside`), and the camera keeps JA's own faults: it backs off
-/// from the aim point as if no ceiling were in the way (Q-0016), traces
-/// straight to its place, and lags sideways as well.
+/// camera's distance behind the player more each frame. A low ceiling also
+/// limits how high the place may rise (`ceiling_rise`), pulling it in along
+/// the view up to `PULL_PER_RISE` per unit lost (no nearer than
+/// `BOOM_LEAST`) so the camera keeps its pitch without riding along an
+/// uneven ceiling or collapsing in low tunnels.
+/// `trace` stops a move of the camera's box short of the level. Looking
+/// up with room below the aim point traces straight so the camera keeps
+/// its pitch against floors. With `quirks` the shoulder is added after the
+/// chase and traced on its own (`shoulder_aside`), and the camera keeps
+/// JA's own faults: it backs off from the aim point as if no ceiling were
+/// in the way (Q-0016), traces straight to its place, and lags sideways as
+/// well. Without them, `eased_out` eases the shown place back out after
+/// the level pulled it in (`kept_out`), where it otherwise goes back out
+/// at once.
 fn follow_camera(
     camera: &mut ThirdPerson,
     (at, framing, damps, orbit): (
@@ -1537,7 +1586,7 @@ fn follow_camera(
         [f32; 2],
     ),
     shoulder: f32,
-    (quirks, sway): (bool, bool),
+    (quirks, sway, eased_out): (bool, bool, bool),
     frame_ms: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) {
@@ -1553,30 +1602,54 @@ fn follow_camera(
     let mut free: [f32; 3] = std::array::from_fn(|i| backed_from[i] - framing.range * ahead[i]);
     if !quirks {
         let over = std::array::from_fn(|i| free[i] + camera.side * right[i]);
-        let rise = ceiling_rise(camera, (backed_from, over, free), frame_ms, trace);
-        free[2] = backed_from[2] + (free[2] - backed_from[2]).min(rise);
+        let rise = ceiling_rise(
+            camera,
+            (backed_from, over, free),
+            framing.range,
+            frame_ms,
+            trace,
+        );
+        let excess = free[2] - backed_from[2] - rise;
+        if excess > 0.0 {
+            let sine = (-ahead[2]).max(0.01);
+            let room = (framing.range - BOOM_LEAST).max(0.0);
+            let pull = (excess / sine).min(excess * PULL_PER_RISE).min(room);
+            free = std::array::from_fn(|i| free[i] + pull * ahead[i]);
+            free[2] = free[2].min(backed_from[2] + rise);
+        }
     }
     let side = if quirks { 0.0 } else { camera.side };
     let aside = |spot: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| spot[i] + side * right[i]) };
     let place = aside(free);
     let (aim_damp, place_damp) = damps;
-    // From an aim point out to a place: straight, as JA traces it; or
-    // level first and then up or down, so a ceiling stops the rise but not
-    // the way back.
-    // Kept no steeper over or under the target than the view goes: where
-    // a wall stops the level leg short (a droid up a sloped side), the
-    // vertical one would put it straight over the target, its heading
-    // lost. Lowered back along that leg, it stays where it was traced.
+    // From an aim point out to a place: straight, as JA traces it, or when
+    // looking up with room below the target so floors pull the camera in
+    // along its view instead of flattening the pitch. Level first and then
+    // up or down when above the target (Q-0016) or when the target sits
+    // flush on a floor or slope, so a ceiling stops the rise but not the
+    // way back. Kept no steeper over or under the target than the view
+    // goes: where a wall stops the level leg short (a droid up a sloped
+    // side), the vertical one would put it straight over the target, its
+    // heading lost. Lowered back along that leg, it stays where it was
+    // traced.
+    let level_then_vertical = |target: [f32; 3], location: [f32; 3]| {
+        let level = trace(target, [location[0], location[1], target[2]]);
+        let across = ((level[0] - target[0]).powi(2) + (level[1] - target[1]).powi(2)).sqrt();
+        let most = across * STEEPEST.to_radians().tan();
+        let rise = (location[2] - target[2]).clamp(-most, most);
+        trace(level, [level[0], level[1], target[2] + rise])
+    };
     let put = |target: [f32; 3], location: [f32; 3]| {
         if quirks {
-            trace(target, location)
-        } else {
-            let level = trace(target, [location[0], location[1], target[2]]);
-            let across = ((level[0] - target[0]).powi(2) + (level[1] - target[1]).powi(2)).sqrt();
-            let most = across * STEEPEST.to_radians().tan();
-            let rise = (location[2] - target[2]).clamp(-most, most);
-            trace(level, [level[0], level[1], target[2] + rise])
+            return trace(target, location);
         }
+        if location[2] < target[2] {
+            let under = trace(target, [target[0], target[1], target[2] - CAMERA_BOX]);
+            if target[2] - under[2] >= CAMERA_BOX * 0.5 {
+                return trace(target, location);
+            }
+        }
+        level_then_vertical(target, location)
     };
 
     if !camera.started || frame_ms <= 0.0 {
@@ -1588,17 +1661,18 @@ fn follow_camera(
         }
         camera.short = (apart(place, camera.target) - apart(camera.shown, camera.target)).max(0.0);
         camera.last_yaw = yaw;
+        camera.last_pitch = pitch;
         camera.started = true;
         return;
     }
 
-    // Without the quirks, and with Camera Sway off (the default), the
-    // camera turns with the view at once, in every Camera Follow mode: its place is the view's own offset from a pivot
-    // that trails the character, so a turn neither lags nor sways back
-    // after it stops. Camera Follow only sets how closely the pivot keeps up
-    // with the character as it moves (the place's damp: JA 30%, Tight 65%
-    // each 50 ms, Off at once).
-    // With Camera Sway on, the place chases the view's as `main`'s camera
+    // Without the quirks, and with Camera Sway off, the camera turns with
+    // the view at once, in every Camera Follow mode: its place is the
+    // view's own offset from a pivot that trails the character, so a turn
+    // neither lags nor sways back after it stops. Camera Follow only sets
+    // how closely the pivot keeps up with the character as it moves (the
+    // place's damp: JA 30%, Tight 65% each 50 ms, Off at once).
+    // With Camera Sway on, the place chases the view's as v0.25.0's camera
     // did (below): it trails a turn and swings round after it stops.
     if !quirks && !sway {
         let keep = (1.0 - place_damp).powf(frame_ms / DAMP_INTERVAL_MS);
@@ -1609,7 +1683,13 @@ fn follow_camera(
         camera.location = put(camera.target, wanted);
         camera.shown = put(camera.target, aside(wanted));
         camera.last_yaw = yaw;
-        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
+        camera.last_pitch = pitch;
+        kept_out(
+            camera,
+            apart(aside(wanted), camera.target),
+            frame_ms,
+            eased_out,
+        );
         return;
     }
 
@@ -1627,6 +1707,7 @@ fn follow_camera(
         (rate - 1.0) * 0.5
     };
     camera.last_yaw = yaw;
+    camera.last_pitch = pitch;
 
     let intervals = frame_ms / DAMP_INTERVAL_MS;
     let straighten = |d: [f32; 3], ideal: [f32; 3]| {
@@ -1662,7 +1743,12 @@ fn follow_camera(
         camera.shown = shoulder_aside(camera, trace);
     }
     if !quirks {
-        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
+        kept_out(
+            camera,
+            apart(aside(wanted), camera.target),
+            frame_ms,
+            eased_out,
+        );
     }
 }
 
@@ -1693,9 +1779,15 @@ const KEPT_OUT_MS: f32 = 50.0;
 /// that one frame and back. Only what the level takes off the place's
 /// distance from the aim point (`free`, untraced, less where it was traced
 /// to) is eased: in the open nothing is, and the camera moves as before.
-fn kept_out(camera: &mut ThirdPerson, free: f32, frame_ms: f32) {
+/// Not `eased`, the place goes back out at once, as v0.25.0's did, and only
+/// the level's pull is kept for when the ease starts.
+fn kept_out(camera: &mut ThirdPerson, free: f32, frame_ms: f32, eased: bool) {
     let reach = apart(camera.shown, camera.target);
     let short = (free - reach).max(0.0);
+    if !eased {
+        camera.short = short;
+        return;
+    }
     let kept = if short >= camera.short {
         short
     } else {
@@ -1865,10 +1957,12 @@ impl View {
         self.pay_owed(at.view, frame_ms);
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
-        // A weapon readied in the watched hand (drawn for a fight, not only
-        // carried), or the fists raised, glides the camera from the default
-        // camera to the weapon's framing: the guns' for a gun, the melee
-        // camera's for anything else. Once the weapon is put away the
+        // The steady glide (Camera Glide Steady, and Off without its glides;
+        // Camera Glide On frames by its own glide, below): a weapon readied
+        // in the watched hand (drawn for a fight, not only carried), or the
+        // fists raised, glides the camera from the default camera to the
+        // weapon's framing: the guns' for a gun, the melee camera's for
+        // anything else. Once the weapon is put away the
         // camera glides back to the default camera (`GLIDE_MS`, eased in
         // and out: smootherstep). A lightsaber is the exception on the way
         // back: the camera starts back as its put-away animation starts
@@ -1949,7 +2043,7 @@ impl View {
                 glide(self.camera.gun, gun, frame_ms)
             };
         } else if holstered_grenade {
-            self.camera.gun = if self.camera.armed <= 0.0 || !self.tune.glide {
+            self.camera.gun = if self.camera.armed <= 0.0 || self.tune.glide == Glide::Off {
                 0.0
             } else {
                 glide(self.camera.gun, false, frame_ms)
@@ -1999,14 +2093,38 @@ impl View {
         // With Camera Glide off the camera jumps to where each glide would
         // end, at the moment it would start: a lightsaber's put-away moves
         // it back to the default camera as the animation starts.
-        if !self.tune.glide {
+        if self.tune.glide == Glide::Off {
             let out = armed && holstering.is_none();
             self.camera.armed = f32::from(u8::from(out));
             if let Some(id) = readied {
                 self.camera.gun = f32::from(u8::from(self.cast.gun_readied(id)));
             }
         }
-        let blends = (self.camera.armed, self.camera.gun);
+        // With Camera Glide On, as v0.25.0's camera did, only a weapon
+        // readied whose camera has its own settings takes the camera there
+        // (`GLIDE_IN_MS`), and the camera glides back (`GLIDE_OUT_MS`) as
+        // soon as it is not readied: put away, swapped, or hidden for a
+        // grenade or a lock (`acting::hides_weapons`). The weapon's framing
+        // follows that weapon alone, so a weapon whose camera is the default
+        // one leaves the glide back as it was. The steady glide above still
+        // runs for the crosshair (`Hands`) and the character's facing.
+        let own_camera = readied.map(|id| self.cast.gun_readied(id)).filter(|&gun| {
+            if gun {
+                self.tune.gun.is_some()
+            } else {
+                self.tune.melee.is_some()
+            }
+        });
+        let [into, toward_gun] = &mut self.camera.glide_on;
+        if let Some(gun) = own_camera {
+            *toward_gun = if *into <= 0.0 {
+                f32::from(u8::from(gun))
+            } else {
+                glide_in_out(*toward_gun, gun, frame_ms)
+            };
+        }
+        *into = glide_in_out(*into, own_camera.is_some(), frame_ms);
+        let blends = self.camera.blends(self.tune.glide);
         // Looking through the own eyes, a gun special narrows the view as
         // [Aim] does, since it raises the gun as [Aim] does
         // (`aim_pose::lift`).
@@ -2077,11 +2195,16 @@ impl View {
         // A turn onto an object stepped to: straight to where it should be
         // (`snap_camera`).
         let frame_ms = if self.snap_camera { 0.0 } else { frame_ms };
+        // The camera eases back out after the level pulls it in with Camera
+        // Sway off, and while locked on, whose camera turns a little every
+        // frame (`kept_out`). With Camera Sway on, as v0.25.0's camera did,
+        // it goes back out at once.
+        let eased_out = !self.tune.sway || self.locked;
         follow_camera(
             &mut self.camera,
             (&at, &framing, damps, orbit),
             shoulder,
-            (self.cast.rig.quirks, self.tune.sway),
+            (self.cast.rig.quirks, self.tune.sway, eased_out),
             frame_ms,
             &trace,
         );
@@ -2201,6 +2324,7 @@ impl View {
             side: self.camera.side,
             armed: self.camera.armed,
             gun: self.camera.gun,
+            glide_on: self.camera.glide_on,
             ..ThirdPerson::default()
         };
         self.first.restart();
@@ -2372,16 +2496,19 @@ fn follow_keys(
     }
 }
 
-/// While the character stands with its weapons away and Always Face Forward
-/// off, the orbit the movement keys aim by (`camera_tune::Orbit::yaw`)
-/// takes how far the camera's own heading really lies from the view
-/// (`View::free_orbit`). Something may turn the view without the camera
-/// turning with it, such as a script facing the character, or the view
-/// snapped to where the character stands. Without this, the next push of
-/// [Forward] would run the character the way it faces, not the way the
-/// camera looks, so it would run off sideways on the screen.
-fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
-    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && orbit.standing) {
+/// While the character's weapons are away and Always Face Forward is off,
+/// the orbit the movement keys aim by (`camera_tune::Orbit::yaw`) takes how
+/// far the camera's own heading really lies from the view
+/// (`View::free_orbit`). It does so while the character stands, and while a
+/// walk to a target moves it with no key held (`Orbit::walking`).
+/// Something may turn the view without the camera turning with it. A walk
+/// to a target turns the character toward the target, a script may face
+/// the character another way, and the view may snap to where the character
+/// stands. Without this, the next push of [Forward] would run the character
+/// the way it faces, not the way the camera looks. It would run off
+/// sideways on the screen until the key was let go.
+pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
+    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && (orbit.standing || orbit.walking)) {
         orbit.yaw = yaw;
     }
 }
@@ -2460,8 +2587,8 @@ fn view_keys(
     // camera's while a melee weapon or the fists are, else the default
     // camera's. A weapon's camera that uses the default camera's settings
     // zooms the default camera.
-    let armed = view.camera.armed >= 0.5;
-    let range = match (armed, view.camera.gun >= 0.5) {
+    let (armed, gun) = view.camera.blends(view.tune.glide);
+    let range = match (armed >= 0.5, gun >= 0.5) {
         (true, true) if view.tune.gun.is_some() => crate::camera_tune::GUN_RANGE_KEY,
         (true, false) if view.tune.melee.is_some() => crate::camera_tune::MELEE_RANGE_KEY,
         _ => crate::camera_tune::RANGE_KEY,
@@ -3712,24 +3839,59 @@ pub fn shoulder_probes() -> sim::probe::Checks {
         ),
         ("shoulder_camera_grazing_kept_out", grazing_kept_out()),
         ("camera_sway", camera_sway()),
+        (
+            "shoulder_camera_pitch_under_ceiling",
+            shoulder_pitch_under_ceiling(),
+        ),
+        ("camera_pitch_follows_view", camera_pitch_follows_view()),
+        ("camera_low_tunnel", camera_low_tunnel()),
+        (
+            "shoulder_camera_under_ceiling_long_range",
+            shoulder_under_ceiling_long_range(),
+        ),
+        (
+            "camera_over_floor_looking_up",
+            camera_over_floor_looking_up(),
+        ),
+        (
+            "camera_looking_fallback_at_target",
+            looking_fallback_at_target(),
+        ),
     ]
 }
 
 /// A trace that grazes the level on every other frame (the camera pulled
-/// 15 units in, then free) at 60 frames a second: the shown camera is
-/// pulled in at once and stays in, never more than a third of the 15
-/// units out of the pulled place, instead of jumping 15 units out and back each frame
-/// (`kept_out`). Once the level lets go for good it is back out within
-/// 0.25 seconds.
+/// 15 units in, then free) at 60 frames a second. Eased (Camera Sway off,
+/// the default, or locked on), the shown camera is pulled in at once and stays in, never
+/// more than a third of the 15 units out of the pulled place, instead of
+/// jumping 15 units out and back each frame (`kept_out`). Once the level
+/// lets go for good it is back out within 0.25 seconds. Not eased (Camera
+/// Sway on), it goes the whole 15 units back out on each free frame, as
+/// v0.25.0's camera did.
 #[cfg(feature = "probes")]
 fn grazing_kept_out() -> Result<String, String> {
+    let (eased_out, back_ms) = grazed(true);
+    let (plain_out, _) = grazed(false);
+    sim::probe::check(
+        eased_out <= 5.0 && back_ms <= 250.0 && plain_out >= 14.9,
+        format!(
+            "grazing eased, at most {eased_out:.1} units out of the pulled place, and let go, back out in {back_ms:.0} ms; not eased, {plain_out:.1} units out"
+        ),
+    )
+}
+
+/// The grazing of `grazing_kept_out`, `eased` or not: the most the shown
+/// camera stood out of the pulled place (units), and how long it took to
+/// go back out once the level let go for good (ms).
+#[cfg(feature = "probes")]
+fn grazed(eased: bool) -> (f32, f32) {
     let mut camera = ThirdPerson::default();
     let free = 100.0;
     let mut most_out: f32 = 0.0;
     for frame in 0..60 {
         let traced = if frame % 2 == 0 { 85.0 } else { free };
         camera.shown = [traced, 0.0, 0.0];
-        kept_out(&mut camera, free, 16.7);
+        kept_out(&mut camera, free, 16.7, eased);
         if frame > 0 {
             most_out = most_out.max(camera.shown[0] - 85.0);
         }
@@ -3737,16 +3899,10 @@ fn grazing_kept_out() -> Result<String, String> {
     let mut free_for = 0;
     while camera.shown[0] < free - 0.5 && free_for < 60 {
         camera.shown = [free, 0.0, 0.0];
-        kept_out(&mut camera, free, 16.7);
+        kept_out(&mut camera, free, 16.7, eased);
         free_for += 1;
     }
-    let back_ms = free_for as f32 * 16.7;
-    sim::probe::check(
-        most_out <= 5.0 && back_ms <= 250.0,
-        format!(
-            "grazing, at most {most_out:.1} units out of the pulled place; let go, back out in {back_ms:.0} ms"
-        ),
-    )
+    (most_out, free_for as f32 * 16.7)
 }
 
 /// One frame of the shoulder walk (ms), as a 60 Hz view takes it.
@@ -3761,6 +3917,12 @@ const SHOULDER_STRIDE: f32 = 2.0;
 /// the shoulder walk.
 #[cfg(feature = "probes")]
 const SHOULDER_JUMP_MOST: f32 = 1.0;
+
+/// How the shoulder probes' camera follows (`follow_camera`): without the
+/// quirks, with Camera Sway off and so easing out of the level, as the
+/// default options set it.
+#[cfg(feature = "probes")]
+const PROBED_FOLLOW: (bool, bool, bool) = (false, false, true);
 
 /// The framing of the "shoulder" preset, which the reporter of
 /// https://github.com/kjk-engine/kjk/issues/868 used.
@@ -3841,7 +4003,7 @@ fn shoulder_walk(level: &sim::Level) -> Result<Vec<[f32; 3]>, String> {
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3939,10 +4101,11 @@ fn shoulder_leaving_ceiling() -> Result<String, String> {
 }
 
 /// How far (units) the shown camera moves after a turn has stopped, on an
-/// open floor with the default Camera Follow (Tight) at 60 Hz: once
-/// settled, the view turns 90 degrees in one frame and holds. The first
-/// number is the whole way it moves over the next second, the second the
-/// way it moves in that second's last frame. `sway` is Camera Sway.
+/// open floor with Camera Follow on Tight at 60 Hz: once settled, the view
+/// turns 90 degrees in one frame and holds. The first number is the whole
+/// way it moves over the next second, the second the way it moves in that
+/// second's last frame. `sway` is Camera Sway, which eases the camera out
+/// of the level while off, as the game does.
 #[cfg(feature = "probes")]
 fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
     use collision::BoxWorld;
@@ -3958,7 +4121,7 @@ fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
             camera,
             (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, sway),
+            (false, sway, !sway),
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3982,7 +4145,7 @@ fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
 /// Camera Sway off (the default): once a sharp turn of the view stops, the
 /// camera stops with it (it moves under 0.01 units in the second after).
 /// On: it goes on moving after the turn (more than 1 unit over that
-/// second), as `main`'s camera did, and settles (under 0.01 units in the
+/// second), as v0.25.0's camera did, and settles (under 0.01 units in the
 /// second's last frame).
 #[cfg(feature = "probes")]
 fn camera_sway() -> Result<String, String> {
@@ -4038,7 +4201,7 @@ fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String>
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             frame_ms,
             &trace,
         );
@@ -4083,7 +4246,7 @@ fn shoulder_pitch_in_the_open() -> Result<String, String> {
             &mut camera,
             (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -4145,6 +4308,374 @@ fn ceiling_search_ignores_walls_and_slopes_behind() -> Result<String, String> {
         format!(
             "with a wall behind the player the camera may rise {behind_wall:.1} units and with a slope behind {ramp_foot:.1} (both {open:.1} with no ceiling)"
         ),
+    )
+}
+
+/// The long-range over-the-shoulder framing (`camera.range = 1.00`,
+/// `camera.shoulder = 0.78`) used by the vertical-lag report.
+#[cfg(feature = "probes")]
+const LONG_SHOULDER_FRAMING: crate::camera_tune::Framing = crate::camera_tune::Framing {
+    range: 185.0,
+    height: 10.0,
+    shoulder: 22.4,
+    fov: 80.0,
+};
+
+/// Under a flat ceiling 66 units above the aim point at range 185, looking
+/// level for a second and then pitching down to 45° in one frame keeps
+/// `looking()` within 0.1° of 45° on every frame and stops moving after the
+/// first two frames instead of creeping downward at `RISE_UP`.
+#[cfg(feature = "probes")]
+fn shoulder_pitch_under_ceiling() -> Result<String, String> {
+    let (mut at, _) = arena_body()?;
+    let aim = shoulder_aim()?;
+    let height = (aim + 66.0) * UNIT;
+    let level = ceiling_level(Some((height, height)));
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let mut camera = ThirdPerson::default();
+    let mut step = |at: &cast::Blended| {
+        follow_camera(
+            &mut camera,
+            (at, &LONG_SHOULDER_FRAMING, damps, [0.0; 2]),
+            LONG_SHOULDER_FRAMING.shoulder,
+            PROBED_FOLLOW,
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+        (camera.looking()[0], camera.shown)
+    };
+    for _ in 0..62 {
+        step(&at);
+    }
+    at.view = [45.0, 0.0, 0.0];
+    let mut worst_pitch = 0.0f32;
+    let mut worst_move = 0.0f32;
+    let mut prev = [0.0; 3];
+    for frame in 0..32 {
+        let (pitch, shown) = step(&at);
+        worst_pitch = worst_pitch.max(angles::wrap_180(pitch - 45.0).abs());
+        if frame >= 2 {
+            worst_move = worst_move.max(apart(shown, prev));
+        }
+        prev = shown;
+    }
+    sim::probe::check(
+        worst_pitch <= 0.1 && worst_move < 0.01,
+        format!(
+            "after pitching to 45° under a ceiling, pitch was at most {worst_pitch:.3}° off and the camera moved at most {worst_move:.4} units per frame after frame 2"
+        ),
+    )
+}
+
+/// Sweeping pitch from -75° to 75° in 1° steps at range 185 under a ceiling
+/// 66 units above the aim point and over a floor keeps rendered pitch within
+/// 0.5° of the view, each step changing pitch by 0.8° to 1.2°, and the aim
+/// ray within 0.5° of the view.
+#[cfg(feature = "probes")]
+fn camera_pitch_follows_view() -> Result<String, String> {
+    let (mut at, _) = arena_body()?;
+    let aim = shoulder_aim()?;
+    let height = (aim + 66.0) * UNIT;
+    let level = ceiling_level(Some((height, height)));
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    at.origin = [0.0; 3];
+    at.view = [-75.0, 0.0, 0.0];
+    let mut camera = ThirdPerson::default();
+    let step = |camera: &mut ThirdPerson, at: &cast::Blended| {
+        follow_camera(
+            camera,
+            (at, &LONG_SHOULDER_FRAMING, damps, [0.0; 2]),
+            LONG_SHOULDER_FRAMING.shoulder,
+            PROBED_FOLLOW,
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+    };
+    for _ in 0..62 {
+        step(&mut camera, &at);
+    }
+    let mut worst_err = 0.0f32;
+    let mut min_delta = f32::MAX;
+    let mut max_delta = 0.0f32;
+    let mut worst_turn = 0.0f32;
+    let mut prev_pitch: Option<f32> = None;
+    for deg in -75..=75 {
+        let wanted = deg as f32;
+        at.view = [wanted, 0.0, 0.0];
+        step(&mut camera, &at);
+        let got = camera.looking()[0];
+        worst_err = worst_err.max(angles::wrap_180(got - wanted).abs());
+        if let Some(prev) = prev_pitch {
+            let delta = angles::wrap_180(got - prev);
+            min_delta = min_delta.min(delta);
+            max_delta = max_delta.max(delta);
+        }
+        prev_pitch = Some(got);
+        let (_, aim_look) = camera_shot(
+            (&camera, [0.0; 2], CameraMode::Third),
+            (None, None, None),
+            (Vec3::ZERO, 0.0),
+        );
+        let Some(look) = aim_look else {
+            return Err(format!("pitch {wanted}° aimed at nothing"));
+        };
+        let (forward, ..) = sim::math::angle_vectors(at.view);
+        let along = sim::math::dot(look.forward, forward);
+        let aside = sim::math::mad(look.forward, -along, forward);
+        let turn = sim::math::length(aside).atan2(along).to_degrees();
+        worst_turn = worst_turn.max(turn);
+    }
+    sim::probe::check(
+        worst_err <= 0.5 && min_delta >= 0.8 && max_delta <= 1.2 && worst_turn < 0.5,
+        format!(
+            "pitch stayed within {worst_err:.3}° of view, 1° steps changed pitch by {min_delta:.3}°..={max_delta:.3}°, aim ray turned at most {worst_turn:.3}°"
+        ),
+    )
+}
+
+/// In low crouch tunnels (ceilings 2, 4, 6 and 10 units above the aim point,
+/// covering flush and just-above-flush ceilings), looking level keeps the
+/// full 80-unit range (Q-0016), pitching down 0° to 45° never pushes the
+/// camera into the ceiling or inside `BOOM_LEAST`, and adjacent 1° steps
+/// change distance by at most 15 units.
+#[cfg(feature = "probes")]
+fn camera_low_tunnel() -> Result<String, String> {
+    let (mut at, _) = arena_body()?;
+    let framing = crate::camera_tune::Framing {
+        range: 80.0,
+        height: 16.0,
+        shoulder: 0.0,
+        fov: 80.0,
+    };
+    let aim = at.state.eye_height + framing.height;
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let min_dist = BOOM_LEAST * 45_f32.to_radians().cos() - 0.5;
+    let mut bad = Vec::new();
+    for over in [2.0f32, 4.0, 6.0, 10.0] {
+        let ceiling_z = aim + over;
+        let level = ceiling_level(Some((ceiling_z * UNIT, ceiling_z * UNIT)));
+        let trace = |from, to| stop_short((&level, None), from, to);
+        at.origin = [0.0; 3];
+        at.view = [0.0; 3];
+        let mut camera = ThirdPerson::default();
+        let mut prev_dist: Option<f32> = None;
+        for deg in 0..=45 {
+            at.view = [deg as f32, 0.0, 0.0];
+            follow_camera(
+                &mut camera,
+                (&at, &framing, damps, [0.0; 2]),
+                framing.shoulder,
+                PROBED_FOLLOW,
+                SHOULDER_FRAME_MS,
+                &trace,
+            );
+            let dist = apart(camera.location, camera.target);
+            if deg == 0 && dist < 79.5 {
+                bad.push(format!("over={over}: level dist {dist:.2} < 79.5"));
+            }
+            if camera.shown[2] + CAMERA_BOX > ceiling_z + 0.05 {
+                bad.push(format!(
+                    "over={over} deg={deg}: top {:.2} > ceiling {ceiling_z:.2}",
+                    camera.shown[2] + CAMERA_BOX
+                ));
+            }
+            if dist < min_dist {
+                bad.push(format!(
+                    "over={over} deg={deg}: dist {dist:.2} < {min_dist:.2}"
+                ));
+            }
+            if let Some(prev) = prev_dist
+                && (dist - prev).abs() > 15.0
+            {
+                bad.push(format!(
+                    "over={over} deg={deg}: dist jumped {prev:.2} -> {dist:.2}"
+                ));
+            }
+            prev_dist = Some(dist);
+        }
+    }
+    sim::probe::check(bad.is_empty(), bad.join("; "))
+}
+
+/// At range 185 under uneven ceiling patches (70 and 50 units over the aim
+/// point), walking at 25° and 55° pitch keeps vertical steps within
+/// `SHOULDER_JUMP_MOST`, world 3D steps within 4 units, character-relative
+/// 3D steps within 2.5 units, and the camera out of the ceiling.
+#[cfg(feature = "probes")]
+fn shoulder_under_ceiling_long_range() -> Result<String, String> {
+    let aim = shoulder_aim()?;
+    let level = ceiling_level(Some(((aim + 70.0) * UNIT, (aim + 50.0) * UNIT)));
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let ceiling_over = |x: f32| {
+        let i = ((x * UNIT - CEILING_START) / CEILING_PATCH).floor() as i32;
+        if i % 2 == 0 { aim + 70.0 } else { aim + 50.0 }
+    };
+    let stand = (1000.0 / SHOULDER_FRAME_MS) as usize;
+    let walk = (4000.0 / SHOULDER_FRAME_MS) as usize;
+    let mut notes = Vec::new();
+    let mut ok = true;
+    for pitch in [25.0f32, 55.0] {
+        let (mut at, _) = arena_body()?;
+        at.origin = [0.0; 3];
+        at.view = [pitch, 0.0, 0.0];
+        let mut camera = ThirdPerson::default();
+        let mut frames = Vec::new();
+        for step in 0..stand + walk {
+            if step >= stand {
+                at.origin[0] += SHOULDER_STRIDE;
+            }
+            follow_camera(
+                &mut camera,
+                (&at, &LONG_SHOULDER_FRAMING, damps, [0.0; 2]),
+                LONG_SHOULDER_FRAMING.shoulder,
+                PROBED_FOLLOW,
+                SHOULDER_FRAME_MS,
+                &trace,
+            );
+            if step >= stand {
+                let rel: [f32; 3] = std::array::from_fn(|i| camera.shown[i] - at.origin[i]);
+                frames.push((camera.shown, rel));
+            }
+        }
+        let mut max_z = 0.0f32;
+        let mut max_3d = 0.0f32;
+        let mut max_rel = 0.0f32;
+        let mut inside = 0usize;
+        for w in frames.windows(2) {
+            max_z = max_z.max((w[1].0[2] - w[0].0[2]).abs());
+            max_3d = max_3d.max(apart(w[1].0, w[0].0));
+            max_rel = max_rel.max(apart(w[1].1, w[0].1));
+        }
+        for (shown, _) in &frames {
+            if shown[2] + CAMERA_BOX > ceiling_over(shown[0]) + 0.01 {
+                inside += 1;
+            }
+        }
+        if max_z > SHOULDER_JUMP_MOST || max_3d > 4.0 || max_rel > 2.5 || inside > 0 {
+            ok = false;
+        }
+        notes.push(format!(
+            "pitch {pitch}°: dz={max_z:.2} d3={max_3d:.2} drel={max_rel:.2} inside={inside}"
+        ));
+    }
+    sim::probe::check(ok, notes.join("; "))
+}
+
+/// Looking up at -60° over an open floor keeps exact pitch and pulls in
+/// along the view to meet the floor. For a droid whose aim point sits flush
+/// on a floor or in front of a sloped wall (fe15561a5), looking up keeps
+/// the heading within 1° and never collapses the camera onto the target on
+/// the flat floor.
+#[cfg(feature = "probes")]
+fn camera_over_floor_looking_up() -> Result<String, String> {
+    use collision::{Brush, BrushWorld};
+    let (mut at, _) = arena_body()?;
+    let open = ceiling_level(None);
+    let trace_open = |from, to| stop_short((&open, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let aim = shoulder_aim()?;
+    at.origin = [0.0; 3];
+    at.view = [-60.0, 0.0, 0.0];
+    let mut camera = ThirdPerson::default();
+    follow_camera(
+        &mut camera,
+        (&at, &LONG_SHOULDER_FRAMING, damps, [0.0; 2]),
+        LONG_SHOULDER_FRAMING.shoulder,
+        PROBED_FOLLOW,
+        SHOULDER_FRAME_MS,
+        &trace_open,
+    );
+    let open_pitch = camera.looking()[0];
+    let open_dist = apart(camera.location, camera.target);
+    let wanted_dist = (aim - CAMERA_BOX) / 60_f32.to_radians().sin();
+    let mut bad = Vec::new();
+    if (open_pitch + 60.0).abs() > 0.1 {
+        bad.push(format!("open -60° pitch was {open_pitch:.2}°"));
+    }
+    if (open_dist - wanted_dist).abs() > 2.0 {
+        bad.push(format!(
+            "open -60° dist {open_dist:.2}, expected {wanted_dist:.2}"
+        ));
+    }
+
+    let droid_framing = crate::camera_tune::Framing {
+        range: 80.0,
+        height: 4.1,
+        shoulder: 0.0,
+        fov: 80.0,
+    };
+    let ramp = probe_level(
+        "floor and slope behind",
+        BrushWorld::new()
+            .with(Brush::cuboid([-30.0, -30.0, -1.0], [30.0, 30.0, 0.0]))
+            .with(Brush::ramp([-2.5, -30.0, 0.0], [-0.5, 30.0, 4.0], 0, true)),
+    );
+    for (name, level, check_dist) in [("flat", &open, true), ("slope", &ramp, false)] {
+        let trace = |from, to| stop_short((level, None), from, to);
+        for pitch in [-30.0f32, -60.0] {
+            let mut droid = at;
+            droid.origin = [0.0; 3];
+            droid.state.eye_height = 0.0;
+            droid.view = [pitch, 20.0, 0.0];
+            let mut cam = ThirdPerson::default();
+            follow_camera(
+                &mut cam,
+                (&droid, &droid_framing, damps, [0.0; 2]),
+                0.0,
+                PROBED_FOLLOW,
+                SHOULDER_FRAME_MS,
+                &trace,
+            );
+            let yaw_off = angles::wrap_180(cam.looking()[1] - 20.0).abs();
+            let dist = apart(cam.location, cam.target);
+            if yaw_off > 1.0 {
+                bad.push(format!("{name} pitch {pitch}: yaw off {yaw_off:.2}°"));
+            }
+            if check_dist && dist < 10.0 {
+                bad.push(format!("{name} pitch {pitch}: collapsed to {dist:.2}"));
+            }
+        }
+    }
+    sim::probe::check(
+        bad.is_empty(),
+        if bad.is_empty() {
+            format!("open -60°: pitch {open_pitch:.2}°, dist {open_dist:.2}; droid flat/slope ok")
+        } else {
+            bad.join("; ")
+        },
+    )
+}
+
+/// When `location` collapses onto `target`, `looking()` preserves both the
+/// last pitch and yaw and `camera_shot` aims along that preserved direction.
+#[cfg(feature = "probes")]
+fn looking_fallback_at_target() -> Result<String, String> {
+    let camera = ThirdPerson {
+        target: [10.0, 20.0, 30.0],
+        location: [10.0, 20.0, 30.0],
+        last_yaw: 135.0,
+        last_pitch: -42.0,
+        started: true,
+        ..ThirdPerson::default()
+    };
+    let got = camera.looking();
+    let (_, aim) = camera_shot(
+        (&camera, [0.0; 2], CameraMode::Third),
+        (None, None, None),
+        (Vec3::ZERO, 60.0),
+    );
+    let wanted_fwd = sim::math::angle_vectors([-42.0, 135.0, 0.0]).0;
+    let err = aim.map_or(f32::MAX, |look| {
+        sim::math::length(std::array::from_fn(|i| look.forward[i] - wanted_fwd[i]))
+    });
+    sim::probe::check(
+        got == [-42.0, 135.0, 0.0] && err < 1e-4,
+        format!("looking={got:?}, forward_err={err:.6}"),
     )
 }
 
@@ -4316,7 +4847,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
             &mut camera,
             (&at, &framing, damps, [0.0; 2]),
             framing.shoulder,
-            (false, false),
+            PROBED_FOLLOW,
             frame_ms,
             &open,
         );
@@ -5703,7 +6234,14 @@ fn stage_stunts(
             scene.models.get(index).is_some_and(|placed| {
                 let staged = on_mark((placed, body.root, nodes), mark, transforms);
                 if staged && let Some(head) = head {
-                    let held = stunt_head_clip(&view.stunt_head_clips, (&clip, source), head.0);
+                    let held =
+                        stunt_head_clip(&view.stunt_head_clips, (&clip, source), head.0, || {
+                            scene
+                                .creature_views
+                                .iter()
+                                .find(|c| c.body == index)
+                                .and_then(|c| c.head_rigid.lids)
+                        });
                     let clip = held.as_ref().unwrap_or(&clip);
                     face_on_mark(head, (place, turn, clip, at_clip), transforms);
                 }
@@ -5922,6 +6460,7 @@ fn stunt_head_clip(
     cache: &std::sync::Mutex<StuntHeadClips>,
     (clip, source): (&Arc<AnimationIr>, &ModelIr),
     head: &crate::viewer::Placed,
+    lids: impl FnOnce() -> Option<crate::model_file::LidGain>,
 ) -> Option<Arc<AnimationIr>> {
     let key = (
         source.name.to_ascii_lowercase(),
@@ -5934,7 +6473,9 @@ fn stunt_head_clip(
         .entry(key)
         .or_insert_with(|| {
             let turns = asset_odyssey::anim::rigid_rest_turns(&head.ir, source);
-            asset_odyssey::anim::clip_holding_rigid_rest(clip, &turns).map(Arc::new)
+            let held = asset_odyssey::anim::clip_holding_rigid_rest(clip, &turns).map(Arc::new);
+            let result = crate::model_file::lids(held.as_ref().unwrap_or(clip), &head.ir, lids());
+            (!Arc::ptr_eq(&result, clip)).then_some(result)
         })
         .clone()
 }
@@ -6196,18 +6737,17 @@ fn camera_shot(
             (eye, angles, fov)
         }
         (None, None, CameraMode::Third | CameraMode::First) => {
-            let (t, l) = (camera.target, camera.location);
-            let mut look: [f32; 3] = std::array::from_fn(|i| t[i] - l[i]);
+            let angles = camera.looking();
             let from = camera.shown.map(|x| x * UNIT);
             // Turned around the character, the camera aims at nothing:
             // the attacks go where the character faces.
-            if sim::math::normalize(&mut look) > 0.0 && orbit == [0.0; 2] {
+            if camera.started && orbit == [0.0; 2] {
                 aim = Some(sim::target::Look {
                     from,
-                    forward: look,
+                    forward: sim::math::angle_vectors(angles).0,
                 });
             }
-            (from, camera.looking(), fov)
+            (from, angles, fov)
         }
         (None, None, CameraMode::Side(distance)) => match side_camera() {
             Some([yaw, away, height, pitch, fov]) => {

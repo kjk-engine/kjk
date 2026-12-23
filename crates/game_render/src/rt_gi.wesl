@@ -895,6 +895,10 @@ fn update_far(
     // once they have had enough updates to finish walking out of a wall.
     if same_cell && cs.w > 32 && vis0_w >= 0.45 && ((pair_id ^ frame_u) & 15u) != 0u {
         do_trace = false;
+    } else if same_cell && cs.w > 16 && (flags & 128) != 0 && ((pair_id ^ frame_u) & 7u) != 0u {
+        // On baked areas where C1 only serves RT reflections and static room lighting
+        // is immutable, stagger converged C1 probes at 8x to halve steady-state RT cost.
+        do_trace = false;
     } else if same_cell && ((pair_id ^ frame_u) & 3u) != 0u {
         // Stagger all existing C1 probes 4x; adaptive 1/(age+1) alpha converges smoothly without bursts.
         do_trace = false;

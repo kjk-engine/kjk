@@ -20,6 +20,7 @@ publish = false
 meshopt = "0.7"
 vfs = { path = "crates/vfs" }
 fmt_odyssey = { path = "crates/fmt_odyssey" }
+odyssey_mdl = { path = "crates/odyssey_mdl" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
@@ -239,6 +240,32 @@ strip = true
 inherits = "dist"
 lto = "thin"
 codegen-units = 16
+
+# CI approved-tests profile: keeps release optimization and thin-local LTO on
+# engine crates (`sim`, `collision`, `net`, `ui`, ...) so runtime speed and
+# `bumps/SIM_HASH` determinism match `[profile.release]`, while lowering only
+# the `approved_tests` harness crate to opt-level 1 so test-code codegen is
+# fast without unoptimizing hot generic helpers (`glam`, `syn`).
+[profile.ci-test]
+inherits = "release"
+incremental = false
+
+[profile.ci-test.package.approved_tests]
+opt-level = 1
+
+# CI smoke-build profile (Studio proving-ground headless demo, `kjk --help`
+# link checks): keeps dependencies (Bevy, wgpu, egui, `third_party/*`) at
+# opt-level 3 while building workspace crates at opt-level 1 without thin-local
+# LTO or debug info, avoiding dev-profile debug-assertion divergence.
+[profile.ci-smoke]
+inherits = "release"
+incremental = false
+opt-level = 1
+lto = "off"
+debug = false
+
+[profile.ci-smoke.package."*"]
+opt-level = 3
 
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL

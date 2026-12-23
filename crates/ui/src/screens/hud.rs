@@ -151,10 +151,10 @@ pub fn classic(vm: &ViewModel) -> bool {
 }
 
 /// Whether the HUD shows `control` although `HIDDEN` names it: the layout
-/// says `unhide = true`, or a switchable combat mode is active and the tag
-/// is one of `CLASSIC_SHOWN`.
-fn unhidden(control: &Control, classic: bool) -> bool {
-    control.own.unhide
+/// says `unhide = true` (while its `when_mode_active` condition holds), or a
+/// switchable combat mode is active and the tag is one of `CLASSIC_SHOWN`.
+fn unhidden(control: &Control, vm: &ViewModel, classic: bool) -> bool {
+    (control.own.unhide && vm.bus.mode_condition(control))
         || classic && (CLASSIC_SHOWN.iter()).any(|prefix| control.tag.starts_with(prefix))
 }
 
@@ -2121,15 +2121,39 @@ pub fn solo_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
             .is_some_and(|control| within(rect_of(control), point))
 }
 
+/// The screen that a click on the HUD control `tag` opens: a menu button's
+/// screen, the character sheet for the leader's portrait, or the map for
+/// the minimap. `None` for any other control.
+fn opens(tag: &str) -> Option<&'static str> {
+    match tag {
+        "BTN_CHAR1" | "LBL_CHAR1" | "LBL_LEVELUP1" => Some("character"),
+        "LBL_MAPBORDER" => Some("map"),
+        _ => (crate::screens::tabs::TABS.iter())
+            .find(|(button, _, _)| *button == tag)
+            .map(|(_, _, screen)| *screen),
+    }
+}
+
+/// Whether the HUD control `tag` opens a screen that a game built on kjk
+/// leaves out (`ViewModel::shut`). The options button does not count. With
+/// kjk's menu left out, a click on it asks for the game's own menu, so it
+/// stays shown and lights up.
+pub fn opens_shut(tag: &str, vm: &ViewModel) -> bool {
+    opens(tag).is_some_and(|screen| screen != "options_in_game" && vm.shut(screen))
+}
+
 /// Which top-right quick-menu button (`MENU_BUTTONS`) `point` lies on,
 /// returning the screen name from [`crate::screens::tabs::TABS`]. Returns
-/// `None` when "Hide Quick Menu Buttons" is enabled.
+/// `None` when "Hide Quick Menu Buttons" is enabled. A button for a screen
+/// that a game built on kjk leaves out is hidden (`state`), so it is not
+/// found here either (`opens_shut`).
 pub fn menu_button_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<&'static str> {
     if crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS) {
         return None;
     }
     crate::screens::tabs::TABS
         .iter()
+        .filter(|&&(tag, _, _)| !opens_shut(tag, vm))
         .find_map(|&(tag, _, screen)| {
             gui.find(tag)
                 .is_some_and(|control| within(rect_of(control), point))
@@ -2249,6 +2273,11 @@ pub fn hover_tag_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<String
                 return Some(hit);
             }
             if target_block_only != in_block(&control.tag) {
+                continue;
+            }
+            // The minimap and the leader's portrait stay shown when the
+            // screen they open is left out, but they no longer light up.
+            if opens_shut(&control.tag, vm) {
                 continue;
             }
             if st.disabled || st.look.greyed || !is_interactive_hud_control(control) {
@@ -3219,7 +3248,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     let tag = control.tag.as_str();
     let hidden = hidden();
     let classic = classic(vm);
-    let unhidden = unhidden(control, classic);
+    let unhidden = unhidden(control, vm, classic);
     let shown = |on: bool| {
         if on {
             ControlState::default()
@@ -3248,7 +3277,9 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     {
         return hidden;
     }
-    if classic && !control.own.unhide && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
+    if classic
+        && !(control.own.unhide && vm.bus.mode_condition(control))
+        && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
     {
         let bound = control.own.bind_visible.is_some()
             || control.own.bind_text.is_some()
@@ -3286,6 +3317,10 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     if MENU_BUTTONS.contains(&tag)
         && crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS)
     {
+        return hidden;
+    }
+    // A menu button for a screen that a game built on kjk leaves out.
+    if MENU_BUTTONS.contains(&tag) && opens_shut(tag, vm) {
         return hidden;
     }
     let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);

@@ -644,7 +644,7 @@ impl UiDataBus {
     /// Applies any declarative `bind_*` fields from `control.own` onto `state`.
     pub fn apply_bindings(&self, control: &Control, state: &mut ControlState) {
         if !self.mode_condition(control) {
-            if !control.own.patched_existing || control.own.unhide {
+            if !control.own.patched_existing {
                 state.hidden = true;
             }
             return;

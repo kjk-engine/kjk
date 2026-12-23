@@ -95,7 +95,7 @@ pub mod drawn_map;
 pub mod emitter_view;
 mod executors;
 pub mod exposure;
-mod face;
+pub mod face;
 mod fade_view;
 pub mod fight_effects;
 pub mod fight_rooms;
@@ -149,6 +149,7 @@ pub mod ground_stones;
 mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
+pub mod hardware_budget;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
@@ -190,6 +191,8 @@ pub mod look_file;
 pub mod loose_parts;
 pub mod loose_view;
 mod loot;
+pub mod model_file;
+pub mod speech;
 #[cfg(feature = "probes")]
 pub use loot::pointer_probes as loot_pointer_probes;
 pub mod made;
@@ -232,6 +235,7 @@ pub mod placeable_light;
 pub mod play;
 pub mod play_view;
 mod power_fx;
+pub mod preload;
 pub mod prepasses;
 #[cfg(feature = "probes")]
 pub mod probe_kit;
@@ -249,6 +253,9 @@ mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
 pub mod splash;
+pub mod stream_loader;
+#[cfg(feature = "probes")]
+pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;
@@ -269,7 +276,7 @@ pub use ragdolls::{
     resolve_blade_local_plane,
 };
 #[cfg(feature = "probes")]
-pub use ui_view::{hide_probes, world_rest_probes};
+pub use ui_view::{hide_probes, in_game_screens_probes, world_rest_probes};
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -344,7 +351,7 @@ pub mod target_view;
 pub mod temporal;
 pub mod terminal;
 pub mod transcript;
-mod transforms;
+pub mod transforms;
 #[cfg(feature = "probes")]
 pub mod transition_probes;
 pub mod ui_composite;
@@ -437,6 +444,7 @@ fn net_play_options<'a>(
         profile: None,
         bake: None,
         combat_modes: sim::CombatModeRegistry::new(),
+        force_stand_in: false,
     }
 }
 
@@ -498,6 +506,10 @@ pub struct HostSpec<'a> {
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
     pub allow_client_mods: Option<bool>,
+    /// Force this hosted session onto stand-in JA assets and locked Classic
+    /// KOTOR even when Jedi Academy is installed locally (e.g. a Classic-only
+    /// co-op lobby so JA-less friends can join).
+    pub force_stand_in: bool,
 }
 
 /// Default client-only mod policy for `level`: `false` on duel and other
@@ -583,20 +595,25 @@ pub fn host_session(
         profile: spec.profile.clone(),
         bake: spec.bake.clone(),
         combat_modes: spec.combat_modes.clone(),
+        force_stand_in: spec.force_stand_in,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
     // Players must have this build and the data the world is built from:
-    // JA's (the animations) and the module's game's.
+    // the module's game, plus JA only when this session uses JA assets.
     let module_game = loaded
         .sim
         .lifecycle
         .as_ref()
         .and_then(|lifecycle| lifecycle.first.as_ref())
         .and_then(|first| Game::from_key(&first.game));
-    let games: Vec<Game> = std::iter::once(Game::JediAcademy)
-        .chain(module_game)
-        .collect();
+    let mut games: Vec<Game> = Vec::new();
+    if !loaded.sim.level.odyssey_only() {
+        games.push(Game::JediAcademy);
+    }
+    if let Some(game) = module_game {
+        games.push(game);
+    }
     let allow_client_mods = spec
         .allow_client_mods
         .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
@@ -874,8 +891,8 @@ pub fn join_session(
     let (mut data, client_only_mods) =
         world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
-    // stance sets to compare with its own.
-    if stance_sets::wanted() {
+    // stance sets to compare with its own. Skip when JA is absent.
+    if discovery.get(Game::JediAcademy).is_some() && stance_sets::wanted() {
         (spec.status)("Reading the Movie Duels stance sets".to_string());
         let (anims, _) = stage::anims(discovery);
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
@@ -934,6 +951,7 @@ pub fn join_session(
         profile: spec.profile,
         bake: spec.bake,
         combat_modes: spec.combat_modes,
+        force_stand_in: !joining.ja_assets,
         ..net_play_options(
             &stage,
             arrive.as_deref(),
@@ -942,10 +960,10 @@ pub fn join_session(
             sim::combat::Sheet::dev_soldier(),
         )
     };
-    // Without stance sets when the host plays none (under JA's rules, or
-    // under MDA without Movie Duels), so the fighters here stand in no set
-    // as the host's do.
-    let sets = joining.stances;
+    // Without stance sets when the host plays none (Classic-only session,
+    // under JA's rules, or under MDA without Movie Duels), so the fighters
+    // here stand in no set as the host's do.
+    let sets = joining.stances && joining.ja_assets;
     let mut loaded = play::load_for(discovery, &options, players, sets)?;
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
     Ok(loaded)
@@ -1028,17 +1046,42 @@ pub fn discover_as_player() -> vfs::Discovery {
     discover_with(|_| None)
 }
 
+/// Environment variable (`KJK_NO_JA=1`) and CLI flag (`--no-ja`) that hides
+/// any local Jedi Academy install so the session runs strictly in JA-free
+/// Classic KOTOR mode.
+pub const NO_JA_VAR: &str = "KJK_NO_JA";
+
+/// Whether `--no-ja` / `KJK_NO_JA=1` is active for this process.
+pub fn no_ja_enabled() -> bool {
+    std::env::var(NO_JA_VAR).is_ok_and(|value| {
+        let v = value.trim();
+        v == "1"
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+            || v.eq_ignore_ascii_case("on")
+    })
+}
+
 /// The installs, with `default` for a variable that nothing else sets.
 fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
     let chosen = settings::chosen_installs();
     let env_file = dotenv::load(Path::new(".env"));
-    vfs::discover(|name| {
+    let mut discovery = vfs::discover(|name| {
         std::env::var(name)
             .ok()
             .or_else(|| chosen.get(name).cloned())
             .or_else(|| env_file.get(name).cloned())
             .or_else(|| default(name))
-    })
+    });
+    if no_ja_enabled() {
+        discovery
+            .installs
+            .retain(|install| install.game != Game::JediAcademy);
+        discovery
+            .refusals
+            .retain(|refusal| refusal.game != Game::JediAcademy);
+    }
+    discovery
 }
 
 /// What a variable nothing sets is. The Steam Workshop items are the

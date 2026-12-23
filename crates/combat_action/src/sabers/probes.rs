@@ -8,7 +8,7 @@ use sim_core::{SimId, SimRng};
 use sim_world::combat::sheet::{Delivery, SaberShape, Sheet, Weapon, feats};
 use sim_world::combat::{Fighter, Missile};
 use sim_world::math;
-use sim_world::motion::{Anim, AnimInfo, AnimTable, MotionState};
+use sim_world::motion::{Anim, AnimInfo, AnimTable, Animator, MotionState, Parts, play_flags};
 use sim_world::saber::blades::Posed;
 use sim_world::saber::{DuelPace as Pace, Move};
 use sim_world::skeleton::Met;
@@ -82,6 +82,14 @@ pub fn duel_probes() -> Checks {
         ("wild_deflection_is_free", wild_deflection_is_free()),
         ("unknown_shooter_way", unknown_shooter_way()),
         ("split_kick_posed_slowed", split_kick_posed_slowed()),
+        (
+            "saber_clips_play_at_their_speed",
+            saber_clips_play_at_their_speed(),
+        ),
+        (
+            "hit_confirm_cuts_only_the_tail",
+            hit_confirm_cuts_only_the_tail(),
+        ),
         ("spin_kick_turns_all_around", spin_kick_turns_all_around()),
         ("npc_kick_rolls", npc_kick_rolls()),
         ("npc_kick_guards", npc_kick_guards()),
@@ -234,7 +242,7 @@ fn split_kick_posed_slowed() -> Result<String, String> {
         ps.legs.anim = anim;
         ps.torso.anim = anim;
         let mut pose = Posed::default();
-        pose.follow(&ps, 1.0, &table, None, 1000);
+        pose.follow(&ps, &table, None, 1000);
         [pose.legs, pose.torso].map(|part| part.map_or(0.0, |s| s.playback.speed))
     };
     let side = speeds(Anim::BOTH_A7_KICK_R);
@@ -245,6 +253,78 @@ fn split_kick_posed_slowed() -> Result<String, String> {
         slowed,
         format!(
             "the posed split kick plays legs and torso at {split:?}, a side kick at {side:?}; want {want}×"
+        ),
+    )
+}
+
+/// A saber move whose speed set its timer plays its clip at that speed on
+/// the legs and the torso alike, so a fast-style spin turns the whole body
+/// at 1.5 times the clip's rate. A move held for its clip's whole length
+/// plays at the clip's own rate, whatever speed it was asked for
+/// (`Part::speed`). A medium swing at 0.85 that a mod style makes take 1.5
+/// times as long shows as much of its clip before its timer runs out as the
+/// unchanged swing does.
+fn saber_clips_play_at_their_speed() -> Result<String, String> {
+    let table = AnimTable::from_lookup(|_| {
+        Some(AnimInfo {
+            first_frame: 1,
+            frames: 20,
+            frame_lerp: 50,
+            feet: None,
+            looping: false,
+        })
+    });
+    let animator = Animator {
+        table: &table,
+        sent_legs: Anim::BOTH_STAND1,
+        sent_torso: Anim::BOTH_STAND1,
+    };
+    let played = |set: u8, speed: f32, clip_speed: f32| {
+        let mut ps = MotionState::standing([0.0; 3], 0.0);
+        let anim = Anim::BOTH_T1__R__L;
+        animator.play_paced(&mut ps, Parts::WHOLE, anim, set, speed, clip_speed);
+        let mut pose = Posed::default();
+        pose.follow(&ps, &table, None, 1000);
+        let speeds = [pose.legs, pose.torso].map(|part| part.map_or(0.0, |s| s.playback.speed));
+        (speeds, ps.torso.timer)
+    };
+    let own = played(play_flags::HOLD_FULL, 1.0, 1.0).0[1];
+    let move_hold = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::HOLD_MOVE;
+    let (spin, _) = played(move_hold, 1.5, 1.5);
+    let (whole, _) = played(play_flags::HOLD_FULL, 1.4, 1.4);
+    let at = |speeds: [f32; 2], want: f32| speeds.iter().all(|s| (s / own - want).abs() < 0.01);
+    // The clip's own milliseconds a part shows before its timer runs out.
+    let shown = |(speeds, timer): ([f32; 2], i32)| speeds[1] / own * timer as f32;
+    let plain = shown(played(move_hold, 0.85, 0.85));
+    let slow = shown(played(move_hold, 2.0 - 1.5 * (2.0 - 0.85), 0.85 / 1.5));
+    check(
+        own > 0.0 && at(spin, 1.5) && at(whole, 1.0) && (slow / plain - 1.0).abs() < 0.01,
+        format!(
+            "a whole-body spin at 1.5× plays legs and torso at {spin:?}, a move held for its whole clip at {whole:?}; the clip's own rate is {own}. A swing at 0.85 shows {plain:.0} ms of its clip, and the same swing made 1.5 times as long shows {slow:.0} ms"
+        ),
+    )
+}
+
+/// A 1000 ms swing that hits 200 ms in ends at 750 ms (its last quarter
+/// cut), not at 600 ms (half of what was left). A second hit 300 ms later,
+/// or on a second foe in the same tick, cuts nothing more. A hit 700 ms in
+/// halves what is left.
+fn hit_confirm_cuts_only_the_tail() -> Result<String, String> {
+    let hits = &rules::DEFAULTS.duel.hits;
+    let whole = 1000;
+    let tail = whole * hits.confirm_tail as i32 / 100;
+    let early = super::confirmed_wait(800, 800, whole, hits);
+    let same_tick = super::confirmed_wait(early, 800, whole, hits);
+    let again = super::confirmed_wait(early - 300, 500, whole, hits);
+    let late = super::confirmed_wait(300, 300, whole, hits);
+    let halved = (300.0 * hits.confirm) as i32;
+    check(
+        200 + early == whole - tail
+            && same_tick == early
+            && again == early - 300
+            && late == halved.max(300 - tail),
+        format!(
+            "a hit 200 ms into a {whole} ms swing leaves {early} ms, a second foe in the same tick {same_tick} ms, a hit 300 ms later {again} ms; a hit 700 ms in leaves {late} ms"
         ),
     )
 }

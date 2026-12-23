@@ -30,10 +30,15 @@ impl Plugin for ScriptGlowViewPlugin {
 
 /// Makes each new glow, covers its object's meshes with its shells and plays
 /// its texture; takes off the shells of a glow the script effects dropped.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     mut view: ResMut<ScriptFx>,
     mut drawn: Local<BTreeMap<u64, Glow>>,
     (children, meshes): (Query<&Children>, SceneMeshes),
+    (mesh_assets, shapes): (
+        Res<Assets<Mesh>>,
+        Option<Res<game_render::mesh_shapes::Shapes>>,
+    ),
     (odyssey, mut materials): (Res<Assets<OdysseyMaterial>>, ResMut<Assets<GlowMaterial>>),
     mut commands: Commands,
 ) {
@@ -59,7 +64,7 @@ fn draw(
         if let Some(root) = live.root {
             glow.cover(
                 root,
-                (&children, &meshes),
+                (&children, &meshes, &mesh_assets, shapes.as_deref()),
                 (&odyssey, &mut materials),
                 &mut commands,
             );

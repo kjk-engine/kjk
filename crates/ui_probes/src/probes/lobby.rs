@@ -53,6 +53,9 @@ fn sample(own_slot: usize) -> ViewModel {
                 party: vec![b"Dax".to_vec(), b"Carth Onasi".to_vec()],
             }),
             saber_rules: "ja".into(),
+            ja_assets: true,
+            host_has_ja: true,
+            missing_ja: Vec::new(),
             collision: "limited".into(),
             show_replies: true,
             cheats: "host".into(),
@@ -498,9 +501,9 @@ fn droids() -> Check {
     )
 }
 
-/// Both combat rules are offered whether or not Movie Duels is installed.
-/// The host's press moves the lobby from Jedi Academy's rules to the
-/// Advanced rules, and a second press moves it back.
+/// Combat rules cycle through Jedi Academy, Advanced, and Classic (No JA)
+/// when the host has Jedi Academy installed, and stay locked to Classic when
+/// the host lacks Jedi Academy.
 fn combat_rules() -> Check {
     let from_ja = pressed(&sample(0), "BTN_SABER");
     let mut advanced = sample(0);
@@ -508,15 +511,31 @@ fn combat_rules() -> Check {
         lobby.saber_rules = "advanced".into();
     }
     let from_advanced = pressed(&advanced, "BTN_SABER");
+    let mut classic = sample(0);
+    if let Some(lobby) = classic.lobby.as_mut() {
+        lobby.ja_assets = false;
+    }
+    let from_classic = pressed(&classic, "BTN_SABER");
+    let mut host_no_ja = sample(0);
+    if let Some(lobby) = host_no_ja.lobby.as_mut() {
+        lobby.host_has_ja = false;
+        lobby.ja_assets = false;
+    }
+    let locked = pressed(&host_no_ja, "BTN_SABER");
     let ok = from_ja == lobby(LobbyIntent::SaberRules("advanced".into()))
-        && from_advanced == lobby(LobbyIntent::SaberRules("ja".into()));
+        && from_advanced == lobby(LobbyIntent::SaberRules("classic".into()))
+        && from_classic == lobby(LobbyIntent::SaberRules("ja".into()))
+        && locked.is_empty();
     check(
         "lobby_combat_rules",
         if ok {
-            Ok("Jedi Academy's rules and the Advanced rules are offered in turn".into())
+            Ok(
+                "Jedi Academy, Advanced, and Classic (No JA) cycle in turn; locked without JA"
+                    .into(),
+            )
         } else {
             Err(format!(
-                "from ja {from_ja:?}, from advanced {from_advanced:?}"
+                "from ja {from_ja:?}, from advanced {from_advanced:?}, from classic {from_classic:?}, locked {locked:?}"
             ))
         },
     )

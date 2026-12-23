@@ -323,6 +323,45 @@ impl TextureIr {
         })
     }
 
+    /// Fast-path conversion for companion PBR data maps (`_n`, `_rm`, `_h`,
+    /// `_g`), which are sampled directly as linear data and never participate
+    /// in alpha sorting or punch-through cutout classification. Skips full-mip
+    /// alpha scans (`has_alpha`, `all_transparent`, `sort_key`,
+    /// `is_binary_alpha`), cutting 4K BC3/RGBA8 reload latency dramatically.
+    pub fn from_companion_texture(texture: &Texture, loose_txi: Option<&Txi>) -> Option<TextureIr> {
+        let encoding = encoding(texture);
+        let txi = loose_txi.unwrap_or(&texture.txi);
+        let facts = TextureFacts::from_txi(txi, false);
+        let make_mips = !texture.mips_stored
+            && encoding == Encoding::Rgba8
+            && txi.number("mipmap") != Some(0.0);
+        let chain = texture.layers.first()?;
+        let mut mips = Vec::with_capacity(chain.len());
+        if make_mips && let [first] = chain.as_slice() {
+            let rgba = texture.stored_rgba(0, 0)?;
+            mips = made_mips(rgba, first.width, first.height);
+        } else {
+            for (level, mip) in chain.iter().enumerate() {
+                if encoding != Encoding::Rgba8 {
+                    mips.push(blocks(texture.format, mip)?.to_vec());
+                } else {
+                    mips.push(texture.stored_rgba(0, level)?);
+                }
+            }
+        }
+        Some(TextureIr {
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+            width: texture.width() as u32,
+            height: texture.height() as u32,
+            encoding,
+            mips,
+            cube: false,
+            frames: 1,
+            facts,
+        })
+    }
+
     /// The number KOTOR's executable draws its textures in the order of,
     /// the highest first (`sort_key`).
     pub fn sort_key(&self) -> f32 {

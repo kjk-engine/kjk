@@ -24,6 +24,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod pin;
+
 /// The folder of the pending bumps, under the repository's root.
 pub const DIR: &str = "bumps";
 

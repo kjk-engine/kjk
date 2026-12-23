@@ -80,6 +80,15 @@ impl Default for Wind {
 }
 
 impl Wind {
+    /// Overrides the steady wind vector (game space, m/s) for Studio's physics
+    /// sandbox preview.
+    pub fn set_steady(&mut self, steady: Vec3) {
+        self.steady = steady;
+        if steady.length_squared() > 0.0 && self.turn == [0.0, 0.0] {
+            self.turn = [15.0_f32.to_radians(), 2.0_f32.to_radians()];
+        }
+    }
+
     /// The wind an ARE's `WindPower` blows (0 to 2; anything else is 0).
     pub fn of_power(power: i32) -> Wind {
         let power = usize::try_from(power)

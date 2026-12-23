@@ -6079,6 +6079,7 @@ impl Cast {
                 && !still
                 && let Some(wearer) = &member.body.loose
             {
+                let soles_z = soles(at.origin).z;
                 self.worn.push(crate::loose_parts::Worn {
                     root: member.body.root,
                     wearer: wearer.clone(),
@@ -6086,7 +6087,8 @@ impl Cast {
                     shared_ms,
                     floor: (member.floor.as_ref())
                         .and_then(|(_, floor)| floor.as_ref())
-                        .map(|floor| floor.z),
+                        .map(|floor| floor.z)
+                        .filter(|&z| at.state.ground.is_some() || z <= soles_z),
                     player: seat_bodies.contains(&id),
                     id,
                 });
@@ -6185,6 +6187,11 @@ impl Cast {
                 } else {
                     acting::hides_weapons(fighter, ms)
                 };
+                let odyssey_trail_ms = if odyssey_native {
+                    odyssey_swing_trail_ms(exchanges, id, ms, snap_ms)
+                } else {
+                    0.0
+                };
                 let moment = weapons::Moment {
                     fighter,
                     alive: at.alive,
@@ -6208,6 +6215,7 @@ impl Cast {
                         0.0
                     },
                     hiding: hiding_weapons,
+                    odyssey_trail_ms,
                 };
                 let drawing = std::time::Instant::now();
                 wielded.draw(&moment, transforms, props);
@@ -6228,6 +6236,22 @@ impl Cast {
             Some((id, body.root, body.nodes.as_slice()))
         });
         self.ragdolls.draw(fallen, ms, transforms);
+        // A ragdoll can tumble off a ledge below where it died; trace from its
+        // drawn pelvis so its cloth meets the floor actually under it, falling
+        // back to the prior floor when still below the pelvis (e.g. a corpse on
+        // a steep slope or with its pelvis sunk into the walkmesh).
+        for worn in &mut self.worn {
+            if let Some(pelvis) = self.ragdolls.pelvis(worn.id) {
+                worn.floor = ground_lean::floor_down(
+                    level,
+                    states.as_deref(),
+                    pelvis,
+                    pelvis.z - rules::creatures::ground::REACH_M,
+                )
+                .map(|floor| floor.z)
+                .or(worn.floor.filter(|&z| z <= pelvis.z));
+            }
+        }
         self.arms_ms = arms.as_secs_f64() * 1000.0;
         self.posed = posing.len();
         self.pose_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -6271,6 +6295,53 @@ struct Placing<'a> {
     /// (`odyssey_clips`).
     base: Option<BaseClip>,
     posed: Option<Posed>,
+}
+
+/// Swing-trail life (ms) for a character participating in an active Classic
+/// (`OdysseyNative`) melee or saber-deflect combat exchange. Classic keeps the
+/// sim's JA torso idle (`BOTH_STAND*`), so `asset_ja::saber_trail_ms` returns 0
+/// unless we derive the trail window from `Snapshot::combat_exchanges`.
+fn odyssey_swing_trail_ms(
+    exchanges: &[sim::CombatExchange],
+    id: SimId,
+    ms: f64,
+    snap_ms: u64,
+) -> f32 {
+    use sim::CombatExchangeKind;
+    let view_ms = ms.max(0.0) as u64;
+    let mut best = 0.0f32;
+    for ex in exchanges {
+        if !ex.is_active_at(view_ms) && !ex.is_active_at(snap_ms) {
+            continue;
+        }
+        let trail = if ex.attacker == id {
+            match ex.kind {
+                CombatExchangeKind::MeleeStrike
+                | CombatExchangeKind::SaberClash
+                | CombatExchangeKind::Flurry
+                | CombatExchangeKind::PowerAttack
+                | CombatExchangeKind::CriticalStrike
+                | CombatExchangeKind::ForceLeap => 45.0,
+                CombatExchangeKind::Parry | CombatExchangeKind::BlasterDeflect => 35.0,
+                _ => 0.0,
+            }
+        } else if ex.defender == Some(id) {
+            match ex.kind {
+                CombatExchangeKind::MeleeStrike
+                | CombatExchangeKind::SaberClash
+                | CombatExchangeKind::Flurry
+                | CombatExchangeKind::PowerAttack
+                | CombatExchangeKind::CriticalStrike
+                | CombatExchangeKind::Parry
+                | CombatExchangeKind::BlasterDeflect => 35.0,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
+        best = best.max(trail);
+    }
+    best
 }
 
 /// The clip a character plays for its part in a paired combat exchange
@@ -6557,21 +6628,27 @@ impl Placing<'_> {
         // A body that leans with the floor, or stands on it, finds
         // it under its middle; one standing upright is drawn on a
         // slope there (`ground_lean::on_slope`), the leaning one as
-        // its lean has it.
+        // its lean has it. A body with loose cloth also traces while
+        // airborne so its floor never stays stale on a higher ledge
+        // after a jump or drop, and a skipped trace clears any cached
+        // floor instead of keeping an old height.
         let leans = matches!(&member.body.look, Look::Clips(clips) if clips.lean.is_some());
-        let floor = (leans || at.state.ground.is_some())
-            .then(|| {
-                let from = (Vec3::from_array(at.origin) * UNIT, soles);
-                match member.floor {
-                    Some((found, floor)) if found == from => floor,
-                    _ => {
-                        let floor = ground_lean::floor_under(stage.level, stage.states, from);
-                        member.floor = Some((from, floor));
-                        floor
-                    }
+        let grounded = leans || at.state.ground.is_some();
+        let traced = if grounded || (self.full && member.body.loose.is_some()) {
+            let from = (Vec3::from_array(at.origin) * UNIT, soles);
+            match member.floor {
+                Some((found, floor)) if found == from => floor,
+                _ => {
+                    let floor = ground_lean::floor_under(stage.level, stage.states, from);
+                    member.floor = Some((from, floor));
+                    floor
                 }
-            })
-            .flatten();
+            }
+        } else {
+            member.floor = None;
+            None
+        };
+        let floor = grounded.then_some(traced).flatten();
         let stands = if leans {
             soles
         } else {
@@ -9219,6 +9296,19 @@ fn incapacitated(at: &Blended, ms: f64, under: f32) -> bool {
     legs.contains("KNOCKDOWN") || legs.contains("GETUP") || legs.contains("SWIM")
 }
 
+/// Whether a body holds its lightsaber hilt unlit (`weapons::unlit_hilt`)
+/// and is drawn from outside. Such a body stands, walks and runs on its own
+/// clips, as a body with its weapons put away does (`gait::of_body`). A body
+/// seen through its own eyes (`eye`) keeps JA's pose, which holds the hilt up
+/// before the eyes.
+fn unlit_hilt_held(at: &Blended, wielded: Option<&Wielded>, eye: Option<Vec3>) -> bool {
+    eye.is_none()
+        && at.fighter.as_ref().is_some_and(|fighter| {
+            let blade = wielded.and_then(|wielded| wielded.blade(fighter.hand));
+            weapons::unlit_hilt(fighter, blade, wielded.is_some_and(Wielded::hybrid))
+        })
+}
+
 /// Whether `at` has a grenade readied and is looked through (`eye`): the
 /// condition for `grenade_aim` to hold it up.
 fn grenade_readied(at: &Blended, eye: Option<Vec3>) -> bool {
@@ -9580,7 +9670,14 @@ fn place<T: Transforms>(
             // Holding the blade out, the hand grips it (suppressed in
             // OdysseyNative mode so native Odyssey clips own the full pose).
             let hand_out = at.fighter.as_ref().map_or(0, |f| f.hand.min(1));
-            let gripping = (!odyssey_native)
+            // A hilt held unlit on KOTOR's own clips hangs in the hand as
+            // KOTOR hangs it, and the hand does not grip it JA's way.
+            let unlit = !odyssey_native && armed && unlit_hilt_held(at, wielded, eye);
+            let hilt_walks = unlit
+                && !readying
+                && gait.is_some()
+                && crate::gait::of_body(at.state.legs.anim, at.state.torso.anim).is_some();
+            let gripping = (!odyssey_native && !hilt_walks)
                 .then(|| gripped[usize::from(hand_out)].as_ref().filter(|_| armed))
                 .flatten();
             let plain: &BodyRig = rig;
@@ -9663,7 +9760,7 @@ fn place<T: Transforms>(
                         crate::gait::of_odyssey_body(at.state.legs.anim, speed_mps)
                             .map(crate::gait::Wanted::own)
                     })
-                } else if !armed && !readying && !grenade_readied(at, eye) {
+                } else if (!armed || hilt_walks) && !readying && !grenade_readied(at, eye) {
                     crate::gait::of_body(at.state.legs.anim, at.state.torso.anim)
                         .map(crate::gait::Wanted::own)
                 } else {
@@ -9675,7 +9772,11 @@ fn place<T: Transforms>(
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow_with(wanted, motion, odyssey_native || !armed, ms, heard);
+                // A body with an unlit hilt turns back to its legs smoothly
+                // when it leaves the gait (a backpedal, a jump), as one with
+                // its weapons away does. A lit blade needs the legs' facing.
+                let catch_up = odyssey_native || !armed || unlit;
+                gait.follow_with(wanted, motion, catch_up, ms, heard);
                 facing = gait.facing();
                 shown.extend(gait.shown());
                 body.drawn.clear();

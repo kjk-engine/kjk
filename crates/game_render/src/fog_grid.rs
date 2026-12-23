@@ -994,6 +994,7 @@ fn prepare(
         bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
     >,
     beam_frame: Res<crate::fog_beams::FogBeamFrame>,
+    queries: Option<Res<kjk_game::render_options::RayQueries>>,
     mut grids: ResMut<ViewGrids>,
     mut air_ready: Local<bool>,
 ) {
@@ -1015,10 +1016,11 @@ fn prepare(
     let pipeline = &mut *pipeline;
     let debug = debug_mode() != 0;
     let low = frame.low;
-    // The ray-traced pipeline is built only once Volumetrics at Ultra
-    // traces rays (`fog_beams::frame`).
+    // Queue the ray-traced inject pipeline during scene load/hold as soon as
+    // ray tracing is active so the first post-hold frame never hitches.
+    let wants_rays = beam_frame.rays || queries.as_deref().is_some_and(|q| q.traced);
     if pipeline.inject_rays.is_none()
-        && beam_frame.rays
+        && wants_rays
         && kjk_game::render_options::available()
         && kjk_game::rolloff::enhanced_in_shaders()
     {

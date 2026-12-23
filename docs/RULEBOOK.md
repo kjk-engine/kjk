@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ff3d63a9f0a18d86`.
+Edition `f77b70c13a421580`.
 
 ## Contents
 
@@ -906,8 +906,13 @@ If the player presses neither, the character gets up on its own.
 
 [Stealth mode] requires a stealth unit and ranks in the Stealth skill, and
 works only out of combat. Attacking ends Stealth Mode. A mines slot on the
-action bar, or the mines entry on the power wheel, lays the best mine in the
-inventory. It works only while the character stands still.
+action bar, or the mines entry on the power wheel, lays a mine. It works only
+while the character stands still. When the party carries two or more kinds of
+mine, the mines entry on the power wheel opens an arc that lists each kind,
+and the player chooses which kind to lay. The character keeps laying the
+chosen kind until the party has none of it left. Until the player chooses,
+and after the chosen kind runs out, the character lays the best mine in the
+inventory.
 Holding [Use] over an unconscious party member revives them.
 
 ## <a id="combat"></a>Combat
@@ -10470,12 +10475,6 @@ A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
 
-<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
-
-Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
-
-<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
-
 ### <a id="interaction-bashing"></a>Bashing
 
 A locked door or container can be broken open by attacking it with a
@@ -11897,7 +11896,7 @@ A character stands in a crevice only if it is standing still, or moving within 6
 
 <a id="movement-fine-unbury-reach"></a>**Freed from a Wall** = **1.2 meters** (`48 units`) · `movement.fine.unbury_reach`
 
-A character that is pushed into a wall is moved to the nearest free spot within 1.2 meters. The free spot can be up to one step higher.
+A character whose body is stuck inside a wall or a ceiling is moved to the nearest free spot within 1.2 meters. This also happens when the body is only a fraction of a unit inside, if the character cannot move out of it. The free spot can be up to one step higher. When there is no such spot, it can be up to one step lower, so a character stuck in a ceiling is moved down under it. The character's middle must be able to reach the free spot in a straight line, so the character is not moved through a wall, a floor or a ceiling. A character whose middle is shut inside something, such as a ramp, can reach no spot. That character is moved to the nearest spot level with it or up to one step higher.
 
 <sub>Source: ours. Code: `sim::motion::Move::free_spot`.</sub>
 
@@ -14124,9 +14123,15 @@ A blow that hits lets the striker swing again sooner.
 
 <a id="duel-hits-confirm"></a>**Hit Confirm** = **×0.5** · `duel.hits.confirm`
 
-A blow that hits cuts the striker's wait before their next swing to 0.5 times the normal wait, but never below 50 ms. A blow on an enemy who is winding up a swing cancels that swing.
+A blow that hits cuts the striker's wait before their next swing to 0.5 times the time left in the swing, but never below 50 ms. The cut is limited by Hit Confirm Limit. A blow on an enemy who is winding up a swing cancels that swing.
 
 <sub>Source: docs/SABER-RULES.md 4.7. Code: `sim::world::sabers`.</sub>
+
+<a id="duel-hits-confirm-tail"></a>**Hit Confirm Limit** = **25%** · `duel.hits.confirm_tail`
+
+A hit can cut only the last 25% of the striker's swing. The rest of the swing always plays before the striker can swing again. When one swing hits several enemies, only the first hit cuts the wait.
+
+<sub>Source: the owner's decision (2026-12-17) after a report of Flurry swings cut short. Code: `sim::world::sabers`.</sub>
 
 <a id="duel-hits-confirm-least"></a>**Hit Confirm Minimum** = **0.05 seconds** (`50 ms`) · `duel.hits.confirm_least`
 

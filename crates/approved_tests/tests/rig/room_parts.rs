@@ -90,6 +90,7 @@ fn mesh(node: usize, texture: &str, lightmap: Option<&str>) -> MeshIr {
 /// A room of a floor (mesh 0) and a tree (mesh 1).
 fn room(name: &str) -> ModelIr {
     ModelIr {
+        id: 0,
         name: name.into(),
         supermodel: None,
         nodes: vec![node("floor"), node("bigtree_01")],

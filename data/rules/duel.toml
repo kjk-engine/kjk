@@ -792,8 +792,18 @@ name = "Hit Confirm"
 type = "f32"
 value = 0.5
 unit = "×"
-summary = "A blow that hits cuts the striker's wait before their next swing to {duel.hits.confirm:bare} times the normal wait, but never below {duel.hits.confirm_least}. A blow on an enemy who is winding up a swing cancels that swing."
+summary = "A blow that hits cuts the striker's wait before their next swing to {duel.hits.confirm:bare} times the time left in the swing, but never below {duel.hits.confirm_least}. The cut is limited by Hit Confirm Limit. A blow on an enemy who is winding up a swing cancels that swing."
 source = "docs/SABER-RULES.md 4.7"
+see = "sim::world::sabers"
+
+[hits.confirm_tail]
+name = "Hit Confirm Limit"
+type = "u32"
+value = 25
+unit = "%"
+range = [0, 100]
+summary = "A hit can cut only the last {duel.hits.confirm_tail} of the striker's swing. The rest of the swing always plays before the striker can swing again. When one swing hits several enemies, only the first hit cuts the wait."
+source = "the owner's decision (2026-12-17) after a report of Flurry swings cut short"
 see = "sim::world::sabers"
 
 [hits.confirm_least]

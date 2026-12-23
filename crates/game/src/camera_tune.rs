@@ -14,9 +14,16 @@
 //! `camera.gun.same`) that makes it use the default camera's settings
 //! instead of its own.
 //! The default camera's page also has Always Face Forward
-//! (`camera.face_forward`, off by default). Off, the character stands
+//! (`camera.face_forward`, on by default). Off, the character stands
 //! still with its weapons put away while the mouse turns the camera around
 //! it, and turns to face where the camera looks once it moves.
+//!
+//! The defaults are the camera overhaul's (#942): Camera Glide Steady,
+//! Camera Sway off, Camera Follow Tight and Interaction Stepping on. Always
+//! Face Forward is the exception: it is on, as in v0.25.0. v0.25.0's camera
+//! is a choice the player turns on: Camera Glide On, Camera Sway on and
+//! Camera Follow Loose. A file saved under older defaults moves to these
+//! once (`retire_old_defaults`).
 
 use bevy::prelude::*;
 
@@ -87,17 +94,18 @@ const SLIDERS: [&Slider; 4] = [&RANGE, &HEIGHT, &SHOULDER, &FOV];
 pub(crate) const PRESET: &str = "camera.preset";
 pub(crate) const TRACKING: &str = "camera.tracking";
 pub(crate) const BODY_FADE: &str = "camera.body_fade";
-/// Whether the camera glides between the default, melee and guns cameras
-/// (`true`), or jumps to the next one at once (`false`).
+/// How the camera moves between the default, melee and guns cameras
+/// (`Glide`): `true`, `steady` or `false`.
 pub(crate) const GLIDE: &str = "camera.glide";
-/// Whether the camera sways after a turn, as `main`'s camera did (`true`): its
-/// place chases the view's, trailing a turn and swinging round after it
+/// Whether the camera sways after a turn, as v0.25.0's camera did (`true`):
+/// its place chases the view's, trailing a turn and swinging round after it
 /// stops. Off (`false`, the default, also while unset), it turns with the
-/// view at once (`play_view::follow_camera`).
+/// view at once, and eases back out after the level pulls it in
+/// (`play_view::follow_camera`).
 pub(crate) const SWAY: &str = "camera.sway";
 /// Whether the watched character always faces where the camera looks
-/// (`true`), or, with its weapons put away, stands still while the camera
-/// turns around it until it moves (`false`, the default, also while unset:
+/// (`true`, the default, also while unset), or, with its weapons put away,
+/// stands still while the camera turns around it until it moves (`false`:
 /// `Orbit::standing`).
 pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
 /// The guns' camera preset.
@@ -154,7 +162,7 @@ pub(crate) struct Profile {
 pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
     same: None,
-    own: Some((FACE_FORWARD, "false")),
+    own: Some((FACE_FORWARD, "true")),
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
@@ -260,18 +268,68 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
-/// Every camera setting and its default: whether the camera glides between
+/// Every camera setting and its default: how the camera glides between
 /// cameras, how it follows, whether the body fades, and all three cameras.
 /// The camera page's Default button puts all of them back.
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
-        (GLIDE, "true"),
+        (GLIDE, "steady"),
         (TRACKING, "tight"),
         (SWAY, "false"),
         (BODY_FADE, "true"),
     ]
     .into_iter()
     .chain(PROFILES.into_iter().flat_map(Profile::defaults))
+}
+
+/// The key of the camera defaults a settings file was saved under, and the
+/// revision now (`retire_old_defaults`). A file without it was saved by
+/// v0.25.0 or a v0.26.0 release candidate. Revision 1 had v0.25.0's camera
+/// as its defaults. Revision 2 has the camera overhaul's, with Always Face
+/// Forward on.
+pub(crate) const REVISION: (&str, &str) = ("camera.revision", "2");
+
+/// v0.25.0's defaults that differ from today's. v0.25.0 had no Camera
+/// Glide, Camera Sway or Always Face Forward setting.
+const V0_25_DEFAULTS: [(&str, &str); 1] = [(TRACKING, "ja")];
+
+/// The v0.26.0 release candidates' defaults that differ from today's. Their
+/// Camera Glide `true` is today's Steady.
+const CANDIDATE_DEFAULTS: [(&str, &str); 2] = [(GLIDE, "true"), (FACE_FORWARD, "false")];
+
+/// Revision 1's defaults (v0.25.0's camera) that differ from today's.
+const REVISION_1_DEFAULTS: [(&str, &str); 4] = [
+    (GLIDE, "true"),
+    (TRACKING, "ja"),
+    (SWAY, "true"),
+    (ui::draw::INTERACTION_STEPPING, "false"),
+];
+
+/// Drops the defaults of the camera that saved a file from it, where they
+/// differ from today's, so that today's defaults stand. Every version wrote
+/// every setting whenever one changed, so a player who never chose these
+/// has them in their file. Which camera saved it: `REVISION`'s revision
+/// says, and a file without one was saved by a v0.26.0 release candidate
+/// when it names Camera Sway, which only the candidates wrote without the
+/// revision, else by v0.25.0. Each value is dropped on its own, so a value
+/// that differs from the old default is the player's choice and stays.
+/// True for every file without today's revision, which it is given, so
+/// that it is saved with it and is not looked at again.
+pub(crate) fn retire_old_defaults(read: &mut std::collections::BTreeMap<String, String>) -> bool {
+    let old: &[(&str, &str)] = match read.get(REVISION.0).map(String::as_str) {
+        Some(revision) if revision == REVISION.1 => return false,
+        Some("1") => &REVISION_1_DEFAULTS,
+        Some(_) => return false,
+        None if read.contains_key(SWAY) => &CANDIDATE_DEFAULTS,
+        None => &V0_25_DEFAULTS,
+    };
+    for (key, was) in old {
+        if read.get(*key).is_some_and(|value| value == was) {
+            read.remove(*key);
+        }
+    }
+    read.insert(REVISION.0.into(), REVISION.1.into());
+    true
 }
 
 /// An older settings file's guns preset `same` (the guns using the
@@ -293,7 +351,8 @@ pub(crate) fn retire_same(read: &mut std::collections::BTreeMap<String, String>)
     true
 }
 
-/// How closely the camera follows: JA's damping, a stiffer one, or none.
+/// How closely the camera follows: JA's damping, a stiffer one (the
+/// default), or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tracking {
     Ja,
@@ -319,6 +378,35 @@ impl Tracking {
             Tracking::Ja => (0.5, 0.3),
             Tracking::Tight => (0.8, 0.65),
             Tracking::Off => (1.0, 1.0),
+        }
+    }
+}
+
+/// How the camera moves between the default, melee and guns cameras as
+/// the watched character readies, swaps and puts away weapons (`GLIDE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Glide {
+    /// v0.25.0's glide (`true`): into a weapon's camera briskly and back
+    /// out at leisure, only while the weapon is readied
+    /// (`play_view::glide_in_out`).
+    On,
+    /// The camera overhaul's glide (`steady`, also while unset): into a
+    /// weapon's camera and back out in step with the weapon's put-away
+    /// animation, straight from one weapon's camera to the other's, and
+    /// kept through a grenade, an item in use or a lock picked.
+    #[default]
+    Steady,
+    /// No glide (`false`): the camera jumps to where the steady glide would
+    /// end, at the moment it would start.
+    Off,
+}
+
+impl Glide {
+    fn named(name: &str) -> Glide {
+        match name {
+            "true" => Glide::On,
+            "false" => Glide::Off,
+            _ => Glide::Steady,
         }
     }
 }
@@ -413,16 +501,17 @@ pub struct CameraTune {
     /// While a gun is readied in the watched character's hand (none:
     /// `framing`).
     pub gun: Option<Framing>,
-    /// Whether the camera glides between the default, melee and guns
-    /// cameras; off, it jumps to the next one at once.
-    pub glide: bool,
+    /// How the camera moves between the default, melee and guns cameras.
+    pub glide: Glide,
     pub tracking: Tracking,
     pub body_fade: bool,
     /// Whether the watched character always faces where the camera looks
-    /// (`FACE_FORWARD`, off unless set to `true`); off, it stands still while the camera turns
-    /// around it, with its weapons put away, until it moves.
+    /// (`FACE_FORWARD`, on unless set to `false`); off, it stands still
+    /// while the camera turns around it, with its weapons put away, until
+    /// it moves.
     pub face_forward: bool,
-    /// Whether the camera sways after a turn (`SWAY`).
+    /// Whether the camera sways after a turn (`SWAY`, off unless set to
+    /// `true`).
     pub sway: bool,
 }
 
@@ -441,10 +530,10 @@ impl CameraTune {
             gun: GUNS
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
-            glide: value(GLIDE).is_none_or(|on| on != "false"),
+            glide: Glide::named(value(GLIDE).unwrap_or("steady")),
             tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
-            face_forward: value(FACE_FORWARD) == Some("true"),
+            face_forward: value(FACE_FORWARD).is_none_or(|on| on != "false"),
             sway: value(SWAY) == Some("true"),
         }
     }
@@ -510,6 +599,13 @@ pub struct Orbit {
     /// runs forward that way, never backward or aside (`PlayerInput::read`
     /// sends their push as forward only).
     pub(crate) running: bool,
+    /// A walk to a target, or a revive's hold, steers the character in the
+    /// player's place while it may stand and no key or stick moves it
+    /// (`target_view::steer`). The walk turns the character itself, so the
+    /// orbit hands it no turn. The orbit takes the camera's real turn from
+    /// the view instead, as the walk turns the view
+    /// (`play_view::settle_orbit`).
+    pub(crate) walking: bool,
     /// The orbit's turn belongs to standing or running (`may_stand`), and
     /// goes to the character once it may stand no longer.
     loose: bool,
@@ -631,6 +727,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     let wheel = crate::hud_api::wheel_turned(&mut input.wheel);
     orbit.hand = Vec2::ZERO;
     orbit.turned = Vec2::ZERO;
+    orbit.walking = false;
     if let Some(to) = orbit.scripted {
         let most = SCRIPT_TURN * time.delta_secs();
         orbit.held = true;
@@ -764,7 +861,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // from where the camera looks, and runs forward that way
         // (`running`, `PlayerInput::read`): never backward or aside. The
         // camera turns around it as far the other way, so it stays put; the
-        // mouse turns both. A walk to a target faces where the camera looks.
+        // mouse turns both.
         let way = going(actions);
         orbit.running = way.is_some();
         // While lock-on brings the camera back behind the character, the
@@ -775,7 +872,17 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         if input.lock.as_deref().is_some_and(|lock| lock.recentring) {
             return;
         }
-        let way = way.unwrap_or(0.0);
+        // A walk to a target with no key or stick held steers the character
+        // in the player's place, and its own turn replaces any turn handed
+        // to the character (`target_view::steer`). The orbit hands it
+        // nothing and keeps the camera where it is. The camera's real turn
+        // from the view the walk turns reaches the orbit meanwhile
+        // (`play_view::settle_orbit`), so a key pressed during the walk or
+        // just after it aims from where the camera looks.
+        let Some(way) = way else {
+            orbit.walking = true;
+            return;
+        };
         let turn = around(way + orbit.yaw);
         // The camera stays put by turning back only as far as the character
         // was turned. A turn too small to hand over is kept, so a slow sweep
@@ -919,6 +1026,7 @@ fn orbit_fact(
             "may_stand": orbit.may_stand,
             "standing": orbit.standing,
             "running": orbit.running,
+            "walking": orbit.walking,
         }),
     );
 }
@@ -969,3 +1077,10 @@ impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
         );
     }
 }
+
+#[cfg(feature = "probes")]
+#[path = "camera_tune_probes.rs"]
+mod probes;
+
+#[cfg(feature = "probes")]
+pub use probes::orbit_probes;

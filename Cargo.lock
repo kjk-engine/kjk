@@ -329,6 +329,7 @@ dependencies = [
  "mod_abi",
  "naga",
  "net",
+ "odyssey_mdl",
  "original_find",
  "patcher",
  "perf_job",
@@ -4058,7 +4059,6 @@ dependencies = [
 name = "game_action_hud"
 version = "0.0.0"
 dependencies = [
- "asset_ja",
  "bevy",
  "collision",
  "console",
@@ -5099,6 +5099,7 @@ dependencies = [
  "mod_abi",
  "movie",
  "net",
+ "odyssey_mdl",
  "original_hook",
  "patcher",
  "record",
@@ -5143,6 +5144,7 @@ dependencies = [
  "image",
  "level_data",
  "map_build",
+ "notify",
  "record",
  "resvg",
  "rfd",
@@ -6351,6 +6353,19 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "memchr",
+]
+
+[[package]]
+name = "odyssey_mdl"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "serde",
+ "serde_json",
+ "toml_edit",
 ]
 
 [[package]]
@@ -7701,6 +7716,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim_pin"
+version = "0.0.0"
+dependencies = [
+ "combat_builtin",
+ "sim",
+]
+
+[[package]]
 name = "sim_world"
 version = "0.0.0"
 dependencies = [
@@ -7984,6 +8007,7 @@ name = "store"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "rules",
 ]
 
 [[package]]

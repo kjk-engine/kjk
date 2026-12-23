@@ -113,6 +113,10 @@ pub struct Options<'a> {
     pub bake: Option<std::path::PathBuf>,
     /// Built-in native combat modes compiled into this build.
     pub combat_modes: sim::CombatModeRegistry,
+    /// Force this session onto stand-in JA assets and locked Classic KOTOR
+    /// even when Jedi Academy is installed (e.g. a Classic-only co-op session
+    /// or a JA-free replay).
+    pub force_stand_in: bool,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -726,12 +730,23 @@ pub fn load_for(
     let script = options.moves.map(Script::parse).transpose()?;
     use crate::launch_times::timed;
     // A profile that draws its characters the Odyssey-native way boots
-    // without Jedi Academy (`JaAssets::StandIn`). With Jedi Academy
-    // installed, every profile loads its files, so the cast can still
-    // switch between the two rig modes while the game runs.
+    // without Jedi Academy (`JaAssets::StandIn`). An explicit session policy
+    // (`options.force_stand_in`) or a JA-free replay keeps both simulation and
+    // presentation strictly JA-free even when Jedi Academy is installed.
     let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
+    let replay_stand_in = options.replay.as_ref().is_some_and(|recording| {
+        recording.ja_free
+            || recording
+                .installs
+                .first()
+                .is_some_and(|a| a.digests.anims == sim::motion::AnimTable::stand_in().digest())
+    });
+    let force_stand_in = options.force_stand_in || replay_stand_in;
     if let Some(loaded) = options.profile.as_deref() {
-        crate::installs::check_ja_assets_requirement(&loaded.solved_mods, ja_installed)?;
+        crate::installs::check_ja_assets_requirement(
+            &loaded.solved_mods,
+            ja_installed && !force_stand_in,
+        )?;
     }
     let proving_ground_stand_in = !ja_installed
         && options.replay.is_none()
@@ -740,10 +755,18 @@ pub fn load_for(
         && options.stage == "course";
     let odyssey_profile =
         !crate::installs::ja_required_with_modes(options.profile.as_deref(), &options.combat_modes);
-    let ja_assets = session::odyssey_anim::JaAssets::plan(
+    let ja_assets = session::odyssey_anim::JaAssets::plan_for(
         ja_installed,
         odyssey_profile || proving_ground_stand_in,
+        force_stand_in,
     );
+    if ja_assets == session::odyssey_anim::JaAssets::Missing {
+        return Err(if force_stand_in {
+            "this session requires Classic KOTOR mode, which is not available in this build or profile".to_string()
+        } else {
+            "Jedi Academy is required by the active profile or build, and no Jedi Academy install was found".to_string()
+        });
+    }
     let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
     let stack = &if stand_in {
         if proving_ground_stand_in && !odyssey_profile {
@@ -751,10 +774,15 @@ pub fn load_for(
                 target: "installs",
                 "Jedi Academy is not installed: proving ground runs on stand-ins"
             );
+        } else if ja_installed && force_stand_in {
+            bevy::log::info!(
+                target: "installs",
+                "JA-free session policy active: running strictly on stand-ins"
+            );
         } else {
             bevy::log::info!(
                 target: "installs",
-                "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
+                "Jedi Academy is not installed: Classic KOTOR runs on stand-ins"
             );
         }
         vfs::ja::JaStack {
@@ -765,7 +793,9 @@ pub fn load_for(
     } else {
         timed("ja/archives", || viewer_ja::stack(discovery))?
     };
-    log_ja_mod(discovery, stack);
+    if !stand_in {
+        log_ja_mod(discovery, stack);
+    }
     // The sim is built from JA's own files alone (`Files::base`): a mod
     // folder (Movie Duels) lends the view its hilts and stances, nothing
     // more.
@@ -878,7 +908,8 @@ pub fn load_for(
     let mut stage = stage?
         .with_factions(options.hostile, options.allies)
         .with_sheet(options.sheet)
-        .with_guests(options.guests);
+        .with_guests(options.guests)
+        .with_odyssey_only(replay.map_or(stand_in && odyssey_profile, |r| r.ja_free));
     // Walk mode takes the module's scripts and fights away before the
     // first install.
     if crate::walk::on() {
@@ -888,7 +919,6 @@ pub fn load_for(
         rig,
         sabers,
         blade_textures,
-        lost_blade_textures,
         mut effects,
         powers,
         blades,
@@ -901,7 +931,7 @@ pub fn load_for(
         anims.get(sim::motion::Anim::BOTH_ROLL_F).length_ms()
     )];
     notes.extend(ja_notes);
-    if let Some(installer) = stage.installer.as_ref() {
+    if !stand_in && let Some(installer) = stage.installer.as_ref() {
         let ambient = crate::ambient_fx::names(Some(installer.level_data()));
         if !ambient.is_empty() {
             let extra_fx = crate::fight_effects::load(&own, &ambient, &[], &mut notes);
@@ -945,7 +975,15 @@ pub fn load_for(
         Err(_) => Ok([None, None]),
     })?;
     if let Some(recording) = replay {
-        recording.check_level(&stage.level)?;
+        recording.check_level(&stage.level).map_err(|error| {
+            if stand_in && !recording.ja_free {
+                format!(
+                    "this replay was recorded with Jedi Academy and requires Jedi Academy to play back ({error})"
+                )
+            } else {
+                error
+            }
+        })?;
     }
     let (mut world, first) = match (replay, saved, options.story) {
         (Some(recording), ..) => {
@@ -1082,7 +1120,7 @@ pub fn load_for(
     let (mut textures, mut missing) = (BTreeMap::new(), Vec::new());
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
-    let mut made = crate::loose_parts::Wearables::new();
+    let mut made = crate::loose_parts::Wearables::in_play();
     let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
@@ -1091,7 +1129,7 @@ pub fn load_for(
             let ir = asset_ja::model(&glm, gla, &skin);
             let models = vec![Placed::at(ir, stage.spawn)];
             let (textures, missing) =
-                viewer_ja::textures(&own, &viewer_ja::scene_textures(&models, &[]));
+                viewer_ja::textures(&own, &viewer_ja::scene_textures(&models));
             (models, textures, missing, None)
         } else {
             let resolver = resolver.as_ref().map_err(Clone::clone)?;
@@ -1134,7 +1172,6 @@ pub fn load_for(
         return Err("--body: ja and KOTOR bodies do not mix".to_string());
     }
     textures.extend(blade_textures.clone());
-    missing.extend(lost_blade_textures);
     let resolver = resolver.ok();
     let weapon_sounds = crate::weapon_sounds::WeaponSounds::read(resolver.as_deref());
     timed("kotor sounds", || {
@@ -1152,6 +1189,8 @@ pub fn load_for(
         let ui_resrefs = crate::ui_sounds::resrefs(&ui_tokens);
         let resrefs = crate::power_fx::kotor_sounds()
             .into_iter()
+            .chain(crate::blade_fx::KOTOR_SABER_SOUNDS)
+            .chain(["cb_ls_hithard1", "cb_ls_hithard2"])
             .chain(ui_resrefs.iter().map(String::as_str))
             .chain(files.iter().map(String::as_str));
         sounds.load_kotor(
@@ -1159,6 +1198,7 @@ pub fn load_for(
             &resrefs.collect::<Vec<_>>(),
             &mut notes,
         );
+        wire_kotor_sound_fallbacks(&mut sounds, &weapon_sounds);
     });
     let armory = crate::armory::Setup {
         resources,
@@ -1207,10 +1247,11 @@ pub fn load_for(
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
         .or_else(|| options.profile.clone());
-    let odyssey_driver = crate::installs::presentation_odyssey_driver_with_modes(
-        resolved_profile.as_deref(),
-        level.combat_modes(),
-    );
+    let odyssey_driver = stand_in
+        || crate::installs::presentation_odyssey_driver_with_modes(
+            resolved_profile.as_deref(),
+            level.combat_modes(),
+        );
     let mut mod_inputs = resolved_profile
         .as_ref()
         .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
@@ -1218,6 +1259,9 @@ pub fn load_for(
         });
     let tsl = level.module().is_some_and(|m| m.game == "tsl");
     mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
+    if level.odyssey_only() {
+        mod_inputs.lock_odyssey_modes();
+    }
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1266,8 +1310,13 @@ pub fn load_for(
         odyssey_driver,
         ja_available: ja_assets.ja_available(),
     };
+    let stage_game = if stage.level.game() == sim::combat::passive::Game::Tsl {
+        Game::Kotor2
+    } else {
+        Game::Kotor1
+    };
     let hud = timed("hud", || {
-        crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())
+        crate::hud::load(discovery, stage_game, stage.installer.clone())
     });
     crate::launch_times::mark("loaded");
     Ok(Loaded {
@@ -1401,7 +1450,6 @@ struct Ja {
     rig: Rig,
     sabers: weapons::Sabers,
     blade_textures: BTreeMap<String, TextureIr>,
-    lost_blade_textures: Vec<String>,
     effects: crate::fight_effects::Setup,
     powers: crate::force_fx::Setup,
     blades: crate::blade_fx::Setup,
@@ -1436,14 +1484,44 @@ fn load_ja(
 ) -> Result<Ja, String> {
     use crate::launch_times::timed;
     let mut notes = Vec::new();
+    if stand_in {
+        let sabers = weapons::Sabers::stand_in();
+        let rig = Rig {
+            gla,
+            sequences: BTreeMap::new(),
+            ja_sole: crate::viewer_rig::sole_height(glm),
+            quirks,
+            hands: [None, None],
+            sabers: sabers.clone(),
+            events: Arc::new(asset_ja::events::Events::default()),
+        };
+        let blade_textures = weapons::procedural_blade_textures();
+        let mut fx_textures = BTreeMap::new();
+        let mut fx_blends = BTreeMap::new();
+        let flare_name = crate::blade_fx::FLARE.to_ascii_lowercase();
+        fx_textures.insert(flare_name.clone(), weapons::stand_in_flare_texture());
+        fx_blends.insert(flare_name, crate::viewer::EffectBlend::Add);
+        let yellow_glow = crate::viewer::SaberColor::Yellow.glow();
+        if let Some(glow) = blade_textures.get(&yellow_glow).cloned() {
+            fx_textures.insert(yellow_glow.clone(), glow);
+            fx_blends.insert(yellow_glow, crate::viewer::EffectBlend::Add);
+        }
+        return Ok(Ja {
+            rig,
+            sabers,
+            blade_textures,
+            effects: crate::fight_effects::Setup::stand_in(fx_textures, fx_blends),
+            powers: crate::force_fx::Setup::default(),
+            blades: crate::blade_fx::stand_in(),
+            sounds: crate::sound::Bank::default(),
+            notes,
+        });
+    }
     // The view's own choices (`settings::stored`): the JA hilts KOTOR's
     // lightsabers are drawn with.
     let stored = crate::settings::stored();
-    let (sabers, hilt_textures) = if stand_in {
-        (weapons::Sabers::stand_in(), BTreeMap::new())
-    } else {
-        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes)
-    };
+    let (sabers, hilt_textures) =
+        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes);
     // The hilts' notes say which hilt each lightsaber is drawn with, or why
     // KOTOR's stays. They go to the log, so a report shows them.
     for note in &notes {
@@ -1478,10 +1556,9 @@ fn load_ja(
         sabers: sabers.clone(),
         events: Arc::new(events),
     };
-    // Every saber colour's shaders for the blades.
-    let (mut blade_textures, lost_blade_textures) = timed("ja/blade textures", || {
-        viewer_ja::textures(files, &weapons::shaders())
-    });
+    // Unified procedural saber blade, core, and swing-trail textures so JA
+    // and JA-free sessions render the exact same artifact-free lightsabers.
+    let mut blade_textures = weapons::procedural_blade_textures();
     blade_textures.extend(hilt_textures);
     let named: Vec<&'static str> = crate::blade_fx::EFFECTS
         .iter()
@@ -1516,13 +1593,110 @@ fn load_ja(
         rig,
         sabers,
         blade_textures,
-        lost_blade_textures,
         effects,
         powers,
         blades,
         sounds,
         notes,
     })
+}
+
+/// Aliases missing Jedi Academy sound paths to KOTOR-native equivalents in
+/// `sounds`. A no-op for every clip already loaded from Jedi Academy.
+fn wire_kotor_sound_fallbacks(
+    sounds: &mut crate::sound::Bank,
+    weapons: &crate::weapon_sounds::WeaponSounds,
+) {
+    // Lightsaber hits and wall / dismemberment sear.
+    let hits = [
+        weapons
+            .column(1, "leather0")
+            .unwrap_or_else(|| "k1/cb_ls_hithard1".to_string()),
+        weapons
+            .column(1, "leather1")
+            .unwrap_or_else(|| "k1/cb_ls_hithard2".to_string()),
+    ];
+    for (i, ja_name) in crate::fight_effects::BLADE_HIT_SOUNDS.iter().enumerate() {
+        sounds.stand_in(ja_name, &hits[i % hits.len()]);
+    }
+    let sears = ["k1/cb_ls_hithard1", "k1/cb_ls_hithard2"];
+    for i in 1..=3 {
+        sounds.stand_in(
+            &format!("sound/weapons/saber/saberhitwall{i}.wav"),
+            sears[(i - 1) % sears.len()],
+        );
+    }
+    // Lightsaber swings, blocks, and parries (KOTOR `weaponsounds.2da` row 1).
+    let swings: Vec<String> = [
+        "swingshort0",
+        "swingshort1",
+        "swingshort2",
+        "swinglong0",
+        "swinglong1",
+        "swinglong2",
+    ]
+    .into_iter()
+    .filter_map(|col| weapons.column(1, col))
+    .collect();
+    if !swings.is_empty() {
+        for i in 1..=8 {
+            sounds.stand_in(
+                &format!("sound/weapons/saber/saberhup{i}.wav"),
+                &swings[(i - 1) % swings.len()],
+            );
+        }
+    }
+    let parries: Vec<String> = ["parry0", "parry1", "clash0", "clash1"]
+        .into_iter()
+        .filter_map(|col| weapons.column(1, col))
+        .collect();
+    if !parries.is_empty() {
+        for i in 1..=9 {
+            sounds.stand_in(
+                &format!("sound/weapons/saber/saberblock{i}.wav"),
+                &parries[(i - 1) % parries.len()],
+            );
+        }
+        for i in 1..=3 {
+            sounds.stand_in(
+                &format!("sound/weapons/saber/saberbounce{i}.wav"),
+                &parries[(i - 1) % parries.len()],
+            );
+        }
+    }
+    // Force casts without JA clips fall back to KOTOR's `v_useforce`.
+    for name in [
+        "speed.wav",
+        "protect.mp3",
+        "absorb.mp3",
+        "rage.wav",
+        "see.wav",
+        "distract.wav",
+        "lightning.wav",
+        "drain.wav",
+        "drained.mp3",
+        "grip.mp3",
+        "protecthit.mp3",
+        "jump.mp3",
+        "heal.wav",
+    ] {
+        sounds.stand_in(&format!("sound/weapons/force/{name}"), "k1/v_useforce");
+    }
+    for i in 1..=3 {
+        sounds.stand_in(
+            &format!("sound/weapons/force/lightninghit{i}.wav"),
+            "k1/v_imp_frcpush",
+        );
+    }
+    // Grenade handling & landings.
+    sounds.stand_in(crate::power_fx::SELECT, "k1/gui_click");
+    sounds.stand_in("sound/weapons/thermal/charge.wav", "k1/gui_click");
+    if let Some(throw_whoosh) = weapons
+        .column(0, "swingshort0")
+        .or_else(|| swings.first().cloned())
+    {
+        sounds.stand_in("sound/weapons/thermal/fire.wav", &throw_whoosh);
+    }
 }
 
 /// The KOTOR clip whose first frame gives the fingers' pose.
@@ -1617,19 +1791,17 @@ pub(crate) fn dress(
         }
     };
     let head_rigid = match &head {
-        Some((head, _, _)) => {
-            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
-        }
+        Some((head, _, _)) => viewer::head_rigid_in_chain(cache, resolver, &body, head)?,
         None => viewer::HeadRigid::default(),
     };
-    let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
+    let hands = viewer::clip(cache, resolver, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
     let mut clips = [None, None, None];
     for (clip, name) in clips.iter_mut().zip(crate::gait::NAMES) {
-        *clip = viewer::clip(cache, resolver, Game::Kotor1, &body, name)?;
+        *clip = viewer::clip(cache, resolver, &body, name)?;
     }
     // What the engine plays on a player (`acting::clips`: a mine's disarm).
-    let acted = viewer::scripted_clips(cache, resolver, (Game::Kotor1, false), &body)?;
+    let acted = viewer::scripted_clips(cache, resolver, false, &body)?;
     let loose = crate::loose_parts::worn((cache, made), resolver, (&body, Some(head_name)))?;
     let envmap = Some(viewer::WornEnvMap(wear.envmap.resolve(area_envmap)));
     let mut models = vec![Placed {
@@ -1685,4 +1857,204 @@ pub(crate) fn hang(
         });
     }
     held
+}
+
+/// Probes that animation clip caches and `play::dress` stay isolated across
+/// K1 and TSL sessions in the same process, and that synthetic `ModelIr`
+/// instances (`id == 0`) never pollute or hit cached entries
+/// (`approved_tests::rig::return_to_menu`).
+#[cfg(feature = "probes")]
+pub fn cross_campaign_clip_probes() -> sim::probe::Checks {
+    use asset_odyssey::anim::AnimationIr;
+
+    let mut checks = Vec::new();
+
+    // 1. Two synthetic models (`id == 0`) with the same name must never share
+    //    `MODEL_CLIPS` entries.
+    let synthetic = |length: f32| ModelIr {
+        id: 0,
+        name: "s_male02".into(),
+        supermodel: None,
+        nodes: Vec::new(),
+        meshes: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: vec![AnimationIr {
+            name: "pause1".into(),
+            length,
+            transition: 0.25,
+            root: None,
+            tracks: Vec::new(),
+            settings: Vec::new(),
+            events: Vec::new(),
+        }],
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    };
+    let first = synthetic(1.25);
+    let second = synthetic(3.75);
+    let got_first = viewer::clips_for(&first)
+        .get("pause1")
+        .map(|clip| clip.length);
+    let got_second = viewer::clips_for(&second)
+        .get("pause1")
+        .map(|clip| clip.length);
+    checks.push((
+        "synthetic models with id 0 do not collide in MODEL_CLIPS",
+        sim::probe::check(
+            got_first == Some(1.25) && got_second == Some(3.75),
+            format!("first={got_first:?}, second={got_second:?}"),
+        ),
+    ));
+
+    // 2. Real K1 -> TSL -> K1 player dressing in one process.
+    let discovery = crate::discover();
+    let (Ok(k1), Ok(tsl)) = (
+        viewer::resolver(&discovery, Game::Kotor1, None),
+        viewer::resolver(&discovery, Game::Kotor2, None),
+    ) else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Ok("skipped: both K1 and TSL installs are required".into()),
+        ));
+        return checks;
+    };
+
+    let make_wear = |body: &str, head: &str| Wear {
+        body: body.into(),
+        head: head.into(),
+        head_texture: None,
+        texture: None,
+        headgear: None,
+        strides: STRIDES,
+        head_arc_v: None,
+        envmap: asset_odyssey::creature::EnvMap::default(),
+    };
+
+    let k1_wear = make_wear("pmbal", "pmha01");
+    let tsl_wear = make_wear("pmbam", "pmhc04");
+
+    // Step A: Dress K1 player first, populating K1 supermodels in global caches.
+    let mut k1_cache = BTreeMap::new();
+    let mut k1_made = crate::loose_parts::Wearables::in_play();
+    let k1_first = dress(
+        &k1,
+        (&mut k1_cache, &mut k1_made),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+    let k1_super = viewer::model(&k1, "s_male02").ok().flatten();
+    let tsl_super = viewer::model(&tsl, "s_male02").ok().flatten();
+
+    // Step B: Dress TSL Exile in the same process.
+    let mut tsl_cache = BTreeMap::new();
+    let mut tsl_made = crate::loose_parts::Wearables::in_play();
+    let tsl_dressed = dress(
+        &tsl,
+        (&mut tsl_cache, &mut tsl_made),
+        &tsl_wear,
+        ([0.0; 3], None),
+    );
+
+    // Step C: Dress K1 player again after TSL.
+    let mut k1_cache_after = BTreeMap::new();
+    let mut k1_made_after = crate::loose_parts::Wearables::in_play();
+    let k1_after = dress(
+        &k1,
+        (&mut k1_cache_after, &mut k1_made_after),
+        &k1_wear,
+        ([0.0; 3], None),
+    );
+
+    let clip_sig = |clip: &AnimationIr| {
+        let track_count = clip.tracks.len();
+        let total_orientations: usize = clip.tracks.iter().map(|t| t.orientations.len()).sum();
+        let total_positions: usize = clip.tracks.iter().map(|t| t.positions.len()).sum();
+        (
+            clip.length.to_bits(),
+            track_count,
+            total_orientations,
+            total_positions,
+        )
+    };
+
+    let (Ok(k1_first), Ok(tsl_dressed), Ok(k1_after), Some(k1_super), Some(tsl_super)) =
+        (k1_first, tsl_dressed, k1_after, k1_super, tsl_super)
+    else {
+        checks.push((
+            "cross-campaign dress isolation (K1 -> TSL -> K1)",
+            Err("failed to load K1 or TSL player models".into()),
+        ));
+        return checks;
+    };
+
+    checks.push((
+        "K1 and TSL s_male02 receive distinct non-zero ModelIr ids",
+        sim::probe::check(
+            k1_super.id != 0 && tsl_super.id != 0 && k1_super.id != tsl_super.id,
+            format!("k1_id={}, tsl_id={}", k1_super.id, tsl_super.id),
+        ),
+    ));
+
+    let kolto_clips = ["cut010l", "cut011l", "cut012", "cut013l", "cut014"];
+    let tsl_missing: Vec<&str> = kolto_clips
+        .iter()
+        .copied()
+        .filter(|want| {
+            !tsl_dressed
+                .acted
+                .iter()
+                .any(|(_, clip)| clip.name.eq_ignore_ascii_case(want))
+        })
+        .collect();
+    checks.push((
+        "TSL Exile resolves Peragus kolto-tank cutscene clips after a K1 session",
+        sim::probe::check(
+            tsl_missing.is_empty(),
+            format!("missing kolto clips: {tsl_missing:?}"),
+        ),
+    ));
+
+    let expected_k1_pause = k1_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let expected_tsl_pause = tsl_super
+        .animations
+        .iter()
+        .find(|clip| clip.name == "pause1")
+        .map(clip_sig);
+    let got_tsl_pause = tsl_dressed.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_first_pause = k1_first.gait.clips[0].as_deref().map(clip_sig);
+    let got_k1_after_pause = k1_after.gait.clips[0].as_deref().map(clip_sig);
+
+    checks.push((
+        "TSL Exile pause1 comes from TSL s_male02 rather than cached K1 s_male02",
+        sim::probe::check(
+            expected_k1_pause != expected_tsl_pause
+                && got_tsl_pause == expected_tsl_pause
+                && got_k1_first_pause == expected_k1_pause
+                && got_k1_after_pause == expected_k1_pause,
+            format!(
+                "expected_k1={expected_k1_pause:?}, expected_tsl={expected_tsl_pause:?}, got_tsl={got_tsl_pause:?}, got_k1_before={got_k1_first_pause:?}, got_k1_after={got_k1_after_pause:?}"
+            ),
+        ),
+    ));
+
+    let k1_has_cut010l = k1_after
+        .acted
+        .iter()
+        .any(|(_, clip)| clip.name.eq_ignore_ascii_case("cut010l"));
+    checks.push((
+        "K1 player does not inherit TSL cutscene clips after a TSL session",
+        sim::probe::check(
+            !k1_has_cut010l,
+            format!("k1_after has cut010l={k1_has_cut010l}"),
+        ),
+    ));
+
+    checks
 }

@@ -423,7 +423,7 @@ impl Made {
                     guise.headgear.as_deref(),
                 );
                 let owners = (owners.0.as_ref(), owners.1.as_ref());
-                load.place_appearance(source, body, owners, guise.aligned, at, models)
+                load.place_appearance(source.0, body, owners, guise.aligned, at, models)
             },
         )
     }
@@ -544,7 +544,7 @@ impl Made {
                 .ok_or(format!("{template}: no model {model}"))?;
             let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
             let own = viewer::placeable_fx(
-                (&mut BTreeMap::new(), resolver, installer.game),
+                (&mut BTreeMap::new(), resolver),
                 &model,
                 &parsed,
                 &ir,
@@ -745,8 +745,31 @@ impl Made {
         }
         spawner.animate();
         drop(spawner);
-        for (name, texture) in prop.textures {
-            scene.textures.entry(name).or_insert(texture);
+        let fx_keep: std::collections::HashSet<String> = scene
+            .own_fx
+            .iter()
+            .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+            .cloned()
+            .collect();
+        for (name, mut texture) in prop.textures {
+            let keep = fx_keep.contains(name.as_str());
+            if !keep {
+                crate::viewer::strip_texture_pixels(&mut texture);
+            }
+            // N7: If an area mesh previously inserted and stripped this texture
+            // name, replace the stripped entry when a runtime prop emitter
+            // needs its live pixels.
+            match scene.textures.entry(name) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot)
+                    if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+                {
+                    slot.insert(texture);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
         }
         (roots[0], first..scene.models.len())
     }
@@ -1139,8 +1162,30 @@ fn spawned(
     let body = roots[view.body - first];
     spawner.animate();
     drop(spawner);
-    for (name, texture) in textures {
-        scene.textures.entry(name).or_insert(texture);
+    let fx_keep: std::collections::HashSet<String> = scene
+        .own_fx
+        .iter()
+        .flat_map(|own| crate::model_fx::texture_names((&own.fx, &own.chunks)))
+        .cloned()
+        .collect();
+    for (name, mut texture) in textures {
+        let keep = fx_keep.contains(name.as_str());
+        if !keep {
+            crate::viewer::strip_texture_pixels(&mut texture);
+        }
+        // N7: Replace a previously stripped entry if a runtime creature's
+        // emitter/effect now needs its live pixels.
+        match scene.textures.entry(name) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot)
+                if keep && slot.get().mips.is_empty() && slot.get().faces.is_empty() =>
+            {
+                slot.insert(texture);
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {}
+        }
     }
     (view, arms, body, first..scene.models.len())
 }

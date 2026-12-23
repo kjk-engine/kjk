@@ -251,7 +251,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // Where it is now, unjittered, less where it was. The screen's span is
     // 2 in clip space and 1 in texture space, whose y runs down.
     let now = view.unjittered_clip_from_world * in.world_position;
-    let then = previous_view_uniforms.clip_from_world * in.previous_world_position;
+    let then = previous_view_uniforms.unjittered_clip_from_world * in.previous_world_position;
     out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
 }
     return out;

@@ -2591,11 +2591,13 @@ impl OdysseyMaterial {
         WarmupSpec {
             surface: self.surface,
             culled: self.culled,
+            sided: self.sided && !self.culled,
             particles,
             listed_quads: self.listed_quads,
             cut,
             motion_only: self.motion_only,
             wound_cap: self.wound_cap,
+            near_cut: self.near_cut,
             on_top: self.on_top,
             glowing,
             water,
@@ -2608,6 +2610,17 @@ impl OdysseyMaterial {
             has_dir_lightmap: flag(HAS_DIR_LIGHTMAP),
             has_pbr_rm: flag(HAS_PBR_RM),
             shadowed: flag(SHADOWED),
+            maps: self.maps.is_some(),
+            emissive_map: !particles && self.maps.as_ref().is_some_and(|m| m.emissive.is_some()),
+            height_map: !particles && self.maps.as_ref().is_some_and(|m| m.height.is_some()),
+            packed_height: !particles
+                && self
+                    .maps
+                    .as_ref()
+                    .is_some_and(|m| m.height.is_some() && m.height_aux.is_some()),
+            paint_coat: !particles
+                && flag(HAS_PBR_RM)
+                && self.maps.as_ref().is_some_and(|m| m.coat),
             weather: self.weather.is_some(),
             wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
             slot_tint: self.slot_tint,
@@ -2632,6 +2645,8 @@ impl OdysseyMaterial {
                 .cutting(spec.cut)
                 .opaque_water(spec.ocean_shore);
         mat.culled = spec.culled;
+        mat.sided = spec.sided && !spec.culled;
+        mat.near_cut = spec.near_cut;
         mat.particles = if spec.particles {
             STAND_IN_PARTICLES
         } else {
@@ -2687,6 +2702,20 @@ impl OdysseyMaterial {
             } else {
                 mat.bare().wound_collar(0.0, 0.0, None)
             };
+        }
+        if spec.maps
+            || spec.emissive_map
+            || spec.height_map
+            || spec.packed_height
+            || spec.paint_coat
+        {
+            mat.maps = Some(Box::new(MaterialMaps {
+                params: MapParams::default(),
+                emissive: spec.emissive_map.then(Handle::default),
+                height: (spec.height_map || spec.packed_height).then(Handle::default),
+                height_aux: spec.packed_height.then(Handle::default),
+                coat: spec.paint_coat,
+            }));
         }
         if spec.weather {
             // Only whether it wets the surface changes the pipeline.
@@ -3892,11 +3921,13 @@ const EMITTER_STEP: f32 = 1.0e3;
 pub(crate) struct WarmupSpec {
     pub surface: Surface,
     pub culled: bool,
+    pub sided: bool,
     pub particles: bool,
     pub listed_quads: bool,
     pub cut: bool,
     pub motion_only: bool,
     pub wound_cap: bool,
+    pub near_cut: bool,
     pub on_top: bool,
     pub glowing: bool,
     pub water: bool,
@@ -3914,6 +3945,16 @@ pub(crate) struct WarmupSpec {
     pub has_pbr_rm: bool,
     /// The material takes the characters' shadows (`SHADOWED`).
     pub shadowed: bool,
+    /// The material binds `MapsBound` (`OdysseyMaterial::maps`).
+    pub maps: bool,
+    /// The material has an emissive glow map (`HAS_EMISSIVE_MAP`).
+    pub emissive_map: bool,
+    /// The material has a height map (`HAS_HEIGHT_MAP`).
+    pub height_map: bool,
+    /// The material has a prepared height aux map (`HAS_PACKED_HEIGHT`).
+    pub packed_height: bool,
+    /// The material has a paint clear coat (`HAS_PAINT_COAT`).
+    pub paint_coat: bool,
     /// The material has its area's weather (`MATERIAL_WEATHER`).
     pub weather: bool,
     /// Rain wets the material or fills puddles on it (`WET_SURFACE`).

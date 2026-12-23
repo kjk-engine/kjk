@@ -3,8 +3,9 @@
 //! textures their meshes name.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-
-use std::sync::{Arc, Mutex};
+use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::creature;
@@ -139,14 +140,14 @@ pub struct OwnFx {
 /// executable finds a placeable's animation by name through the chain: a
 /// "Sitting" placeable is a creature's model with no clip of its own.
 pub(crate) fn placeable_fx(
-    (cache, resolver, game): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver, Game),
+    (cache, resolver): (&mut BTreeMap<String, Option<ModelIr>>, &Resolver),
     name: &str,
     parsed: &Model,
     ir: &ModelIr,
     (object, placed): (u32, u8),
 ) -> Option<OwnFx> {
     let fx = fx_through_chain_cached(resolver, name, parsed);
-    let clips = crate::placeable_light::clips(cache, resolver, game, ir);
+    let clips = crate::placeable_light::clips(cache, resolver, ir);
     (!clips.is_empty() || !fx.emitters.is_empty()).then(|| OwnFx {
         model: 0,
         plays: Plays::Look {
@@ -571,6 +572,17 @@ fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_fi
 }
 
 impl LoadedScene {
+    /// Whether a system reads the textures' pixels after the scene is
+    /// spawned, so that they are not let go of: the area's flora and hanging
+    /// plants are made again when the lighting changes, and its sky's ships
+    /// when the time of day does.
+    pub fn reads_textures_later(&self) -> bool {
+        (self.grass.as_ref()).is_some_and(|grass| grass.flora.is_some())
+            || self.hanging.is_some()
+            || self.area_data.hanging_file().is_some()
+            || (self.area_data.sky()).is_some_and(|sky| !sky.traffic.lanes.is_empty())
+    }
+
     /// The area's light, with its fog as its look file sets it
     /// (`look_file::look_fog`).
     pub fn area_light(&self) -> AreaLight {
@@ -655,6 +667,7 @@ pub struct CreatureView {
 /// the common case.
 #[derive(Clone, Default)]
 pub struct HeadRigid {
+    pub lids: Option<crate::model_file::LidGain>,
     /// Lowercase names of the head's nodes that carry a rigid (unskinned)
     /// mesh whose rest frame diverges too far from a supermodel in the
     /// body's chain. `Face::new` skips binding any clip that keys them.
@@ -999,132 +1012,671 @@ pub fn texture_facts(
 /// One that is there but does not read is warned of, once a name, and
 /// drawn as a missing one. One larger than the GPU takes is reduced to fit
 /// (`scene::fit_to_gpu`).
-type LocationKey = (std::path::PathBuf, u64, u64);
+type LocationKey = vfs::resolver::LocationCacheKey;
 type TextureKey = (LocationKey, Option<LocationKey>);
 type ModelFileKey = (LocationKey, Option<LocationKey>);
 type ModelFxKey = (ModelFileKey, Vec<Option<ModelFileKey>>);
 
+struct LruNode<K, V> {
+    key: K,
+    value: V,
+    bytes: usize,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// O(1) lookup, promotion, insertion and eviction LRU cache with optional byte
+/// cap and non-reordering `peek()` for speculative background reads.
 struct LruCache<K, V> {
-    entries: Vec<(K, V, usize)>,
+    index: HashMap<K, usize>,
+    slots: Vec<Option<LruNode<K, V>>>,
+    free: Vec<usize>,
+    /// Least recently used node index.
+    head: Option<usize>,
+    /// Most recently used node index.
+    tail: Option<usize>,
+    len: usize,
     total_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
 }
 
-impl<K: PartialEq, V> LruCache<K, V> {
-    const fn new(max_entries: usize, max_bytes: usize) -> Self {
+/// Telemetry snapshot for a single viewer LRU cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LruStats {
+    pub entries: usize,
+    pub total_bytes: usize,
+    pub max_entries: usize,
+    pub max_bytes: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+/// Telemetry snapshot across all process-wide viewer LRU caches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewerCacheStats {
+    pub parsed_models: LruStats,
+    pub model_irs: LruStats,
+    pub model_fx: LruStats,
+    pub textures: LruStats,
+    pub companion_textures: LruStats,
+}
+
+impl ViewerCacheStats {
+    pub fn total_bytes(&self) -> usize {
+        self.parsed_models.total_bytes
+            + self.model_irs.total_bytes
+            + self.model_fx.total_bytes
+            + self.textures.total_bytes
+            + self.companion_textures.total_bytes
+    }
+
+    pub fn total_evictions(&self) -> u64 {
+        self.parsed_models.evictions
+            + self.model_irs.evictions
+            + self.model_fx.evictions
+            + self.textures.evictions
+            + self.companion_textures.evictions
+    }
+}
+
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: Vec::new(),
+            index: HashMap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            len: 0,
             total_bytes: 0,
             max_entries,
             max_bytes,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
         }
+    }
+
+    fn stats(&self) -> LruStats {
+        LruStats {
+            entries: self.len,
+            total_bytes: self.total_bytes,
+            max_entries: self.max_entries,
+            max_bytes: self.max_bytes,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&K, &V, usize)> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|n| (&n.key, &n.value, n.bytes)))
+    }
+
+    /// Non-reordering O(1) lookup for speculative reads (never refreshes LRU
+    /// recency of entries the active area may no longer use).
+    fn peek(&self, key: &K) -> Option<&V> {
+        let &slot = self.index.get(key)?;
+        self.slots[slot].as_ref().map(|n| &n.value)
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let node = self.slots[idx].as_mut().expect("live LRU slot");
+            let prev = node.prev.take();
+            let next = node.next.take();
+            (prev, next)
+        };
+        match prev {
+            Some(p) => self.slots[p].as_mut().expect("prev LRU slot").next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(n) => self.slots[n].as_mut().expect("next LRU slot").prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    fn push_tail(&mut self, idx: usize) {
+        let old_tail = self.tail;
+        {
+            let node = self.slots[idx].as_mut().expect("live LRU slot");
+            node.prev = old_tail;
+            node.next = None;
+        }
+        match old_tail {
+            Some(t) => self.slots[t].as_mut().expect("tail LRU slot").next = Some(idx),
+            None => self.head = Some(idx),
+        }
+        self.tail = Some(idx);
+    }
+
+    fn pop_head(&mut self) -> Option<LruNode<K, V>> {
+        let idx = self.head?;
+        self.detach(idx);
+        let node = self.slots[idx].take().expect("head LRU slot");
+        self.index.remove(&node.key);
+        self.free.push(idx);
+        self.len -= 1;
+        self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+        Some(node)
     }
 
     fn get(&mut self, key: &K) -> Option<&V> {
-        let pos = self.entries.iter().position(|(k, ..)| k == key)?;
-        let last = self.entries.len() - 1;
-        if pos != last {
-            let entry = self.entries.remove(pos);
-            self.entries.push(entry);
+        let Some(&idx) = self.index.get(key) else {
+            self.misses += 1;
+            return None;
+        };
+        self.hits += 1;
+        if self.tail != Some(idx) {
+            self.detach(idx);
+            self.push_tail(idx);
         }
-        Some(&self.entries[last].1)
+        self.slots[idx].as_ref().map(|n| &n.value)
     }
 
-    /// Drops every entry whose key `keep` refuses.
-    fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        let mut dropped = 0;
-        self.entries.retain(|(key, _, bytes)| {
-            let kept = keep(key);
-            if !kept {
-                dropped += bytes;
+    fn retain_keys(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        let mut cursor = self.head;
+        while let Some(idx) = cursor {
+            let next = self.slots[idx].as_ref().expect("live LRU slot").next;
+            let should_keep = keep(&self.slots[idx].as_ref().expect("live LRU slot").key);
+            if !should_keep {
+                self.detach(idx);
+                let node = self.slots[idx].take().expect("live LRU slot");
+                self.index.remove(&node.key);
+                self.free.push(idx);
+                self.len -= 1;
+                self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
             }
-            kept
-        });
-        self.total_bytes = self.total_bytes.saturating_sub(dropped);
+            cursor = next;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.index.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
+        self.len = 0;
+        self.total_bytes = 0;
     }
 
     fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if let Some(pos) = self.entries.iter().position(|(k, ..)| k == &key) {
-            let (_, _, old_bytes) = self.entries.remove(pos);
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        if let Some(&idx) = self.index.get(&key) {
+            self.detach(idx);
+            if let Some(node) = self.slots[idx].as_mut() {
+                self.total_bytes = self.total_bytes.saturating_sub(node.bytes);
+                node.value = value;
+                node.bytes = bytes;
+                self.total_bytes = self.total_bytes.saturating_add(bytes);
+            }
+            self.push_tail(idx);
         } else {
-            while self.entries.len() >= self.max_entries
+            while self.len >= self.max_entries
                 || (self.max_bytes > 0
-                    && !self.entries.is_empty()
+                    && self.len > 0
                     && self.total_bytes.saturating_add(bytes) > self.max_bytes)
             {
-                let (_, _, removed_bytes) = self.entries.remove(0);
-                self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+                if self.pop_head().is_some() {
+                    self.evictions += 1;
+                } else {
+                    break;
+                }
+            }
+            let node = LruNode {
+                key: key.clone(),
+                value,
+                bytes,
+                prev: None,
+                next: None,
+            };
+            let idx = if let Some(free_idx) = self.free.pop() {
+                self.slots[free_idx] = Some(node);
+                free_idx
+            } else {
+                self.slots.push(Some(node));
+                self.slots.len() - 1
+            };
+            self.index.insert(key, idx);
+            self.len += 1;
+            self.total_bytes = self.total_bytes.saturating_add(bytes);
+            self.push_tail(idx);
+        }
+        // If an updated entry pushed total_bytes over max_bytes, trim older entries.
+        while self.max_bytes > 0 && self.len > 1 && self.total_bytes > self.max_bytes {
+            if self.pop_head().is_some() {
+                self.evictions += 1;
+            } else {
+                break;
             }
         }
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.push((key, value, bytes));
     }
 }
 
-/// Forgets every model and texture read from one of `paths`, and every
-/// cache of what is worked out from models by their names (their clips and
-/// the pairs a body and its supermodel make), so that the next read of a
-/// changed file reads it again. The caches are keyed by a file's place and
-/// size, so a file saved at the same size would otherwise be served as it
-/// was. kjk Studio's watcher calls it when a mod's model or texture file
-/// changes (`area_data::AreaData::model_files_changed`).
-pub fn forget_files(paths: &BTreeSet<std::path::PathBuf>) {
+/// Shared per-ticket scratch caches used during `SpeculativeLocal` preloading
+/// so background loads (and ALL of their `session::par_map` helper threads on
+/// 16–32 core CPUs, H1) read global LRUs via `peek()` (non-reordering) and
+/// never insert into or evict active-area entries from global caches.
+///
+/// When a `WarmScene` is actually consumed by a real `P0Critical` transition,
+/// [`promote_speculative_scratch`] merges these decoded entries into the global
+/// caches so revisits and runtime spawns get instant cache hits (M6).
+#[derive(Default)]
+pub(crate) struct SpeculativeScratch {
+    parsed_models: HashMap<ModelFileKey, (Arc<Model>, usize)>,
+    model_irs: HashMap<ModelFileKey, Arc<ModelIr>>,
+    model_fx: HashMap<ModelFxKey, Arc<ModelFx>>,
+    textures: HashMap<TextureKey, Arc<TextureIr>>,
+    companion_textures: HashMap<TextureKey, Arc<TextureIr>>,
+    texture_bytes: usize,
+    texture_budget_bytes: usize,
+}
+
+impl SpeculativeScratch {
+    fn with_texture_budget(texture_budget_bytes: usize) -> Self {
+        Self {
+            texture_budget_bytes,
+            ..Self::default()
+        }
+    }
+
+    fn insert_texture(&mut self, key: TextureKey, tex: Arc<TextureIr>) {
+        if self.textures.contains_key(&key) {
+            return;
+        }
+        let bytes = texture_byte_size(&tex);
+        if self.texture_bytes.saturating_add(bytes) <= self.texture_budget_bytes {
+            self.texture_bytes = self.texture_bytes.saturating_add(bytes);
+            self.textures.insert(key, tex);
+        }
+    }
+
+    fn insert_companion_texture(&mut self, key: TextureKey, tex: Arc<TextureIr>) {
+        if self.companion_textures.contains_key(&key) {
+            return;
+        }
+        let bytes = texture_byte_size(&tex);
+        if self.texture_bytes.saturating_add(bytes) <= self.texture_budget_bytes {
+            self.texture_bytes = self.texture_bytes.saturating_add(bytes);
+            self.companion_textures.insert(key, tex);
+        }
+    }
+
+    /// Releases cached decoded textures once Stage 2 finishes building
+    /// `LoadedScene` so a parked `WarmScene` never holds a duplicate copy of
+    /// every scene texture for up to 30 s (N6).
+    pub(crate) fn drop_textures(&mut self) {
+        self.textures.clear();
+        self.textures.shrink_to_fit();
+        self.companion_textures.clear();
+        self.companion_textures.shrink_to_fit();
+        self.texture_bytes = 0;
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn texture_bytes(&self) -> usize {
+        self.texture_bytes
+    }
+}
+
+/// Counts any global viewer-cache insert that occurred while speculative mode
+/// was active (invariant: always 0; checked by the H1 multi-worker spike).
+static GLOBAL_INSERTS_WHILE_SPECULATIVE: AtomicU64 = AtomicU64::new(0);
+
+pub fn global_inserts_while_speculative() -> u64 {
+    GLOBAL_INSERTS_WHILE_SPECULATIVE.load(Ordering::Relaxed)
+}
+
+/// Enters `SpeculativeLocal` cache mode on the current `TaskBudget`, returning
+/// `(guard, scratch)` so every scoped `par_map` helper thread automatically
+/// inherits `scratch` (H1) and the caller can attach `scratch` to `WarmScene`
+/// for M6 promotion on consumption.
+pub(crate) fn enter_speculative_cache() -> (
+    rules::task_budget::BudgetGuard,
+    Arc<Mutex<SpeculativeScratch>>,
+) {
+    // N6: Cap in-flight scratch texture bytes to half the texture LRU budget
+    // so even 4K-modded areas never balloon RAM during Stage 2.
+    let budget = (crate::hardware_budget::HardwareBudget::current().texture_lru_bytes / 2)
+        .max(64 * 1024 * 1024);
+    let scratch = Arc::new(Mutex::new(SpeculativeScratch::with_texture_budget(budget)));
+    let guard = rules::task_budget::enter_speculative_scratch(
+        Arc::clone(&scratch) as Arc<dyn std::any::Any + Send + Sync>
+    );
+    (guard, scratch)
+}
+
+fn current_speculative_scratch() -> Option<Arc<Mutex<SpeculativeScratch>>> {
+    rules::task_budget::speculative_scratch::<Mutex<SpeculativeScratch>>()
+}
+
+fn is_speculative_cache_active() -> bool {
+    rules::task_budget::is_speculative()
+}
+
+/// Merges a consumed `WarmScene`'s scratch entries into the process-wide LRU
+/// caches so revisits and runtime `CreateObject` spawns hit cache (M6).
+pub(crate) fn promote_speculative_scratch(scratch: &Mutex<SpeculativeScratch>) {
+    let taken = {
+        let mut guard = scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    if !taken.parsed_models.is_empty()
+        && let Ok(mut cache) = PARSED_MODELS.lock()
+    {
+        for (k, (v, bytes)) in taken.parsed_models {
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.model_irs.is_empty()
+        && let Ok(mut cache) = MODEL_IRS.lock()
+    {
+        for (k, v) in taken.model_irs {
+            let bytes = model_ir_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.model_fx.is_empty()
+        && let Ok(mut cache) = MODEL_FX.lock()
+    {
+        for (k, v) in taken.model_fx {
+            let bytes = model_fx_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.textures.is_empty()
+        && let Ok(mut cache) = TEXTURES.lock()
+    {
+        for (k, v) in taken.textures {
+            let bytes = texture_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+    if !taken.companion_textures.is_empty()
+        && let Ok(mut cache) = COMPANION_TEXTURES.lock()
+    {
+        for (k, v) in taken.companion_textures {
+            let bytes = texture_byte_size(&v);
+            cache.insert(k, v, bytes);
+        }
+    }
+}
+
+/// Monotonic counter incremented on every `forget` / `forget_all` call so
+/// preloaded `SceneInputs` detect Studio/hot-reload invalidation immediately.
+static FORGET_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn forget_generation() -> u64 {
+    FORGET_GENERATION.load(Ordering::Acquire)
+}
+
+static PARSED_MODELS: LazyLock<Mutex<LruCache<ModelFileKey, Arc<Model>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().parsed_models_bytes;
+    Mutex::new(LruCache::new(96, cap))
+});
+static MODEL_IRS: LazyLock<Mutex<LruCache<ModelFileKey, Arc<ModelIr>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().model_irs_bytes;
+    Mutex::new(LruCache::new(512, cap))
+});
+static MODEL_FX: LazyLock<Mutex<LruCache<ModelFxKey, Arc<ModelFx>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().model_fx_bytes;
+    Mutex::new(LruCache::new(256, cap))
+});
+static TEXTURES: LazyLock<Mutex<LruCache<TextureKey, Arc<TextureIr>>>> = LazyLock::new(|| {
+    let cap = crate::hardware_budget::HardwareBudget::current().texture_lru_bytes;
+    Mutex::new(LruCache::new(1024, cap))
+});
+static COMPANION_TEXTURES: LazyLock<Mutex<LruCache<TextureKey, Arc<TextureIr>>>> =
+    LazyLock::new(|| {
+        let cap = crate::hardware_budget::HardwareBudget::current().companion_texture_lru_bytes;
+        Mutex::new(LruCache::new(1024, cap))
+    });
+
+/// Returns live byte, entry, hit/miss and eviction statistics across all
+/// global viewer LRU caches.
+pub fn cache_stats() -> ViewerCacheStats {
+    fn read<K: Eq + Hash + Clone, V>(lock: &Mutex<LruCache<K, V>>) -> LruStats {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats()
+    }
+    ViewerCacheStats {
+        parsed_models: read(&PARSED_MODELS),
+        model_irs: read(&MODEL_IRS),
+        model_fx: read(&MODEL_FX),
+        textures: read(&TEXTURES),
+        companion_textures: read(&COMPANION_TEXTURES),
+    }
+}
+
+fn same_disk_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn key_matches_any(key: &LocationKey, paths: &[std::path::PathBuf]) -> bool {
+    paths.iter().any(|p| same_disk_path(&key.0, p))
+}
+
+fn pair_matches_any(
+    (primary, secondary): &(LocationKey, Option<LocationKey>),
+    paths: &[std::path::PathBuf],
+) -> bool {
+    key_matches_any(primary, paths)
+        || secondary
+            .as_ref()
+            .is_some_and(|s| key_matches_any(s, paths))
+}
+
+/// Evicts any cached models, model IRs, model effects, textures, and companion
+/// maps backed by any file in `paths`. Called by Studio's live asset watcher so
+/// same-size or same-tick overwrites immediately reload fresh bytes.
+pub fn forget(paths: &[std::path::PathBuf]) {
     if paths.is_empty() {
         return;
     }
-    let from = |key: &LocationKey| paths.contains(&key.0);
-    let file_from = |(main, other): &ModelFileKey| from(main) || other.as_ref().is_some_and(from);
-    PARSED_MODELS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|key| !file_from(key));
-    MODEL_IRS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|key| !file_from(key));
-    MODEL_FX
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(own, chain)| !file_from(own) && !chain.iter().flatten().any(&file_from));
-    TEXTURES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|key| !file_from(key));
-    *MODEL_CLIPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    *UNSAFE_RIGID_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    *RIGID_REST_TURNS_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    FORGET_GENERATION.fetch_add(1, Ordering::Release);
+    let mut normalized: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len() * 2);
+    for path in paths {
+        normalized.push(path.clone());
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            normalized.push(canon);
+        }
+    }
+    if let Ok(mut cache) = PARSED_MODELS.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    let mut evicted_ids = Vec::new();
+    if let Ok(mut cache) = MODEL_IRS.lock() {
+        for (k, ir, _) in cache.iter() {
+            if pair_matches_any(k, &normalized) && ir.id != 0 {
+                evicted_ids.push(ir.id);
+            }
+        }
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if let Ok(mut cache) = MODEL_FX.lock() {
+        cache.retain_keys(|(self_key, parents)| {
+            !pair_matches_any(self_key, &normalized)
+                && !parents
+                    .iter()
+                    .flatten()
+                    .any(|p| pair_matches_any(p, &normalized))
+        });
+    }
+    if let Ok(mut cache) = TEXTURES.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+        cache.retain_keys(|k| !pair_matches_any(k, &normalized));
+    }
+    if !evicted_ids.is_empty() {
+        if let Ok(mut cache) = MODEL_CLIPS.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|id| !evicted_ids.contains(id));
+        }
+        if let Ok(mut cache) = UNSAFE_RIGID_CACHE.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|(target, parent)| {
+                !evicted_ids.contains(target) && !evicted_ids.contains(parent)
+            });
+        }
+        if let Ok(mut cache) = RIGID_REST_TURNS_CACHE.lock()
+            && let Some(lru) = cache.as_mut()
+        {
+            lru.retain_keys(|(target, parent)| {
+                !evicted_ids.contains(target) && !evicted_ids.contains(parent)
+            });
+        }
+    }
 }
 
-static PARSED_MODELS: Mutex<LruCache<ModelFileKey, Arc<Model>>> = Mutex::new(LruCache::new(96, 0));
-static MODEL_IRS: Mutex<LruCache<ModelFileKey, Arc<ModelIr>>> = Mutex::new(LruCache::new(512, 0));
-static MODEL_FX: Mutex<LruCache<ModelFxKey, Arc<ModelFx>>> = Mutex::new(LruCache::new(256, 0));
-static TEXTURES: Mutex<LruCache<TextureKey, Arc<TextureIr>>> =
-    Mutex::new(LruCache::new(1024, 192 * 1024 * 1024));
+/// Clears all process-wide viewer asset caches.
+pub fn forget_all() {
+    FORGET_GENERATION.fetch_add(1, Ordering::Release);
+    if let Ok(mut cache) = PARSED_MODELS.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_IRS.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_FX.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = TEXTURES.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+        cache.clear();
+    }
+    if let Ok(mut cache) = MODEL_CLIPS.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+    if let Ok(mut cache) = UNSAFE_RIGID_CACHE.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+    if let Ok(mut cache) = RIGID_REST_TURNS_CACHE.lock()
+        && let Some(lru) = cache.as_mut()
+    {
+        lru.clear();
+    }
+}
 
-pub(crate) fn texture_byte_size(tex: &TextureIr) -> usize {
+/// Approximate heap byte footprint of `tex`'s decoded pixel buffers.
+pub fn texture_byte_size(tex: &TextureIr) -> usize {
     tex.mips.iter().map(Vec::len).sum::<usize>()
         + tex.faces.iter().flatten().map(Vec::len).sum::<usize>()
         + tex.frame_mips.iter().flatten().map(Vec::len).sum::<usize>()
+}
+
+/// Drops CPU pixel buffers from `tex` while keeping `tex.facts` (blending,
+/// dimensions, tuning) intact for post-spawn metadata queries such as door
+/// glow classification (`model_fx::glows`).
+pub fn strip_texture_pixels(tex: &mut TextureIr) {
+    tex.mips.clear();
+    tex.mips.shrink_to_fit();
+    tex.faces.clear();
+    tex.faces.shrink_to_fit();
+    tex.frame_mips.clear();
+    tex.frame_mips.shrink_to_fit();
+}
+
+/// Approximate heap byte footprint of a [`ModelIr`] for LRU budgeting.
+fn model_ir_byte_size(ir: &ModelIr) -> usize {
+    let mesh_bytes: usize = ir
+        .meshes
+        .iter()
+        .chain(&ir.folded)
+        .map(|m| {
+            m.positions.len() * 12
+                + m.normals.len() * 12
+                + m.uv1.len() * 8
+                + m.uv2.len() * 8
+                + m.indices.len() * 4
+                + 256
+        })
+        .sum();
+    let anim_bytes: usize = ir
+        .animations
+        .iter()
+        .map(|a| {
+            let tracks: usize = a
+                .tracks
+                .iter()
+                .map(|t| t.positions.len() * 16 + t.orientations.len() * 20 + 64)
+                .sum();
+            tracks + a.settings.len() * 64 + a.events.len() * 32 + 128
+        })
+        .sum();
+    mesh_bytes + ir.nodes.len() * 160 + anim_bytes + 512
+}
+
+/// Approximate heap byte footprint of a [`ModelFx`] for LRU budgeting.
+fn model_fx_byte_size(fx: &ModelFx) -> usize {
+    let surfaces: usize = fx.surfaces.values().map(|m| m.len() * 128 + 64).sum();
+    let lights: usize = fx.lights.values().map(|m| m.len() * 128 + 64).sum();
+    surfaces + lights + fx.emitters.len() * 512 + 256
 }
 
 /// The session crate's parallel map, which keeps the results in order.
 pub(crate) use session::par_map;
 
 pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    texture_arc(resolver, name).map(|arc| (*arc).clone())
+}
+
+/// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
+pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     let key = resolver.texture_cache_key(name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = TEXTURES.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Some((**hit).clone());
+    let scratch = current_speculative_scratch();
+    if let Some(key) = key.as_ref() {
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .textures
+                .get(key)
+                .cloned();
+            if let Some(hit) = local_hit {
+                return Some(hit);
+            }
+            if let Ok(cache) = TEXTURES.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Some(Arc::clone(hit));
+            }
+        } else if let Ok(mut cache) = TEXTURES.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Some(Arc::clone(hit));
+        }
     }
     let parsed = resolver.read_texture(name)?;
     let decoded = (parsed.as_ref().ok()).and_then(|texture| {
@@ -1145,23 +1697,71 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     }
     let fitted =
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
-    let result = fitted.or(decoded);
-    if let (Some(key), Some(tex)) = (key, result.as_ref())
-        && let Ok(mut cache) = TEXTURES.lock()
+    let result = fitted.or(decoded)?;
+    let arc = Arc::new(result);
+    if let Some(key) = key
+        && !rules::task_budget::is_tainted_or_cancelled()
     {
-        let arc = Arc::new(tex.clone());
-        let bytes = texture_byte_size(&arc);
-        cache.insert(key, Arc::clone(&arc), bytes);
-        return Some((*arc).clone());
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert_texture(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = TEXTURES.lock() {
+                let bytes = texture_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
+        }
     }
-    result
+    Some(arc)
 }
 
 /// A companion map of a texture pack, read and decoded by its whole name
 /// (`Resolver::read_mod_only_texture`), with the numbers its TXI sets to
-/// tune the texture it belongs to (`material_maps::tuning_of`). It is not
-/// kept in the texture cache, whose keys are found by the cut name.
-fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+/// tune the texture it belongs to (`material_maps::tuning_of`). Cached in
+/// `COMPANION_TEXTURES` keyed by `(path, offset, size, mtime)` so unchanged
+/// 4K `_n`/`_rm`/`_h`/`_g` maps never re-decode across hot-reloads.
+pub fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    companion_texture_arc(resolver, name, None).map(|arc| (*arc).clone())
+}
+
+/// Zero-copy cached companion texture lookup returning `Arc<TextureIr>`.
+/// When `settle_key` is provided (e.g. `foo.kjk_rm`), `_rm` cavity settlement
+/// runs once before caching so subsequent lookups and Tier-1 swaps incur zero
+/// copies and zero full-texture scans.
+pub fn companion_texture_arc(
+    resolver: &Resolver,
+    name: &str,
+    settle_key: Option<&str>,
+) -> Option<Arc<TextureIr>> {
+    let key = resolver.mod_only_texture_cache_key(name);
+    let scratch = current_speculative_scratch();
+    if let Some(key) = key.as_ref() {
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .companion_textures
+                .get(key)
+                .cloned();
+            if let Some(hit) = local_hit {
+                return Some(hit);
+            }
+            if let Ok(cache) = COMPANION_TEXTURES.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Some(Arc::clone(hit));
+            }
+        } else if let Ok(mut cache) = COMPANION_TEXTURES.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Some(Arc::clone(hit));
+        }
+    }
     let (texture, txi) = match resolver.read_mod_only_texture(name)? {
         Ok(read) => read,
         Err(why) => {
@@ -1169,7 +1769,7 @@ fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
             return None;
         }
     };
-    let Some(decoded) = TextureIr::from_texture(&texture, txi.as_ref()) else {
+    let Some(decoded) = TextureIr::from_companion_texture(&texture, txi.as_ref()) else {
         warn!("companion map {name} does not decode");
         return None;
     };
@@ -1177,7 +1777,29 @@ fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     if let Some(txi) = &txi {
         fitted.facts.tuning = crate::material_maps::tuning_of(txi);
     }
-    Some(fitted)
+    if let Some(skey) = settle_key {
+        crate::material_maps::settle_rm_map(skey, &mut fitted);
+    }
+    let arc = Arc::new(fitted);
+    if let Some(key) = key
+        && !rules::task_budget::is_tainted_or_cancelled()
+    {
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert_companion_texture(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = COMPANION_TEXTURES.lock() {
+                let bytes = texture_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
+        }
+    }
+    Some(arc)
 }
 
 impl LoadedScene {
@@ -2753,15 +3375,15 @@ fn detail_baked_with_fill<'a>(
 }
 
 fn model_cache_key(resolver: &Resolver, name: &str) -> Option<ModelFileKey> {
-    let (p, o, s) = resolver.find(name, ResType::MDL)?.location.cache_key()?;
+    let mdl = resolver
+        .find(name, ResType::MDL)?
+        .location
+        .cache_key_with_mtime()?;
     let mdx = match resolver.find(name, ResType::MDX) {
-        Some(mdx) => {
-            let (p, o, s) = mdx.location.cache_key()?;
-            Some((p.to_path_buf(), o, s))
-        }
+        Some(mdx) => Some(mdx.location.cache_key_with_mtime()?),
         None => None,
     };
-    Some(((p.to_path_buf(), o, s), mdx))
+    Some((mdl, mdx))
 }
 
 fn has_references(node: &fmt_odyssey::mdl::Node) -> bool {
@@ -2802,11 +3424,28 @@ pub fn model(resolver: &Resolver, name: &str) -> Result<Option<ModelIr>, String>
 
 pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<ModelIr>>, String> {
     let key = model_cache_key(resolver, name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = MODEL_IRS.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Ok(Some(Arc::clone(hit)));
+    let scratch = current_speculative_scratch();
+    if let Some(key) = key.as_ref() {
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_irs
+                .get(key)
+                .cloned();
+            if let Some(hit) = local_hit {
+                return Ok(Some(hit));
+            }
+            if let Ok(cache) = MODEL_IRS.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Ok(Some(Arc::clone(hit)));
+            }
+        } else if let Ok(mut cache) = MODEL_IRS.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Ok(Some(Arc::clone(hit)));
+        }
     }
     let Some(base) = parsed_alone_arc(resolver, name)? else {
         return Ok(None);
@@ -2814,9 +3453,23 @@ pub(crate) fn model_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Mo
     if !has_references(&base.root) {
         let ir = Arc::new(ModelIr::from_model(&base));
         if let Some(key) = key
-            && let Ok(mut cache) = MODEL_IRS.lock()
+            && !rules::task_budget::is_tainted_or_cancelled()
         {
-            cache.insert(key, Arc::clone(&ir), 0);
+            if let Some(scratch) = scratch.as_ref() {
+                scratch
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .model_irs
+                    .insert(key, Arc::clone(&ir));
+            } else {
+                if is_speculative_cache_active() {
+                    GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Ok(mut cache) = MODEL_IRS.lock() {
+                    let bytes = model_ir_byte_size(&ir);
+                    cache.insert(key, Arc::clone(&ir), bytes);
+                }
+            }
         }
         return Ok(Some(ir));
     }
@@ -2871,11 +3524,28 @@ pub(crate) fn fx_through_chain_cached(
             .collect();
         (self_key, parent_keys)
     });
-    if let Some(key) = fx_key.as_ref()
-        && let Ok(mut cache) = MODEL_FX.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Arc::clone(hit);
+    let scratch = current_speculative_scratch();
+    if let Some(key) = fx_key.as_ref() {
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_fx
+                .get(key)
+                .cloned();
+            if let Some(hit) = local_hit {
+                return hit;
+            }
+            if let Ok(cache) = MODEL_FX.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Arc::clone(hit);
+            }
+        } else if let Ok(mut cache) = MODEL_FX.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Arc::clone(hit);
+        }
     }
     let mut fx = ModelFx::read(model);
     for parent in &parents {
@@ -2883,9 +3553,23 @@ pub(crate) fn fx_through_chain_cached(
     }
     let arc = Arc::new(fx);
     if let Some(key) = fx_key
-        && let Ok(mut cache) = MODEL_FX.lock()
+        && !rules::task_budget::is_tainted_or_cancelled()
     {
-        cache.insert(key, Arc::clone(&arc), 0);
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .model_fx
+                .insert(key, Arc::clone(&arc));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = MODEL_FX.lock() {
+                let bytes = model_fx_byte_size(&arc);
+                cache.insert(key, Arc::clone(&arc), bytes);
+            }
+        }
     }
     arc
 }
@@ -2942,26 +3626,57 @@ fn parsed_under(
 
 fn parsed_alone_arc(resolver: &Resolver, name: &str) -> Result<Option<Arc<Model>>, String> {
     let key = model_cache_key(resolver, name);
-    if let Some(key) = key.as_ref()
-        && let Ok(mut cache) = PARSED_MODELS.lock()
-        && let Some(hit) = cache.get(key)
-    {
-        return Ok(Some(Arc::clone(hit)));
+    let scratch = current_speculative_scratch();
+    if let Some(key) = key.as_ref() {
+        if let Some(scratch) = scratch.as_ref() {
+            let local_hit = scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parsed_models
+                .get(key)
+                .map(|(m, _)| Arc::clone(m));
+            if let Some(hit) = local_hit {
+                return Ok(Some(hit));
+            }
+            if let Ok(cache) = PARSED_MODELS.lock()
+                && let Some(hit) = cache.peek(key)
+            {
+                return Ok(Some(Arc::clone(hit)));
+            }
+        } else if let Ok(mut cache) = PARSED_MODELS.lock()
+            && let Some(hit) = cache.get(key)
+        {
+            return Ok(Some(Arc::clone(hit)));
+        }
     }
-    let Some(model) = parsed_alone(resolver, name)? else {
+    let Some((model, approx_bytes)) = parsed_alone_sized(resolver, name)? else {
         return Ok(None);
     };
     let arc = Arc::new(model);
     if let Some(key) = key
-        && let Ok(mut cache) = PARSED_MODELS.lock()
+        && !rules::task_budget::is_tainted_or_cancelled()
     {
-        cache.insert(key, Arc::clone(&arc), 0);
+        if let Some(scratch) = scratch.as_ref() {
+            scratch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parsed_models
+                .insert(key, (Arc::clone(&arc), approx_bytes));
+        } else {
+            if is_speculative_cache_active() {
+                GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Ok(mut cache) = PARSED_MODELS.lock() {
+                cache.insert(key, Arc::clone(&arc), approx_bytes);
+            }
+        }
     }
     Ok(Some(arc))
 }
 
-/// A model's MDL and MDX as parsed, its reference nodes left empty.
-fn parsed_alone(resolver: &Resolver, name: &str) -> Result<Option<Model>, String> {
+/// A model's MDL and MDX as parsed, its reference nodes left empty, along with
+/// an approximate parsed memory size (bytes) for LRU budgeting.
+fn parsed_alone_sized(resolver: &Resolver, name: &str) -> Result<Option<(Model, usize)>, String> {
     let Some(found) = resolver.find(name, ResType::MDL) else {
         return Ok(None);
     };
@@ -2971,9 +3686,13 @@ fn parsed_alone(resolver: &Resolver, name: &str) -> Result<Option<Model>, String
         .map(|mdx| mdx.location.read().map_err(|error| error.to_string()))
         .transpose()?
         .unwrap_or_else(Vec::new);
-    Model::parse(&mdl, &mdx)
-        .map(Some)
-        .map_err(|error| format!("{name}.mdl: {error}"))
+    let approx_bytes = mdl
+        .len()
+        .saturating_add(mdx.len())
+        .saturating_mul(2)
+        .max(1024);
+    let model = Model::parse(&mdl, &mdx).map_err(|error| format!("{name}.mdl: {error}"))?;
+    Ok(Some((model, approx_bytes)))
 }
 
 /// Makes the last keys of a model's clip its rest pose: each keyed node
@@ -3050,7 +3769,7 @@ pub(crate) fn held(model: &mut Model, clip: &str) {
 }
 
 /// Loads every texture and lightmap the placed models name.
-pub(crate) fn textures<'m>(
+pub fn textures<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
 ) -> (BTreeMap<String, TextureIr>, Vec<String>) {
@@ -3105,7 +3824,12 @@ fn textures_with<'m>(
             }
             todo.push(name);
         }
-        let decoded = par_map(&todo, |name| texture(resolver, name));
+        let decoded = par_map(&todo, |name| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            texture(resolver, name)
+        });
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
                 Some(tex) => {
@@ -3203,7 +3927,12 @@ fn textures_with<'m>(
         )
         .filter(|(file, _)| resolver.mod_only_texture(file))
         .collect();
-    let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+    let decoded = par_map(&companions, |(file, _)| {
+        if rules::task_budget::is_cancelled() {
+            return None;
+        }
+        companion_texture(resolver, file)
+    });
     for ((_, key), tex) in companions.into_iter().zip(decoded) {
         if let Some(tex) = tex {
             textures.insert(key, tex);
@@ -3211,6 +3940,139 @@ fn textures_with<'m>(
     }
     crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
+}
+
+/// Incrementally loads into `textures` only the textures referenced by `models`
+/// that are not yet in `textures` OR whose lowercase stem appears in
+/// `dirty_stems`. Returns the newly loaded/updated keys so callers can replace
+/// those GPU images in place without touching or cloning unchanged 4K maps.
+pub fn textures_incremental<'m>(
+    resolver: &Resolver,
+    models: impl IntoIterator<Item = &'m Placed>,
+    textures: &mut BTreeMap<String, TextureIr>,
+    dirty_stems: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut updated_keys = Vec::new();
+    let mut missing = Vec::new();
+    let load_many = |names: Vec<String>,
+                     textures: &mut BTreeMap<String, TextureIr>,
+                     mut missing: Option<&mut Vec<String>>,
+                     updated: &mut Vec<String>| {
+        let mut seen = BTreeSet::new();
+        let mut todo = Vec::new();
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            let dirty = dirty_stems.contains(&lower);
+            if (!dirty && textures.contains_key(&name))
+                || missing.as_ref().is_some_and(|m| m.contains(&name))
+                || !seen.insert(name.clone())
+            {
+                continue;
+            }
+            todo.push(name);
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let decoded = par_map(&todo, |name| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            texture(resolver, name)
+        });
+        for (name, tex) in todo.into_iter().zip(decoded) {
+            match tex {
+                Some(tex) => {
+                    updated.push(name.clone());
+                    textures.insert(name, tex);
+                }
+                None => {
+                    if let Some(missing) = missing.as_deref_mut() {
+                        missing.push(name);
+                    }
+                }
+            }
+        }
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut diffuse: BTreeSet<String> = BTreeSet::new();
+    let mut objects_envmaps = Vec::new();
+    for placed in models {
+        objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
+        names.extend(
+            placed
+                .ir
+                .meshes
+                .iter()
+                .flat_map(|mesh| [mesh.texture.as_ref(), mesh.lightmap.as_ref()])
+                .flatten()
+                .cloned(),
+        );
+        names.extend(placed.ir.saber_textures().map(str::to_string));
+        names.extend(
+            placed
+                .ir
+                .folded
+                .iter()
+                .filter_map(|mesh| mesh.texture.clone()),
+        );
+        for name in placed
+            .ir
+            .meshes
+            .iter()
+            .filter_map(|m| m.texture.as_deref())
+            .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
+        {
+            diffuse.insert(name.to_ascii_lowercase());
+        }
+    }
+    load_many(names, textures, Some(&mut missing), &mut updated_keys);
+    let envmaps: Vec<String> = textures
+        .values()
+        .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
+        .chain(objects_envmaps)
+        .collect();
+    load_many(envmaps, textures, Some(&mut missing), &mut updated_keys);
+    let bumps: Vec<String> = textures
+        .values()
+        .filter_map(|texture: &TextureIr| {
+            crate::surface::water_for_lighting(Some(&texture.facts), false)
+                .map(|(_, bump)| bump.to_string())
+        })
+        .collect();
+    load_many(bumps, textures, Some(&mut missing), &mut updated_keys);
+    let all_bumps: Vec<String> = textures
+        .values()
+        .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
+        .collect();
+    load_many(all_bumps, textures, None, &mut updated_keys);
+    // Load only missing or dirty companion maps (`_n`, `_rm`, `_h`, `_g`).
+    let companions: Vec<(String, String)> = diffuse
+        .iter()
+        .flat_map(|name| crate::material_maps::companions(name))
+        .filter(|(file, key)| {
+            let file_lower = file.to_ascii_lowercase();
+            let dirty = dirty_stems.contains(&file_lower);
+            (dirty || !textures.contains_key(key)) && resolver.mod_only_texture(file)
+        })
+        .collect();
+    if !companions.is_empty() {
+        let decoded = par_map(&companions, |(file, _)| {
+            if rules::task_budget::is_cancelled() {
+                return None;
+            }
+            companion_texture(resolver, file)
+        });
+        for ((_, key), tex) in companions.into_iter().zip(decoded) {
+            if let Some(mut tex) = tex {
+                crate::material_maps::settle_rm_map(&key, &mut tex);
+                updated_keys.push(key.clone());
+                textures.insert(key, tex);
+            }
+        }
+    }
+    (updated_keys, missing)
 }
 
 /// What the scene draws where it names `name`, a texture in its `missing`:
@@ -3264,7 +4126,7 @@ pub fn load_model(
     name: &str,
     module: Option<&str>,
 ) -> Result<LoadedScene, String> {
-    load_model_playing(discovery, game, name, module, None, None)
+    load_model_playing(discovery, game, name, module, None, None, None)
 }
 
 /// `load_model`, with one clip looping on it: the clip's name, and the
@@ -3277,10 +4139,15 @@ pub fn load_model_playing(
     module: Option<&str>,
     clip_name: Option<(&str, Option<&str>)>,
     loose: Option<crate::loose_view::Loose>,
+    profile: Option<&crate::profile::LoadedProfile>,
 ) -> Result<LoadedScene, String> {
     let game = game_of(game)?;
-    let resolver = resolver(discovery, game, module)?;
-    crate::loose_parts::solve_in_viewer(loose.as_ref());
+    let resolver = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => {
+            crate::installs::open_with_profile(discovery, game, loaded, None)?.resolver(module)?
+        }
+        None => resolver(discovery, game, module)?,
+    };
     let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
     let playing = match clip_name {
         Some((wanted, from)) => {
@@ -3289,7 +4156,7 @@ pub fn load_model_playing(
                 None => ir.clone(),
             };
             let holder_name = from.unwrap_or(name);
-            let found = find_clip(&resolver, game, &holder, wanted)?.ok_or_else(|| {
+            let found = find_clip(&resolver, &holder, wanted)?.ok_or_else(|| {
                 let names: Vec<&str> = holder.animations.iter().map(|a| a.name.as_str()).collect();
                 format!(
                     "{wanted}: in no model of {holder_name}'s chain. {holder_name} itself has {} clips: {}",
@@ -3297,7 +4164,8 @@ pub fn load_model_playing(
                     names.join(", ")
                 )
             })?;
-            Some(found)
+            let gain = crate::model_file::load(&resolver, name).and_then(|s| s.eyelids);
+            Some(crate::model_file::lids(&found, &ir, gain))
         }
         None => None,
     };
@@ -3354,16 +4222,15 @@ pub fn load_model_playing(
 /// The clip named `wanted` (in any letter case) of `ir` or its supermodels.
 pub fn find_clip(
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
     wanted: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let mut cache = BTreeMap::new();
-    if let Some(found) = clip(&mut cache, resolver, game, ir, wanted)? {
+    if let Some(found) = clip(&mut cache, resolver, ir, wanted)? {
         return Ok(Some(found));
     }
     let lower = wanted.to_ascii_lowercase();
-    clip(&mut cache, resolver, game, ir, &lower)
+    clip(&mut cache, resolver, ir, &lower)
 }
 
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -3416,13 +4283,92 @@ pub type Owners<'a> = (Option<&'a Resolver>, Option<&'a Resolver>);
 /// each when it is a module's own.
 pub type KeptOwners<'a> = [Option<&'a Resolver>; 4];
 
+/// `ResolverSource`, reading `appearance.2da` and `heads.2da` from the base
+/// game archives alone (`Resolver::read_base`). Used as a fallback when a
+/// modded `appearance.2da` or `heads.2da` fails to load/parse or points a row
+/// at a model absent from the install.
+pub(crate) struct BaseAppearanceSource<'a>(pub(crate) ResolverSource<'a>);
+
+impl Source for BaseAppearanceSource<'_> {
+    fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        if restype == ResType::TWO_DA
+            && (resref.eq_ignore_ascii_case("appearance") || resref.eq_ignore_ascii_case("heads"))
+            && let Some(bytes) = self.0.0.read_base(resref, restype)
+        {
+            return Some(bytes);
+        }
+        self.0.read(resref, restype)
+    }
+    fn lent_script(&self, resref: &str) -> bool {
+        self.0.lent_script(resref)
+    }
+    fn door_tag_from_git(&self) -> bool {
+        self.0.door_tag_from_git()
+    }
+    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shapes()
+    }
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_styles()
+    }
+    fn exists(&self, resref: &str, restype: ResType) -> bool {
+        self.0.exists(resref, restype)
+    }
+    fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
+        self.0.talk()
+    }
+}
+
+/// Fills a missing humanoid head on `look` from the base game's `heads.2da`
+/// when a modded `heads.2da` failed to load/parse while `appearance.2da`
+/// parsed cleanly. Returns the failed table error if fallback was used.
+pub(crate) fn fill_fallback_head(
+    resolver: &Resolver,
+    tables: &mut asset_odyssey::tables::Tables,
+    base_tables: &mut asset_odyssey::tables::Tables,
+    look: &mut creature::CreatureLook,
+) -> Option<asset_odyssey::tables::TableError> {
+    if look.head.is_some()
+        || !(look.model_type == "B" || look.model_type == "P")
+        || !resolver.has_mod_copy("heads", ResType::TWO_DA)
+    {
+        return None;
+    }
+    let source = ResolverSource(resolver);
+    let err = tables.get_checked(&source, "heads").err()?;
+    let appearances = tables.get(&source, "appearance")?;
+    let base = BaseAppearanceSource(ResolverSource(resolver));
+    let heads = base_tables.get(&base, "heads")?;
+    let row = look.appearance as usize;
+    let pick = |column: &str| {
+        let index = usize::try_from(appearances.int(row, column)?).ok()?;
+        Some((heads.resref(index, "head")?, index))
+    };
+    if let Some((head, head_row)) = pick("normalhead") {
+        look.head = Some(head);
+        look.head_row = Some(head_row);
+        look.backup_head = false;
+        return Some(err);
+    }
+    if let Some((head, head_row)) = pick("backuphead") {
+        look.head = Some(head);
+        look.head_row = Some(head_row);
+        look.backup_head = true;
+        return Some(err);
+    }
+    None
+}
+
 /// The scene's source, with one module's own item templates behind it. A
 /// party member may wear a module's own armour far from that module (Echoes
 /// of the Republic's robe from Sleheyron's palace). Its template is then
 /// read from that module, as the original keeps the whole item with the
 /// character. Without it the body was drawn bare.
 pub(crate) struct OwnItems<'a> {
-    pub(crate) scene: &'a ResolverSource<'a>,
+    pub(crate) scene: &'a dyn Source,
     pub(crate) owner: Option<ResolverSource<'a>>,
 }
 
@@ -4682,7 +5628,9 @@ pub fn module_scene_with(
     // The options' Enhanced Lightmaps and Classic lighting as the load begins.
     let lightmaps = crate::lighting_bakes::next_area();
     let classic = crate::light_mode::classic();
-    crate::lighting_bakes::note_played(game);
+    if !is_speculative_cache_active() {
+        crate::lighting_bakes::note_played(game);
+    }
     let candidates = candidate_bakes_for(
         module,
         &area.resref,
@@ -4713,6 +5661,9 @@ pub fn module_scene_with(
     let (mut grass, mut grass_setup) = grass_setup(resolver, area, &area_data);
     let water = DrawnWater::new(resolver, &area_data);
     let room_results = par_map(&area.rooms, |room| {
+        if rules::task_budget::is_cancelled() {
+            return (None, Vec::new(), None);
+        }
         let built = parsed_or_left_out_arc(resolver, &room.model).map(|parsed| {
             let ir = ModelIr::from_model(&parsed);
             let grass_tufts = room_grass(&parsed, &ir, room, &grass_setup, &area_data);
@@ -4736,6 +5687,9 @@ pub fn module_scene_with(
         };
         (built, floor_faces, floor_error)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     let mut area_walk: Vec<(u32, [[f32; 3]; 3])> = Vec::new();
     let mut area_feet: Vec<Vec2> = Vec::new();
     for (room, (built, floor_faces, floor_error)) in area.rooms.iter().zip(room_results) {
@@ -4879,6 +5833,9 @@ pub fn module_scene_with(
         }
     }
     let decoded_models = par_map(&unique_models, |(name, kind)| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None, None, None, None);
+        }
         let parsed = parsed_or_left_out_arc(resolver, name);
         let ir = parsed.as_ref().map(|p| ModelIr::from_model(p));
         let door_fx = (*kind == Kind::Door)
@@ -4907,6 +5864,9 @@ pub fn module_scene_with(
             .flatten();
         (name.clone(), ir, door_fx, placeable_fx, lit)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     let mut placeable_fx_parts = BTreeMap::new();
     for (name, ir, dfx, pfx, plit) in decoded_models {
         if let Some(dfx) = dfx {
@@ -4937,7 +5897,7 @@ pub fn module_scene_with(
             base: loaded,
             extra: &mut extra,
         };
-        let clips = crate::placeable_light::clips_in(&mut lookup, resolver, game, ir);
+        let clips = crate::placeable_light::clips_in(&mut lookup, resolver, ir);
         let own = (!clips.is_empty() || !fx.emitters.is_empty()).then_some(OwnFx {
             model: 0,
             plays: Plays::Look {
@@ -4983,15 +5943,15 @@ pub fn module_scene_with(
         };
         let result = (|| -> Result<DoorClips, String> {
             let opening = [
-                clip_in(&mut lookup, resolver, game, ir, "opening1")?,
-                clip_in(&mut lookup, resolver, game, ir, "opening2")?,
+                clip_in(&mut lookup, resolver, ir, "opening1")?,
+                clip_in(&mut lookup, resolver, ir, "opening2")?,
             ];
             let closing = [
-                clip_in(&mut lookup, resolver, game, ir, "closing1")?,
-                clip_in(&mut lookup, resolver, game, ir, "closing2")?,
+                clip_in(&mut lookup, resolver, ir, "closing1")?,
+                clip_in(&mut lookup, resolver, ir, "closing2")?,
             ];
             let busted = if *need_busted {
-                clip_in(&mut lookup, resolver, game, ir, "busted")?
+                clip_in(&mut lookup, resolver, ir, "busted")?
             } else {
                 None
             };
@@ -5096,6 +6056,9 @@ pub fn module_scene_with(
         .filter(|name| !creatures.models.contains_key(name))
         .collect();
     let decoded_creature_models = par_map(&creature_model_names, |name| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None, None);
+        }
         let ir = model_arc(resolver, name)
             .ok()
             .flatten()
@@ -5118,6 +6081,9 @@ pub fn module_scene_with(
         };
         (name.clone(), ir, body_fx)
     });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     for (name, ir, body_fx) in decoded_creature_models {
         if unique_creature_bodies.contains(&name) {
             creatures.emitters.entry(name.clone()).or_insert(body_fx);
@@ -5142,6 +6108,9 @@ pub fn module_scene_with(
         }
         let frontier_names: Vec<String> = frontier.into_iter().collect();
         let decoded_supers = par_map(&frontier_names, |name| {
+            if rules::task_budget::is_cancelled() {
+                return (name.clone(), None);
+            }
             (
                 name.clone(),
                 model_arc(resolver, name)
@@ -5150,6 +6119,9 @@ pub fn module_scene_with(
                     .map(|a| (*a).clone()),
             )
         });
+        if rules::task_budget::is_cancelled() {
+            return Err("cancelled".to_string());
+        }
         for (name, ir) in decoded_supers {
             creatures.models.entry(name).or_insert(ir);
         }
@@ -5158,7 +6130,15 @@ pub fn module_scene_with(
         .into_iter()
         .filter(|name| !creatures.cries.contains_key(name))
         .collect();
-    let decoded_cries = par_map(&cry_names, |name| (name.clone(), cry_clip(resolver, name)));
+    let decoded_cries = par_map(&cry_names, |name| {
+        if rules::task_budget::is_cancelled() {
+            return (name.clone(), None);
+        }
+        (name.clone(), cry_clip(resolver, name))
+    });
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
+    }
     for (name, clip) in decoded_cries {
         creatures.cries.insert(name, clip);
     }
@@ -5189,15 +6169,8 @@ pub fn module_scene_with(
             let humanoid = asset_ja::rig::is_humanoid(body_ir);
             let mut named_entries = Vec::with_capacity(if humanoid { 3 } else { 6 });
             for (own, shared) in [("cpause1", "pause1"), ("cwalk", "walk"), ("crun", "run")] {
-                let found = creature_clip_in(
-                    &mut lookup,
-                    resolver,
-                    game,
-                    body_ir,
-                    *creature_type,
-                    own,
-                    shared,
-                )?;
+                let found =
+                    creature_clip_in(&mut lookup, resolver, body_ir, *creature_type, own, shared)?;
                 named_entries.push((own, found));
             }
             if !humanoid {
@@ -5209,7 +6182,6 @@ pub fn module_scene_with(
                     let found = creature_clip_in(
                         &mut lookup,
                         resolver,
-                        game,
                         body_ir,
                         *creature_type,
                         own,
@@ -5222,7 +6194,7 @@ pub fn module_scene_with(
                 Some(scripted_clips_in(
                     &mut lookup,
                     resolver,
-                    (game, *creature_type),
+                    *creature_type,
                     body_ir,
                     &anim_rows,
                 )?)
@@ -5277,6 +6249,9 @@ pub fn module_scene_with(
                 "replacement: no mod and no game file holds the texture `{name}`, so {user} are not drawn"
             );
         }
+    }
+    if rules::task_budget::is_cancelled() {
+        return Err("cancelled".to_string());
     }
     if let Some(default_env) = creatures.default_envmap.as_deref()
         && !textures.contains_key(default_env)
@@ -5708,7 +6683,7 @@ fn ground_stones(area_data: &crate::area_data::AreaData) -> Option<crate::ground
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
 /// has it): as reone retextures, every body mesh, textured or not (the
 /// TSL soldier bodies' torso and arms name none of their own).
-pub(crate) fn retexture(body: &mut ModelIr, texture: Option<&str>) {
+pub fn retexture(body: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
         for mesh in &mut body.meshes {
             mesh.texture = Some(texture.to_string());
@@ -5719,7 +6694,7 @@ pub(crate) fn retexture(body: &mut ModelIr, texture: Option<&str>) {
 /// A head model wearing `texture` (`creature::CreatureLook::head_texture`)
 /// on every mesh that has a texture, as the executables replace a head's
 /// texture for its alignment.
-pub(crate) fn retexture_head(head: &mut ModelIr, texture: Option<&str>) {
+pub fn retexture_head(head: &mut ModelIr, texture: Option<&str>) {
     if let Some(texture) = texture {
         for mesh in head.meshes.iter_mut().filter(|mesh| mesh.texture.is_some()) {
             mesh.texture = Some(texture.to_string());
@@ -5798,8 +6773,13 @@ pub struct CreatureLoad {
     /// The tables the looks read, read once.
     tables: asset_odyssey::tables::Tables,
     /// Base-game `appearance.2da` / `heads.2da` cache for fallback when a
-    /// modded `appearance.2da` references a model absent from the install.
+    /// modded `appearance.2da` fails to load or references a model absent from
+    /// the install.
     base_tables: asset_odyssey::tables::Tables,
+    /// Whether fallback to base `appearance.2da` / `heads.2da` has already
+    /// been logged for this `CreatureLoad`.
+    base_appearance_warned: bool,
+    base_heads_warned: bool,
     /// Each body's named clips (by body, whether it is a creature type,
     /// and the creature clip's name), looked up once.
     named: BTreeMap<(String, bool, &'static str), Option<Arc<AnimationIr>>>,
@@ -5827,17 +6807,277 @@ pub struct CreatureLoad {
     pub default_envmap: Option<String>,
 }
 
+/// Modular character specification for `kjk-studio character` preview mode.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CharacterPreviewSpec {
+    /// Base `appearance.2da` row (default canonical mannequin if `None`).
+    pub appearance: Option<u32>,
+    /// Direct body model override (`.mdl` resref) replacing the appearance row's body.
+    pub body: Option<String>,
+    /// Direct body texture override resref.
+    pub body_tex: Option<String>,
+    /// Head override: either a numeric `heads.2da` row or a direct `.mdl` resref.
+    pub head: Option<String>,
+    /// Direct head texture override resref.
+    pub head_tex: Option<String>,
+    /// Body armor/robe override: either a `.uti` resref or a direct body `.mdl` resref.
+    pub armor: Option<String>,
+    /// Headgear override (`gogglehook`): either a `.uti` resref or a direct `.mdl` resref.
+    pub headgear: Option<String>,
+    /// Right-hand weapon (`rhand`): either a `.uti` resref or a direct `.mdl` resref.
+    pub rhand: Option<String>,
+    /// Left-hand weapon (`lhand`): either a `.uti` resref or a direct `.mdl` resref.
+    pub lhand: Option<String>,
+    /// Extra arbitrary `(hook_node_name, mdl_resref)` attachments on body or head.
+    pub custom_hooks: Vec<(String, String)>,
+    /// Optional explicit clip name (e.g. `pause1`, `walk`, `tlknorm`, `rest`).
+    pub clip: Option<String>,
+}
+
 impl CreatureLoad {
+    /// Resolves and places a modular character for `kjk-studio character`
+    /// preview mode using the exact retail `appearance.2da` / `heads.2da` /
+    /// `UTI` / hook-attachment pipeline, plus direct `.mdl`/texture overrides
+    /// and arbitrary custom hooks.
+    pub fn place_character_preview(
+        &mut self,
+        (resolver, game): (&Resolver, Game),
+        spec: &CharacterPreviewSpec,
+        (position, facing): ([f32; 3], f32),
+        models: &mut Vec<Placed>,
+    ) -> Result<Option<CreatureView>, String> {
+        let source = ResolverSource(resolver);
+        let appearance = spec.appearance.unwrap_or(match game {
+            Game::Kotor2 => 134,
+            _ => 177,
+        });
+        let armor_uti = spec
+            .armor
+            .as_deref()
+            .filter(|a| resolver.find(a, ResType::UTI).is_some())
+            .map(str::to_string);
+        let mut look = match creature::resolve_dressed(
+            &source,
+            appearance,
+            armor_uti.clone(),
+            if armor_uti.is_some() {
+                creature::Dressing::Changed
+            } else {
+                creature::Dressing::AsMade
+            },
+            &mut self.tables,
+        ) {
+            Ok(look) => look,
+            Err(refusal) => {
+                if let Some(body) = spec.body.as_deref().or(spec.armor.as_deref()) {
+                    creature::CreatureLook {
+                        appearance,
+                        model_type: "B".to_string(),
+                        armour: None,
+                        body: body.to_ascii_lowercase(),
+                        body_texture: spec.body_tex.as_deref().map(str::to_ascii_lowercase),
+                        missing_body_texture: None,
+                        bodyvar_disagrees: None,
+                        backup_head: false,
+                        head: None,
+                        head_row: None,
+                        head_texture: None,
+                        headgear: None,
+                        right_weapon: None,
+                        left_weapon: None,
+                        weapon_sabers: [None, None],
+                        envmap: creature::EnvMap::AreaDefault,
+                        sound_set: None,
+                        death_sound: None,
+                        letter: 'a',
+                        armoured: false,
+                        good_evil: None,
+                        hologram: false,
+                    }
+                } else {
+                    return Err(format!("appearance {appearance}: {refusal:?}"));
+                }
+            }
+        };
+        if let Some(armor) = spec.armor.as_deref()
+            && armor_uti.is_none()
+        {
+            look.body = armor.to_ascii_lowercase();
+            if spec.body_tex.is_none() {
+                look.body_texture = None;
+            }
+        }
+        if let Some(body) = spec.body.as_deref() {
+            look.body = body.to_ascii_lowercase();
+            if spec.body_tex.is_none() {
+                look.body_texture = None;
+            }
+        }
+        if let Some(body_tex) = spec.body_tex.as_deref() {
+            look.body_texture = Some(body_tex.to_ascii_lowercase());
+        }
+        if let Some(head_spec) = spec.head.as_deref() {
+            if let Ok(row) = head_spec.parse::<usize>() {
+                look.head = self
+                    .tables
+                    .get(&source, "heads")
+                    .and_then(|heads| heads.resref(row, "head"));
+                look.head_row = Some(row);
+            } else {
+                look.head = Some(head_spec.to_ascii_lowercase());
+                look.head_row = None;
+            }
+        }
+        if let Some(head_tex) = spec.head_tex.as_deref() {
+            look.head_texture = Some(head_tex.to_ascii_lowercase());
+        }
+        if let Some(hg) = spec.headgear.as_deref() {
+            look.headgear = if resolver.find(hg, ResType::UTI).is_some() {
+                worn_model(None, &source, &mut self.tables, hg)
+            } else {
+                Some(hg.to_ascii_lowercase())
+            };
+        }
+        let resolve_weapon = |item: &str, tables: &mut asset_odyssey::tables::Tables| {
+            if resolver.find(item, ResType::UTI).is_some() {
+                (
+                    creature::item_model_with(&source, item, tables),
+                    creature::lightsaber(&source, item, tables),
+                )
+            } else {
+                (Some(item.to_ascii_lowercase()), None)
+            }
+        };
+        if let Some(rh) = spec.rhand.as_deref() {
+            let (m, s) = resolve_weapon(rh, &mut self.tables);
+            look.right_weapon = m;
+            look.weapon_sabers[0] = s;
+        }
+        if let Some(lh) = spec.lhand.as_deref() {
+            let (m, s) = resolve_weapon(lh, &mut self.tables);
+            look.left_weapon = m;
+            look.weapon_sabers[1] = s;
+        }
+        let start_idx = models.len();
+        let name = format!("preview:{appearance}");
+        let view = self.place_look(
+            resolver,
+            (
+                0,
+                &name,
+                look,
+                aligned_of(game, None),
+                creature::Dressing::Changed,
+            ),
+            (position, facing),
+            models,
+        )?;
+        if let Some(ref view) = view {
+            let head_idx = crate::face::hung_head(models, view.body);
+            for (hook_name, mdl_name) in &spec.custom_hooks {
+                let target = [Some(view.body), head_idx]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|idx| {
+                        let node = models[idx].ir.node_index(hook_name)?;
+                        Some((idx, node))
+                    });
+                if let Some((parent_idx, node_idx)) = target {
+                    if let Some(ir) = cached(&mut self.models, resolver, mdl_name)? {
+                        let on = &models[parent_idx];
+                        models.push(Placed {
+                            hook: Some((parent_idx, node_idx)),
+                            facing: on.facing,
+                            ..Placed::at(ir, on.offset)
+                        });
+                    } else {
+                        self.missing_models.push(mdl_name.clone());
+                    }
+                }
+            }
+            if let Some(clip_name) = spec.clip.as_deref() {
+                if clip_name.eq_ignore_ascii_case("rest") {
+                    for placed in &mut models[start_idx..] {
+                        placed.clip = None;
+                    }
+                } else {
+                    let chosen =
+                        clip(&mut self.models, resolver, &models[view.body].ir, clip_name)?;
+                    if let Some(chosen) = chosen {
+                        models[view.body].clip = Some(Arc::clone(&chosen));
+                        if let Some(head_i) = head_idx {
+                            let head_ir = &models[head_i].ir;
+                            let head_clip = crate::model_file::lids(
+                                &held_at_rest(&chosen, view.head_rigid.rest_turns.as_deref()),
+                                head_ir,
+                                view.head_rigid.lids,
+                            );
+                            models[head_i].clip = Some(head_clip);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(view)
+    }
+
+    fn should_fallback_appearance(
+        resolver: &Resolver,
+        refusal: &creature::CreatureRefusal,
+    ) -> bool {
+        matches!(
+            refusal,
+            creature::CreatureRefusal::BadAppearanceTable(_)
+                | creature::CreatureRefusal::NoAppearanceTable
+        ) && resolver.has_mod_copy("appearance", ResType::TWO_DA)
+    }
+
+    fn warn_base_appearance(&mut self, refusal: &creature::CreatureRefusal) {
+        if !self.base_appearance_warned {
+            self.base_appearance_warned = true;
+            warn!(
+                "modded appearance.2da did not load ({refusal:?}); falling back to base appearance.2da for character rendering"
+            );
+        }
+    }
+
+    fn resolve_head_fallback(&mut self, resolver: &Resolver, look: &mut creature::CreatureLook) {
+        if let Some(err) =
+            fill_fallback_head(resolver, &mut self.tables, &mut self.base_tables, look)
+            && !self.base_heads_warned
+        {
+            self.base_heads_warned = true;
+            warn!(
+                "modded heads.2da did not load ({err}); falling back to base heads.2da for character rendering"
+            );
+        }
+    }
+
     /// `template`'s look, read the first time.
     fn look(
         &mut self,
         resolver: &Resolver,
         template: &str,
     ) -> &Result<creature::CreatureLook, creature::CreatureRefusal> {
-        let tables = &mut self.tables;
-        self.looks
-            .entry(template.to_ascii_lowercase())
-            .or_insert_with(|| creature::resolve_with(&ResolverSource(resolver), template, tables))
+        let key = template.to_ascii_lowercase();
+        if !self.looks.contains_key(&key) {
+            let source = ResolverSource(resolver);
+            let mut result = creature::resolve_with(&source, template, &mut self.tables);
+            if let Err(refusal) = &result
+                && Self::should_fallback_appearance(resolver, refusal)
+            {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                if let Ok(fallback) = creature::resolve_with(&base, template, &mut self.base_tables)
+                {
+                    self.warn_base_appearance(refusal);
+                    result = Ok(fallback);
+                }
+            } else if let Ok(look) = &mut result {
+                self.resolve_head_fallback(resolver, look);
+            }
+            self.looks.insert(key.clone(), result);
+        }
+        self.looks.get(&key).expect("just inserted")
     }
 
     /// How many refusals and missing models are noted so far: what
@@ -5889,7 +7129,7 @@ impl CreatureLoad {
         };
         let aligned = aligned_of(game, look.good_evil);
         self.place_look(
-            (resolver, game),
+            resolver,
             (object, template, look, aligned, creature::Dressing::AsMade),
             (position, facing),
             models,
@@ -5905,7 +7145,7 @@ impl CreatureLoad {
     /// headgear when they are a module's own (`worn_model`).
     pub fn place_appearance(
         &mut self,
-        (resolver, game): (&Resolver, Game),
+        resolver: &Resolver,
         (appearance, (armour, dressing), head, headgear): Outfit<'_>,
         (armour_owner, owner): Owners<'_>,
         aligned: creature::Aligned,
@@ -5918,23 +7158,60 @@ impl CreatureLoad {
             scene: &source,
             owner: armour_owner.map(ResolverSource),
         };
-        let mut look = creature::resolve_dressed(
+        let mut used_base = false;
+        let mut look = match creature::resolve_dressed(
             &dressed,
             appearance,
             armour.map(str::to_string),
             dressing,
             &mut self.tables,
-        )
-        .map_err(|refusal| format!("{name}: {refusal:?}"))?;
+        ) {
+            Ok(mut look) => {
+                self.resolve_head_fallback(resolver, &mut look);
+                look
+            }
+            Err(refusal) if Self::should_fallback_appearance(resolver, &refusal) => {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                let base_dressed = OwnItems {
+                    scene: &base,
+                    owner: armour_owner.map(ResolverSource),
+                };
+                match creature::resolve_dressed(
+                    &base_dressed,
+                    appearance,
+                    armour.map(str::to_string),
+                    dressing,
+                    &mut self.base_tables,
+                ) {
+                    Ok(look) => {
+                        self.warn_base_appearance(&refusal);
+                        used_base = true;
+                        look
+                    }
+                    Err(_) => return Err(format!("{name}: {refusal:?}")),
+                }
+            }
+            Err(refusal) => return Err(format!("{name}: {refusal:?}")),
+        };
         if let Some(head) = head {
-            look.head = (self.tables.get(&source, "heads"))
-                .and_then(|heads| heads.resref(usize::from(head), "head"));
+            let heads = if used_base {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                self.base_tables.get(&base, "heads")
+            } else {
+                self.tables.get(&source, "heads").or_else(|| {
+                    resolver.has_mod_copy("heads", ResType::TWO_DA).then(|| {
+                        let base = BaseAppearanceSource(ResolverSource(resolver));
+                        self.base_tables.get(&base, "heads")
+                    })?
+                })
+            };
+            look.head = heads.and_then(|heads| heads.resref(usize::from(head), "head"));
             look.head_row = Some(usize::from(head));
         }
         look.headgear =
             headgear.and_then(|item| worn_model(owner, &source, &mut self.tables, item));
         self.place_look(
-            (resolver, game),
+            resolver,
             (0, &name, look, aligned, dressing),
             (position, facing),
             models,
@@ -5956,7 +7233,6 @@ impl CreatureLoad {
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
         let source = ResolverSource(resolver);
-        let tables = &mut self.tables;
         let own = |owner: Option<_>| OwnItems {
             scene: &source,
             owner: owner.map(ResolverSource),
@@ -5966,14 +7242,44 @@ impl CreatureLoad {
             .armour
             .as_deref()
             .map(|item| sim::inventory::resref_of(item).to_string());
-        let mut look = match creature::resolve_appearance(&dressed, kept.appearance, armour, tables)
-        {
-            Ok(look) => look,
+        let mut look = match creature::resolve_appearance(
+            &dressed,
+            kept.appearance,
+            armour.clone(),
+            &mut self.tables,
+        ) {
+            Ok(mut look) => {
+                self.resolve_head_fallback(resolver, &mut look);
+                look
+            }
+            Err(refusal) if Self::should_fallback_appearance(resolver, &refusal) => {
+                let base = BaseAppearanceSource(ResolverSource(resolver));
+                let base_dressed = OwnItems {
+                    scene: &base,
+                    owner: armour_owner.map(ResolverSource),
+                };
+                match creature::resolve_appearance(
+                    &base_dressed,
+                    kept.appearance,
+                    armour,
+                    &mut self.base_tables,
+                ) {
+                    Ok(look) => {
+                        self.warn_base_appearance(&refusal);
+                        look
+                    }
+                    Err(_) => {
+                        self.refusals.push(format!("{template}: {refusal:?}"));
+                        return Ok(None);
+                    }
+                }
+            }
             Err(refusal) => {
                 self.refusals.push(format!("{template}: {refusal:?}"));
                 return Ok(None);
             }
         };
+        let tables = &mut self.tables;
         look.headgear = kept.headgear.as_deref().and_then(|item| {
             worn_model(
                 headgear_owner,
@@ -5997,7 +7303,7 @@ impl CreatureLoad {
         look.weapon_sabers = [right_saber, left_saber];
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
-            (resolver, game),
+            resolver,
             (object, template, look, aligned, creature::Dressing::Changed),
             (position, facing),
             models,
@@ -6008,7 +7314,7 @@ impl CreatureLoad {
     /// (`creature::align`), placed as `place` says.
     fn place_look(
         &mut self,
-        (resolver, game): (&Resolver, Game),
+        resolver: &Resolver,
         (object, template, mut look, aligned, dressing): (
             u32,
             &str,
@@ -6019,12 +7325,15 @@ impl CreatureLoad {
         (position, facing): ([f32; 3], f32),
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
-        creature::align(
-            &ResolverSource(resolver),
-            &mut look,
-            aligned,
-            &mut self.tables,
-        );
+        let source = ResolverSource(resolver);
+        if self.tables.get(&source, "appearance").is_none()
+            && resolver.has_mod_copy("appearance", ResType::TWO_DA)
+        {
+            let base = BaseAppearanceSource(ResolverSource(resolver));
+            creature::align(&base, &mut look, aligned, &mut self.base_tables);
+        } else {
+            creature::align(&source, &mut look, aligned, &mut self.tables);
+        }
         let loaded = &mut self.models;
         let mut body = match cached(loaded, resolver, &look.body)? {
             Some(body) => body,
@@ -6034,40 +7343,6 @@ impl CreatureLoad {
                 // absent from the install, fall back to the base game's
                 // `appearance.2da` so the creature still renders visibly.
                 let fallback = if resolver.has_mod_copy("appearance", ResType::TWO_DA) {
-                    struct BaseAppearanceSource<'a>(ResolverSource<'a>);
-                    impl Source for BaseAppearanceSource<'_> {
-                        fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
-                            if restype == ResType::TWO_DA
-                                && (resref.eq_ignore_ascii_case("appearance")
-                                    || resref.eq_ignore_ascii_case("heads"))
-                                && let Some(bytes) = self.0.0.read_base(resref, restype)
-                            {
-                                return Some(bytes);
-                            }
-                            self.0.read(resref, restype)
-                        }
-                        fn lent_script(&self, resref: &str) -> bool {
-                            self.0.lent_script(resref)
-                        }
-                        fn door_tag_from_git(&self) -> bool {
-                            self.0.door_tag_from_git()
-                        }
-                        fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
-                            self.0.lent_icon_map()
-                        }
-                        fn power_shapes(&self) -> Vec<(String, String, u8)> {
-                            self.0.power_shapes()
-                        }
-                        fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-                            self.0.saber_styles()
-                        }
-                        fn exists(&self, resref: &str, restype: ResType) -> bool {
-                            self.0.exists(resref, restype)
-                        }
-                        fn talk(&self) -> Option<std::sync::Arc<fmt_odyssey::tlk::Tlk>> {
-                            self.0.talk()
-                        }
-                    }
                     let base = BaseAppearanceSource(ResolverSource(resolver));
                     creature::resolve_dressed(
                         &base,
@@ -6136,15 +7411,7 @@ impl CreatureLoad {
             if let Some(clip) = found.get(&key) {
                 return Ok(clip.clone());
             }
-            let clip = creature_clip(
-                loaded,
-                resolver,
-                game,
-                &body,
-                creature_type,
-                creature,
-                other,
-            )?;
+            let clip = creature_clip(loaded, resolver, &body, creature_type, creature, other)?;
             found.insert(key, clip.clone());
             Ok::<_, String>(clip)
         };
@@ -6169,7 +7436,7 @@ impl CreatureLoad {
         let acted = match self.acted.get(&look.body) {
             Some(acted) => acted.clone(),
             None => {
-                let acted = scripted_clips(loaded, resolver, (game, creature_type), &body)?;
+                let acted = scripted_clips(loaded, resolver, creature_type, &body)?;
                 self.acted.insert(look.body.clone(), acted.clone());
                 acted
             }
@@ -6249,12 +7516,17 @@ impl CreatureLoad {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
                     head_rigid =
-                        head_rigid_in_chain(loaded, resolver, game, &models[body_index].ir, &ir)?;
+                        head_rigid_in_chain(loaded, resolver, &models[body_index].ir, &ir)?;
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
-                        clip: (idle.as_ref())
-                            .map(|clip| held_at_rest(clip, head_rigid.rest_turns.as_deref())),
+                        clip: (idle.as_ref()).map(|clip| {
+                            crate::model_file::lids(
+                                &held_at_rest(clip, head_rigid.rest_turns.as_deref()),
+                                &ir,
+                                head_rigid.lids,
+                            )
+                        }),
                         envmap,
                         ..at(ir)
                     });
@@ -6578,43 +7850,71 @@ impl ModelCache<'_, '_> {
 pub fn placed_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     (models, at): (&[Placed], usize),
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let model = &models[at];
-    let Some(found) = clip(cache, resolver, game, &model.ir, name)? else {
+    let Some(found) = clip(cache, resolver, &model.ir, name)? else {
         return Ok(None);
     };
     let Some(body) = model.hook.and_then(|(body, _)| models.get(body)) else {
         return Ok(Some(found));
     };
-    let turns = head_rest_turns_in_chain(cache, resolver, game, &body.ir, &model.ir)?;
-    Ok(Some(held_at_rest(&found, turns.as_deref())))
+    let turns = head_rest_turns_in_chain(cache, resolver, &body.ir, &model.ir)?;
+    let gain = crate::model_file::load(resolver, &model.ir.name).and_then(|s| s.eyelids);
+    Ok(Some(crate::model_file::lids(
+        &held_at_rest(&found, turns.as_deref()),
+        &model.ir,
+        gain,
+    )))
 }
 
 /// A clip by name from a model or its supermodel chain (as reone
 /// finds it: the model's own first, then its supermodel's).
+/// Lists every distinct animation clip name available on `model` or any
+/// ancestor in its supermodel chain, sorted alphabetically, along with its
+/// duration in seconds.
+pub fn list_clips_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    model: &ModelIr,
+) -> Vec<(String, f32)> {
+    let mut clips: BTreeMap<String, f32> = BTreeMap::new();
+    for anim in &model.animations {
+        clips.entry(anim.name.clone()).or_insert(anim.length);
+    }
+    let mut seen = vec![model.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(model, &mut seen);
+    while let Some(super_name) = next {
+        let Ok(Some(parent)) = cached(cache, resolver, &super_name) else {
+            break;
+        };
+        for anim in &parent.animations {
+            clips.entry(anim.name.clone()).or_insert(anim.length);
+        }
+        next = next_supermodel(&parent, &mut seen);
+    }
+    clips.into_iter().collect()
+}
+
 /// The chain stops at `null`, an empty name, a missing model, or a model
 /// already seen.
 pub fn clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
     let mut lookup = ModelCache::Owned(cache);
-    clip_in(&mut lookup, resolver, game, model, name)
+    clip_in(&mut lookup, resolver, model, name)
 }
 
-fn clips_for(game: Game, model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr>>> {
-    let key = format!("{game:?} {}", model.name.to_ascii_lowercase());
-    {
+pub(crate) fn clips_for(model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr>>> {
+    if model.id != 0 {
         let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
             .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
-            .get(&key)
+            .get(&model.id)
         {
             return found.clone();
         }
@@ -6625,21 +7925,22 @@ fn clips_for(game: Game, model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr
             .or_insert_with(|| Arc::new(anim.clone()));
     }
     let arc = Arc::new(map);
-    let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
-        .insert(key, arc.clone(), 0);
+    if model.id != 0 {
+        let mut cache = MODEL_CLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get_or_insert_with(|| LruCache::new(MODEL_CLIPS_CAP, usize::MAX))
+            .insert(model.id, arc.clone(), 0);
+    }
     arc
 }
 
 pub(crate) fn clip_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     name: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
-    let find = |model: &ModelIr| clips_for(game, model).get(name).cloned();
+    let find = |model: &ModelIr| clips_for(model).get(name).cloned();
     if let Some(found) = find(model) {
         return Ok(Some(found));
     }
@@ -6651,7 +7952,7 @@ pub(crate) fn clip_in(
             break;
         };
         if let Some(adapted) =
-            find(parent).and_then(|found| adapt_borrowed_clip(game, model, parent, found, talking))
+            find(parent).and_then(|found| adapt_borrowed_clip(model, parent, found, talking))
         {
             return Ok(Some(adapted));
         }
@@ -6660,29 +7961,26 @@ pub(crate) fn clip_in(
     Ok(None)
 }
 
-/// How many `(game, target, parent)` pairs each of `pair_cached`'s caches keeps.
+/// How many `(target, parent)` model pairs each of `pair_cached`'s caches keeps.
 const PAIR_CACHE_CAP: usize = 512;
 
-/// A cache of what is worked out for a `(game, target, parent)` pair of
-/// models. `None` stands for an empty result, so a pair with nothing to
-/// adapt allocates nothing.
-type PairCache<T> = Mutex<Option<LruCache<String, Option<Arc<T>>>>>;
+/// A cache of what is worked out for a `(target, parent)` pair of parsed
+/// models, keyed by their `ModelIr::id` values so models from different
+/// campaigns, profiles, or module overrides never collide. `None` stands for
+/// an empty result, so a pair with nothing to adapt allocates nothing.
+type PairCache<T> = Mutex<Option<LruCache<(u64, u64), Option<Arc<T>>>>>;
 
-/// `compute` for the pair `target` and `parent` in `game`, kept in `cache`
-/// and worked out only the first time. `compute` returns `None` for an
-/// empty result.
+/// `compute` for the pair `target` and `parent`, kept in `cache` and worked
+/// out only the first time when both models carry a non-zero `ModelIr::id`.
+/// `compute` returns `None` for an empty result.
 fn pair_cached<T>(
     cache: &PairCache<T>,
-    game: Game,
     (target, parent): (&ModelIr, &ModelIr),
     compute: impl FnOnce() -> Option<T>,
 ) -> Option<Arc<T>> {
-    let key = format!(
-        "{game:?} {} {}",
-        target.name.to_ascii_lowercase(),
-        parent.name.to_ascii_lowercase()
-    );
-    {
+    let cacheable = target.id != 0 && parent.id != 0;
+    let key = (target.id, parent.id);
+    if cacheable {
         let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
             .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
@@ -6692,10 +7990,12 @@ fn pair_cached<T>(
         }
     }
     let entry = compute().map(Arc::new);
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
-        .insert(key, entry.clone(), 0);
+    if cacheable {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
+            .insert(key, entry.clone(), 0);
+    }
     entry
 }
 
@@ -6704,11 +8004,10 @@ fn pair_cached<T>(
 static UNSAFE_RIGID_CACHE: PairCache<std::collections::HashSet<String>> = Mutex::new(None);
 
 fn unsafe_rigid_nodes_cached(
-    game: Game,
     target: &ModelIr,
     parent: &ModelIr,
 ) -> Option<Arc<std::collections::HashSet<String>>> {
-    pair_cached(&UNSAFE_RIGID_CACHE, game, (target, parent), || {
+    pair_cached(&UNSAFE_RIGID_CACHE, (target, parent), || {
         let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
         (!nodes.is_empty()).then_some(nodes)
     })
@@ -6726,17 +8025,13 @@ fn unsafe_rigid_nodes_cached(
 ///   etc.), clears orientation keys only on the unsafe rigid-mesh tracks so
 ///   the body keeps its animation while rigid eye meshes stay at rest.
 fn adapt_borrowed_clip(
-    game: Game,
     target: &ModelIr,
     parent: &ModelIr,
     clip: Arc<AnimationIr>,
     talking: bool,
 ) -> Option<Arc<AnimationIr>> {
-    let clip = held_at_rest(
-        &clip,
-        rigid_rest_turns_cached(game, target, parent).as_deref(),
-    );
-    match unsafe_rigid_nodes_cached(game, target, parent) {
+    let clip = held_at_rest(&clip, rigid_rest_turns_cached(target, parent).as_deref());
+    match unsafe_rigid_nodes_cached(target, parent) {
         Some(unsafe_nodes) if !asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) => {
             (!talking).then(|| {
                 Arc::new(asset_odyssey::anim::clip_without_node_orientations(
@@ -6752,7 +8047,7 @@ fn adapt_borrowed_clip(
 /// `clip` as a model plays it when the rigid nodes in `turns` hold the
 /// model's own rest (`asset_odyssey::anim::clip_holding_rigid_rest`). It is
 /// `clip` itself when no node is held or there are no `turns`.
-pub(crate) fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
+pub fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
     turns
         .and_then(|turns| asset_odyssey::anim::clip_holding_rigid_rest(clip, turns))
         .map_or_else(|| Arc::clone(clip), Arc::new)
@@ -6761,12 +8056,8 @@ pub(crate) fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -
 /// `asset_odyssey::anim::rigid_rest_turns` by pair.
 static RIGID_REST_TURNS_CACHE: PairCache<RestTurns> = Mutex::new(None);
 
-fn rigid_rest_turns_cached(
-    game: Game,
-    target: &ModelIr,
-    parent: &ModelIr,
-) -> Option<Arc<RestTurns>> {
-    pair_cached(&RIGID_REST_TURNS_CACHE, game, (target, parent), || {
+fn rigid_rest_turns_cached(target: &ModelIr, parent: &ModelIr) -> Option<Arc<RestTurns>> {
+    pair_cached(&RIGID_REST_TURNS_CACHE, (target, parent), || {
         let turns = asset_odyssey::anim::rigid_rest_turns(target, parent);
         (!turns.is_empty()).then_some(turns)
     })
@@ -6781,13 +8072,12 @@ fn rigid_rest_turns_cached(
 fn head_rest_turns_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<Option<Arc<RestTurns>>, String> {
     let mut combined: Option<RestTurns> = None;
     let mut add = |parent: &ModelIr| {
-        let turns = rigid_rest_turns_cached(game, head, parent);
+        let turns = rigid_rest_turns_cached(head, parent);
         for (node, rests) in turns.iter().flat_map(|turns| turns.iter()) {
             (combined.get_or_insert_with(HashMap::new))
                 .entry(node.clone())
@@ -6822,16 +8112,16 @@ fn for_each_supermodel(
 
 /// Both rules for `head`'s rigid nodes under the clips of `body`'s chain
 /// (`head_unsafe_nodes_in_chain` and `head_rest_turns_in_chain`).
-pub(crate) fn head_rigid_in_chain(
+pub fn head_rigid_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<HeadRigid, String> {
     Ok(HeadRigid {
-        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, game, body, head)?,
-        rest_turns: head_rest_turns_in_chain(cache, resolver, game, body, head)?,
+        lids: crate::model_file::load(resolver, &head.name).and_then(|s| s.eyelids),
+        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, body, head)?,
+        rest_turns: head_rest_turns_in_chain(cache, resolver, body, head)?,
     })
 }
 
@@ -6841,13 +8131,12 @@ pub(crate) fn head_rigid_in_chain(
 fn head_unsafe_nodes_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     body: &ModelIr,
     head: &ModelIr,
 ) -> Result<Option<Arc<std::collections::HashSet<String>>>, String> {
     let mut combined: Option<std::collections::HashSet<String>> = None;
     for_each_supermodel(cache, resolver, body, |parent| {
-        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, parent) {
+        if let Some(nodes) = unsafe_rigid_nodes_cached(head, parent) {
             combined
                 .get_or_insert_with(std::collections::HashSet::new)
                 .extend(nodes.iter().cloned());
@@ -6858,9 +8147,11 @@ fn head_unsafe_nodes_in_chain(
 
 const MODEL_CLIPS_CAP: usize = 128;
 
-type ModelClipsCache = LruCache<String, Arc<HashMap<String, Arc<AnimationIr>>>>;
+type ModelClipsCache = LruCache<u64, Arc<HashMap<String, Arc<AnimationIr>>>>;
 
-/// Per-model animation index shared across every body in a chain for O(1) lookups.
+/// Per-model animation index shared across every body in a chain for O(1)
+/// lookups, keyed by `ModelIr::id` so models from different campaigns,
+/// profiles, or module overrides never share entries.
 static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 
 /// A body's clips for what scripts and the engine play on it:
@@ -6872,25 +8163,25 @@ static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 pub fn scripted_clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    (game, creature): (Game, bool),
+    creature: bool,
     body: &ModelIr,
 ) -> Result<Vec<(u16, Arc<AnimationIr>)>, String> {
     let rows = creature::animation_rows(&ResolverSource(resolver));
     let mut lookup = ModelCache::Owned(cache);
-    scripted_clips_in(&mut lookup, resolver, (game, creature), body, &rows)
+    scripted_clips_in(&mut lookup, resolver, creature, body, &rows)
 }
 
 fn scripted_clips_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    (game, creature): (Game, bool),
+    creature: bool,
     body: &ModelIr,
     rows: &[(String, bool)],
 ) -> Result<Vec<(u16, Arc<AnimationIr>)>, String> {
     let mut acted = Vec::new();
     for (animation, name) in crate::acting::clips() {
         let own = format!("c{name}");
-        if let Some(found) = creature_clip_in(cache, resolver, game, body, creature, &own, name)? {
+        if let Some(found) = creature_clip_in(cache, resolver, body, creature, &own, name)? {
             acted.push((animation, found));
         }
     }
@@ -6929,7 +8220,7 @@ fn scripted_clips_in(
                 .flatten(),
         );
     for (animation, name) in engine {
-        if let Some(found) = clip_in(cache, resolver, game, body, &name)? {
+        if let Some(found) = clip_in(cache, resolver, body, &name)? {
             acted.push((animation, found));
         }
     }
@@ -6940,7 +8231,7 @@ fn scripted_clips_in(
             continue;
         }
         let own = format!("c{name}");
-        if let Some(found) = creature_clip_in(cache, resolver, game, body, creature, &own, name)? {
+        if let Some(found) = creature_clip_in(cache, resolver, body, creature, &own, name)? {
             acted.push((animation, found));
         }
     }
@@ -6955,7 +8246,6 @@ fn scripted_clips_in(
 pub fn creature_clip(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     creature_type: bool,
     creature: &str,
@@ -6965,7 +8255,6 @@ pub fn creature_clip(
     creature_clip_in(
         &mut lookup,
         resolver,
-        game,
         model,
         creature_type,
         creature,
@@ -6976,16 +8265,15 @@ pub fn creature_clip(
 fn creature_clip_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     model: &ModelIr,
     creature_type: bool,
     creature: &str,
     shared: &str,
 ) -> Result<Option<Arc<AnimationIr>>, String> {
-    if creature_type && let Some(found) = clip_in(cache, resolver, game, model, creature)? {
+    if creature_type && let Some(found) = clip_in(cache, resolver, model, creature)? {
         return Ok(Some(found));
     }
-    clip_in(cache, resolver, game, model, shared)
+    clip_in(cache, resolver, model, shared)
 }
 
 /// Every clip of `model`'s supermodel chain, its own first. A supermodel

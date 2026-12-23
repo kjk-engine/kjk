@@ -41,7 +41,11 @@ use bevy::render::render_resource::{Extent3d, TextureFormat};
 
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
 use game_render::material::OdysseyMaterial;
+use game_render::mesh_shapes::{HeldSkin, Shapes, is_jointed, skin_for_copy};
+use game_render::motion_proxy::MotionProxy;
+use game_render::warmup::StandIn;
 use kjk_game::lifecycle_view::{OverlayCamera, SceneCamera};
+use kjk_game::sim_host::SceneSwap;
 use kjk_game::surface::Surface;
 use kjk_game::target_view::{GLOW_FADE_SECONDS, GlowTarget};
 use kjk_game::ui_composite::UiComposite;
@@ -90,9 +94,7 @@ impl Slot {
     /// Takes its mesh copies away.
     fn clear(&mut self, commands: &mut Commands) {
         for (_, copy) in self.copies.drain(..) {
-            if let Ok(mut copy) = commands.get_entity(copy) {
-                copy.despawn();
-            }
+            commands.entity(copy).try_despawn();
         }
         self.root = None;
     }
@@ -164,23 +166,58 @@ fn mask_material(
 
 /// A copy of a target's mesh, drawn into the mask only.
 #[derive(Component)]
-struct MaskCopy;
+struct MaskCopy {
+    /// True for scene occluders (opaque surfaces only); false for target
+    /// silhouettes (opaque or blended surfaces).
+    solid_only: bool,
+}
 
 pub struct TargetGlowPlugin;
 
 impl Plugin for TargetGlowPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::teardown::add(app, kjk_game::teardown::Step::PlayEffects, uninstall);
         app.init_resource::<GlowTarget>()
             .init_resource::<Glows>()
             .add_systems(
                 PostUpdate,
                 (
                     fade.after(kjk_game::target_view::TargetViewProjected),
+                    sync_copies.after(fade),
                     follow
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::camera::CameraUpdateSystems),
                 ),
             );
+    }
+}
+
+/// Drops the target glow's camera, mask copies, and cached materials when
+/// tearing down play (returning to the main menu or shutting down).
+fn uninstall(world: &mut World) {
+    if let Some(mut glows) = world.get_resource_mut::<Glows>() {
+        let mut to_despawn: Vec<Entity> = Vec::new();
+        for slot in &mut glows.slots {
+            to_despawn.extend(slot.copies.drain(..).map(|(_, copy)| copy));
+        }
+        to_despawn.extend(glows.occluders.drain().map(|(_, copy)| copy));
+        if let Some(camera) = glows.camera.take() {
+            to_despawn.push(camera);
+        }
+        *glows = Glows::default();
+        for entity in to_despawn {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    }
+    if let Some(mut target) = world.get_resource_mut::<GlowTarget>() {
+        target.0 = None;
+    }
+    let mut composites = world.query::<&mut UiComposite>();
+    for mut composite in composites.iter_mut(world) {
+        composite.glows = [[0.0; 4]; 2];
+        composite.glow_mask = None;
     }
 }
 
@@ -217,7 +254,9 @@ fn fade(
     time: Res<Time>,
     target: Res<GlowTarget>,
     mut glows: ResMut<Glows>,
+    (swap, mut seen_swap): (Option<Res<SceneSwap>>, Local<Option<u32>>),
     (children, meshes, copies): (Query<&Children>, SceneMeshes, Query<(), With<MaskCopy>>),
+    (mesh_assets, shapes): (Res<Assets<Mesh>>, Option<Res<Shapes>>),
     (odyssey, mut materials, mut images): (
         Res<Assets<OdysseyMaterial>>,
         ResMut<Assets<GlowMaterial>>,
@@ -234,11 +273,25 @@ fn fade(
             &Mesh3d,
             &MeshMaterial3d<OdysseyMaterial>,
             Option<&bevy::mesh::skinning::SkinnedMesh>,
+            Option<&HeldSkin>,
         ),
-        Without<MaskCopy>,
+        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
     >,
 ) {
     let glows = &mut *glows;
+    let swap_gen = swap.map(|s| s.generation);
+    if *seen_swap != swap_gen {
+        *seen_swap = swap_gen;
+        for slot in &mut glows.slots {
+            slot.clear(&mut commands);
+            slot.hostile = false;
+            slot.level = 0.0;
+            slot.rising = false;
+        }
+        for (_, copy) in glows.occluders.drain() {
+            commands.entity(copy).try_despawn();
+        }
+    }
     let seconds = time.delta_secs();
     let wanted = target.0;
     let chosen = wanted.map(|(root, _)| slot_for(&glows.slots, root));
@@ -280,7 +333,13 @@ fn fade(
             &mut slot.copies,
             (&material, at, false),
             (&mut glows.cut, &mut materials),
-            (&children, &meshes, &odyssey),
+            (
+                &children,
+                &meshes,
+                &mesh_assets,
+                shapes.as_deref(),
+                &odyssey,
+            ),
             &mut commands,
         );
     }
@@ -289,7 +348,14 @@ fn fade(
         glows,
         showing,
         &scene,
-        (&children, &odyssey, &copies, &mut materials),
+        (
+            &children,
+            &mesh_assets,
+            shapes.as_deref(),
+            &odyssey,
+            &copies,
+            &mut materials,
+        ),
         &mut commands,
     );
     // A cut material that no mesh copy uses any more is let go. Its copies
@@ -383,11 +449,14 @@ fn occlude(
             &Mesh3d,
             &MeshMaterial3d<OdysseyMaterial>,
             Option<&bevy::mesh::skinning::SkinnedMesh>,
+            Option<&HeldSkin>,
         ),
-        Without<MaskCopy>,
+        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
     >,
-    (children, odyssey, copies, materials): (
+    (children, mesh_assets, shapes, odyssey, copies, materials): (
         &Query<&Children>,
+        &Assets<Mesh>,
+        Option<&Shapes>,
         &Assets<OdysseyMaterial>,
         &Query<(), With<MaskCopy>>,
         &mut Assets<GlowMaterial>,
@@ -405,8 +474,8 @@ fn occlude(
         .collect();
     glows.occluders.retain(|mesh, copy| {
         let kept = copies.contains(*copy) && !targets.contains(mesh);
-        if !kept && let Ok(mut copy) = commands.get_entity(*copy) {
-            copy.despawn();
+        if !kept {
+            commands.entity(*copy).try_despawn();
         }
         kept
     });
@@ -414,13 +483,17 @@ fn occlude(
         .occluder
         .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
         .clone();
-    for (entity, mesh, made, skin) in scene {
+    for (entity, mesh, made, skin, held_skin) in scene {
         if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
             continue;
         }
         let Some(made) = odyssey.get(&made.0).filter(|made| made.surface.is_opaque()) else {
             continue;
         };
+        let copy_skin = skin_for_copy(mesh_assets, shapes, &mesh.0, skin, held_skin);
+        if copy_skin.is_none() && is_jointed(mesh_assets, shapes, &mesh.0) == Some(true) {
+            continue;
+        }
         let material = mask_material(
             (&mut glows.cut, &mut *materials),
             (&material, OCCLUDER),
@@ -431,13 +504,13 @@ fn occlude(
             MeshMaterial3d(material),
             Transform::IDENTITY,
             RenderLayers::layer(MASK_LAYER),
-            MaskCopy,
+            MaskCopy { solid_only: true },
+            ChildOf(entity),
         ));
-        if let Some(skin) = skin {
+        if let Some(skin) = copy_skin {
             copy.insert((skin.clone(), NoFrustumCulling));
         }
         let copy = copy.id();
-        commands.entity(entity).add_child(copy);
         glows.occluders.insert(entity, copy);
     }
 }
@@ -445,16 +518,23 @@ fn occlude(
 /// Puts a mask copy on every mesh under `root` that has none yet. A mesh is
 /// copied when it is solid or blended. A mesh that only adds light (a glow,
 /// a flame, a saber's blade) is not part of the outline.
+#[allow(clippy::type_complexity)]
 fn cover(
     root: Entity,
     covered: &mut Vec<(Entity, Entity)>,
     (material, whose, solid_only): (&Handle<GlowMaterial>, usize, bool),
     cut: (&mut CutMaterials, &mut Assets<GlowMaterial>),
-    (children, meshes, odyssey): (&Query<&Children>, &SceneMeshes, &Assets<OdysseyMaterial>),
+    (children, meshes, mesh_assets, shapes, odyssey): (
+        &Query<&Children>,
+        &SceneMeshes,
+        &Assets<Mesh>,
+        Option<&Shapes>,
+        &Assets<OdysseyMaterial>,
+    ),
     commands: &mut Commands,
 ) {
     for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-        let Ok((mesh, made, skin, ..)) = meshes.get(entity) else {
+        let Ok((mesh, made, skin, _, _, _, _, held_skin)) = meshes.get(entity) else {
             continue;
         };
         let Some(made) = odyssey.get(&made.0).filter(|made| {
@@ -465,6 +545,10 @@ fn cover(
         if covered.iter().any(|(mesh, _)| *mesh == entity) {
             continue;
         }
+        let copy_skin = skin_for_copy(mesh_assets, shapes, &mesh.0, skin, held_skin);
+        if copy_skin.is_none() && is_jointed(mesh_assets, shapes, &mesh.0) == Some(true) {
+            continue;
+        }
         let material = mask_material((&mut *cut.0, &mut *cut.1), (material, whose), made);
         let mut copy = commands.spawn((
             Mesh3d(mesh.0.clone()),
@@ -472,14 +556,108 @@ fn cover(
             Transform::IDENTITY,
             NoFrustumCulling,
             RenderLayers::layer(MASK_LAYER),
-            MaskCopy,
+            MaskCopy { solid_only },
+            ChildOf(entity),
         ));
-        if let Some(skin) = skin {
+        if let Some(skin) = copy_skin {
             copy.insert(skin.clone());
         }
         let copy = copy.id();
-        commands.entity(entity).add_child(copy);
         covered.push((entity, copy));
+    }
+}
+
+/// Keeps existing `MaskCopy` children in sync with their parent's `Mesh3d`,
+/// material eligibility, and effective `SkinnedMesh` when the parent swaps
+/// meshes, materials, or skins (e.g. during dismemberment, uncutting, or
+/// `HeldSkin` transitions), and despawns any orphaned copy whose `ChildOf`
+/// was dropped when its parent despawned in the same command flush.
+#[allow(clippy::type_complexity)]
+fn sync_copies(
+    mut commands: Commands,
+    mesh_assets: Res<Assets<Mesh>>,
+    shapes: Option<Res<Shapes>>,
+    odyssey: Res<Assets<OdysseyMaterial>>,
+    parents: Query<
+        (
+            Option<&Mesh3d>,
+            Option<&MeshMaterial3d<OdysseyMaterial>>,
+            Option<&bevy::mesh::skinning::SkinnedMesh>,
+            Option<&HeldSkin>,
+        ),
+        Without<MaskCopy>,
+    >,
+    mut copies: Query<
+        (
+            Entity,
+            &MaskCopy,
+            Option<&ChildOf>,
+            &mut Mesh3d,
+            Option<&mut bevy::mesh::skinning::SkinnedMesh>,
+        ),
+        With<MaskCopy>,
+    >,
+) {
+    for (copy_entity, copy_kind, parent, mut copy_mesh, copy_skin) in &mut copies {
+        let Some(parent) = parent else {
+            commands.entity(copy_entity).try_despawn();
+            continue;
+        };
+        let Ok((parent_mesh, parent_mat, parent_skin, parent_held)) = parents.get(parent.parent())
+        else {
+            commands.entity(copy_entity).try_despawn();
+            continue;
+        };
+        let Some(parent_mesh) = parent_mesh else {
+            commands.entity(copy_entity).try_despawn();
+            continue;
+        };
+        if let Some(parent_mat) = parent_mat {
+            let eligible = odyssey.get(&parent_mat.0).is_some_and(|made| {
+                made.surface.is_opaque()
+                    || (!copy_kind.solid_only && made.surface == Surface::Blend)
+            });
+            if !eligible {
+                commands.entity(copy_entity).try_despawn();
+                continue;
+            }
+        }
+        let wanted_skin = skin_for_copy(
+            &mesh_assets,
+            shapes.as_deref(),
+            &parent_mesh.0,
+            parent_skin,
+            parent_held,
+        );
+        if wanted_skin.is_none()
+            && is_jointed(&mesh_assets, shapes.as_deref(), &parent_mesh.0) == Some(true)
+        {
+            commands.entity(copy_entity).try_despawn();
+            continue;
+        }
+        if copy_mesh.0 != parent_mesh.0 {
+            copy_mesh.0 = parent_mesh.0.clone();
+        }
+        match (wanted_skin, copy_skin) {
+            (Some(wanted), Some(mut current)) => {
+                if current.inverse_bindposes != wanted.inverse_bindposes
+                    || current.joints != wanted.joints
+                {
+                    *current = wanted.clone();
+                }
+            }
+            (Some(wanted), None) => {
+                commands
+                    .entity(copy_entity)
+                    .try_insert((wanted.clone(), NoFrustumCulling));
+            }
+            (None, Some(_)) => {
+                commands
+                    .entity(copy_entity)
+                    .try_remove::<bevy::mesh::skinning::SkinnedMesh>();
+            }
+            (None, None) => {}
+        }
     }
 }
 
@@ -555,5 +733,310 @@ pub fn probes() -> sim::probe::Checks {
             "a new target takes the glow least faded in, and the old one keeps its own",
             check(taken == 1 && kept == 0, format!("new {taken}, old {kept}")),
         ),
+        (
+            "occlude skips warmup StandIn and MotionProxy entities and resets on SceneSwap",
+            occlude_and_swap_probe(),
+        ),
+        (
+            "sync_copies keeps MaskCopy meshes and skins aligned with their parents",
+            sync_copies_probe(),
+        ),
     ]
+}
+
+#[cfg(feature = "probes")]
+fn probe_mesh(jointed: bool) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    );
+    if jointed {
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0, 0, 0, 0]; 3]),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    }
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    mesh
+}
+
+#[cfg(feature = "probes")]
+fn occlude_and_swap_probe() -> Result<String, String> {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<OdysseyMaterial>()
+        .init_asset::<GlowMaterial>()
+        .init_resource::<GlowTarget>()
+        .init_resource::<Glows>()
+        .insert_resource(SceneSwap {
+            generation: 1,
+            body: None,
+            level: sim::Level::arena(),
+            scene: true,
+        })
+        .add_systems(PostUpdate, (fade, sync_copies).chain());
+
+    let rigid = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(probe_mesh(false));
+    let lighting = kjk_game::lights::Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let area = kjk_game::lights::AreaLight::ambient([1.0; 3]);
+    let opaque = app
+        .world_mut()
+        .resource_mut::<Assets<OdysseyMaterial>>()
+        .add(OdysseyMaterial::new(
+            Vec4::ONE,
+            None,
+            None,
+            None,
+            Surface::Opaque,
+            &lighting,
+            &area,
+        ));
+
+    let target_root = app.world_mut().spawn(Transform::IDENTITY).id();
+    let _target_mesh = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid.clone()),
+            MeshMaterial3d(opaque.clone()),
+            Transform::IDENTITY,
+            ChildOf(target_root),
+        ))
+        .id();
+    let real_occluder = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid.clone()),
+            MeshMaterial3d(opaque.clone()),
+            Transform::IDENTITY,
+        ))
+        .id();
+    let stand_in_entity = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid.clone()),
+            MeshMaterial3d(opaque.clone()),
+            Transform::IDENTITY,
+            StandIn,
+        ))
+        .id();
+    let proxy_entity = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid),
+            MeshMaterial3d(opaque),
+            Transform::IDENTITY,
+            MotionProxy::for_probe(real_occluder),
+        ))
+        .id();
+    app.world_mut().resource_mut::<GlowTarget>().0 = Some((target_root, false));
+    // First update initializes Bevy's TimePlugin (delta 0); second advances by 100 ms.
+    app.update();
+    app.update();
+
+    let (has_real, has_stand_in, has_proxy) = {
+        let glows = app.world().resource::<Glows>();
+        (
+            glows.occluders.contains_key(&real_occluder),
+            glows.occluders.contains_key(&stand_in_entity),
+            glows.occluders.contains_key(&proxy_entity),
+        )
+    };
+    if !has_real || has_stand_in || has_proxy {
+        return Err(format!(
+            "occluders wrong: real={has_real}, stand_in={has_stand_in}, proxy={has_proxy}"
+        ));
+    }
+
+    // Trigger a SceneSwap with no target: slots and occluders must clear and camera turn off.
+    app.world_mut().resource_mut::<GlowTarget>().0 = None;
+    app.world_mut().resource_mut::<SceneSwap>().generation = 2;
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_millis(16));
+    app.update();
+
+    let mask_copies = app
+        .world_mut()
+        .query_filtered::<Entity, With<MaskCopy>>()
+        .iter(app.world())
+        .count();
+    let active_cameras = app
+        .world_mut()
+        .query_filtered::<&Camera, With<MaskCamera>>()
+        .iter(app.world())
+        .filter(|c| c.is_active)
+        .count();
+    let glows = app.world().resource::<Glows>();
+    let all_zero = glows
+        .slots
+        .iter()
+        .all(|s| s.level == 0.0 && s.root.is_none());
+    if !all_zero || !glows.occluders.is_empty() || mask_copies != 0 || active_cameras != 0 {
+        return Err(format!(
+            "after SceneSwap: all_zero={all_zero}, occluders={}, mask_copies={mask_copies}, active_cameras={active_cameras}",
+            glows.occluders.len()
+        ));
+    }
+    Ok(
+        "StandIn and MotionProxy skipped; SceneSwap cleared slots, occluders, and MaskCamera"
+            .into(),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn sync_copies_probe() -> Result<String, String> {
+    use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<OdysseyMaterial>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_asset::<GlowMaterial>()
+        .add_systems(PostUpdate, sync_copies);
+
+    let rigid = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(probe_mesh(false));
+    let jointed = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(probe_mesh(true));
+    let bindposes = app
+        .world_mut()
+        .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+        .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+    let mat = app
+        .world_mut()
+        .resource_mut::<Assets<GlowMaterial>>()
+        .add(GlowMaterial::occluder());
+    let lighting = kjk_game::lights::Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let area = kjk_game::lights::AreaLight::ambient([1.0; 3]);
+    let additive = app
+        .world_mut()
+        .resource_mut::<Assets<OdysseyMaterial>>()
+        .add(OdysseyMaterial::new(
+            Vec4::ONE,
+            None,
+            None,
+            None,
+            Surface::Additive,
+            &lighting,
+            &area,
+        ));
+    let joint = app.world_mut().spawn_empty().id();
+    let skin = SkinnedMesh {
+        inverse_bindposes: bindposes,
+        joints: vec![joint],
+    };
+
+    // Parent temporarily holds its skin in HeldSkin while switching back to a jointed mesh.
+    let parent = app
+        .world_mut()
+        .spawn((Mesh3d(jointed.clone()), HeldSkin::for_probe(skin.clone())))
+        .id();
+    let copy = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid.clone()),
+            MeshMaterial3d(mat.clone()),
+            MaskCopy { solid_only: true },
+            ChildOf(parent),
+        ))
+        .id();
+    // Orphaned MaskCopy without ChildOf must be despawned.
+    let orphan = app
+        .world_mut()
+        .spawn((
+            Mesh3d(rigid.clone()),
+            MeshMaterial3d(mat),
+            MaskCopy { solid_only: true },
+        ))
+        .id();
+
+    app.update();
+
+    if app.world().get_entity(orphan).is_ok() {
+        return Err("orphaned MaskCopy without ChildOf was not despawned".into());
+    }
+    let synced_mesh = app
+        .world()
+        .get::<Mesh3d>(copy)
+        .is_some_and(|m| m.0 == jointed);
+    let synced_skin = app
+        .world()
+        .get::<SkinnedMesh>(copy)
+        .is_some_and(|s| s.joints == vec![joint]);
+    if !synced_mesh || !synced_skin {
+        return Err(format!(
+            "copy failed to adopt jointed mesh+HeldSkin: mesh={synced_mesh}, skin={synced_skin}"
+        ));
+    }
+
+    // Parent swaps to a rigid mesh: copy must swap to rigid and drop SkinnedMesh.
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(Mesh3d(rigid.clone()));
+    app.update();
+
+    let reverted_mesh = app
+        .world()
+        .get::<Mesh3d>(copy)
+        .is_some_and(|m| m.0 == rigid);
+    let dropped_skin = app.world().get::<SkinnedMesh>(copy).is_none();
+    if !reverted_mesh || !dropped_skin {
+        return Err(format!(
+            "copy failed to revert to rigid: mesh={reverted_mesh}, dropped_skin={dropped_skin}"
+        ));
+    }
+
+    // Parent changes to an additive material: copy must be despawned.
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(MeshMaterial3d(additive));
+    app.update();
+    if app.world().get_entity(copy).is_ok() {
+        return Err("copy survived after parent switched to an additive material".into());
+    }
+    Ok(
+        "MaskCopy synced jointed+HeldSkin, reverted to rigid, dropped orphan and additive copy"
+            .into(),
+    )
 }

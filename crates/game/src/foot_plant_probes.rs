@@ -824,8 +824,7 @@ fn k1_slope() -> Result<String, String> {
     let resolver = crate::k1_open(&index, None)?;
     let ir = crate::viewer::model(&resolver, BODY)?.ok_or(format!("{BODY}: no model"))?;
     let mut cache = std::collections::BTreeMap::new();
-    let pause = crate::viewer::clip(&mut cache, &resolver, vfs::Game::Kotor1, &ir, "pause1")?
-        .ok_or("no pause1")?;
+    let pause = crate::viewer::clip(&mut cache, &resolver, &ir, "pause1")?.ok_or("no pause1")?;
     let names: Vec<String> = ir.nodes.iter().map(|n| n.name.clone()).collect();
     let foot = |name: &str| names.iter().position(|n| n.eq_ignore_ascii_case(name));
     let soles = [

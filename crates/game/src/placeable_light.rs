@@ -67,7 +67,6 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::{MeshIr, ModelIr};
-use vfs::Game;
 use vfs::resolver::Resolver;
 
 /// The file in a bake's set that holds the placeables' light.
@@ -111,11 +110,10 @@ pub fn alone() -> bool {
 pub fn clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut lookup = crate::viewer::ModelCache::Owned(cache);
-    clips_in(&mut lookup, resolver, game, ir)
+    clips_in(&mut lookup, resolver, ir)
 }
 
 /// Same as [`clips`], borrowing a [`crate::viewer::ModelCache`] so multiple
@@ -123,7 +121,6 @@ pub fn clips(
 pub(crate) fn clips_in(
     cache: &mut crate::viewer::ModelCache<'_, '_>,
     resolver: &Resolver,
-    game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut clips: BTreeMap<String, Arc<AnimationIr>> = (ir.animations.iter())
@@ -133,7 +130,7 @@ pub(crate) fn clips_in(
         if clips.contains_key(&name) {
             continue;
         }
-        match crate::viewer::clip_in(cache, resolver, game, ir, &name) {
+        match crate::viewer::clip_in(cache, resolver, ir, &name) {
             Ok(Some(found)) => {
                 clips.insert(name, found);
             }

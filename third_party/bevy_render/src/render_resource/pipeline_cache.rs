@@ -349,6 +349,67 @@ pub struct PipelineCache {
     reload: Option<reload_report::Reload>,
 }
 
+/// kjk: the longest a pipeline cache waits, when it is dropped, for the
+/// pipelines still being created on worker threads.
+const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// kjk: a pipeline that is still being created on a worker thread when the
+/// cache is dropped is cancelled. One that has not started never starts, and
+/// one that is running is waited for, for at most `EXIT_WAIT` in all. A
+/// headless run that quits soon after it starts would otherwise end the
+/// process while the graphics driver still compiles on those threads, and a
+/// driver such as llvmpipe can then crash in its own clean-up at exit.
+///
+/// Every task is cancelled before the cache waits for any of them. A task
+/// is marked as cancelled only when its cancel is first polled, so a task
+/// left for later could start on a free worker in the meantime. A cancelled
+/// task that is still queued is done only once a worker takes it off the
+/// queue and drops it, with its clone of the `RenderDevice`. The cache waits
+/// for that too, even when the workers are busy with other work.
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        // A task that ended in a panic counts as done. Its panic is dropped
+        // here, as a detached task's is, and never leaves the drop.
+        fn done<F: Future + Unpin>(cancel: &mut F) -> bool {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                bevy_tasks::futures::check_ready(cancel).is_some()
+            }))
+            .unwrap_or(true)
+        }
+        let started = std::time::Instant::now();
+        let mut waiting = Vec::new();
+        for pipeline in &mut self.pipelines {
+            let state = mem::replace(&mut pipeline.state, CachedPipelineState::Queued);
+            if let CachedPipelineState::Creating(task) = state {
+                let mut cancel = Box::pin(task.cancel());
+                if !done(&mut cancel) {
+                    waiting.push(cancel);
+                }
+            }
+        }
+        let unfinished = waiting.len();
+        while !waiting.is_empty() && started.elapsed() < EXIT_WAIT {
+            waiting.retain_mut(|cancel| !done(cancel));
+            if !waiting.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let waited = started.elapsed().as_secs_f64();
+        if !waiting.is_empty() {
+            bevy_log::warn!(
+                target: "pipelines",
+                "{unfinished} pipelines were not finished at exit. The cache waited {waited:.2} s and then stopped waiting, with {} of them still being created",
+                waiting.len()
+            );
+        } else if unfinished > 0 {
+            bevy_log::info!(
+                target: "pipelines",
+                "{unfinished} pipelines were not finished at exit, and the cache waited {waited:.2} s for them"
+            );
+        }
+    }
+}
+
 impl PipelineCache {
     /// kjk: sets a function that every render pipeline this cache queues
     /// passes through, before it is cached and created. A later call

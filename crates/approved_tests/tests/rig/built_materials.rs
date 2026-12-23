@@ -352,6 +352,7 @@ fn finds_the_textures_of_added_meshes() {
         animated: false,
     };
     let room = ModelIr {
+        id: 0,
         name: "room".into(),
         supermodel: None,
         nodes: vec![node],

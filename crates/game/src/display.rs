@@ -418,20 +418,47 @@ pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Opti
 /// a tick does.
 fn pace(
     display: Res<Display>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
     fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
     mut next: Local<Option<Instant>>,
 ) {
-    let window = windows.single().ok();
+    let win_pair = windows.single().ok();
+    let window = win_pair.map(|(w, _)| w);
     let resting =
         window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
     let fg_generating = fg_status
         .as_deref()
         .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
-    let rate = paced_rate_for_fg(&display, resting, ceilings, fg_generating);
+    #[cfg_attr(not(feature = "fsr"), allow(unused_mut))]
+    let mut rate = paced_rate_for_fg(&display, resting, ceilings, fg_generating);
+    // When VRR is detected/forced under VSync + FG with no explicit player cap,
+    // apply NVIDIA's Reflex VRR ceiling (`R - R^2 / 3600`, halved for real
+    // frames) so presents stay inside the VRR range and never hit the VSync
+    // wall.
+    #[cfg(feature = "fsr")]
+    if fg_generating
+        && !resting
+        && ceilings
+        && display.vsync
+        && display.frame_limit.is_none()
+        && fg_status
+            .as_deref()
+            .and_then(crate::frame_gen::FrameGenStatus::vrr_active)
+            == Some(true)
+        && let Some((_, on)) = win_pair
+        && let Some(refresh_mhz) = screen(on, &monitors).and_then(|m| m.refresh_rate_millihertz)
+    {
+        let refresh_hz = f64::from(refresh_mhz) / 1000.0;
+        let vrr_displayed = crate::frame_gen::pacing::vrr_cap_fps(refresh_hz);
+        let vrr_real = vrr_displayed.div_ceil(2).max(1);
+        rate = Some(rate.map_or(vrr_real, |r| r.min(vrr_real)));
+    }
+    #[cfg(not(feature = "fsr"))]
+    let _ = &monitors;
     crate::latency::simulation_end(fg_generating, rate);
     let Some(fps) = rate else {
         *next = None;

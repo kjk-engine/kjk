@@ -34,8 +34,8 @@ pub struct Level {
     pub(super) minigame: Option<Arc<crate::minigame::Rules>>,
     /// A combat arena's rules, if it is one (`arena`).
     pub(super) arena: Option<arena::Rules>,
-    /// The party table's companions' templates its scripts lack, by name
-    /// (`with_companions`): not the module's, so not in its digest.
+    /// The party table's companions' templates, by name (`with_companions`).
+    /// They are not the module's, so they are not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
@@ -57,6 +57,10 @@ pub struct Level {
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
+    /// Session-scoped JA-free policy: when true, Odyssey-native combat modes
+    /// are locked non-switchable inside the simulation without altering
+    /// `combat_modes` registry versions.
+    pub(super) odyssey_only: bool,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -181,6 +185,7 @@ impl Level {
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
             skip_creatures: false,
+            odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -220,6 +225,22 @@ impl Level {
     /// Built-in and profile combat modes available to worlds built in this level.
     pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
         &self.combat_modes
+    }
+
+    /// Locks Odyssey-native combat modes non-switchable in worlds built in this
+    /// level (`odyssey_only == true`), for sessions running without Jedi Academy
+    /// assets. Does not alter `combat_modes()` registry versions.
+    pub fn with_odyssey_only(self, odyssey_only: bool) -> Level {
+        Level {
+            odyssey_only,
+            ..self
+        }
+    }
+
+    /// Whether this level runs under a JA-free session policy that locks
+    /// Odyssey-native combat modes non-switchable.
+    pub fn odyssey_only(&self) -> bool {
+        self.odyssey_only
     }
 
     /// Attaches explicit stage plugins to this level, overriding the process
@@ -340,9 +361,10 @@ impl Level {
     }
 
     /// This level with `companions`, the party table's kept templates
-    /// (`script::party::Npc::template_data`) its scripts lack: a companion
-    /// made available by another module's own template is made and carried
-    /// in as itself (`template`), as KOTOR's table keeps the creature.
+    /// (`script::party::Npc::template_data`), which `template` reads before
+    /// the scripts' library. A companion made available by another module's
+    /// own template is made and carried in as itself, as KOTOR's table keeps
+    /// the creature (`install::with_party_templates`).
     pub fn with_companions(self, companions: BTreeMap<String, Arc<ObjectData>>) -> Level {
         Level {
             companions: Arc::new(companions),
@@ -598,8 +620,10 @@ impl Level {
         &self.placed
     }
 
-    /// The facts an instance of `template` made in play has: a creature's,
-    /// a placeable's, a waypoint's and a store's from the script library's templates; the dead's
+    /// The facts an instance of `template` made in play has: a creature's
+    /// from the party table's kept templates (`with_companions`), else from
+    /// the script library's; a placeable's, a waypoint's and a store's from
+    /// the script library's templates; the dead's
     /// remains (`remains::bag_template`) from their `bodybag.2da` row; a
     /// mine laid in play (`traps::laid_template`) from its `traps.2da` row:
     /// its row's script and trap, no outline (its area is the square round
@@ -607,11 +631,8 @@ impl Level {
     /// are the scripts' state's.
     pub fn template(&self, kind: ObjectKind, template: &str) -> Option<Arc<ObjectData>> {
         match kind {
-            ObjectKind::Creature => self
-                .scripts()?
-                .creature(template)
-                .or_else(|| self.companions.get(template))
-                .cloned(),
+            ObjectKind::Creature => (self.companions.get(template).cloned())
+                .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
                 remains::bag_facts(self.module()?, template).map(Arc::new)
             }

@@ -152,6 +152,7 @@ impl Plan {
                         anim,
                         timer,
                         flip: !part.flip,
+                        speed: 1.0,
                     };
                 }
                 next_roll += 1;

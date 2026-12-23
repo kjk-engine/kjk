@@ -186,7 +186,16 @@ impl Store {
     }
 
     /// Puts `bytes` as `kind`'s file `key`, atomically; its path.
+    ///
+    /// Refuses writes from cancelled or tainted `TaskBudget` tasks so partial
+    /// outputs can never corrupt the persistent on-disk store.
     pub fn put(&self, kind: &str, key: &Key, bytes: &[u8]) -> io::Result<PathBuf> {
+        if rules::task_budget::is_tainted_or_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "refusing to persist tainted/cancelled task output to store",
+            ));
+        }
         let path = self.path(kind, key);
         write_atomically(&path, bytes)?;
         Ok(path)
