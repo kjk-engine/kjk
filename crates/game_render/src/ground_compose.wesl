@@ -155,7 +155,9 @@ fn ground_loose(w: vec4<f32>) -> f32 {
     if ground.cover.x >= 0.0 {
         all_layers -= w[u32(ground.cover.x)];
     }
-    return clamp(dot(w, ground.loose) / max(all_layers, 1.0e-4), 0.0, 1.0);
+    // Loose sand covers the ground under it long before it has all the
+    // weight, and a print shows what lies on top.
+    return smoothstep(0.15, 0.5, dot(w, ground.loose) / max(all_layers, 1.0e-4));
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {

@@ -77,6 +77,10 @@ var<private> ground_stamp_out: f32;
 // 1, for the reflections' request (`odyssey.wesl`).
 var<private> ground_pool_out: f32;
 var<private> ground_boot: f32;
+// The share of the pixel that a boot pressed into a layer of loose sand,
+// from 0 to 1. The hollow and its shadow darken it less, or a drift's print
+// turns black. 0 on ground with a sand wind, which has its own shading.
+var<private> ground_loose_print: f32;
 // The print look (`print_look`) of the boot's print at the pixel.
 var<private> ground_boot_look: u32;
 var<private> ground_rim: f32;
@@ -315,8 +319,8 @@ fn ground_surface_at(
             in_sand.colour = mix(in_sand.colour, ground_bed * 0.9, 0.6 * smooth_mud);
             in_sand.normal = mix(in_sand.normal, st.tilt * 0.67, st.boot);
             in_sand.colour = mix(in_sand.colour, ground_bed, 0.99 * st.boot);
-            in_sand.colour *= 1.0 - 0.32 * hollow + 0.29 * st.rim + 0.34 * wall_light;
-            in_sand.occlusion *= 1.0 - 0.19 * hollow;
+            in_sand.colour *= 1.0 - select(0.10, 0.32, sand) * hollow + 0.29 * st.rim + 0.34 * wall_light;
+            in_sand.occlusion *= 1.0 - select(0.06, 0.19, sand) * hollow;
             in_sand.roughness = mix(in_sand.roughness, 0.84, st.boot);
         }
         if sandy < 1.0 {
@@ -350,6 +354,7 @@ fn ground_surface_at(
         let pool = st.pool * (1.0 - wall * (1.0 - 0.95 * deep)) * (1.0 - 0.65 * loose);
         ground_rim = st.rim * (0.63 + 0.37 * grit);
         ground_boot = st.boot;
+        ground_loose_print = select(st.boot * sandy, 0.0, sand);
         ground_boot_look = st.boot_look;
         boot_water = st.water_depth * st.boot * (1.0 - wall * (1.0 - deep));
         out.roughness = max(out.roughness, mix(out.roughness, 0.45, wall * st.press));
@@ -424,7 +429,7 @@ fn ground_surface_at(
         // (Off the cover's pieces the field is the surfaces' relief alone.)
         // The hollows are darker, and wet: glossier and a little darker
         // still.
-        out.occlusion *= 1.0 - ground.look.y * (1.0 - top) * (1.0 - 0.5 * far);
+        out.occlusion *= 1.0 - ground.look.y * (1.0 - top) * (1.0 - 0.5 * far) * (1.0 - 0.7 * ground_loose_print);
         let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
         // Water in the hollows smooths a rough surface toward 0.3, and never
         // roughens one that is glossier already.
@@ -860,7 +865,8 @@ fn ground_shadow(light: vec3<f32>) -> f32 {
         let near = 1.0 - smoothstep(0.009, 0.081, width);
         return 1.0 - 0.74 * strength * smoothstep(0.02, 0.49, blocked) * near * (1.0 - ground_boot);
     }
-    return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
+    // The walls of a print in loose sand scatter light onto its floor.
+    return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0) * (1.0 - 0.75 * ground_loose_print);
 }
 // The shading normal of a face with normal `face` under the ground's
 // `normal` (X and Y along game X and Y, which are Bevy X and -Z).
