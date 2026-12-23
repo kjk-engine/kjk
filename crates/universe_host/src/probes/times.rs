@@ -18,6 +18,9 @@ pub const PLAYERS: [u8; 2] = [1, 8];
 const SECONDS: f64 = 8.0;
 /// How often everybody goes to the other side while a client is measured.
 const ROUNDS: u32 = 16;
+/// The tick from which the host runs the other cells while a client is
+/// measured. Until then the client fills its ring of the classic form.
+const OTHERS_FROM: u64 = 1_000;
 
 /// The median and the slowest 1% of some times, in microseconds.
 pub type Times = [f64; 2];
@@ -73,10 +76,11 @@ pub struct ClientTime {
 
 /// Plays a session with six players. Everybody walks to and fro, with several
 /// cells through a doorway. One of the players has the game's client, and all
-/// cells are in its set. With one cell the session is in the classic form.
-/// Returns that player as it is at the end.
+/// cells are in its set. The session begins in the classic form, and with one
+/// cell it stays in it. Returns that player as it is at the end.
 fn walk(creatures: u32, cells: usize, rebase_on: RebaseOn) -> Player {
-    let mut setup = Setup::row(6, conditions(40, 5, 0, 0), &vec![(creatures, 0); cells]);
+    let cells = vec![(creatures, OTHERS_FROM); cells];
+    let mut setup = Setup::row(6, conditions(40, 5, 0, 0), &cells);
     let others: Vec<CellId> = setup.cells[1..].iter().map(|cell| cell.id).collect();
     setup.added.windows = [(Seat(5), others.clone())].into();
     let mut rig = Rig::new(setup, |_| {});
