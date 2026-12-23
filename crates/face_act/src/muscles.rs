@@ -11,7 +11,7 @@ use crate::lips::{MEASURES, Mouth};
 
 /// How exactly each measure has to be met: the error that counts as one.
 const FINE: Mouth = [
-    0.014, 0.025, 0.022, 0.050, 0.028, 0.045, 0.060, 0.080, 0.080,
+    0.014, 0.025, 0.022, 0.050, 0.022, 0.030, 0.060, 0.080, 0.080,
 ];
 /// What a control's whole strength away from the feeling's counts as.
 const HOLDS: f32 = 1.1;
@@ -20,7 +20,25 @@ const ROUNDS: usize = 60;
 /// the share of the ordinary effort that the lower lip then takes. The lips
 /// open in front of closed teeth for an S, while a vowel opens the jaw.
 const TEETH_JAW: f32 = 6.0;
-const TEETH_LIP: f32 = 0.4;
+const TEETH_LIP: f32 = 0.7;
+/// Muscles that do not work together in speech. Those that make the mouth
+/// narrow stand against those that make it wide, and those that raise its
+/// corners against the one that lowers them. Rounded lips with low corners or
+/// a raised upper lip are the mouth of a small child who cries.
+const OPPOSED: [(&[&str], &[&str]); 3] = [
+    (
+        &["lip_pucker", "lip_funneler", "lip_tightener"],
+        &["lip_stretcher", "lip_corner_puller", "dimpler"],
+    ),
+    (&["lip_corner_puller"], &["lip_corner_depressor"]),
+    (
+        &["lip_pucker", "lip_funneler"],
+        &["lip_corner_depressor", "upper_lip_raiser", "lip_suck"],
+    ),
+];
+/// What both sides at full strength count as, beyond taking away the gain
+/// that they have from working against each other.
+const AGAINST: f32 = 6.0;
 
 #[derive(Debug, Deserialize)]
 struct Table {
@@ -64,12 +82,22 @@ impl Default for Muscles {
             .collect();
         let dot = |a: &Mouth, b: &Mouth| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
         let place = |name: &str| names().position(|control| control == name);
+        let mut products: Vec<Vec<f32>> = (columns.iter())
+            .map(|a| columns.iter().map(|b| dot(a, b)).collect())
+            .collect();
+        for (one, other) in OPPOSED {
+            for (a, b) in (one.iter()).flat_map(|a| other.iter().map(move |b| (*a, *b))) {
+                if let (Some(a), Some(b)) = (place(a), place(b)) {
+                    let both = products[a][b].max(0.0) + AGAINST;
+                    products[a][b] = both;
+                    products[b][a] = both;
+                }
+            }
+        }
         Muscles {
             jaw: place("jaw_drop"),
             lip: place("lower_lip_depressor"),
-            products: (columns.iter())
-                .map(|a| columns.iter().map(|b| dot(a, b)).collect())
-                .collect(),
+            products,
             holds: (table.controls.iter())
                 .map(|(name, _)| {
                     let effort = table.effort.get(name).copied().unwrap_or(1.0);
@@ -140,6 +168,17 @@ mod tests {
                 .iter()
                 .all(|x| *x < 1e-3)
         );
+    }
+
+    #[test]
+    fn opposed_muscles_do_not_pull_together() {
+        let mut muscles = Muscles::default();
+        let none = vec![0.0; names().count()];
+        // Full lips and low corners at an ordinary width.
+        let mouth = [0.0, 0.0, 0.0, 0.0, 0.0, -0.1, 0.0, 0.1, 0.1];
+        let found = muscles.solve(&mouth, &none, 0.0).to_vec();
+        let of = |name: &str| found[names().position(|control| control == name).unwrap()];
+        assert!(of("lip_pucker").min(of("lip_stretcher")) < 0.1, "{found:?}");
     }
 
     #[test]

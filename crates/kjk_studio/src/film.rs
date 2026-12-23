@@ -160,9 +160,11 @@ fn encode(job: &Job, incoming: std::sync::mpsc::Receiver<Image>) -> Result<(), S
             ffmpeg.args(["-s", &format!("{}x{}", rgb.width(), rgb.height())]);
             ffmpeg.args(["-framerate", &job.fps.to_string(), "-i", "-"]);
             if let Some(sound) = &job.sound {
-                ffmpeg
-                    .args(["-itsoffset", &job.sound_at.to_string(), "-i"])
-                    .arg(sound);
+                // Silence fills the time before and after the sound. A gap that only the time stamps know about
+                // makes many players start the sound too early.
+                let wait = (job.sound_at * 1000.0).round().max(0.0);
+                ffmpeg.arg("-i").arg(sound);
+                ffmpeg.args(["-af", &format!("adelay={wait}:all=1,apad")]);
                 ffmpeg.args(["-c:a", "aac", "-b:a", "192k", "-map", "0:v", "-map", "1:a"]);
                 ffmpeg.args(["-t", &job.seconds.to_string()]);
             }

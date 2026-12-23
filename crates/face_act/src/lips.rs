@@ -57,24 +57,49 @@ fn table() -> &'static Table {
     })
 }
 
-/// The sounds that the lips close for, and those that need the lower lip at
-/// the upper teeth.
+/// The sounds that the lips close for.
 pub const SHUTS: [&str; 3] = ["B", "M", "P"];
-pub const TUCKS: [&str; 2] = ["F", "V"];
 /// Those that the teeth close for.
 pub const HISSES: [&str; 6] = ["S", "Z", "SH", "ZH", "CH", "JH"];
 pub const PAUSE: &str = "SIL";
+/// The sounds that a speaker makes with the corners of the mouth apart, and
+/// how far apart they go for each, from 0 to 1.
+const SPREADS: [(&str, f32); 16] = [
+    ("IY", 1.0),
+    ("EY", 1.0),
+    ("IH", 0.8),
+    ("EH", 0.8),
+    ("AE", 0.8),
+    ("Y", 0.6),
+    ("AY", 0.45),
+    ("S", 0.5),
+    ("Z", 0.5),
+    ("T", 0.35),
+    ("D", 0.35),
+    ("N", 0.35),
+    ("F", 0.45),
+    ("V", 0.45),
+    ("K", 0.3),
+    ("L", 0.3),
+];
+/// How long (seconds) the corners take to go apart and to come back.
+const SPREAD_SOFT_S: f32 = 0.09;
 
 /// How the mouth moves in a line.
 #[derive(Debug, Clone, Default)]
 pub struct Movement {
     /// The mouth at each moment.
     pub mouth: Vec<Mouth>,
+    /// How far apart (eye distances) the lips are at least, whatever the feeling
+    /// does to them.
+    pub least: Vec<f32>,
     /// How far the lips are held shut, and the lower lip against the teeth.
     pub seal: Vec<f32>,
     pub tuck: Vec<f32>,
     /// How far the teeth are held together.
     pub teeth: Vec<f32>,
+    /// How far the corners of the mouth are apart, from 0 to 1.
+    pub spread: Vec<f32>,
     /// How much the line is spoken at that moment, from 0 in a long pause to 1.
     pub speaks: Vec<f32>,
 }
@@ -105,6 +130,8 @@ struct Hold {
     to: f32,
     comes: f32,
     goes: f32,
+    /// Whether the lips are shut, and not the lower lip at the teeth.
+    shuts: bool,
 }
 
 impl Hold {
@@ -135,6 +162,7 @@ fn holds(
                 to: middle + half,
                 comes: soft,
                 goes: soft,
+                shuts: names == SHUTS,
             }
         })
         .collect()
@@ -142,18 +170,51 @@ fn holds(
 
 /// Two holds that follow each other closely, like the two M in "time you
 /// make" or the F and the M in "from", let go and come faster, so the mouth
-/// still opens between them.
-fn part_between(shuts: &mut [Hold], tucks: &mut [Hold]) {
+/// still opens between them. Returns the middle of each such opening and how
+/// long (seconds) it lasts.
+fn part_between(
+    spans: &[(&str, f32, f32)],
+    shuts: &mut [Hold],
+    tucks: &mut [Hold],
+) -> Vec<(f32, f32)> {
     let mut all: Vec<&mut Hold> = shuts.iter_mut().chain(tucks).collect();
     all.sort_by(|a, b| a.from.total_cmp(&b.from));
+    let mut parts = Vec::new();
     for n in 1..all.len() {
         let between = all[n].from - all[n - 1].to;
-        if between > 2.0 * FASTEST_S {
+        let sound = spans.iter().any(|(_, start, end)| {
+            let middle = (start + end) / 2.0;
+            all[n - 1].to < middle && middle < all[n].from
+        });
+        if !sound && all[n - 1].shuts == all[n].shuts {
+            // The M and the P in "seem possible" are one closing of the lips.
+            all[n - 1].to = all[n - 1].to.max(all[n].from);
+        } else if between > 2.0 * FASTEST_S {
             all[n - 1].goes = all[n - 1].goes.min(between / 2.0);
             all[n].comes = all[n].comes.min(between / 2.0);
+            if between < PARTS_S {
+                parts.push(((all[n].from + all[n - 1].to) / 2.0, between));
+            }
         }
     }
+    parts
 }
+
+/// Two closed sounds that lie closer together than this (seconds) have a
+/// short opening between them.
+const PARTS_S: f32 = 0.16;
+/// How wide that opening is at least (eye distances) for each second between
+/// the two sounds, and at most.
+const PARTS_GAP: (f32, f32) = (0.8, 0.055);
+/// Nobody speaks a vowel through closed lips, so the mouth is at least this
+/// open (eye distances) in each of them. Faces with full lips need it in quiet
+/// words.
+const VOWEL_GAP: f32 = 0.04;
+/// The same for a W, which is round but never shut.
+const W_GAP: f32 = 0.03;
+const VOWELS: [&str; 15] = [
+    "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
+];
 
 /// How long (seconds) the lips take to close for a B, M or P and to part
 /// again, and how long they are shut at least.
@@ -163,8 +224,11 @@ const SHUT_LEAST_S: f32 = 0.034;
 /// The bones and the picture take about that long to follow.
 const HELD_EARLY_S: f32 = 0.013;
 /// The same for the lower lip at the teeth.
-const TUCK_SOFT_S: f32 = 0.07;
+const TUCK_SOFT_S: f32 = 0.05;
 const TUCK_LEAST_S: f32 = 0.04;
+const F_EARLY_S: f32 = 0.026;
+/// A V is shorter than an F, and the lip leaves the teeth later after it.
+const V_EARLY_S: f32 = 0.038;
 /// The lips never close or part faster than in this many seconds.
 const FASTEST_S: f32 = 0.03;
 /// The same for the jaw, which is slower.
@@ -173,6 +237,13 @@ const TEETH_LEAST_S: f32 = 0.05;
 /// Pauses up to the first number (seconds) do not close the mouth, and those
 /// from the second number on let it rest.
 const PAUSES_S: (f32, f32) = (0.18, 0.5);
+/// How long (seconds) the mouth takes to come to rest after the last sound
+/// before a pause, and how long before the next sound it gets ready again.
+const SETTLES_S: f32 = 0.55;
+const READIES_S: f32 = 0.34;
+
+/// How long (seconds) the silence lasts before and after a line.
+const ROUND_S: f32 = 2.0;
 
 /// The movement of the mouth in `line` at each of `times` (seconds from the
 /// start of the recording). It is as large as the filmed people made it on
@@ -189,24 +260,25 @@ pub fn movement(line: &Line, times: &[f32]) -> Movement {
     }
     if let Some(first) = sounds.first_mut() {
         if first.0 == PAUSE {
-            first.2 = -1.0;
+            first.2 = -ROUND_S;
         } else {
             let start = first.2;
-            sounds.insert(0, (PAUSE, pause, -1.0, start, -2.5));
+            sounds.insert(0, (PAUSE, pause, -ROUND_S, start, -2.5));
         }
     }
     if let Some(last) = sounds.last_mut() {
         if last.0 == PAUSE {
-            last.3 += 1.0;
+            last.3 += ROUND_S;
         } else {
             let end = last.3;
-            sounds.push((PAUSE, pause, end, end + 1.0, -2.5));
+            sounds.push((PAUSE, pause, end, end + ROUND_S, -2.5));
         }
     }
     let spans: Vec<(&str, f32, f32)> = sounds.iter().map(|s| (s.0, s.2, s.3)).collect();
     let mut shuts = holds(&spans, &SHUTS, SHUT_SOFT_S, SHUT_LEAST_S, HELD_EARLY_S);
-    let mut tucks = holds(&spans, &TUCKS, TUCK_SOFT_S, TUCK_LEAST_S, HELD_EARLY_S);
-    part_between(&mut shuts, &mut tucks);
+    let mut tucks = holds(&spans, &["F"], TUCK_SOFT_S, TUCK_LEAST_S, F_EARLY_S);
+    tucks.extend(holds(&spans, &["V"], TUCK_SOFT_S, TUCK_LEAST_S, V_EARLY_S));
+    let parts = part_between(&spans, &mut shuts, &mut tucks);
     let hisses = holds(&spans, &HISSES, TEETH_SOFT_S, TEETH_LEAST_S, 0.0);
     let mut moved = Movement::default();
     for &t in times {
@@ -229,16 +301,43 @@ pub fn movement(line: &Line, times: &[f32]) -> Movement {
             *out = sum / total.max(1e-9) * (1.0 + table.now[m] * now);
         }
         mouth[GAP] = above_nothing(mouth[GAP]);
-        moved.mouth.push(mouth);
         let most = |holds: &[Hold]| holds.iter().map(|h| h.at(t)).fold(0.0, f32::max);
         let seal = most(&shuts);
+        let between = parts.iter().map(|&(middle, long)| {
+            let gap = (PARTS_GAP.0 * long).min(PARTS_GAP.1);
+            gap * plateau(t, middle, middle, 0.6 * long)
+        });
+        let vowels = (spans.iter().filter(|s| VOWELS.contains(&s.0))).map(|&(_, start, end)| {
+            let quarter = 0.25 * (end - start);
+            VOWEL_GAP * plateau(t, start + quarter, end - quarter, quarter + 0.02)
+        });
+        let rounds = (spans.iter().filter(|s| s.0 == "W"))
+            .map(|&(_, start, end)| W_GAP * plateau(t, start, end, 0.05));
+        let least = between.chain(vowels).chain(rounds).fold(0.0, f32::max);
+        let more = (least - mouth[GAP]).max(0.0) * (1.0 - seal);
+        mouth[GAP] += more;
+        mouth[LOWER] += more;
+        mouth[JAW] += 0.5 * more;
+        moved.mouth.push(mouth);
+        moved.least.push(least);
         moved.seal.push(seal);
         moved.tuck.push(most(&tucks).min(1.0 - seal));
         moved.teeth.push(most(&hisses));
+        let spread = spans.iter().filter_map(|&(name, start, end)| {
+            let (_, far) = SPREADS.iter().find(|(of, _)| *of == name)?;
+            // The second half of an "ay" is an "ee".
+            let start = if name == "AY" {
+                (start + end) / 2.0
+            } else {
+                start
+            };
+            Some(far * plateau(t, start + 0.02, end - 0.02, SPREAD_SOFT_S))
+        });
+        moved.spread.push(spread.fold(0.0, f32::max));
         let quiet = (sounds.iter().filter(|s| s.0 == PAUSE))
             .map(|s| {
                 let deep = smooth((s.3 - s.2 - PAUSES_S.0) / (PAUSES_S.1 - PAUSES_S.0));
-                deep * plateau(t, s.2 + 0.16, s.3 - 0.12, 0.14)
+                deep * smooth((t - s.2) / SETTLES_S) * smooth((s.3 - t) / READIES_S)
             })
             .fold(0.0, f32::max);
         moved.speaks.push(1.0 - quiet);
@@ -328,6 +427,21 @@ mod tests {
             &moved.tuck[53..67],
             &moved.seal[53..67]
         );
+    }
+
+    #[test]
+    fn the_lips_are_apart_in_a_short_vowel() {
+        // the end of "Revan"
+        let said = [
+            ("EH", 0.4),
+            ("V", 0.47),
+            ("AH", 0.53),
+            ("N", 0.58),
+            ("SIL", 0.7),
+        ];
+        let moved = movement(&line(&said, 1.0), &[0.555]);
+        assert!(moved.least[0] > 0.9 * VOWEL_GAP, "{:?}", moved.least);
+        assert!(moved.mouth[0][GAP] >= moved.least[0]);
     }
 
     #[test]

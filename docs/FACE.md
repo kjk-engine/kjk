@@ -41,6 +41,7 @@ use the file of the head when they have none of their own.
 | `control` | 6 rows for each face bone. Each row has one number for each control. |
 | `visemes` | 16 rows, one for each mouth shape of a `.lip` file. Each row has one strength for each control. This key may be left out. |
 | `blink` | `{"left": …, "right": …}`, the controls that close the left and the right eye. This key may be left out. |
+| `meet` | `{"left": A, "right": B, "by": {control: [way, strength], …}}`, how the lids meet while a smile or a wrinkled nose pushes the lower lid up. `A` and `B` are controls that hold the upper lid back where the lower lid already stands. Their names are `lids_meet_l` and `lids_meet_r`, and the engine sets their strength itself. For every control in `by`, `way` is how much of the way it brings the lids at full strength, and `strength` is how strong `A` or `B` is then on a closed eye. `tools/hero_human/lids_meet.py` makes these numbers. This key may be left out. |
 | `tuck` | `{"toward": [A, B], "jaw": J, "suck": S}`, how the lower lip of this head reaches its upper teeth for F and V. The jaw opens to `J` at most, `lips_toward` gets `A + B * jaw`, and `lip_suck` gets `S`. `tools/hero_human/lip_tuck.py` measures these numbers. This key may be left out. |
 
 Six numbers describe how a bone moved from its rest. The first three are its
@@ -152,9 +153,20 @@ A script stays short because the program does the rest.
   rounding of the mouth, a strength, and a time that it needs to come and go.
   The neighbours of a sound pull at it, so the lips are already round in the S
   of "sue". A louder syllable opens the mouth more. The lips meet on every B, M
-  and P, and the lower lip meets the upper teeth on every F and V.
-- **Head.** The head nods and turns with the pitch and the loudness of the
-  voice, and it stresses the loud words.
+  and P, and the lower lip meets the upper teeth on every F and V. The lips
+  part again for each vowel and between two such sounds, also when the feeling
+  pulls them together.
+  A smiling speaker rounds the lips less and keeps the smile.
+- **Head.** The head follows the pitch and the loudness of the voice slowly. It
+  nods only on the strongest word of each phrase. A small, slow movement goes on
+  in the pauses, so the head never stands still.
+- **Pauses.** The mouth takes about half a second to come to rest after a
+  phrase. It stays a little open in a pause within the line, and it gets ready
+  for the next sound about a third of a second before the voice.
+- **Opposed muscles.** Speech never uses muscles strongly together that pull the
+  lips opposite ways, such as the pucker and the stretcher.
+- **Wide sounds.** The corners of the mouth move apart for the vowels of "see",
+  "say", "sit" and "bed", and half as far for S, Z, F and V.
 - **Eyes.** The eyes move before the head. They leave the listener now and
   then, and come back.
 - **Blinks.** The eyes blink about 26 times a minute. Most blinks come in a

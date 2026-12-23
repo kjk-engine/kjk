@@ -7,14 +7,17 @@ use std::collections::BTreeMap;
 
 use crate::cues::Emotion;
 use crate::line::{Line, Moment};
-use crate::lips::{self, CORNER, GAP, JAW, LOWER, UPPER, WIDTH, plateau, smooth};
+use crate::lips::{
+    self, CORNER, GAP, JAW, LOWER, OUT, THICK_LOWER, THICK_UPPER, UPPER, WIDTH, plateau, smooth,
+};
 use crate::muscles::{self, Muscles};
 use crate::take::Take;
 
 /// How many moments a take has a second.
 const RATE: f32 = 60.0;
-/// How long (seconds) the performance goes on after the recording.
-const AFTER_S: f32 = 0.5;
+/// How long (seconds) the performance goes on after the recording. The mouth
+/// and the head need that long to come to rest.
+const AFTER_S: f32 = 1.0;
 /// How a feeling changes the mouth of somebody who speaks. It comes from the
 /// same films as the table of the sounds.
 struct Tone {
@@ -133,6 +136,9 @@ const FELT_IN_SPEECH: lips::Mouth = [0.35, 0.55, 0.35, 0.3, 0.75, 0.85, 0.7, 0.5
 const WAVERS: f32 = 0.1;
 const SWELLS: f32 = 0.35;
 
+/// How much less a full smile gives way to a rounded sound, from 0 to 1.
+const SMILE_STAYS: f32 = 0.9;
+
 /// How much more one side of the face moves than the other: always, and
 /// changing slowly. Nobody's face is quite even.
 const UNEVEN: (f32, f32) = (0.07, 0.08);
@@ -141,18 +147,60 @@ const UNEVEN_SPEECH: f32 = 0.4;
 
 /// A speaker parts the lips to breathe in before the voice begins: how long
 /// (seconds) before the first sound they start to, and when they are open.
-const PARTS_S: (f32, f32) = (0.36, 0.17);
+const PARTS_S: (f32, f32) = (0.42, 0.03);
 /// How far they part for a breath of depth 1.
 const BREATH_GAP: f32 = 0.16;
 /// How far a deep breath raises the head (degrees) and the brows.
-const BREATH_DEG: f32 = 1.8;
+const BREATH_DEG: f32 = 1.2;
 const BREATH_BROWS: f32 = 0.12;
 
-/// Every syllable moves the brows, the lids and the head a little, now one way
-/// and now the other: how strongly the controls, and how far (degrees).
-const BEAT_BROWS: f32 = 0.07;
-const BEAT_LIDS: f32 = 0.07;
-const BEAT_DEG: f32 = 0.8;
+/// Every syllable moves the brows and the lids a little, now one way and now
+/// the other: how strongly the controls, and for how long (seconds).
+const BEAT_BROWS: f32 = 0.05;
+const BEAT_LIDS: f32 = 0.05;
+const BEAT_S: f32 = 0.09;
+
+/// The head is heavy and the face is soft. Each movement is spread over this
+/// time (seconds), so nothing starts or stops at once: the head, the lips and
+/// the jaw, and the rest of the face.
+const HEAD_SOFT_S: f32 = 0.085;
+const LIPS_SOFT_S: f32 = 0.024;
+const FACE_SOFT_S: f32 = 0.05;
+/// How much of what a script says about liveliness goes to the head.
+const HEAD_LIVELY: f32 = 0.4;
+/// How far (eye distances) the lips stay apart in a pause within a line. The
+/// mouth of a speaker who goes on in a moment does not shut.
+const PAUSE_GAP: f32 = 0.035;
+/// How far the corners of a speaking mouth sink with closed lips, and how
+/// much further for each eye distance that it opens.
+const CORNERS_LOWEST: (f32, f32) = (0.012, 0.14);
+/// While the lips are shut for a B, M or P, the mouth is no narrower than this
+/// and its corners are no lower than the second number. Lips that are narrow,
+/// thick and low at the corners are the pout of a small child.
+const SHUT_NARROW: f32 = 0.005;
+const SHUT_LOW: f32 = 0.006;
+/// The share of a feeling's low corners and raised chin that a speaker shows.
+/// The whole of it is for a face that keeps silent. On a mouth that speaks it
+/// pushes the lower lip out like that of a sulking child, and an adult shows a
+/// feeling with the brows and the eyes.
+const SULKS: f32 = 0.4;
+/// How far the upper lip comes down for an open sound at most.
+const UPPER_LOWEST: f32 = 0.03;
+/// How much wider the mouth gets for an "ee" or an "ay" than the table of the
+/// sounds says, and how far its corners rise with it. The table is a mean over
+/// quick sentences. Speakers in close-up spread the lips further, and without
+/// it every open mouth looks like an O.
+const SPREAD_WIDE: f32 = 0.075;
+const SPREAD_UP: f32 = 0.018;
+/// How narrow a rounded mouth is at most.
+const ROUND_NARROW: f32 = 0.16;
+/// The share of the opening that an S, a T or an SH keeps. The lower lip
+/// covers the lower teeth.
+const TEETH_OPEN: f32 = 0.7;
+/// How far the mouth of a character opens, against the actors in the films.
+/// Their sentences are single and strongly acted. A strong feeling opens the
+/// mouth further, up to the second number.
+const OPENS_DIRECTED: (f32, f32) = (0.85, 0.95);
 
 /// Speakers begin a line with the head raised a little and end it with the
 /// head lowered: how far (degrees) each way.
@@ -172,13 +220,13 @@ const BREATH_S: f32 = 0.42;
 
 /// How far (degrees) an ordinary stress moves the head, how far each phrase
 /// turns, raises and tilts it, and how far a semitone of the voice does.
-const STRESS_DEG: f32 = 2.6;
+const STRESS_DEG: f32 = 2.4;
 const PHRASE_DEG: [f32; 3] = [2.5, 1.2, 1.7];
-const SEMITONE_DEG: [f32; 3] = [0.2, 0.6, 0.28];
+const SEMITONE_DEG: [f32; 3] = [0.2, 0.45, 0.25];
 /// The same for 1 dB of its loudness.
-const DECIBEL_DEG: [f32; 3] = [0.0, 0.15, 0.06];
+const DECIBEL_DEG: [f32; 3] = [0.0, 0.11, 0.06];
 /// Quieter than this (decibels) moves the head no further.
-const QUIET_DB: f32 = -24.0;
+const QUIET_DB: f32 = -20.0;
 /// The share of a look that the head goes along with, to the side and up or
 /// down.
 const HEAD_LOOKS: [f32; 2] = [0.34, 0.2];
@@ -189,7 +237,7 @@ const BLINK_EVERY_S: f32 = 2.6;
 const BLINK_LEAST_S: f32 = 1.6;
 /// How often a second blink follows at once, and how much slower than the
 /// fastest the slowest blink is.
-const BLINK_TWICE: f32 = 0.22;
+const BLINK_TWICE: f32 = 0.06;
 const BLINK_SLOWER: f32 = 0.6;
 
 /// How much further a vowel opens the mouth under a full stress.
@@ -501,6 +549,33 @@ fn slowly(of: impl Fn(f32) -> f32, t: f32, wide: f32) -> f32 {
         total += weight;
     }
     sum / total
+}
+
+/// Two digits after the point.
+fn short(value: f32) -> f32 {
+    (value * 100.0).round() / 100.0
+}
+
+/// A curve with each moment spread over its neighbours as a bell `wide`
+/// seconds wide. It does not come later than before.
+fn softened(curve: &[f32], wide: f32) -> Vec<f32> {
+    let wide = wide * RATE;
+    let far = (3.0 * wide).ceil() as usize;
+    let bell: Vec<f32> = (0..=far)
+        .map(|n| (-0.5 * (n as f32 / wide).powi(2)).exp())
+        .collect();
+    (0..curve.len())
+        .map(|n| {
+            let near = n.saturating_sub(far)..(n + far + 1).min(curve.len());
+            let (mut sum, mut total) = (0.0, 0.0);
+            for m in near {
+                let weight = bell[m.abs_diff(n)];
+                sum += weight * curve[m];
+                total += weight;
+            }
+            sum / total
+        })
+        .collect()
 }
 
 struct Acting {
@@ -852,7 +927,7 @@ pub fn perform(line: &Line) -> Take {
             (talk.0.min(start), talk.1.max(end))
         });
     // Every syllable, with the small movements that go with it.
-    let beats: Vec<(f32, [f32; 4])> = (line.spans())
+    let beats: Vec<(f32, [f32; 3])> = (line.spans())
         .filter(|(name, ..)| name.starts_with(['A', 'E', 'I', 'O', 'U']))
         .map(|(_, start, end)| {
             let at = 0.5 * (start + end);
@@ -905,6 +980,15 @@ pub fn perform(line: &Line) -> Take {
                 *was += value * (1.0 - was.clamp(0.0, 1.0));
             }
         };
+        if directed(line) {
+            for name in ["lip_corner_depressor", "chin_raiser_b", "chin_raiser_t"] {
+                for side in sides(name) {
+                    if let Some(value) = now.get_mut(&side) {
+                        *value *= SULKS;
+                    }
+                }
+            }
+        }
         for (name, value) in acting.held.at(t) {
             lay(&mut now, &name, value);
         }
@@ -943,10 +1027,10 @@ pub fn perform(line: &Line) -> Take {
             lay(&mut now, "inner_brow_raiser", lift);
             lay(&mut now, "outer_brow_raiser", lift);
         }
-        let mut beat = [0.0f32; 4];
+        let mut beat = [0.0f32; 3];
         for (at, by) in beats.iter().filter(|(at, _)| (t - at).abs() < 0.3) {
             for (n, (beat, by)) in beat.iter_mut().zip(by).enumerate() {
-                *beat += by * lively * bell(t, at - 0.03 + 0.02 * n as f32, 0.055);
+                *beat += by * lively * bell(t, at - 0.03 + 0.02 * n as f32, BEAT_S);
             }
         }
         for (name, by) in [
@@ -999,8 +1083,11 @@ pub fn perform(line: &Line) -> Take {
         } else {
             1.0
         };
-        // A smile gives way to a rounded sound.
+        // A smile gives way to a rounded sound, but a happy speaker rounds the
+        // lips less and goes on smiling.
         let round = (moved.mouth[n][WIDTH] / -0.16).clamp(0.0, 1.0);
+        let smile = both("lip_corner_puller").clamp(0.0, 1.0);
+        let round = round * (1.0 - SMILE_STAYS * smile);
         let mut mouth: lips::Mouth = std::array::from_fn(|m| {
             let stays = 1.0 - speaks * (1.0 - FELT_IN_SPEECH[m] * unknown);
             let opens = [GAP, UPPER, LOWER].contains(&m);
@@ -1015,26 +1102,59 @@ pub fn perform(line: &Line) -> Take {
             } else {
                 1.0
             };
-            let own = around + (moved.mouth[n][m] - around) * size[m] * speak * stressed;
+            let mut own = around + (moved.mouth[n][m] - around) * size[m] * speak * stressed;
+            if m == WIDTH && own < 0.0 {
+                own *= 1.0 - SMILE_STAYS * smile;
+            }
             let shift = shift[m] * (1.0 - 0.6 * round * f32::from(!opens));
             own * gain[m] + shift * speaks + shape[m] * stays
         });
+        if directed(line) {
+            let opens = OPENS_DIRECTED.0 + (OPENS_DIRECTED.1 - OPENS_DIRECTED.0) * heat;
+            let opens = opens * (1.0 - (1.0 - TEETH_OPEN) * moved.teeth[n]);
+            for m in [GAP, UPPER, LOWER, JAW] {
+                mouth[m] *= 1.0 - (1.0 - opens) * speaks;
+            }
+        }
         mouth[GAP] = lips::above_nothing(mouth[GAP]);
         if speaks > 0.5 {
             // No lips come closer together or lower than this.
-            mouth[WIDTH] = mouth[WIDTH].max(-0.2);
-            mouth[CORNER] = mouth[CORNER].max(-0.07 - 0.2 * mouth[GAP]);
+            mouth[WIDTH] = mouth[WIDTH].max(-ROUND_NARROW);
+            let lowest = CORNERS_LOWEST.0 + CORNERS_LOWEST.1 * mouth[GAP];
+            mouth[CORNER] = mouth[CORNER].max(-lowest);
         }
+        let spread = moved.spread[n] * speaks * speak;
+        mouth[WIDTH] += SPREAD_WIDE * spread;
+        mouth[CORNER] += SPREAD_UP * spread;
+        // Lips that shut for a sound do so at about their resting width.
+        let sealed = moved.seal[n];
+        mouth[WIDTH] += (-SHUT_NARROW - mouth[WIDTH]).max(0.0) * sealed;
+        mouth[CORNER] += (-SHUT_LOW - mouth[CORNER]).max(0.0) * sealed;
+        for m in [THICK_UPPER, THICK_LOWER, OUT] {
+            mouth[m] -= mouth[m].max(0.0) * sealed;
+        }
+        // The rig brings the two lips together. No muscle has to pull the
+        // upper one down for it.
+        mouth[UPPER] = mouth[UPPER].max(-UPPER_LOWEST * (1.0 - sealed));
+        mouth[LOWER] *= 1.0 - sealed;
         // The lips are apart before the voice begins, and with a strong
         // feeling they do not quite close after it.
         let breathes = 1.0 + 0.3 * wave(0, 1.3 * t);
         let rests = acting.parted.at(t)[0] * smooth((t - talk.0) / 0.2);
-        let rests = rests.max(acting.apart.at(t)[0]) * (1.0 - speaks);
+        let goes_on = PAUSE_GAP * plateau(t, talk.0, talk.1, 0.2) * smooth(1.6 * breathes - 0.7);
+        let rests = rests.max(acting.apart.at(t)[0]).max(goes_on) * (1.0 - speaks);
         let least = (BREATH_GAP * air * (1.0 + 0.6 * heat)).max(rests * breathes);
+        let least = least.max(moved.least[n]);
         let more = (least - mouth[GAP]).max(0.0) * (1.0 - shut);
         mouth[GAP] += more;
         mouth[UPPER] += 0.14 * more;
         mouth[LOWER] += 0.86 * more;
+        mouth[JAW] += 0.55 * more;
+        // A raised upper lip alone opens the mouth on no vowel. The lower lip
+        // leaves the teeth too.
+        let more = (0.5 * moved.least[n] - mouth[LOWER]).max(0.0) * (1.0 - shut);
+        mouth[LOWER] += more;
+        mouth[GAP] += more;
         mouth[JAW] += 0.55 * more;
         // The jaw comes up with the lower lip, so the lip is deepest in the
         // middle of an F or V and not after it.
@@ -1042,7 +1162,9 @@ pub fn perform(line: &Line) -> Take {
         let near: Vec<f32> = (mouth_names.iter().zip(&of_feeling))
             .map(|(name, value)| {
                 if ["lip_pressor", "lip_tightener"].contains(name) {
-                    value * (1.0 - 0.6 * speaks)
+                    // Someone who presses the lips together does so most of all
+                    // while they are shut.
+                    value * (1.0 - 0.6 * speaks * (1.0 - moved.seal[n]))
                 } else if ["jaw_drop", "lower_lip_depressor", "upper_lip_raiser"].contains(name) {
                     value * (1.0 - 0.6 * speaks) * (1.0 - shut)
                 } else {
@@ -1075,48 +1197,53 @@ pub fn perform(line: &Line) -> Take {
         }
         for (name, value) in &now {
             let curve = (take.controls.entry(name.clone())).or_insert_with(|| vec![0.0; count]);
-            curve[n] = (value * 1000.0).round() / 1000.0;
+            curve[n] = *value;
         }
 
         // The head: the script's pose, the phrase's own, the voice's height
         // and loudness, and the stresses.
         let stand = stands.at(t);
-        let height = slowly(|t| line.pitch_at(t), t, 0.22) * speaks;
+        let height = slowly(|t| line.pitch_at(t), t, 0.3) * speaks;
         // In a pause within the line the head sinks a little. Before and after
         // the line the voice does not move it.
         let talks = plateau(t, talk.0, talk.1, 0.5);
-        let loud = (slowly(|t| line.loudness_at(t).max(QUIET_DB), t, 0.2) + 9.0) * talks;
+        let loud = (slowly(|t| line.loudness_at(t).max(QUIET_DB), t, 0.4) + 9.0) * talks;
         let along = acting.along(t);
         let posed = acting.head.at(t);
         let mut head = [
-            stand[0] + SEMITONE_DEG[0] * height * before + 0.35 * wave(1, t) + 0.2 * wave(4, t),
+            stand[0] + SEMITONE_DEG[0] * height * before + 0.7 * wave(1, t) + 0.15 * wave(4, t),
             stand[1]
                 + SEMITONE_DEG[1] * height
                 + DECIBEL_DEG[1] * loud
-                + 0.3 * wave(2, t)
-                + 0.2 * wave(5, t),
+                + 0.6 * wave(2, t)
+                + 0.15 * wave(5, t),
             stand[2]
                 + (SEMITONE_DEG[2] * height + DECIBEL_DEG[2] * loud) * side_of_voice
-                + 0.3 * wave(0, t),
+                + 0.5 * wave(0, t),
         ];
         for (stress, (way, side, roll)) in stresses.iter().zip(&ways) {
-            let by = STRESS_DEG * stress.by;
+            // Only some of the stresses move the head.
+            let share = if stress.main || stress.by > 1.1 {
+                1.0
+            } else {
+                0.35
+            };
+            let by = STRESS_DEG * stress.by.min(1.3) * share;
             let moves = if *way < 0.0 {
                 // A nod: a little up before it, down on the syllable, and back.
-                0.35 * bell(t, stress.at - 0.2, 0.09) - bell(t, stress.at + 0.03, 0.1)
-                    + 0.2 * bell(t, stress.at + 0.32, 0.13)
+                0.3 * bell(t, stress.at - 0.26, 0.13) - bell(t, stress.at + 0.04, 0.15)
             } else {
-                way * bell(t, stress.at + 0.04, 0.14)
+                way * bell(t, stress.at + 0.05, 0.19)
             };
             head[1] += by * moves;
-            head[0] += 0.6 * by * side * bell(t, stress.at + 0.05, 0.16);
-            head[2] += 0.22 * by * (roll - 0.5) * 2.0 * bell(t, stress.at + 0.08, 0.18);
+            head[0] += 0.6 * by * side * bell(t, stress.at + 0.07, 0.22);
+            head[2] += 0.22 * by * (roll - 0.5) * 2.0 * bell(t, stress.at + 0.1, 0.25);
         }
+        let lively = 1.0 + HEAD_LIVELY * (lively - 1.0);
         for (axis, head) in head.iter_mut().enumerate() {
             *head = *head * lively + posed[axis] + if axis < 2 { along[axis] } else { 0.0 };
         }
-        head[1] += BREATH_DEG * lifts + BEAT_DEG * beat[3];
-        head[0] += BEAT_DEG * beat[1];
+        head[1] += BREATH_DEG * lifts;
         if directed(line) {
             let through = ((t - talk.0) / (talk.1 - talk.0).max(0.1)).clamp(0.0, 1.0);
             let shows = smooth((t - talk.0 + 0.4) / 0.4) * (1.0 - smooth((t - talk.1 - 0.1) / 0.9));
@@ -1125,8 +1252,7 @@ pub fn perform(line: &Line) -> Take {
         let shake = acting.shake.at(t)[0];
         let swing = shake.abs() * (t * std::f32::consts::TAU * 1.7).sin();
         head[usize::from(shake < 0.0)] += swing;
-        let short = |value: f32| (value * 100.0).round() / 100.0;
-        take.head.push(head.map(short));
+        take.head.push(head);
         take.gaze.push(acting.look(t).map(short));
         let shut = (lids.iter())
             .filter(|(at, _)| t >= *at)
@@ -1134,6 +1260,23 @@ pub fn perform(line: &Line) -> Take {
         take.lids.push(short(shut.fold(0.0, f32::max)));
         take.seal.push(short(moved.seal[n]));
         take.tuck.push(short(moved.tuck[n]));
+    }
+    for axis in 0..3 {
+        let turns: Vec<f32> = take.head.iter().map(|head| head[axis]).collect();
+        for (head, turn) in take.head.iter_mut().zip(softened(&turns, HEAD_SOFT_S)) {
+            head[axis] = short(turn);
+        }
+    }
+    for (name, curve) in &mut take.controls {
+        let soft = if part(name) == 2 {
+            LIPS_SOFT_S
+        } else {
+            FACE_SOFT_S
+        };
+        *curve = softened(curve, soft)
+            .iter()
+            .map(|value| (value * 1000.0).round() / 1000.0)
+            .collect();
     }
     take.controls
         .retain(|_, curve| curve.iter().any(|value| *value > 0.004));
