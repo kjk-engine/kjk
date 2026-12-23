@@ -124,6 +124,9 @@ pub struct Landed {
     pub msec: u32,
     pub input: TickInput,
     pub stepped: UniverseStepped,
+    /// Where the cells that run are after the tick. The inside of a ship moves
+    /// with the ship.
+    pub frames: BTreeMap<CellId, CellFrame>,
 }
 
 /// What a tick left, for the server.
@@ -424,6 +427,7 @@ impl UniverseHost {
             let Some((tick, msec, input)) = self.queued.pop_front() else {
                 continue;
             };
+            let mut frames = BTreeMap::new();
             if let Some(view) = stepped.view.take() {
                 let step = &stepped.step;
                 let moment = Moment {
@@ -433,13 +437,14 @@ impl UniverseHost {
                     snapshots: &step.snapshots,
                     crossings: &step.crossings,
                 };
-                self.tell(now, server, &input, &moment, *view);
+                frames = self.tell(now, server, &input, &moment, *view);
             }
             landed.push(Landed {
                 tick,
                 msec,
                 input,
                 stepped,
+                frames,
             });
         }
         for (cell, error) in self.stepper.take_errors() {
@@ -453,7 +458,8 @@ impl UniverseHost {
         landed
     }
 
-    /// Passes a step to the server, and does what follows from it.
+    /// Passes a step to the server, and does what follows from it. Returns where
+    /// the cells are.
     fn tell(
         &mut self,
         now: NetTime,
@@ -461,7 +467,7 @@ impl UniverseHost {
         input: &TickInput,
         moment: &Moment<'_>,
         view: UniverseView,
-    ) {
+    ) -> BTreeMap<CellId, CellFrame> {
         self.active = moment.snapshots.keys().copied().collect();
         if let Some(interest) = &view.interest {
             self.need(server, interest);
@@ -484,6 +490,7 @@ impl UniverseHost {
         self.note_leaving(server, view.leaving);
         self.note_break(now, server, view.paused_by);
         self.change_cells(server, moment.tick);
+        view.frames
     }
 
     /// Notes the cells of the players, and describes them to the server.

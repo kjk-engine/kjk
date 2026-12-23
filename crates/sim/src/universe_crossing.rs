@@ -15,22 +15,34 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
 use sim_core::{LocalOwnerKey, Rebase, RigidXform};
+use sim_world::craft::CraftBody;
 use sim_world::saber::Flight;
 
-use crate::math::{Vec3, add, scale};
+use crate::anchor::Moving;
+use crate::math::{add, scale};
 use crate::script::State;
 use crate::script::effects::Applied;
 use crate::snapshot::EntityState;
 use crate::world::Motion;
 
-/// Adds `more`, in metres per second, to the velocity of an entity, and to that
-/// of the saber it threw. Nothing is rounded when `more` is zero.
+/// Adds the velocity of `gained` to that of an entity, and to that of the saber
+/// it threw. A craft also spins faster by the spin of `gained`. Nothing is
+/// rounded when `gained` is zero.
 pub(crate) fn speed_up(
-    state: &mut EntityState,
-    motion: Option<&mut Motion>,
-    more: Vec3,
+    (state, motion, craft): (
+        &mut EntityState,
+        Option<&mut Motion>,
+        Option<&mut CraftBody>,
+    ),
+    gained: Moving,
     now_ms: u64,
 ) {
+    let more = gained.velocity;
+    if let Some(CraftBody { body, .. }) = craft {
+        body.vel = add(body.vel, more);
+        body.spin = add(body.spin, body.rot.inverse().turn_f32(gained.spin));
+        return;
+    }
     if more == [0.0; 3] {
         return;
     }

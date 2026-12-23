@@ -1245,7 +1245,8 @@ pub(super) fn think(
         .collect();
     minds.sort_by_key(|(id, ..)| id.0);
     let stage_plugins = level.0.stage_plugins();
-    let action_mind = stage_plugins.iter().find_map(|plugin| plugin.action_mind());
+    let action_mind =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_mind());
     let mut missiles_ready = false;
     // The grenades the minds queue this step, by thrower and row. `seen`
     // was taken before the step, so a companion that looks later in the

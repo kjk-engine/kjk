@@ -6,7 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::{CellId, OutOfLimits, SimId, SimRng, within};
+use crate::quat::DetQuat;
+use crate::{CellId, CraftPos, OutOfLimits, SimId, SimRng, within};
 
 /// The most cells that a universe can step at once. Each universe has its own
 /// limit up to this one (`UniverseMode::MultiCell`), and saves it.
@@ -29,9 +30,44 @@ pub const MAX_ORIGIN_MM: i64 = 1 << 53;
 /// 127 millimetres are exactly 5 sim units, because an inch is 25.4 mm.
 const MM_PER_5_UNITS: f64 = 127.0;
 
+/// How many micrometres a millimetre has.
+const UM_PER_MM: i128 = 1_000;
+
+/// A place or a distance on three axes, in micrometres. All sums of the frame
+/// layer are done in these whole numbers, so they are exact.
+type Micrometres = [i128; 3];
+
+/// `mm` millimetres and `um` micrometres more on each axis.
+fn micrometres(mm: [i64; 3], um: [u16; 3]) -> Micrometres {
+    std::array::from_fn(|axis| i128::from(mm[axis]) * UM_PER_MM + i128::from(um[axis]))
+}
+
+/// The whole millimetres of `all`, and the micrometres above them. There is no
+/// answer when the millimetres do not fit into an `i64`.
+fn millimetres(all: Micrometres) -> Option<([i64; 3], [u16; 3])> {
+    let mut mm = [0; 3];
+    for (whole, um) in mm.iter_mut().zip(all) {
+        *whole = i64::try_from(um.div_euclid(UM_PER_MM)).ok()?;
+    }
+    Some((mm, all.map(|um| um.rem_euclid(UM_PER_MM) as u16)))
+}
+
+/// `v` turned by `rot`, to the nearest micrometre. No rotation is exact.
+fn turned(rot: DetQuat, v: Micrometres) -> Micrometres {
+    if rot == DetQuat::IDENTITY {
+        return v;
+    }
+    rot.turn(v.map(|um| um as f64)).map(|um| um.round() as i128)
+}
+
 /// Checks the distance on each axis against `most`.
 fn check_mm(what: &'static str, axes: [i64; 3], most: i64) -> Result<(), OutOfLimits> {
     (axes.into_iter()).try_for_each(|mm| within(what, mm, -most..=most).map(drop))
+}
+
+/// Checks that the micrometres on each axis are less than a millimetre.
+fn check_um(what: &'static str, axes: [u16; 3]) -> Result<(), OutOfLimits> {
+    (axes.into_iter()).try_for_each(|um| within(what, um, 0..=999).map(drop))
 }
 
 /// Active universe simulation mode (`UniverseMode::SingleCell` is the default
@@ -154,6 +190,22 @@ impl CellKind {
         }
     }
 
+    /// How things fall in a new cell of this kind.
+    pub const fn gravity(self) -> GravityField {
+        match self {
+            Self::Module | Self::Interior | Self::Transit => GravityField::NORMAL,
+            Self::Space => GravityField::ZeroG,
+        }
+    }
+
+    /// What fills a new cell of this kind.
+    pub const fn medium(self) -> Medium {
+        match self {
+            Self::Module | Self::Interior | Self::Transit => Medium::Air,
+            Self::Space => Medium::Vacuum,
+        }
+    }
+
     /// Whether the cell has walls and floors that stay where they were built,
     /// so that its origin cannot move.
     pub const fn has_static_level(self) -> bool {
@@ -195,6 +247,114 @@ impl TimeRule {
     }
 }
 
+/// Which way things fall in a cell, and how hard. The strengths are in
+/// thousandths of the gravity of the KOTOR games.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GravityField {
+    /// Nothing falls.
+    ZeroG,
+    /// Everything falls down the cell's Z axis.
+    Uniform { thousandths: u16 },
+    /// Everything falls to the cell's origin, as on a planet. `thousandths` is
+    /// the strength at `radius_m` from it.
+    Radial { thousandths: u16, radius_m: u32 },
+    /// Everything falls away from the cell's X axis, as in a wheel that spins.
+    /// `thousandths` is the strength at `radius_m` from the axis.
+    Spin { thousandths: u16, radius_m: u32 },
+}
+
+impl GravityField {
+    /// The gravity of the KOTOR games.
+    pub const NORMAL: Self = Self::Uniform { thousandths: 1_000 };
+
+    /// How things fall at `place`, in metres of the cell. `full` is the gravity
+    /// of the KOTOR games in metres per second squared.
+    pub fn pull(self, place: [f64; 3], full: f32) -> [f32; 3] {
+        let strong = |thousandths: u16| f64::from(full) * f64::from(thousandths) / 1_000.0;
+        let pull = match self {
+            Self::ZeroG => return [0.0; 3],
+            Self::Uniform { thousandths } => [0.0, 0.0, -strong(thousandths)],
+            Self::Radial {
+                thousandths,
+                radius_m,
+            } => {
+                let radius = f64::from(radius_m.max(1));
+                let far = place.iter().map(|part| part * part).sum::<f64>().sqrt();
+                // Inside the planet the pull gets weaker towards the middle.
+                let share = if far < radius {
+                    1.0 / radius
+                } else {
+                    radius * radius / (far * far * far)
+                };
+                place.map(|part| -part * share * strong(thousandths))
+            }
+            Self::Spin {
+                thousandths,
+                radius_m,
+            } => {
+                let share = strong(thousandths) / f64::from(radius_m.max(1));
+                [0.0, place[1] * share, place[2] * share]
+            }
+        };
+        pull.map(|part| part as f32)
+    }
+}
+
+impl Default for GravityField {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+/// What fills a cell. A craft can fly through one of them and not through
+/// another. The numbers are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Medium {
+    #[default]
+    Air = 0,
+    Vacuum = 1,
+    Water = 2,
+}
+
+impl Medium {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Air),
+            1 => Some(Self::Vacuum),
+            2 => Some(Self::Water),
+            _ => None,
+        }
+    }
+}
+
+/// How much of the sim runs for a place. The numbers are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Tier {
+    /// Everything runs in every tick, as in every active cell.
+    #[default]
+    Full = 0,
+    /// Ships are rows with a place and a velocity, and move every 8th tick.
+    Coarse = 1,
+    /// Stocks, traffic and fleets change once a second.
+    Abstract = 2,
+    /// Nothing runs.
+    Dormant = 3,
+}
+
+impl Tier {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Full),
+            1 => Some(Self::Coarse),
+            2 => Some(Self::Abstract),
+            3 => Some(Self::Dormant),
+            _ => None,
+        }
+    }
+}
+
 /// Where a cell's own coordinates lie, seen from its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CellFrame {
@@ -202,11 +362,18 @@ pub struct CellFrame {
     pub parent: Option<CellId>,
     pub kind: CellKind,
     /// Where the frame's origin is in the frame of `parent`, or in the
-    /// universe when it has no parent, in millimetres.
+    /// universe when it has no parent, in whole millimetres.
     pub origin_mm: [i64; 3],
-    /// Reserved fixed-point quaternion (`[x, y, z, w]` in Q2.30; identity = `[0, 0, 0, 1 << 30]`).
-    pub rot_reserved: [i32; 4],
+    /// How many micrometres the origin is above `origin_mm` on each axis, from
+    /// 0 to 999. A frame that follows a craft needs them. Without them, who
+    /// walks through the airlock of a ship is moved by more than a millimetre.
+    pub origin_um: [u16; 3],
+    /// It turns a direction of this frame into one of the parent's.
+    pub rot: DetQuat,
     pub motion: FrameMotion,
+    pub gravity: GravityField,
+    pub medium: Medium,
+    pub tier: Tier,
     pub time: TimeRule,
     /// How often the origin was moved (`Universe::rebase_frame`).
     pub rebase_count: u32,
@@ -228,8 +395,12 @@ impl CellFrame {
             parent: None,
             kind: CellKind::Module,
             origin_mm,
-            rot_reserved: [0, 0, 0, 1 << 30],
+            origin_um: [0; 3],
+            rot: DetQuat::IDENTITY,
             motion: FrameMotion::Fixed,
+            gravity: CellKind::Module.gravity(),
+            medium: CellKind::Module.medium(),
+            tier: Tier::Full,
             time: CellKind::Module.time_rule(),
             rebase_count: 0,
             moved_steps: [0; 3],
@@ -245,43 +416,91 @@ impl CellFrame {
         )
     }
 
-    /// This frame as one of another kind, with the time rule of that kind.
+    /// This frame as one of another kind, with the time rule, the gravity and
+    /// the medium of that kind.
     #[must_use]
     pub const fn of_kind(mut self, kind: CellKind) -> Self {
         self.kind = kind;
         self.time = kind.time_rule();
+        self.gravity = kind.gravity();
+        self.medium = kind.medium();
         self
     }
 
-    /// The frame itself, if its origin is within [`MAX_ORIGIN_MM`].
+    /// The frame itself, if its origin is within [`MAX_ORIGIN_MM`] and has less
+    /// than a millimetre in `origin_um`.
     pub fn checked(self) -> Result<Self, OutOfLimits> {
         check_mm("the origin of a cell in mm", self.origin_mm, MAX_ORIGIN_MM)?;
+        check_um("the micrometres of the origin of a cell", self.origin_um)?;
         Ok(self)
     }
 
-    /// Moves the origin by `steps` steps of `FRAME_STEP_MM` and returns the way
-    /// from the old frame to the new one. The frame does not change when one of
-    /// its numbers would no longer be within its limits.
+    /// This frame with its origin at the craft position `at` in the frame of its
+    /// parent, turned by `rot`. There is none when that is too far away.
+    pub fn at_craft(mut self, at: CraftPos, rot: DetQuat) -> Option<Self> {
+        self.put_origin(at.micrometres())?;
+        self.rot = rot;
+        Some(self)
+    }
+
+    /// Puts the origin at `at`, in micrometres of the parent's frame. The frame
+    /// does not change when that is too far away.
+    fn put_origin(&mut self, at: Micrometres) -> Option<()> {
+        let (origin_mm, origin_um) = millimetres(at)?;
+        let there = Self {
+            origin_mm,
+            origin_um,
+            ..*self
+        };
+        *self = there.checked().ok()?;
+        Some(())
+    }
+
+    /// Moves the origin by `steps` steps of `FRAME_STEP_MM` along the frame's
+    /// own axes and returns the way from the old frame to the new one. The frame
+    /// does not change when one of its numbers would no longer be within its
+    /// limits.
     pub fn move_origin(&mut self, steps: [i32; 3]) -> Option<RigidXform> {
         let then = self.moved_steps;
         let mut moved = *self;
-        for (axis, step) in steps.into_iter().enumerate() {
-            let mm = i64::from(step) * FRAME_STEP_MM;
-            moved.origin_mm[axis] = moved.origin_mm[axis].checked_add(mm)?;
-            moved.moved_steps[axis] = moved.moved_steps[axis].checked_add(step)?;
+        for (all, step) in moved.moved_steps.iter_mut().zip(steps) {
+            *all = all.checked_add(step)?;
         }
+        let by = micrometres(steps.map(|step| i64::from(step) * FRAME_STEP_MM), [0; 3]);
+        moved.shift_origin(moved.rot, by)?;
         moved.rebase_count = moved.rebase_count.wrapping_add(1);
-        *self = moved.checked().ok()?;
+        *self = moved;
         Some(self.since(then))
+    }
+
+    /// Moves the origin by `by`, which is measured along axes that `rot` turns
+    /// into the parent's.
+    fn shift_origin(&mut self, rot: DetQuat, by: Micrometres) -> Option<()> {
+        let (at, by) = (micrometres(self.origin_mm, self.origin_um), turned(rot, by));
+        self.put_origin(std::array::from_fn(|axis| at[axis] + by[axis]))
+    }
+
+    /// Keeps this frame where it is when the origin of its parent moves along
+    /// `way`. It does not change when that is too far away.
+    pub fn follow_parent(&mut self, way: RigidXform) -> Option<()> {
+        self.shift_origin(DetQuat::IDENTITY, way.delta())
     }
 
     /// The way from this frame as it was when `moved_steps` was `then` to the
     /// frame as it is now.
     pub fn since(&self, then: [i32; 3]) -> RigidXform {
+        RigidXform::by_mm(std::array::from_fn(|axis| {
+            (i64::from(then[axis]) - i64::from(self.moved_steps[axis])) * FRAME_STEP_MM
+        }))
+    }
+
+    /// The way from this frame to its parent's.
+    pub fn way_to_parent(&self) -> RigidXform {
         RigidXform {
-            delta_mm: std::array::from_fn(|axis| {
-                (i64::from(then[axis]) - i64::from(self.moved_steps[axis])) * FRAME_STEP_MM
-            }),
+            delta_mm: self.origin_mm,
+            delta_um: self.origin_um,
+            from: self.rot,
+            to: DetQuat::IDENTITY,
         }
     }
 }
@@ -289,72 +508,154 @@ impl CellFrame {
 /// The way from the frame of one cell to that of another. It is the only place
 /// where millimetres become sim units.
 ///
+/// `from` turns a direction of the source frame and `to` one of the target frame
+/// into the axes that `delta_mm` is measured on. Those belong to a frame that
+/// both are in. So the way back has the same numbers, and nothing is rounded
+/// when a way is turned round.
+///
 /// The sim keeps places as `f32`, so a place that goes to another frame and
 /// back is rounded twice. It then differs by less than 0.05 mm while it is
 /// within 1,664 m (65,536 units) of both origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RigidXform {
-    /// The origin of the source frame, seen from the target frame.
+    /// The origin of the source frame, seen from that of the target frame, in
+    /// whole millimetres.
     pub delta_mm: [i64; 3],
+    /// How many micrometres it is above `delta_mm` on each axis, from 0 to 999.
+    pub delta_um: [u16; 3],
+    pub from: DetQuat,
+    pub to: DetQuat,
 }
 
 impl RigidXform {
-    pub const IDENTITY: Self = Self { delta_mm: [0; 3] };
+    pub const IDENTITY: Self = Self::by_mm([0; 3]);
 
-    /// The way of a point that was at `from` and is at `to`, in millimetres.
-    /// There is none when the points are too far apart for an `i64`.
-    pub fn between(from: [i64; 3], to: [i64; 3]) -> Option<Self> {
-        let mut delta_mm = [0; 3];
-        for (axis, delta) in delta_mm.iter_mut().enumerate() {
-            *delta = to[axis].checked_sub(from[axis])?;
+    /// A way that moves everything by `delta_mm` and turns nothing.
+    pub const fn by_mm(delta_mm: [i64; 3]) -> Self {
+        Self {
+            delta_mm,
+            delta_um: [0; 3],
+            from: DetQuat::IDENTITY,
+            to: DetQuat::IDENTITY,
         }
-        Some(Self { delta_mm })
+    }
+
+    fn of(delta: Micrometres, from: DetQuat, to: DetQuat) -> Option<Self> {
+        let (delta_mm, delta_um) = millimetres(delta)?;
+        Some(Self {
+            delta_mm,
+            delta_um,
+            from,
+            to,
+        })
+    }
+
+    fn delta(self) -> Micrometres {
+        micrometres(self.delta_mm, self.delta_um)
     }
 
     /// The way back.
     #[must_use]
-    pub const fn inverse(self) -> Self {
-        let [x, y, z] = self.delta_mm;
-        Self {
-            delta_mm: [-x, -y, -z],
-        }
+    pub fn inverse(self) -> Self {
+        // A number that has a way back does not leave the `i64`. The origins of
+        // frames and the ways of portals are far within it.
+        Self::of(self.delta().map(|um| -um), self.to, self.from).unwrap_or(Self::IDENTITY)
     }
 
-    /// This way, and then the way `next`.
-    #[must_use]
-    pub fn then(self, next: Self) -> Self {
-        Self {
-            delta_mm: std::array::from_fn(|axis| self.delta_mm[axis] + next.delta_mm[axis]),
-        }
+    /// This way, and then the way `next`. There is none when it is too long for
+    /// an `i64` in millimetres.
+    pub fn then(self, next: Self) -> Option<Self> {
+        // From the axes that this way is measured on to those of the next.
+        let turn = match next.from == self.to {
+            true => DetQuat::IDENTITY,
+            false => next.from.after(self.to.inverse()),
+        };
+        let (first, more) = (turned(turn, self.delta()), next.delta());
+        let sum = std::array::from_fn(|axis| first[axis] + more[axis]);
+        Self::of(sum, turn.after(self.from), next.to)
     }
 
-    /// This way, and then the way `next`, when each number has a way back too.
-    pub fn checked_then(self, next: Self) -> Option<Self> {
-        let mut delta_mm = self.delta_mm;
-        for (delta, more) in delta_mm.iter_mut().zip(next.delta_mm) {
-            *delta = (delta.checked_add(more)).filter(|sum| sum.checked_neg().is_some())?;
+    /// The rotation from the axes of the source frame to those of the target
+    /// frame.
+    pub fn rotation(self) -> DetQuat {
+        if self.from == self.to {
+            return DetQuat::IDENTITY;
         }
-        Some(Self { delta_mm })
+        self.to.inverse().after(self.from)
     }
 
-    /// The step from the source frame to the target frame in sim units.
+    /// Whether the two frames have different axes, so that directions change
+    /// between them.
+    pub fn turns(self) -> bool {
+        self.from != self.to
+    }
+
+    /// The step from the source frame to the target frame in sim units, on the
+    /// axes that `delta_mm` is measured on.
     pub fn delta_units(self) -> [f64; 3] {
-        self.delta_mm.map(|mm| mm as f64 * 5.0 / MM_PER_5_UNITS)
+        self.delta_in_mm().map(|mm| mm * 5.0 / MM_PER_5_UNITS)
+    }
+
+    fn delta_in_mm(self) -> [f64; 3] {
+        std::array::from_fn(|axis| {
+            self.delta_mm[axis] as f64 + f64::from(self.delta_um[axis]) / 1_000.0
+        })
     }
 
     /// A point in sim units.
     pub fn apply_units(self, at: [f32; 3]) -> [f32; 3] {
-        Self::moved(at, self.delta_units())
+        self.moved(at, self.delta_units())
     }
 
-    /// A height in sim units (`MotionState::takeoff_z`).
-    pub fn apply_z_units(self, z: f32) -> f32 {
-        self.apply_units([0.0, 0.0, z])[2]
+    /// A height in sim units above the point `at` (`MotionState::takeoff_z`).
+    /// `at` is where the point was in the source frame. Its own height does not
+    /// count.
+    pub fn apply_z_units(self, at: [f32; 3], z: f32) -> f32 {
+        self.apply_units([at[0], at[1], z])[2]
     }
 
     /// A point in metres.
     pub fn apply_metres(self, at: [f32; 3]) -> [f32; 3] {
-        Self::moved(at, self.delta_mm.map(|mm| mm as f64 / 1000.0))
+        self.moved(at, self.delta_in_mm().map(|mm| mm / 1000.0))
+    }
+
+    /// The place of a craft. There is none when it would be out of the reach of
+    /// a cell. A way that turns nothing and moves by whole steps of a frame's
+    /// origin is exact.
+    pub fn apply_craft(self, at: CraftPos) -> Option<CraftPos> {
+        if self.from == DetQuat::IDENTITY && self.to == DetQuat::IDENTITY {
+            return at.moved_um(self.delta());
+        }
+        let (at, by) = (self.from.turn(at.metres()), self.delta_in_mm());
+        let there = std::array::from_fn(|axis| at[axis] + by[axis] / 1_000.0);
+        CraftPos::from_metres(self.to.inverse().turn(there))
+    }
+
+    /// A direction, a velocity or the way between two points. It has the same
+    /// length and the same bits when the frames have the same axes.
+    pub fn turn(self, direction: [f32; 3]) -> [f32; 3] {
+        self.rotation().turn_f32(direction)
+    }
+
+    /// The smallest box around `corners`, which are the lowest and the highest
+    /// corner of a box in sim units.
+    pub fn enclose_units(self, corners: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
+        if !self.turns() {
+            return corners.map(|corner| self.apply_units(corner));
+        }
+        let all = (0..8usize).map(|corner| {
+            self.apply_units(std::array::from_fn(|axis| {
+                corners[corner >> axis & 1][axis]
+            }))
+        });
+        all.map(|at| [at; 2])
+            .reduce(|[low, high], [at, _]| {
+                [
+                    std::array::from_fn(|axis| crate::math::fmin(low[axis], at[axis])),
+                    std::array::from_fn(|axis| crate::math::fmax(high[axis], at[axis])),
+                ]
+            })
+            .unwrap_or(corners)
     }
 
     /// Moves a place that is kept in sim units.
@@ -367,8 +668,15 @@ impl RigidXform {
         *at = self.apply_metres(*at);
     }
 
-    fn moved(at: [f32; 3], by: [f64; 3]) -> [f32; 3] {
-        std::array::from_fn(|axis| (f64::from(at[axis]) + by[axis]) as f32)
+    /// Turns a direction or a velocity that is kept.
+    pub fn turn_kept(self, direction: &mut [f32; 3]) {
+        *direction = self.turn(*direction);
+    }
+
+    fn moved(self, at: [f32; 3], by: [f64; 3]) -> [f32; 3] {
+        let at = self.from.turn(at.map(f64::from));
+        let there = std::array::from_fn(|axis| at[axis] + by[axis]);
+        self.to.inverse().turn(there).map(|part| part as f32)
     }
 }
 
@@ -378,7 +686,8 @@ impl RigidXform {
 /// listed in `data/rules/not-places.txt` with the reason why it does not.
 pub trait Rebase {
     /// Moves every place in this value along `way`, which leads to the frame
-    /// that it belongs to from now on. Directions, speeds and distances stay.
+    /// that it belongs to from now on. Directions and velocities turn with the
+    /// axes of the two frames ([`RigidXform::turn`]). Distances stay.
     fn rebase(&mut self, way: RigidXform);
 }
 
@@ -424,7 +733,7 @@ impl FramePos {
     pub fn seen_from(self, frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<[f32; 3]> {
         let way = (frames.get(&self.cell)?)
             .since(self.moved_steps)
-            .then(frame_xform(frames, self.cell, cell)?);
+            .then(frame_xform(frames, self.cell, cell)?)?;
         Some(way.apply_metres(self.at))
     }
 }
@@ -438,24 +747,32 @@ pub fn frame_and_parents(
     std::iter::successors(frames.get(&cell), |frame| frames.get(&frame.parent?)).take(16)
 }
 
-/// Where the origin of `cell` is in the universe, in millimetres. There is no
-/// answer for an unknown cell or for one with 16 parents above it or more, as
-/// in a circle.
-pub fn world_origin_mm(frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<[i64; 3]> {
-    let mut origin = [0i64; 3];
-    for frame in frame_and_parents(frames, cell) {
-        for (sum, mm) in origin.iter_mut().zip(frame.origin_mm) {
-            *sum = sum.checked_add(mm)?;
-        }
-        if frame.parent.is_none() {
-            return Some(origin);
-        }
-    }
-    None
+/// Whether a frame without a parent is above `cell`, or `cell` has none itself.
+/// This is not so for an unknown cell or for one with 16 parents above it or
+/// more, as in a circle.
+fn has_root(frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> bool {
+    frame_and_parents(frames, cell).any(|frame| frame.parent.is_none())
+}
+
+/// The way from the frame of `cell` to that of `top`, which is one of its
+/// parents, or to the universe.
+fn way_up(
+    frames: &BTreeMap<CellId, CellFrame>,
+    cell: CellId,
+    top: Option<CellId>,
+) -> Option<RigidXform> {
+    (frame_and_parents(frames, cell).take_while(|frame| Some(frame.id) != top))
+        .try_fold(RigidXform::IDENTITY, |way, frame| {
+            way.then(frame.way_to_parent())
+        })
 }
 
 /// The way from the frame of `src` to that of `dst`. The sim and the client's
 /// picture both call it, so they cannot disagree.
+///
+/// It leads over the nearest frame that both are in. The inside of a ship and
+/// the ship's hull are thus compared where the ship is, and not at the far end
+/// of the universe, where a rotation would be rounded much more.
 pub fn frame_xform(
     frames: &BTreeMap<CellId, CellFrame>,
     src: CellId,
@@ -464,7 +781,10 @@ pub fn frame_xform(
     if src == dst {
         return Some(RigidXform::IDENTITY);
     }
-    RigidXform::between(world_origin_mm(frames, dst)?, world_origin_mm(frames, src)?)
+    (has_root(frames, src) && has_root(frames, dst)).then_some(())?;
+    let shared = (frame_and_parents(frames, src).map(|frame| frame.id))
+        .find(|id| frame_and_parents(frames, dst).any(|frame| frame.id == *id));
+    way_up(frames, src, shared)?.then(way_up(frames, dst, shared)?.inverse())
 }
 
 /// Bidirectional seam portal connecting two active cells (`PR 4.1a` + `B5`).
@@ -500,14 +820,21 @@ impl PortalSpec {
     }
 }
 
-/// A portal in a universe. Its boxes stay as they were given. How far each has
-/// moved since stands beside them in whole millimetres, so a box that moves
-/// often is never rounded more than once.
+/// A portal in a universe. Its boxes stay as they were given. Where each is now
+/// stands beside them, so a box that moves often is never rounded more than
+/// once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Portal {
     pub spec: PortalSpec,
-    /// How far the box in `cell_a` and the one in `cell_b` have moved.
-    pub moved: [RigidXform; 2],
+    /// The way of the box in `cell_a` and of the one in `cell_b` to where they
+    /// rest. A box in the hull of a ship rests in the frame of the ship's
+    /// inside, and any other in the frame of its cell as it was at first. These
+    /// ways do not change while the ship flies and turns, so they are saved, and
+    /// a host tells them to its clients.
+    pub rest: [RigidXform; 2],
+    /// The way of the two boxes to where they are now in their cells. It follows
+    /// from `rest` and the frames ([`Portal::ride`]).
+    moved: [RigidXform; 2],
 }
 
 /// The box of a [`Portal`] in one of its two cells.
@@ -523,6 +850,7 @@ impl Portal {
     pub const fn new(spec: PortalSpec) -> Self {
         Self {
             spec,
+            rest: [RigidXform::IDENTITY; 2],
             moved: [RigidXform::IDENTITY; 2],
         }
     }
@@ -549,11 +877,12 @@ impl Portal {
         for units in boxes.into_iter().flatten().map(f64::from) {
             within("a number of a portal in sim units", units, -most..=most)?;
         }
-        for moved in self.moved {
+        for way in self.rest {
             // From one end to the other, and as far again when the origin of
             // the cell itself was moved.
             let most = 4 * MAX_ORIGIN_MM;
-            check_mm("the way of a portal in mm", moved.delta_mm, most)?;
+            check_mm("the way of a portal in mm", way.delta_mm, most)?;
+            check_um("the micrometres of the way of a portal", way.delta_um)?;
         }
         Ok(self)
     }
@@ -600,52 +929,69 @@ impl Portal {
         Some(self.side(cell)?.other)
     }
 
-    /// Moves the portal's box in `cell` along `way`. It is in the cell `to`
-    /// from now on, which is another one when the ship with this portal in its
-    /// hull has flown there.
-    pub fn move_box(&mut self, cell: CellId, to: CellId, way: RigidXform) {
-        for (side, moved) in [&mut self.spec.cell_a, &mut self.spec.cell_b]
-            .into_iter()
-            .zip(&mut self.moved)
-        {
+    /// The portal's box in `cell` is in the cell `to` from now on, because the
+    /// ship with this portal in its hull has flown there.
+    pub fn go_along(&mut self, cell: CellId, to: CellId) {
+        for side in [&mut self.spec.cell_a, &mut self.spec.cell_b] {
             if *side == cell {
                 *side = to;
-                *moved = moved.then(way);
             }
         }
     }
 
-    /// The portal as a host tells it to a client. How far each box moved with a
-    /// frame is left out, because the client knows the frames. So the answer
-    /// stays the same while a ship flies with the portal in its hull and while
-    /// the origin of a cell moves.
+    /// Puts the two boxes where they belong in `frames`: a box in the hull of a
+    /// ship at the ship, and any other where it was in the universe. Without an
+    /// answer nothing changes. That is so when a number does not fit.
+    pub fn ride(&mut self, frames: &BTreeMap<CellId, CellFrame>) -> Option<()> {
+        let [a, b] = self.sides().map(|side| ridden(frames, side));
+        let [rest_a, rest_b] = self.rest;
+        self.moved = [rest_a.then(a)?, rest_b.then(b)?];
+        Some(())
+    }
+
+    /// Lets the two boxes stay where they are now, and works out anew where they
+    /// rest in `frames`. This is for a portal that was just added, for a ship
+    /// that begins to move and for one that nothing moves any longer.
+    pub fn settle(&mut self, frames: &BTreeMap<CellId, CellFrame>) -> Option<()> {
+        let [a, b] = self.sides().map(|side| ridden(frames, side).inverse());
+        let [now_a, now_b] = self.moved;
+        self.rest = [now_a.then(a)?, now_b.then(b)?];
+        self.ride(frames)
+    }
+
+    /// The portal as a host tells it to a client. It does not say where the
+    /// boxes are now, because the client knows the frames. So the answer stays
+    /// the same while a ship flies with the portal in its hull and while the
+    /// origin of a cell moves. There is no answer when one of its two cells is
+    /// unknown.
     pub fn at_rest(&self, frames: &BTreeMap<CellId, CellFrame>) -> Option<Self> {
-        self.with_moved(|moved, side| {
-            RigidXform::between(ridden(frames, side).delta_mm, moved.delta_mm)
+        self.is_known(frames).then(|| Self {
+            spec: self.spec.clone(),
+            rest: self.rest,
+            moved: [RigidXform::IDENTITY; 2],
         })
+    }
+
+    fn is_known(&self, frames: &BTreeMap<CellId, CellFrame>) -> bool {
+        [self.spec.cell_a, self.spec.cell_b]
+            .iter()
+            .all(|cell| frames.contains_key(cell))
     }
 
     /// The portal that a host told with [`Portal::at_rest`], where it is in
     /// `frames`. There is no answer when one of its two cells is unknown, or
     /// when a number does not fit.
     pub fn placed(&self, frames: &BTreeMap<CellId, CellFrame>) -> Option<Self> {
-        let known = [self.spec.cell_a, self.spec.cell_b].map(|cell| frames.contains_key(&cell));
-        (known == [true; 2]).then_some(())?;
-        self.with_moved(|moved, side| moved.checked_then(ridden(frames, side)))
+        self.is_known(frames).then_some(())?;
+        let mut placed = self.clone();
+        placed.ride(frames)?;
+        Some(placed)
     }
 
-    /// This portal with other ways of its two boxes. `way` is asked with the way
-    /// of a box, the cell that the box is in and the cell on the other side.
-    fn with_moved(
-        &self,
-        way: impl Fn(RigidXform, [CellId; 2]) -> Option<RigidXform>,
-    ) -> Option<Self> {
+    /// For each box the cell that it is in and the cell on the other side.
+    const fn sides(&self) -> [[CellId; 2]; 2] {
         let PortalSpec { cell_a, cell_b, .. } = self.spec;
-        let [a, b] = self.moved;
-        Some(Self {
-            spec: self.spec.clone(),
-            moved: [way(a, [cell_a, cell_b])?, way(b, [cell_b, cell_a])?],
-        })
+        [[cell_a, cell_b], [cell_b, cell_a]]
     }
 
     /// How far `at` in `cell` is from the portal's box there, in sim units. It
@@ -689,7 +1035,8 @@ impl Portal {
     }
 
     /// The axis on which someone who comes from `cell` goes through the portal,
-    /// and whether the numbers on it grow on the way. The way goes from the box
+    /// and whether the numbers on it grow on the way. It is an axis of the
+    /// portal's box in `cell`, as the box was given. The way goes from the box
     /// in the other cell to the one in `cell`, on the axis on which the two
     /// overlap least. None when they are at the same place on it.
     pub fn way_through(
@@ -697,11 +1044,13 @@ impl Portal {
         frames: &BTreeMap<CellId, CellFrame>,
         cell: CellId,
     ) -> Option<(usize, bool)> {
-        let ends = |side: PortalSide| [side.min, side.max].map(|end| side.moved.apply_units(end));
         let side = self.side(cell)?;
-        let way = frame_xform(frames, side.other, cell)?;
-        let entry = ends(self.side(side.other)?).map(|end| way.apply_units(end));
-        let exit = ends(side);
+        let from = self.side(side.other)?;
+        let way = (from.moved)
+            .then(frame_xform(frames, side.other, cell)?)?
+            .then(side.moved.inverse())?;
+        let entry = way.enclose_units([from.min, from.max]);
+        let exit = [side.min, side.max];
         // How far the boxes are apart on each axis, and how far the exit's
         // middle is ahead of the entry's.
         let gap = |axis: usize| {
@@ -753,18 +1102,16 @@ impl Portal {
     }
 }
 
-/// How far the box of a portal has moved with the frames. The box is in `cell`,
-/// and the portal leads to `other`. When `other` is the inside of a ship that is
-/// in `cell`, the box moves with the ship. Otherwise it moves with the origin of
-/// `cell`.
+/// The way of a portal's box from where it rests to its place in `cell`. The
+/// portal leads to `other`. When `other` is the inside of a ship that is in
+/// `cell`, the box moves and turns with the ship. Otherwise it moves with the
+/// origin of `cell`.
 fn ridden(frames: &BTreeMap<CellId, CellFrame>, [cell, other]: [CellId; 2]) -> RigidXform {
     let aboard = frames.get(&other).filter(|frame| {
         frame.parent == Some(cell) && matches!(frame.motion, FrameMotion::Anchored { .. })
     });
     match (aboard, frames.get(&cell)) {
-        (Some(ship), _) => RigidXform {
-            delta_mm: ship.origin_mm,
-        },
+        (Some(ship), _) => ship.way_to_parent(),
         (None, Some(frame)) => frame.since([0; 3]),
         (None, None) => RigidXform::IDENTITY,
     }

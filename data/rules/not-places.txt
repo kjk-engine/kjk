@@ -17,21 +17,6 @@ crates/sim_world/src/object.rs ObjectData  # facts from a template, in the numbe
 crates/sim_world/src/motion.rs MotionState.maxs_z  # a body's height
 crates/sim_world/src/skeleton/data.rs SkeletonData  # a shape
 
-# Speeds and directions.
-crates/sim/src/remote.rs Remote.velocity  # a speed
-crates/sim/src/snapshot.rs EntityState.velocity  # a speed
-crates/sim/src/world.rs Motion.velocity  # a speed
-crates/sim_world/src/combat/hits.rs Hit.direction  # a direction
-crates/sim_world/src/combat/idle.rs Rest  # a direction to look in
-crates/sim_world/src/combat/missiles.rs Missile.velocity  # a speed
-crates/sim_world/src/motion.rs MotionState.velocity  # a speed
-crates/sim_world/src/motion.rs MotionState.view  # angles
-crates/sim_world/src/saber/blades.rs Trail.direction  # a direction
-crates/sim_world/src/saber/grace.rs Held.direction  # a direction
-crates/sim_world/src/saber/sweep.rs Contact.direction  # a direction
-crates/sim_world/src/saber/throw.rs Thrown.velocity  # a speed
-crates/sim_world/src/skeleton/mod.rs Blade.direction  # a direction
-
 # What `SimWorld::rebase` moves in the snapshot, from which the cell is then made again.
 crates/sim/src/world.rs Holding.0  # moved as `Snapshot::goods`
 crates/sim/src/world.rs Leaving.0  # moved as `Snapshot::departing`
@@ -40,6 +25,7 @@ crates/sim/src/world/ground_nav.rs ActiveLinkCrossings.0  # moved as `Snapshot::
 crates/sim/src/world/remote.rs Remotes.0  # moved as `Snapshot::remotes`
 crates/sim_world/src/combat/fighter.rs Fighting.0  # moved as `EntityState::fighter`
 crates/sim_world/src/combat/missiles.rs Bolt.0  # moved as `EntityState::missile`
+crates/sim_world/src/craft.rs CraftShots.0  # moved as `Snapshot::shots`
 crates/sim_world/src/ground_nav.rs ModNavGoals.0  # moved as `Snapshot::mod_nav_goals`
 crates/sim_world/src/motion.rs Player.0  # moved as `EntityState::player`
 
@@ -59,7 +45,7 @@ crates/sim/src/script/state.rs CampaignScriptState.places  # each names its cell
 crates/sim/src/script/state.rs Left  # an area that the party left, in the numbers of its own cell
 crates/sim/src/script/state.rs State.places  # the campaign's
 crates/sim/src/snapshot.rs Stashed  # an area that the party left, in the numbers of its own cell
-crates/sim_core/src/universe.rs PortalSpec  # `Portal::move_box` keeps how far its boxes moved
+crates/sim_core/src/universe.rs PortalSpec  # `Portal::ride` works out where its boxes are now
 
 # What is worked out again in every tick.
 crates/sim/src/script/mod.rs Change  # carried out in the tick in which a script asked for it

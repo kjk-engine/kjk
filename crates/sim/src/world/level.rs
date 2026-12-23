@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_core::{CellFrame, CellId, CellKind};
+
 use super::*;
 
 /// What the sim reads but never changes: the level's collision, the
@@ -53,7 +55,19 @@ pub struct Level {
     /// Explicit stage plugins for worlds built in this level
     /// (`with_stage_plugins`). When `None`, the world uses the process default
     /// set by `set_default_stage_plugins`.
-    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
+    /// The vehicles, their parts and the ways that they move
+    /// (`with_vehicles`). It is not in the digest of the level, for the same
+    /// reason as `mods`.
+    pub(super) vehicles: Arc<vehicle_api::VehicleCatalog>,
+    /// The star systems (`with_universe`). They are not in the digest of the
+    /// level, for the same reason as `mods`.
+    pub(super) universe: Arc<space_api::UniverseCatalog>,
+    /// The crafts that a new world in this level starts with (`with_crafts`).
+    pub(super) crafts: Arc<[LevelCraft]>,
+    /// What kind of cell the level makes: an area to walk in, or a piece of
+    /// space (`with_kind`). It says how things fall and whether there is air.
+    pub(super) kind: CellKind,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
@@ -184,10 +198,81 @@ impl Level {
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
+            vehicles: Arc::default(),
+            universe: Arc::default(),
+            crafts: Arc::new([]),
+            kind: CellKind::Module,
             skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// This level with the vehicles in `vehicles`. A level has none otherwise.
+    pub fn with_vehicles(self, vehicles: Arc<vehicle_api::VehicleCatalog>) -> Level {
+        Level { vehicles, ..self }
+    }
+
+    /// This level with the star systems in `universe`. A level has none
+    /// otherwise.
+    pub fn with_universe(self, universe: Arc<space_api::UniverseCatalog>) -> Level {
+        Level { universe, ..self }
+    }
+
+    /// The star systems that worlds built in this level know.
+    pub fn universe(&self) -> &Arc<space_api::UniverseCatalog> {
+        &self.universe
+    }
+
+    /// This level with `crafts` in it when a new world begins there. A level has
+    /// none otherwise.
+    pub fn with_crafts(self, crafts: Vec<LevelCraft>) -> Level {
+        let crafts = crafts.into();
+        Level { crafts, ..self }
+    }
+
+    /// The crafts that a new world in this level starts with.
+    pub fn crafts(&self) -> &[LevelCraft] {
+        &self.crafts
+    }
+
+    /// This level as a cell of the kind `kind`. A level is the area of a module
+    /// otherwise.
+    pub fn with_kind(self, kind: CellKind) -> Level {
+        Level { kind, ..self }
+    }
+
+    /// What kind of cell the level makes.
+    pub fn kind(&self) -> CellKind {
+        self.kind
+    }
+
+    /// The frame of the cell `id` that has this level, at the origin of the
+    /// universe.
+    pub fn frame(&self, id: CellId) -> CellFrame {
+        CellFrame::root(id).of_kind(self.kind)
+    }
+
+    /// The vehicles that worlds built in this level know.
+    pub fn vehicles(&self) -> &Arc<vehicle_api::VehicleCatalog> {
+        &self.vehicles
+    }
+
+    /// Whether the character `who` steers a vehicle in `snapshot`. A passenger
+    /// does not, and neither does a copilot beside a pilot.
+    pub fn steers(&self, snapshot: &crate::Snapshot, who: SimId) -> bool {
+        let craft = |id: SimId| {
+            let at = snapshot.crafts.binary_search_by_key(&id, |(id, _)| *id);
+            at.ok().map(|at| &snapshot.crafts[at].1)
+        };
+        let steered = craft(who)
+            .and_then(|rider| craft(rider.attached?.parent))
+            .and_then(|vehicle| {
+                let def = self.vehicles.vehicle(vehicle.body?.class)?;
+                let seats = vehicle.seats.as_ref()?;
+                seats.0.get(def.steering(seats)?)?.occupant
+            });
+        steered == Some(who)
     }
 
     /// This level with the mods of the profile it was built with. Every
@@ -247,7 +332,7 @@ impl Level {
     /// default plugins. Passing an empty slice disables all stage plugins.
     pub fn with_stage_plugins(
         self,
-        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
     ) -> Level {
         Level {
             stage_plugins: Some(stage_plugins.into()),
@@ -256,13 +341,13 @@ impl Level {
     }
 
     /// Explicit stage plugins attached to this level, if any.
-    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::SimPlugin>]>> {
         self.stage_plugins.as_ref()
     }
 
     /// Effective stage plugins for worlds built in this level: the explicit
     /// list when set, otherwise the process default plugins.
-    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::SimPlugin>]> {
         match &self.stage_plugins {
             Some(plugins) => Arc::clone(plugins),
             None => default_stage_plugins(),
@@ -796,6 +881,16 @@ impl Level {
         }
         if self.skip_creatures {
             hasher.update(b"no creatures");
+        }
+        if self.kind != CellKind::Module {
+            hasher.update(b"kind");
+            hasher.update(&[self.kind as u8]);
+        }
+        if !self.crafts.is_empty() {
+            hasher.update(b"crafts");
+            for craft in &*self.crafts {
+                craft.digest(&mut hasher);
+            }
         }
         *hasher.finalize().as_bytes()
     }

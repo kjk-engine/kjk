@@ -99,6 +99,10 @@ pub struct Margins {
     pub slack_jitter: bool,
     /// The most frames the loss margin adds to the target slack.
     pub loss_frames: i64,
+    /// The same for a player who steers a vehicle. A vehicle is fast, so one
+    /// command that comes too late moves it by metres. A character on foot keeps
+    /// the smaller number, because a longer lead makes it aim at older places.
+    pub driver_loss_frames: i64,
     /// The remote delay covers this percentile of the delay spread, plus
     /// `delay_extra_us`.
     pub delay_percentile: u8,
@@ -116,6 +120,7 @@ impl Margins {
         slack_extra_16ths: 8,
         slack_jitter: true,
         loss_frames: 3,
+        driver_loss_frames: 6,
         delay_percentile: 95,
         delay_extra_us: 4_000,
         starve_max: 8,
@@ -286,6 +291,7 @@ pub struct Clocks {
     /// Jumps taken.
     pub jumps: u64,
     pub margins: Margins,
+    drives: bool,
 }
 
 impl Clocks {
@@ -309,6 +315,7 @@ impl Clocks {
             remote_ppm: 0,
             jumps: 0,
             margins,
+            drives: false,
         }
     }
 
@@ -346,15 +353,29 @@ impl Clocks {
             + self.margin * self.frame_us
     }
 
+    /// Says whether the player steers a vehicle now, which allows a larger
+    /// loss margin.
+    pub fn set_drives(&mut self, drives: bool) {
+        self.drives = drives;
+        self.margin = self.margin.min(self.most_margin());
+    }
+
+    const fn most_margin(&self) -> i64 {
+        match self.drives {
+            true => self.margins.driver_loss_frames,
+            false => self.margins.loss_frames,
+        }
+    }
+
     /// The host reported commands late or missing at `now`: the margin
     /// grows a frame (at most once per `MARGIN_EVERY_US`, to
-    /// `Margins::loss_frames`).
+    /// `Margins::loss_frames`, or a driver's to `driver_loss_frames`).
     pub fn missed(&mut self, now: NetTime) {
         if self
             .margin_at
             .is_none_or(|at| now.since(at) >= MARGIN_EVERY_US)
         {
-            self.margin = (self.margin + 1).min(self.margins.loss_frames);
+            self.margin = (self.margin + 1).min(self.most_margin());
             self.margin_at = Some(now);
         }
     }

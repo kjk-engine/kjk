@@ -163,6 +163,10 @@ pub enum Action {
     /// showed (`ShowGalaxyMap`): its travel script runs
     /// (`k_sup_galaxymap`), which asks `GetSelectedPlanet`.
     Travel(u8),
+    /// Travel to a site of the star systems of mods, by the number of its
+    /// record, from the galaxy map a script showed. The site's area is loaded,
+    /// or its script runs (`space_api::records::MapEntryRecord`).
+    TravelTo(sim_core::InternId),
     /// Use an object (KOTOR's click on it) with `verb`, from within the
     /// verb's reach and in sight (`world::uses`).
     Use { object: ObjectIndex, verb: Verb },
@@ -385,6 +389,14 @@ pub enum Action {
     /// the seat can only go into cells that are ready. Only the host orders it,
     /// and it refuses this action from every client.
     CellReady { cell: crate::CellId, ready: bool },
+    /// The seat's character sits down in a vehicle (by its number in the
+    /// world). `seat` is the place of the vehicle's seat in its record. In a
+    /// vehicle already, the character changes to that seat. The use key leaves
+    /// the vehicle (`buttons::USE`).
+    EnterSeat {
+        vehicle: crate::snapshot::SimId,
+        seat: u8,
+    },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -478,6 +490,13 @@ pub enum CheatOrder {
         resref: String,
         who: Option<crate::snapshot::SimId>,
         params: ScriptParams,
+    },
+    /// The vehicle of this record put next to the character that the player
+    /// plays now. With the record of a pilot, an AI pilot who is an enemy flies
+    /// it.
+    Vehicle {
+        vehicle: sim_core::InternId,
+        pilot: Option<sim_core::InternId>,
     },
     /// Changes nothing but the mark that the game was cheated. The console's
     /// `warp` sends it, because a warp skips parts of the story outside the
@@ -758,6 +777,8 @@ const CROSS_LINK: u8 = 86;
 const PICK_MINE: u8 = 87;
 const IN_CELL: u8 = 88;
 const CELL_READY: u8 = 89;
+const ENTER_SEAT: u8 = 90;
+const TRAVEL_TO: u8 = 91;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -833,6 +854,14 @@ impl CheatOrder {
                 out.string(&params.text);
             }
             CheatOrder::Warped => out.u8(9),
+            CheatOrder::Vehicle { vehicle, pilot } => {
+                out.u8(11);
+                vehicle.encode(out);
+                out.u8(u8::from(pilot.is_some()));
+                if let Some(pilot) = pilot {
+                    pilot.encode(out);
+                }
+            }
         }
     }
 
@@ -885,6 +914,13 @@ impl CheatOrder {
                     params: ScriptParams { numbers, text },
                 }
             }
+            11 => CheatOrder::Vehicle {
+                vehicle: sim_core::InternId::decode(input)?,
+                pilot: match flag(input)? {
+                    true => Some(sim_core::InternId::decode(input)?),
+                    false => None,
+                },
+            },
             _ => return Err(input.invalid("cheat order", at)),
         })
     }
@@ -1022,6 +1058,10 @@ impl Action {
             Action::Travel(planet) => {
                 out.u8(TRAVEL);
                 out.u8(*planet);
+            }
+            Action::TravelTo(site) => {
+                out.u8(TRAVEL_TO);
+                site.encode(out);
             }
             Action::Break => out.u8(BREAK),
             Action::Resume => out.u8(RESUME),
@@ -1280,6 +1320,11 @@ impl Action {
                 out.u32(cell.0);
                 out.u8(u8::from(*ready));
             }
+            Action::EnterSeat { vehicle, seat } => {
+                out.u8(ENTER_SEAT);
+                out.u32(vehicle.0);
+                out.u8(*seat);
+            }
         }
     }
 
@@ -1381,6 +1426,7 @@ impl Action {
             LEAD => Action::Lead(crate::snapshot::SimId(input.u32()?)),
             PLAY => Action::Play(crate::snapshot::SimId(input.u32()?)),
             TRAVEL => Action::Travel(input.u8()?),
+            TRAVEL_TO => Action::TravelTo(sim_core::InternId::decode(input)?),
             SOLO => Action::Solo(input.u8()? != 0),
             PUT => Action::Put {
                 container: input.u32()?,
@@ -1595,6 +1641,10 @@ impl Action {
                 cell: crate::CellId(input.u32()?),
                 ready: input.u8()? != 0,
             },
+            ENTER_SEAT => Action::EnterSeat {
+                vehicle: crate::snapshot::SimId(input.u32()?),
+                seat: input.u8()?,
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1608,6 +1658,14 @@ impl Action {
                 cell,
                 action: Box::new(other),
             },
+        }
+    }
+
+    /// The action without the cell that a client named around it.
+    pub fn bare(&self) -> &Self {
+        match self {
+            Action::InCell { action, .. } => action,
+            other => other,
         }
     }
 
@@ -1635,7 +1693,8 @@ impl Action {
             | Action::Play(id)
             | Action::Revive(id)
             | Action::PickStance { whom: id, .. }
-            | Action::AiStyle { who: id, .. } => Some(TargetRef::Entity(*id)),
+            | Action::AiStyle { who: id, .. }
+            | Action::EnterSeat { vehicle: id, .. } => Some(TargetRef::Entity(*id)),
             _ => None,
         }
     }
@@ -1647,6 +1706,11 @@ impl Action {
         entity_cell: &dyn Fn(crate::snapshot::SimId) -> Option<crate::CellId>,
     ) -> ActionRoute {
         match self {
+            // Whoever sits down in a ship from its inside is in the ship's cell by
+            // now, and not in the one that the client named.
+            Action::InCell { action, .. } if matches!(**action, Action::EnterSeat { .. }) => {
+                ActionRoute::SeatCell
+            }
             Action::InCell { cell, .. } => ActionRoute::TargetCell(*cell),
             // Universe-global campaign / party / pause / mode controls:
             Action::Break
@@ -1658,6 +1722,7 @@ impl Action {
             | Action::SetLeader(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::ReturnToShip
             | Action::Forfeit
             | Action::SetModMode { .. }
@@ -1722,7 +1787,8 @@ impl Action {
             | Action::Arena(_)
             | Action::DialogPick(_)
             | Action::Mod { .. }
-            | Action::CrossLink { .. } => ActionRoute::SeatCell,
+            | Action::CrossLink { .. }
+            | Action::EnterSeat { .. } => ActionRoute::SeatCell,
         }
     }
 
@@ -1752,6 +1818,7 @@ impl Action {
             | Action::Play(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Use { .. }
             | Action::Break
             | Action::Resume
@@ -1797,7 +1864,8 @@ impl Action {
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
-            | Action::CellReady { .. } => None,
+            | Action::CellReady { .. }
+            | Action::EnterSeat { .. } => None,
         }
     }
 

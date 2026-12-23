@@ -33,6 +33,7 @@ use crate::walk::LinkCrossing;
 use crate::wire::Writer;
 use crate::world::ground_nav::{CombatExchange, FacingGoalEntry, ForceLeapArc, NavGoalEntry};
 use sim_core::SimId;
+use sim_world::craft::{Contact, CraftShot, CraftState};
 use sim_world::party::ReadyCheck;
 
 /// The entity that a name becomes when its own may not be known.
@@ -58,6 +59,8 @@ pub(super) struct Named<'a> {
     pub mod_nav_goals: Cow<'a, [(SimId, NavGoalEntry)]>,
     pub mod_facing_goals: Cow<'a, [(SimId, FacingGoalEntry)]>,
     pub link_crossings: Cow<'a, [(SimId, LinkCrossing)]>,
+    pub crafts: Cow<'a, [(SimId, CraftState)]>,
+    pub shots: Cow<'a, [CraftShot]>,
 }
 
 impl<'a> Named<'a> {
@@ -80,6 +83,8 @@ impl<'a> Named<'a> {
             mod_nav_goals: Cow::Borrowed(&snapshot.mod_nav_goals),
             mod_facing_goals: Cow::Borrowed(&snapshot.mod_facing_goals),
             link_crossings: Cow::Borrowed(&snapshot.link_crossings),
+            crafts: Cow::Borrowed(&snapshot.crafts),
+            shots: Cow::Borrowed(&snapshot.shots),
         }
     }
 
@@ -134,6 +139,23 @@ impl<'a> Named<'a> {
         hidden.leave_out(&mut named.ai_styles, |(id, _)| [*id]);
         hidden.leave_out(&mut named.mod_facing_goals, |(id, _)| [*id]);
         hidden.leave_out(&mut named.link_crossings, |(id, _)| [*id]);
+        hidden.leave_out(&mut named.crafts, |(id, _)| [*id]);
+        if !named.crafts.is_empty() {
+            named.crafts.to_mut().iter_mut().for_each(|(_, craft)| {
+                hidden.rename_in_craft(craft);
+            });
+            named.crafts.to_mut().retain(|(_, craft)| !craft.is_none());
+        }
+        // A shot can be seen even when the one who fired it is hidden.
+        let unseen = |shot: &CraftShot| {
+            hidden.has(shot.shooter) || shot.gunner.is_some_and(|gunner| hidden.has(gunner))
+        };
+        if named.shots.iter().any(unseen) {
+            for shot in named.shots.to_mut() {
+                hidden.rename(&mut shot.shooter);
+                shot.gunner = shot.gunner.filter(|gunner| !hidden.has(*gunner));
+            }
+        }
         named
     }
 }
@@ -144,6 +166,23 @@ struct Hidden<'h>(&'h BTreeSet<SimId>);
 impl Hidden<'_> {
     fn has(&self, id: SimId) -> bool {
         self.0.contains(&id)
+    }
+
+    /// A seat with a hidden character looks empty. A craft that touches a hidden
+    /// one looks as if it touched nothing.
+    fn rename_in_craft(&self, craft: &mut CraftState) {
+        for seat in craft.seats.iter_mut().flat_map(|seats| &mut seats.0) {
+            seat.occupant = seat.occupant.filter(|id| !self.has(*id));
+        }
+        if let Some(body) = &mut craft.body
+            && body.contact.craft().is_some_and(|id| self.has(id))
+        {
+            body.contact = Contact::Free;
+        }
+        craft.attached = craft.attached.filter(|to| !self.has(to.parent));
+        if let Some(pilot) = &mut craft.pilot {
+            pilot.target = pilot.target.filter(|id| !self.has(*id));
+        }
     }
 
     /// Takes the entries out of `list` that are about a hidden entity.

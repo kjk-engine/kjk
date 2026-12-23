@@ -1444,6 +1444,9 @@ crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation clas
 crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
 crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
 crates/sim/src/action.rs CELL_READY  # wire discriminant tag for Action::CellReady
+crates/sim/src/universe_docks.rs BAND_M  # in which of two cells a fight at the doorway between two docked ships is
+crates/sim/src/universe_docks.rs BOX_M  # how far behind a doorway a character is in the other cell
+crates/sim/src/universe_docks.rs DOORWAY  # a bit flag in the number of a portal
 crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a portal is, not what happens in it: how much farther an enemy is when it no longer keeps a character
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
@@ -1474,4 +1477,46 @@ crates/sim_core/src/universe.rs FRAME_STEP_MM  # the step by which a frame origi
 crates/sim_core/src/universe.rs MAX_ACTIVE_CELLS  # the most cells that a universe can step at once
 crates/sim_core/src/universe.rs MAX_ORIGIN_MM  # how far from zero the origin of a cell can be
 crates/sim_core/src/universe.rs MM_PER_5_UNITS  # unit conversion, 5 inches are exactly 127 mm
+crates/sim_core/src/universe.rs UM_PER_MM  # unit conversion, micrometres in a millimetre
+crates/sim_core/src/craft_pos.rs CRAFT_STEPS_PER_M  # a craft's position is kept in steps of 1/16,384 m
+crates/sim_core/src/craft_pos.rs PARTS  # into how many parts such a step is divided
+crates/sim_core/src/craft_pos.rs UM_PER_M  # unit conversion, micrometres in a metre
+crates/sim_core/src/quat.rs MOST_TURN  # a bound of the arithmetic, the largest turn of one step for which the series is exact
+crates/sim_core/src/quat.rs ONE  # the number that stands for 1 in a rotation
+crates/sim_core/src/quat.rs UNIT_SLACK  # a check of decoded bytes, how far a rotation's length may be from 1
+crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one another in a chain
+crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
+crates/sim/src/world/craft_seats.rs AT_SEAT_M  # how far from its seat a character is that the universe has just put there
+crates/sim/src/world/craft_seats.rs DROP_M  # how far the ground is looked for under the place where a character leaves a vehicle
+crates/sim_world/src/input.rs BITS  # a wire size: the bits of each steering axis
+crates/sim_world/src/input.rs MOST  # a wire size: the largest value of each steering axis
+crates/sim_world/src/input.rs SHIFT  # a wire layout: where each steering axis starts
+crates/sim/src/world/state.rs SPACE_STAGES  # the names of the stages of space
+crates/sim/src/world/state.rs VEHICLE_STAGES  # the names of the stages of vehicles
+crates/sim/src/world/craft_spawn.rs CHEST_M  # how high the way to a vehicle from the console has to be free
+crates/sim/src/world/craft_spawn.rs GROUND_M  # how far up and down the ground is looked for under a vehicle from the console
+crates/sim/src/world/craft_spawn.rs LIFT_M  # how far over the ground a vehicle from the console appears
+crates/sim/src/world/craft_spawn.rs TURNS_DEG  # the directions in which room for a vehicle from the console is looked for
+crates/sim/src/world/craft_pilots.rs PLAN_TICKS  # how many ticks apart an AI pilot decides, to spread the work
+crates/sim_world/src/craft.rs ASSIST_OFF  # a bit flag of a control frame
+crates/sim_world/src/craft.rs BOOST  # a bit flag of a control frame
+crates/sim_world/src/craft.rs BRAKE  # a bit flag of a control frame
+crates/sim_world/src/craft.rs COUNTERMEASURES  # a bit flag of a control frame
+crates/sim_world/src/craft.rs DOCK  # a bit flag of a control frame
+crates/sim_world/src/craft.rs EJECT  # a bit flag of a control frame
+crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the guns of a seat
+crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
+crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
+crates/sim_world/src/craft.rs MAX_CRAFTS  # how many crafts a snapshot of a cell holds
+crates/sim_world/src/craft.rs MAX_PARTS  # how many parts the saved form of a craft holds
+crates/sim_world/src/craft.rs MAX_SEATS  # how many seats the saved form of a vehicle holds
+crates/sim_world/src/craft.rs MAX_SHOTS  # how many shots of vehicles a snapshot of a cell holds
+crates/sim_world/src/craft.rs MODEL_BYTES  # the size of a handling model's own state
+crates/sim_world/src/craft.rs NEXT_TARGET  # a bit flag of a control frame
+crates/sim_world/src/craft.rs NUMBERS  # how many numbers a craft's stats are
+crates/sim_world/src/craft.rs POWER  # bit flags of a control frame
+crates/sim_world/src/craft.rs SECOND  # a bit flag of the buttons that fire the guns of a seat
+crates/sim_world/src/craft.rs SPECIAL  # a bit flag of a control frame
+crates/sim_world/src/craft.rs TARGET_LOCK  # a bit flag of a control frame
+crates/sim_world/src/rebase.rs STRAIGHT  # a bound of the arithmetic, below which a direction has no heading
 crates/sim_world/src/step.rs SHARED_IDS  # a bit flag on the saved next entity id of a universe with several cells

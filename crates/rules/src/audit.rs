@@ -68,7 +68,12 @@ pub struct Firewall {
 /// `sim_core`, and `sim_world`, and never on `sim`.
 /// `combat_builtin` lists the built-in combat crates without depending on
 /// `sim`, `game`, or `launcher`.
-pub const FIREWALLS: [Firewall; 9] = [
+/// `sim` depends on `vehicle_api`, which names what a vehicle and its handling
+/// are. `vehicle_handling`, `vehicle_ai` and `vehicle_builtin` plug into it from
+/// outside and never depend on `sim`. `space_api` and `space_builtin` do the same
+/// for star systems. `record_types` reads the fields of a record for all of them,
+/// so it depends on no crate of the workspace.
+pub const FIREWALLS: [Firewall; 16] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -129,6 +134,52 @@ pub const FIREWALLS: [Firewall; 9] = [
     Firewall {
         manifest: "crates/combat_builtin/Cargo.toml",
         allowed: &["combat_action", "combat_api", "combat_rtwp", "sim_world"],
+    },
+    Firewall {
+        manifest: "crates/record_types/Cargo.toml",
+        allowed: &["serde_json"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_api/Cargo.toml",
+        allowed: &["collision", "record_types", "sim_core", "sim_world"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_handling/Cargo.toml",
+        allowed: &["rules", "sim_core", "sim_world", "vehicle_api"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_ai/Cargo.toml",
+        allowed: &["collision", "sim_core", "sim_world", "vehicle_api"],
+    },
+    Firewall {
+        manifest: "crates/vehicle_builtin/Cargo.toml",
+        allowed: &[
+            "record",
+            "sim_world",
+            "vehicle_ai",
+            "vehicle_api",
+            "vehicle_handling",
+        ],
+    },
+    Firewall {
+        manifest: "crates/space_api/Cargo.toml",
+        allowed: &[
+            "collision",
+            "record_types",
+            "sim_core",
+            "sim_world",
+            "vehicle_api",
+        ],
+    },
+    Firewall {
+        manifest: "crates/space_builtin/Cargo.toml",
+        allowed: &[
+            "record",
+            "serde_json",
+            "sim_world",
+            "space_api",
+            "vehicle_api",
+        ],
     },
 ];
 

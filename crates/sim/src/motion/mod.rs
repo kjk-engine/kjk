@@ -94,6 +94,19 @@ pub fn view_of_with_rules(
     })
 }
 
+/// Turns the view of `ps` to the command's `angles`, with the pitch delta
+/// pulled back so the view never tilts past the limit.
+pub(crate) fn look_around(ps: &mut MotionState, angles: [i16; 3], rules: &rules::RuleBook) {
+    let limit = rules.movement.body.pitch_max;
+    let pitch = angles[0].wrapping_add(ps.view_offset[0]);
+    if pitch > limit {
+        ps.view_offset[0] = limit.wrapping_sub(angles[0]);
+    } else if pitch < -limit {
+        ps.view_offset[0] = (-limit).wrapping_sub(angles[0]);
+    }
+    ps.view = view_of_with_rules(angles, ps.view_offset, rules);
+}
+
 pub use sim_world::motion::{react, react_anew};
 
 pub use sim_world::motion::begin_torso;
@@ -656,14 +669,7 @@ impl Move<'_, '_> {
     /// The view from the command, the pitch delta pulled back so the view
     /// never tilts past the limit.
     fn turn_view(&mut self) {
-        let limit = self.rules.movement.body.pitch_max;
-        let pitch = self.cmd.angles[0].wrapping_add(self.ps.view_offset[0]);
-        if pitch > limit {
-            self.ps.view_offset[0] = limit.wrapping_sub(self.cmd.angles[0]);
-        } else if pitch < -limit {
-            self.ps.view_offset[0] = (-limit).wrapping_sub(self.cmd.angles[0]);
-        }
-        self.ps.view = view_of_with_rules(self.cmd.angles, self.ps.view_offset, self.rules);
+        look_around(self.ps, self.cmd.angles, self.rules);
     }
 
     /// The landing or knockback hold runs down, and the parts' timers.

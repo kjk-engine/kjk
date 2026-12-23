@@ -171,7 +171,7 @@ fn combat_action_provider(modes: &ActiveSimModes, specs: &[SimModeSpec]) -> Opti
 /// Runs one mode switch transaction in exact deterministic order:
 /// 1. Validate request (switchable spec, party not wiped, unblocked, state changes).
 /// 2. Record new active modes, refresh capabilities, raise `epoch`.
-/// 3. Run stage plugin mode-switch cleanup (`StagePlugin::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
+/// 3. Run stage plugin mode-switch cleanup (`CombatStageExt::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
 /// 4. Stop all real-time Force effects, purge deferred Grip code, restore gripped gravity/speed/CARRIED.
 /// 5. Cancel all Force leaps (`ground_nav::cancel_all_force_leaps`).
 /// 6. Break off all item uses (`items::break_off`) and clear `Pack::queued`.
@@ -261,7 +261,7 @@ pub(super) fn transition(
     // 3. Run every registered stage plugin's mode-switch cleanup (finishes
     //    active grapples and stores pending finishers on dead-marked victims).
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         plugin.on_mode_switch_cleanup(world);
     }
 
@@ -462,7 +462,7 @@ pub(super) fn transition(
 /// Classic KOTOR is fixed active from the start.
 pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         plugin.on_mode_switch_cleanup(world);
     }
 
@@ -1349,12 +1349,9 @@ fn refresh_move_components(world: &mut World) {
 /// plugin runs in `StageFlushSet(Stage::ModCombat)`.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
-    let has_flush = world
-        .resource::<super::Static>()
-        .0
-        .stage_plugins()
-        .iter()
-        .any(|plugin| plugin.needs_mod_combat_flush());
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    let has_flush =
+        sim_world::combat_stages(&stage_plugins).any(|plugin| plugin.needs_mod_combat_flush());
     if !has_flush {
         refresh_move_components(world);
     }

@@ -70,6 +70,19 @@
       "world/arena/",
       "world/cheats"
     ],
+    "vehicles": [
+      "world/craft_around",
+      "world/craft_docks",
+      "world/craft_guns",
+      "world/craft_pilots",
+      "world/craft_seats",
+      "world/craft_spawn",
+      "world/craft_stages",
+      "world/crafts",
+      "universe_aboard",
+      "universe_docks",
+      "universe_riders"
+    ],
     "shared": [
       "lib",
       "hooks",

@@ -14,8 +14,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use sim_core::universe::{CellFrame, CellKind, FrameMotion, TimeRule};
-use sim_core::{CellId, DecodeError, OutOfLimits, SimId, within};
+use sim_core::universe::{CellFrame, CellKind, FrameMotion, GravityField, Medium, Tier, TimeRule};
+use sim_core::{CellId, DecodeError, DetQuat, OutOfLimits, SimId, within};
 
 use crate::cell_world::{CellSources, CellState};
 use crate::wire::{Reader, Versions, Writer};
@@ -229,9 +229,10 @@ pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
     for mm in frame.origin_mm {
         out.u64(mm as u64);
     }
-    for v in frame.rot_reserved {
-        out.u32(v as u32);
+    for um in frame.origin_um {
+        out.u16(um);
     }
+    frame.rot.encode(out);
     match frame.motion {
         FrameMotion::Fixed => out.u8(0),
         FrameMotion::Anchored { cell, entity } => {
@@ -240,6 +241,31 @@ pub(crate) fn encode_cell_frame(frame: &CellFrame, out: &mut Writer) {
             out.u32(entity.0);
         }
     }
+    match frame.gravity {
+        GravityField::ZeroG => out.u8(0),
+        GravityField::Uniform { thousandths } => {
+            out.u8(1);
+            out.u16(thousandths);
+        }
+        GravityField::Radial {
+            thousandths,
+            radius_m,
+        } => {
+            out.u8(2);
+            out.u16(thousandths);
+            out.u32(radius_m);
+        }
+        GravityField::Spin {
+            thousandths,
+            radius_m,
+        } => {
+            out.u8(3);
+            out.u16(thousandths);
+            out.u32(radius_m);
+        }
+    }
+    out.u8(frame.medium as u8);
+    out.u8(frame.tier as u8);
     out.u8(frame.time as u8);
     out.u32(frame.rebase_count);
     for steps in frame.moved_steps {
@@ -266,12 +292,8 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         input.u64()? as i64,
         input.u64()? as i64,
     ];
-    let rot_reserved = [
-        input.u32()? as i32,
-        input.u32()? as i32,
-        input.u32()? as i32,
-        input.u32()? as i32,
-    ];
+    let origin_um = [input.u16()?, input.u16()?, input.u16()?];
+    let rot = DetQuat::decode(input)?;
     let motion = match input.u8()? {
         0 => FrameMotion::Fixed,
         1 => FrameMotion::Anchored {
@@ -280,6 +302,23 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         },
         _ => return Err(wrong("FrameMotion", input.at())),
     };
+    let gravity = match input.u8()? {
+        0 => GravityField::ZeroG,
+        1 => GravityField::Uniform {
+            thousandths: input.u16()?,
+        },
+        2 => GravityField::Radial {
+            thousandths: input.u16()?,
+            radius_m: input.u32()?,
+        },
+        3 => GravityField::Spin {
+            thousandths: input.u16()?,
+            radius_m: input.u32()?,
+        },
+        _ => return Err(wrong("GravityField", input.at())),
+    };
+    let medium = Medium::from_u8(input.u8()?).ok_or_else(|| wrong("Medium", input.at()))?;
+    let tier = Tier::from_u8(input.u8()?).ok_or_else(|| wrong("Tier", input.at()))?;
     let time = TimeRule::from_u8(input.u8()?).ok_or_else(|| wrong("TimeRule", input.at()))?;
     let rebase_count = input.u32()?;
     let moved_steps = [
@@ -292,8 +331,12 @@ pub(crate) fn decode_cell_frame(input: &mut Reader<'_>) -> Result<CellFrame, Dec
         parent,
         kind,
         origin_mm,
-        rot_reserved,
+        origin_um,
+        rot,
         motion,
+        gravity,
+        medium,
+        tier,
         time,
         rebase_count,
         moved_steps,

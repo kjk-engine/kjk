@@ -186,6 +186,9 @@ pub enum GameAction {
     ReturnToShip,
     /// The galaxy map's Accept: travel to a planet (`planetary.2da` row).
     Travel(u8),
+    /// The galaxy map's Accept on a site that a mod added: travel there. It is
+    /// the id of the site's record.
+    TravelTo(String),
     /// Call a break (P10).
     Break,
     /// End the break.

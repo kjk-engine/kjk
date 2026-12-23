@@ -483,6 +483,7 @@ pub(crate) fn run(
     };
     let arena = stage == "arena"
         || stage == "floors"
+        || stage == "space"
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");

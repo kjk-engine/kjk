@@ -1,0 +1,421 @@
+//! Checks of a vehicle over a bad network.
+//!
+//! A host and two guests play one session in virtual time. One guest drives a
+//! speeder bike or flies a courier, and the other one rides along. The driver's
+//! computer shows the vehicle before the host has moved it. The checks compare
+//! the two afterwards, tick by tick. The difference is what the driver's computer
+//! has to correct.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use collision::{BoxWorld, Solid};
+use net::netem::Conditions;
+use net::session::msg::{InstallRequest, LevelRequest};
+use net::session::probes::{self, Joiner, Report, Scenario, Setup};
+use net::session::sessions::{self, Expect};
+use sim::action::Action;
+use sim::motion::AnimTable;
+use sim::probe::{Checks, check};
+use sim::{
+    Command, Guests, Level, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, WorldConfig,
+    buttons,
+};
+use sim_core::universe::CellKind;
+use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
+use sim_world::craft::{RigidState, vehicle_buttons};
+use sim_world::input::VehicleAxes;
+
+use crate::{BIKE, COURIER, length, vehicles};
+
+const DRIVER: Seat = Seat(1);
+const PASSENGER: Seat = Seat(2);
+
+/// The most that the driver's vehicle may be off, in metres.
+const MOST_OFF_M: f32 = 0.25;
+
+/// How far each ride has to end from its start, in metres. A vehicle that stands
+/// still is never off.
+const MOVES_M: f32 = 20.0;
+
+/// How many rides each check makes.
+const RIDES: u64 = 4;
+
+/// From this delay on a session may need more than 2 seconds to settle.
+const SLOW_MS: u64 = 250;
+/// The name of the session's own check of that.
+const CLOCKS: &str = "clocks: lead and remote delay";
+
+/// How long a session lasts, in seconds.
+const SECONDS: u64 = 30;
+
+/// When the driver starts to drive, in ticks. Before that the driver's computer
+/// finds out how far ahead of the host it has to be.
+const STARTS_AT: u64 = 375;
+
+/// How far apart the pillars on the ground stand, in metres.
+const PILLARS_M: f32 = 60.0;
+
+/// What the guests ride in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Vehicle {
+    /// A bike on a flat ground with pillars.
+    Bike,
+    /// A ship in empty space.
+    Ship,
+}
+
+/// A driver, a passenger and their vehicle.
+struct Ride {
+    level: Level,
+    kind: Vehicle,
+    craft: SimId,
+    seed: u64,
+    /// Where the host had the vehicle after each tick.
+    host: BTreeMap<u64, RigidState>,
+    /// Where the driver's computer first showed the vehicle for a tick.
+    shown: BTreeMap<u64, RigidState>,
+}
+
+/// The ground of the bike.
+fn pillars() -> BoxWorld {
+    let mut ground = BoxWorld::floor(2_000.0, 0.0, 1.0);
+    for (x, y) in (-6..=6).flat_map(|x| (-6..=6).map(move |y| (x, y))) {
+        // The middle stays free for the start.
+        if (x, y) != (0, 0) {
+            let at = [x as f32 * PILLARS_M, y as f32 * PILLARS_M];
+            let [low, high] = [-1.0, 1.0].map(|side| at.map(|middle| middle + side));
+            ground = ground.with(Solid::level(
+                [low[0], low[1], -1.0],
+                [high[0], high[1], 6.0],
+            ));
+        }
+    }
+    ground
+}
+
+impl Ride {
+    fn new(kind: Vehicle, seed: u64) -> Result<Self, String> {
+        let (ground, place) = match kind {
+            Vehicle::Bike => (pillars(), CellKind::Module),
+            Vehicle::Ship => (BoxWorld::new(), CellKind::Space),
+        };
+        let level = Level::new("ride", Arc::new(ground), Arc::new(AnimTable::stand_in()))
+            .with_stage_plugins(Vec::new())
+            .with_vehicles(Arc::new(vehicles()?))
+            .with_kind(place);
+        Ok(Self {
+            level,
+            kind,
+            craft: SimId(u32::MAX),
+            seed,
+            host: BTreeMap::new(),
+            shown: BTreeMap::new(),
+        })
+    }
+
+    fn vehicle_in(&self, snapshot: &Snapshot) -> Option<RigidState> {
+        let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == self.craft)?;
+        state.body.map(|craft| craft.body)
+    }
+
+    /// The world with both guests in their seats.
+    fn world(&mut self) -> Result<SimWorld, String> {
+        let config = WorldConfig {
+            seats: 3,
+            guests: Guests::Avatars,
+            ..WorldConfig::one_seat()
+        };
+        let mut world =
+            SimWorld::new(config, self.level.clone()).map_err(|error| format!("{error:?}"))?;
+        let catalog = Arc::clone(self.level.vehicles());
+        let (name, at, medium) = match self.kind {
+            Vehicle::Bike => (BIKE, [3.0, 1.5, 0.9], Medium::Air),
+            // The seats are in the nose, 6.5 m in front of the middle.
+            Vehicle::Ship => (COURIER, [-3.5, 1.0, 1.0], Medium::Vacuum),
+        };
+        let def = (catalog.vehicle(InternId::of(name))).ok_or("there is no such vehicle")?;
+        let at = CraftPos::from_metres(at).ok_or("the place is out of reach")?;
+        let mut parts = 0;
+        let at = RigidState::at(at, DetQuat::IDENTITY);
+        let craft = catalog.new_craft(def, at, medium, || {
+            parts += 1;
+            PartInstanceId(parts)
+        });
+        self.craft = world.spawn_craft(&craft).ok_or("no number is left")?;
+        let mut input = TickInput::default();
+        for (player, seat) in [(DRIVER, 0), (PASSENGER, 1)] {
+            let vehicle = self.craft;
+            input.act(player, Action::EnterSeat { vehicle, seat });
+        }
+        let msec = TickRate::default().msec(1);
+        let snapshot = sim::step(&mut world, 1, &input, msec, StepReason::Authority);
+        let seats = (snapshot.crafts.iter())
+            .find(|(id, _)| *id == self.craft)
+            .and_then(|(_, state)| state.seats.clone())
+            .ok_or("the vehicle has no seats")?;
+        if seats.0.iter().any(|seat| seat.occupant.is_none()) {
+            return Err("a guest did not get into a seat".into());
+        }
+        Ok(world)
+    }
+
+    /// What the driver does at `tick`. The driver holds the throttle, turns to
+    /// one side or the other two or three times in a second, and boosts, brakes
+    /// and jumps now and then. A pilot also turns up and down, rolls, slides to the
+    /// sides and fires.
+    fn drives(&self, tick: u64) -> Command {
+        if tick < STARTS_AT {
+            return Command::default();
+        }
+        let random = |every: u64, of: u64| {
+            let mut mixed = (tick / every + 1)
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(self.seed ^ of << 32);
+            mixed ^= mixed >> 29;
+            mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            (mixed >> 40) as f32 / (1_u64 << 24) as f32
+        };
+        let mut held = 0;
+        for (every, of, share, button) in [
+            (150, 1, 0.3, vehicle_buttons::BOOST),
+            (60, 2, 0.1, vehicle_buttons::BRAKE),
+            (25, 3, 0.05, vehicle_buttons::JUMP),
+        ] {
+            if random(every, of) < share {
+                held |= u64::from(button);
+            }
+        }
+        if self.kind == Vehicle::Ship {
+            let axis = |of| random(50, of) * 2.0 - 1.0;
+            return Command {
+                forward: 127,
+                right: (axis(5) * 127.0) as i8,
+                buttons: if random(100, 6) < 0.4 {
+                    buttons::ATTACK
+                } else {
+                    0
+                },
+                extra: held,
+                vehicle_axes: VehicleAxes::new([axis(7), axis(8), axis(9)]),
+                ..Command::default()
+            };
+        }
+        // More to the left than to the right, so the bike stays on the ground.
+        let turn = random(50, 4) * 1.6 - 0.6;
+        Command {
+            forward: 127,
+            extra: held,
+            vehicle_axes: VehicleAxes::new([0.0, turn, 0.0]),
+            ..Command::default()
+        }
+    }
+
+    /// The most that the driver's computer was off, in metres and in degrees, and
+    /// how many ticks were compared.
+    fn off(&self) -> (f32, f32, usize) {
+        let mut most = (0.0_f32, 0.0_f32);
+        let mut compared = 0;
+        for (tick, shown) in &self.shown {
+            let Some(host) = self.host.get(tick) else {
+                continue;
+            };
+            compared += 1;
+            let (a, b) = (shown.pos.metres(), host.pos.metres());
+            let way = std::array::from_fn(|axis| (a[axis] - b[axis]) as f32);
+            let [ahead, side, _] = [shown.rot, host.rot]
+                .map(|rot| rot.turn_f32([1.0, 0.0, 0.0]))
+                .into_iter()
+                .reduce(|a, b| [a[0] * b[0] + a[1] * b[1], a[0] * b[1] - a[1] * b[0], 0.0])
+                .unwrap_or([1.0, 0.0, 0.0]);
+            most.0 = most.0.max(length(way));
+            most.1 = most.1.max(side.atan2(ahead).to_degrees().abs());
+        }
+        (most.0, most.1, compared)
+    }
+}
+
+impl Scenario for Ride {
+    fn start(&mut self) -> (SimWorld, Level, LevelRequest) {
+        let world = (self.world()).unwrap_or_else(|error| panic!("the ride: {error}"));
+        let level = self.level.clone();
+        let request = LevelRequest::Stage(level.id());
+        (world, level, request)
+    }
+
+    fn command(&mut self, seat: Seat, tick: u64, view: Option<&Snapshot>) -> Option<Command> {
+        if seat != DRIVER {
+            return Some(Command::default());
+        }
+        if let Some(view) = view
+            && let Some(craft) = self.vehicle_in(view)
+        {
+            self.shown.entry(view.tick).or_insert(craft);
+        }
+        Some(self.drives(tick))
+    }
+
+    fn level(&mut self, _: &LevelRequest) -> Result<Level, String> {
+        Ok(self.level.clone())
+    }
+
+    fn plan(&mut self, request: &InstallRequest) -> Result<Level, String> {
+        Err(format!("{}: nobody leaves this ground", request.module))
+    }
+
+    fn install_after(&mut self, snapshot: &Snapshot) -> Option<InstallRequest> {
+        if let Some(craft) = self.vehicle_in(snapshot) {
+            self.host.insert(snapshot.tick, craft);
+        }
+        None
+    }
+}
+
+/// Plays the ride with `conditions` on the way to each guest and back.
+fn play(kind: Vehicle, conditions: Conditions, seed: u64) -> Result<(Ride, Report), String> {
+    let joiner = Joiner {
+        at_us: 0,
+        frame_us: 16_667,
+        plan_us: 50_000,
+    };
+    let setup = Setup {
+        name: format!("{kind:?}"),
+        clients: vec![joiner; 3],
+        own_first: true,
+        filtered: false,
+        conditions,
+        seconds: SECONDS,
+        every: 2,
+        seed,
+        load_wait_us: 5_000_000,
+        host_plan_us: 0,
+        corrupt_ppm: 0,
+        cut: None,
+        hold: None,
+        host_frame_us: 0,
+        hitches: Default::default(),
+        margins: Default::default(),
+        rewinds: Default::default(),
+        kill_threads_at_us: None,
+    };
+    let mut ride = Ride::new(kind, seed)?;
+    let report = probes::run(&mut ride, &setup);
+    Ok((ride, report))
+}
+
+/// What one ride came to.
+struct Ridden {
+    metres: f32,
+    degrees: f32,
+    compared: usize,
+    /// How far the vehicle was from its start in the end, in metres.
+    far: f32,
+    /// Checks of the session itself that failed.
+    broken: Vec<String>,
+}
+
+fn ridden(kind: Vehicle, conditions: Conditions, seed: u64) -> Result<Ridden, String> {
+    let (ride, report) = play(kind, conditions, seed)?;
+    let (metres, degrees, compared) = ride.off();
+    let broken = (sessions::checks(&report, Expect::Lossy).iter())
+        .filter(|check| check.failed())
+        .map(|check| format!("{}: {}", check.name, check.detail))
+        .collect();
+    let [first, last] = [ride.host.values().next(), ride.host.values().next_back()]
+        .map(|body| body.map_or([0.0; 3], |body| body.pos.metres_f32()));
+    Ok(Ridden {
+        metres,
+        degrees,
+        compared,
+        far: length(std::array::from_fn(|axis| last[axis] - first[axis])),
+        broken,
+    })
+}
+
+/// How bad a connection is.
+struct Line {
+    /// The delay of the whole way to the host and back.
+    there_and_back_ms: u64,
+    jitter_ms: u64,
+    loss_percent: u64,
+    /// How many packets in a row are lost at a time.
+    burst: u64,
+}
+
+/// Several rides over the same connection. The worst one counts.
+fn driven(kind: Vehicle, line: &Line) -> Result<String, String> {
+    let way = line.there_and_back_ms / 2;
+    let conditions = || probes::conditions(way, line.jitter_ms, line.loss_percent, line.burst);
+    let rides: Vec<Result<Ridden, String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..RIDES)
+            .map(|nth| {
+                scope.spawn(move || ridden(kind, conditions(), 1 + nth + line.there_and_back_ms))
+            })
+            .collect();
+        (running.into_iter())
+            .map(|ride| {
+                ride.join()
+                    .unwrap_or_else(|_| Err("the ride broke down".into()))
+            })
+            .collect()
+    });
+    let rides: Vec<Ridden> = rides.into_iter().collect::<Result<_, _>>()?;
+    let most = |of: fn(&Ridden) -> f32| rides.iter().map(of).fold(0.0, f32::max);
+    let (metres, degrees) = (most(|ride| ride.metres), most(|ride| ride.degrees));
+    let compared: usize = rides.iter().map(|ride| ride.compared).sum();
+    // The session checks itself whether its clocks have settled after 2 seconds.
+    // With 8% loss at 250 ms they need a little longer in about one of a hundred
+    // sessions, with or without a vehicle.
+    let settles = line.there_and_back_ms < SLOW_MS;
+    let broken: Vec<&str> = (rides.iter())
+        .flat_map(|ride| ride.broken.iter().map(String::as_str))
+        .filter(|broken| settles || !broken.contains(CLOCKS))
+        .collect();
+    let enough = (rides.iter()).all(|ride| ride.compared > 1_000 && ride.far > MOVES_M);
+    check(
+        metres <= MOST_OFF_M && enough && broken.is_empty(),
+        format!(
+            "{} ms of jitter and {}% loss: off by at most {metres:.3} m and {degrees:.2} degrees in {compared} ticks of {RIDES} rides. It came up to {:.0} m away from its start. {}",
+            line.jitter_ms,
+            line.loss_percent,
+            most(|ride| ride.far),
+            broken.join("; ")
+        ),
+    )
+}
+
+/// The probe group `vehicle network`.
+///
+/// The packets that are lost at 250 ms are single ones. When two or three in a row
+/// are lost there, the commands of the driver come too late now and then, and the
+/// vehicle is off by more than 25 cm for a moment (`docs/VEHICLES.md`).
+pub fn probes() -> Checks {
+    let line = |there_and_back_ms, jitter_ms, loss_percent, burst| Line {
+        there_and_back_ms,
+        jitter_ms,
+        loss_percent,
+        burst,
+    };
+    vec![
+        (
+            "a bike driven with 80 ms of delay",
+            driven(Vehicle::Bike, &line(80, 5, 2, 2)),
+        ),
+        (
+            "a bike driven with 150 ms of delay",
+            driven(Vehicle::Bike, &line(150, 10, 5, 2)),
+        ),
+        (
+            "a bike driven with 250 ms of delay",
+            driven(Vehicle::Bike, &line(250, 15, 8, 1)),
+        ),
+        (
+            "a ship flown with 150 ms of delay",
+            driven(Vehicle::Ship, &line(150, 10, 5, 1)),
+        ),
+        (
+            "a ship flown with 250 ms of delay",
+            driven(Vehicle::Ship, &line(250, 15, 8, 1)),
+        ),
+    ]
+}

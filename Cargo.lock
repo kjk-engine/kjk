@@ -4013,11 +4013,16 @@ dependencies = [
  "sim",
  "sp-fidelity",
  "sp-fidelity-wgpu",
+ "space_api",
+ "space_builtin",
  "store",
  "sysinfo",
  "toml_edit",
  "ui",
  "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_probes",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4129,6 +4134,21 @@ dependencies = [
  "session",
  "sim",
  "ui",
+]
+
+[[package]]
+name = "game_vehicles"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "collision",
+ "game",
+ "rules",
+ "sim",
+ "ui",
+ "vehicle_api",
+ "vfs",
 ]
 
 [[package]]
@@ -4965,6 +4985,7 @@ dependencies = [
  "game_action_hud",
  "game_render",
  "game_rtwp_hud",
+ "game_vehicles",
  "golden",
  "image",
  "level_data",
@@ -4978,6 +4999,7 @@ dependencies = [
  "original_hook",
  "patcher",
  "record",
+ "record_types",
  "reflink-copy",
  "rules",
  "saves",
@@ -4987,11 +5009,16 @@ dependencies = [
  "session",
  "sha2",
  "sim",
+ "space_api",
+ "space_builtin",
  "store",
  "studio_core",
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_probes",
  "vfs",
  "wgpu",
  "zip",
@@ -6870,12 +6897,20 @@ dependencies = [
  "getrandom 0.3.4",
  "level_data",
  "mod_abi",
+ "record_types",
  "rules",
  "script_ncs",
  "serde",
  "serde_json",
  "toml_edit",
  "vfs",
+]
+
+[[package]]
+name = "record_types"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -7563,6 +7598,8 @@ dependencies = [
  "script_ncs",
  "sim_core",
  "sim_world",
+ "space_api",
+ "vehicle_api",
 ]
 
 [[package]]
@@ -7772,6 +7809,37 @@ dependencies = [
  "sp-fidelity",
  "wgpu",
  "wgpu-naga-bridge",
+]
+
+[[package]]
+name = "space_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_builtin"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "serde_json",
+ "sim_world",
+ "space_api",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_lab"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "collision",
+ "sim_core",
 ]
 
 [[package]]
@@ -8777,6 +8845,67 @@ name = "vec_map"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
+
+[[package]]
+name = "vehicle_ai"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "sim_core",
+ "sim_world",
+]
+
+[[package]]
+name = "vehicle_builtin"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "sim_world",
+ "vehicle_ai",
+ "vehicle_api",
+ "vehicle_handling",
+]
+
+[[package]]
+name = "vehicle_handling"
+version = "0.0.0"
+dependencies = [
+ "rules",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_probes"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "collision",
+ "net",
+ "record",
+ "rules",
+ "serde_json",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+]
 
 [[package]]
 name = "vello_common"

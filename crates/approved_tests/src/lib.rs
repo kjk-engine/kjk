@@ -25,7 +25,7 @@ pub fn workspace() -> PathBuf {
 }
 
 /// The built-in stage plugins, the same list the launcher registers.
-pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::SimPlugin>]> {
     combat_builtin::stage_plugins()
 }
 

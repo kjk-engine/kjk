@@ -1124,8 +1124,12 @@ impl Galaxy {
     }
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
-    /// shows it.
-    pub fn shown(&self, planet: Option<u8>) -> crate::notice::Screen {
+    /// shows it, with the `sites` of the star systems it offers.
+    pub fn shown(
+        &self,
+        planet: Option<u8>,
+        sites: Vec<sim_core::InternId>,
+    ) -> crate::notice::Screen {
         let bits = |planets: &BTreeSet<u8>| {
             planets
                 .iter()
@@ -1136,6 +1140,7 @@ impl Galaxy {
             planet,
             available: bits(&self.available),
             selectable: bits(&self.selectable),
+            sites,
         }
     }
 }

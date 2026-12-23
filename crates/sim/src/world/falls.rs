@@ -80,6 +80,7 @@ pub(super) fn falls(
         &mut Player,
         &mut Fighting,
     )>,
+    riders: Query<&Id, With<sim_world::craft::Attached>>,
 ) {
     let book = &rulebook.0;
     reviving.0 = 0;
@@ -101,7 +102,8 @@ pub(super) fn falls(
     if let Some(arena) = level.0.arena_rules() {
         let seats = acting(&rows, super::lent(&scripts.state.party));
         arena_downs(&mut rows, &seats, &inputs.0, anims, now);
-        arena_falls(arena, &mut rows, &party, anims, now, book);
+        let aboard: Vec<SimId> = riders.iter().map(|id| id.0).collect();
+        arena_falls(arena, &mut rows, (&party, &aboard), anims, now, book);
         return;
     }
     // The step after the last fell: the module's `Mod_OnPlrDeath`, raised
@@ -193,21 +195,22 @@ fn arena_downs(
 }
 
 /// An arena's falls (`super::arena`): a body under the pit's floor dies
-/// there (the party's goes down), and the party's down come back whole at
+/// there (the party's goes down), except for those `aboard` of a vehicle. The
+/// party's down come back whole at
 /// the respawn point once they have lain `respawn_ms`; one an order downed
 /// (`arena_downs`) gets up where it lies once its revive is done.
 fn arena_falls(
     arena: &super::arena::Rules,
     rows: &mut [Row],
-    party: &[usize],
+    (party, aboard): (&[usize], &[SimId]),
     anims: &AnimTable,
     now: u64,
     book: &rules::RuleBook,
 ) {
     let pit = arena.pit / collision::UNIT;
-    for (at, (.., player, fighting)) in rows.iter_mut().enumerate() {
+    for (at, (id, .., player, fighting)) in rows.iter_mut().enumerate() {
         let fighter = &mut fighting.0;
-        if player.0.origin[2] >= pit || !fighter.alive() {
+        if player.0.origin[2] >= pit || !fighter.alive() || aboard.contains(&id.0) {
             continue;
         }
         if party.contains(&at) {

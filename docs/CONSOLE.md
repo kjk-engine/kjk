@@ -185,6 +185,12 @@ Aliases: `arena spawn`.
 
 Available: in-game. Cheat. Example: `spawn g_sithtroop01`
 
+### `vehicle NAME [PILOT]`
+
+Put a vehicle (NAME) in front of you. With PILOT, such as regular, an enemy flies it.
+
+Available: in-game. Cheat. Example: `vehicle speeder_bike`
+
 ### `clearfoes`
 
 Remove all non-party creatures from the map.
@@ -224,6 +230,12 @@ Available: anywhere. Example: `load 0003`
 List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows.
 
 Available: anywhere. Example: `mods commands`
+
+### `reloadvehicles`
+
+Read the vehicles, parts and handling numbers of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.
+
+Available: in-game. Example: `reloadvehicles`
 
 ### `host [NUMBER]`
 

@@ -57,7 +57,7 @@ pub struct Installer {
     combat_modes: sim::CombatModeRegistry,
     /// Explicit stage plugins attached to every level planned by this
     /// installer, when set.
-    stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    stage_plugins: Option<Arc<[Arc<dyn sim::SimPlugin>]>>,
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
@@ -420,7 +420,7 @@ impl Installer {
     /// installer.
     pub fn with_stage_plugins(
         self,
-        stage_plugins: impl Into<Arc<[Arc<dyn sim::StagePlugin>]>>,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim::SimPlugin>]>>,
     ) -> Self {
         Installer {
             stage_plugins: Some(stage_plugins.into()),
@@ -571,6 +571,8 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
+            .with_vehicles(self.install.vehicles())
+            .with_universe(self.install.universe())
             .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
@@ -838,6 +840,8 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
+            .with_vehicles(self.install.vehicles())
+            .with_universe(self.install.universe())
             .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));

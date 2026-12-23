@@ -37,10 +37,52 @@ pub struct Command {
     /// Bits held beyond `buttons` (`holds`): the duel modes' block and
     /// kick (`saber::duel`), and a blaster's aim and feat attack.
     pub holds: u16,
-    /// Extra held input bits (Phase 2B.2): bits 0..16 are reserved for
-    /// first-party inputs (Phase 2C vehicles), and bits 16..64 (48 bits) are
-    /// assigned to mods' `held` inputs at profile mount.
+    /// Extra held input bits (Phase 2B.2): bits 0..16 are the vehicle buttons
+    /// of a character in a seat (`craft::vehicle_buttons`), and bits 16..64
+    /// (48 bits) are assigned to mods' `held` inputs at profile mount.
     pub extra: u64,
+    /// How fast a character in a pilot's seat turns the vehicle
+    /// ([`VehicleAxes`]). It is 0 for everybody on foot.
+    pub vehicle_axes: VehicleAxes,
+}
+
+/// The turn rates that a pilot asks for, packed into 32 bits. Pitch and yaw have
+/// 11 bits each and roll has 10. The nose goes up, to the left and over the right
+/// wing when they are positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VehicleAxes(pub u32);
+
+impl VehicleAxes {
+    /// The largest value of pitch, yaw and roll.
+    const MOST: [i32; 3] = [1_023, 1_023, 511];
+    /// The first bit of each.
+    const SHIFT: [u32; 3] = [0, 11, 22];
+    const BITS: [u32; 3] = [11, 11, 10];
+    /// A full rate in [`crate::craft::ControlFrame::rotate`].
+    const FULL: i32 = i16::MAX as i32;
+
+    /// `rates` are pitch, yaw and roll, from -1 to 1.
+    pub fn new(rates: [f32; 3]) -> Self {
+        let mut packed = 0;
+        for (axis, rate) in rates.into_iter().enumerate() {
+            let most = Self::MOST[axis];
+            let steps = (rate * most as f32).round() as i32;
+            let steps = steps.clamp(-most, most) as u32;
+            packed |= (steps & ((1 << Self::BITS[axis]) - 1)) << Self::SHIFT[axis];
+        }
+        Self(packed)
+    }
+
+    /// Pitch, yaw and roll, from -32,767 to 32,767.
+    pub fn rates(self) -> [i16; 3] {
+        std::array::from_fn(|axis| {
+            let most = Self::MOST[axis];
+            let unused = 32 - Self::BITS[axis];
+            let steps = (self.0 >> Self::SHIFT[axis] << unused) as i32 >> unused;
+            // One pattern of bits is a step below the lowest value.
+            (steps.max(-most) * Self::FULL / most) as i16
+        })
+    }
 }
 
 impl Command {

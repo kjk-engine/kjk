@@ -1,10 +1,11 @@
 name: sim-determinism
 
-# Cross-architecture determinism check between x86_64 (Linux) and arm64
-# (Apple Silicon macOS). Runs the synthetic sim-input golden tests and the
-# pinned simulation determinism suite on both architectures and diffs every
-# digest line by line so float, SIMD, or libm drift across architectures fails
-# before merge.
+# Cross-architecture determinism check between x86_64 (Linux) and arm64 (Linux
+# and Apple Silicon macOS). Runs the synthetic sim-input golden tests, the
+# pinned simulation determinism suite and the voyage of a ship
+# (`vehicle_probes::voyage`) on all three and diffs every digest line by line so
+# float, SIMD, or libm drift across architectures fails before merge. A host
+# without a window can run on arm64 Linux, so that one is checked too.
 on:
   push:
     branches: [main]
@@ -16,6 +17,9 @@ on:
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
       - "crates/rules/**"
+      - "crates/vehicle_*/**"
+      - "crates/record/**"
+      - "crates/record_types/**"
       - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
@@ -50,6 +54,9 @@ on:
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
       - "crates/rules/**"
+      - "crates/vehicle_*/**"
+      - "crates/record/**"
+      - "crates/record_types/**"
       - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
@@ -87,6 +94,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
   run:
@@ -95,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -133,6 +141,7 @@ jobs:
           mkdir -p "${{ runner.temp }}/digests"
           cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
           cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+          cargo run --profile ci-test -p vehicle_probes --example voyage -- "${{ runner.temp }}/digests/voyage.txt"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -151,14 +160,20 @@ jobs:
         with:
           path: digests
 
-      - name: Compare x86_64 Linux with arm64 macOS
+      - name: Compare x86_64 Linux with arm64 Linux and arm64 macOS
         run: |
-          if [ ! -d digests/sim-digests-ubuntu-latest ] || [ ! -d digests/sim-digests-macos-15 ]; then
-            echo "::error::one or both digest artifacts are missing because an earlier job failed before writing digests"
-            exit 1
-          fi
-          echo "=== ubuntu-latest (x86_64) ==="
-          cat digests/sim-digests-ubuntu-latest/*.txt
-          echo "=== macos-15 (arm64) ==="
-          cat digests/sim-digests-macos-15/*.txt
-          diff -ru digests/sim-digests-ubuntu-latest digests/sim-digests-macos-15
+          first=digests/sim-digests-ubuntu-latest
+          others="digests/sim-digests-ubuntu-24.04-arm digests/sim-digests-macos-15"
+          for side in "$first" $others; do
+            if [ ! -d "$side" ]; then
+              echo "::error::$side is missing because an earlier job failed before writing digests"
+              exit 1
+            fi
+            echo "=== $side ==="
+            cat "$side"/*.txt
+          done
+          differs=0
+          for side in $others; do
+            diff -ru "$first" "$side" || differs=1
+          done
+          exit "$differs"

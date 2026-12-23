@@ -209,6 +209,9 @@ pub use crate::sim_host::{Controls, Look, player_command};
 pub use crate::sim_host::{InHand, PresentedDoors, view_ms};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
+pub use crate::vehicle_use::{
+    DrawnCraft, DrawnCrafts, DrawnShot, DrawnShots, Seated, ShotKey, VehicleUse,
+};
 pub use crate::weapons::armed as weapon_armed;
 
 /// Runs when `scripted_input::apply_scripted_play` applies scripted play keys

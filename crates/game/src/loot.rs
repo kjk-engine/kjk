@@ -210,6 +210,7 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
         GameAction::SubScreen(page) => Action::SubScreen(page),
         GameAction::ReturnToShip => Action::ReturnToShip,
         GameAction::Travel(planet) => Action::Travel(planet),
+        GameAction::TravelTo(site) => Action::TravelTo(sim::InternId::of(&site)),
         GameAction::Break => Action::Break,
         GameAction::Resume => Action::Resume,
         GameAction::Pazaak(played) => Action::Pazaak(crate::pazaak_view::move_of(played)?),
@@ -895,7 +896,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
 /// reads it. The simulation sends no notice for an order carried out
 /// (`Outcome::Done`): the console has already printed what the command
 /// does.
-const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
+const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 8] = {
     use sim::cheats::Outcome;
     [
         (Outcome::Off, "Cheats are disabled in this game."),
@@ -912,6 +913,14 @@ const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
         (
             Outcome::ArenaOnly,
             "Only available on Debug Mode and combat test maps.",
+        ),
+        (
+            Outcome::NoRoom,
+            "There is no room for the vehicle here. Go to a more open place.",
+        ),
+        (
+            Outcome::WrongPlace,
+            "That vehicle cannot move here. Ships fly only in space, and ground vehicles need ground.",
         ),
     ]
 };

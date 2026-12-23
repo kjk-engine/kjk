@@ -523,8 +523,7 @@ fn stage(world: &mut SimWorld, case: &Case, (fighter, target): (SimId, SimId)) {
 fn specials_at(duel: bool, away: f32, around: f32) -> Result<usize, String> {
     use crate::combat::pace::{Dice, Keys, Pace, Tier, Told, Way};
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();
@@ -613,8 +612,7 @@ fn no_special_at_a_leaving_target() -> Result<String, String> {
 fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
     use crate::combat::pace::{Dice, Keys, Pace, SpecialWhy, Tier, Told};
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let slow_back = 1.0 / collision::UNIT;
@@ -675,8 +673,7 @@ fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
 fn target_switch_clears_special_miss() -> Result<String, String> {
     use crate::combat::pace::{Dice, Pace, Tier};
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();

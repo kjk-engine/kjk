@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::action::Action;
 use crate::wire::{DecodeError, Reader, Writer};
-pub use sim_world::input::{Command, SEATS, Seat, buttons, holds};
+pub use sim_world::input::{Command, SEATS, Seat, VehicleAxes, buttons, holds};
 
 /// A command's held flags (`Command::holds`) as these bytes hold them.
 /// They take two bytes since the flags grew past eight
@@ -24,6 +24,12 @@ pub(crate) fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, Decode
         return Ok(0);
     }
     Ok(u16::from(input.u8()?))
+}
+
+/// How fast a pilot turns the vehicle (`Command::vehicle_axes`).
+pub(crate) fn vehicle_axes(input: &mut Reader) -> Result<VehicleAxes, DecodeError> {
+    let at = input.at();
+    (u32::try_from(input.varint()?).map(VehicleAxes)).map_err(|_| input.invalid("vehicle axes", at))
 }
 
 /// The commands of one tick, in canonical order, and how far behind each
@@ -121,6 +127,7 @@ impl TickInput {
                 aim,
                 holds,
                 extra,
+                vehicle_axes,
             } = *command;
             for angle in angles {
                 out.u16(angle as u16);
@@ -137,6 +144,7 @@ impl TickInput {
             }
             out.u16(holds);
             out.varint(extra);
+            out.varint(u64::from(vehicle_axes.0));
         }
         out.u16(self.views.len() as u16);
         for (seat, lag) in &self.views {
@@ -193,6 +201,11 @@ impl TickInput {
                     input.varint()?
                 } else {
                     0
+                },
+                vehicle_axes: if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    vehicle_axes(input)?
+                } else {
+                    VehicleAxes::default()
                 },
             };
             commands.insert(Seat(seat), command);

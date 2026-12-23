@@ -1,0 +1,19 @@
+[package]
+name = "space_api"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Contract between the engine and space: records of star systems, their orbits and the generators that write them."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on.
+[dependencies]
+collision.workspace = true
+record_types.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+vehicle_api.workspace = true
+
+[lints]
+workspace = true

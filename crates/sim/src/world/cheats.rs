@@ -21,8 +21,10 @@
 //!   console has already printed what the command does.
 
 use script_ncs::vm::ObjectId;
+use vehicle_api::VehicleCatalog;
 
 use super::arena::SeatBody;
+use super::craft_spawn::Called;
 use crate::action::{Action, CheatOrder, Mark};
 use crate::combat::sheet::flags;
 use crate::input::{Seat, TickInput};
@@ -142,7 +144,7 @@ pub(super) fn policy(inputs: &TickInput, seats: &[SeatBody], cheats: &mut Cheats
 /// carried out, so that what the players see of the party is gathered
 /// again.
 pub(super) fn orders(
-    library: &Library,
+    known: (&Library, &VehicleCatalog),
     view: &View,
     state: &mut State,
     (inputs, seats): (&TickInput, &[SeatBody]),
@@ -163,7 +165,7 @@ pub(super) fn orders(
         };
         let outcome = match cheats.refusal(*seat).filter(|_| !arena) {
             Some(refused) => refused,
-            None => carry(library, view, state, (*seat, acting), order, out, book),
+            None => carry(known, view, state, (*seat, acting), order, out, book),
         };
         if outcome == Outcome::Done {
             carried = true;
@@ -177,7 +179,7 @@ pub(super) fn orders(
 
 /// One order of `seat`, whose body is `acting`, carried out.
 fn carry(
-    library: &Library,
+    (library, vehicles): (&Library, &VehicleCatalog),
     view: &View,
     state: &mut State,
     (seat, acting): (Seat, ObjectId),
@@ -232,6 +234,27 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Kill { who } => kill(view, state, acting, who),
+        CheatOrder::Vehicle { vehicle, pilot } => {
+            let Some(body) = view.thing(acting) else {
+                return Outcome::Unknown;
+            };
+            let knows = |pilot| vehicles.pilot(pilot).is_some();
+            if vehicles.vehicle(*vehicle).is_none() || !pilot.is_none_or(knows) {
+                return Outcome::Unknown;
+            }
+            let Some(id) = out.ids.take() else {
+                return Outcome::NoRoom;
+            };
+            out.changes.push(Change::CallVehicle(Called {
+                id,
+                vehicle: *vehicle,
+                pilot: *pilot,
+                seat,
+                at: body.position,
+                yaw: body.yaw,
+            }));
+            Outcome::Done
+        }
         CheatOrder::Global { name, value } => {
             if !view.module.globals.is_empty() {
                 match view.module.globals.get(&script::key(name)) {

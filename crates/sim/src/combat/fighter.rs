@@ -436,6 +436,7 @@ pub(crate) fn encode_command(command: &Command, out: &mut Writer) {
     }
     out.u16(command.holds);
     out.varint(command.extra);
+    out.varint(u64::from(command.vehicle_axes.0));
 }
 
 pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError> {
@@ -462,6 +463,10 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
         extra: match input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
             true => input.varint()?,
             false => 0,
+        },
+        vehicle_axes: match input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+            true => crate::input::vehicle_axes(input)?,
+            false => Default::default(),
         },
     })
 }

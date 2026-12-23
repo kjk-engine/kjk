@@ -1,0 +1,12 @@
+schema = 1
+record = "kjk.vehicles:handling/speeder_hover"
+
+[fields]
+model = "hover"
+hover_height_m = 0.9
+spring_hz = 4.0
+damping = 0.7
+top_speed_m_s = 45.0
+boost_speed_m_s = 70.0
+accel_m_s2 = 18.0
+turn_deg_s = 110.0

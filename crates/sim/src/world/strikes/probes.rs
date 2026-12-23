@@ -486,7 +486,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks
 }
 
-/// A blade turning a beast's attack (`StagePlugin::strike_block`), asked
+/// A blade turning a beast's attack (`CombatStageExt::strike_block`), asked
 /// directly: a Jedi with a lit lightsaber facing a beast 2 m ahead. Under
 /// JA's rules the blade turns an attack KOTOR's roll misses and none it
 /// hits, and none from behind. Under the Advanced rules a player holding
@@ -524,7 +524,7 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
         fighter.saber.duel.points = points;
         let mut rng = crate::rng::SimRng::new(7, 0);
         let player = rules.duel();
-        let turned = stage_plugins.iter().any(|plugin| {
+        let turned = sim_world::combat_stages(&stage_plugins).any(|plugin| {
             plugin.strike_block(
                 (rules, player),
                 &mut fighter,

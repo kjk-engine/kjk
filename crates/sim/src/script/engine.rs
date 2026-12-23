@@ -5869,7 +5869,8 @@ impl Engine<'_> {
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
                 self.state.galaxy.current = planet;
-                let shown = self.state.galaxy.shown(planet);
+                let sites = super::sites::offered(self.view, self.state);
+                let shown = self.state.galaxy.shown(planet, sites);
                 self.tell(None, Notice::Show(shown))
             }
             SetPlanetSelectable | SetPlanetAvailable => {

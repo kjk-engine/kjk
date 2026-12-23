@@ -1242,6 +1242,7 @@ impl Restore<'_> {
                 mod_components: Vec::new(),
                 authority_components: Vec::new(),
                 awaited: left.awaited,
+                crafts: Vec::new(),
             });
             self.state.spawned.insert(module.clone());
         }

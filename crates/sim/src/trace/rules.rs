@@ -291,8 +291,7 @@ fn duel(
         pace.rise_due = now + roam;
     }
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or_else(|| "no ActionMindProbes stage plugin registered".to_string())?;
     let mut first_gap = None;

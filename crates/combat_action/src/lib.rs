@@ -1,5 +1,5 @@
 //! Real-time action combat systems and math plugged into `sim`'s tick schedule
-//! through [`sim_world::StagePlugin`].
+//! through [`sim_world::SimPlugin`].
 
 pub mod bolts;
 pub mod fire;
@@ -11,13 +11,13 @@ pub mod stances;
 pub mod strikes;
 
 use bevy_ecs::prelude::{Schedule, World};
-use sim_world::StagePlugin;
+use sim_world::{CombatStageExt, SimPlugin};
 
 /// Registers the real-time action combat systems into `sim`'s tick schedule.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CombatActionPlugin;
 
-impl StagePlugin for CombatActionPlugin {
+impl SimPlugin for CombatActionPlugin {
     fn register_systems(&self, schedule: &mut Schedule) {
         bolts::register(schedule);
         fire::register(schedule);
@@ -28,6 +28,12 @@ impl StagePlugin for CombatActionPlugin {
         stances::register(schedule);
     }
 
+    fn combat(&self) -> Option<&dyn CombatStageExt> {
+        Some(self)
+    }
+}
+
+impl CombatStageExt for CombatActionPlugin {
     fn on_mode_switch_cleanup(&self, world: &mut World) {
         grapples::on_mode_switch_cleanup(world);
     }

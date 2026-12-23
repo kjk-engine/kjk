@@ -61,6 +61,20 @@ fn edits(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The records of `known` that `typing` can become, by the last words of their
+/// ids. When there is none, `typing` can be the start of a full id.
+fn records(known: Option<&Vec<String>>, typing: &str) -> Vec<String> {
+    let Some(known) = known else {
+        return Vec::new();
+    };
+    let short = matching(known.iter().map(|id| crate::short_name(id)), typing);
+    if short.is_empty() {
+        matching(known.iter().map(String::as_str), typing)
+    } else {
+        short
+    }
+}
+
 /// `known` names that match `typed`: the names that start with it first,
 /// then the names that contain it elsewhere, each in the list's order.
 pub fn matching<'a>(known: impl IntoIterator<Item = &'a str>, typed: &str) -> Vec<String> {
@@ -155,6 +169,10 @@ fn by_kind(kind: ArgKind, facts: &Facts, typing: &str) -> Vec<String> {
             Some(scripts) => matching(scripts.iter().map(String::as_str), typing),
             None => Vec::new(),
         },
+        // The full ids all start with the name of a mod, so they are offered
+        // only when the player begins with one.
+        ArgKind::Vehicle => records(facts.vehicles.as_ref(), typing),
+        ArgKind::Pilot => records(facts.pilots.as_ref(), typing),
         ArgKind::Ability => matching(ABILITIES.iter().copied(), typing),
         ArgKind::Skill => matching(SKILLS.iter().map(|(name, _)| *name), typing),
         ArgKind::Class => match &facts.classes {

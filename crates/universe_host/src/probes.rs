@@ -4,7 +4,7 @@
 mod changes;
 mod limits;
 mod places;
-mod rig;
+pub mod rig;
 mod sessions;
 mod times;
 

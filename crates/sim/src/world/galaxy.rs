@@ -61,6 +61,8 @@ void QueueMovie(string sMovie, int nSkippable = TRUE);
 void PlayMovieQueue(int nAllowSkips = TRUE);
 // 11
 int GetIsLiveContentAvailable(int nPkg);
+// 12
+void SetGlobalBoolean(string sIdentifier, int nValue);
 "#;
 
 const TARIS: u8 = 1;
@@ -179,6 +181,16 @@ type Ran = (Vec<Snapshot>, Vec<Vec<(Seat, Notice)>>);
 /// running `spawn` as it spawns, the travel script beside it; each step's
 /// actions by seat. Each step's snapshot and notices.
 fn run(game: &str, spawn: Ncs, steps: &[Vec<(u8, Action)>]) -> Result<Ran, String> {
+    run_in(game, spawn, steps, |level| level)
+}
+
+/// [`run`] in the level that `change` makes of it.
+fn run_in(
+    game: &str,
+    spawn: Ncs,
+    steps: &[Vec<(u8, Action)>],
+    change: impl FnOnce(crate::Level) -> crate::Level,
+) -> Result<Ran, String> {
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
     data.game = game.into();
@@ -197,6 +209,7 @@ fn run(game: &str, spawn: Ncs, steps: &[Vec<(u8, Action)>]) -> Result<Ran, Strin
         [
             ("probe_spawn", spawn),
             (crate::script::TRAVEL_SCRIPT, travel()),
+            (SITE_SCRIPT, travel()),
         ],
     );
     let mut world = SimWorld::new(
@@ -205,7 +218,7 @@ fn run(game: &str, spawn: Ncs, steps: &[Vec<(u8, Action)>]) -> Result<Ran, Strin
             guests: crate::Guests::Avatars,
             ..WorldConfig::one_seat()
         },
-        ground.with_module(data).with_scripts(library),
+        change(ground.with_module(data).with_scripts(library)),
     )
     .map_err(|error| error.to_string())?;
     let (mut snapshots, mut notices) = (Vec::new(), Vec::new());
@@ -254,7 +267,68 @@ fn map_shown_on(planet: Option<u8>, live: u32) -> Notice {
         planet,
         available: 1 << TARIS | 1 << DANTOOINE | live,
         selectable: 1 << DANTOOINE,
+        sites: Vec::new(),
     })
+}
+
+/// The script that a site of [`site_trip`] can name in place of a trip.
+pub const SITE_SCRIPT: &str = "probe_site";
+
+/// What came of a trip to a site of the star systems.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SiteTrip {
+    /// The sites that the map showed to each seat.
+    pub shown: Vec<(u8, Vec<sim_core::InternId>)>,
+    /// The seat, the module and the tag of the party's leaving, when it leaves.
+    pub to: Option<(u8, String, String)>,
+    /// The movies that the first seat was shown.
+    pub movies: Vec<String>,
+    /// What the script [`SITE_SCRIPT`] said, which is the planet that
+    /// `GetSelectedPlanet` answers with.
+    pub said: Vec<String>,
+}
+
+/// The map shown on Taris in a game that has the star systems `universe`. The spawn
+/// script sets the global variable `global` first. Then the player of the seat
+/// `seat` chooses `site`.
+pub fn site_trip(
+    universe: std::sync::Arc<space_api::UniverseCatalog>,
+    global: Option<&str>,
+    (seat, site): (u8, sim_core::InternId),
+) -> Result<SiteTrip, String> {
+    let mut asm = script_ncs::probes::Asm::default();
+    if let Some(global) = global {
+        int(&mut asm, 1)
+            .op(Op::Const(Const::String(global.into())))
+            .op(Op::Action {
+                routine: 12,
+                args: 2,
+            });
+    }
+    planets(&mut asm, &[(4, TARIS), (4, DANTOOINE), (5, DANTOOINE)]);
+    int(&mut asm, TARIS).op(Op::Action {
+        routine: 6,
+        args: 1,
+    });
+    asm.op(Op::Retn);
+    let mut steps = vec![Vec::new(); STEPS];
+    steps[4] = vec![(seat, Action::TravelTo(site))];
+    // Nobody fights, so the level needs no crate of combat.
+    let (snapshots, notices) = run_in("k1", asm.build(), &steps, |level| {
+        level.with_universe(universe).with_stage_plugins(Vec::new())
+    })?;
+    let mut trip = SiteTrip::default();
+    for (seat, notice) in notices.into_iter().flatten() {
+        match notice {
+            Notice::Show(Screen::GalaxyMap { sites, .. }) => trip.shown.push((seat.0, sites)),
+            Notice::Show(screen) if seat.0 == 0 => trip.movies.extend(screen.movie_name()),
+            Notice::Said(words) if seat.0 == 0 => trip.said.push(words),
+            _ => {}
+        }
+    }
+    let left = (snapshots.iter()).find_map(|snapshot| snapshot.transition.as_ref());
+    trip.to = left.map(|to| (to.seat.0, to.module.clone(), to.tag.clone()));
+    Ok(trip)
 }
 
 fn galaxy() -> Checks {

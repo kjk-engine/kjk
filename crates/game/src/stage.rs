@@ -348,8 +348,8 @@ impl Stage {
             &prepared.plan.level,
             anims,
             floor_arena::NAME,
-            world,
-            floor_arena::nav(),
+            (world, floor_arena::nav()),
+            arena::entry(),
         )?;
         Ok(Stage {
             name: floor_arena::NAME.into(),
@@ -358,6 +358,47 @@ impl Stage {
             spawn: arena::SPAWN,
             yaw: arena::YAW,
             scene: None,
+            plan: None,
+            installer: Some(installer),
+            seats,
+            sheet: arena::sheet_for(&prepared.plan.level),
+            guests: sim::Guests::Avatars,
+            face_off: None,
+        })
+    }
+
+    /// The space stage (`crate::space_arena`): a landing pad and ships in open
+    /// space, on the arena's data and Jedi.
+    fn space(
+        discovery: &Discovery,
+        anims: Arc<AnimTable>,
+        seats: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        use crate::{arena, space_arena};
+        let module = arena::BASE_MODULE;
+        let game = crate::installs::game_of_module_for(discovery, module, profile);
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
+        let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
+        let world = space_arena::collision();
+        let scene = space_arena::scene(&world, &installer.install().universe());
+        let base = &prepared.plan.level;
+        let floor = (world, space_arena::nav());
+        let level = arena::on_floor(base, anims, space_arena::NAME, floor, space_arena::entry())?
+            .with_arena(space_arena::rules())
+            .with_kind(sim::CellKind::Space)
+            .with_crafts(space_arena::crafts());
+        Ok(Stage {
+            name: space_arena::NAME.into(),
+            model: None,
+            level,
+            spawn: space_arena::SPAWN,
+            yaw: space_arena::YAW,
+            scene: Some(Box::new(scene)),
             plan: None,
             installer: Some(installer),
             seats,
@@ -530,6 +571,9 @@ impl Stage {
             ),
             crate::floor_arena::NAME => {
                 Stage::floors_with_profile_and_modes(discovery, anims, seats, profile, combat_modes)
+            }
+            crate::space_arena::NAME => {
+                Stage::space(discovery, anims, seats, profile, combat_modes)
             }
             crate::arena::SANDBOX => Stage::module_arena_with_profile(
                 discovery,

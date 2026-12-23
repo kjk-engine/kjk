@@ -18,6 +18,8 @@ rules.workspace = true
 script_ncs.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
+space_api.workspace = true
+vehicle_api.workspace = true
 
 # The `trace` example chooses the real-time combat stages, as the launcher
 # does.
@@ -36,6 +38,10 @@ probes = ["script_ncs/probes", "sim_world/probes"]
 workspace = true
 
 # `kjk trace`'s driver alone, for coverage (`docs/EQUIVALENCE.md`).
+[[example]]
+name = "airlock"
+required-features = ["probes"]
+
 [[example]]
 name = "trace"
 required-features = ["probes"]

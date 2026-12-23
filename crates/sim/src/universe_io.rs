@@ -9,7 +9,7 @@ use sim_core::universe::{
     CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
     TransitionRule, UniverseMode,
 };
-use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
+use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, DetQuat, SimId, SnapshotHash};
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
 use crate::input::{Seat, TickInput};
@@ -358,7 +358,11 @@ impl UniverseHead {
         }
         let mut portals = Vec::with_capacity(portal_count);
         for _ in 0..portal_count {
-            portals.push(decode_portal(r)?);
+            let at = r.at();
+            let mut portal = decode_portal(r)?;
+            let placed = portal.ride(&frames);
+            placed.ok_or_else(|| r.invalid("portal (it is too far away)", at))?;
+            portals.push(portal);
         }
         let waits = PortalWaits::decode(r)?;
 
@@ -1081,18 +1085,35 @@ fn decode_transitions(
     Ok((rule, waiting))
 }
 
+/// Where the boxes of `portal` are now is left out, because it follows from the
+/// frames (`Portal::placed`).
 pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
     encode_portal_spec(&portal.spec, out);
-    for mm in portal.moved.iter().flat_map(|moved| moved.delta_mm) {
-        out.u64(mm as u64);
+    for rest in portal.rest {
+        for mm in rest.delta_mm {
+            out.u64(mm as u64);
+        }
+        for um in rest.delta_um {
+            out.u16(um);
+        }
+        rest.from.encode(out);
+        rest.to.encode(out);
     }
 }
 
+/// A portal at rest. The caller puts it into its frames.
 fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
     let at = r.at();
     let mut portal = Portal::new(decode_portal_spec(r)?);
-    for mm in (portal.moved.iter_mut()).flat_map(|moved| &mut moved.delta_mm) {
-        *mm = r.u64()? as i64;
+    for rest in &mut portal.rest {
+        for mm in &mut rest.delta_mm {
+            *mm = r.u64()? as i64;
+        }
+        for um in &mut rest.delta_um {
+            *um = r.u16()?;
+        }
+        rest.from = DetQuat::decode(r)?;
+        rest.to = DetQuat::decode(r)?;
     }
     portal.checked().map_err(|broken| r.beyond(broken, at))
 }

@@ -1146,7 +1146,7 @@ pub(super) fn hurt(
         fighting.0.mind.aware_at = fighting.0.mind.aware_at.min(clock.time_ms);
         let saved = assessed.saved;
         let mut assessed = assessed;
-        // A blade turns a beast's attack (`StagePlugin::strike_block`): no
+        // A blade turns a beast's attack (`CombatStageExt::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
         if let (true, Some(by), Some(from), Some(weapon)) =
             (strike, attacker, attacker_origin, hit.source.weapon())
@@ -1167,7 +1167,7 @@ pub(super) fn hurt(
                     rulebook,
                 ),
             };
-            if stage_plugins.iter().any(|plugin| {
+            if sim_world::combat_stages(&stage_plugins).any(|plugin| {
                 plugin.strike_block(
                     (rules, played),
                     &mut fighting.0,

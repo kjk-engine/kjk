@@ -80,6 +80,46 @@ pub enum BusValue {
     },
 }
 
+/// What a player in the seat of a vehicle can read about it
+/// ([`UiDataBus::populate_vehicle`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleValues<'a> {
+    /// The name of the vehicle.
+    pub name: &'a str,
+    /// The name of the seat in the vehicle's record, such as `pilot`.
+    pub seat: &'a str,
+    /// Whether the player steers.
+    pub steering: bool,
+    pub speed_m_s: f32,
+    pub top_speed_m_s: f32,
+    /// From -1 (back) to 1 (ahead).
+    pub throttle: f32,
+    pub boost: bool,
+    pub brake: bool,
+    /// Whether the flight assist is on.
+    pub assist: bool,
+    /// What is left of the hull, and how much the whole hull is. A vehicle that
+    /// cannot be damaged has none.
+    pub hull: Option<(i32, i32)>,
+}
+
+impl VehicleValues<'_> {
+    /// The keys that are there only in a seat.
+    const KEYS: [&'static str; 11] = [
+        "core.vehicle.name",
+        "core.vehicle.seat",
+        "core.vehicle.steering",
+        "core.vehicle.speed_m_s",
+        "core.vehicle.speed_ratio",
+        "core.vehicle.throttle",
+        "core.vehicle.boost",
+        "core.vehicle.brake",
+        "core.vehicle.assist",
+        "core.vehicle.hull",
+        "core.vehicle.hull_ratio",
+    ];
+}
+
 impl BusValue {
     /// Truthiness for `bind_visible`.
     pub fn as_bool(&self) -> bool {
@@ -335,6 +375,42 @@ impl UiDataBus {
             self.set_core_ref("core.saber.style", BusValue::Int(0));
             self.set_core_str("core.saber.style_name", "");
             self.remove_internal("core.saber.style_color");
+        }
+    }
+
+    /// Populates the `core.vehicle.*` keys from the vehicle that the player sits
+    /// in. On foot only `core.vehicle.seated` is there, and it is false.
+    pub fn populate_vehicle(&mut self, vehicle: Option<&VehicleValues>) {
+        self.set_core_ref("core.vehicle.seated", BusValue::Bool(vehicle.is_some()));
+        let Some(now) = vehicle else {
+            if self.values.contains_key("core.vehicle.name") {
+                for key in VehicleValues::KEYS {
+                    self.remove_internal(key);
+                }
+            }
+            return;
+        };
+        self.set_core_str("core.vehicle.name", now.name);
+        self.set_core_str("core.vehicle.seat", now.seat);
+        self.set_core_ref("core.vehicle.steering", BusValue::Bool(now.steering));
+        self.set_core_ref("core.vehicle.speed_m_s", BusValue::Float(now.speed_m_s));
+        self.set_core_ref(
+            "core.vehicle.speed_ratio",
+            BusValue::Ratio(now.speed_m_s, now.top_speed_m_s.max(0.1)),
+        );
+        self.set_core_ref("core.vehicle.throttle", BusValue::Float(now.throttle));
+        self.set_core_ref("core.vehicle.boost", BusValue::Bool(now.boost));
+        self.set_core_ref("core.vehicle.brake", BusValue::Bool(now.brake));
+        self.set_core_ref("core.vehicle.assist", BusValue::Bool(now.assist));
+        if let Some((hull, whole)) = now.hull {
+            self.set_core_ref("core.vehicle.hull", BusValue::Int(i64::from(hull)));
+            self.set_core_ref(
+                "core.vehicle.hull_ratio",
+                BusValue::Ratio(hull as f32, whole.max(1) as f32),
+            );
+        } else {
+            self.remove_internal("core.vehicle.hull");
+            self.remove_internal("core.vehicle.hull_ratio");
         }
     }
 

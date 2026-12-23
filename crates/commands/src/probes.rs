@@ -41,6 +41,12 @@ fn story() -> Facts {
         arena: false,
         module: Some("tar_m02aa".into()),
         items: Some(vec!["g_w_lghtsbr01".into(), "g_i_medeqpmnt01".into()]),
+        vehicles: Some(vec![
+            "kjk.vehicles:vehicle/courier".into(),
+            "kjk.vehicles:vehicle/speeder_bike".into(),
+            "modder.swoops:vehicle/speeder_bike".into(),
+        ]),
+        pilots: Some(vec!["kjk.vehicles:pilot/regular".into()]),
         scripts: Some(vec!["k_test".into(), "k_mod_heal".into()]),
         target: Some(SimId(12)),
         xp: Some(1000),
@@ -566,6 +572,12 @@ fn arena_words() -> Result<String, String> {
 fn cheat_orders() -> Result<String, String> {
     let facts = story();
     let cheat = |order: CheatOrder| Ok(vec![Effect::Order(Action::Cheat(order))]);
+    let vehicle = |id: &str| {
+        cheat(CheatOrder::Vehicle {
+            vehicle: sim::InternId::of(id),
+            pilot: None,
+        })
+    };
     let item = |template: &str, count| {
         cheat(CheatOrder::Item {
             template: template.into(),
@@ -639,6 +651,27 @@ fn cheat_orders() -> Result<String, String> {
                 Ok(vec![Effect::Order(Action::Arena(ArenaOrder::Spawn(
                     "g_sithtroop01".into(),
                 )))]),
+            ),
+            ("vehicle Courier", vehicle("kjk.vehicles:vehicle/courier")),
+            (
+                "vehicle modder.swoops:vehicle/speeder_bike",
+                vehicle("modder.swoops:vehicle/speeder_bike"),
+            ),
+            (
+                "vehicle speeder_bike",
+                Err("More than one vehicle is called \"speeder_bike\". Use the full name, such as kjk.vehicles:vehicle/speeder_bike or modder.swoops:vehicle/speeder_bike.".into()),
+            ),
+            ("vehicle x_wing", Err("Unknown vehicle \"x_wing\".".into())),
+            (
+                "vehicle courier regular",
+                cheat(CheatOrder::Vehicle {
+                    vehicle: sim::InternId::of("kjk.vehicles:vehicle/courier"),
+                    pilot: Some(sim::InternId::of("kjk.vehicles:pilot/regular")),
+                }),
+            ),
+            (
+                "vehicle courier ace",
+                Err("Unknown pilot \"ace\".".into()),
             ),
         ],
         |text| orders(text, &facts),
@@ -863,6 +896,7 @@ fn session() -> Result<String, String> {
             ),
             (("saves", &lobby), Ok(vec![Effect::Saves])),
             (("mods", &guest), Ok(vec![Effect::Mods])),
+            (("reloadvehicles", &menu), refused("Load a game first.")),
         ],
         |(text, facts)| orders(text, facts),
     )

@@ -20,10 +20,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bevy_ecs::prelude::Without;
 use collision::UNIT;
 use sim_core::math::{dot, sub};
 use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
+use sim_world::craft::Attached;
 use sim_world::{Fighter, Fighting, Id, Player};
 
 use crate::Level;
@@ -261,7 +263,7 @@ impl Universe {
         };
         let level = cell.sim().level().clone();
         let world = cell.peek();
-        let mut all = world.query::<(&Id, &Player, &Fighting)>();
+        let mut all = world.query_filtered::<(&Id, &Player, &Fighting), Without<Attached>>();
         let near: Vec<(SimId, [f32; 3], Fighter)> = (all.iter(world))
             .map(|(id, body, fighter)| (id.0, body.0.origin, fighter.0))
             .filter(|(_, at, _)| portal.in_seam_band(owner, *at))

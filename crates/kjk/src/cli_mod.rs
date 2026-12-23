@@ -31,6 +31,8 @@ pub enum ModTemplate {
     Tier1Hybrid,
     #[value(name = "studio")]
     Studio,
+    #[value(name = "vehicle")]
+    Vehicle,
 }
 
 impl ModTemplate {
@@ -40,6 +42,7 @@ impl ModTemplate {
             ModTemplate::Tier1Records => "tier1-records",
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
             ModTemplate::Studio => "studio",
+            ModTemplate::Vehicle => "vehicle",
         }
     }
 
@@ -114,6 +117,24 @@ impl ModTemplate {
                     include_str!("../templates/mod/studio/README.md"),
                 ),
             ],
+            ModTemplate::Vehicle => &[
+                (
+                    "mod.toml",
+                    include_str!("../templates/mod/vehicle/mod.toml"),
+                ),
+                (
+                    "records/speeder.rec.toml",
+                    include_str!("../templates/mod/vehicle/records/speeder.rec.toml"),
+                ),
+                (
+                    "records/handling.rec.toml",
+                    include_str!("../templates/mod/vehicle/records/handling.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/vehicle/README.md"),
+                ),
+            ],
         }
     }
 }
@@ -130,7 +151,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -161,6 +182,31 @@ pub enum ModCommand {
     /// (and/or `view_wasm/` for hybrid mods) and copy it to the manifest path.
     Build {
         /// The mod's folder.
+        dir: PathBuf,
+    },
+    /// Drive the vehicles of a mod over flat ground, or fly them through empty
+    /// space, and measure their speed, their turns and their way to a stop.
+    Drive {
+        /// The mod's folder. Without it the vehicles of kjk are driven.
+        dir: Option<PathBuf>,
+        /// Only this vehicle, by its id (`my_mod:vehicle/my_speeder`) or by its
+        /// name in it (`my_speeder`).
+        #[arg(long)]
+        vehicle: Option<String>,
+        /// The length of a tick in milliseconds. The game uses 8.
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=100))]
+        msec: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Write the schema of the records of vehicles and star systems, from which an
+    /// editor shows the fields of a record and marks mistakes.
+    Schemas {
+        /// The folder to write it into, such as the mod's folder.
         dir: PathBuf,
     },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
@@ -319,6 +365,23 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
             Ok(text) => (ExitCode::SUCCESS, false, text),
             Err(text) => (ExitCode::from(2), false, text),
         },
+        ModCommand::Drive {
+            dir,
+            vehicle,
+            msec,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            match crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json) {
+                Ok(text) => (ExitCode::SUCCESS, json, text),
+                Err(text) => (ExitCode::from(2), false, text),
+            }
+        }
+        ModCommand::Schemas { dir } => match crate::cli_mod_records::write_schemas(&dir) {
+            Ok(text) => (ExitCode::SUCCESS, false, text),
+            Err(text) => (ExitCode::from(2), false, text),
+        },
         ModCommand::Bench {
             path,
             ticks,
@@ -443,7 +506,10 @@ pub fn exec_new(
     if game == Game::JediAcademy
         && matches!(
             template,
-            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid | ModTemplate::Studio
+            ModTemplate::Tier1Records
+                | ModTemplate::Tier1Hybrid
+                | ModTemplate::Studio
+                | ModTemplate::Vehicle
         )
     {
         return (
@@ -653,7 +719,7 @@ fn check_single_mod(
             Err(err) => return check_error(display_path, "mod", format, &err),
         };
         for p in &patches {
-            if p.record.game() != manifest.game {
+            if let Some(game) = p.record.game().filter(|game| *game != manifest.game) {
                 return check_error(
                     display_path,
                     "mod",
@@ -661,7 +727,7 @@ fn check_single_mod(
                     &format!(
                         "{display}: record {} targets game {}, expected {}",
                         p.record,
-                        p.record.game().key(),
+                        game.key(),
                         manifest.game.key()
                     ),
                 );
@@ -715,6 +781,15 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    match crate::cli_mod_records::check(&all_patches) {
+        Ok(()) => {}
+        // A mod can change the records of another mod, and that one is not here
+        // now.
+        Err(found) if !manifest.requires_mods.is_empty() => warnings.push(format!(
+            "the vehicles and the star systems were checked without the mods that this mod needs. Check the profile to check them together. Found now: {found}"
+        )),
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    }
     let solved = [record::SolvedMod {
         manifest: manifest.clone(),
         root: mod_dir.to_path_buf(),
@@ -1172,6 +1247,9 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    if let Err(err) = crate::cli_mod_records::check(&patches) {
+        return check_error(path, "profile", format, &err);
+    }
     let scripts = match scripts_checked(
         &loaded.profile,
         Some(&loaded.base_dir),

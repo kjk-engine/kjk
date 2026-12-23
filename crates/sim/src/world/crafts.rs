@@ -1,0 +1,209 @@
+//! Crafts in a cell: how they get into a snapshot, back out of one, and into
+//! the cell at all. What a craft is stands in [`sim_world::craft`].
+
+use bevy_ecs::prelude::{Allow, Component, Or, With};
+use bevy_ecs::query::QueryState;
+use bevy_ecs::world::EntityWorldMut;
+use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId, SimId};
+use sim_world::craft::{
+    Attached, CraftBody, CraftPilot, CraftState, CraftStats, CraftSystems, RigidState, Seats,
+};
+
+use super::{Away, Id, Level, NextId, SimWorld};
+use crate::snapshot::{EntityState, Kind};
+
+/// A craft that is in a level from the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelCraft {
+    /// The vehicle's record.
+    pub vehicle: InternId,
+    /// Where its middle is, in metres.
+    pub at: [f64; 3],
+    /// Where it looks, in degrees to the left of the X axis.
+    pub yaw_deg: f32,
+    /// The record of the AI pilot who flies it, and the pilot's faction.
+    pub pilot: Option<(InternId, u8)>,
+}
+
+impl LevelCraft {
+    pub(super) fn digest(&self, hasher: &mut blake3::Hasher) {
+        hasher.update(&self.vehicle.0.to_le_bytes());
+        for value in self.at {
+            hasher.update(&value.to_le_bytes());
+        }
+        hasher.update(&self.yaw_deg.to_le_bytes());
+        if let Some((pilot, faction)) = self.pilot {
+            hasher.update(&pilot.0.to_le_bytes());
+            hasher.update(&[faction]);
+        }
+    }
+}
+
+/// The craft components of an entity. An entity with none of them is no row.
+pub(super) type CraftRow = (
+    &'static Id,
+    Option<&'static CraftBody>,
+    Option<&'static Seats>,
+    Option<&'static CraftSystems>,
+    Option<&'static CraftStats>,
+    Option<&'static Attached>,
+    Option<&'static CraftPilot>,
+);
+
+pub(super) type HasCraft = (
+    Or<(
+        With<CraftBody>,
+        With<Seats>,
+        With<CraftSystems>,
+        With<CraftStats>,
+        With<Attached>,
+        With<CraftPilot>,
+    )>,
+    Allow<Away>,
+);
+
+pub(super) type CraftRows = QueryState<CraftRow, HasCraft>;
+
+/// The crafts that a new cell of `level` starts with. A vehicle that the level's
+/// catalogue does not have is left out.
+fn starts(level: &Level) -> impl Iterator<Item = CraftState> {
+    let (catalog, medium) = (level.vehicles(), level.kind().medium());
+    level.crafts().iter().filter_map(move |start| {
+        let vehicle = catalog.vehicle(start.vehicle)?;
+        let at = CraftPos::from_metres(start.at)?;
+        let body = RigidState::at(at, vehicle_api::turned([start.yaw_deg, 0.0, 0.0]));
+        let mut craft = catalog.new_craft(vehicle, body, medium, PartInstanceId::default);
+        craft.pilot = (start.pilot).map(|(skill, faction)| CraftPilot::new(skill, faction));
+        Some(craft)
+    })
+}
+
+/// The same with their entities, as an area has them that is entered for the
+/// first time.
+pub(crate) fn level_crafts(level: &Level, ids: &mut NextId) -> Vec<(EntityState, CraftState)> {
+    starts(level)
+        .filter_map(|craft| {
+            let body = craft.body?.body;
+            let entity = EntityState {
+                id: ids.take()?,
+                kind: Kind::Craft,
+                position: body.pos.metres_f32(),
+                velocity: body.vel,
+                player: None,
+                retarget_ms: 0,
+                life_ms: None,
+                going: None,
+                object: None,
+                fighter: None,
+                sheet: None,
+                missile: None,
+            };
+            Some((entity, craft))
+        })
+        .collect()
+}
+
+/// All crafts of the cell and all who ride in one, by rising number.
+pub(super) fn listed(
+    rows: &mut CraftRows,
+    world: &bevy_ecs::world::World,
+) -> Vec<(SimId, CraftState)> {
+    let mut list: Vec<_> = (rows.iter(world))
+        .map(|(id, body, seats, systems, stats, attached, pilot)| {
+            let state = CraftState {
+                body: body.copied(),
+                seats: seats.cloned(),
+                systems: systems.cloned(),
+                stats: stats.copied(),
+                attached: attached.copied(),
+                pilot: pilot.copied(),
+            };
+            (id.0, state)
+        })
+        .collect();
+    list.sort_unstable_by_key(|(id, _)| *id);
+    list
+}
+
+/// Gives an entity the craft components of `state`, and takes away those that
+/// it does not have.
+pub(crate) fn put(em: &mut EntityWorldMut<'_>, state: Option<&CraftState>) {
+    fn one<T: Component>(em: &mut EntityWorldMut<'_>, value: Option<T>) {
+        if let Some(value) = value {
+            em.insert(value);
+        } else if em.contains::<T>() {
+            em.remove::<T>();
+        }
+    }
+    one(em, state.and_then(|state| state.body));
+    one(em, state.and_then(|state| state.seats.clone()));
+    one(em, state.and_then(|state| state.systems.clone()));
+    one(em, state.and_then(|state| state.stats));
+    one(em, state.and_then(|state| state.attached));
+    one(em, state.and_then(|state| state.pilot));
+}
+
+/// The craft components of the entity `id` in `list`.
+pub(super) fn of(list: &[(SimId, CraftState)], id: SimId) -> Option<&CraftState> {
+    let at = list.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+    Some(&list[at].1)
+}
+
+/// A body for a craft of which only the place is known. A client can get such a
+/// craft from a host that keeps the rest to itself.
+pub(super) fn bare(position: [f32; 3], velocity: [f32; 3]) -> CraftBody {
+    let pos = CraftPos::from_metres(position.map(f64::from)).unwrap_or(CraftPos::ORIGIN);
+    let body = RigidState {
+        vel: velocity,
+        ..RigidState::at(pos, DetQuat::IDENTITY)
+    };
+    CraftBody::new(InternId::NONE, InternId::NONE, body)
+}
+
+impl SimWorld {
+    /// Puts a craft into this cell, numbered by the cell. There is none without
+    /// a body, because nobody would know where it is, and none when the cell has
+    /// no numbers left.
+    pub fn spawn_craft(&mut self, state: &CraftState) -> Option<SimId> {
+        state.body?;
+        let id = self.world.resource_mut::<NextId>().take()?;
+        let mut em = self.world.spawn(Id(id));
+        put(&mut em, Some(state));
+        Some(id)
+    }
+
+    /// Puts the crafts of the level into this new world. It is for a level without
+    /// a module. A module's crafts come with its other objects
+    /// (`install::assemble`).
+    pub(super) fn spawn_level_crafts(&mut self) {
+        let level = self.world.resource::<super::Static>().0.clone();
+        for craft in starts(&level) {
+            self.spawn_craft(&craft);
+        }
+    }
+
+    /// What the cell knows of the craft `id`, or of a character that sits in
+    /// one.
+    pub fn craft(&mut self, id: SimId) -> Option<CraftState> {
+        let row = self
+            .craft_rows
+            .iter(&self.world)
+            .find(|row| row.0.0 == id)?;
+        let (_, body, seats, systems, stats, attached, pilot) = row;
+        Some(CraftState {
+            body: body.copied(),
+            seats: seats.cloned(),
+            systems: systems.cloned(),
+            stats: stats.copied(),
+            attached: attached.copied(),
+            pilot: pilot.copied(),
+        })
+    }
+
+    /// The body of the craft `id`.
+    pub(crate) fn craft_body(&mut self, id: SimId) -> Option<CraftBody> {
+        (self.craft_rows.iter(&self.world))
+            .find(|row| row.0.0 == id)
+            .and_then(|row| row.1.copied())
+    }
+}

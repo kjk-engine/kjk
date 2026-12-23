@@ -1,5 +1,5 @@
 //! Commands that start, load or join a game, and list the saves and the
-//! mods: warp, sandbox, saves, load, mods, host and join.
+//! mods: warp, sandbox, saves, load, mods, reloadvehicles, host and join.
 
 use super::Ran;
 use crate::{Arg, ArgKind, Effect, Facts, Group, Kind, Parsed, Place, Refusal, Spec, Start};
@@ -62,6 +62,17 @@ pub static SPECS: &[Spec] = &[
         place: Place::Anywhere,
         kind: Kind::Local,
         run: mods,
+    },
+    Spec {
+        name: "reloadvehicles",
+        aliases: &[],
+        args: &[],
+        help: "Read the vehicles, parts and handling numbers of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.",
+        example: "reloadvehicles",
+        group: Group::Session,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: reload_vehicles,
     },
     Spec {
         name: "host",
@@ -144,6 +155,13 @@ fn mods(parsed: &Parsed, facts: &Facts) -> Ran {
         Some(other) => Err(Refusal(format!(
             "Unknown option \"{other}\". Usage: mods [commands]"
         ))),
+    }
+}
+
+fn reload_vehicles(_: &Parsed, facts: &Facts) -> Ran {
+    match host_refusal(facts) {
+        Some(refusal) => Err(refusal),
+        None => Ok(vec![Effect::ReloadVehicles]),
     }
 }
 

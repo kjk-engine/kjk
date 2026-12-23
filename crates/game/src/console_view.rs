@@ -117,7 +117,7 @@ pub struct LogLine {
 pub struct ConsoleLog(pub VecDeque<LogLine>);
 
 impl ConsoleLog {
-    fn push(&mut self, text: String, error: bool) {
+    pub(crate) fn push(&mut self, text: String, error: bool) {
         if self.0.len() == LOG_LINES {
             self.0.pop_front();
         }
@@ -1144,6 +1144,7 @@ type Starts<'w> = (
     Option<ResMut<'w, crate::ui_view::UiIntents>>,
     ResMut<'w, WarpLater>,
     ResMut<'w, WarpMark>,
+    ResMut<'w, crate::sim_host::VehicleReload>,
 );
 
 fn run_lines(
@@ -1151,7 +1152,7 @@ fn run_lines(
     (swap, loading, presented, own, targeted): Shown,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
     (mut outgoing, mut screens, mut visuals, mut dump): Sinks,
-    (mut intents, mut later, mut mark): Starts,
+    (mut intents, mut later, mut mark, mut vehicles_again): Starts,
     (mut log, mut mods): (ResMut<ConsoleLog>, Local<ModCommands>),
 ) {
     if requests.0.is_empty() && !overlay.wants_facts() {
@@ -1236,6 +1237,7 @@ fn run_lines(
                             log.push(text, false);
                         }
                     }
+                    Effect::ReloadVehicles => vehicles_again.0 = true,
                     Effect::Start(start) => {
                         let at_menu = facts.menu;
                         let session = match start {
@@ -1451,6 +1453,10 @@ fn facts(
             .map(|item| item.template.to_ascii_lowercase())
             .collect()
     });
+    let vehicles = swap.level.vehicles().vehicles();
+    facts.vehicles = Some(vehicles.map(|vehicle| vehicle.name.clone()).collect());
+    let pilots = swap.level.vehicles().pilots();
+    facts.pilots = Some(pilots.map(|pilot| pilot.name.clone()).collect());
     facts.scripts = library.map(|library| library.names().map(str::to_ascii_lowercase).collect());
     if let Some(assets) = assets {
         let classes = (0..assets.rows("classes"))

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use sim_core::hooks::ComponentPlaces;
 use sim_core::{Rebase, RigidXform};
+use sim_world::rebase::{turn_view, turn_yaw};
 
 use crate::components::ComponentSection;
 use crate::hooks::Hooks;
@@ -24,6 +25,7 @@ use crate::world::ground_nav::ForceLeapArc;
 impl Rebase for EntityState {
     fn rebase(&mut self, way: RigidXform) {
         way.move_metres(&mut self.position);
+        way.turn_kept(&mut self.velocity);
         self.player.rebase(way);
         self.fighter.rebase(way);
         self.missile.rebase(way);
@@ -39,12 +41,14 @@ impl Rebase for Departing {
 impl Rebase for Motion {
     fn rebase(&mut self, way: RigidXform) {
         way.move_metres(&mut self.position);
+        way.turn_kept(&mut self.velocity);
     }
 }
 
 impl Rebase for Lying {
     fn rebase(&mut self, way: RigidXform) {
         way.move_metres(&mut self.at);
+        self.yaw = turn_yaw(way, self.yaw);
     }
 }
 
@@ -52,6 +56,8 @@ impl Rebase for Remote {
     fn rebase(&mut self, way: RigidXform) {
         way.move_metres(&mut self.at);
         way.move_metres(&mut self.bolt_to);
+        way.turn_kept(&mut self.velocity);
+        [self.pitch, self.yaw, _] = turn_view(way, [self.pitch, self.yaw, 0.0]);
     }
 }
 
@@ -59,6 +65,7 @@ impl Rebase for ForceLeapArc {
     fn rebase(&mut self, way: RigidXform) {
         way.move_units(&mut self.start_origin);
         way.move_units(&mut self.land_origin);
+        self.yaw_deg = turn_yaw(way, self.yaw_deg);
     }
 }
 
@@ -74,8 +81,18 @@ impl Rebase for Snapshot {
         for (_, goal) in &mut self.mod_nav_goals {
             goal.rebase(way);
         }
+        for (_, goal) in &mut self.mod_facing_goals {
+            goal.rebase(way);
+        }
         for (_, link) in &mut self.link_crossings {
             link.rebase(way);
+        }
+        for (_, craft) in &mut self.crafts {
+            craft.rebase(way);
+        }
+        self.shots.retain(|shot| shot.reaches(way));
+        for shot in &mut self.shots {
+            shot.rebase(way);
         }
         if !self.goods.floor.is_empty() {
             Arc::make_mut(&mut self.goods).rebase(way);
@@ -93,8 +110,9 @@ impl Rebase for Goods {
 
 impl Rebase for Target {
     fn rebase(&mut self, way: RigidXform) {
-        if let Target::Point(at, _) = self {
+        if let Target::Point(at, yaw) = self {
             way.move_metres(at);
+            *yaw = turn_yaw(way, *yaw);
         }
     }
 }
@@ -203,8 +221,9 @@ impl Rebase for State {
         for queue in self.actions.values_mut() {
             queue.rebase(way);
         }
-        for (at, _) in &mut self.locations {
+        for (at, facing) in &mut self.locations {
             way.move_metres(at);
+            *facing = turn_yaw(way, *facing);
         }
         for skill_use in self.skill_uses.values_mut() {
             skill_use.rebase(way);

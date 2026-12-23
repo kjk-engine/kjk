@@ -6,13 +6,19 @@
 //! - `{ ref_row = "<table>:<label>" }` (post-merge 2DA row-index reference)
 //! - `{ add = [...], remove = [...] }` (list additions/removals)
 //! - `{ clear = true }` (blank 2DA cell / remove GFF field)
+//!
+//! A record of new content (`<owner>:<kind>/<name>`) needs `schema = 1` at the
+//! top of its file. Its nested tables are read down to the single field, so the
+//! key in [`RecordPatch::fields`] is a path such as `seats.pilot.kind`, and two
+//! mods that change two fields of one seat do not get in each other's way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, Document, Item, Key, Table, TableLike, Value};
 
+use crate::content::RECORD_SCHEMA;
 use crate::id::RecordId;
 
 /// Parsed record-level value, including nested `{ ref_row = "<table>:<label>" }`.
@@ -45,13 +51,37 @@ pub struct RecordPatch {
     pub deleted: bool,
     pub fields: BTreeMap<String, FieldOp>,
     pub source_file: String,
+    /// The line of each field in the file, for the messages about a record of
+    /// new content. Records of a game's own data have no lines here.
+    pub lines: BTreeMap<String, u32>,
 }
 
 /// Parses one `*.rec.toml` document (single top-level record or `[[records]]` array).
 pub fn parse_record_toml(toml_src: &str, source_file: &str) -> Result<Vec<RecordPatch>, String> {
-    let doc: DocumentMut = toml_src
-        .parse()
+    // This form of the document knows where each key is in the text.
+    let doc = Document::parse(toml_src)
         .map_err(|err| format!("{source_file}: invalid TOML syntax: {err}"))?;
+
+    let schema = match doc.get("schema") {
+        None => None,
+        Some(item) => Some(item.as_integer().ok_or_else(|| {
+            format!("{source_file}: `schema` must be a whole number, such as `schema = 1`")
+        })?),
+    };
+    if let Some(schema) = schema.filter(|schema| *schema != RECORD_SCHEMA) {
+        return Err(format!(
+            "{source_file}: the file has `schema = {schema}`, and this version of kjk reads `schema = {RECORD_SCHEMA}`"
+        ));
+    }
+    let checked = |patches: Vec<RecordPatch>| match (patches.iter())
+        .find(|patch| schema.is_none() && patch.record.is_content())
+    {
+        None => Ok(patches),
+        Some(patch) => Err(format!(
+            "{source_file}: the file needs `schema = {RECORD_SCHEMA}` in its first line, because {} is a record of new content",
+            patch.record
+        )),
+    };
 
     let has_single = doc.get("record").is_some();
     let has_array = doc.get("records").is_some();
@@ -63,7 +93,7 @@ pub fn parse_record_toml(toml_src: &str, source_file: &str) -> Result<Vec<Record
 
     if let Some(records_item) = doc.get("records") {
         for (key, _) in doc.iter() {
-            if key != "records" {
+            if !matches!(key, "records" | "schema") {
                 return Err(format!(
                     "{source_file}: unexpected top-level key `{key}` alongside `[[records]]`"
                 ));
@@ -81,24 +111,24 @@ pub fn parse_record_toml(toml_src: &str, source_file: &str) -> Result<Vec<Record
                 tbl,
                 &format!("{source_file} [[records]][{idx}]"),
                 source_file,
+                toml_src,
             )?);
         }
-        return Ok(out);
+        return checked(out);
     }
 
     if has_single {
         for (key, _) in doc.iter() {
-            if !matches!(key, "record" | "deleted" | "fields") {
+            if !matches!(key, "record" | "deleted" | "fields" | "schema") {
                 return Err(format!(
-                    "{source_file}: unknown top-level key `{key}` (expected `record`, `deleted`, or `fields`)"
+                    "{source_file}: unknown top-level key `{key}` (expected `schema`, `record`, `deleted`, or `fields`)"
                 ));
             }
         }
-        return Ok(vec![parse_entry_table(
-            doc.as_table(),
-            source_file,
-            source_file,
-        )?]);
+        let mut table = doc.as_table().clone();
+        table.remove("schema");
+        let patch = parse_entry_table(&table, source_file, source_file, toml_src)?;
+        return checked(vec![patch]);
     }
 
     Err(format!(
@@ -113,7 +143,12 @@ pub fn parse_record_file(path: &Path, display_name: &str) -> Result<Vec<RecordPa
     parse_record_toml(&text, display_name)
 }
 
-fn parse_entry_table(tbl: &Table, context: &str, source_file: &str) -> Result<RecordPatch, String> {
+fn parse_entry_table(
+    tbl: &Table,
+    context: &str,
+    source_file: &str,
+    toml_src: &str,
+) -> Result<RecordPatch, String> {
     for (key, _) in tbl.iter() {
         if !matches!(key, "record" | "deleted" | "fields") {
             return Err(format!(
@@ -136,12 +171,21 @@ fn parse_entry_table(tbl: &Table, context: &str, source_file: &str) -> Result<Re
     };
 
     let mut fields = BTreeMap::new();
+    let mut lines = BTreeMap::new();
     if let Some(fields_item) = tbl.get("fields") {
         let sub = fields_item
             .as_table_like()
             .ok_or_else(|| format!("{context}: `fields` must be a TOML table"))?;
         let mut seen_lower = BTreeSet::new();
-        for (key, item) in sub.iter() {
+        if record.is_content() {
+            let mut content = ContentFields {
+                toml_src,
+                fields: &mut fields,
+                lines: &mut lines,
+            };
+            content.read(sub, "", context)?;
+        }
+        for (key, item) in sub.iter().filter(|_| !record.is_content()) {
             let lower = key.to_ascii_lowercase();
             if !seen_lower.insert(lower) {
                 return Err(format!(
@@ -171,6 +215,7 @@ fn parse_entry_table(tbl: &Table, context: &str, source_file: &str) -> Result<Re
         deleted,
         fields,
         source_file: source_file.to_string(),
+        lines,
     };
     if matches!(
         patch.record,
@@ -180,6 +225,57 @@ fn parse_entry_table(tbl: &Table, context: &str, source_file: &str) -> Result<Re
     }
 
     Ok(patch)
+}
+
+/// The fields of a record of new content, each by its path.
+struct ContentFields<'a> {
+    toml_src: &'a str,
+    fields: &'a mut BTreeMap<String, FieldOp>,
+    lines: &'a mut BTreeMap<String, u32>,
+}
+
+impl ContentFields<'_> {
+    /// Reads `table`, which is at `path` in the record.
+    fn read(&mut self, table: &dyn TableLike, path: &str, context: &str) -> Result<(), String> {
+        for (key, item) in table.iter() {
+            let name = key.to_ascii_lowercase();
+            let path = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            let context_here = format!("{context}.fields.{path}");
+            if !crate::content::valid_name(&name) {
+                return Err(format!(
+                    "{context_here}: the name of a field may contain only letters, digits, `_` and `-`"
+                ));
+            }
+            let op = match item.as_table_like() {
+                None => parse_field_op_item(item, &context_here)?,
+                Some(inside) => match try_parse_special_op(inside, &context_here)? {
+                    Some(op) => op,
+                    None if inside.is_empty() => FieldOp::Set(FieldValue::Table(BTreeMap::new())),
+                    // A text of a game's talk table is one value.
+                    None if inside.contains_key("strref") => FieldOp::Set(FieldValue::Table(
+                        parse_table_like_map(inside, &context_here)?,
+                    )),
+                    None => {
+                        self.read(inside, &path, context)?;
+                        continue;
+                    }
+                },
+            };
+            if let Some(span) = table.key(key).and_then(Key::span) {
+                let before = self.toml_src.bytes().take(span.start);
+                let line = 1 + before.filter(|byte| *byte == b'\n').count();
+                self.lines.insert(path.clone(), line as u32);
+            }
+            if self.fields.insert(path, op).is_some() {
+                return Err(format!("{context_here}: the field is there twice"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_field_op_item(item: &Item, context: &str) -> Result<FieldOp, String> {
@@ -523,5 +619,8 @@ pub fn validate_patch_offline(patch: &RecordPatch) -> Result<(), String> {
             Ok(())
         }
         RecordId::Custom { .. } => Ok(()),
+        // What a field may contain depends on the kind of the record. The crate
+        // that owns the kind checks it on the merged record.
+        RecordId::Content { .. } => Ok(()),
     }
 }

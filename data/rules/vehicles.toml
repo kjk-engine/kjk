@@ -1,0 +1,174 @@
+[chapter]
+title = "Vehicles and Ships"
+order = 84
+summary = """
+A vehicle has seats, and a character enters a free seat that is close enough.
+The character in the pilot's seat steers the vehicle. How fast a vehicle is and
+how it turns stand in its own record, which a mod can change. This chapter
+covers what holds for every vehicle.
+"""
+
+[seats]
+title = "Seats"
+summary = """
+A character can enter a seat within {vehicles.seats.reach_m} of the seat or of
+one of its exits. A character that leaves a seat steps to the first exit of the
+seat that is not blocked. If every exit is blocked, the character stays in the
+seat. A character that is knocked out or dies in a seat falls out of it.
+"""
+
+[seats.reach_m]
+name = "Seat Reach"
+value = 3.0
+unit = "m"
+range = [0.5, 20.0]
+summary = "A character can enter a seat within {vehicles.seats.reach_m} of the seat or of one of its exits."
+source = "ours"
+see = "sim::world::craft_seats::vehicle_seats"
+
+[dock]
+title = "Docking"
+summary = """
+A ship docks when its pilot asks for it and a free dock port of the ship is
+close to a free dock port of another craft. The two ports have to be within
+{vehicles.dock.reach_m} of each other, they have to face each other to within
+{vehicles.dock.angle_deg}, and the ship has to be slower than
+{vehicles.dock.speed_m_s} relative to the other craft. The other craft then
+draws the ship to its port. The ship leaves the port when its pilot asks again.
+A port that is larger than the port of the other craft does not fit.
+"""
+
+[dock.reach_m]
+name = "Docking Reach"
+value = 3.0
+unit = "m"
+range = [0.5, 50.0]
+summary = "A dock port catches the port of a ship within {vehicles.dock.reach_m}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.angle_deg]
+name = "Docking Angle"
+value = 20.0
+unit = "deg"
+range = [1.0, 80.0]
+summary = "Two dock ports have to face each other to within {vehicles.dock.angle_deg}, and the ships can lean by as much to the side."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.speed_m_s]
+name = "Docking Speed"
+value = 4.0
+unit = "m/s"
+range = [0.1, 50.0]
+summary = "A ship that comes to a dock port faster than {vehicles.dock.speed_m_s} is not caught."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.draw_m_s]
+name = "Drawing Speed"
+value = 1.0
+unit = "m/s"
+range = [0.05, 20.0]
+summary = "A dock port draws a ship in with {vehicles.dock.draw_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.turn_deg_s]
+name = "Drawing Turn Rate"
+value = 10.0
+unit = "deg/s"
+range = [0.5, 180.0]
+summary = "A dock port turns a ship into its place with {vehicles.dock.turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.push_m_s]
+name = "Undocking Speed"
+value = 1.5
+unit = "m/s"
+range = [0.0, 20.0]
+summary = "A ship that leaves a dock port is pushed away with {vehicles.dock.push_m_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[guns]
+title = "Guns and Damage"
+summary = """
+A gun fires along the direction in which it is fitted, for as long as the player
+holds the button. A shot flies with its own speed and with that of the vehicle
+that fired it. It takes points from the hull of the vehicle that it hits. When
+it hits the place of a part, that part gets damage too. A hull without points
+puts the vehicle out of action. Nobody can steer it then, and its guns do not
+fire.
+"""
+
+[guns.part_depth_m]
+name = "Depth of a Hit"
+value = 1.0
+unit = "m"
+range = [0.0, 20.0]
+summary = "A shot damages a part that is up to {vehicles.guns.part_depth_m} behind the place where the shot hits the hull."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[guns.worn_at]
+name = "Worn Part"
+value = 500
+type = "u16"
+unit = "‰"
+range = [0, 1000]
+summary = "A part works normally until it has fewer than {vehicles.guns.worn_at} of its points left. A part without points does not work at all."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[guns.worn_delay]
+name = "Delay of a Worn Gun"
+value = 2.0
+range = [1.0, 10.0]
+summary = "A gun that is about to break needs {vehicles.guns.worn_delay} times as long between two shots. A gun that is less worn needs less time."
+source = "ours"
+see = "sim::world::craft_guns::vehicle_weapons"
+
+[console]
+title = "Vehicles from the Console"
+summary = """
+The console's vehicle command puts a vehicle in front of the player's
+character. When something is in the way there, the vehicle appears on another
+side of the character. When there is no room on any side, no vehicle appears and
+the console says so.
+"""
+
+[console.gap_m]
+name = "Distance of a New Vehicle"
+value = 0.8
+unit = "m"
+range = [0.5, 20.0]
+summary = "A vehicle from the console appears at least {vehicles.console.gap_m} from the player's character."
+source = "ours"
+see = "sim::world::craft_spawn::call_in"
+
+[limits]
+title = "Speed Limits"
+summary = """
+A record cannot make a vehicle faster than these limits. The game refuses such
+a record when it loads.
+"""
+
+[limits.hover_m_s]
+name = "Fastest Hover Vehicle"
+value = 300.0
+unit = "m/s"
+range = [10.0, 1000.0]
+summary = "A swoop bike or a landspeeder can go up to {vehicles.limits.hover_m_s}."
+source = "ours"
+see = "vehicle_handling::hover::Hover"
+
+[limits.space_m_s]
+name = "Fastest Ship"
+value = 3000.0
+unit = "m/s"
+range = [100.0, 10000.0]
+summary = "A ship in space can fly up to {vehicles.limits.space_m_s} without a jump."
+source = "ours"
+see = "vehicle_handling::space::Space"
