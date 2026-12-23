@@ -500,13 +500,13 @@ pub fn encode_state<'a>(
     len
 }
 
-/// The newest state of an entity that a client has seen: a row of one of its
-/// snapshots, and the tick of the state that the row shows.
+/// The newest state of an entity that a client has seen: either the row in
+/// this snapshot (`entity: None`) or a shared copy of the newer entity from an
+/// earlier snapshot so evicted snapshots are not pinned in memory.
 #[derive(Debug, Clone)]
 struct Seen {
     since: u64,
-    snapshot: Arc<Snapshot>,
-    at: usize,
+    entity: Option<Arc<EntityState>>,
 }
 
 /// A cell's snapshot that a client rebuilt and checked.
@@ -543,8 +543,8 @@ impl CellRebuilt {
     pub fn newest(&self, entity: SimId) -> Option<(u64, &EntityState)> {
         let at = self.place(entity)?;
         let seen = self.seen_at(at);
-        let entity = match seen {
-            Some(seen) => &seen.snapshot.entities[seen.at],
+        let entity = match seen.and_then(|seen| seen.entity.as_deref()) {
+            Some(entity) => entity,
             None => &self.snapshot.entities[at],
         };
         Some((seen.map_or(self.state.tick, |seen| seen.since), entity))
@@ -576,14 +576,23 @@ impl CellRebuilt {
                 more = true;
                 continue;
             };
-            let there = earlier.seen_at(at).cloned().unwrap_or_else(|| Seen {
-                since: earlier.state.tick,
-                snapshot: earlier.snapshot.clone(),
-                at,
-            });
-            if there.since > seen.since {
-                *seen = there;
-            }
+            let (since, entity) = match earlier.seen_at(at) {
+                Some(there) if there.since > seen.since => (
+                    there.since,
+                    Some(
+                        there
+                            .entity
+                            .clone()
+                            .unwrap_or_else(|| Arc::new(earlier.snapshot.entities[at])),
+                    ),
+                ),
+                None if earlier.state.tick > seen.since => (
+                    earlier.state.tick,
+                    Some(Arc::new(earlier.snapshot.entities[at])),
+                ),
+                _ => continue,
+            };
+            *seen = Seen { since, entity };
         }
         more
     }
@@ -650,8 +659,7 @@ pub fn rebuild_state(
     let seen = (state.waiting.iter())
         .map(|row| Seen {
             since: row.since,
-            snapshot: snapshot.clone(),
-            at: row.at as usize,
+            entity: None,
         })
         .collect();
     Ok(CellRebuilt {

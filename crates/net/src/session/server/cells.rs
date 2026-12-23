@@ -311,6 +311,9 @@ impl Stay {
             self.adopted = None;
             self.pinned.take_if(|pin| pin.state.tick < tick);
         }
+        if let Some((_, top)) = self.confirmed.0 {
+            self.views.forget_before(top.saturating_sub(8));
+        }
     }
 }
 

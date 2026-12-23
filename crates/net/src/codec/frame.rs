@@ -238,7 +238,10 @@ impl Stepped {
         let base = base.filter(|base| base.tick < snapshot.tick).cloned();
         let kept = snapshot.clone();
         let thread = CHECKS.run(move || {
-            let parts = snapshot.split();
+            let parts = match &base {
+                Some(base) => snapshot.split_onto(base.parts()),
+                None => snapshot.split(),
+            };
             let check = Check::of(&parts.hash());
             let packed = base.map(|base| {
                 let mut delta = Vec::new();

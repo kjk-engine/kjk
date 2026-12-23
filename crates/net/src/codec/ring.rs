@@ -161,6 +161,18 @@ impl<S: Sent> ServerRing<S> {
         self.held.get(at)
     }
 
+    /// Drops snapshots older than `min_tick`, which are older than any
+    /// baseline this client can still confirm.
+    pub fn forget_before(&mut self, min_tick: u64) {
+        while self
+            .held
+            .front()
+            .is_some_and(|oldest| oldest.tick() < min_tick)
+        {
+            self.held.pop_front();
+        }
+    }
+
     /// Takes a client's confirmation of (epoch, tick) if it is of this
     /// epoch, of a snapshot this ring stepped, and newer than the one it
     /// had; whether it did.
