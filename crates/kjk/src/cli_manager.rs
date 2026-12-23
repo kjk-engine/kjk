@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use mod_manager::bus::{DEFAULT_ACTOR, UNNAMED_AI};
+use mod_manager::bus::unnamed;
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Health, Issue};
 use mod_manager::projects::{self, Project};
@@ -546,12 +546,7 @@ fn actor_named(named: Option<String>) -> String {
             .ok()
             .filter(|actor| !actor.is_empty())
     });
-    let nobody = if in_ai_tool() {
-        UNNAMED_AI
-    } else {
-        DEFAULT_ACTOR
-    };
-    untrusted::clean(&named.unwrap_or_else(|| nobody.to_string()))
+    untrusted::clean(&named.unwrap_or_else(|| unnamed(in_ai_tool()).to_string()))
 }
 
 /// Who runs a command with the flag `--actor` set to `actor`.

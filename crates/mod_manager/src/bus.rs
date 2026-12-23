@@ -353,6 +353,15 @@ pub const DEFAULT_ACTOR: &str = "Command line";
 /// The actor of a command that an AI coding tool runs without a name.
 pub const UNNAMED_AI: &str = "An AI";
 
+/// The actor of a command without a name.
+pub fn unnamed(in_ai_tool: bool) -> &'static str {
+    if in_ai_tool {
+        UNNAMED_AI
+    } else {
+        DEFAULT_ACTOR
+    }
+}
+
 /// The mod service on the kjk folder `paths`.
 #[derive(Clone, Debug)]
 pub struct Service {

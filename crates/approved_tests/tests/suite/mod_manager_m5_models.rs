@@ -863,36 +863,41 @@ fn conversions_wait_for_memory() {
 #[test]
 fn old_converted_files_go_away() {
     const HOUR: u64 = 60 * 60;
+    // Each file has a name, its size in GB, the hours since its last use, and
+    // whether it stays.
+    let small: &[(&str, u64, u64, bool)] = &[
+        ("aa/oldest", 3, 72, false),
+        ("aa/older", 2, 48, false),
+        ("bb/kept", 1, 47, true),
+        ("bb/in_use", 2, 23, true),
+        ("bb/stopped.1-1.kjk-tmp", 0, 2, false),
+        ("bb/written_now.1-2.kjk-tmp", 0, 0, true),
+    ];
+    // Files of the last day stay, even when they are too large together.
+    let large: &[(&str, u64, u64, bool)] = &[
+        ("aa/older", 1, 25, false),
+        ("bb/in_use", 5, 23, true),
+        ("bb/new", 5, 1, true),
+    ];
     let temp = Temp::new("m5-store");
-    let kind = temp.0.join("store").join(mod_assets::STORE_KIND);
-    // The files have a size, but no bytes on the disk.
-    for (name, gigabytes, hours) in [
-        ("aa/oldest", 3, 72),
-        ("aa/older", 2, 48),
-        ("bb/kept", 1, 47),
-        ("bb/in_use", 2, 23),
-        ("bb/stopped.1-1.kjk-tmp", 0, 2),
-        ("bb/written_now.1-2.kjk-tmp", 0, 0),
-    ] {
-        write_files(&kind, &[(name, b"")]);
-        let file = (fs::File::options().write(true).open(kind.join(name))).expect("opens it");
-        file.set_len(gigabytes << 30).expect("sets its size");
-        let used = SystemTime::now() - Duration::from_secs(hours * HOUR);
-        file.set_modified(used).expect("sets its time");
+    for (store, files) in [("small", small), ("large", large)] {
+        let temp = Temp(temp.0.join(store));
+        let kind = temp.0.join("store").join(mod_assets::STORE_KIND);
+        // The files have a size, but no bytes on the disk.
+        for &(name, gigabytes, hours, _) in files {
+            write_files(&kind, &[(name, b"")]);
+            let file = (fs::File::options().write(true).open(kind.join(name))).expect("opens it");
+            file.set_len(gigabytes << 30).expect("sets its size");
+            let used = SystemTime::now() - Duration::from_secs(hours * HOUR);
+            file.set_modified(used).expect("sets its time");
+        }
+        let done = mod_folder(&temp, &[("textures/new.png", &png(8, 8, 255))]);
+        assert_eq!(done.made, 1);
+        for &(name, .., stays) in files {
+            assert_eq!(kind.join(name).exists(), stays, "{store}: {name}");
+        }
+        assert!(done.files[0].1.is_file(), "the new file stays");
     }
-    let done = mod_folder(&temp, &[("textures/new.png", &png(8, 8, 255))]);
-    assert_eq!(done.made, 1);
-    let left = [
-        "aa/oldest",
-        "aa/older",
-        "bb/kept",
-        "bb/in_use",
-        "bb/stopped.1-1.kjk-tmp",
-        "bb/written_now.1-2.kjk-tmp",
-    ]
-    .map(|name| kind.join(name).exists());
-    assert_eq!(left, [false, false, true, true, false, true]);
-    assert!(done.files[0].1.is_file(), "the new file stays");
 
     // A write that stops halfway, such as on a full disk, leaves no file.
     let folder = temp.0.join("full");

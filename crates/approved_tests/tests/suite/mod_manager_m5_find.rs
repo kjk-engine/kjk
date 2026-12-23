@@ -119,7 +119,8 @@ const LONG: [&str; 3] = ["XPosition", "YPosition", "ZPosition"];
 const SHORT: [&str; 3] = ["X", "Y", "Z"];
 
 /// The area has a character in the middle who looks along the X axis, a door 3
-/// metres to their left, and a gap in the floor 2.5 metres behind them.
+/// metres to their left, and a gap in the floor 2.5 metres behind them. A lamp
+/// stands in a small room of its own, behind another gap.
 fn module() -> Vec<u8> {
     let area = node(vec![("Area_Name", resref("syn_area"))]);
     let list = |things: Vec<GffStruct>| GffValue::List(things);
@@ -170,7 +171,7 @@ fn module() -> Vec<u8> {
                         "Placeable List",
                         list(vec![
                             placed("locker", SHORT, (6.0, 0.0)),
-                            placed("lamp", SHORT, (6.0, 6.0)),
+                            placed("lamp", SHORT, (13.2, 0.0)),
                         ]),
                     ),
                     ("StoreList", list(vec![shop])),
@@ -186,7 +187,11 @@ fn module() -> Vec<u8> {
         (
             "room01",
             ResType::WOK,
-            floor(&[[-2.5, -10.0, 10.0, 10.0], [-10.0, -10.0, -3.0, 10.0]]),
+            floor(&[
+                [-2.5, -10.0, 10.0, 10.0],
+                [-10.0, -10.0, -3.0, 10.0],
+                [12.0, -3.0, 14.4, 3.0],
+            ]),
         ),
         (
             "doctor",
@@ -466,7 +471,7 @@ fn every_kind_finds_the_things_of_the_game() {
             K::Objects,
             "",
             here,
-            json!([locker, object("lamp", 6.0, 6.0)]),
+            json!([locker, object("lamp", 13.2, 0.0)]),
         ),
         (
             K::Goods,
@@ -635,6 +640,10 @@ fn a_new_character_can_stand_at_a_free_place() {
             assert!(apart.fold(f64::MAX, f64::min) >= 1.49, "{points:?}");
         }
     }
+    // Few places fit into the small room, and none is in the next room.
+    let small = places("lamp");
+    let inside = |one: &Value| numbers(&one["position"])[0] > 12.0;
+    assert!(!small.is_empty() && small.iter().all(inside), "{small:?}");
     // The first place is in front of the character.
     assert_eq!(
         numbers(&places("the_doctor")[0]["position"]),

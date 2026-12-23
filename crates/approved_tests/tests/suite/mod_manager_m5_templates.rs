@@ -9,6 +9,7 @@ use kjk::mod_making::{NewAnswer, NewWish, Who, new_mod};
 use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, WeaponKind};
 use kjk::model_numbers::Taken;
 use mod_manager::access::{self, Change};
+use mod_manager::bus::unnamed;
 use mod_manager::{Caller, ErrorCode, ModCommand, query};
 use record::ModManifest;
 use vfs::Game;
@@ -490,9 +491,10 @@ fn a_new_mod_names_its_maker() {
     for (n, (who, author)) in [
         (person(), "You"),
         (who("Claude", Caller::Ai), "Claude"),
-        (who("An AI", Caller::Ai), "An AI"),
-        (who("Command line", Caller::Ai), "Command line"),
-        (who("Command line", Caller::Person), "Command line"),
+        // An AI coding tool and a person who say no name in a terminal.
+        (who(unnamed(true), Caller::Ai), "An AI"),
+        (who(unnamed(false), Caller::Person), "Command line"),
+        (who(unnamed(false), Caller::Ai), "Command line"),
     ]
     .into_iter()
     .enumerate()
