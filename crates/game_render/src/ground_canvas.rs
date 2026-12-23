@@ -106,7 +106,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
     // read here by the compute stage.
     let entries: Vec<_> = crate::material::ground_entries()
         .into_iter()
-        .filter(|e| (52..=59).contains(&e.binding) || (74..=76).contains(&e.binding))
+        .filter(|e| matches!(e.binding, 52..=59 | 74..=76 | 84))
         .map(|mut e| {
             e.visibility = ShaderStages::COMPUTE;
             e
@@ -196,6 +196,7 @@ fn draw(
         GROUND_COVER_DATA,
         GROUND_STAMP_PICTURES,
         GROUND_STAMP_DATA,
+        kjk_game::line_map::GROUND_LINES,
     ];
     let (Some(canvas), Some(ground_params), Some(stamps), Some(pictures)) = (
         images.get(&GROUND_CANVAS),
@@ -264,10 +265,10 @@ fn draw(
             &cache.get_bind_group_layout(&pipeline.empty),
             &[],
         );
-        let [mask, surfaces, surfaces_pbr, cover, cover_data, stamp_pictures, stamp_data] =
+        let [mask, surfaces, surfaces_pbr, cover, cover_data, stamp_pictures, stamp_data, lines] =
             pictures[..]
         else {
-            unreachable!("seven pictures");
+            unreachable!("eight pictures");
         };
         let ground = device.create_bind_group(
             "ground_canvas_ground",
@@ -316,6 +317,10 @@ fn draw(
                 BindGroupEntry {
                     binding: 76,
                     resource: BindingResource::TextureView(&stamp_data.texture_view),
+                },
+                BindGroupEntry {
+                    binding: 84,
+                    resource: BindingResource::TextureView(&lines.texture_view),
                 },
             ],
         );

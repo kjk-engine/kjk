@@ -264,6 +264,7 @@ struct FileToml {
     #[serde(default)]
     sand_wakes: Vec<crate::sand_relief::SandWake>,
     sand_rise: Option<crate::sand_rise::SandRiseToml>,
+    line_map: Option<crate::line_map::LineMapToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
     /// when the floor keeps KOTOR's flat faces.
     shape: Option<crate::floor_shape::FloorShape>,
@@ -488,6 +489,9 @@ pub struct Ground {
     /// The real height of the sand's swells (`sand_rise`), from the file's
     /// `[sand_rise]` table, or none.
     pub sand_rise: Option<crate::sand_rise::SandRise>,
+    /// The map of the distances to its long cracks (`line_map`), from the
+    /// file's `[line_map]` table, or none.
+    pub line_map: Option<crate::line_map::LineMap>,
     /// How `kjk bake-floor` shapes the floor (`floor_shape`), or none.
     pub shape: Option<crate::floor_shape::FloorShape>,
     /// The print looks its layers use, by name: first the engine's own
@@ -744,6 +748,12 @@ impl Ground {
         for wake in &parsed.sand_wakes {
             wake.check()?;
         }
+        let line_map = parsed
+            .line_map
+            .map(|table| {
+                crate::line_map::LineMap::read(table, file.parent().unwrap_or(Path::new("")))
+            })
+            .transpose()?;
         let sand_rise = parsed
             .sand_rise
             .map(|table| {
@@ -788,6 +798,7 @@ impl Ground {
             dunes: parsed.dunes,
             sand_wakes: parsed.sand_wakes,
             sand_rise,
+            line_map,
             shape: parsed.shape,
             prints,
         })
@@ -1714,6 +1725,9 @@ impl AreaGround {
         if let Some(rise) = &self.ground.sand_rise {
             params.sand_rise = rise.rows();
         }
+        if let Some(lines) = &self.ground.line_map {
+            params.lines = lines.rows();
+        }
         params
     }
 }
@@ -1843,6 +1857,9 @@ pub struct GroundParams {
     pub sand_layer: Vec4,
     /// x `Ground::sand_low_sun`.
     pub sand_sun: Vec4,
+    /// The map of the distances to lines (`line_map::LineMap::rows`). All 0
+    /// without a `[line_map]` table.
+    pub lines: [Vec4; 5],
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).
@@ -2176,6 +2193,11 @@ fn update_ground(
         for (handle, image) in crate::sand_relief::maps(ripples.map(|s| s.field.width)) {
             let _ = images.insert(&handle, image);
         }
+        let lines = ground.and_then(|g| g.ground.line_map.as_ref());
+        let _ = images.insert(
+            &crate::line_map::GROUND_LINES,
+            lines.map_or_else(crate::line_map::no_lines, |l| l.image()),
+        );
         if let Some(mut buffer) = buffers.get_mut(&crate::ground_stamps::GROUND_STAMPS) {
             let bytes = stamps.map_or_else(crate::ground_stamps::no_stamps, |s| s.buffer());
             let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
@@ -2222,6 +2244,10 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_WATER, empty_water());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&crate::line_map::GROUND_LINES, crate::line_map::no_lines());
         let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
             &crate::sand_relief::SAND_RIPPLES,
             crate::sand_relief::no_ripples(),

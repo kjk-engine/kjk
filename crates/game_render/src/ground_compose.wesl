@@ -129,6 +129,14 @@ struct GroundParams {
     // x the sine of the height under which a sun's shadows on the ripples come
     // from their map (`sand_suns`).
     sand_sun: vec4<f32>,
+    // The map of the distances to lines (`line_map.rs`), all 0 without one:
+    // xy the game X and Y of its corner, zw one over its size in metres; x a
+    // crack's width in metres (0 for no map), y its depth as a share of the
+    // relief, z how much of it dust fills, w the metres of the burnt band
+    // beside it; its floor's colour, w the metres of the map's red and green
+    // at 1; the band's factors, w the metres of its blue at 1; the factors
+    // far from every line, w the metres where they start.
+    lines: array<vec4<f32>, 5>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -332,6 +340,67 @@ fn ground_cover_piece(game: vec2<f32>, share: f32, across: vec2<f32>, along: vec
     }
     return best;
 }
+// The map of the distances to the area's lines (`line_map.rs`), long cracks
+// that cross the whole ground.
+@group(constants::MATERIAL_BIND_GROUP) @binding(84) var ground_lines: texture_2d<f32>;
+// The nearest line: the metres to it, the way to it, and its strength.
+struct GroundLine {
+    away: f32,
+    toward: vec2<f32>,
+    share: f32,
+}
+fn ground_lines_on() -> bool {
+    return ground.lines[1].x > 0.0;
+}
+fn ground_line(game: vec2<f32>) -> GroundLine {
+    let uv = (game - ground.lines[0].xy) * ground.lines[0].zw;
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return GroundLine(1000.0, vec2<f32>(0.0), 0.0);
+    }
+    let texel = textureSampleLevel(ground_lines, ground_sampler, uv, 0.0);
+    let way = (texel.xy * 2.0 - 1.0) * ground.lines[2].w;
+    let far = texel.z * ground.lines[3].w;
+    let near = length(way);
+    // Halfway between two lines their ways cancel out, so the blended
+    // distance keeps the way from reading as a line there.
+    let reach = ground.lines[2].w;
+    let away = mix(max(near, far - 0.1), far, smoothstep(0.5 * reach, 0.85 * reach, far));
+    return GroundLine(away, way / max(near, 1.0e-4), texel.w * 1.25);
+}
+// Fine noise from two turned grids, so that the squares of neither show.
+fn ground_crumbs(game: vec2<f32>) -> f32 {
+    let a = vec2<f32>(0.82 * game.x - 0.57 * game.y, 0.57 * game.x + 0.82 * game.y);
+    let b = vec2<f32>(0.34 * game.x + 0.94 * game.y, -0.94 * game.x + 0.34 * game.y);
+    return 0.55 * ground_value_noise(a * 61.0) + 0.45 * ground_value_noise(b * 113.0 + vec2<f32>(3.1, 8.7));
+}
+// The crack of `line` at `game` for a footprint of `width` metres: x how far
+// the point is inside it, from 0 to 1, y how much dust fills it, z the
+// metres past its edge.
+fn ground_split(game: vec2<f32>, line: GroundLine, width: f32) -> vec3<f32> {
+    let wide = 0.6 + 0.8 * ground_value_noise(game * 3.1);
+    let half = 0.5 * ground.lines[1].x * line.share * wide;
+    let chips = (ground_value_noise(game * 19.0) - 0.5) * 0.5 * half
+        + (ground_crumbs(game * 0.6) - 0.5) * 0.007;
+    let past = line.away + chips - half;
+    let soft = max(0.0025, 0.6 * width);
+    // A crack thinner than the footprint covers only its share of it.
+    let inside = (1.0 - smoothstep(-soft, soft, past)) * min(1.0, 2.0 * half / max(width, 1.0e-4)) * smoothstep(0.03, 0.15, line.share);
+    let dust = 0.6 * ground_value_noise(game * 0.31 + vec2<f32>(4.4, 1.9)) + 0.4 * ground_value_noise(game * 0.83);
+    let fill = smoothstep(0.78 - 0.55 * ground.lines[1].z, 1.08 - 0.55 * ground.lines[1].z, dust);
+    return vec3<f32>(inside, fill, past);
+}
+// The relief `height` with the cracks of the lines cut into it.
+fn ground_split_height(height: f32, game: vec2<f32>, width: f32) -> f32 {
+    let line = ground_line(game);
+    if line.away > ground.lines[1].x + 0.05 {
+        return height;
+    }
+    let split = ground_split(game, line, width);
+    let crumbs = 0.3 * smoothstep(0.5, 0.75, ground_crumbs(game));
+    let bottom = height - ground.lines[1].y * mix(1.0, 0.45, split.y) + crumbs;
+    let worn = 0.10 * exp(-max(split.z, 0.0) / 0.014) * min(line.share, 1.0);
+    return clamp(mix(height - worn, bottom, split.x), 0.0, 1.0);
+}
 // The ground's blended height at `game`, from 0 (its deepest) to 1 (its
 // top), with the layers' weights `w` of the pixel and its footprint.
 fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>) -> f32 {
@@ -354,7 +423,11 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
         sum += height[i] * share;
         total += share;
     }
-    return sum / max(total, 1.0e-5);
+    let height_here = sum / max(total, 1.0e-5);
+    if ground_lines_on() {
+        return ground_split_height(height_here, game, max(length(across), length(along)));
+    }
+    return height_here;
 }
 // A surface layer's colour (with its height in alpha) and its pbr texels.
 struct GroundTexel {
