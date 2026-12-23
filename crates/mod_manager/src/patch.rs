@@ -529,9 +529,10 @@ impl PatchView {
         let mut fields = fields.into_iter().flatten();
         lines.push(match fields.any(|field| field["can_choose"] == true) {
             true => format!(
-                "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
+                "Run kjk mod patch {} {} --take <field>=<mod> --profile {} to choose a value.",
                 quote(one),
-                quote(other)
+                quote(other),
+                self.profile
             ),
             false => "A patch cannot choose between these values. Change the load order of the two mods with kjk mod move instead.".to_string(),
         });
@@ -892,13 +893,15 @@ fn about(folder: &Path) -> Result<About> {
     about.install = format!(
         "This patch needs the mods `{one}` and `{other}`. Add both of them to the same profile."
     );
+    // The command needs the game when both games have an active profile.
+    let game = about.game.key();
     about.change = Some(format!(
         "Do not change the values by hand, because `{PATCH_FILE}` must agree with them. Add both mods and this patch to a profile of kjk, and use the command `kjk mod patch`:
 
 ```sh
-kjk mod patch {one} {other}
-kjk mod patch {one} {other} --take <field>=<mod>
-kjk mod patch {one} {other} --again
+kjk mod patch {one} {other} --game {game}
+kjk mod patch {one} {other} --game {game} --take <field>=<mod>
+kjk mod patch {one} {other} --game {game} --again
 ```
 
 The first command shows the fields and their values. `--take` uses the value of one mod for a field, such as `--take <field>={one}`. `--again` makes the patch again with the same choices and the values that the two mods have now. After `--take` and `--again`, the new version of the patch is in a new folder in My mods, and the profile uses it. These commands run in that folder:
