@@ -132,10 +132,12 @@ kjk refuses a file that is larger than these limits, so that a damaged file cann
 | What | The most |
 | --- | --- |
 | Size of a `.glb` or `.png` file | 64 MB |
-| Size of a sidecar | 4 MB |
+| Size of a sidecar | 2 MB |
 | Size of a `.txi` file | 64 KB |
 | Vertices in a model | 1,000,000 |
 | Nodes in a model | 8,192 |
+| Joints in all skins of a model | 262,144 |
+| Memory for all conversions that run at the same time | 1 GB |
 | Materials on one mesh | 64 |
 | Blades of a hilt | 16 |
 | Shapes in a sidecar | 512 |

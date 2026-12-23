@@ -395,15 +395,18 @@ pub fn classify_mod_sim_impact_in(
     };
 
     let built;
+    let mut made_textures = BTreeMap::new();
     let index = match cached_index {
         Some(index) => Some(index),
         None if root.is_dir() => match vfs::DirIndex::of_mod_folder(root) {
-            // A cached index has the models that kjk makes from the mod's
-            // `.glb` files. This one does not.
-            Ok(index) if mod_assets::Sources::of(&index).has_models() => {
-                return ModSimImpact::SimAffecting;
-            }
             Ok(index) => {
+                // A cached index has the models and the textures that kjk
+                // makes from the mod's own files. This one does not.
+                let sources = mod_assets::Sources::of(&index);
+                if sources.has_models() {
+                    return ModSimImpact::SimAffecting;
+                }
+                made_textures = sources.textures();
                 built = index;
                 Some(&built)
             }
@@ -413,8 +416,14 @@ pub fn classify_mod_sim_impact_in(
     };
     if let Some(index) = index
         && (index.iter().any(|(rel, _)| is_mod_data(rel))
-            || vfs::profile::dir_sim_file_impact_with_stock(game, root, Some(index), stock)
-                .map_or(true, |(has_sim, _)| has_sim))
+            || vfs::profile::dir_sim_file_impact_with_made(
+                game,
+                root,
+                Some(index),
+                made_textures,
+                stock,
+            )
+            .map_or(true, |(has_sim, _)| has_sim))
     {
         return ModSimImpact::SimAffecting;
     }
@@ -433,11 +442,16 @@ pub fn classify_mod_sim_impact_in(
 }
 
 /// Returns whether the mod at `root` contains any `.txi` or `.tpc` files (in
-/// `override/`, the mod root, or `tslpatchdata/`). Used by `kjk mod check` to
+/// `override/`, the mod root, or `tslpatchdata/`), or a picture with a `.txi`
+/// in `textures/`. Used by `kjk mod check` to
 /// warn when no game install is available to compare texture additive flags
 /// against the stock layers.
 pub fn mod_has_txi_or_tpc_files(manifest: &ModManifest, root: &Path) -> bool {
     if vfs::profile::dir_has_txi_or_tpc(manifest.game, root).unwrap_or(false) {
+        return true;
+    }
+    let sources = vfs::DirIndex::of_mod_folder(root).map(|index| mod_assets::Sources::of(&index));
+    if sources.is_ok_and(|sources| sources.has_texture_settings()) {
         return true;
     }
     if manifest.capabilities.tsl_patch {

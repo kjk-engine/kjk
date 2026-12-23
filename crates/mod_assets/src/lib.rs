@@ -20,23 +20,34 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use fmt_odyssey::ResType;
 use fmt_odyssey::mdl_write::GameTarget;
+use fmt_odyssey::texture::file_sets_additive_blending;
 pub use odyssey_mdl::mod_source::is_whole_model;
-use odyssey_mdl::mod_source::{self, ModelFiles, Refusal};
+use odyssey_mdl::mod_source::{self, Made, ModelFiles, Refusal};
 use store::{Key, Store};
 use vfs::{DirIndex, Game};
+
+pub mod memory;
 
 /// The store's folder of converted models and pictures. Its number is
 /// [`mod_source::VERSION`], so `Store::gc` removes the files of older
 /// versions.
-const STORE_KIND: &str = "mod-assets-v2";
-const _: () = assert!(mod_source::VERSION == 2, "STORE_KIND names the version");
+pub const STORE_KIND: &str = "mod-assets-v3";
+const _: () = assert!(mod_source::VERSION == 3, "STORE_KIND names the version");
+/// How much disk space the converted files take, in bytes. When a new file
+/// goes over it, kjk removes the files that were not used for the longest
+/// time.
+const STORE_BYTES: u64 = 4 << 30;
+/// A file that was used within this time stays, because a game that still runs
+/// can have it open.
+const STORE_IN_USE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most models and pictures that one mod may have.
 pub const MAX_SOURCES: usize = 4_096;
-/// The most files that are converted at the same time. Converting a large
-/// picture can take several hundred megabytes of memory.
+/// The most files that are converted at the same time.
 const MAX_WORKERS: usize = 4;
 
 /// What a source file is converted to.
@@ -110,6 +121,33 @@ impl Source {
         };
         let named = |ending| format!("override/{}.{ending}", self.name);
         endings.iter().map(named).collect()
+    }
+
+    /// The size of the source file and the text file beside it.
+    fn bytes(&self) -> Result<u64, Failure> {
+        let limit = |path| Some((path, mod_source::MAX_SOURCE_BYTES));
+        let main = self.main.as_ref().and_then(limit);
+        let side = self.side.as_ref().and_then(|(_, path)| limit(path));
+        (main.into_iter().chain(side))
+            .map(|(path, most)| match std::fs::metadata(path) {
+                // `read` refuses a file that is larger than its limit.
+                Ok(meta) => Ok(meta.len().min(most + 1)),
+                Err(why) => Err(self.failure(format!("kjk cannot read the file: {why}").into())),
+            })
+            .sum()
+    }
+
+    /// What `refusal` says about this source, with the file that has the
+    /// mistake.
+    fn failure(&self, refusal: Refusal) -> Failure {
+        Failure {
+            file: match &self.side {
+                Some((side, _)) if refusal.in_side_file => side.clone(),
+                _ => self.file.clone(),
+            },
+            line: refusal.line,
+            why: refusal.why,
+        }
     }
 
     /// The paths in the mod of the source file and the text file beside it.
@@ -217,16 +255,47 @@ impl Sources {
         found
     }
 
+    /// The name of each texture that kjk makes from the mod's pictures, and
+    /// whether its `.txi` sets `blending additive`. The simulation depends on
+    /// that setting. The pictures themselves are not read.
+    pub fn textures(&self) -> BTreeMap<String, bool> {
+        let additive = |side: &Option<(String, PathBuf)>| match side {
+            None => Some(false),
+            // kjk makes no texture when it cannot read the settings.
+            Some((_, path)) => side_text(path, mod_source::MAX_TXI_BYTES)
+                .ok()
+                .map(|text| file_sets_additive_blending(ResType::TXI, text.as_bytes())),
+        };
+        (self.convert.iter())
+            .filter(|source| source.kind == Kind::Picture)
+            .filter_map(|source| Some((source.name.clone(), additive(&source.side)?)))
+            .collect()
+    }
+
+    /// Whether one of the mod's pictures has a `.txi`.
+    pub fn has_texture_settings(&self) -> bool {
+        (self.convert.iter()).any(|source| source.kind == Kind::Picture && source.side.is_some())
+    }
+
     /// Whether the mod has a model of its own that kjk converts. A `.glb`
     /// that replaces meshes of one of the game's models does not count.
     pub fn has_models(&self) -> bool {
-        let whole = |main: &PathBuf| {
-            read(main, mod_source::MAX_SOURCE_BYTES)
-                .is_ok_and(|bytes| mod_source::is_whole_model(&bytes))
+        let whole = |source: &Source, main: &Path| {
+            let found = with_memory(source, |memory| {
+                let bytes = read(main, mod_source::MAX_SOURCE_BYTES)
+                    .map_err(|why| source.failure(why.into()))?;
+                let needed = mod_source::reading_memory(&ModelFiles::Glb(&bytes, None));
+                if needed > memory {
+                    return Ok(Made::Needs(needed));
+                }
+                Ok(Made::Done(mod_source::is_whole_model(&bytes)))
+            });
+            found.unwrap_or(false)
         };
         self.convert.iter().any(|source| {
             source.kind == Kind::Model
-                && (source.side.is_some() || source.main.as_ref().is_some_and(whole))
+                && (source.side.is_some()
+                    || source.main.as_ref().is_some_and(|main| whole(source, main)))
         })
     }
 }
@@ -326,6 +395,9 @@ pub fn convert(sources: &Sources, game: Game, store: &Store) -> Converted {
         let why = format!("the mod has more than {MAX_SOURCES} models and pictures");
         out.failures.push(Failure::new(&first.file, why));
     }
+    if out.made > 0 {
+        let _ = store.cap_unused(STORE_KIND, STORE_BYTES, STORE_IN_USE);
+    }
     out
 }
 
@@ -342,13 +414,12 @@ type Outcome = Result<Option<Done>, Failure>;
 /// the order of the sources.
 fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Outcome> {
     let guarded = |source: &Source| {
-        catch_unwind(AssertUnwindSafe(|| convert_one(source, game, store))).unwrap_or_else(
-            |payload| {
-                let why = panic_message(&*payload);
-                let why = format!("kjk stopped with an internal error: {why}");
-                Err(Failure::new(&source.file, why))
-            },
-        )
+        let work = || with_memory(source, |memory| convert_with(source, game, store, memory));
+        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+            let why = panic_message(&*payload);
+            let why = format!("kjk stopped with an internal error: {why}");
+            Err(Failure::new(&source.file, why))
+        })
     };
     let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
     let workers = sources.len().min(cores).min(MAX_WORKERS);
@@ -371,16 +442,32 @@ fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Outco
     by_place.into_values().collect()
 }
 
-fn convert_one(source: &Source, game: GameTarget, store: &Store) -> Outcome {
-    let in_main = |why: String| Failure::new(&source.file, why);
-    let refused = |refusal: Refusal| Failure {
-        file: match &source.side {
-            Some((side, _)) if refusal.in_side_file => side.clone(),
-            _ => source.file.clone(),
-        },
-        line: refusal.line,
-        why: refusal.why,
-    };
+/// Does `work` on `source` with the memory that it needs. The work starts
+/// with the memory for the source's files. When a step needs more, `work`
+/// says so and drops what it has, and it starts again with that much.
+fn with_memory<T>(
+    source: &Source,
+    work: impl Fn(u64) -> Result<Made<T>, Failure>,
+) -> Result<T, Failure> {
+    let mut memory = source.bytes()?;
+    loop {
+        let _held = (memory::CONVERSIONS.hold(memory)).map_err(|why| source.failure(why.into()))?;
+        match work(memory)? {
+            Made::Done(result) => return Ok(result),
+            Made::Needs(more) => memory = more,
+        }
+    }
+}
+
+/// Converts `source` when that takes at most `memory` bytes, or finds what was
+/// made from it before.
+fn convert_with(
+    source: &Source,
+    game: GameTarget,
+    store: &Store,
+    memory: u64,
+) -> Result<Made<Option<Done>>, Failure> {
+    let in_main = |why: String| source.failure(why.into());
     let main = (source.main.as_ref())
         .map(|path| read(path, mod_source::MAX_SOURCE_BYTES))
         .transpose()
@@ -389,17 +476,10 @@ fn convert_one(source: &Source, game: GameTarget, store: &Store) -> Outcome {
         Kind::Model => mod_source::MAX_SIDECAR_BYTES,
         Kind::Picture => mod_source::MAX_TXI_BYTES,
     };
-    let text = |bytes| String::from_utf8(bytes).map_err(|_| "it is not a UTF-8 text file".into());
     let side = (source.side.as_ref())
-        .map(|(rel, path)| {
-            let read = read(path, side_limit).and_then(text);
-            read.map_err(|why| Failure::new(rel, why))
-        })
+        .map(|(rel, path)| side_text(path, side_limit).map_err(|why| Failure::new(rel, why)))
         .transpose()?;
-    // A text editor on Windows can put a mark at the start of the file.
-    let side = side
-        .as_deref()
-        .map(|text| text.trim_start_matches('\u{feff}'));
+    let side = side.as_deref();
     let game_mark: &[u8] = match game {
         GameTarget::Kotor1 => b"k1",
         GameTarget::Kotor2 => b"k2",
@@ -413,28 +493,36 @@ fn convert_one(source: &Source, game: GameTarget, store: &Store) -> Outcome {
     let inputs = [game_mark, there, main_bytes, side.unwrap_or("").as_bytes()];
     let rels = source.outputs();
     let keys: Vec<Key> = rels.iter().map(|rel| Key::of(rel, &inputs)).collect();
-    let named = |paths: Vec<PathBuf>| rels.iter().cloned().zip(paths).collect();
+    let done = |paths: Vec<PathBuf>, made| {
+        let files = rels.iter().cloned().zip(paths).collect();
+        Ok(Made::Done(Some(Done { files, made })))
+    };
     let kept: Option<Vec<PathBuf>> = keys.iter().map(|key| store.find(STORE_KIND, key)).collect();
     if let Some(paths) = kept {
-        return Ok(Some(Done {
-            files: named(paths),
-            made: false,
-        }));
+        return done(paths, false);
     }
-    let outputs = match source.kind {
+    let converted = match source.kind {
         Kind::Model => {
             let files = match (&main, side) {
                 (Some(glb), side) => ModelFiles::Glb(glb, side),
                 (None, side) => ModelFiles::Shapes(side.unwrap_or("")),
             };
-            match mod_source::model(&source.name, files, game).map_err(refused)? {
-                Some(model) => vec![model.mdl, model.mdx],
-                None => return Ok(None),
-            }
+            mod_source::model(&source.name, files, game, memory).map(|made| match made {
+                Made::Done(model) => Made::Done(model.map(|model| vec![model.mdl, model.mdx])),
+                Made::Needs(more) => Made::Needs(more),
+            })
         }
         Kind::Picture => {
-            vec![mod_source::picture(&source.name, main_bytes, side).map_err(refused)?]
+            mod_source::picture(&source.name, main_bytes, side, memory).map(|made| match made {
+                Made::Done(tpc) => Made::Done(Some(vec![tpc])),
+                Made::Needs(more) => Made::Needs(more),
+            })
         }
+    };
+    let outputs = match converted.map_err(|refusal| source.failure(refusal))? {
+        Made::Done(Some(outputs)) => outputs,
+        Made::Done(None) => return Ok(Made::Done(None)),
+        Made::Needs(more) => return Ok(Made::Needs(more)),
     };
     let paths = keys
         .iter()
@@ -445,10 +533,14 @@ fn convert_one(source: &Source, game: GameTarget, store: &Store) -> Outcome {
                 .map_err(|why| in_main(format!("kjk could not save the converted file: {why}")))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Some(Done {
-        files: named(paths),
-        made: true,
-    }))
+    done(paths, true)
+}
+
+/// The text file `path`, which has at most `most` bytes. A text editor on
+/// Windows can put a mark at the start of the file, which is left out.
+fn side_text(path: &Path, most: u64) -> Result<String, String> {
+    let text = String::from_utf8(read(path, most)?).map_err(|_| "it is not a UTF-8 text file")?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 /// The bytes of the file `path`, which must be a plain file of at most

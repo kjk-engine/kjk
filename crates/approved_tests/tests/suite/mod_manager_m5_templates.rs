@@ -1,6 +1,7 @@
 //! Tests for milestone M5 of the mod manager: the templates of `kjk mod new`,
 //! and what happens to a new mod in My mods.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -78,6 +79,54 @@ fn a_new_mod_of_every_template_passes_the_check() {
             }
             let (found, strict) = warnings(&dir, &here, None);
             assert!(strict && found.is_empty(), "{what}: {found:?}");
+        }
+    }
+}
+
+/// The starts of the names of the games' models, pictures, sounds and items.
+const GAME_NAMES: [&str; 10] = [
+    "p_", "po_", "plc_", "n_", "w_", "iw_", "ia_", "g_", "c_", "mus_",
+];
+
+/// A README names only models, pictures and music that its game has, and only
+/// commands that work for its game. The names are compared with the real game
+/// when this computer has it.
+#[test]
+fn a_readme_says_what_is_true_for_its_game() {
+    let temp = Temp::new("template-readmes");
+    let here = kjk_game::discover();
+    for game in [Game::Kotor1, Game::Kotor2, Game::JediAcademy] {
+        let install = here
+            .get(game)
+            .filter(|_| game != Game::JediAcademy)
+            .map(|_| kjk_game::installs::open(&here, game).expect("the game opens"));
+        let resolver = install
+            .as_ref()
+            .map(|install| install.base().expect("the game's files"));
+        let names: Option<BTreeSet<&str>> =
+            resolver.map(|files| files.all().into_keys().map(|(name, _)| &name[..]).collect());
+        let templates = ModTemplate::all().iter();
+        for template in templates.filter(|template| template.supports(game)) {
+            let what = format!("{} for {}", template.as_str(), game.key());
+            let dir = temp.0.join(format!("{}-{}", game.key(), template.as_str()));
+            let made = make(&dir, *template, game, &Taken::default());
+            let readme = fs::read_to_string(dir.join("README.md")).expect("a README");
+            let tries = readme.contains("kjk mod try .");
+            assert!(!tries || game != Game::JediAcademy, "{what}");
+            let words = readme.split('`').skip(1).step_by(2);
+            let named = words.filter(|word| {
+                let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                GAME_NAMES.iter().any(|start| word.starts_with(start))
+                    && word.chars().all(plain)
+                    && !word.ends_with('_')
+                    && !made.files.iter().any(|file| file.contains(word))
+            });
+            for name in named {
+                let known = names.as_ref().zip(resolver).is_none_or(|(names, files)| {
+                    names.contains(name) || files.music(name).is_some()
+                });
+                assert!(known, "{what}: {name}");
+            }
         }
     }
 }

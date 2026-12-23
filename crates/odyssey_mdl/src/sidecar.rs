@@ -12,6 +12,7 @@ use fmt_odyssey::mdl_write::GameTarget;
 use toml_edit::{Document, Item, Table, Value};
 
 use crate::coord::{narrow, wide};
+use crate::limits::MAX_NODES;
 use crate::shapes::{self, Form, MAX_SHAPES, ShapeMeta, USUAL_SIDES};
 
 /// What is wrong with a sidecar, and the line where kjk found it.
@@ -580,14 +581,12 @@ impl Sidecar {
 
         Ok(Sidecar {
             model,
-            nodes: tables(doc, "nodes", usize::MAX, |tbl, _| parse_node_table(tbl))?,
-            meshes: tables(doc, "meshes", usize::MAX, |tbl, _| parse_mesh_table(tbl))?,
+            nodes: tables(doc, "nodes", MAX_NODES, |tbl, _| parse_node_table(tbl))?,
+            meshes: tables(doc, "meshes", MAX_NODES, |tbl, _| parse_mesh_table(tbl))?,
             blades: tables(doc, "blades", MAX_BLADES, parse_blade_table)?,
             shapes: tables(doc, "shapes", MAX_SHAPES, parse_shape_table)?,
-            animations: tables(doc, "animations", usize::MAX, |tbl, _| {
-                parse_anim_table(tbl)
-            })?,
-            textures: tables(doc, "textures", usize::MAX, |tbl, _| {
+            animations: tables(doc, "animations", MAX_NODES, |tbl, _| parse_anim_table(tbl))?,
+            textures: tables(doc, "textures", MAX_NODES, |tbl, _| {
                 parse_texture_table(tbl)
             })?,
         })

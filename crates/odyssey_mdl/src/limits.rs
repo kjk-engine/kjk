@@ -11,6 +11,13 @@ use crate::glb::{GlbDocument, GltfNode};
 
 /// The most nodes one model may have.
 pub const MAX_NODES: usize = 8_192;
+/// The most accessors, buffer views, and channels and samplers of one
+/// animation.
+pub const MAX_ACCESSORS: usize = 262_144;
+/// The most numbers in one value of an accessor. A matrix has 16.
+pub const MAX_LANES: usize = 16;
+/// The most joints of all skins together.
+pub const MAX_JOINTS: usize = 262_144;
 /// The most levels of child nodes. The functions that walk a model's tree
 /// call themselves once for each level.
 pub const MAX_DEPTH: usize = 128;
@@ -25,8 +32,9 @@ pub const MAX_PARTS: usize = 65_536;
 /// The most animation keys of all animations together.
 pub const MAX_KEYS: usize = 2_000_000;
 /// The most bone places of all skinned meshes together. Each skinned mesh
-/// has one for each node of the model.
-pub const MAX_BONE_PLACES: usize = 4_000_000;
+/// has one for each node of the model. A mesh that kjk splits because it has
+/// too many bones counts once for each part.
+pub const MAX_BONE_PLACES: usize = 2_000_000;
 /// The largest distance of a vertex from the model's origin, in metres.
 pub const MAX_DISTANCE: f32 = 10_000.0;
 
@@ -37,9 +45,21 @@ pub fn node_label(node: &GltfNode, at: usize) -> String {
         .map_or_else(|| format!("number {at}"), |name| format!("{name:?}"))
 }
 
-/// Checks the tables of `glb` against the limits of this module. The error
-/// says what is wrong and where.
-pub fn check(glb: &GlbDocument) -> Result<(), String> {
+/// How much a model has of the things that take memory when kjk converts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub nodes: usize,
+    pub vertices: usize,
+    pub indices: usize,
+    pub keys: usize,
+    pub joints: usize,
+    /// The nodes that draw a mesh with a skin.
+    pub skinned: usize,
+}
+
+/// Checks the tables of `glb` against the limits of this module, and counts
+/// what the model has. The error says what is wrong and where.
+pub fn check(glb: &GlbDocument) -> Result<Size, String> {
     let nodes = &glb.root.nodes;
     at_most("nodes", nodes.len(), MAX_NODES)?;
     let parents = checked_parents(nodes)?;
@@ -53,7 +73,24 @@ pub fn check(glb: &GlbDocument) -> Result<(), String> {
         }
     }
 
+    let mut joints = 0usize;
+    for (at, skin) in glb.root.skins.iter().enumerate() {
+        let matrices = match skin.inverse_bind_matrices {
+            Some(list) => glb.accessor(list)?.count,
+            None => 0,
+        };
+        if matrices > MAX_NODES {
+            return Err(format!(
+                "skin {at} has {matrices} matrices for its {} joints",
+                skin.joints.len()
+            ));
+        }
+        joints = joints.saturating_add(skin.joints.len().max(matrices));
+        at_most("joints in its skins", joints, MAX_JOINTS)?;
+    }
+
     let (mut vertices, mut indices, mut parts) = (0usize, 0usize, 0usize);
+    let mut skinned = 0usize;
     for (at, node) in nodes.iter().enumerate() {
         let Some(mesh_at) = node.mesh else { continue };
         let mesh = glb.root.meshes.get(mesh_at).ok_or_else(|| {
@@ -72,6 +109,7 @@ pub fn check(glb: &GlbDocument) -> Result<(), String> {
                 glb.root.skins.len()
             ));
         }
+        skinned += usize::from(node.skin.is_some());
         parts = parts.saturating_add(mesh.primitives.len());
         at_most("parts of meshes", parts, MAX_PARTS)?;
         for part in &mesh.primitives {
@@ -96,7 +134,14 @@ pub fn check(glb: &GlbDocument) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(Size {
+        nodes: nodes.len(),
+        vertices,
+        indices,
+        keys,
+        joints,
+        skinned,
+    })
 }
 
 /// Refuses `count` of the things `what` when it is over `most`.

@@ -743,7 +743,11 @@ impl Fill {
     /// One line with its places filled in, or `None` for a line that starts
     /// with the mark of another game.
     fn line(&self, line: &str, toml: bool) -> Option<String> {
-        let marks = [("{{K1}}", Game::Kotor1), ("{{TSL}}", Game::Kotor2)];
+        let marks = [
+            ("{{K1}}", Game::Kotor1),
+            ("{{TSL}}", Game::Kotor2),
+            ("{{JA}}", Game::JediAcademy),
+        ];
         let mut rest = line;
         for (mark, game) in marks {
             if let Some(after) = line.strip_prefix(mark) {

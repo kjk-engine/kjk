@@ -16,13 +16,13 @@ use kjk::cli_mod_wasm::never;
 use kjk::model_numbers::{self, Owner, Taken};
 use kjk_game::weapons::kotor_blades;
 use mod_manager::Paths;
-use odyssey_mdl::mod_source::{self, ModelFiles};
+use odyssey_mdl::mod_source::ModelFiles;
 use serde_json::Value;
 use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::game_profiles::discovery;
 use crate::mod_manager_m1::{Kjk, Temp, disable, kjk, write_files};
-use crate::mod_manager_m5_models::png;
+use crate::mod_manager_m5_models::{model_of, png, tpc_of};
 
 /// A grip with the blade that every lightsaber has.
 const HILT: &str = r#"
@@ -79,7 +79,7 @@ fn the_game_finds_every_blade_of_a_hilt() {
                 blade(&format!("blade_{n}"), *start, *dir, *length)
             });
             let sidecar = HILT.to_string() + &extra.collect::<String>();
-            let packed = mod_source::model("w_lghtsbr_143", ModelFiles::Shapes(&sidecar), game)
+            let packed = model_of("w_lghtsbr_143", ModelFiles::Shapes(&sidecar), game)
                 .expect("converts the hilt")
                 .expect("a whole model");
             let model = Model::parse(&packed.mdl, &packed.mdx).expect("reads the model");
@@ -338,7 +338,7 @@ fn a_taken_number_is_found_with_its_line() {
 /// A made-up KOTOR II with the tables, the texture of a blade and the script
 /// that the mod of `whole_mod` uses.
 pub(crate) fn small_game(temp: &Temp) -> Discovery {
-    let texture = mod_source::picture("w_lsabrered01", &png(8, 8, 255), None).expect("a texture");
+    let texture = tpc_of("w_lsabrered01", &png(8, 8, 255), None).expect("a texture");
     let looks = table(
         ["label", "modeltype", "texi"],
         &[

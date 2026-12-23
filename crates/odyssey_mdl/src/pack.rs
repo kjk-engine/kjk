@@ -1,5 +1,6 @@
 //! `.glb` + `.kjkmdl.toml` -> `.mdl`/`.mdx` (+ `.tpc`) compiler (`kjk mdl pack`).
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -215,6 +216,7 @@ pub fn pack_in_memory(
         options.preserve_skeleton,
     )?;
     push_blades(&mut draft_nodes, &sidecar.blades)?;
+    limits::at_most("nodes", draft_nodes.len(), limits::MAX_NODES)?;
     let draft_parents: Vec<Option<usize>> = draft_nodes.iter().map(|node| node.parent).collect();
     limits::check_depth(&draft_parents, |at| format!("{:?}", draft_nodes[at].name))?;
 
@@ -232,6 +234,7 @@ pub fn pack_in_memory(
     let mut skin_parts = 0usize;
     let mut dangly_fallback_vertices = 0usize;
     let mut dangly_fallback_nodes: Vec<(String, usize)> = Vec::new();
+    let mut skins: HashMap<usize, Rc<SkinJoints>> = HashMap::new();
     let mut pending_skins: HashMap<String, PendingSkin> = HashMap::new();
     let mut tangent_basis_map: BTreeMap<String, Vec<[[f32; 3]; 3]>> = BTreeMap::new();
 
@@ -297,18 +300,28 @@ pub fn pack_in_memory(
             }
         });
 
-        let (mut prepared, gltf_ibms_by_bone_name, missing_dangly) = extract_gltf_mesh(
+        // Many nodes can use one skin, which is read once.
+        let joints = match glb.root.nodes[gltf_idx].skin {
+            None => Rc::default(),
+            Some(skin) => match skins.entry(skin) {
+                Entry::Occupied(known) => Rc::clone(known.get()),
+                Entry::Vacant(new) => {
+                    let read = SkinJoints::read(glb, skin, &name_to_draft)
+                        .map_err(|why| format!("mesh {node_name:?}: {why}"))?;
+                    Rc::clone(new.insert(Rc::new(read)))
+                }
+            },
+        };
+        let (mut prepared, missing_dangly) = extract_gltf_mesh(
             glb,
-            gltf_idx,
             gltf_mesh_idx,
             local_fixup,
             kind,
             meta,
-            &name_to_draft,
+            &joints,
             draft_idx,
         )
         .map_err(|why| format!("mesh {node_name:?}: {why}"))?;
-        let gltf_ibms_by_bone_name = Rc::new(gltf_ibms_by_bone_name);
         if missing_dangly > 0 {
             dangly_fallback_vertices += missing_dangly;
             dangly_fallback_nodes.push((node_name.clone(), missing_dangly));
@@ -387,9 +400,11 @@ pub fn pack_in_memory(
             }
 
             skin_parts += partitions.len();
+            // Each part after the first one becomes a node of its own.
+            let nodes = draft_nodes.len() + extra_nodes.len() + partitions.len() - 1;
             limits::at_most(
                 "bone places in its skinned meshes",
-                skin_parts.saturating_mul(draft_nodes.len()),
+                skin_parts.saturating_mul(nodes),
                 limits::MAX_BONE_PLACES,
             )?;
 
@@ -426,7 +441,8 @@ pub fn pack_in_memory(
                         bone_names,
                         vertex_slots: part.vertex_slots,
                         vertex_weights: part.vertex_weights,
-                        gltf_ibms: Rc::clone(&gltf_ibms_by_bone_name),
+                        joints: Rc::clone(&joints),
+                        fixup_inv: local_fixup.inverse(),
                     },
                 );
 
@@ -530,6 +546,7 @@ pub fn pack_in_memory(
         next_number = next_number.saturating_add(1);
         draft_nodes.push(extra);
     }
+    limits::at_most("nodes", draft_nodes.len(), limits::MAX_NODES)?;
 
     // Step 3: Materialize tree in depth-first order, then populate Skin bone_map/q_bones/t_bones
     // against final depth-first node indices and world transforms.
@@ -675,7 +692,47 @@ struct PendingSkin {
     bone_names: Vec<String>,
     vertex_slots: Vec<[f32; 4]>,
     vertex_weights: Vec<[f32; 4]>,
-    gltf_ibms: Rc<HashMap<String, DMat4>>,
+    joints: Rc<SkinJoints>,
+    /// Turns a place on the mesh into the place that the `.glb` had for it.
+    fixup_inv: DMat4,
+}
+
+/// The joints of one skin of a `.glb`.
+#[derive(Default)]
+struct SkinJoints {
+    /// The place of each joint in the model's tree, when the tree has it.
+    places: Vec<Option<u16>>,
+    /// The bind matrix of each bone on KOTOR's axes, by the bone's name in
+    /// lower case.
+    matrices: HashMap<String, DMat4>,
+}
+
+impl SkinJoints {
+    fn read(
+        glb: &GlbDocument,
+        skin: usize,
+        name_to_draft: &HashMap<String, usize>,
+    ) -> Result<SkinJoints, String> {
+        let Some(skin) = glb.root.skins.get(skin) else {
+            return Ok(SkinJoints::default());
+        };
+        let matrices = match skin.inverse_bind_matrices {
+            Some(list) => glb.read_mat4(list)?,
+            None => Vec::new(),
+        };
+        let mut read = SkinJoints::default();
+        for (at, &joint) in skin.joints.iter().enumerate() {
+            let node = glb.root.nodes.get(joint);
+            let name = node.and_then(|node| node.name.as_deref()).unwrap_or("");
+            let name = name.to_ascii_lowercase();
+            let place = name_to_draft.get(&name).map(|&place| place as u16);
+            read.places.push(place);
+            if let Some(&matrix) = matrices.get(at) {
+                read.matrices.insert(name, gltf_to_kotor_transform(matrix));
+            }
+        }
+        Ok(read)
+    }
 }
 
 fn compute_gltf_worlds_in_kotor(glb: &GlbDocument, parents: &[Option<usize>]) -> Vec<DMat4> {
@@ -1106,52 +1163,18 @@ fn build_draft_node_tree(
 #[allow(clippy::too_many_arguments)]
 fn extract_gltf_mesh(
     glb: &GlbDocument,
-    gltf_node_idx: usize,
     gltf_mesh_idx: usize,
     local_fixup: DMat4,
     kind: MeshKind,
     meta: Option<&MeshMeta>,
-    name_to_draft: &HashMap<String, usize>,
+    joints: &SkinJoints,
     fallback_bone_draft_idx: usize,
-) -> Result<(PreparedMesh, HashMap<String, DMat4>, usize), String> {
+) -> Result<(PreparedMesh, usize), String> {
     let gmesh = glb
         .root
         .meshes
         .get(gltf_mesh_idx)
         .ok_or_else(|| format!("glTF mesh index {gltf_mesh_idx} out of range"))?;
-
-    // Resolve glTF skin joint -> draft node index and optional IBM.
-    let mut joint_to_draft: Vec<u16> = Vec::new();
-    let mut ibms_by_bone_name: HashMap<String, DMat4> = HashMap::new();
-    if let Some(skin_idx) = glb.root.nodes[gltf_node_idx].skin
-        && let Some(gskin) = glb.root.skins.get(skin_idx)
-    {
-        let raw_ibms = match gskin.inverse_bind_matrices {
-            Some(acc) => Some(glb.read_mat4(acc)?),
-            None => None,
-        };
-        let fixup_inv = local_fixup.inverse();
-        for (ji, &joint_gltf_node) in gskin.joints.iter().enumerate() {
-            let joint_name = glb
-                .root
-                .nodes
-                .get(joint_gltf_node)
-                .and_then(|n| n.name.as_deref())
-                .unwrap_or("");
-            let draft_idx = name_to_draft
-                .get(&joint_name.to_ascii_lowercase())
-                .copied()
-                .unwrap_or(fallback_bone_draft_idx);
-            joint_to_draft.push(draft_idx as u16);
-
-            if let Some(ibms) = &raw_ibms
-                && let Some(&ibm_g) = ibms.get(ji)
-            {
-                let ibm_k = gltf_to_kotor_transform(ibm_g) * fixup_inv;
-                ibms_by_bone_name.insert(joint_name.to_ascii_lowercase(), ibm_k);
-            }
-        }
-    }
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -1260,9 +1283,10 @@ fn extract_gltf_mesh(
                     for k in 0..4 {
                         let w = ws[i][k];
                         if w.is_finite() && w > 0.0 {
-                            let mapped = joint_to_draft
+                            let mapped = (joints.places)
                                 .get(usize::from(js[i][k]))
                                 .copied()
+                                .flatten()
                                 .unwrap_or(fallback_bone_draft_idx as u16);
                             j_out[k] = mapped;
                             w_out[k] = w;
@@ -1340,7 +1364,6 @@ fn extract_gltf_mesh(
             skin_weights,
             dangly_constraints,
         },
-        ibms_by_bone_name,
         missing_dangly_count,
     ))
 }
@@ -1553,10 +1576,8 @@ fn finalize_skins(root: &mut Node, pending: &HashMap<String, PendingSkin>) {
             let mut q_bones = Vec::with_capacity(total_nodes);
             let mut t_bones = Vec::with_capacity(total_nodes);
             for i in 0..total_nodes {
-                let ibm = ps
-                    .gltf_ibms
-                    .get(&node_names[i])
-                    .copied()
+                let ibm = (ps.joints.matrices.get(&node_names[i]))
+                    .map(|&matrix| matrix * ps.fixup_inv)
                     .unwrap_or_else(|| node_worlds[i].inverse() * my_world);
                 let (position, orientation) = mat4_to_kotor_trs(ibm);
                 q_bones.push(orientation);

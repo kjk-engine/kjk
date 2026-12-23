@@ -6,16 +6,18 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use fmt_odyssey::mdl::{Mesh, Model, Node};
 use fmt_odyssey::mdl_write::GameTarget;
 use fmt_odyssey::texture::{PixelFormat, Texture};
 use mod_assets::{Converted, Sources, convert_folder, index_folder};
-use odyssey_mdl::glb::{GlbDocument, GltfMaterial, GltfNode};
-use odyssey_mdl::mod_source::{self, ModelFiles, Refusal};
+use odyssey_mdl::glb::{GlbDocument, GltfMaterial, GltfNode, GltfSkin};
+use odyssey_mdl::mesh_ops::bake_dangly_curved_rim;
+use odyssey_mdl::mod_source::{self, Made, ModelFiles, Refusal};
 use odyssey_mdl::pack::PackedModel;
 use odyssey_mdl::shapes;
-use odyssey_mdl::sidecar::Sidecar;
+use odyssey_mdl::sidecar::{CurvedRimMeta, Sidecar};
 use vfs::{DirIndex, Game};
 
 use crate::mod_manager_m1::{Temp, write_files};
@@ -76,8 +78,22 @@ pub(crate) fn png(wide: u32, high: u32, alpha: u8) -> Vec<u8> {
     out.into_inner()
 }
 
+/// Converts a model with any amount of memory.
+pub(crate) fn model_of(
+    name: &str,
+    files: ModelFiles<'_>,
+    game: GameTarget,
+) -> Result<Option<PackedModel>, Refusal> {
+    mod_source::model(name, files, game, u64::MAX).map(Made::done)
+}
+
+/// Converts a picture with any amount of memory.
+pub(crate) fn tpc_of(name: &str, png: &[u8], txi: Option<&str>) -> Result<Vec<u8>, Refusal> {
+    mod_source::picture(name, png, txi, u64::MAX).map(Made::done)
+}
+
 fn model(files: ModelFiles<'_>) -> Result<Option<PackedModel>, Refusal> {
-    mod_source::model("bench", files, GameTarget::Kotor2)
+    model_of("bench", files, GameTarget::Kotor2)
 }
 
 /// The converted model of `glb`, read again.
@@ -484,13 +500,12 @@ fn a_mistake_in_a_sidecar_names_the_line() {
 fn a_model_that_needs_a_sidecar_says_how_to_make_one() {
     let glb = bench();
     let bytes = glb.to_bytes().expect("writes the .glb");
-    let of = |name: &str, bytes: &[u8]| {
-        mod_source::model(name, ModelFiles::Glb(bytes, None), GameTarget::Kotor1)
-    };
+    let of =
+        |name: &str, bytes: &[u8]| model_of(name, ModelFiles::Glb(bytes, None), GameTarget::Kotor1);
     assert!(of("bench", &bytes).is_ok_and(|model| model.is_some()));
 
     let mut with_bones = glb.clone();
-    with_bones.root.skins.push(odyssey_mdl::glb::GltfSkin {
+    with_bones.root.skins.push(GltfSkin {
         name: None,
         joints: vec![0],
         inverse_bind_matrices: None,
@@ -672,7 +687,7 @@ fn pictures_are_stored_by_size_and_alpha() {
         (300, 201, 90, PixelFormat::Rgba8),
         (1, 1, 255, PixelFormat::Rgb8),
     ] {
-        let tpc = mod_source::picture("bench", &png(wide, high, alpha), None).expect("converts");
+        let tpc = tpc_of("bench", &png(wide, high, alpha), None).expect("converts");
         let texture = Texture::parse_tpc(&tpc).expect("a KOTOR texture");
         assert_eq!(
             (texture.width(), texture.height(), texture.format),
@@ -680,7 +695,7 @@ fn pictures_are_stored_by_size_and_alpha() {
             "{wide} x {high}, alpha {alpha}"
         );
     }
-    let why = mod_source::picture("bench", &png(2050, 16, 255), None)
+    let why = tpc_of("bench", &png(2050, 16, 255), None)
         .expect_err("too long")
         .why;
     assert!(why.contains("multiple of 4"), "{why}");
@@ -701,7 +716,7 @@ fn a_name_that_the_game_cannot_use_is_refused() {
         ("bench-2", false),
     ] {
         let glb = bench_glb();
-        let model = mod_source::model(
+        let model = model_of(
             name,
             ModelFiles::Glb(
                 &glb,
@@ -710,11 +725,7 @@ fn a_name_that_the_game_cannot_use_is_refused() {
             GameTarget::Kotor1,
         );
         assert_eq!(model.is_ok(), good, "{name:?}");
-        assert_eq!(
-            mod_source::picture(name, &picture, None).is_ok(),
-            good,
-            "{name:?}"
-        );
+        assert_eq!(tpc_of(name, &picture, None).is_ok(), good, "{name:?}");
     }
 }
 
@@ -733,7 +744,7 @@ fn damaged_files_end_in_a_message() {
         );
     }
     for at in (0..picture.len() - 12).step_by(3) {
-        let cut = mod_source::picture("bench", &picture[..at], None);
+        let cut = tpc_of("bench", &picture[..at], None);
         assert!(cut.is_err(), "cut at {at}");
     }
     let mut state = 7u32;
@@ -752,7 +763,7 @@ fn damaged_files_end_in_a_message() {
         let mut broken = picture.clone();
         let at = random() % broken.len();
         broken[at] = random() as u8;
-        let _ = mod_source::picture("bench", &broken, None);
+        let _ = tpc_of("bench", &broken, None);
         let mut text = BENCH.as_bytes().to_vec();
         let at = random() % text.len();
         text[at] = b" \"[]=.-9x\n"[random() % 10];
@@ -762,14 +773,145 @@ fn damaged_files_end_in_a_message() {
     }
 }
 
+/// A skin with `joints` joints, which are all the same node.
+fn skin_of(joints: usize) -> GltfSkin {
+    GltfSkin {
+        name: None,
+        joints: vec![1; joints],
+        inverse_bind_matrices: None,
+        skeleton: None,
+    }
+}
+
+/// The time to find the top edge of a piece of cloth depends on how many
+/// vertices it has, and not on how close to each other they are. One mesh of
+/// this size took 82 seconds before.
+#[test]
+fn cloth_with_all_its_vertices_in_one_place_is_quick() {
+    const VERTICES: usize = 65_535;
+    let place = |at: usize| [(at % 100) as f32 * 1e-4, 0.0, at as f32 * 1e-4];
+    let places: Vec<[f32; 3]> = (0..VERTICES).map(place).collect();
+    let rim = CurvedRimMeta {
+        width_axis: 'x',
+        pin_rim_m: 0.012,
+        ramp_frac: 0.25,
+        max_freedom: 0.94,
+        min_comp_verts: 1,
+    };
+    let start = std::time::Instant::now();
+    let stiff = bake_dangly_curved_rim(&places, &[], glam::DMat4::IDENTITY, &rim);
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "it took {:?}",
+        start.elapsed()
+    );
+    // The lowest vertex swings the most, and the highest one does not move.
+    assert!(stiff[0] > 0.0 && stiff[0] < 50.0, "{}", stiff[0]);
+    assert_eq!(stiff[VERTICES - 1], 0.0);
+}
+
+/// Conversions on several threads take their memory from one amount. One that
+/// needs more than is free waits, and one that needs more than there is ends
+/// in a message.
+#[test]
+fn conversions_wait_for_memory() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let memory = mod_assets::memory::Memory::new(100);
+    let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for bytes in [60, 50, 40, 30, 70, 100, 10, 20] {
+            let (memory, now, most) = (&memory, &now, &most);
+            scope.spawn(move || {
+                for _ in 0..200 {
+                    let _held = memory.hold(bytes).expect("there is that much");
+                    let used = now.fetch_add(bytes, Ordering::SeqCst) + bytes;
+                    most.fetch_max(used, Ordering::SeqCst);
+                    std::thread::yield_now();
+                    now.fetch_sub(bytes, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert!(most.into_inner() <= 100);
+    assert!(memory.hold(100).is_ok(), "all of it is free again");
+    let why = memory.hold(101).err().expect("more than there is");
+    assert!(why.contains("MB of memory"), "{why}");
+}
+
+/// The converted files take a limited amount of the disk. When kjk converts
+/// something new, it removes the files that nobody used for a day, the oldest
+/// first, and what a stopped program did not finish.
+#[test]
+fn old_converted_files_go_away() {
+    const HOUR: u64 = 60 * 60;
+    let temp = Temp::new("m5-store");
+    let kind = temp.0.join("store").join(mod_assets::STORE_KIND);
+    // The files have a size, but no bytes on the disk.
+    for (name, gigabytes, hours) in [
+        ("aa/oldest", 3, 72),
+        ("aa/older", 2, 48),
+        ("bb/kept", 1, 47),
+        ("bb/in_use", 2, 23),
+        ("bb/stopped.1-1.kjk-tmp", 0, 2),
+        ("bb/written_now.1-2.kjk-tmp", 0, 0),
+    ] {
+        write_files(&kind, &[(name, b"")]);
+        let file = (fs::File::options().write(true).open(kind.join(name))).expect("opens it");
+        file.set_len(gigabytes << 30).expect("sets its size");
+        let used = SystemTime::now() - Duration::from_secs(hours * HOUR);
+        file.set_modified(used).expect("sets its time");
+    }
+    let done = mod_folder(&temp, &[("textures/new.png", &png(8, 8, 255))]);
+    assert_eq!(done.made, 1);
+    let left = [
+        "aa/oldest",
+        "aa/older",
+        "bb/kept",
+        "bb/in_use",
+        "bb/stopped.1-1.kjk-tmp",
+        "bb/written_now.1-2.kjk-tmp",
+    ]
+    .map(|name| kind.join(name).exists());
+    assert_eq!(left, [false, false, true, true, false, true]);
+    assert!(done.files[0].1.is_file(), "the new file stays");
+
+    // A write that stops halfway, such as on a full disk, leaves no file.
+    let folder = temp.0.join("full");
+    let full = store::write_atomically_with(&folder.join("texture"), |file| {
+        std::io::Write::write_all(file, b"half")?;
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    assert!(full.is_err());
+    assert_eq!(fs::read_dir(&folder).expect("the folder").count(), 0);
+}
+
 /// A file can ask for far more memory than its size suggests. kjk refuses it
 /// before it takes that memory.
 #[test]
 fn files_that_ask_for_too_much_are_refused() {
+    let glb = bench_glb();
     type Change = fn(&mut GlbDocument);
-    let changes: [(&str, Change); 10] = [
+    let changes: [(&str, Change); 14] = [
         ("a list has more than 8192 entries", |glb| {
             glb.root.nodes.resize_with(9_000, GltfNode::default);
+        }),
+        ("a list has more than 8192 entries", |glb| {
+            // A skin with far more joints than the model has nodes.
+            let mut skin = skin_of(1);
+            skin.joints = vec![1; 30_000];
+            glb.root.skins.push(skin);
+        }),
+        ("a list has more than 8192 entries", |glb| {
+            glb.root.skins.resize_with(9_000, || skin_of(1));
+        }),
+        ("joints in its skins", |glb| {
+            glb.root.skins.resize_with(100, || skin_of(8_000));
+        }),
+        ("matrices for its 1 joints", |glb| {
+            let mut skin = skin_of(1);
+            skin.inverse_bind_matrices = Some(0);
+            glb.root.accessors[0].count = 500_000;
+            glb.root.skins.push(skin);
         }),
         ("vertices", |glb| {
             let node = glb.root.nodes[1].clone();
@@ -785,7 +927,8 @@ fn files_that_ask_for_too_much_are_refused() {
         }),
         ("parts of meshes", |glb| {
             let part = glb.root.meshes[0].primitives[0].clone();
-            glb.root.meshes[0].primitives = vec![part; 70_000];
+            glb.root.meshes[0].primitives = vec![part.clone(); 40_000];
+            glb.root.meshes[1].primitives = vec![part; 40_000];
             glb.root.accessors[0].count = 0;
         }),
         ("materials", |glb| {
@@ -821,15 +964,33 @@ fn files_that_ask_for_too_much_are_refused() {
         let mut glb = bench();
         change(&mut glb);
         let bytes = glb.to_bytes().expect("writes the .glb");
-        let refusal = model(ModelFiles::Glb(&bytes, None)).expect_err(words);
+        let refusal = model(ModelFiles::Glb(&bytes, Some("[model]\n"))).expect_err(words);
         assert!(refusal.why.contains(words), "{words}: {refusal:?}");
+    }
+
+    // A sidecar can add nodes too.
+    let node = |at: usize| format!("[[nodes]]\nname = \"node_{at}\"\n");
+    for (nodes, words) in [
+        (10_000, "10000 [[nodes]] tables. kjk reads at most 8192"),
+        // The model's own nodes come on top of these.
+        (8_190, "nodes. kjk reads at most 8192"),
+    ] {
+        let sidecar: String = (0..nodes).map(node).collect();
+        for sidecar in [format!("{sidecar}{BENCH}"), sidecar] {
+            let files = match sidecar.contains("[[shapes]]") {
+                true => ModelFiles::Shapes(&sidecar),
+                false => ModelFiles::Glb(&glb, Some(&sidecar)),
+            };
+            let refusal = model(files).expect_err(words);
+            assert!(refusal.why.contains(words), "{words}: {refusal:?}");
+        }
     }
 
     // The header of a picture that would need 14 GB.
     let mut huge = png(4, 4, 255);
     huge[16..20].copy_from_slice(&60_000u32.to_be_bytes());
     huge[20..24].copy_from_slice(&60_000u32.to_be_bytes());
-    assert!(mod_source::picture("bench", &huge, None).is_err());
+    assert!(tpc_of("bench", &huge, None).is_err());
 
     // kjk reads only the start of a file that is too large. The files here
     // have no bytes on the disk.
@@ -908,44 +1069,68 @@ fn every_computer_converts_to_the_same_bytes() {
     glb.root.nodes[2].translation = Some([0.123, 4.567, -8.9]);
     glb.root.nodes[2].scale = Some([1.1, 0.7, 1.3]);
     let glb = glb.to_bytes().expect("writes the .glb");
-    let sidecar = "[[blades]]\nstart = [0.01, 0.02, 0.1]\ndirection = [0.3, 1.0, 0.2]\nlength = 0.31\ntexture = \"w_lsabrered01\"\n[[meshes]]\nnode = \"seat\"\ntangentspace = true\n";
+    let sidecar = "[[blades]]\nstart = [0.01, 0.02, 0.1]\ndirection = [0.3, 1.0, 0.2]\nlength = 0.31\ntexture = \"w_lsabrered01\"\n[[meshes]]\nnode = \"seat\"\ntangentspace = true\n\
+                   [[meshes]]\nnode = \"leg_left\"\nkind = \"dangly\"\ndangly_curved_rim = { min_comp_verts = 1 }\n";
     let mut hash = blake3::Hasher::new();
     for game in [GameTarget::Kotor1, GameTarget::Kotor2] {
         for files in [
             ModelFiles::Glb(&glb, Some(sidecar)),
             ModelFiles::Shapes(BENCH),
         ] {
-            let packed = mod_source::model("bench", files, game).expect("converts");
+            let packed = model_of("bench", files, game).expect("converts");
             let packed = packed.expect("a model");
             hash.update(&packed.mdl).update(&packed.mdx);
         }
     }
     for (side, alpha) in [(64, 255), (256, 255), (256, 77)] {
         let picture = png(side, side, alpha);
-        hash.update(&mod_source::picture("bench", &picture, Some("decal 1")).expect("converts"));
+        hash.update(&tpc_of("bench", &picture, Some("decal 1")).expect("converts"));
     }
-    assert_eq!(mod_source::VERSION, 2);
+    assert_eq!(mod_source::VERSION, 3);
     assert_eq!(
         hash.finalize().to_hex().as_str(),
-        "48029b6af034076afd883f15a47d4745eb70a30fcb22aad4afa6b82aaeb30bb9"
+        "ae4f750a098ba6da5aa8c221c52ea361fac0bccade8436d762e02bb3922a29dc"
     );
 }
 
 /// A mod with a model of its own changes what the simulation can touch, so
-/// co-op players must have the same one. A mod with only pictures, or with a
-/// file that replaces drawn meshes, does not.
+/// co-op players must have the same one. So does a picture whose settings make
+/// it glow. A mod with only other pictures, or with a file that replaces drawn
+/// meshes, does not. The answer is the same before and after kjk converts the
+/// files, and for the mod's package.
 #[test]
 fn a_mod_with_a_model_changes_the_simulation() {
     let glb = bench_glb();
     let picture = png(8, 8, 255);
-    let cases: [(&str, &[u8], bool); 3] = [
-        ("models/bench.glb", &glb, true),
-        ("models/bench.kjkmdl.toml", BENCH.as_bytes(), true),
-        ("textures/bench.png", &picture, false),
+    let png = ("textures/bench.png", &picture[..]);
+    let glow = (
+        "textures/bench.txi",
+        &b"\xef\xbb\xbfblending additive\r\n"[..],
+    );
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a [u8])], bool);
+    let cases: [Case; 6] = [
+        ("a model", &[("models/bench.glb", &glb)], true),
+        (
+            "shapes",
+            &[("models/bench.kjkmdl.toml", BENCH.as_bytes())],
+            true,
+        ),
+        ("a picture", &[png], false),
+        ("a picture that glows", &[png, glow], true),
+        (
+            "settings",
+            &[png, ("textures/bench.txi", b"decal 1")],
+            false,
+        ),
+        (
+            "a ready file",
+            &[png, glow, ("override/bench.tga", b"")],
+            false,
+        ),
     ];
-    for (file, bytes, affects) in cases {
+    for (file, files, affects) in cases {
         let temp = Temp::new("m5-impact");
-        mod_folder(&temp, &[(file, bytes)]);
+        mod_folder(&temp, files);
         let root = temp.0.join("mod");
         let manifest = record::ModManifest::from_file(&root.join("mod.toml")).expect("a manifest");
         let store = store::Store::at(temp.0.join("store"));
@@ -955,6 +1140,13 @@ fn a_mod_with_a_model_changes_the_simulation() {
                 record::classify_mod_sim_impact_with_stock(&manifest, &root, None, index, None);
             assert_eq!(impact.is_sim_affecting(), affects, "{file}");
         }
+        // Without the game, kjk cannot compare the settings with the game's.
+        let settings = files.iter().any(|(name, _)| name.ends_with(".txi"));
+        assert_eq!(
+            record::mod_has_txi_or_tpc_files(&manifest, &root),
+            settings && file != "a ready file",
+            "{file}"
+        );
     }
 }
 

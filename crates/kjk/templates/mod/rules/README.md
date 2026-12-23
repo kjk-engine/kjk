@@ -16,4 +16,7 @@ When two mods change the same number, the lower one in the mod list wins.
 
 ## See the result
 
-`kjk mod check {{HERE}}` says when a name or a value is wrong. `kjk mod try {{HERE}}` starts a test area with the changed rules.
+`kjk mod check {{HERE}}` says when a name or a value is wrong.
+{{K1}}`kjk mod try {{HERE}}` starts a test area with the changed rules.
+{{TSL}}`kjk mod try {{HERE}}` starts a test area with the changed rules.
+{{JA}}`kjk mod try` works only for KOTOR and KOTOR II. Turn the mod on and play Jedi Academy to feel the change.

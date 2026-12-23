@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use fmt_odyssey::DetFloat as _;
 
 use crate::coord::narrow;
-use crate::limits::MAX_NODES;
+use crate::limits::{MAX_ACCESSORS, MAX_LANES, MAX_NODES, MAX_PARTS};
 
 const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
 const GLB_VERSION: u32 = 2;
@@ -35,33 +35,57 @@ pub struct GltfRoot {
     pub scene: Option<usize>,
     #[serde(
         default,
-        deserialize_with = "capped",
+        deserialize_with = "capped::<MAX_NODES, _, _>",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub scenes: Vec<GltfScene>,
     #[serde(
         default,
-        deserialize_with = "capped",
+        deserialize_with = "capped::<MAX_NODES, _, _>",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub nodes: Vec<GltfNode>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub meshes: Vec<GltfMesh>,
     #[serde(
         default,
-        deserialize_with = "capped",
+        deserialize_with = "capped::<MAX_NODES, _, _>",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub materials: Vec<GltfMaterial>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub skins: Vec<GltfSkin>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub animations: Vec<GltfAnimation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_ACCESSORS, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub accessors: Vec<GltfAccessor>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_ACCESSORS, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub buffer_views: Vec<GltfBufferView>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub buffers: Vec<GltfBuffer>,
 }
 
@@ -76,7 +100,11 @@ pub struct GltfAsset {
 pub struct GltfScene {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub nodes: Vec<usize>,
 }
 
@@ -84,7 +112,11 @@ pub struct GltfScene {
 pub struct GltfNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "capped::<MAX_NODES, _, _>",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub children: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation: Option<[f32; 3]>,
@@ -129,6 +161,7 @@ impl GltfNode {
 pub struct GltfMesh {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "capped::<MAX_PARTS, _, _>")]
     pub primitives: Vec<GltfPrimitive>,
     /// Whether the mesh's custom properties have one of [`REPLACEMENT_MARKS`].
     #[serde(
@@ -183,6 +216,7 @@ pub struct GltfPbr {
 pub struct GltfSkin {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "capped::<MAX_NODES, _, _>")]
     pub joints: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inverse_bind_matrices: Option<usize>,
@@ -194,7 +228,9 @@ pub struct GltfSkin {
 pub struct GltfAnimation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(deserialize_with = "capped::<MAX_ACCESSORS, _, _>")]
     pub channels: Vec<GltfAnimChannel>,
+    #[serde(deserialize_with = "capped::<MAX_ACCESSORS, _, _>")]
     pub samplers: Vec<GltfAnimSampler>,
 }
 
@@ -232,9 +268,17 @@ pub struct GltfAccessor {
     pub count: usize,
     #[serde(rename = "type")]
     pub accessor_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "capped_lanes",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub min: Option<Vec<f32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "capped_lanes",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max: Option<Vec<f32>>,
 }
 
@@ -257,28 +301,28 @@ pub struct GltfBuffer {
     pub byte_length: usize,
 }
 
-/// Reads a list of at most [`MAX_NODES`] entries. An empty node takes three
+/// Reads a list of at most `MOST` entries. An empty node takes three
 /// characters in the file and about 300 bytes in memory, so a list without a
 /// limit could ask for far more memory than the file's size suggests.
-fn capped<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+fn capped<'de, const MOST: usize, D, T>(from: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    struct Capped<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Capped<T> {
+    struct Capped<const MOST: usize, T>(std::marker::PhantomData<T>);
+    impl<'de, const MOST: usize, T: Deserialize<'de>> Visitor<'de> for Capped<MOST, T> {
         type Value = Vec<T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "a list of at most {MAX_NODES} entries")
+            write!(f, "a list of at most {MOST} entries")
         }
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut out = Vec::new();
             while let Some(one) = seq.next_element()? {
-                if out.len() == MAX_NODES {
+                if out.len() == MOST {
                     return Err(serde::de::Error::custom(format!(
-                        "a list has more than {MAX_NODES} entries"
+                        "a list has more than {MOST} entries"
                     )));
                 }
                 out.push(one);
@@ -286,7 +330,13 @@ where
             Ok(out)
         }
     }
-    from.deserialize_seq(Capped(std::marker::PhantomData))
+    from.deserialize_seq(Capped::<MOST, T>(std::marker::PhantomData))
+}
+
+/// Reads the smallest or the largest values of an accessor, of which there is
+/// one for each number of a value.
+fn capped_lanes<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<f32>>, D::Error> {
+    capped::<MAX_LANES, _, _>(from).map(Some)
 }
 
 /// Reads custom properties, and says whether one of them is a mark of
@@ -356,6 +406,19 @@ pub struct GlbDocument {
 }
 
 impl GlbDocument {
+    /// The length of the part of `bytes` that describes the model as JSON. The
+    /// first part of a `.glb` is that part. The length of a damaged file is
+    /// the length of the whole file.
+    pub fn json_bytes(bytes: &[u8]) -> usize {
+        let number = |at: usize| {
+            let four = bytes.get(at..at + 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(four))
+        };
+        number(12)
+            .filter(|_| number(16) == Some(CHUNK_JSON))
+            .map_or(bytes.len(), |long| bytes.len().min(long as usize))
+    }
+
     /// Parses a binary `.glb` 2.0 byte slice.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 12 {

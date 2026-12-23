@@ -781,9 +781,6 @@ pub fn bake_dangly_curved_rim(
     }
 
     const WELD_M: f32 = 1e-4;
-    const TOP_WINDOW_M: f32 = 0.018;
-    const SMOOTH_SIGMA_M: f32 = 0.015;
-    const SMOOTH_CUTOFF_M: f32 = SMOOTH_SIGMA_M * 6.0;
     const LINEAR_BLEND: f32 = 0.15;
     const MIN_FREEDOM: f32 = 0.008;
 
@@ -814,57 +811,11 @@ pub fn bake_dangly_curved_rim(
             // Tiny hardware/strap islands stay rigidly pinned (`0.0`).
             continue;
         }
-        let n = comp.len();
         let cu: Vec<f32> = comp.iter().map(|&vi| wpts[vi][width_idx]).collect();
         let cz: Vec<f32> = comp.iter().map(|&vi| wpts[vi][drop_idx]).collect();
         let zmin = cz.iter().copied().fold(f32::INFINITY, fmin);
 
-        // Sort local indices by width coordinate so both the 18 mm local-max
-        // window and the 15 mm Gaussian smooth run in O(N log N) time.
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| cu[a].total_cmp(&cu[b]));
-
-        let mut raw_top = vec![f32::NEG_INFINITY; n];
-        let mut left = 0usize;
-        let mut right = 0usize;
-        for &k in &order {
-            let uk = cu[k];
-            while left < n && cu[order[left]] < uk - TOP_WINDOW_M {
-                left += 1;
-            }
-            while right < n && cu[order[right]] <= uk + TOP_WINDOW_M {
-                right += 1;
-            }
-            let mut local_max = cz[k];
-            for &j in &order[left..right] {
-                if cz[j] > local_max {
-                    local_max = cz[j];
-                }
-            }
-            raw_top[k] = local_max;
-        }
-
-        let mut z_top = vec![0.0f32; n];
-        let mut g_left = 0usize;
-        let mut g_right = 0usize;
-        for &k in &order {
-            let uk = cu[k];
-            while g_left < n && cu[order[g_left]] < uk - SMOOTH_CUTOFF_M {
-                g_left += 1;
-            }
-            while g_right < n && cu[order[g_right]] <= uk + SMOOTH_CUTOFF_M {
-                g_right += 1;
-            }
-            let mut w_sum = 0.0f64;
-            let mut wz_sum = 0.0f64;
-            for &j in &order[g_left..g_right] {
-                let du = f64::from((cu[j] - uk) / SMOOTH_SIGMA_M);
-                let gw = pow(std::f64::consts::E, -0.5 * du * du);
-                w_sum += gw;
-                wz_sum += gw * f64::from(raw_top[j]);
-            }
-            z_top[k] = (wz_sum / w_sum.fmax(1e-12)) as f32;
-        }
+        let z_top = top_line(&cu, &cz);
 
         let floor_freedom = MIN_FREEDOM.fmin(max_freedom);
         for (k, &vi) in comp.iter().enumerate() {
@@ -887,6 +838,95 @@ pub fn bake_dangly_curved_rim(
     }
 
     constraints
+}
+
+/// The smoothed height of the top edge of a piece of cloth above each of its
+/// vertices. `across` has the place of each vertex along the edge and `height`
+/// its height, in metres.
+///
+/// The vertices are put into strips of 1 mm along the edge. The work for a
+/// strip depends on the number of strips near it, and not on the number of
+/// vertices, so a mesh with all its vertices in one place takes no longer than
+/// another mesh.
+fn top_line(across: &[f32], height: &[f32]) -> Vec<f32> {
+    const STRIPS_PER_M: f64 = 1_000.0;
+    /// The strips to each side whose highest vertex counts.
+    const TOP_REACH: i64 = 18;
+    /// The strips to each side that take part in the smoothing, and the
+    /// strips after which a height counts much less.
+    const SMOOTH_REACH: i64 = 90;
+    const SMOOTH_SIGMA: f64 = 15.0;
+
+    struct Strip {
+        at: i64,
+        top: f32,
+        vertices: f64,
+    }
+
+    let strip_of = |&u: &f32| (f64::from(u) * STRIPS_PER_M).floor() as i64;
+    let places: Vec<i64> = across.iter().map(strip_of).collect();
+    let mut order: Vec<usize> = (0..places.len()).collect();
+    order.sort_by_key(|&k| places[k]);
+    let mut strips: Vec<Strip> = Vec::new();
+    for &k in &order {
+        match strips.last_mut() {
+            Some(last) if last.at == places[k] => {
+                last.top = last.top.fmax(height[k]);
+                last.vertices += 1.0;
+            }
+            _ => strips.push(Strip {
+                at: places[k],
+                top: height[k],
+                vertices: 1.0,
+            }),
+        }
+    }
+
+    // The strips at most `reach` to each side of each strip.
+    let near = |reach: i64| {
+        let (mut left, mut right) = (0usize, 0usize);
+        let strips = &strips;
+        (strips.iter()).map(move |strip| {
+            while strips[left].at < strip.at.saturating_sub(reach) {
+                left += 1;
+            }
+            while right < strips.len() && strips[right].at <= strip.at.saturating_add(reach) {
+                right += 1;
+            }
+            left..right
+        })
+    };
+    let tops: Vec<f32> = near(TOP_REACH)
+        .map(|window| (strips[window].iter()).fold(f32::NEG_INFINITY, |top, s| top.fmax(s.top)))
+        .collect();
+    let weights: Vec<f64> = (0..=SMOOTH_REACH)
+        .map(|away| {
+            let far = away as f64 / SMOOTH_SIGMA;
+            pow(std::f64::consts::E, -0.5 * far * far)
+        })
+        .collect();
+    let smooth: Vec<f32> = near(SMOOTH_REACH)
+        .zip(&strips)
+        .map(|(window, strip)| {
+            let (mut sum, mut total) = (0.0f64, 0.0f64);
+            for (other, &top) in strips[window.clone()].iter().zip(&tops[window]) {
+                let weight = other.vertices * weights[other.at.abs_diff(strip.at) as usize];
+                total += weight;
+                sum += weight * f64::from(top);
+            }
+            (sum / total) as f32
+        })
+        .collect();
+
+    let mut out = vec![0.0f32; places.len()];
+    let mut strip = 0usize;
+    for &k in &order {
+        while strips[strip].at < places[k] {
+            strip += 1;
+        }
+        out[k] = smooth[strip];
+    }
+    out
 }
 
 /// Connected components after welding duplicate UV-seam vertices at `weld_m`

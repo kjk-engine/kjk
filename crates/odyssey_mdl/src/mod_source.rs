@@ -16,21 +16,23 @@ use std::io::Cursor;
 use fmt_odyssey::mdl_write::GameTarget;
 use fmt_odyssey::texture::PixelFormat;
 use fmt_odyssey::tpc_write::{TpcWriteOptions, write_tpc};
+use image::{ColorType, DynamicImage, ImageDecoder};
 
 use crate::glb::{GlbDocument, GltfMesh, GltfNode, GltfPrimitive};
-use crate::limits;
+use crate::limits::{self, Size};
+use crate::mesh_ops::MAX_SKIN_PARTS;
 use crate::pack::{PackOptions, PackedModel, pack_in_memory};
 use crate::shapes;
 use crate::sidecar::{MeshKind, MeshMeta, Sidecar, SidecarError};
 
 /// The version of the conversion. It must go up when a change makes the
 /// same source convert to other bytes, so that kept results are made again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The largest `.glb` and the largest `.png` that kjk reads, in bytes.
 pub const MAX_SOURCE_BYTES: u64 = 64 << 20;
 /// The largest `.kjkmdl.toml` that kjk reads, in bytes.
-pub const MAX_SIDECAR_BYTES: u64 = 4 << 20;
+pub const MAX_SIDECAR_BYTES: u64 = 2 << 20;
 /// The largest `.txi` that kjk reads, in bytes.
 pub const MAX_TXI_BYTES: u64 = 64 << 10;
 /// The most characters in the name of a model or a texture.
@@ -43,8 +45,9 @@ const MAX_SIDE: u32 = 8_192;
 const PLAIN_SIDE: u32 = 128;
 /// The longest side of a picture that cannot be compressed.
 const MAX_PLAIN_SIDE: u32 = 2_048;
-/// The most memory that reading one picture may take, in bytes.
-const PICTURE_MEMORY: u64 = 640 << 20;
+/// The most memory for the parts of a `.png` that are not its pixels, such as
+/// its colour profile and its comments, in bytes.
+const PICTURE_NOTES: u64 = 32 << 20;
 /// The longest name of a model's part that KOTOR's format can hold, less the
 /// room for the number that makes a name different from the others.
 const PART_NAME: usize = 56;
@@ -123,15 +126,72 @@ impl From<SidecarError> for Refusal {
     }
 }
 
-/// Converts the model `name` of a mod for `game`. The result is `None` when
-/// the file is a `.glb` without a sidecar that replaces meshes of one of the
-/// game's own models (`kjk export-model`), as the game reads such a file as
-/// it is.
+/// What the conversion of a file came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made<T> {
+    Done(T),
+    /// The conversion did not start, or it stopped early, because it needs
+    /// this much memory in bytes. That is more than it was allowed.
+    Needs(u64),
+}
+
+impl<T> Made<T> {
+    /// The result of a conversion that was allowed any amount of memory.
+    pub fn done(self) -> T {
+        match self {
+            Made::Done(result) => result,
+            Made::Needs(bytes) => unreachable!("{bytes} bytes are more than any amount"),
+        }
+    }
+}
+
+/// How much memory it takes to read the text files of a model, in bytes. A
+/// value of a list takes two characters in a `.kjkmdl.toml` and about 450
+/// bytes in memory. A short name in the JSON part of a `.glb` takes six
+/// characters and about 80 bytes.
+pub fn reading_memory(files: &ModelFiles) -> u64 {
+    const FOR_ANY_MODEL: u64 = 16 << 20;
+    const SIDECAR: usize = 256;
+    const JSON: usize = 14;
+    let bytes = match files {
+        ModelFiles::Shapes(text) => text.len() * SIDECAR,
+        ModelFiles::Glb(bytes, text) => {
+            // The binary part is copied out of the file.
+            bytes.len() + GlbDocument::json_bytes(bytes) * JSON + text.map_or(0, str::len) * SIDECAR
+        }
+    };
+    FOR_ANY_MODEL + bytes as u64
+}
+
+/// How much memory it takes to convert a model of the size `size` when its
+/// files are read, in bytes. The numbers are above what the test
+/// `a_conversion_stays_within_its_memory` measures.
+fn packing_memory(size: &Size) -> u64 {
+    let parts = size.skinned * MAX_SKIN_PARTS;
+    let places = (parts * (size.nodes + parts)).min(limits::MAX_BONE_PLACES);
+    let bytes = |count: usize, each: usize| count.saturating_mul(each) as u64;
+    bytes(size.nodes, 4_096)
+        + bytes(size.vertices, 480)
+        + bytes(size.indices, 48)
+        + bytes(size.keys, 64)
+        + bytes(size.joints, 320)
+        + bytes(places, 200)
+}
+
+/// Converts the model `name` of a mod for `game`. The conversion may use
+/// `memory` bytes. The result is `None` when the file is a `.glb` without a
+/// sidecar that replaces meshes of one of the game's own models
+/// (`kjk export-model`), as the game reads such a file as it is.
 pub fn model(
     name: &str,
     files: ModelFiles<'_>,
     game: GameTarget,
-) -> Result<Option<PackedModel>, Refusal> {
+    memory: u64,
+) -> Result<Made<Option<PackedModel>>, Refusal> {
+    let reading = reading_memory(&files);
+    if reading > memory {
+        return Ok(Made::Needs(reading));
+    }
     let (glb, text) = match files {
         ModelFiles::Shapes(text) => (None, Some(text)),
         ModelFiles::Glb(bytes, text) => {
@@ -139,7 +199,7 @@ pub fn model(
             let glb = GlbDocument::from_bytes(bytes)
                 .map_err(|why| format!("the file is not a whole .glb file: {why}"))?;
             if text.is_none() && glb.replaces_meshes() {
-                return Ok(None);
+                return Ok(Made::Done(None));
             }
             (Some(glb), text)
         }
@@ -181,7 +241,10 @@ pub fn model(
         line: text.and_then(|text| line_with(text, name)),
         why,
     })?;
-    limits::check(&glb)?;
+    let all = reading + packing_memory(&limits::check(&glb)?);
+    if all > memory {
+        return Ok(Made::Needs(all));
+    }
     split_materials(&mut glb, &mut sidecar)?;
     tidy_names(&mut glb, &mut sidecar);
     let options = PackOptions {
@@ -198,7 +261,7 @@ pub fn model(
             packed.dangly_fallback_vertices
         )));
     }
-    Ok(Some(packed))
+    Ok(Made::Done(Some(packed)))
 }
 
 /// Refuses a model without a sidecar when the `.glb` alone does not say
@@ -369,6 +432,7 @@ fn split_materials(glb: &mut GlbDocument, sidecar: &mut Sidecar) -> Result<(), S
                 skin,
                 ..GltfNode::default()
             });
+            limits::at_most("nodes", glb.root.nodes.len(), limits::MAX_NODES)?;
         }
     }
     Ok(())
@@ -453,24 +517,49 @@ fn lone_root(glb: &GlbDocument) -> Option<usize> {
     }
 }
 
+/// How much memory it takes to convert the picture `png`, in bytes. `pixels`
+/// is the number of its pixels, and `read` is the size of the pixels as the
+/// file has them, which have two bytes for each colour in some files.
+fn picture_memory(png: &[u8], txi: Option<&str>, pixels: u64, read: u64, color: ColorType) -> u64 {
+    let rgba = pixels * 4;
+    let reading = match color {
+        ColorType::Rgba8 => rgba,
+        _ => read + rgba,
+    };
+    // Each smaller copy of the picture has a quarter of the pixels, and two
+    // copies are in memory at the same time as the picture. All copies
+    // together have a third more pixels than the picture. The result has at
+    // most four bytes for each pixel, and one when it is compressed.
+    let most_plain = u64::from(MAX_PLAIN_SIDE) * u64::from(MAX_PLAIN_SIDE);
+    let each = if pixels > most_plain { 1 } else { 4 };
+    let writing = rgba + rgba / 4 + rgba / 16 + pixels * each * 4 / 3;
+    let text = txi.map_or(0, str::len) as u64;
+    png.len() as u64 + PICTURE_NOTES + reading.max(writing) + text * 2
+}
+
 /// Converts the `.png` picture `name` of a mod to a `.tpc`. `txi` is the text
-/// of the `.txi` beside it, when it has one.
+/// of the `.txi` beside it, when it has one. The conversion may use `memory`
+/// bytes.
 ///
 /// A picture without see-through parts becomes DXT1, and one with them
 /// becomes DXT5. A small picture, or one whose sides are not a multiple of
 /// four, is kept without compression.
-pub fn picture(name: &str, png: &[u8], txi: Option<&str>) -> Result<Vec<u8>, Refusal> {
+pub fn picture(
+    name: &str,
+    png: &[u8],
+    txi: Option<&str>,
+    memory: u64,
+) -> Result<Made<Vec<u8>>, Refusal> {
     at_most_bytes(png.len(), MAX_SOURCE_BYTES)?;
     check_name(name)?;
     let damaged = |why: image::ImageError| format!("the file is not a whole .png picture: {why}");
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(PICTURE_MEMORY);
+    limits.max_alloc = Some(PICTURE_NOTES);
     let mut reader = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
     reader.limits(limits);
-    let rgba = reader.decode().map_err(damaged)?.into_rgba8();
-    let (wide, high) = rgba.dimensions();
+    // This reads the parts of the file before the pixels.
+    let decoder = reader.into_decoder().map_err(damaged)?;
+    let (wide, high) = decoder.dimensions();
     let longest = wide.max(high);
     let in_blocks = wide.is_multiple_of(4) && high.is_multiple_of(4);
     if longest > MAX_PLAIN_SIDE && !in_blocks {
@@ -480,6 +569,26 @@ pub fn picture(name: &str, png: &[u8], txi: Option<&str>) -> Result<Vec<u8>, Ref
         )
         .into());
     }
+    if longest > MAX_SIDE {
+        return Err(format!(
+            "the picture has {wide} x {high} pixels. A side has at most {MAX_SIDE} pixels"
+        )
+        .into());
+    }
+    let pixels = u64::from(wide) * u64::from(high);
+    let needed = picture_memory(
+        png,
+        txi,
+        pixels,
+        decoder.total_bytes(),
+        decoder.color_type(),
+    );
+    if needed > memory {
+        return Ok(Made::Needs(needed));
+    }
+    let rgba = DynamicImage::from_decoder(decoder)
+        .map_err(damaged)?
+        .into_rgba8();
     let plain = longest <= PLAIN_SIDE || !in_blocks;
     let opaque = rgba.pixels().all(|pixel| pixel.0[3] == u8::MAX);
     let format = match (plain, opaque) {
@@ -497,7 +606,9 @@ pub fn picture(name: &str, png: &[u8], txi: Option<&str>) -> Result<Vec<u8>, Ref
         ..TpcWriteOptions::new(format)
     };
     let written = write_tpc(wide as usize, high as usize, rgba.as_raw(), &options);
-    written.map_err(|why| why.to_string().into())
+    written
+        .map(Made::Done)
+        .map_err(|why| why.to_string().into())
 }
 
 fn at_most_bytes(size: usize, most: u64) -> Result<(), String> {

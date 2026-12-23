@@ -1725,6 +1725,19 @@ pub fn dir_sim_file_impact_with_stock(
     cached_index: Option<&DirIndex>,
     stock: Option<&crate::resolver::StockTxiLookup>,
 ) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    dir_sim_file_impact_with_made(game, dir, cached_index, BTreeMap::new(), stock)
+}
+
+/// Like [`dir_sim_file_impact_with_stock`] for a mod whose index does not
+/// have the textures that kjk makes from its pictures. `made` has the name of
+/// each of them, and whether it sets `blending additive`.
+pub fn dir_sim_file_impact_with_made(
+    game: Game,
+    dir: &Path,
+    cached_index: Option<&DirIndex>,
+    made: BTreeMap<String, bool>,
+    stock: Option<&crate::resolver::StockTxiLookup>,
+) -> io::Result<(bool, BTreeMap<String, bool>)> {
     if !dir.is_dir() {
         return Ok((false, BTreeMap::new()));
     }
@@ -1738,6 +1751,7 @@ pub fn dir_sim_file_impact_with_stock(
     };
     let mut collected = CollectedSimOverlays::default();
     collect_sim_overlay_files(game, folder_rows(index), &mut collected)?;
+    collected.tpc_flags.extend(made);
     Ok(collected.impact(stock))
 }
 
