@@ -1002,11 +1002,15 @@ pub(super) fn move_actors(
             && mind
                 .walker
                 .is_some_and(|walker| walker.stage >= 1 || !walker.stuck());
+        // Under Classic movement a body that a push slides, or that lies on the
+        // floor or gets up, does not walk. The rest of the Classic step holds
+        // such a body still too.
         let kotor = (active_link.is_none()
             && (held || script_walk)
             && routed
             && fighting.0.alive()
             && !fighting.0.force.stunned(clock.time_ms)
+            && !(modes.ground_nav() && slide::helpless(ps, &fighting.0))
             && ps.ground.is_some()
             && ps.flags & (motion::motion_flags::KNOCKBACK_HOLD | motion::motion_flags::DEAD) == 0)
             .then(rates)

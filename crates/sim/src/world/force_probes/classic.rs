@@ -167,9 +167,12 @@ impl Bed {
                 .map(|(n, creature)| {
                     Placement::Own(ObjectData {
                         sheet: Some(creature.sheet),
-                        body: creature.turret.then(|| Body {
-                            movement: Body::NOMOVE,
-                            ..pace_probes::body()
+                        body: Some(match pace_probes::body() {
+                            body if creature.turret => Body {
+                                movement: Body::NOMOVE,
+                                ..body
+                            },
+                            body => body,
                         }),
                         ..ObjectData::bare(
                             ObjectKind::Creature,
@@ -1088,13 +1091,17 @@ fn turret() -> Found {
     )
 }
 
+/// Where the scripts below send the creature nearest the Jedi. Nobody stands in
+/// its way there.
+const ELSEWHERE: Spot = (-15.0, 15.0);
+
 /// A script that moves a sliding creature to a place ends its slide there.
 fn moved_half_way() -> Found {
     let mut bed = made_up_bed(&crowd(REACH_M), made_up()?)?;
     let near = bed.creatures[0];
     bed.act(WAVE)?;
     bed.until_sliding(near)?;
-    let place @ [x, y, _] = ground_point(-15.0, 15.0, 0.0);
+    let place @ [x, y, _] = ground_point(ELSEWHERE.0, ELSEWHERE.1, 0.0);
     let to = Target::Point(place, 0.0);
     bed.queue(near, Action::Jump { to });
     bed.step();
@@ -1108,12 +1115,13 @@ fn moved_half_way() -> Found {
     )
 }
 
-/// A creature that a script sends somewhere is pushed on its way. The clocks of
-/// its walk wait until it is up again, and then it goes there.
+/// A creature that a script sends somewhere is pushed on its way. It lies where
+/// the slide ended. The clocks of its walk wait until it is up again, and then
+/// it goes there.
 fn sent_on_its_way() -> Found {
     let mut bed = made_up_bed(&crowd(REACH_M), made_up()?)?;
     let near = bed.creatures[0];
-    let place @ [x, y, _] = ground_point(0.0, -12.0, 0.0);
+    let place @ [x, y, _] = ground_point(ELSEWHERE.0, ELSEWHERE.1, 0.0);
     let walk = Action::Move {
         to: Target::Point(place, 0.0),
         run: true,
@@ -1132,11 +1140,19 @@ fn sent_on_its_way() -> Found {
     // How old the clock of the script's action gets, and how old the one that
     // says that the walk is blocked.
     let (mut down_ms, mut late_ms) = (0, [0; 2]);
+    // Where the slide ended, and how far from there the creature gets while it
+    // is down.
+    let (mut lies, mut crept_m) = (None, 0.0f32);
     loop {
         bed.step();
-        let fighter = bed.look(near)?.1;
+        let (at, fighter) = bed.look(near)?;
         if !fighter.saber.floored() {
             break;
+        }
+        let mut slides = false;
+        bed.alter(near, |body, _| slides = slide::sliding(body));
+        if !slides {
+            crept_m = crept_m.max(apart(at, *lies.get_or_insert(at)));
         }
         down_ms += bed.msec;
         let blocked = fighter.mind.walker.map(|walker| walker.since_ms);
@@ -1147,8 +1163,15 @@ fn sent_on_its_way() -> Found {
     bed.pass(10_000);
     let off = apart(bed.look(near)?.0, [x, y]);
     check(
-        down_ms > 2000 && late_ms.iter().all(|ms| *ms <= 2 * u64::from(bed.msec)) && off < 1.0,
-        format!("down {down_ms} ms, its clocks {late_ms:?} ms old, {off:.2} m from the place"),
+        down_ms > 2000
+            && lies.is_some()
+            && crept_m < 0.01
+            && late_ms.iter().all(|ms| *ms <= 2 * u64::from(bed.msec))
+            && off < 1.0,
+        format!(
+            "down {down_ms} ms, moved {crept_m:.2} m while down, its clocks {late_ms:?} ms old, \
+             {off:.2} m from the place"
+        ),
     )
 }
 

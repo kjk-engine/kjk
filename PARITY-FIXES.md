@@ -3248,7 +3248,8 @@ names.
   from the moment the character is up again. A hit or a stun does not take
   their place. A creature model that lacks one of the three clips, such as a
   bantha or a rancor, does not play them.
-- A script's walk waits until the pushed creature is up again.
+- A pushed creature lies where its slide ended. A script's walk, and the walk
+  to an enemy in Classic combat, wait until the creature is up again.
 - Real-time combat is not changed.
 - These differences from the original games remain.
   - A slide is always up to 5 m long. In K1 the slide is shorter when the
