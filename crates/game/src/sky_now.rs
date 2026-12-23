@@ -122,12 +122,14 @@ pub enum Reader {
     FarLand,
     /// The ships of the sky file's lanes.
     Ships,
+    /// How far the eye is used to the dark (`night_eye`).
+    NightEye,
     /// kjk Studio's Sky window.
     Editor,
 }
 
 impl Reader {
-    pub const ALL: [Reader; 17] = [
+    pub const ALL: [Reader; 18] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -144,6 +146,7 @@ impl Reader {
         Reader::Sky,
         Reader::FarLand,
         Reader::Ships,
+        Reader::NightEye,
         Reader::Editor,
     ];
 }

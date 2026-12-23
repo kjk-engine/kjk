@@ -992,6 +992,7 @@ fn pass(
     queue: Res<RenderQueue>,
     mut fused: ResMut<FusedPostViews>,
     active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
+    night_eye: Option<Res<crate::night_eye::NightEye>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewRollOffCache>>,
     mut ctx: RenderContext,
 ) {
@@ -1038,7 +1039,10 @@ fn pass(
     } else {
         (visual.tonemap.as_u32(), 2.0_f32.powf(visual.exposure_bias))
     };
-    let tonemap = [tonemap_mode, exposure_scale.to_bits(), 0, 0];
+    let [eye, eye_colour] = night_eye
+        .filter(|_| !overdraw)
+        .map_or([0; 2], |eye| eye.words());
+    let tonemap = [tonemap_mode, exposure_scale.to_bits(), eye, eye_colour];
 
     let entry = view_cache
         .entry(view_key)

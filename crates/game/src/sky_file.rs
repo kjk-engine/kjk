@@ -154,6 +154,24 @@ impl Default for Stars {
     }
 }
 
+/// The final picture as an eye used to the dark sees it (`night_eye`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NightEye {
+    /// How far it goes in the dark, from 0 to 1.
+    pub strength: f64,
+    /// The hue of what the eye sees in the dark. Its brightness says nothing.
+    pub colour: [f64; 3],
+}
+
+impl Default for NightEye {
+    fn default() -> NightEye {
+        NightEye {
+            strength: 0.75,
+            colour: [0.60, 0.74, 1.0],
+        }
+    }
+}
+
 /// A sky file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
@@ -191,6 +209,7 @@ pub struct Sky {
     pub horizon: Pull,
     pub horizon_height_deg: f64,
     pub stars: Stars,
+    pub night_eye: NightEye,
     /// The ships that fly over the area.
     pub traffic: traffic::Traffic,
 }
@@ -215,6 +234,7 @@ impl Default for Sky {
             horizon: Pull::default(),
             horizon_height_deg: 6.0,
             stars: Stars::default(),
+            night_eye: NightEye::default(),
             traffic: traffic::Traffic::default(),
         }
     }
@@ -246,6 +266,7 @@ impl Sky {
             "zenith",
             "horizon",
             "stars",
+            "night_eye",
             "ship",
             "lane",
         ];
@@ -348,6 +369,11 @@ impl Sky {
             stars.number("band", &mut own.band, 0.0..=5.0)?;
             stars.number("from_deg", &mut own.from_deg, 0.1..=90.0)?;
             stars.done()?;
+        }
+        if let Some(eye) = Keys::of(table, "night_eye")? {
+            eye.number("strength", &mut sky.night_eye.strength, 0.0..=1.0)?;
+            eye.colour("colour", &mut sky.night_eye.colour)?;
+            eye.done()?;
         }
         Ok(sky)
     }

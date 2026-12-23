@@ -1767,7 +1767,7 @@ impl Plugin for LightProbesPlugin {
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
         app.init_resource::<ProbesSwapped>()
-            .add_plugins(crate::sky_now::SkyNowPlugin);
+            .add_plugins((crate::sky_now::SkyNowPlugin, crate::night_eye::NightEyePlugin));
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)

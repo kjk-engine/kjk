@@ -751,6 +751,24 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
             }
         });
     });
+    egui::CollapsingHeader::new("Night eye").show(ui, |ui| {
+        grid(ui, "sky night eye", |ui| {
+            slider(
+                ui,
+                changes,
+                sky.night_eye.strength,
+                Slider {
+                    place: "night_eye.strength",
+                    label: "Strength",
+                    hint: "How far dark places lose their color at night, as they do to the eye. By day it does nothing.",
+                    range: 0.0..=1.0,
+                    log: false,
+                },
+            );
+            let label = ("night_eye.colour", "Color", "The hue of what the eye sees in the dark.");
+            colour(ui, changes, label, sky.night_eye.colour);
+        });
+    });
     egui::CollapsingHeader::new("Mood")
         .default_open(true)
         .show(ui, |ui| {

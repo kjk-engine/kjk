@@ -81,9 +81,19 @@ brightness = 0.0                     # the light of the brightest star; 0 draws 
 amount = 0.2                         # how many stars, from 0 to 1
 band = 0.0                           # the light of the galaxy's band
 from_deg = 12.0                      # how far over the horizon the air dims them
+
+[night_eye]
+strength = 0.75                      # how far dark places lose their colour at night; 0 turns it off
+colour = [0.60, 0.74, 1.0]           # the hue of what the eye sees in the dark
 ```
 
 `gas`, `dust` and `ozone` are 1 for the air of the Earth. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.
+
+### The night eye
+
+In the dark, the eye hardly tells colours apart, and it takes blue-green light much better than red. An area with a calculated sky shows this in its final picture. The darker a pixel is, the more it loses its colour and shifts toward `[night_eye]`'s hue. Lamps, lightsabers and lit doorways keep their colours, and so does what is blue already, such as the night sky.
+
+The strength follows from the light that the suns, the moons and the soft light give now. By day it is 0, and it rises by itself as the suns go down.
 
 The suns' colours are what the area's surfaces show. The air has already taken its share of that light, so the sky is worked out from a stronger sun above the air. A sun close to the horizon would need an endless light there, so the air is taken to let through a tenth at least.
 
