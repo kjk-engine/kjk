@@ -118,7 +118,7 @@ impl About {
         };
         About {
             name: manifest.name.clone(),
-            description: manifest.description.clone().unwrap_or_default(),
+            description: manifest.description.clone().unwrap_or_else(String::new),
             game: manifest.game,
             version: manifest.version.clone(),
             made,

@@ -567,7 +567,7 @@ impl Pair<'_> {
                 let taken = patch.takes(&name)?;
                 let from = self.place(&patch.mods[taken.from])?;
                 let had = &taken.values[taken.from];
-                let old = (*had != written(&each.sets[from])).then(|| match had.as_str() {
+                let old = (*had != written(&each.sets[from])).then_some(match had.as_str() {
                     "" => "(none)",
                     had => had,
                 });
