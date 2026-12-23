@@ -525,6 +525,31 @@ impl AreaData {
         self.replacements.files.get(&key)
     }
 
+    /// The file of room `name` that places shared models in it
+    /// (`rooms/<room>.toml`, `shared_model`), when a mod has one.
+    pub fn room_placements(&self, name: &str) -> Option<&ModFileRef> {
+        self.replacements.files.get(&format!("rooms/{}.toml", name.trim().to_ascii_lowercase()))
+    }
+
+    /// The model `name` that rooms share (`shared/<name>.glb`), when a mod
+    /// has it.
+    pub fn shared_model(&self, name: &str) -> Option<&ModFileRef> {
+        self.replacements.files.get(&format!("shared/{}.glb", name.trim().to_ascii_lowercase()))
+    }
+
+    /// Every model that rooms share, in the order of their names.
+    pub fn shared_models(&self) -> impl Iterator<Item = &ModFileRef> {
+        (self.replacements.files.range("shared/".to_string()..))
+            .take_while(|(key, _)| key.starts_with("shared/"))
+            .map(|(_, file)| file)
+    }
+
+    /// The mods that hold light pictures of rooms on their own, in
+    /// `rooms/light/`, in load order.
+    pub fn room_lights(&self) -> &[ModSource] {
+        &self.replacements.lights
+    }
+
     /// The model and texture files of the mods' `override/` folders whose
     /// file differs between `before` and this data: added, removed, or
     /// changed in size or time. Every place either side had is given.
@@ -599,7 +624,8 @@ impl AreaData {
         })
     }
 
-    /// The parts of room `name` (`rooms/<room>/<part>.glb`, `replacement`),
+    /// The parts of room `name` (`rooms/<room>/<part>.glb`, or `.toml` for
+    /// one that places shared models, `replacement`),
     /// in the order of their names. For each part name the latest mod that
     /// has one wins.
     pub fn room_parts(&self, name: &str) -> Vec<&ModFileRef> {
@@ -1192,10 +1218,14 @@ impl Part for LightsPart {
 /// The replacements of rooms and models (`rooms/<room>.glb` and
 /// `models/<model>.glb`, `replacement`) and the rooms' parts
 /// (`rooms/<room>/<part>.glb`), keyed by that path in lower case. A model
-/// may stand in any area, so every replacement of the mods is held.
+/// may stand in any area, so every replacement of the mods is held. The
+/// shared models (`shared/<name>.glb`), the files that place them in rooms
+/// (the same paths as a room's, with `.toml`) and the light pictures in
+/// `rooms/light/` belong to it too (`shared_model`).
 #[derive(Clone, Default)]
 struct ReplacementsPart {
     files: BTreeMap<String, ModFileRef>,
+    lights: Vec<ModSource>,
     print: u64,
 }
 
@@ -1204,9 +1234,18 @@ impl Part for ReplacementsPart {
 
     fn read(mods: &[ModSource], _area: &str) -> ReplacementsPart {
         let mut files: BTreeMap<String, ModFileRef> = BTreeMap::new();
+        let mut lights = Vec::new();
+        let mut hasher = DefaultHasher::new();
         for source in mods {
-            for folder in ["rooms", "models"] {
-                let Ok(names) = source.list_subdir(folder, "glb") else {
+            let pictures = source.names("rooms/light", "", false).unwrap_or_else(|_| Vec::new());
+            for path in &pictures {
+                stamp(&ModFileRef { source: source.clone(), path: path.clone() }, &mut hasher);
+            }
+            if !pictures.is_empty() {
+                lights.push(source.clone());
+            }
+            for (folder, ext) in [("rooms", "glb"), ("rooms", "toml"), ("models", "glb"), ("shared", "glb")] {
+                let Ok(names) = source.list_subdir(folder, ext) else {
                     continue;
                 };
                 for rel in names {
@@ -1214,7 +1253,7 @@ impl Part for ReplacementsPart {
                     let Some(name) = key
                         .strip_prefix(folder)
                         .and_then(|rest| rest.strip_prefix('/'))
-                        .and_then(|rest| rest.strip_suffix(".glb"))
+                        .and_then(|rest| rest.strip_suffix(ext)?.strip_suffix('.'))
                     else {
                         continue;
                     };
@@ -1236,13 +1275,13 @@ impl Part for ReplacementsPart {
                 }
             }
         }
-        let mut hasher = DefaultHasher::new();
         for (key, file) in &files {
             key.hash(&mut hasher);
             stamp(file, &mut hasher);
         }
         ReplacementsPart {
             files,
+            lights,
             print: hasher.finish(),
         }
     }

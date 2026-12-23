@@ -138,8 +138,11 @@ pub const RAIN_SPLASHES: SystemShader = system_shader!(checked_by_build_script
 /// The ground canvas's update pass (`ground_canvas.rs`).
 pub const GROUND_CANVAS: SystemShader = system_shader!(checked_by_build_script "ground_canvas.wesl");
 
+/// The traced sand's maps (`sand_maps.rs`).
+pub const SAND_MAPS: SystemShader = system_shader!(checked_by_build_script "sand_maps.wesl");
+
 /// The hub's shaders but the main shader's modules.
-const OWN: [SystemShader; 32] = [
+const OWN: [SystemShader; 33] = [
     ODYSSEY,
     ODYSSEY_PREPASS,
     LIGHTING,
@@ -172,6 +175,7 @@ const OWN: [SystemShader; 32] = [
     RAIN_SPLASHES,
     GPU_PARTICLES,
     GROUND_CANVAS,
+    SAND_MAPS,
 ];
 
 /// Every shader of the hub: its own, then the main shader's modules.

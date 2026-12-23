@@ -32,7 +32,7 @@ Some files in a mod folder are never part of the mod. Section 13 lists them.
 id = "author.my_mod"         # Required: ASCII [a-z0-9._-] (normalized to lowercase; cannot start/end with `.` or `-`)
 name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
-game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
+game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only), or ["k1", "tsl"] for both KOTOR games
 tier = 1                     # Optional (defaults to 1, must be 1)
 engine_api = "0.4"           # Required: "0.1", "0.2", "0.3" or "0.4"
 authors = ["Author"]         # Optional string array
@@ -59,6 +59,8 @@ lighting = false             # Required for `lighting/` and `bakes/` (engine_api
 maps = false                 # Required for `maps/` (engine_api 0.4)
 ja_assets = false            # Required for `ja/` and any Jedi Academy asset (engine_api 0.4)
 ```
+
+A mod with `game = ["k1", "tsl"]` loads in the profiles of both KOTOR games, and in each profile it counts as a mod of that game. It suits models, textures and room files, which name their own rooms. A record patch names its game, and a profile of the other game refuses it, so such patches belong in a mod for one game. `kjk mod check` checks the mod for the first game of the list. kjk Studio cannot edit such a mod.
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
 

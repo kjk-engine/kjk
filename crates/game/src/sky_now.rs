@@ -113,6 +113,9 @@ pub enum Reader {
     /// the sun has moved.
     Grass,
     FarTrees,
+    /// The map of the shadows between the sand's ripples, drawn again when a
+    /// sun has moved.
+    Sand,
     /// The calculated sky, with its suns' discs.
     Sky,
     /// The land beyond the area.
@@ -124,7 +127,7 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub const ALL: [Reader; 16] = [
+    pub const ALL: [Reader; 17] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -137,6 +140,7 @@ impl Reader {
         Reader::PlantShadows,
         Reader::Grass,
         Reader::FarTrees,
+        Reader::Sand,
         Reader::Sky,
         Reader::FarLand,
         Reader::Ships,

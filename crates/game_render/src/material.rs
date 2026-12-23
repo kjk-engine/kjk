@@ -580,6 +580,7 @@ impl Plugin for OdysseyMaterialPlugin {
         kjk_game::dangly::init_sway(app);
         app.add_plugins(kjk_game::ground::GroundPlugin);
         app.add_plugins(crate::ground_canvas::GroundCanvasPlugin);
+        app.add_plugins(crate::sand_maps::SandMapsPlugin);
         app.add_plugins(kjk_game::surface_walls::SurfaceWallsPlugin);
         app.add_plugins(kjk_game::surface_bark::SurfaceBarkPlugin);
         app.add_plugins(kjk_game::surface_built::SurfaceBuiltPlugin);
@@ -1052,6 +1053,19 @@ pub struct GroundBound {
     /// The sand's ripples' field (`sand_relief::SAND_RIPPLES`).
     #[texture(77, sample_type = "u_int")]
     sand_ripples: Handle<Image>,
+    /// The sand's maps (`sand_relief::SAND_MAPS`).
+    #[texture(78)]
+    sand_tops: Handle<Image>,
+    #[texture(79)]
+    sand_forms: Handle<Image>,
+    #[texture(80)]
+    sand_slopes: Handle<Image>,
+    #[texture(81)]
+    sand_suns: Handle<Image>,
+    #[texture(82)]
+    sand_rises: Handle<Image>,
+    #[texture(83)]
+    sand_cells: Handle<Image>,
 }
 
 /// What a rock wall face binds alongside `GroundBound` (`OdysseyMaterial::wall`),
@@ -1251,13 +1265,23 @@ fn wall_entries() -> [BindGroupLayoutEntry; 3] {
 /// canvas's update pass (`ground_canvas`) binds the first eight, those of
 /// the ground's own pictures, and the stamps' three (74 to 76), in a layout
 /// of its own.
-pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 15] {
+pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 21] {
     let array = |binding| BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty: BindingType::Texture {
             sample_type: TextureSampleType::Float { filterable: true },
             view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let map = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2,
             multisampled: false,
         },
         count: None,
@@ -1351,6 +1375,12 @@ pub(crate) fn ground_entries() -> [BindGroupLayoutEntry; 15] {
             },
             count: None,
         },
+        map(78),
+        map(79),
+        map(80),
+        map(81),
+        map(82),
+        map(83),
     ]
 }
 
@@ -1570,6 +1600,12 @@ impl OdysseyMaterial {
             stamp_pictures: kjk_game::ground_stamps::GROUND_STAMP_PICTURES,
             stamp_data: kjk_game::ground_stamps::GROUND_STAMP_DATA,
             sand_ripples: kjk_game::sand_relief::SAND_RIPPLES,
+            sand_tops: kjk_game::sand_relief::SAND_TOPS,
+            sand_forms: kjk_game::sand_relief::SAND_FORMS,
+            sand_slopes: kjk_game::sand_relief::SAND_SLOPES,
+            sand_suns: kjk_game::sand_relief::SAND_SUNS,
+            sand_rises: kjk_game::sand_relief::SAND_RISES,
+            sand_cells: kjk_game::sand_relief::SAND_CELLS,
         })
     }
 
@@ -4830,7 +4866,7 @@ impl Material for OdysseyMaterial {
                         key.water || key.fall != 0 || (key.liquid_surface && !key.depth_write)
                     }
                     "SCREEN_SPACE_AMBIENT_OCCLUSION" => occluded,
-                    "NORMAL_PREPASS" => ao_debug_normals,
+                    "NORMAL_PREPASS" => ao_debug_normals || key.sand_relief,
                     _ => true,
                 });
             if detail_normal {

@@ -4,6 +4,8 @@
 // canvas's update pass (`ground_canvas.wesl`) runs the same functions, so the
 // canvas cannot drift from what the floor draws.
 
+@if(SAND_RELIEF) import kjk::sand_switches::{STORED_NOISE, STORED_RISE, STORED_SLOPES};
+
 @if(GROUND_LAYERS) {
 // `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
 // over its cell's side; info xy its cells across and along, z the view
@@ -120,6 +122,13 @@ struct GroundParams {
     // the line that stay flat, y the metres over which the swells grow back,
     // z 1 where there is such a place.
     sand_rise: array<vec4<f32>, 17>,
+    // The sand's maps: x the highest ripple in metres, y the field's highest
+    // sample over `sand_shape.x`, in metres, z 1 over the field's side in
+    // metres, w half a texel of the ripples' map.
+    sand_layer: vec4<f32>,
+    // x the sine of the height under which a sun's shadows on the ripples come
+    // from their map (`sand_suns`).
+    sand_sun: vec4<f32>,
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
@@ -142,6 +151,21 @@ fn print_look(look: u32, row: u32) -> vec4<f32> {
 // The sand's ripples' field (`sand_relief.wesl`): their height in units of
 // `sand_field.w`, its X along the wind and its Y across it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(77) var sand_ripples: texture_2d<u32>;
+// The sand's maps over the same field (`sand_maps.wesl`): the ripples'
+// finished height in metres; the swells as `sand_form` has them, with the
+// metres of `sand_rise` in w; the field's own height and slopes; and each
+// sun's shadow for two tilts of the floor.
+@group(constants::MATERIAL_BIND_GROUP) @binding(78) var sand_tops: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(79) var sand_forms: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(80) var sand_slopes: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(81) var sand_suns: texture_2d<f32>;
+// The raised swells (`sand_rise`) over the whole ground that they reach, in
+// game X and Y: their height in metres, then `sand_rise_slope`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(82) var sand_rises: texture_2d<f32>;
+// The random value of each cell of the two noises, `ground_hash` in x and
+// `sand_hash` in y, for the cells from -512 to 511. Farther out they repeat.
+@group(constants::MATERIAL_BIND_GROUP) @binding(83) var sand_cells: texture_2d<f32>;
+const SAND_CELLS: f32 = 1024.0;
 // The cover's piece at a pixel: its colour, its data (alpha 0 when there
 // is none) and how much of the cover lies around it.
 struct CoverPiece {
@@ -154,6 +178,12 @@ fn ground_value_noise(p: vec2<f32>) -> f32 {
     let cell = floor(p);
     let f = p - cell;
     let u = f * f * (3.0 - 2.0 * f);
+@if(SAND_RELIEF) {
+    if STORED_NOISE {
+        let h = textureGather(0, sand_cells, ground_surface_sampler, (cell + 1.0) / SAND_CELLS);
+        return mix(mix(h.w, h.z, u.x), mix(h.x, h.y, u.x), u.y);
+    }
+}
     let at = vec2<i32>(cell);
     let a = ground_hash(at);
     let b = ground_hash(at + vec2<i32>(1, 0));
@@ -338,6 +368,14 @@ fn sand_noise(p: vec2<f32>) -> f32 {
     // Hash four neighbouring cells before interpolation. The fractional
     // part is taken before the products so millimetre cells stay distinct.
     let cell = floor(p);
+@if(SAND_RELIEF) {
+    if STORED_NOISE {
+        let kept = textureGather(1, sand_cells, ground_surface_sampler, (cell + 1.0) / SAND_CELLS);
+        let part = p - cell;
+        let ease = part * part * (3.0 - 2.0 * part);
+        return mix(mix(kept.w, kept.z, ease.x), mix(kept.x, kept.y, ease.x), ease.y);
+    }
+}
     let xy = fract(cell.xyxy * vec4<f32>(0.1031, 0.0973, 0.1031, 0.0973)
         + vec4<f32>(0.0, 0.0, 0.1031, 0.0973));
     let x = xy.xzxz;
@@ -346,6 +384,12 @@ fn sand_noise(p: vec2<f32>) -> f32 {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
+}
+
+// The random value of one cell of `sand_noise`.
+fn sand_hash(cell: vec2<f32>) -> f32 {
+    let at = fract(cell * vec2<f32>(0.1031, 0.0973));
+    return fract((at.x + 17.73) * (at.y + 31.32) * (at.x + at.y + 1.71));
 }
 
 fn sand_bands(p: vec2<f32>, width: f32) -> vec4<f32> {
@@ -584,6 +628,25 @@ fn sand_rise(game: vec2<f32>) -> f32 {
     return height * swell_shape(vec2<f32>(dot(rel, wind), dot(rel, vec2<f32>(-wind.y, wind.x))));
 }
 
+// `sand_rise` at `game` and how it rises along world X and Z.
+fn sand_risen(game: vec2<f32>) -> vec3<f32> {
+    let reach = ground.sand_rise[0].z;
+    let from_centre = game - ground.sand_field.xy;
+    if ground.sand_rise[0].x == 0.0 || dot(from_centre, from_centre) >= reach * reach {
+        return vec3<f32>(0.0);
+    }
+    if STORED_RISE {
+        return textureSampleLevel(sand_rises, ground_surface_sampler, from_centre / (2.0 * reach) + 0.5, 0.0).xyz;
+    }
+    return sand_rise_exact(game);
+}
+
+fn sand_rise_exact(game: vec2<f32>) -> vec3<f32> {
+    let d = vec2<f32>(0.05, 0.0);
+    return vec3<f32>(sand_rise(game),
+        vec2<f32>(sand_rise(game + d) - sand_rise(game - d), sand_rise(game - d.yx) - sand_rise(game + d.yx)) / (2.0 * d.x));
+}
+
 // Keep the same crest positions beyond the depth trace. Mirror the field
 // outside its bounds, so a distant slope never samples a clamped border.
 // Return the raw height and both components of its spline gradient.
@@ -608,6 +671,30 @@ fn sand_deposit(p: vec2<f32>) -> vec3<f32> {
     }
     return vec3<f32>(field.x, -sign(folded)*field.yz*ground.sand_field.z);
 }
+
+// `sand_deposit` over the ground that a pixel covers, `dx` by `dy` in the
+// field's own frame.
+fn sand_drifted(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
+    if !STORED_SLOPES {
+        return sand_deposit(p);
+    }
+    let folded = fract((p * ground.sand_layer.z + 0.5) * 0.5) * 2.0 - 1.0;
+    let texel = textureSampleGrad(sand_slopes, ground_surface_sampler, 1.0 - abs(folded),
+        dx * ground.sand_layer.z, dy * ground.sand_layer.z).xyz;
+    return vec3<f32>(texel.x * ground.sand_layer.y, -sign(folded) * (texel.yz * 2.0 - 1.0) * SLOPE_RANGE);
+}
+
+// `sand_form`, from its map where that reaches.
+fn sand_swells(at: vec2<f32>) -> vec3<f32> {
+    let uv = at * ground.sand_layer.z + 0.5;
+    if STORED_SLOPES && ground.sand_layer.z > 0.0 && all(abs(uv - 0.5) < vec2<f32>(0.499)) {
+        return textureSampleLevel(sand_forms, ground_surface_sampler, uv, 0.0).xyz;
+    }
+    return sand_form(at);
+}
+
+// What the slopes' map holds at most, either way from 0.
+const SLOPE_RANGE: f32 = 1.0;
 
 // A long stoss and a short slip face meet at a sinuous divide.
 // Offset the two drift scales independently to leave open interdunes.
@@ -726,20 +813,35 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let local = vec2<f32>(dot(rel, wind), dot(rel, side));
     let traced = lifted * (1.0 - smoothstep(ground.sand_reach.x, ground.sand_reach.y, max(abs(local.x),abs(local.y))));
     let tall = max(ground.sand_shape.x,0.001);
-    let form = sand_form(local);
+    let form = sand_swells(local);
     let keep = select(1.0, form.y, ground.sand_shape.w > 0.0);
     // Read the ripple over the ground that the pixel covers. A crest far from
     // the camera would flicker between its lit and its shaded side.
     let reach_long = select(dy, dx, dot(dx, dx) > dot(dy, dy));
     let reach_side = 0.33 * vec2<f32>(dot(reach_long, wind), dot(reach_long, side));
     let spread = reach_side * min(1.0, 0.022 / max(length(reach_side), 0.0001));
-    let bare_field = (sand_deposit(local) + sand_deposit(local + spread) + sand_deposit(local - spread))
-        * vec3<f32>(1.0/tall,1.0,1.0) / 3.0;
+    let across = vec2<f32>(dot(dx, wind), dot(dx, side));
+    let along = vec2<f32>(dot(dy, wind), dot(dy, side));
+    var bare_field: vec3<f32>;
+    if STORED_SLOPES {
+        // Where a pixel is smaller than the map's texel the field is read in full.
+        let fine_share = 1.0 - smoothstep(0.012, 0.020, width);
+        if fine_share < 1.0 {
+            bare_field = sand_drifted(local, across, along);
+        }
+        if fine_share > 0.0 {
+            bare_field = mix(bare_field, sand_deposit(local), fine_share);
+        }
+        bare_field *= vec3<f32>(1.0/tall,1.0,1.0);
+    } else {
+        bare_field = (sand_deposit(local) + sand_deposit(local + spread) + sand_deposit(local - spread))
+            * vec3<f32>(1.0/tall,1.0,1.0) / 3.0;
+    }
     let deposit = vec3<f32>(mix(0.0215,bare_field.x,keep),bare_field.yz*keep);
     // Opposite sides of the same crest have opposite slopes but
     // the same transport direction. Average their gradient products.
-    let ahead = sand_deposit(local+vec2<f32>(0.044,0.0)).yz;
-    let behind = sand_deposit(local-vec2<f32>(0.044,0.0)).yz;
+    let ahead = sand_drifted(local+vec2<f32>(0.044,0.0), across, along).yz;
+    let behind = sand_drifted(local-vec2<f32>(0.044,0.0), across, along).yz;
     let gx = vec3<f32>(ahead.x,deposit.y,behind.x);
     let gy = vec3<f32>(ahead.y,deposit.z,behind.y);
     let tangent = clamp(dot(gx,gy)/(dot(gx,gx)+0.006),-1.0,1.0);
@@ -769,7 +871,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // Pale, mobile quartz on ridges and a darker ochre lag in the hollows.
     // A longer drift survives between the small near ripples and the
     // dune faces. Filter it independently of the fine wave train.
-    let broad = sand_deposit(local * 0.325 + vec2<f32>(11.6,4.7))/tall;
+    let broad = sand_drifted(local * 0.325 + vec2<f32>(11.6,4.7), across * 0.325, along * 0.325)/tall;
     let bank = clamp((broad.x-0.025)*135.0,-1.0,1.0);
     // Grains roll down steep slopes. Retain the dune profile while
     // progressively burying the smaller crosswind trains.
@@ -857,15 +959,18 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     let basin = (1.0-smoothstep(0.19,0.41,incline))*(1.0-0.64*wake.x);
     let swell_share = select(0.0,1.0,ground.sand_shape.w > 0.0)*basin*(1.0-smoothstep(0.9,2.6,span));
     let reach_m = clamp(0.5*span,0.03,0.6);
-    let swell_grade = swell_share*(1.15+(1.5+1.1*form.z)*form.z)/(2.0*reach_m)*vec2<f32>(
-        sand_form(local+vec2<f32>(reach_m,0.0)).x-sand_form(local-vec2<f32>(reach_m,0.0)).x,
-        sand_form(local+vec2<f32>(0.0,reach_m)).x-sand_form(local-vec2<f32>(0.0,reach_m)).x);
+    var swell_grade = vec2<f32>(0.0);
+    if swell_share > 0.0 {
+        swell_grade = swell_share*(1.15+(1.5+1.1*form.z)*form.z)/(2.0*reach_m)*vec2<f32>(
+            sand_swells(local+vec2<f32>(reach_m,0.0)).x-sand_swells(local-vec2<f32>(reach_m,0.0)).x,
+            sand_swells(local+vec2<f32>(0.0,reach_m)).x-sand_swells(local-vec2<f32>(0.0,reach_m)).x);
+    }
     sand_shelter = swell_share*form.z;
     // The light that reaches a turned face comes off the warm sand around it.
     grain *= 1.0 - vec3<f32>(0.02,0.08,0.17)*sand_shelter;
     let drift_tone = 0.19*wake.x+0.030*reach*(tongue-0.5);
     grain *= 1.0+vec3<f32>(0.55,0.94,1.3)*drift_tone;
-    let strata = sand_deposit((p + 0.45*vec2<f32>(bend,streaks)) * 0.105)/tall;
+    let strata = sand_drifted((p + 0.45*vec2<f32>(bend,streaks)) * 0.105, across * 0.105, along * 0.105)/tall;
     let swale = clamp((strata.x - 0.025)*128.0,-1.0,1.0);
     let wind_cut = floor_share * remote * (1.0-smoothstep(0.35,1.3,span));
     let fragments = (sand_noise(fan*4.2)-0.5)*(1.0-smoothstep(0.12,0.49,width))
@@ -890,8 +995,17 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     // Different vertical pitches trade off as the pixel footprint grows.
     let arc = sand_land.w + 0.34*(flow-0.5) + 0.15*(bend-0.5) + 0.068*(packet-0.5);
     let lateral = 0.094*p.y + 0.054*p.x + 0.082*bend;
-    let fine = sand_deposit(vec2<f32>(arc*0.85,lateral))/tall;
-    let coarse = sand_deposit(vec2<f32>(arc*0.39+3.1,lateral*0.78+7.82))/tall;
+    // The hills' own ripples, where there is a hill.
+    var fine = vec3<f32>(0.0);
+    var coarse = vec3<f32>(0.0);
+    if coverage > 0.0 || !STORED_SLOPES {
+        let climb = vec2<f32>(dot(rise,dx),dot(rise,dy));
+        let sideways = 0.094*vec2<f32>(across.y,along.y) + 0.054*vec2<f32>(across.x,along.x);
+        let cx = vec2<f32>(climb.x,sideways.x);
+        let cy = vec2<f32>(climb.y,sideways.y);
+        fine = sand_drifted(vec2<f32>(arc*0.85,lateral), cx*vec2<f32>(0.85,1.0), cy*vec2<f32>(0.85,1.0))/tall;
+        coarse = sand_drifted(vec2<f32>(arc*0.39+3.1,lateral*0.78+7.82), cx*vec2<f32>(0.39,0.78), cy*vec2<f32>(0.39,0.78))/tall;
+    }
     let fine_weight = coverage*(1.0-smoothstep(0.055,0.150,dz));
     let coarse_weight = coverage*(1.0-smoothstep(0.14,0.36,dz))*(0.51+0.36*bend);
     let ripple = fine_weight*(fine.x-0.025)+coarse_weight*(coarse.x-0.025);

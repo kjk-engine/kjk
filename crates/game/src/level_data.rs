@@ -80,6 +80,18 @@ impl BakeSource {
         }
     }
 
+    /// The light pictures of rooms that the mod `source` holds on their own
+    /// (`rooms/light/`, `shared_model`).
+    pub fn room_lights(source: &ModSource) -> Self {
+        match source {
+            ModSource::Dir(root) => BakeSource::Dir(root.join("rooms/light")),
+            ModSource::Archive(archive) => BakeSource::Archive {
+                archive: Arc::clone(archive),
+                prefix: "rooms/light".into(),
+            },
+        }
+    }
+
     /// A readable description of this source for log lines.
     pub fn label(&self) -> String {
         match self {

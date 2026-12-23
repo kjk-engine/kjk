@@ -36,6 +36,10 @@ fn sand_facet(p: vec2<f32>, half_way: vec3<f32>, normal: vec3<f32>, dx: vec2<f32
 // different clusters along its short axis, even at grazing incidence.
 fn quartz_cluster(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
                   normal: vec3<f32>, halfway: vec3<f32>, rate: f32) -> f32 {
+    // Nothing is left of a cell that is this small in the picture.
+    if max(dot(dx, dx), dot(dy, dy)) * rate * rate >= 0.3025 {
+        return 0.0;
+    }
     let q = game * rate;
     let centre = floor(q);
     let id = vec2<u32>(vec2<i32>(centre));

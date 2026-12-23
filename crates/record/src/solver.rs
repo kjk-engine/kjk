@@ -168,6 +168,7 @@ pub fn solve_order(
     for (idx, entry) in entries.iter().enumerate() {
         if let Some(expected) = expected_game
             && entry.manifest.game != expected
+            && entry.manifest.other_game != Some(expected)
         {
             return Err(SolveError::WrongGame {
                 mod_id: entry.manifest.id.clone(),
@@ -368,10 +369,14 @@ pub fn solve_order(
 
     let mods = ordered_indices
         .into_iter()
-        .map(|idx| SolvedMod {
-            manifest: entries[idx].manifest.clone(),
-            root: entries[idx].root.clone(),
-            profile_index: entries[idx].profile_index,
+        .map(|idx| {
+            let mut manifest = entries[idx].manifest.clone();
+            manifest.game = expected_game.unwrap_or(manifest.game);
+            SolvedMod {
+                manifest,
+                root: entries[idx].root.clone(),
+                profile_index: entries[idx].profile_index,
+            }
         })
         .collect();
 
