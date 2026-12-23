@@ -145,6 +145,13 @@ pub(crate) struct Casts(pub Vec<script::Cast>);
 #[derive(Resource, Default)]
 pub(crate) struct ShapedCasts(pub Vec<script::Cast>);
 
+/// For each Classic cast in `ShapedCasts`, the cast of the game's own power
+/// with the same shape (`force::own_row`). Its impact script does what the
+/// mod's row does. The power hooks read the mod's row in `ShapedCasts`, so
+/// they do not read these. Authority only.
+#[derive(Resource, Default)]
+pub(crate) struct StandIns(pub Vec<script::Cast>);
+
 /// The scripted grips let go this step while their impact's deferred code
 /// still waited (caster, `spells.2da` row, victim): that code goes with
 /// them, so a choke's damage is the grip's while it holds (K1's choke, kill
@@ -577,12 +584,12 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes): (
+    (area, mut cheats, rulebook, hooks, (shaped, stand_ins), mut mod_components, modes): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
-        Res<ShapedCasts>,
+        (Res<ShapedCasts>, Res<StandIns>),
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
     ),
@@ -1434,8 +1441,9 @@ pub(super) fn scripts(
             .is_some_and(|cast| let_go.0.contains(&(cast.caster, cast.row, cast.target)))
     });
     // The step's casts: the powers' and items' from the fight's step, the
-    // items the players used from their screens and the minds' talents.
-    let casts: Vec<script::Cast> = casts
+    // items the players used from their screens and the minds' talents. The
+    // casts that stand for a mod's rows come last, and no hook reads them.
+    let mut casts: Vec<script::Cast> = casts
         .0
         .iter()
         .cloned()
@@ -1443,6 +1451,8 @@ pub(super) fn scripts(
         .chain(used_items)
         .chain(talents)
         .collect();
+    let hooked = casts.len();
+    casts.extend(stand_ins.0.iter().cloned());
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
     for who in &ordered.0 {
@@ -1970,7 +1980,8 @@ pub(super) fn scripts(
         // casts of rows a Force power menu offers (`crate::hooks`).
         if !hooks.power.is_empty() {
             let is_power = |row| library.spell(row).menu != script::Menu::None;
-            crate::hooks::run_power(&hooks.power, &casts, is_power, &mut scripts.state, now);
+            let casts = &casts[..hooked];
+            crate::hooks::run_power(&hooks.power, casts, is_power, &mut scripts.state, now);
         }
         move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);

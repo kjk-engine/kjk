@@ -369,7 +369,10 @@ pub(super) fn force(
     mut hits: ResMut<Hits>,
     mut spells: ResMut<super::scripts::SpellsAt>,
     (mut casts, mut bolt_casts): (ResMut<super::scripts::Casts>, ResMut<sim_world::Casts>),
-    mut shaped: ResMut<super::scripts::ShapedCasts>,
+    (mut shaped, mut stand_ins): (
+        ResMut<super::scripts::ShapedCasts>,
+        ResMut<super::scripts::StandIns>,
+    ),
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
     scripts: Res<super::scripts::Scripts>,
@@ -396,6 +399,7 @@ pub(super) fn force(
     casts.0.clear();
     bolt_casts.0.clear();
     shaped.0.clear();
+    stand_ins.0.clear();
     ordered.0.clear();
     let_go.0.clear();
     let mut actors: Vec<_> = actors.iter_mut().collect();

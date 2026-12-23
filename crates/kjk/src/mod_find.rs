@@ -615,7 +615,7 @@ impl<'a> Look<'a> {
                 ("impact_script", json!(table.resref(row, "impactscript"))),
                 (
                     "shape",
-                    json!(shape.map(|(power, _)| format!("{power:?}").to_lowercase())),
+                    json!(shape.map(|(power, _)| sim::combat::force::shape_name(power))),
                 ),
                 ("level", json!(shape.map(|(_, level)| level))),
             ])

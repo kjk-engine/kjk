@@ -1367,6 +1367,7 @@ fn populate_resources(
     world.insert_resource(scripts::SpellsAt::default());
     world.insert_resource(scripts::Casts::default());
     world.insert_resource(scripts::ShapedCasts::default());
+    world.insert_resource(scripts::StandIns::default());
     world.insert_resource(scripts::LetGo::default());
     world.insert_resource(scripts::Ordered::default());
     world.insert_resource(scripts::Spent::default());

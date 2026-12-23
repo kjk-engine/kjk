@@ -2365,6 +2365,21 @@ fn finish_classic_cast(
         _ => true,
     };
     if to_shaped {
+        let own_row = level.scripts().and_then(|library| {
+            let shapes = crate::combat::force::Shapes::of(Some(&**library));
+            let (power, rank) = shapes.of_mod_row(pending.spell_row)?;
+            crate::combat::force::own_row(power, rank, library)
+        });
+        if let Some(row) = own_row {
+            let stand_in = Cast {
+                row,
+                ..cast.clone()
+            };
+            world
+                .resource_mut::<super::scripts::StandIns>()
+                .0
+                .push(stand_in);
+        }
         world
             .resource_mut::<super::scripts::ShapedCasts>()
             .0

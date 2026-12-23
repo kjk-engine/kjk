@@ -197,7 +197,7 @@ For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field
 
 ## 5. Power Shapes (`powers/*.toml`, KOTOR 1 & TSL Only)
 
-A mod that adds a row to `spells.2da` can tell the engine to cast that row as one of the engine's own Force powers. Without a power file, a mod row is cast by its impact script alone. With one, the engine casts the row as the power it names, at the level it names. The row's own columns still decide its Force point cost, range, icon, name and prerequisites.
+A mod that adds a row to `spells.2da` can tell the engine to cast that row as one of the engine's own Force powers. Without a power file, a mod row is cast by its impact script alone. With one, the engine casts the row as the power it names, at the level it names. The row's own columns still decide its Force point cost, range, icon, name and prerequisites. A row can have a shape and an impact script at the same time (see [A shape and an impact script](#a-shape-and-an-impact-script)).
 
 Each top-level `.toml` file in `powers/` lists `[[power]]` entries. An entry has exactly three keys:
 
@@ -212,7 +212,23 @@ The level is the rank of the power. For the `lightning` shape, level 1 acts as F
 
 ### Shapes a mod row may take
 
-A mod row may take 11 of the engine's 17 shapes: `push`, `lightning`, `drain`, `grip`, `heal`, `rage`, `sight`, `valor`, `resist`, `slow` and `dispel`.
+A mod row may take 11 of the engine's 17 shapes. The table shows the power of the game that each level acts as.
+
+| Shape | Level 1 | Level 2 | Level 3 | Whom it reaches |
+| --- | --- | --- | --- | --- |
+| `push` | Force Push | Force Whirlwind | Force Wave | Enemies |
+| `lightning` | Shock | Force Lightning | Force Storm | Enemies |
+| `drain` | Drain Force | Drain Life | Death Field | Enemies |
+| `grip` | Wound | Choke | Kill | One enemy |
+| `slow` | Slow | Affliction | Plague | One enemy |
+| `dispel` | Force Suppression | Force Breach | Force Breach | One enemy |
+| `heal` | Cure (Heal in KOTOR 2) | Heal (Improved Heal in KOTOR 2) | Master Heal | The caster and the party |
+| `valor` | Force Valor | Knight Valor | Master Valor | The caster and the party |
+| `resist` | Energy Resistance | Improved Energy Resistance | Improved Energy Resistance | The caster at level 1, and the party too from level 2 |
+| `rage` | Fury | Improved Fury | Master Fury | The caster |
+| `sight` | Force Sight | Force Sight | Force Sight | The caster |
+
+Drain Force, the three Fury powers and Force Sight are powers of KOTOR 2. KOTOR 1 has no power of its own with the shapes `rage` and `sight`.
 
 The engine refuses the other six, because each depends on the first-party rows:
 
@@ -224,6 +240,29 @@ The engine refuses the other six, because each depends on the first-party rows:
 | `speed`, `protect`, `absorb` | The engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone. |
 
 An enemy who knows a mod row of the `dispel` shape may cast it at a target with no running power to end. An enemy checks for such a power only before it casts the first-party Force Suppression or Force Breach rows.
+
+### A shape and an impact script
+
+An impact script is the script that the column `impactscript` of the row names. Its source is a file `override/<name>.nss` of the mod, and `mod.toml` then needs `assets = true`. Real-time combat and Classic combat use the shape and the script differently:
+
+| The row has | Real-time combat | Classic combat |
+| --- | --- | --- |
+| A shape and no script | The shape finds the targets, shows the power, and does the damage or the other work of the power. | The engine runs the impact script of the game's own power with the same shape and level. The target gets what that power does in Classic combat. |
+| A shape and a script | The shape finds the targets, shows the power, and pushes, lifts or holds them. The script does all of the damage, the healing and the other effects. | The script does everything. The shape does nothing. |
+| A script and no shape | The script does everything. | The script does everything. |
+
+In real-time combat the shapes `rage` and `sight` also stay on for their usual time.
+
+A power with a shape and a script therefore needs all of its damage and healing in the script. A push, a lift or a hold of the shape does not happen in Classic combat. Put an effect into the script that has the same result, for example `EffectStunned()` for 3 seconds.
+
+When the game has no power of the same level, the engine takes the next lower level, and otherwise the next higher one. In KOTOR 1 a row with the shape `rage` or `sight` and no script does nothing in Classic combat, because the game has no such power.
+
+In the script of a row with a shape, these functions return whom the shape reached:
+
+- `GetSpellTargetObject()` returns the target. For `heal`, `valor`, `resist`, `rage` and `sight` it returns the caster. For level 3 of `push` it returns no valid object, because that power has no single target.
+- `GetFirstObjectInShape` and `GetNextObjectInShape` go through every character that the shape reached. The size of the shape in the script changes nothing. In Classic combat the two functions return only the target.
+
+`kjk mod new <name> --template records` makes a mod with a new power, and its `README.md` has a full example with two effects.
 
 ### Rules
 
