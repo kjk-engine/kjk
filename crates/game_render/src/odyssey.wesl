@@ -57,6 +57,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
     bark_sky_sheen, bark_ssr_strength, bark_wet, bark_wet_film, bark_wet_normal, bark_wet_roughness
 };
 @if(BUILT_SURFACE) import kjk::odyssey_built::{built_bounce, built_mirror, built_normal, built_pbr, built_surface};
+@if(MOVING_BUILT) import kjk::odyssey_built::{MovedPlace, built_place, built_surface_moved};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
 import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
@@ -800,7 +801,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 }
 @if(BUILT_SURFACE) {
+@if(MOVING_BUILT) {
+    texel = vec4<f32>(built_surface_moved(uv, uv2, safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0)), texel.rgb), texel.a);
+} @else {
     texel = vec4<f32>(built_surface(in.world_position.xyz, uv, uv2, safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0)), texel.rgb), texel.a);
+}
 }
     // A texture without alpha (DXT1 kept in blocks): its transparent texel
     // is opaque black, as the games drew DXT1.
@@ -3851,7 +3856,10 @@ fn encode_detail_normal() -> vec2<f32> {
 
 @if(!SAND_RELIEF) {
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool, @if(MOVING_BUILT) moved: MovedPlace) -> FragmentOut {
+@if(MOVING_BUILT) {
+    built_place = moved;
+}
     let value = with_ground_map(in, shade(in, is_front));
     return FragmentOut(value, encode_detail_normal());
 }
@@ -4005,7 +4013,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut 
 } @else {
 @if(!DETAIL_NORMAL) {
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool, @if(MOVING_BUILT) moved: MovedPlace) -> @location(0) vec4<f32> {
+@if(MOVING_BUILT) {
+    built_place = moved;
+}
     return with_ground_map(in, shade(in, is_front));
 }
 }

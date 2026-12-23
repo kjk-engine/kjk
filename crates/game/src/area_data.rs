@@ -537,7 +537,17 @@ impl AreaData {
         self.replacements.files.get(&format!("shared/{}.glb", name.trim().to_ascii_lowercase()))
     }
 
-    /// Every model that rooms share, in the order of their names.
+    /// The file that says how parts of the shared model `name` move
+    /// (`shared/<name>.toml`, `moving_parts`), when the mod that holds the
+    /// model has one. Another mod's file would name another model's meshes.
+    pub fn shared_moves(&self, name: &str) -> Option<&ModFileRef> {
+        let model = self.shared_model(name)?;
+        let moves = self.replacements.files.get(&format!("shared/{}.toml", name.trim().to_ascii_lowercase()))?;
+        (moves.source == model.source).then_some(moves)
+    }
+
+    /// Every model that rooms share and every file of how their parts move,
+    /// in the order of their names.
     pub fn shared_models(&self) -> impl Iterator<Item = &ModFileRef> {
         (self.replacements.files.range("shared/".to_string()..))
             .take_while(|(key, _)| key.starts_with("shared/"))
@@ -1219,7 +1229,8 @@ impl Part for LightsPart {
 /// `models/<model>.glb`, `replacement`) and the rooms' parts
 /// (`rooms/<room>/<part>.glb`), keyed by that path in lower case. A model
 /// may stand in any area, so every replacement of the mods is held. The
-/// shared models (`shared/<name>.glb`), the files that place them in rooms
+/// shared models (`shared/<name>.glb`), how their parts move
+/// (`shared/<name>.toml`), the files that place them in rooms
 /// (the same paths as a room's, with `.toml`) and the light pictures in
 /// `rooms/light/` belong to it too (`shared_model`).
 #[derive(Clone, Default)]
@@ -1244,7 +1255,7 @@ impl Part for ReplacementsPart {
             if !pictures.is_empty() {
                 lights.push(source.clone());
             }
-            for (folder, ext) in [("rooms", "glb"), ("rooms", "toml"), ("models", "glb"), ("shared", "glb")] {
+            for (folder, ext) in [("rooms", "glb"), ("rooms", "toml"), ("models", "glb"), ("shared", "glb"), ("shared", "toml")] {
                 let Ok(names) = source.list_subdir(folder, ext) else {
                     continue;
                 };

@@ -122,6 +122,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::dangly::DanglyPlugin,
                 kjk_game::wind::WindPlugin,
                 kjk_game::cloth_wind::ClothWindPlugin,
+                kjk_game::moving_parts::MovingPartsPlugin,
                 crate::weather::WeatherPlugin,
                 kjk_game::shadows::ShadowsPlugin,
                 crate::shadow_tiles::ShadowTilesPlugin,
@@ -1161,6 +1162,9 @@ pub(crate) struct Spawner<'t> {
     /// How the wind moves the part being spawned, and how strongly
     /// (`cloth_wind`).
     wind_part: Option<(kjk_game::cloth_wind::ClothWind, f32)>,
+    /// The number of the part being spawned when it moves by itself, and how
+    /// it moves (`moving_parts`).
+    move_part: Option<(Arc<kjk_game::moving_parts::Number>, Arc<kjk_game::moving_parts::Moves>)>,
     /// Whether the part being spawned has lighter versions (`room_lods`).
     /// Each version is then kept packed (`packed`).
     pack_part: bool,
@@ -1455,6 +1459,7 @@ impl<'t> Spawner<'t> {
             keep_lit: false,
             keep_part: false,
             wind_part: None,
+            move_part: None,
             pack_part: false,
             lit_part: None,
             merge_prop: false,
@@ -1837,11 +1842,24 @@ impl<'t> Spawner<'t> {
             .and_then(|area_data| {
                 kjk_game::replacement::cloth_winds(area_data, &placed.ir, true, self.area.baked)
             });
+        // The parts of its shared models that move (`moving_parts`).
+        let moving = (self.area_data.as_deref())
+            .filter(|_| is_room && replaced.is_some())
+            .and_then(|area_data| {
+                kjk_game::replacement::moving_parts(area_data, &placed.ir, self.area.baked)
+            });
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
             crate::room_flat_light::light(&placed.ir, draw, trunks.as_deref().map(Vec::as_slice), self.irs)
         } else {
             Vec::new()
         };
+        // The light of the surface that a moving part rests against would turn
+        // with it. It is lit as an object instead.
+        for (light, moves) in room_flat_light.iter_mut().zip(moving.iter().flat_map(|moving| moving.iter())) {
+            if moves.is_some() {
+                *light = None;
+            }
+        }
         if self.keep_lit && room_flat_light.iter().any(Option::is_some) {
             self.light_meshes.rooms.insert(
                 self.light_model,
@@ -1976,6 +1994,13 @@ impl<'t> Spawner<'t> {
                 .filter(|_| blown > 0.0)
                 .and_then(|winds| winds.get(part_index)?.clone())
                 .map(|wind| (wind, blown));
+            self.move_part = (moving.as_ref())
+                .and_then(|moving| moving.get(part_index)?.clone())
+                .and_then(|moves| Some((kjk_game::moving_parts::Number::take()?, moves)));
+            let moved = self.move_part.clone();
+            if moved.is_some() {
+                self.wind_part = None;
+            }
             let modded = replaced.is_some()
                 || shaped.is_some()
                 || floor.is_some()
@@ -1984,6 +2009,7 @@ impl<'t> Spawner<'t> {
             if modded && let Some(room) = self.room {
                 let blown = (self.wind_part.as_ref())
                     .and_then(|(wind, strength)| wind.bounds(&part.positions, *strength))
+                    .or_else(|| moved.as_ref()?.1.bounds(&part.positions))
                     .map(|held| {
                         corners(held.min().into(), held.max().into()).map(|at| at.to_array())
                     });
@@ -1999,7 +2025,7 @@ impl<'t> Spawner<'t> {
             let levels = (lighter.as_deref())
                 .and_then(|lighter| lighter.get(part_index))
                 .map_or(&[][..], Vec::as_slice);
-            let whole = air.is_none() && self.wind_part.is_none() && levels.is_empty();
+            let whole = air.is_none() && self.wind_part.is_none() && moved.is_none() && levels.is_empty();
             let merge = ((room_merge || prop_merge) && whole).then(|| StaticMerge {
                 part_index,
                 lit,
@@ -2023,8 +2049,9 @@ impl<'t> Spawner<'t> {
                 let mut drawn = vec![(full, 0.0)];
                 for level in levels {
                     self.wind_part = (level.wind.clone())
-                        .filter(|_| blown > 0.0 && winds.is_some())
+                        .filter(|_| blown > 0.0 && winds.is_some() && moved.is_none())
                         .map(|wind| (wind, blown));
+                    self.move_part.clone_from(&moved);
                     let made = self.mesh(
                         commands,
                         stores,
@@ -2038,6 +2065,10 @@ impl<'t> Spawner<'t> {
                 crate::room_lods::group(commands, &drawn, &part.positions);
             }
             self.pack_part = false;
+            self.move_part = None;
+            if let (Some((number, moves)), Some((full, ..))) = (moved, spawned.first()) {
+                commands.entity(*full).insert(kjk_game::moving_parts::MovingPart { number, moves });
+            }
             for (entity, mesh, material, skinned) in spawned {
                 if let Some(offset) = air {
                     commands
@@ -2495,6 +2526,7 @@ impl<'t> Spawner<'t> {
             && crate::room_flat_light::takes_light(own_glow, switched > 0.0, vertex_alpha);
         let lit_as_object = part.referenced
             || (lightmap.is_none() && placed.ir.in_room_object(part))
+            || (lightmap.is_none() && self.move_part.is_some())
             || unreached;
         let hung = is_room && lit_as_object;
         // A room's own mesh without a lightmap that has a self-illumination
@@ -3073,7 +3105,11 @@ impl<'t> Spawner<'t> {
         // walls, and its middle, nearer than a console in front of a panel,
         // drew the panel over the console's screen (153har). A skinned or
         // dangly mesh stays whole: its pieces would lose the bones.
-        if is_room && !material::writes_depth(surface) && part.dangly.is_none() && skinned.is_none()
+        if is_room
+            && !material::writes_depth(surface)
+            && part.dangly.is_none()
+            && skinned.is_none()
+            && self.move_part.is_none()
         {
             let pieces = see_through_pieces(&part.positions, &part.indices);
             if pieces.len() > 1 {
@@ -3160,6 +3196,14 @@ impl<'t> Spawner<'t> {
         {
             blown = wind.bounds(&part.positions, strength);
         }
+        let mut swept = None;
+        if let Some((number, moves)) = self.move_part.take()
+            && skinned.is_none()
+            && part.dangly.is_none()
+        {
+            number.insert(&mut base_mesh);
+            swept = moves.bounds(&part.positions);
+        }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
             base_mesh.insert_attribute(
@@ -3204,7 +3248,7 @@ impl<'t> Spawner<'t> {
         };
         let mut out = Vec::with_capacity(sub_meshes.len());
         let cacheable_base =
-            part.dangly.is_none() && light.is_none() && blown.is_none() && !self.pack_part;
+            part.dangly.is_none() && light.is_none() && blown.is_none() && swept.is_none() && !self.pack_part;
         for (mut mesh, is_split_head) in sub_meshes {
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
@@ -3251,13 +3295,15 @@ impl<'t> Spawner<'t> {
                 // A solid room mesh stops a fight's light under Ultra. A mesh
                 // cut by a texture (a grate, a fence, leaves) is left out, as
                 // a ray cannot read the texture and would be stopped by the
-                // whole mesh. A mesh that a skin or its dangles move is left
-                // out, as its structure would not follow it.
+                // whole mesh. A mesh that a skin or its dangles move, or that
+                // moves by itself, is left out, as its structure would not
+                // follow it.
                 if self.walled
                     && material::writes_depth(surface)
                     && surface != Surface::Cutout
                     && skinned.is_none()
                     && part.dangly.is_none()
+                    && swept.is_none()
                 {
                     commands
                         .entity(child)
@@ -3297,6 +3343,11 @@ impl<'t> Spawner<'t> {
                 commands
                     .entity(child)
                     .insert(kjk_game::light_probes::Unowned);
+            }
+            if let Some(bounds) = swept {
+                commands
+                    .entity(child)
+                    .insert((bounds, bevy::camera::visibility::NoAutoAabb));
             }
             if let Some(bounds) = blown {
                 commands.entity(child).insert((
