@@ -112,7 +112,11 @@ pub fn light(
         .collect();
     let mut maps: BTreeMap<&str, Option<(StoredTexels, f32)>> = BTreeMap::new();
     for part in draw {
-        if let Some(name) = part.lightmap.as_deref().filter(|name| !trunk_maps.contains(name)) {
+        if let Some(name) = part
+            .lightmap
+            .as_deref()
+            .filter(|name| !trunk_maps.contains(name))
+        {
             maps.entry(name).or_insert_with(|| {
                 let texture = irs.get(name)?;
                 let scale = if texture.encoding == Encoding::Rgba16Float {
@@ -180,13 +184,14 @@ pub fn light(
                 tri_low.cmple(high).all() && tri_high.cmpge(low).all()
             })
             .collect();
+        let near = Tree::new(near);
         let mut light: Vec<Option<[f32; 3]>> = Vec::with_capacity(points.len());
         for (k, at) in points.iter().enumerate() {
             let normal = part
                 .normals
                 .get(k)
                 .map(|n| Vec3::from_array(transform_dir(&m, *n)));
-            light.push(read(&near, *at, normal));
+            light.push(near.read(*at, normal));
         }
         let hits: Vec<[f32; 3]> = light.iter().flatten().copied().collect();
         if (hits.len() as f32) < FOUND_SHARE * light.len() as f32 {
@@ -201,29 +206,154 @@ pub fn light(
     found
 }
 
-/// The baked light at the nearest point of the triangles of `lit` whose
-/// plane holds `at` and that face the way of `normal`.
-fn read(lit: &[&Lit], at: Vec3, normal: Option<Vec3>) -> Option<[f32; 3]> {
-    let mut best: Option<(f32, &Lit, [f32; 3])> = None;
-    for &tri in lit {
-        if normal.is_some_and(|n| n.dot(tri.normal) < SAME_WAY) {
-            continue;
+/// The most triangles in a leaf of the tree.
+const LEAF: usize = 4;
+/// Slack for the rounding of a node's bounds, so that they leave no triangle
+/// out that the exact tests would take.
+const SLACK: f32 = 1e-3;
+
+/// What the triangles under a node have in common.
+#[derive(Clone, Copy)]
+struct Bounds {
+    low: Vec3,
+    high: Vec3,
+    normal_low: Vec3,
+    normal_high: Vec3,
+}
+
+/// Triangles in a tree by their place, for the nearest one whose plane holds
+/// a point. The rebuilt sandcrawler of the Dune Sea has 1.7 million of them
+/// in one room. A pass over all of them for each vertex took 20 seconds.
+struct Tree<'a> {
+    /// In the tree's order, each with its number in the room's order.
+    lit: Vec<(u32, &'a Lit<'a>)>,
+    /// The bounds of each node. The halves of node `n` are `2n + 1` and
+    /// `2n + 2`, each over half of its triangles.
+    nodes: Vec<Bounds>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(lit: Vec<&'a Lit<'a>>) -> Tree<'a> {
+        let mut lit: Vec<(u32, &Lit)> = (0..).zip(lit).collect();
+        let mut nodes = Vec::new();
+        if !lit.is_empty() {
+            build(&mut lit, 0, &mut nodes);
         }
-        if (at - tri.corners[0]).dot(tri.normal).abs() > PLANE_GAP {
-            continue;
-        }
-        let (point, weights) = closest(tri.corners, at);
-        let distance = point.distance(at);
-        if distance > REACH || best.is_some_and(|(d, _, _)| d <= distance) {
-            continue;
-        }
-        best = Some((distance, tri, weights));
+        Tree { lit, nodes }
     }
-    let (_, tri, w) = best?;
-    let u = w[0] * tri.uv2[0][0] + w[1] * tri.uv2[1][0] + w[2] * tri.uv2[2][0];
-    let v = w[0] * tri.uv2[0][1] + w[1] * tri.uv2[1][1] + w[2] * tri.uv2[2][1];
-    let (texels, scale) = tri.map;
-    Some((texels.at(u, v) * *scale).to_array())
+
+    /// The baked light at the nearest point of the triangles whose plane
+    /// holds `at` and that face the way of `normal`. Of two as near, the
+    /// first in the room's order gives it.
+    fn read(&self, at: Vec3, normal: Option<Vec3>) -> Option<[f32; 3]> {
+        let mut best: Option<(f32, u32, &Lit, [f32; 3])> = None;
+        let mut open = vec![(0, 0, self.lit.len())];
+        while let Some((node, first, count)) = open.pop() {
+            if count == 0 || !self.nodes[node].may_hold(at, normal, best.map_or(REACH, |b| b.0)) {
+                continue;
+            }
+            if count > LEAF {
+                let half = count / 2;
+                let (left, right) = (2 * node + 1, 2 * node + 2);
+                let mut halves = [(left, first, half), (right, first + half, count - half)];
+                // The nearer half is read first, so that it rules out more.
+                if self.nodes[left].distance(at) < self.nodes[right].distance(at) {
+                    halves.reverse();
+                }
+                open.extend(halves);
+                continue;
+            }
+            for &(number, tri) in &self.lit[first..first + count] {
+                if normal.is_some_and(|n| n.dot(tri.normal) < SAME_WAY)
+                    || (at - tri.corners[0]).dot(tri.normal).abs() > PLANE_GAP
+                {
+                    continue;
+                }
+                let (point, weights) = closest(tri.corners, at);
+                let distance = point.distance(at);
+                if distance > REACH || best.is_some_and(|(d, n, _, _)| (d, n) <= (distance, number))
+                {
+                    continue;
+                }
+                best = Some((distance, number, tri, weights));
+            }
+        }
+        let (_, _, tri, w) = best?;
+        let u = w[0] * tri.uv2[0][0] + w[1] * tri.uv2[1][0] + w[2] * tri.uv2[2][0];
+        let v = w[0] * tri.uv2[0][1] + w[1] * tri.uv2[1][1] + w[2] * tri.uv2[2][1];
+        let (texels, scale) = tri.map;
+        Some((texels.at(u, v) * *scale).to_array())
+    }
+}
+
+/// Fills node `node` over `lit`, and the nodes below it.
+fn build(lit: &mut [(u32, &Lit)], node: usize, nodes: &mut Vec<Bounds>) {
+    let none = Bounds {
+        low: Vec3::splat(f32::MAX),
+        high: Vec3::splat(f32::MIN),
+        normal_low: Vec3::splat(f32::MAX),
+        normal_high: Vec3::splat(f32::MIN),
+    };
+    let bounds = lit.iter().fold(none, |all, (_, tri)| {
+        let [a, b, c] = tri.corners;
+        Bounds {
+            low: all.low.min(a).min(b).min(c),
+            high: all.high.max(a).max(b).max(c),
+            normal_low: all.normal_low.min(tri.normal),
+            normal_high: all.normal_high.max(tri.normal),
+        }
+    });
+    if nodes.len() <= node {
+        nodes.resize(node + 1, none);
+    }
+    nodes[node] = bounds;
+    if lit.len() <= LEAF {
+        return;
+    }
+    let size = bounds.high - bounds.low;
+    let axis = size.max_position();
+    let half = lit.len() / 2;
+    lit.select_nth_unstable_by(half, |a, b| {
+        let middle = |tri: &Lit| tri.corners[0][axis] + tri.corners[1][axis] + tri.corners[2][axis];
+        middle(a.1).total_cmp(&middle(b.1))
+    });
+    let (left, right) = lit.split_at_mut(half);
+    build(left, 2 * node + 1, nodes);
+    build(right, 2 * node + 2, nodes);
+}
+
+impl Bounds {
+    /// How far `at` is from the box.
+    fn distance(&self, at: Vec3) -> f32 {
+        (self.low - at).max(at - self.high).max(Vec3::ZERO).length()
+    }
+
+    /// Whether a triangle under the node may be within `reach` of `at`, face
+    /// the way of `normal` and hold `at` in its plane.
+    fn may_hold(&self, at: Vec3, normal: Option<Vec3>, reach: f32) -> bool {
+        if self.distance(at) > reach + SLACK {
+            return false;
+        }
+        // The most and the least of a sum of products, part by part.
+        if let Some(n) = normal {
+            let most = (n * self.normal_low)
+                .max(n * self.normal_high)
+                .element_sum();
+            if most < SAME_WAY - SLACK {
+                return false;
+            }
+        }
+        let (from, to) = (at - self.high, at - self.low);
+        let parts = [
+            from * self.normal_low,
+            from * self.normal_high,
+            to * self.normal_low,
+            to * self.normal_high,
+        ];
+        let least = parts.into_iter().fold(Vec3::MAX, Vec3::min).element_sum();
+        let most = parts.into_iter().fold(Vec3::MIN, Vec3::max).element_sum();
+        least <= PLANE_GAP + SLACK && most >= -PLANE_GAP - SLACK
+    }
 }
 
 /// Applies a row-major matrix to a point.
