@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use kjk_game::display::Display;
 use kjk_game::hanging::{self, HangingBake, HangingKind, HangingRules, HangingView, ObjVariant};
-use kjk_game::scene::{self, Culling, SceneContent, SceneRoot};
+use kjk_game::scene::{self, Culling, PrimaryScene};
 use kjk_game::viewer::LoadedScene;
 
 use crate::{
@@ -140,13 +140,12 @@ struct KindLeafAssets {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_strands(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     display: Option<Res<Display>>,
     culling: Res<Culling>,
     view: Res<HangingView>,
     time: Res<Time<Real>>,
-    roots: Query<Entity, With<SceneRoot>>,
     old: Query<Entity, With<HangingStrandMesh>>,
     mut spawned: Query<(&HangingStrandMesh, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -155,7 +154,7 @@ pub(crate) fn sync_strands(
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut cache: Local<StrandCache>,
 ) {
-    let Some(scene) = scene else {
+    let Some(loaded) = primary.get() else {
         if cache.loaded_once {
             for e in &old {
                 commands.entity(e).try_despawn();
@@ -167,7 +166,6 @@ pub(crate) fn sync_strands(
     };
 
     let enhanced = lighting.is_some_and(|l| l.enhanced());
-    let loaded = &scene.0;
 
     // Poll bake and rules mtimes every 0.5 s when the area has hanging data,
     // so both `kjk bake-hanging` and live edits to `flora/<area>.hanging.toml`
@@ -196,7 +194,7 @@ pub(crate) fn sync_strands(
 
     let visible = enhanced && display.as_deref().is_none_or(|d| d.grass)
         && !matches!(*view, HangingView::Measure(_));
-    let rebuild = scene.is_changed() || cache.spawned_enhanced != Some(enhanced) || disk_changed;
+    let rebuild = primary.is_changed() || cache.spawned_enhanced != Some(enhanced) || disk_changed;
     if rebuild || cache.contacts_visible != visible {
         cache.contacts_visible = visible;
         if rebuild {
@@ -219,7 +217,7 @@ pub(crate) fn sync_strands(
         cache.rules_mtime = None;
 
         if enhanced
-            && let Ok(root) = roots.single()
+            && let Some(root) = primary.root()
             && let Some((mod_root, rules, bake, bake_mtime, rules_mtime)) =
                 load_rules_and_bake(loaded)
         {

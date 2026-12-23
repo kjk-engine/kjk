@@ -122,7 +122,8 @@ fn water_spectrum_at(
     cam_dist: f32,
     is_opaque_water: bool,
 ) -> WaterSample {
-    let coord = select(world_xz * 1.85, world_xz, is_opaque_water);
+    let phased_xz = world_xz + lights.world_phase_xz.xz;
+    let coord = select(phased_xz * 1.85, phased_xz, is_opaque_water);
 
     // Macro wind-gust / calm-slick patches (~88 m & ~173 m non-harmonic scales).
     let w1 = textureSampleLevel(
@@ -207,13 +208,14 @@ fn cellular_foam_at(
     t: f32,
     cam_dist: f32,
 ) -> vec3<f32> {
+    let p_xz = world_xz + lights.world_phase_xz.xz;
     let lod1 = clamp(log2(max(cam_dist / 8.0, 1.0)), 0.0, 4.5);
     let lod2 = clamp(log2(max(cam_dist / 4.5, 1.0)), 0.0, 5.0);
     let adv1 = advect_dir * (t * flow_speed);
-    let uv1 = (world_xz - adv1) / 3.1;
+    let uv1 = (p_xz - adv1) / 3.1;
     let rot_xz = vec2<f32>(
-        world_xz.x * 0.78 - world_xz.y * 0.62,
-        world_xz.x * 0.62 + world_xz.y * 0.78,
+        p_xz.x * 0.78 - p_xz.y * 0.62,
+        p_xz.x * 0.62 + p_xz.y * 0.78,
     );
     let rot_adv = vec2<f32>(
         adv1.x * 0.78 - adv1.y * 0.62,
@@ -230,15 +232,16 @@ fn cellular_foam_at(
 
 // Dual-scrolled shallow underwater caustic filaments.
 fn water_caustics(world_xz: vec2<f32>, t: f32) -> f32 {
+    let p_xz = world_xz + lights.world_phase_xz.xz;
     let c1 = textureSampleLevel(
         water_spectrum_texture,
         water_spectrum_sampler,
-        world_xz / 2.9 + vec2<f32>(0.028, 0.017) * t,
+        p_xz / 2.9 + vec2<f32>(0.028, 0.017) * t,
         0.5,
     );
     let rot_xz = vec2<f32>(
-        world_xz.x * 0.83 + world_xz.y * 0.55,
-        -world_xz.x * 0.55 + world_xz.y * 0.83,
+        p_xz.x * 0.83 + p_xz.y * 0.55,
+        -p_xz.x * 0.55 + p_xz.y * 0.83,
     );
     let c2 = textureSampleLevel(
         water_spectrum_texture,
@@ -296,16 +299,17 @@ fn sample_water_sdf(world_xz: vec2<f32>) -> WaterSdfSample {
 }
 
 fn shore_coast_warp_m(world_xz: vec2<f32>, t: f32) -> f32 {
+    let p_xz = world_xz + lights.world_phase_xz.xz;
     let w1 = textureSampleLevel(
         water_spectrum_texture,
         water_spectrum_sampler,
-        world_xz / 32.0 + vec2<f32>(0.0025, -0.0015) * t,
+        p_xz / 32.0 + vec2<f32>(0.0025, -0.0015) * t,
         2.5,
     ).b;
     let w2 = textureSampleLevel(
         water_spectrum_texture,
         water_spectrum_sampler,
-        world_xz / 14.0 + vec2<f32>(-0.0035, 0.0025) * t,
+        p_xz / 14.0 + vec2<f32>(-0.0035, 0.0025) * t,
         1.5,
     ).a;
     return (w1 * 0.65 + w2 * 0.35 - 0.5) * 2.8;

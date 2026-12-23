@@ -4,7 +4,7 @@
 //! - **Tier 0 (`models/*.toml`):** reloads eyelid/speech sidecar config in `< 2 ms`.
 //! - **Tier 1 (existing `.tpc`/`.tga` edit):** decodes ONLY the changed image(s)
 //!   and swaps GPU handles in place via `SharedImages::replace_variants` while
-//!   bypassing `SceneContent` change detection (`~10–35 ms`, even for 4K maps).
+//!   updating `ActiveScenes`'s primary scene without bumping `PrimarySceneRev` (`~10–35 ms`, even for 4K maps).
 //! - **Tier 2 (`.mdl`/`.mdx`, new companion map, `.txi`, `.2da`, equipment swap):**
 //!   remounts ONLY loose mod layers (`< 1 ms`), evicts changed paths via
 //!   `viewer::forget`, loads ONLY the character + missing/dirty textures via
@@ -25,7 +25,10 @@ use bevy_egui::egui;
 use fmt_odyssey::ResType;
 use game_render::render_hub::Hub;
 use kjk_game::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use kjk_game::scene::{Animator, LiveBlades, SceneContent, SceneModel, SceneRoot, game_to_bevy};
+use kjk_game::scene::{
+    ActiveScenes, Animator, LiveBlades, PrimaryScene, SceneModel, SceneRoot, game_to_bevy,
+    set_primary_scene_commands,
+};
 use kjk_game::viewer::{
     CharacterPreviewSpec, CreatureLoad, HeadRigid, LoadedScene, Placed, ResolverSource,
 };
@@ -1105,18 +1108,17 @@ fn run_tier2_character_respawn(
 pub(crate) fn bind_initial_entities(
     mut char_state: ResMut<CharacterState>,
     models: Query<(Entity, &SceneModel)>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
 ) {
     if char_state.initial_entities_bound {
         return;
     }
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let stage_base = char_state.stage_model_count;
     let mut found = Vec::new();
     for (entity, model) in &models {
         if model.index >= stage_base
             && scene
-                .0
                 .models
                 .get(model.index)
                 .is_some_and(|p| p.hook.is_none())
@@ -1139,7 +1141,7 @@ pub(crate) fn tick_hot_reload(
     mut state: ResMut<EditorState>,
     mut char_state: Option<ResMut<CharacterState>>,
     mut watcher: Option<ResMut<AssetWatcher>>,
-    mut content: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     roots: Query<Entity, With<SceneRoot>>,
     mut lives: ResMut<LiveBlades>,
     mut models_param: StaticSystemParam<<Hub as RenderHub>::Models>,
@@ -1249,7 +1251,7 @@ pub(crate) fn tick_hot_reload(
             }
             match build_character_scene(&state.setup.resolver, &install, cs, state.light_view) {
                 Ok(new_scene) => {
-                    commands.insert_resource(SceneContent(Box::new(new_scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(new_scene));
                     let ms = started.elapsed().as_secs_f64() * 1000.0;
                     state.reload_generation += 1;
                     state.last_reload_ms = ms;
@@ -1269,8 +1271,9 @@ pub(crate) fn tick_hot_reload(
             let Some(scene_root) = roots.iter().next() else {
                 return;
             };
-            let Some(mut content) = content else { return };
-            let scene = &mut *content.bypass_change_detection().0;
+            let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+                return;
+            };
             let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
             let empty = BTreeSet::new();
             match run_tier2_character_respawn(
@@ -1338,9 +1341,9 @@ pub(crate) fn tick_hot_reload(
 
             // Tier 0: ONLY `models/*.toml` changed -> update eyelid/speech config live (< 2 ms)!
             if is_toml_only
-                && let Some(ref mut content) = content
+                && let Some(scene) = scenes.as_deref().and_then(ActiveScenes::primary)
                 && let Some(head_idx) = cs.head_model_idx
-                && let Some(head_placed) = content.0.models.get(head_idx)
+                && let Some(head_placed) = scene.models.get(head_idx)
             {
                 let head_name = head_placed.ir.name.clone();
                 let model_cfg = kjk_game::model_file::load(&state.setup.resolver, &head_name);
@@ -1349,8 +1352,7 @@ pub(crate) fn tick_hot_reload(
                         .and_then(|(g, m)| kjk_game::model_file::LidGain::new(g, m))
                 });
                 if let Some(body_idx) = cs.body_model_idx
-                    && let Some(body_clip) =
-                        content.0.models.get(body_idx).and_then(|m| m.clip.clone())
+                    && let Some(body_clip) = scene.models.get(body_idx).and_then(|m| m.clip.clone())
                 {
                     let head_clip = kjk_game::model_file::lids(
                         &kjk_game::viewer::held_at_rest(
@@ -1384,8 +1386,9 @@ pub(crate) fn tick_hot_reload(
             let Some(scene_root) = roots.iter().next() else {
                 return;
             };
-            let Some(mut content) = content else { return };
-            let scene = &mut *content.bypass_change_detection().0;
+            let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
+                return;
+            };
             let models_dyn = <Hub as RenderHub>::Models::models(&mut models_param);
 
             // Tier 1: Existing `.tpc`/`.tga` edit -> in-place GPU pixel swap!
@@ -1780,7 +1783,7 @@ pub(crate) fn sync_debug_gizmo_config(
 /// bones/hooks, dangly constraint heatmap) directly with Bevy `Gizmos`.
 pub(crate) fn draw_character_debug(
     cs: Res<CharacterState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     scene_models: Query<&SceneModel>,
     globals: Query<&GlobalTransform>,
     mut gizmos: Gizmos,
@@ -1788,12 +1791,12 @@ pub(crate) fn draw_character_debug(
     if matches!(cs.debug, DebugMode::Off | DebugMode::Channel(_)) {
         return;
     }
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     for sm in &scene_models {
         if sm.index < cs.stage_model_count {
             continue;
         }
-        let Some(placed) = scene.0.models.get(sm.index) else {
+        let Some(placed) = scene.models.get(sm.index) else {
             continue;
         };
         match cs.debug {
@@ -2066,7 +2069,7 @@ pub(crate) fn handle_command(
     camera_request: &mut console::CameraRequest,
     lighting_mode: Option<&mut kjk_game::rolloff::LightingMode>,
     commands: &mut Commands,
-    content: Option<&mut ResMut<SceneContent>>,
+    scenes: Option<&mut ActiveScenes>,
     scene_models: &Query<(Entity, &SceneModel)>,
     transforms: &mut Query<&mut Transform>,
     images: &mut Assets<Image>,
@@ -2246,10 +2249,9 @@ pub(crate) fn handle_command(
             } else {
                 cs.clip_playing = true;
             }
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) else {
                 return Some("no scene loaded".into());
             };
-            let scene = &mut *content.bypass_change_detection().0;
             match apply_clip_live(
                 commands,
                 &state.setup.resolver,
@@ -2269,11 +2271,10 @@ pub(crate) fn handle_command(
         }
         ["talk", vo, rest @ ..] => {
             let at = rest.first().and_then(|s| s.parse::<f32>().ok());
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(|s| s.primary()) else {
                 return Some("no scene loaded".into());
             };
-            match start_speech_preview(&state.setup.resolver, cs, vo, at, &content.0, scene_models)
-            {
+            match start_speech_preview(&state.setup.resolver, cs, vo, at, scene, scene_models) {
                 Ok(msg) => Some(msg),
                 Err(why) => Some(why),
             }
@@ -2292,9 +2293,8 @@ pub(crate) fn handle_command(
             (Ok(g), Ok(m)) if g.is_finite() && m.is_finite() => {
                 cs.eyelid_override = Some((g, m));
                 if let Some(active) = cs.active_clip.clone()
-                    && let Some(content) = content
+                    && let Some(scene) = scenes.and_then(ActiveScenes::primary_mut)
                 {
-                    let scene = &mut *content.bypass_change_detection().0;
                     let _ = apply_clip_live(
                         commands,
                         &state.setup.resolver,
@@ -2350,8 +2350,7 @@ pub(crate) fn handle_command(
             }
         }
         ["debug", "off"] => {
-            if let Some(content) = content {
-                let scene = &mut *content.bypass_change_detection().0;
+            if let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) {
                 let _ = apply_channel_view(cs, None, scene, images);
             } else {
                 cs.debug = DebugMode::Off;
@@ -2375,10 +2374,9 @@ pub(crate) fn handle_command(
             Some("ok: debug capsules".into())
         }
         ["debug", "channel", ch] => {
-            let Some(content) = content else {
+            let Some(scene) = scenes.and_then(ActiveScenes::primary_mut) else {
                 return Some("no scene loaded".into());
             };
-            let scene = &mut *content.bypass_change_detection().0;
             match apply_channel_view(cs, Some(ch), scene, images) {
                 Ok(msg) => Some(msg),
                 Err(why) => Some(why),
@@ -2397,7 +2395,7 @@ pub(crate) fn run_pending_commands(
     mut cs: ResMut<CharacterState>,
     mut camera_request: ResMut<console::CameraRequest>,
     mut lighting_mode: Option<ResMut<kjk_game::rolloff::LightingMode>>,
-    mut content: Option<ResMut<SceneContent>>,
+    mut scenes: Option<ResMut<ActiveScenes>>,
     scene_models: Query<(Entity, &SceneModel)>,
     mut transforms: Query<&mut Transform>,
     mut images: ResMut<Assets<Image>>,
@@ -2415,7 +2413,7 @@ pub(crate) fn run_pending_commands(
             &mut camera_request,
             lighting_mode.as_deref_mut(),
             &mut commands,
-            content.as_mut(),
+            scenes.as_deref_mut(),
             &scene_models,
             &mut transforms,
             &mut images,

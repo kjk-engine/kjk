@@ -42,7 +42,7 @@ use console::AnimationTime;
 
 use crate::area_wind::AreaWind;
 use crate::dangly::{SLOT_BYTES, SWAY, WIND_CLOCK_SLOT, WIND_SLOTS};
-use crate::scene::{SceneContent, game_to_bevy};
+use crate::scene::{PrimaryScene, game_to_bevy};
 
 /// The names of the two attributes in a `.glb`.
 pub const REACH: &str = "_KJK_WIND";
@@ -214,15 +214,15 @@ impl WindClock {
 /// area.
 fn tick(
     cloth: Query<(), With<InWind>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     (time, held): (Res<Time>, Res<AnimationTime>),
     mut clock: ResMut<WindClock>,
 ) {
-    let Some(scene) = scene.filter(|_| !cloth.is_empty()) else {
+    let Some(scene) = primary.get().filter(|_| !cloth.is_empty()) else {
         return;
     };
     let now = crate::scene::animation_seconds(&time, &held);
-    let area = AreaWind::of(&scene.0);
+    let area = AreaWind::of(scene);
     let next = WindClock {
         now,
         was: if clock.force > 0.0 { clock.now } else { now },

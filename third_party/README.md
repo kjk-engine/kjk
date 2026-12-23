@@ -341,13 +341,18 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    members. The entries of resources that are not members keep the value
    that `set_size` gives new entries, as before, so trackers behave as new
    ones.
-5. `src/command/ray_tracing.rs`: implements in-place BLAS refit for
-   `AccelerationStructureUpdateMode::PreferUpdate` when the BLAS carries
-   `ALLOW_UPDATE` and has already been built (`built_index` is set). The scratch
-   allocation reserves `max(build_scratch_size, update_scratch_size)`, `map_blas`
-   passes `AccelerationStructureBuildMode::Update` with
+5. `src/command/ray_tracing.rs` and `src/device/ray_tracing.rs`: implements
+   in-place BLAS refit for `AccelerationStructureUpdateMode::PreferUpdate` when
+   the BLAS carries `ALLOW_UPDATE` and has already been built (`built_index` is
+   set), with staggered periodic full in-place rebuilds. The scratch allocation
+   reserves `max(build_scratch_size, update_scratch_size)`, `map_blas` passes
+   `AccelerationStructureBuildMode::Update` with
    `source_acceleration_structure: Some(raw)`, and the pre-build barrier covers
-   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses.
+   prior `BUILD_OUTPUT` and `SHADER_INPUT` accesses. `Device::blas_refit_rebuild_period`
+   uses period `6` on AMD integrated Vulkan GPUs (e.g. Steam Deck RADV Van Gogh,
+   where skeletal refit degrades BVH traversal quickly), `300` elsewhere, and
+   honours `KJK_BLAS_REFIT_PERIOD`; `Device::create_blas` staggers `refit_count`
+   evenly across `1..=period` with an atomic counter.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second

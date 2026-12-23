@@ -17,6 +17,7 @@
 //! every copy in an install writes back to the same bytes. An empty table's
 //! offset is where it would start, as in the games' files.
 
+use crate::DetFloat as _;
 use crate::FormatError;
 use crate::reader::Reader;
 
@@ -372,8 +373,8 @@ fn fit(walkmesh: &mut Walkmesh) {
                         made[axis] = point[axis];
                         made[axis + 3] = point[axis];
                     } else {
-                        made[axis] = made[axis].min(point[axis]);
-                        made[axis + 3] = made[axis + 3].max(point[axis]);
+                        made[axis] = made[axis].fmin(point[axis]);
+                        made[axis + 3] = made[axis + 3].fmax(point[axis]);
                     }
                 }
                 first = false;

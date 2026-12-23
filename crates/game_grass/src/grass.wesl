@@ -87,6 +87,8 @@ struct Clock {
     focus: vec4<f32>,
     world_from_local: mat4x4<f32>,
     previous_world_from_local: mat4x4<f32>,
+    // x: the sway's phase at the render origin (`scene::RenderOrigin`).
+    phase: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> clock_list: Clock;
 
@@ -939,7 +941,7 @@ fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32>
     }
     push = wind * along + vec2<f32>(-wind.y, wind.x) * across;
 } @else {
-    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
+    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3 + clock_list.phase.x);
     push = wind * gust;
 }
     return push * sway * grass.shape.x * near;
@@ -1552,7 +1554,7 @@ fn fragment(in: Varyings) -> Motion {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
-    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    let then = previous_view_uniforms.unjittered_clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
     var out: Motion;
     out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
     return out;
@@ -1607,7 +1609,7 @@ fn fragment(in: Varyings) -> Motion {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
-    let then = previous_view_uniforms.clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
+    let then = previous_view_uniforms.unjittered_clip_from_world * vec4<f32>(in.previous_world_position, 1.0);
     var out: Motion;
     out.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
     return out;

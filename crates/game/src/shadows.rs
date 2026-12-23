@@ -105,9 +105,103 @@ impl ShadowAtlasConfig {
     }
 }
 
-/// Returns `true` when the primary hardware GPU reports 4.5 GiB or less of
+/// Threshold below which dedicated video memory is treated as low-VRAM
+/// (~4.28 GiB), selecting smaller shadow atlases and disabling speculative GPU
+/// streaming.
+pub const LOW_VRAM_LIMIT_BYTES: u64 = 4_600_000_000;
+
+/// Explicit `KJK_LOW_VRAM=0|1` override, if set.
+pub fn low_vram_env_override() -> Option<bool> {
+    match std::env::var("KJK_LOW_VRAM").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// Best-effort dedicated VRAM query for the active GPU adapter identified by
+/// PCI `(vendor, device)` IDs. Returns `None` on platforms with unified memory
+/// or when dedicated VRAM cannot be determined reliably (so callers default to
+/// conservative settings).
+pub fn detected_dedicated_vram_bytes_for(vendor: u32, device: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+        };
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return None;
+        };
+        let mut fallback_max = 0u64;
+        for index in 0.. {
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                break;
+            };
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let dedicated = desc.DedicatedVideoMemory as u64;
+            if vendor != 0 && device != 0 && desc.VendorId == vendor && desc.DeviceId == device {
+                return (dedicated > 0).then_some(dedicated);
+            }
+            fallback_max = fallback_max.max(dedicated);
+        }
+        (vendor == 0 && device == 0 && fallback_max > 0).then_some(fallback_max)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return None;
+        };
+        let parse_hex = |path: std::path::PathBuf| -> Option<u32> {
+            let raw = std::fs::read_to_string(path).ok()?;
+            let trimmed = raw.trim().strip_prefix("0x").unwrap_or(raw.trim());
+            u32::from_str_radix(trimmed, 16).ok()
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            let dev_dir = entry.path().join("device");
+            let vram_path = dev_dir.join("mem_info_vram_total");
+            let Ok(vram_raw) = std::fs::read_to_string(&vram_path) else {
+                continue;
+            };
+            let Ok(vram) = vram_raw.trim().parse::<u64>() else {
+                continue;
+            };
+            if vram == 0 {
+                continue;
+            }
+            if vendor != 0 && device != 0 {
+                if parse_hex(dev_dir.join("vendor")) == Some(vendor)
+                    && parse_hex(dev_dir.join("device")) == Some(device)
+                {
+                    return Some(vram);
+                }
+            } else {
+                return Some(vram);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (vendor, device);
+        None
+    }
+}
+
+/// Returns `true` when the primary hardware GPU reports 4.28 GiB or less of
 /// dedicated video memory, automatically selecting the smaller shadow atlas.
-fn detected_low_vram() -> bool {
+pub fn detected_low_vram() -> bool {
     static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LOW.get_or_init(|| {
         #[cfg(windows)]
@@ -115,7 +209,6 @@ fn detected_low_vram() -> bool {
             use windows::Win32::Graphics::Dxgi::{
                 CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
             };
-            const LOW_VRAM_LIMIT_BYTES: u64 = 4_600_000_000;
             let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
                 return false;
             };
@@ -641,6 +734,17 @@ pub struct ShadowList {
     pub near_boxes: [UVec4; NEAR_BOXES],
     /// The shadow tiles drawn this frame (`GpuCaster::tiles`).
     pub tiles: [GpuTile; TILES],
+    /// Main-camera physical viewport `[min_x, min_y, width, height]` that the
+    /// caster/box screen-space tile masks were built for; `z <= 0 || w <= 0`
+    /// disables tile lookup.
+    pub tile_viewport: Vec4,
+    /// Per-tile `u32` bitmasks of character casters (`0..32`) whose shadow
+    /// reach spheres cover each tile, packed 4 tiles per `UVec4`.
+    pub tile_casters: [UVec4; crate::lights::TILE_MASK_WORDS],
+    /// Per-tile `u32` bitmasks of near shadow boxes (`0..32` and `32..64`)
+    /// whose reach spheres cover each tile, packed 4 tiles per `UVec4`.
+    pub tile_boxes_lo: [UVec4; crate::lights::TILE_MASK_WORDS],
+    pub tile_boxes_hi: [UVec4; crate::lights::TILE_MASK_WORDS],
 }
 
 impl Default for ShadowList {
@@ -658,6 +762,10 @@ impl Default for ShadowList {
             capsules: [GpuCapsule::default(); CAPSULES],
             near_boxes: [UVec4::ZERO; NEAR_BOXES],
             tiles: [GpuTile::default(); TILES],
+            tile_viewport: Vec4::ZERO,
+            tile_casters: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
+            tile_boxes_lo: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
+            tile_boxes_hi: [UVec4::ZERO; crate::lights::TILE_MASK_WORDS],
         }
     }
 }
@@ -940,6 +1048,13 @@ impl Default for ShadowDebug {
             Err(_) => None,
         })
     }
+}
+
+/// Whether `KJK_SHADOW_DEBUG` is enabled in the environment, using the same
+/// parsing rules as [`ShadowDebug`].
+pub fn shadow_debug_active() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ACTIVE.get_or_init(|| ShadowDebug::default().0.is_some())
 }
 
 /// Whether each light saw each character when last tested. The key is the
@@ -1531,16 +1646,20 @@ pub(crate) fn world_box(shadow: &ShadowBox, placed: &GlobalTransform) -> GpuBox 
 /// stands in. None when it stands in no room.
 fn unseen_from(
     low: Vec3,
-    scene: Option<&crate::scene::SceneContent>,
+    scene: Option<&crate::viewer::LoadedScene>,
+    origin: Option<&crate::scene::RenderOrigin>,
     culling: Option<&crate::scene::Culling>,
 ) -> UVec4 {
     let (Some(scene), Some(culling)) = (scene, culling) else {
         return UVec4::ZERO;
     };
-    let at = crate::scene::game_to_bevy().inverse() * low;
+    let at = match origin {
+        Some(origin) => crate::scene::to_game_world(low, Some(origin)),
+        None => crate::scene::game_to_bevy().inverse() * low,
+    };
     culling
         .fight
-        .room_of(&scene.0.rooms, at)
+        .room_of(&scene.rooms, at)
         .map_or(UVec4::ZERO, |room| culling.fight.unseen(room))
 }
 
@@ -1568,16 +1687,20 @@ fn reach_of(spheres: impl Iterator<Item = Vec4> + Clone, reach: f32) -> Vec4 {
 /// lamps' sight of the placeables.
 #[allow(clippy::type_complexity)]
 fn place_boxes(
-    placed: Query<(
-        Entity,
-        &ShadowBox,
-        Has<TileOnly>,
-        &crate::scene::SceneModel,
-        &GlobalTransform,
-        &InheritedVisibility,
-    )>,
-    (scene, culling, scene_lights): (
-        Option<Res<crate::scene::SceneContent>>,
+    placed: Query<
+        (
+            Entity,
+            &ShadowBox,
+            Has<TileOnly>,
+            &crate::scene::SceneModel,
+            &GlobalTransform,
+            &InheritedVisibility,
+        ),
+        Without<crate::scene::DormantCell>,
+    >,
+    (primary, origin, culling, scene_lights): (
+        crate::scene::PrimaryScene,
+        Option<Res<crate::scene::RenderOrigin>>,
         Option<Res<crate::scene::Culling>>,
         Option<Res<crate::scene::SceneLights>>,
     ),
@@ -1650,7 +1773,7 @@ fn place_boxes(
         let half = Vec3::new(gpu.x.w, gpu.y.w, gpu.z.w);
         let up = Vec3::new(gpu.x.y, gpu.y.y, gpu.z.y).abs().dot(half);
         let base = gpu.centre.truncate() - Vec3::Y * up;
-        gpu.unseen = unseen_from(base, scene.as_deref(), culling.as_deref());
+        gpu.unseen = unseen_from(base, primary.get(), origin.as_deref(), culling.as_deref());
     }
     let mut list = Box::new(BoxList::default());
     let mut plan = Vec::new();
@@ -1839,7 +1962,7 @@ fn kept_lights(
 
 /// Writes the casters nearest the camera and their capsules for the
 /// shader.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn upload(
     (casters, boxes, mut plan): (Res<Casters>, Res<Boxes>, ResMut<TilePlan>),
     mut slots: ResMut<CasterSlots>,
@@ -1850,7 +1973,10 @@ fn upload(
         Res<ShadowSettings>,
         Option<Res<crate::render_options::RayQueries>>,
     ),
-    cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
+    cameras: Query<
+        (&Camera, &GlobalTransform, &Projection, Option<&Frustum>),
+        With<crate::scene::FlyCamera>,
+    >,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<console::DumpFacts>,
     (mut last, mut seen, mut frame): (Local<Box<ShadowList>>, Local<Seen>, Local<u32>),
@@ -1859,26 +1985,46 @@ fn upload(
         Local<Option<Vec<u8>>>,
         Local<StickyTileSlots>,
     ),
-    (scene, culling): (
-        Option<Res<crate::scene::SceneContent>>,
+    (primary, origin, culling, mut last_rev): (
+        crate::scene::PrimaryScene,
+        Option<Res<crate::scene::RenderOrigin>>,
         Option<Res<crate::scene::Culling>>,
+        Local<u64>,
     ),
 ) {
     *frame = frame.wrapping_add(1);
-    if scene.as_ref().is_some_and(|s| s.is_changed()) {
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         sticky.clear();
     }
     sticky.begin_frame();
-    let settings = settings.drawn(rays.is_some_and(|rays| rays.traced));
+    let rays_traced = rays.is_some_and(|rays| rays.traced);
+    let settings = settings.drawn(rays_traced);
     // A door opened or closed: every line is traced again.
     let now_doors = casters.sight.as_ref().and_then(|sight| sight.doors.clone());
     if *doors != now_doors {
         seen.0.clear();
         *doors = now_doors;
     }
-    let (eye, cam_frustum) = cameras
-        .single()
-        .map_or((Vec3::ZERO, None), |(xf, f)| (xf.translation(), f));
+    let (eye, cam_frustum, tile_cam) =
+        cameras
+            .single()
+            .map_or((Vec3::ZERO, None, None), |(cam, xf, proj, f)| {
+                let tile = cam.physical_viewport_rect().and_then(|rect| {
+                    let size = rect.size();
+                    (size.x > 0 && size.y > 0).then(|| {
+                        let vp = Vec4::new(
+                            rect.min.x as f32,
+                            rect.min.y as f32,
+                            size.x as f32,
+                            size.y as f32,
+                        );
+                        (xf.to_matrix().inverse(), proj.get_clip_from_view(), vp)
+                    })
+                });
+                (xf.translation(), f, tile)
+            });
     let shown_rooms: &[bool] = culling.as_deref().map_or(&[], crate::scene::Culling::shown);
     let frustum_cull = frustum_cull_enabled();
     let mut frustum_culled_casters = 0usize;
@@ -1890,13 +2036,15 @@ fn upload(
         // `baked` is the same trial with the rooms' light baked, and `lamps`
         // keeps none of it (`crate::light_mode::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
-            scene
-                .as_ref()
-                .map_or(crate::light_mode::Mode::Off, |scene| scene.0.lighting_mode)
+            primary
+                .get()
+                .map_or(crate::light_mode::Mode::Off, |scene| scene.lighting_mode)
                 .trial()
         }),
         low: u32::from(settings.low()),
-        rays: u32::from(settings == ShadowSettings::Ultra),
+        // Drive `shadows.rays` directly from `RayQueries::traced` so it stays
+        // in lockstep with `RAY_QUERIES` shader compilation (including `KJK_RAYS=on`).
+        rays: u32::from(rays_traced),
         ..default()
     });
     // The lights about the casters nearest the camera, for the dump.
@@ -2001,7 +2149,7 @@ fn upload(
             .iter()
             .map(|&(a, b, r)| if a.y < b.y { a } else { b } - Vec3::Y * r)
             .fold(centre, |low, p| if p.y < low.y { p } else { low });
-        let unseen = unseen_from(low, scene.as_deref(), culling.as_deref());
+        let unseen = unseen_from(low, primary.get(), origin.as_deref(), culling.as_deref());
         if frustum_cull
             && (!reaches_visible_room(unseen, shown_rooms)
                 || cam_frustum.is_some_and(|frustum| {
@@ -2270,6 +2418,41 @@ fn upload(
             .map(|near| boxes.shown[near.x as usize].2.centre),
         BOX_REACH,
     );
+    if let Some((view_from_world, proj, viewport)) = tile_cam
+        && (list.count > 0 || list.box_count > 0)
+    {
+        list.tile_viewport = viewport;
+        for c in 0..(list.count as usize) {
+            let caster = list.casters[c];
+            let floor_y = f32::from_bits(caster.tiles.z);
+            let reach = caster.sphere.w + SHADOW_REACH + airborne_reach(caster.sphere, floor_y);
+            crate::lights::stamp_sphere_tiles(
+                &mut list.tile_casters,
+                1u32 << c,
+                caster.sphere.truncate(),
+                reach,
+                view_from_world,
+                proj,
+            );
+        }
+        for k in 0..(list.box_count as usize) {
+            let centre = boxes.shown[list.near_boxes[k].x as usize].2.centre;
+            let reach = centre.w + BOX_REACH;
+            let target = if k < 32 {
+                &mut list.tile_boxes_lo
+            } else {
+                &mut list.tile_boxes_hi
+            };
+            crate::lights::stamp_sphere_tiles(
+                target,
+                1u32 << (k & 31),
+                centre.truncate(),
+                reach,
+                view_from_world,
+                proj,
+            );
+        }
+    }
     // A test not asked for again this frame is of a character or a light
     // gone.
     let now = *frame;

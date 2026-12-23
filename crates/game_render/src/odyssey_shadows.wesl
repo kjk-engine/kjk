@@ -1,17 +1,19 @@
 // Shadows from characters' capsules, placeables' boxes and shadow tiles. It is
 // split out of the main surface shader, `odyssey.wesl`, which imports it.
 
+import bevy_pbr::render::mesh_view_bindings::{view};
 import kjk::odyssey_bindings::{
-    BOX_CASTS, GpuBox, GpuCapsule, GpuCaster, GpuLight, GpuTile, LIGHT_COMBAT, NO_TILE, VIS_ROOMS,
-    boxes, lights, shadows, tile_atlas, tile_sampler
+    BOX_CASTS, GpuBox, GpuCapsule, GpuCaster, GpuLight, GpuTile, LIGHT_COMBAT, NO_TILE,
+    TILE_MASK_WORDS, VIS_ROOMS, boxes, lights, shadows
 };
+@if(!RAY_QUERIES) import kjk::odyssey_bindings::{tile_atlas, tile_sampler};
 import kjk::odyssey_helpers::{max3};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{RAY_REACH, SUN_RAY_REACH, ray_visibility};
 import kjk::odyssey_light_list::{NO_OWNER, fight_point};
 import kjk::odyssey_casters::{
     BOXES, BOX_REACH, CASTERS, NEAR_BOXES, NEAR_BOX_SLOTS, NEAR_CASTERS, Near, SHADOW_EASE,
     SHADOW_REACH, TILES, box_at, box_distance, capsule_at, capsules_end, caster_at, caster_reach,
-    inside_box, kept_tile_at, near_box_at, near_box_count, near_count, tile_at
+    inside_box, kept_tile_at, near_box_at, near_box_count, near_box_slot, tile_at
 };
 
 // How wide a light's source is, which sets how soft its shadows are. A
@@ -43,15 +45,17 @@ const CONTACT_DARKNESS: f32 = 0.7;
 // A room keeps at least this share of its baked light under a shadow.
 const ROOM_KEPT: f32 = 0.2;
 fn baked_sun_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, near: Near) -> f32 {
-    if near.count == 0u {
+    if near.caster_mask == 0u {
         return 1.0;
     }
 @if(RAY_QUERIES) {
     if shadows.rays != 0u {
         return ray_visibility(position, normal, direction, SUN_RAY_REACH, SUN_RAY_SOURCE, near, 0u, false, 2u);
     }
-}
+    return 1.0;
+} @else {
     return cone_visibility(position, direction, 100.0, SUN_SOURCE, near, 0u, false);
+}
 }
 
 // A room's baked light is shared out among the lights that put it there
@@ -91,13 +95,13 @@ const BOX_STEPS: u32 = 3u;
 const BOX_CONTACT: f32 = 0.6;
 
 fn no_casters() -> Near {
-    return Near(0u, array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u), 0u, array<u32, 4>(0u, 0u, 0u, 0u), NO_OWNER);
+    return Near(0u, 0u, 0u, NO_OWNER);
 }
 
 // Keep only character casters, dropping static placeable boxes when a baked
 // room's lightmap already holds those placeables' static shadows.
 fn characters_only(near: Near) -> Near {
-    return Near(near.count, near.at, 0u, near.box_at, near.owner);
+    return Near(near.caster_mask, 0u, 0u, near.owner);
 }
 
 // Where the ray from `position` along `direction` enters and leaves box
@@ -186,29 +190,7 @@ fn may_shade_caster(caster: GpuCaster, position: vec3<f32>, normal: vec3<f32>, r
     return dot(normal, caster.sphere.xyz - position) >= -caster.sphere.w;
 }
 
-// Puts caster `c`, `apart2` from the point (squared), among the nearest
-// held in `at` and `far`, of which `count` are held and `slots` fit. When
-// all are taken, it replaces the farthest if it is nearer.
-fn hold_nearest(count: ptr<function, u32>, at: ptr<function, array<u32, 6>>, far: ptr<function, array<f32, 6>>, slots: u32, c: u32, apart2: f32) {
-    let fit = min(slots, NEAR_CASTERS);
-    if *count < fit {
-        (*at)[min(*count, NEAR_CASTERS - 1u)] = c;
-        (*far)[min(*count, NEAR_CASTERS - 1u)] = apart2;
-        *count += 1u;
-        return;
-    }
-    var worst = 0u;
-    for (var k = 1u; k < fit; k++) {
-        if (*far)[k] > (*far)[worst] {
-            worst = k;
-        }
-    }
-    if apart2 < (*far)[worst] {
-        (*at)[worst] = c;
-        (*far)[worst] = apart2;
-    }
-}
-
+@if(!RAY_QUERIES) {
 // Whether `position` falls inside one of `caster`'s tiles, seen from its
 // light, and within the light's reach (`tile.depth.w`) in front of its
 // near plane (`clip.z > 0.0`). A point past the tile's far end still
@@ -225,26 +207,73 @@ fn in_tiles(position: vec3<f32>, caster: GpuCaster) -> bool {
     }
     return false;
 }
+}
+
+fn tile_lane(word: vec4<u32>, lane: u32) -> u32 {
+    if lane == 0u {
+        return word.x;
+    } else if lane == 1u {
+        return word.y;
+    } else if lane == 2u {
+        return word.z;
+    }
+    return word.w;
+}
+
+// Screen-space 32x18 tile bitmasks of casters (`x`), boxes 0..32 (`y`), and
+// boxes 32..64 (`z`) whose reach spheres overlap `frag_xy`. Falls back to full
+// masks on auxiliary views whose viewport does not match the main camera.
+// Matches `light_tile_mask` in assuming no auxiliary shadowed camera shares the
+// exact physical viewport size of the main scene camera.
+fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
+    let nc = min(shadows.count, CASTERS);
+    let full_c = select((1u << nc) - 1u, 0xffffffffu, nc >= 32u);
+    let nb = min(shadows.box_count, NEAR_BOXES);
+    let nb_lo = min(nb, 32u);
+    let nb_hi = select(0u, nb - 32u, nb > 32u);
+    let full_lo = select((1u << nb_lo) - 1u, 0xffffffffu, nb_lo >= 32u);
+    let full_hi = select((1u << nb_hi) - 1u, 0xffffffffu, nb_hi >= 32u);
+    if shadows.tile_viewport.z <= 0.0 || shadows.tile_viewport.w <= 0.0
+        || abs(view.viewport.z - shadows.tile_viewport.z) > 1.5
+        || abs(view.viewport.w - shadows.tile_viewport.w) > 1.5
+    {
+        return vec3<u32>(full_c, full_lo, full_hi);
+    }
+    let drawn = view.main_pass_viewport;
+    let rel = (frag_xy - drawn.xy) / max(drawn.zw, vec2<f32>(1.0));
+    let tx = u32(clamp(floor(rel.x * 32.0), 0.0, 31.0));
+    let ty = u32(clamp(floor(rel.y * 18.0), 0.0, 17.0));
+    let idx = ty * 32u + tx;
+    let word_idx = idx >> 2u;
+    let lane = idx & 3u;
+    return vec3<u32>(
+        tile_lane(shadows.tile_casters[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_c,
+        tile_lane(shadows.tile_boxes_lo[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_lo,
+        tile_lane(shadows.tile_boxes_hi[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_hi,
+    );
+}
 
 // The characters whose shadows may fall on `position`, the nearest
 // `NEAR_CASTERS` of those within `SHADOW_REACH` of it. Also the placeables'
 // boxes, the nearest `NEAR_BOX_SLOTS` of those within `BOX_REACH`. The
 // mesh's own model `owner`, and any caster `may_shade` turns away, are left
-// out.
-fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -> Near {
+// out. Uses screen-space tile bitmasks and scalar register tracking.
+fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32, frag_xy: vec2<f32>) -> Near {
     var near = no_casters();
     near.owner = owner;
-    var far = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let tile_masks = shadow_tile_masks(frag_xy);
+    var cmask = tile_masks.x;
     let all = position - shadows.reach.xyz;
-    if dot(all, all) < shadows.reach.w * shadows.reach.w {
-        var at = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
-        var count = 0u;
-        for (var c = 0u; c < min(shadows.count, CASTERS); c++) {
-            let idx = min(c, CASTERS - 1u);
-            let sphere = shadows.casters[idx].sphere;
+    if cmask != 0u && dot(all, all) < shadows.reach.w * shadows.reach.w {
+        var d0 = 1e30; var d1 = 1e30; var d2 = 1e30; var d3 = 1e30; var d4 = 1e30; var d5 = 1e30;
+        var i0 = 0u; var i1 = 0u; var i2 = 0u; var i3 = 0u; var i4 = 0u; var i5 = 0u;
+        while cmask != 0u {
+            let c = countTrailingZeros(cmask);
+            cmask = cmask & (cmask - 1u);
+            let sphere = shadows.casters[min(c, CASTERS - 1u)].sphere;
             let off = position - sphere.xyz;
             let apart2 = dot(off, off);
-            let floor_y = bitcast<f32>(shadows.casters[idx].tiles.z);
+            let floor_y = bitcast<f32>(shadows.casters[min(c, CASTERS - 1u)].tiles.z);
             let aloft = max((sphere.y - sphere.w) - floor_y, 0.0);
             let reach = sphere.w + SHADOW_REACH + min(aloft * 2.5, 14.0);
             if apart2 >= reach * reach
@@ -253,57 +282,99 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32) -
             {
                 continue;
             }
-            if shadows.casters[idx].lights.w == owner {
+            if shadows.casters[min(c, CASTERS - 1u)].lights.w == owner {
                 continue;
             }
             if room < VIS_ROOMS
-                && (shadows.casters[idx].unseen[room / 32u] & (1u << (room % 32u))) != 0u
+                && (shadows.casters[min(c, CASTERS - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u
             {
                 continue;
             }
+@if(!RAY_QUERIES) {
             // With Shadows at Low a caster casts only inside its tiles,
             // and darkens surfaces within `CONTACT_REACH` of its sphere.
             // A point outside both leaves the caster out.
             let contact_reach = sphere.w + CONTACT_REACH;
-            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, shadows.casters[idx]) {
+            if shadows.low != 0u && apart2 >= contact_reach * contact_reach && !in_tiles(position, shadows.casters[min(c, CASTERS - 1u)]) {
                 continue;
             }
-            hold_nearest(&count, &at, &far, NEAR_CASTERS, c, apart2);
+}
+            var w_d = d0;
+            var w_k = 0u;
+            if d1 > w_d { w_d = d1; w_k = 1u; }
+            if d2 > w_d { w_d = d2; w_k = 2u; }
+            if d3 > w_d { w_d = d3; w_k = 3u; }
+            if d4 > w_d { w_d = d4; w_k = 4u; }
+            if d5 > w_d { w_d = d5; w_k = 5u; }
+            if apart2 < w_d {
+                if w_k == 0u { d0 = apart2; i0 = c; }
+                else if w_k == 1u { d1 = apart2; i1 = c; }
+                else if w_k == 2u { d2 = apart2; i2 = c; }
+                else if w_k == 3u { d3 = apart2; i3 = c; }
+                else if w_k == 4u { d4 = apart2; i4 = c; }
+                else { d5 = apart2; i5 = c; }
+            }
         }
-        near.count = count;
-        near.at = at;
+        var cm = 0u;
+        if d0 < 1e29 { cm = cm | (1u << i0); }
+        if d1 < 1e29 { cm = cm | (1u << i1); }
+        if d2 < 1e29 { cm = cm | (1u << i2); }
+        if d3 < 1e29 { cm = cm | (1u << i3); }
+        if d4 < 1e29 { cm = cm | (1u << i4); }
+        if d5 < 1e29 { cm = cm | (1u << i5); }
+        near.caster_mask = cm;
     }
     let all_boxes = position - shadows.box_reach.xyz;
-    if dot(all_boxes, all_boxes) < shadows.box_reach.w * shadows.box_reach.w {
-        var at = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
-        var count = 0u;
-        for (var k = 0u; k < min(shadows.box_count, NEAR_BOXES); k++) {
-            let near_box = near_box_at(k);
-            if near_box.z == owner {
-                continue;
+    if (tile_masks.y | tile_masks.z) != 0u && dot(all_boxes, all_boxes) < shadows.box_reach.w * shadows.box_reach.w {
+        var bd0 = 1e30; var bd1 = 1e30; var bd2 = 1e30; var bd3 = 1e30;
+        var bi0 = 0u; var bi1 = 0u; var bi2 = 0u; var bi3 = 0u;
+        for (var half = 0u; half < 2u; half++) {
+            var bmask = select(tile_masks.y, tile_masks.z, half == 1u);
+            let base_k = half * 32u;
+            while bmask != 0u {
+                let k = base_k + countTrailingZeros(bmask);
+                bmask = bmask & (bmask - 1u);
+                let near_box = near_box_at(k);
+                if near_box.z == owner {
+                    continue;
+                }
+                let box_idx = near_box.x;
+                let centre = boxes.boxes[min(box_idx, BOXES - 1u)].centre;
+                let reach = centre.w + BOX_REACH;
+                let off = position - centre.xyz;
+                let apart2 = dot(off, off);
+                if apart2 >= reach * reach
+                    || centre.y - centre.w - position.y > STOREY
+                    || dot(normal, centre.xyz - position) < -centre.w
+                {
+                    continue;
+                }
+                if room < VIS_ROOMS
+                    && (boxes.boxes[min(box_idx, BOXES - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u
+                {
+                    continue;
+                }
+                var w_d = bd0;
+                var w_k = 0u;
+                if bd1 > w_d { w_d = bd1; w_k = 1u; }
+                if bd2 > w_d { w_d = bd2; w_k = 2u; }
+                if bd3 > w_d { w_d = bd3; w_k = 3u; }
+                if apart2 < w_d {
+                    if w_k == 0u { bd0 = apart2; bi0 = k; }
+                    else if w_k == 1u { bd1 = apart2; bi1 = k; }
+                    else if w_k == 2u { bd2 = apart2; bi2 = k; }
+                    else { bd3 = apart2; bi3 = k; }
+                }
             }
-            let box_idx = near_box.x;
-            let centre = boxes.boxes[min(box_idx, BOXES - 1u)].centre;
-            let reach = centre.w + BOX_REACH;
-            let off = position - centre.xyz;
-            let apart2 = dot(off, off);
-            if apart2 >= reach * reach
-                || centre.y - centre.w - position.y > STOREY
-                || dot(normal, centre.xyz - position) < -centre.w
-            {
-                continue;
-            }
-            if room < VIS_ROOMS
-                && (boxes.boxes[min(box_idx, BOXES - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u
-            {
-                continue;
-            }
-            hold_nearest(&count, &at, &far, NEAR_BOX_SLOTS, k, apart2);
         }
-        near.boxes = count;
-        for (var k = 0u; k < NEAR_BOX_SLOTS; k++) {
-            near.box_at[k] = at[k];
-        }
+        var bcount = 0u;
+        var bpacked = 0u;
+        if bd0 < 1e29 { bpacked = bpacked | (bi0 << (bcount * 8u)); bcount = bcount + 1u; }
+        if bd1 < 1e29 { bpacked = bpacked | (bi1 << (bcount * 8u)); bcount = bcount + 1u; }
+        if bd2 < 1e29 { bpacked = bpacked | (bi2 << (bcount * 8u)); bcount = bcount + 1u; }
+        if bd3 < 1e29 { bpacked = bpacked | (bi3 << (bcount * 8u)); bcount = bcount + 1u; }
+        near.boxes = bcount;
+        near.box_packed = bpacked;
     }
     return near;
 }
@@ -354,6 +425,7 @@ fn capsule_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, s
     return smoothstep(0.0, 1.0, overlap) * covered * in_front;
 }
 
+@if(!RAY_QUERIES) {
 // A surface this much nearer the light than a tile's depth (in the tile's
 // depth range) is not shaded by it.
 const TILE_BIAS: f32 = 0.002;
@@ -467,16 +539,18 @@ fn kept_tile(near_box: vec4<u32>, b: GpuBox, lights: u32) -> u32 {
     }
     return NO_TILE;
 }
+}
 
 fn near_lights_mask(near: Near) -> u32 {
     var mask = 0u;
-    var casters = near.at;
-    for (var k = 0u; k < near_count(near); k++) {
-        mask |= shadows.casters[min(casters[k], CASTERS - 1u)].lights.x;
+    var cm = near.caster_mask;
+    while cm != 0u {
+        let ci = countTrailingZeros(cm);
+        cm = cm & (cm - 1u);
+        mask |= shadows.casters[min(ci, CASTERS - 1u)].lights.x;
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        mask |= near_box_at(placeables[k]).y;
+        mask |= near_box_at(near_box_slot(near, k)).y;
     }
     return mask;
 }
@@ -499,7 +573,7 @@ fn light_visibility_samples(index: u32, light: GpuLight, position: vec3<f32>, no
 @if(RAY_QUERIES) {
     walls = fight && shadows.rays != 0u;
 }
-    if !walls && near.count == 0u && near.boxes == 0u {
+    if !walls && near.caster_mask == 0u && near.boxes == 0u {
         return 1.0;
     }
     let to_light = fight_point(light, position) - position;
@@ -518,10 +592,13 @@ fn light_visibility_samples(index: u32, light: GpuLight, position: vec3<f32>, no
     if shadows.rays != 0u {
         return ray_visibility(position, normal, to_light / distance, select(distance, SUN_RAY_REACH, sun), select(source, SUN_RAY_SOURCE, sun), near, 1u << index, fight, ray_samples);
     }
-}
+    return 1.0;
+} @else {
     return cone_visibility(position, to_light / distance, distance, source, near, 1u << index, fight);
 }
+}
 
+@if(!RAY_QUERIES) {
 // How much of a source along `direction`, `distance` away and `source`
 // radians across its half, reaches `position` past the characters `near`
 // it. Only the characters with a bit of `lights` set in their
@@ -532,9 +609,11 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
     let sin_s = sin(source);
     let tan_s = sin_s / max(cos_s, 1e-6);
     var kept = 1.0;
-    var casters = near.at;
-    for (var k = 0u; k < near_count(near); k++) {
-        let caster = caster_at(casters[k]);
+    var cm = near.caster_mask;
+    while cm != 0u {
+        let ci = countTrailingZeros(cm);
+        cm = cm & (cm - 1u);
+        let caster = caster_at(ci);
         if lights != 0u && (caster.lights.x & lights) == 0u {
             continue;
         }
@@ -573,9 +652,8 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
             }
         }
     }
-    var placeables = near.box_at;
     for (var k = 0u; k < near_box_count(near); k++) {
-        let near_box = near_box_at(placeables[k]);
+        let near_box = near_box_at(near_box_slot(near, k));
         if lights != 0u && (near_box.y & lights) == 0u {
             continue;
         }
@@ -619,4 +697,5 @@ fn cone_visibility(position: vec3<f32>, direction: vec3<f32>, distance: f32, sou
         }
     }
     return kept;
+}
 }

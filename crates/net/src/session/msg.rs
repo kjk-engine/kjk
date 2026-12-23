@@ -210,6 +210,8 @@ pub struct Welcome {
     /// Whether the host's session uses Jedi Academy assets (`true`) or runs
     /// strictly JA-free on `AnimTable::stand_in()` (`false`).
     pub ja_assets: bool,
+    /// Operating system and processor architecture of the host machine.
+    pub host_target: wire::PeerTarget,
 }
 
 /// The level a client builds to join: a stage by its id, or the current
@@ -353,6 +355,8 @@ impl Message<'_> {
                 out.push(welcome.collision);
                 out.push(u8::from(welcome.allow_client_mods));
                 out.push(u8::from(welcome.ja_assets));
+                out.push(welcome.host_target.os);
+                out.push(welcome.host_target.arch);
             }
             Message::Level(LevelRequest::Stage(id)) => {
                 out.extend_from_slice(&[LEVEL, 0]);
@@ -514,6 +518,10 @@ impl Message<'_> {
                     0 => false,
                     1 => true,
                     _ => return Err(WireError::Invalid { what: "ja assets" }),
+                },
+                host_target: wire::PeerTarget {
+                    os: input.u8("host target os")?,
+                    arch: input.u8("host target arch")?,
                 },
             }),
             LEVEL => match input.u8("level kind")? {

@@ -22,7 +22,7 @@ use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::lights::{GpuLight, LIGHT_COMBAT};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{FireLights, SceneContent, SceneEntity, game_to_bevy};
+use kjk_game::scene::{FireLights, PrimaryScene, SceneEntity, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow};
 use kjk_game::viewer::LoadedScene;
 
@@ -114,18 +114,18 @@ impl Plugin for FiresPlugin {
 }
 
 fn changed(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     can: Res<CanDraw>,
 ) -> bool {
     can.is_changed()
-        || scene.is_some_and(|s| s.is_changed())
+        || primary.is_changed()
         || lighting.is_some_and(|l| l.is_changed())
 }
 
 /// Takes up the drawn area's fires, or lets the last area's go.
 fn follow(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     can: Res<CanDraw>,
     mut now: ResMut<FiresNow>,
@@ -133,7 +133,7 @@ fn follow(
     mut lights: ResMut<FireLights>,
 ) {
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let scene = scene.as_deref().map(|scene| &scene.0);
+    let scene = primary.get();
     let fires = scene
         .filter(|_| enhanced && can.0)
         .and_then(|scene| scene.builds.shared::<AreaFires>());

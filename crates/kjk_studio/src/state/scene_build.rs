@@ -1024,8 +1024,9 @@ pub(crate) fn redraw(
     mut commands: Commands,
     mut state: ResMut<EditorState>,
     time: Option<Res<Time>>,
-    shown: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
 ) {
+    let shown = primary.get();
     if let Some(time) = time {
         state.timings.frame(time.delta_secs() * 1000.0);
     }
@@ -1122,9 +1123,9 @@ pub(crate) fn redraw(
         && state.released.is_none()
         && state.quiet >= SETTLE_FRAMES
         && !state.dragging
-        && let Some(shown) = shown.as_ref()
-        && shown.0.name == state.editor.project.module
-        && !shown.0.models.is_empty()
+        && let Some(shown) = shown
+        && shown.name == state.editor.project.module
+        && !shown.models.is_empty()
         && state.draw_failed.is_none()
         && state.built == state.editor.changes()
         && state.drawn_exact
@@ -1136,7 +1137,7 @@ pub(crate) fn redraw(
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
-        match start_bake(&state, &shown.0, label) {
+        match start_bake(&state, shown, label) {
             Ok(job) => state.bake_job = Some(job),
             Err(why) => {
                 state.bake_from = None;
@@ -1232,7 +1233,7 @@ pub(crate) fn redraw(
                         bevy::log::info!(
                             "the new bake is shown by spawning the scene again: {why}"
                         );
-                        world.insert_resource(SceneContent(scene));
+                        set_primary_scene_world(world, scene);
                     }
                 });
             }
@@ -1260,7 +1261,7 @@ pub(crate) fn redraw(
                     game: Some(state.setup.game),
                     ..Default::default()
                 };
-                commands.insert_resource(SceneContent(Box::new(empty)));
+                set_primary_scene_commands(&mut commands, Box::new(empty));
                 state.released = Some(0);
                 return;
             }
@@ -1278,7 +1279,7 @@ pub(crate) fn redraw(
             state.reload_asked = false;
             state.flora_asked = false;
             state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
-            commands.insert_resource(SceneContent(Box::new(scene)));
+            set_primary_scene_commands(&mut commands, Box::new(scene));
         }
         Err(why) => {
             state.reload_asked = false;
@@ -1461,7 +1462,7 @@ fn shape_numbers(rock: &kjk_game::surface_walls::Rock) -> [f32; 6] {
 /// changed wear map asks a redo of the materials.
 pub(crate) fn apply_area_change(
     mut state: ResMut<EditorState>,
-    scene: Option<ResMut<SceneContent>>,
+    scenes: Option<ResMut<ActiveScenes>>,
     mut redos: ResMut<kjk_game::redo::Redos>,
 ) {
     use kjk_game::area_data::System;
@@ -1470,11 +1471,13 @@ pub(crate) fn apply_area_change(
         return;
     }
     let changed = state.area_change.take().expect("checked above");
-    let (Some(data), Some(mut scene)) = (state.area_data.clone(), scene) else {
+    let (Some(data), Some(mut scenes)) = (state.area_data.clone(), scenes) else {
         return;
     };
     // Not a change of the scene: what spawns it again is a redo.
-    let loaded = &mut scene.bypass_change_detection().0;
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
+        return;
+    };
     if changed.has(System::ModelFiles) {
         // Files named as wear maps (`apply_reload`). When one belongs to no
         // light picture of the area it is another texture, which only a draw
@@ -1539,15 +1542,15 @@ pub(crate) fn apply_area_change(
 /// Problems panel, and says it once when the bake stops fitting.
 pub(crate) fn watch_bake_sky(
     mut state: ResMut<EditorState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     sky: Res<kjk_game::sky_now::SkyNow>,
     swapped: Res<kjk_game::light_probes::ProbesSwapped>,
 ) {
-    let Some(scene) = scene else { return };
-    if !(scene.is_changed() || sky.is_changed() || swapped.is_changed()) {
+    let Some(scene) = primary.get() else { return };
+    if !(primary.is_changed() || sky.is_changed() || swapped.is_changed()) {
         return;
     }
-    let misfit = scene.0.sky.misfit();
+    let misfit = scene.sky.misfit();
     if state.bake_misfit == misfit {
         return;
     }
@@ -1649,16 +1652,16 @@ pub(crate) fn forward_redos(
 /// shaped by a redo count as baked, so the redo's own spawn asks nothing.
 pub(crate) fn shape_stale_walls(
     mut state: ResMut<EditorState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut redos: ResMut<kjk_game::redo::Redos>,
 ) {
     if !cfg!(feature = "disk-shaders") {
         return;
     }
-    let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
+    let Some(scene) = primary.get().filter(|_| primary.is_changed()) else {
         return;
     };
-    let unbaked = (scene.0.walls.as_ref())
+    let unbaked = (scene.walls.as_ref())
         .and_then(|walls| walls.shapes.as_ref())
         .is_some_and(|shapes| !shapes.baked());
     if unbaked {
@@ -1686,7 +1689,7 @@ pub(crate) struct FloraTask {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_flora(
     mut state: ResMut<EditorState>,
-    scene: Option<ResMut<SceneContent>>,
+    scenes: Option<ResMut<ActiveScenes>>,
     mut redraw: ResMut<kjk_game::grass_load::FloraRedraw>,
     mut view: ResMut<kjk_game::grass_load::FloraView>,
     mut ground_view: ResMut<kjk_game::ground::GroundView>,
@@ -1697,7 +1700,10 @@ pub(crate) fn apply_flora(
     view.set_if_neq(state.flora_view);
     ground_view.set_if_neq(state.ground_view);
     hanging_view.set_if_neq(state.hanging_view);
-    let Some(mut scene) = scene else {
+    let Some(mut scenes) = scenes else {
+        return;
+    };
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
         return;
     };
     if state.flora_asked {
@@ -1706,7 +1712,7 @@ pub(crate) fn apply_flora(
             // The job copies the textures it needs, and the plants are
             // placed on a thread of the compute pool.
             let started = std::time::Instant::now();
-            match kjk_game::viewer::FloraJob::new(&scene.0, data.clone()) {
+            match kjk_game::viewer::FloraJob::new(loaded, data.clone()) {
                 Ok(job) => {
                     *running = Some(FloraTask {
                         data,
@@ -1740,7 +1746,6 @@ pub(crate) fn apply_flora(
     };
     let FloraTask { data, started, .. } = running.take().expect("checked above");
     let swap = std::time::Instant::now();
-    let loaded = &mut scene.bypass_change_detection().0;
     // The ground's mask reads where the plants stand, so it is made again
     // for the new ones.
     if data.has_ground() {
@@ -1761,11 +1766,11 @@ pub(crate) fn apply_flora(
 
 pub(crate) fn follow(
     state: Res<EditorState>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut roots: Query<(&SceneModel, &mut Transform)>,
     mut last: Local<Option<(u64, u64)>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let key = (state.editor.changes(), state.redraws as u64);
     if *last == Some(key) {
         return;
@@ -1800,7 +1805,7 @@ pub(crate) fn follow(
             _ => None,
         };
         for &model in models {
-            let Some(placed) = scene.0.models.get(model) else {
+            let Some(placed) = scene.models.get(model) else {
                 continue;
             };
             if placed.hook.is_some() {

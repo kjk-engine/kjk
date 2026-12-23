@@ -653,6 +653,8 @@ pub struct ViewModRuntime {
     mounted_digest: Option<[u8; 32]>,
     /// Whether client-only mods are permitted in the active session (host/solo policy).
     allow_client_mods: bool,
+    /// Number of times `reset_session()` was invoked (observability for probes/tests).
+    session_resets: u64,
 }
 
 impl Default for ViewModRuntime {
@@ -668,6 +670,7 @@ impl Default for ViewModRuntime {
             last_mode_active: BTreeSet::new(),
             mounted_digest: None,
             allow_client_mods: true,
+            session_resets: 0,
         }
     }
 }
@@ -706,6 +709,34 @@ impl ViewModRuntime {
             .map(|g| &mut g.audio_cache)
     }
 
+    /// Mounts a pre-instantiated [`wasm_host::ViewGuest`] directly (used by
+    /// integration tests covering circuit-breaker lifecycle across scene swaps).
+    #[cfg(feature = "wasm-mods")]
+    pub fn mount_guest(&mut self, mod_id: impl Into<String>, guest: wasm_host::ViewGuest) {
+        let mod_id = mod_id.into();
+        let audio_tag = mod_audio_tag(&mod_id);
+        let audio_cache = ModAudioCache::new(mod_id.clone(), std::path::PathBuf::new());
+        self.guests.push(MountedViewMod {
+            audio_tag,
+            mod_id,
+            guest,
+            audio_cache,
+            reported_bus_rejects: BTreeSet::new(),
+        });
+    }
+
+    /// Returns whether `mod_id` is currently disabled by its per-session or
+    /// per-scene-swap circuit breaker.
+    #[cfg(feature = "wasm-mods")]
+    pub fn is_mod_disabled(&self, mod_id: &str) -> bool {
+        self.guests
+            .iter()
+            .find(|g| g.mod_id == mod_id)
+            .is_some_and(|g| {
+                g.guest.is_disabled_for_session() || g.guest.is_disabled_until_scene_swap()
+            })
+    }
+
     /// Unmounts all active `[view_wasm]` guests and clears session state.
     pub fn unmount(&mut self) {
         #[cfg(feature = "wasm-mods")]
@@ -721,6 +752,7 @@ impl ViewModRuntime {
     /// Resets every mounted guest and its clip cache for a fresh session
     /// without recompiling unchanged WASM modules.
     pub fn reset_session(&mut self) {
+        self.session_resets = self.session_resets.wrapping_add(1);
         #[cfg(feature = "wasm-mods")]
         {
             self.last_scene_generation = 0;
@@ -732,6 +764,11 @@ impl ViewModRuntime {
                 mounted.reported_bus_rejects.clear();
             }
         }
+    }
+
+    /// Number of true session resets processed by this runtime.
+    pub fn session_resets(&self) -> u64 {
+        self.session_resets
     }
 
     /// Applies the session's `allow_client_mods` policy for `profile`.

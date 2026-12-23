@@ -64,7 +64,9 @@ use fmt_odyssey::dxt;
 use serde::{Deserialize, Serialize};
 
 use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL};
-use crate::scene::{SceneContent, SceneModel};
+use crate::scene::{
+    ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
+};
 use crate::sky_now::{Reader, SkyNow, Sun};
 use crate::viewer::{Placed, RoomView};
 
@@ -1851,10 +1853,10 @@ fn own_armed_meshes(
     meshes: Query<(Entity, Option<&MeshTag>), With<Unowned>>,
     parents: Query<&ChildOf>,
     models: Query<&SceneModel>,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scenes) = scenes else { return };
     for (mesh, tag) in &meshes {
         let mut at = mesh;
         let mut owner = None;
@@ -1862,7 +1864,8 @@ fn own_armed_meshes(
             let Ok(parent) = parents.get(at) else { break };
             at = parent.parent();
             if let Ok(model) = models.get(at)
-                && let Some(placed) = scene.0.models.get(model.index)
+                && let Some(scene) = scenes.scene_of(model.cell)
+                && let Some(placed) = scene.models.get(model.index)
             {
                 owner = Some(placed.hook.map_or(model.index, |(body, _)| body));
                 break;
@@ -1913,21 +1916,24 @@ pub fn fallback_suns(lights: &[GpuLight]) -> FallbackSuns {
 }
 
 /// Works `entry` out again for a model or a room's mesh at `origin`, read
-/// from the probes at `sample` in room `room`. Whether the shader's list
+/// from the probes at `sample` in room `room`. `game_origin` and
+/// `game_sample` are the same places in the module's own space, which a
+/// moved render origin does not change. Whether the shader's list
 /// changed.
 fn work_entry(
     entry: &mut Entry,
     loaded: &crate::viewer::LoadedScene,
     lamps: &[GpuLight],
     (origin, sample): (Vec3, Vec3),
+    (game_origin, game_sample): (Vec3, Vec3),
     room: Option<usize>,
     is_static: bool,
 ) -> bool {
     let mut changed = false;
     entry.worked = true;
-    entry.at = origin;
+    entry.at = game_origin;
     entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |r| r as u32);
-    match loaded.probes.light_at(&loaded.rooms, room, to_game(sample)) {
+    match loaded.probes.light_at(&loaded.rooms, room, game_sample) {
         Ok(probed) => {
             if entry.hybrid != probed.hybrid {
                 entry.hybrid = probed.hybrid;
@@ -1997,8 +2003,9 @@ type RoomObjects<'w, 's> = Query<
 
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
-    placed: Query<(&SceneModel, &GlobalTransform)>,
-    scene: Option<Res<SceneContent>>,
+    placed: Query<(&SceneModel, &GlobalTransform), Without<DormantCell>>,
+    primary: PrimaryScene,
+    render_origin: Option<Res<RenderOrigin>>,
     (culling, scene_lights, area): (
         Res<crate::scene::Culling>,
         Res<crate::scene::SceneLights>,
@@ -2007,6 +2014,7 @@ fn light_objects(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut state: Local<ProbeState>,
+    mut last_rev: Local<u64>,
     mut last_sun: Local<Option<[Vec4; 5]>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<DumpFacts>,
@@ -2017,11 +2025,13 @@ fn light_objects(
         Res<SkyNow>,
     ),
 ) {
-    let Some(scene) = scene else { return };
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
+    let primary_cell = primary.cell();
+    let rev = primary.rev();
     // A new scene's models take their numbers afresh: the old list goes.
     let mut changed = false;
-    if scene.is_changed() || swapped.is_changed() {
+    if *last_rev != rev || swapped.is_changed() {
+        *last_rev = rev;
         changed = state.shown;
         *state = ProbeState::new(&loaded.models, &loaded.rooms);
     }
@@ -2057,7 +2067,15 @@ fn light_objects(
         for entry in &mut state.entries {
             entry.seen = false;
         }
+        let origin_ref = render_origin.as_deref();
+        let to_game_pt = |p: Vec3| match origin_ref {
+            Some(o) => to_game_world(p, Some(o)),
+            None => to_game(p),
+        };
         for (model, at) in &placed {
+            if Some(model.cell) != primary_cell {
+                continue;
+            }
             let index = model.index;
             let Some(model_placed) = loaded.models.get(index) else {
                 continue;
@@ -2075,7 +2093,8 @@ fn light_objects(
             let entry = &mut state.entries[index];
             entry.seen = true;
             let origin = at.translation();
-            if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+            let game_origin = to_game_pt(origin);
+            if entry.worked && !lamps_changed && game_origin.distance(entry.at) <= MOVED {
                 continue;
             }
             let height = state
@@ -2083,9 +2102,17 @@ fn light_objects(
                 .get(index)
                 .copied()
                 .unwrap_or(SAMPLE_HEIGHT);
-            let room = culling.fight.room_of(&loaded.rooms, to_game(origin));
-            let at = (origin, origin + Vec3::Y * height);
-            changed |= work_entry(entry, loaded, &state.lamps, at, room, model_placed.is_static);
+            let room = culling.fight.room_of(&loaded.rooms, game_origin);
+            let sample = origin + Vec3::Y * height;
+            changed |= work_entry(
+                entry,
+                loaded,
+                &state.lamps,
+                (origin, sample),
+                (game_origin, to_game_pt(sample)),
+                room,
+                model_placed.is_static,
+            );
         }
         // Under a bake, the rooms' meshes lit as objects, each read at its
         // own middle. A mesh past the models' numbers keeps the flat light.
@@ -2114,11 +2141,20 @@ fn light_objects(
                 let entry = &mut state.entries[index];
                 entry.seen = true;
                 let origin = at.transform_point(object.centre);
-                if entry.worked && !lamps_changed && origin.distance(entry.at) <= MOVED {
+                let game_at = to_game_pt(origin);
+                if entry.worked && !lamps_changed && game_at.distance(entry.at) <= MOVED {
                     continue;
                 }
                 let room = Some(object.room).filter(|room| *room < loaded.rooms.len());
-                changed |= work_entry(entry, loaded, &state.lamps, (origin, origin), room, true);
+                changed |= work_entry(
+                    entry,
+                    loaded,
+                    &state.lamps,
+                    (origin, origin),
+                    (game_at, game_at),
+                    room,
+                    true,
+                );
             }
         }
         let ease = 1.0 - (-time.delta_secs() * 4.0 / EASE_SECONDS).exp();

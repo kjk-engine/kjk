@@ -31,7 +31,7 @@ use kjk_game::ground::{GROUND_PARAMS, GroundCanvasFrame};
 use kjk_game::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::sand_relief::{SAND_MAPS, SAND_RIPPLES, SAND_SUNS};
-use kjk_game::scene::{SceneContent, SceneLights};
+use kjk_game::scene::{PrimaryScene, SceneLights, has_primary_scene};
 use kjk_game::sky_now::{Reader, SkyNow};
 
 /// The material group the ground's own bindings sit in, the last of a map's
@@ -59,7 +59,7 @@ impl Plugin for SandMapsPlugin {
             .add_plugins(ExtractResourcePlugin::<SandSuns>::default())
             .add_systems(
                 PostUpdate,
-                find_suns.run_if(resource_exists::<SceneContent>),
+                find_suns.run_if(has_primary_scene),
             )
             .add_systems(Last, need_depth.in_set(DeclarePrepassNeeds));
         crate::shaders::SAND_MAPS.load(app);
@@ -80,23 +80,24 @@ impl Plugin for SandMapsPlugin {
 /// The suns as the shader's probe list has them, and the map of their shadows,
 /// which takes its memory only while one of them is low.
 fn find_suns(
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     sky: Res<SkyNow>,
     lights: Option<Res<SceneLights>>,
     mut suns: ResMut<SandSuns>,
     mut images: ResMut<Assets<Image>>,
     mut held: Local<Option<u32>>,
 ) {
+    let Some(scene) = primary.get() else { return };
     let lamps = lights.as_ref().map_or(&[][..], |lights| &lights.all[..]);
     let now = sky.suns_or(Reader::Sand, lamps);
     suns.set_if_neq(SandSuns(now.packed().map(|(way, _)| way)));
-    let side = scene.0.ground.as_ref().and_then(|g| {
+    let side = scene.ground.as_ref().and_then(|g| {
         let low = g.ground.sand_low_sun();
         let suns = suns.0.iter().any(|sun| sun.w > 0.5 && sun.y < low);
         let sand = g.ground.sand.as_ref()?;
         suns.then_some(sand.field.width)
     });
-    if scene.is_changed() || *held != side {
+    if primary.is_changed() || *held != side {
         *held = side;
         let _ = images.insert(&SAND_SUNS, kjk_game::sand_relief::map(&SAND_SUNS, side));
     }
@@ -106,12 +107,11 @@ fn find_suns(
 /// (`odyssey.wesl`), so that prepass has to be drawn.
 fn need_depth(
     lighting: Option<Res<LightingMode>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut needs: ResMut<PrepassNeeds>,
 ) {
-    let sand = scene.is_some_and(|scene| {
+    let sand = primary.get().is_some_and(|scene| {
         scene
-            .0
             .ground
             .as_ref()
             .is_some_and(|g| g.ground.sand.is_some())

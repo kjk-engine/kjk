@@ -590,18 +590,19 @@ pub fn shaped_trunk(
 }
 
 fn update_bark(
-    scene: Res<crate::scene::SceneContent>,
+    primary: crate::scene::PrimaryScene,
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut uploaded: Local<crate::ground::Uploaded<Surfaces>>,
     uploads: Option<Res<crate::redo::AreaUploads>>,
 ) {
-    let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
+    let Some(scene) = primary.get() else { return };
+    let again = primary.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
     if !(again || view.is_changed()) {
         return;
     }
-    let bark: Option<&Arc<AreaBark>> = scene.0.walls.as_ref().and_then(|w| w.bark.as_ref());
+    let bark: Option<&Arc<AreaBark>> = scene.walls.as_ref().and_then(|w| w.bark.as_ref());
     if again && uploaded.renew(bark.map(|b| &b.walls.surfaces)) {
         let colour = bark.map_or_else(crate::ground::empty_surfaces, |b| {
             b.walls.surfaces.image(&b.walls.surfaces.colour)
@@ -638,7 +639,7 @@ impl Plugin for SurfaceBarkPlugin {
             );
         app.add_systems(
             Update,
-            update_bark.run_if(resource_exists::<crate::scene::SceneContent>),
+            update_bark.run_if(crate::scene::has_primary_scene),
         );
     }
 }

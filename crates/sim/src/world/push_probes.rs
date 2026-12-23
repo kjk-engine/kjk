@@ -13,6 +13,7 @@
 //! - the same, with a guest's player (co-op) standing in the way and the
 //!   host out of it.
 
+use crate::math::DetFloat as _;
 use script_ncs::vm::ObjectId;
 
 use super::{Fighting, Id, Player};
@@ -251,11 +252,11 @@ impl Run {
             );
             let now = self.at(self.standing).unwrap_or(from);
             let foe = self.at(self.foe).unwrap_or(now);
-            watched.moved = watched.moved.max(metres(from, now));
+            watched.moved = watched.moved.fmax(metres(from, now));
             for id in self.companions {
                 let at = self.at(id).unwrap_or(foe);
-                watched.nearest = watched.nearest.min(metres(at, now));
-                watched.fought = watched.fought.min(metres(at, foe));
+                watched.nearest = watched.nearest.fmin(metres(at, now));
+                watched.fought = watched.fought.fmin(metres(at, foe));
             }
         }
         watched

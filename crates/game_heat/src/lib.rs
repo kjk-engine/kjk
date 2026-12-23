@@ -16,7 +16,7 @@ use kjk_game::area_builds::AreaBuilder;
 use kjk_game::area_wind::AreaWind;
 use kjk_game::look_file::{Look, number};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, animation_seconds, game_to_bevy};
 use kjk_game::viewer::LoadedScene;
 
 mod map;
@@ -160,7 +160,7 @@ impl Plugin for HeatPlugin {
 /// `KJK_HEAT` is a multiple of the strength, or `off`, and `KJK_HEAT_DEBUG=1`
 /// shows how much heat each place of the picture is seen through.
 fn follow(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
@@ -176,14 +176,14 @@ fn follow(
     let wanted = lighting.is_some_and(|mode| mode.enhanced())
         && kjk_game::visual_settings::active(visual.as_deref()).heat_haze
         && more > 0.0;
-    let next = scene.filter(|_| wanted).and_then(|scene| {
-        let look = scene.0.look.as_ref()?;
+    let next = primary.get().filter(|_| wanted).and_then(|scene| {
+        let look = scene.look.as_ref()?;
         look.heat()?;
-        let heat = scene.0.builds.shared::<AreaHeat>().or_else(|| {
+        let heat = scene.builds.shared::<AreaHeat>().or_else(|| {
             // kjk Studio gave the drawn area its first `[heat]` table.
-            if (made.as_ref()).is_none_or(|(area, _)| *area != scene.0.name) {
-                let heat = build(&scene.0, vfs::Game::Kotor1).and_then(|heat| heat.downcast().ok());
-                *made = Some((scene.0.name.clone(), heat));
+            if (made.as_ref()).is_none_or(|(area, _)| *area != scene.name) {
+                let heat = build(scene, vfs::Game::Kotor1).and_then(|heat| heat.downcast().ok());
+                *made = Some((scene.name.clone(), heat));
             }
             made.as_ref()?.1.clone()
         })?;

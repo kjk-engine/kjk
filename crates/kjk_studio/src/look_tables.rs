@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use kjk_game::look_file::{Look, number};
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::ActiveScenes;
 use kjk_game::temporal::Temporal;
 use toml_edit::{DocumentMut, Item, Table};
 
@@ -275,15 +275,17 @@ fn revert(state: &mut EditorState) {
 /// Hands the draft's look to the drawn scene.
 pub(crate) fn show_draft(
     mut state: ResMut<EditorState>,
-    scene: Option<ResMut<SceneContent>>,
+    scenes: Option<ResMut<ActiveScenes>>,
     temporal: Option<Res<Temporal>>,
 ) {
     let state = state.bypass_change_detection();
-    let (Some(mut scene), Some(draft)) = (scene, state.look_draft.as_mut()) else {
+    let (Some(mut scenes), Some(draft)) = (scenes, state.look_draft.as_mut()) else {
         return;
     };
     draft.drawable = temporal.is_none_or(|temporal| temporal.used.msaa() == Msaa::Off);
-    let loaded = &mut scene.bypass_change_detection().0;
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
+        return;
+    };
     if draft.fresh && draft.module.eq_ignore_ascii_case(loaded.area_data.area()) {
         draft.fresh = false;
         let look = Arc::new(Look::of(draft.document.as_table().clone()));

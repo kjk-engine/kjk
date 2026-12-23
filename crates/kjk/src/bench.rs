@@ -337,6 +337,13 @@ pub const SCENES: &[Scene] = &[
         setup: "wait 4s; camera 108 95 18 90 -50 60",
         held_out: true,
     },
+    Scene {
+        name: "peragus_shields",
+        why: "TSL 102per --walk, held out: fixed quiet camera facing the Peragus force fields (isolates fixed GPU/RT cost from crowd scaling)",
+        args: &["play", "--stage", "102per", "--walk"],
+        setup: "wait 3s; camera -33.6 48.1 2.0 0 10 90",
+        held_out: true,
+    },
 ];
 
 /// The settings a preset puts over the defaults (`settings.rs` keys).
@@ -554,11 +561,43 @@ fn preset(name: &str) -> Option<Value> {
             "display.contact_shadows": "true",
             "display.pbr": "true",
         }),
+        // Steam Deck 1280x800 profiles: in-game Ultra (`rt_direct=auto`) and
+        // true max (`rt_direct=all`), with every visual option pinned explicitly.
+        "deck-ultra" => deck_preset("fsr_native", "auto"),
+        "deck-max" => deck_preset("fsr_native", "all"),
+        "deck-max-taa" => deck_preset("taa", "all"),
         _ => return None,
     };
     let mut all = common.as_object().cloned().unwrap_or_else(serde_json::Map::new);
     all.extend(extra.as_object().cloned().unwrap_or_else(serde_json::Map::new));
     Some(Value::Object(all))
+}
+
+fn deck_preset(msaa: &str, rt_direct: &str) -> Value {
+    json!({
+        "display.size": "1280x800",
+        "display.msaa": msaa,
+        "display.lighting": "enhanced",
+        "display.bloom": "1.00",
+        "display.pbr": "true",
+        "display.shadows": "ultra",
+        "display.contact_shadows": "true",
+        "display.ambient_occlusion": "high",
+        "display.rt_direct": rt_direct,
+        "display.rt_gi": "true",
+        "display.rt_reflections": "true",
+        "display.water": "enhanced",
+        "display.ssr": "full",
+        "display.volumetrics": "high",
+        "display.soft_particles": "true",
+        "display.effects": "high",
+        "display.cloth": "high",
+        "display.grass": "true",
+        "display.anisotropy": "16",
+        "display.frame_gen": "off",
+        "display.low_latency": "off",
+        "display.sharpening": "0.35",
+    })
 }
 
 /// What one scene measured.

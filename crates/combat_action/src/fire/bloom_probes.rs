@@ -168,7 +168,7 @@ fn stays_inside() -> Result<String, String> {
     let farthest = points
         .iter()
         .map(|[x, y]| (x * x + y * y).sqrt())
-        .fold(0.0f32, f32::max);
+        .fold(0.0f32, sim_core::math::fmax);
     let mean = points
         .iter()
         .fold([0.0f32; 2], |sum, [x, y]| [sum[0] + x, sum[1] + y])

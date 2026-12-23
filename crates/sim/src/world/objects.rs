@@ -45,6 +45,7 @@
 //! routine as every other opening. Only a death effect raises a door's
 //! `OnDeath`.
 
+use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 
 use super::{
@@ -118,8 +119,8 @@ fn aims_at(ps: &crate::motion::MotionState, facts: &ObjectData) -> bool {
             continue;
         }
         let (a, b) = ((min[axis] - from) / way, (max[axis] - from) / way);
-        enter = enter.max(a.min(b));
-        leave = leave.min(a.max(b));
+        enter = enter.fmax(a.fmin(b));
+        leave = leave.fmin(a.fmax(b));
     }
     enter <= leave
 }

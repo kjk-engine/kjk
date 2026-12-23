@@ -34,7 +34,7 @@ use kjk_game::lights::{AreaLight, Lighting};
 use kjk_game::live_env;
 use kjk_game::look_file::Look;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
-use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, animation_seconds, game_to_bevy};
 use kjk_game::sky_file::traffic::{Kind, Lane, Path, Streak, Traffic};
 use kjk_game::sky_file::{Sky, ship_model};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
@@ -344,13 +344,13 @@ impl Drawn {
 /// Whether there is traffic to draw, or was a frame ago.
 fn any_traffic(
     now: Res<SkyNow>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     drawn: Query<(), AnyShips>,
 ) -> bool {
     !drawn.is_empty()
         || (now.file()).is_some_and(|sky| !sky.traffic.lanes.is_empty())
-        || scene.is_some_and(|scene| {
-            Look::area(scene.0.look.as_deref()).is_some_and(|look| !look.traffic.is_empty())
+        || primary.get().is_some_and(|scene| {
+            Look::area(scene.look.as_deref()).is_some_and(|look| !look.traffic.is_empty())
         })
 }
 
@@ -434,7 +434,7 @@ struct Built {
 #[allow(clippy::too_many_arguments)]
 fn build(
     now: Res<SkyNow>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     old: Query<Entity, AnyShips>,
     mut built: Local<Built>,
@@ -447,12 +447,12 @@ fn build(
     (mut buffers, mut shapes): (ResMut<Assets<ShaderBuffer>>, ResMut<Shapes>),
     mut commands: Commands,
 ) {
-    let Some(scene) = scene else { return };
-    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let Some(scene) = primary.get() else { return };
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.look.as_deref());
     let wanted: Vec<_> = (drawn.ships())
         .map(|(.., kind)| (kind.model.clone(), kind.streak.clone()))
         .collect();
-    if !scene.is_changed() && built.kinds == wanted && built.area == scene.0.name {
+    if !primary.is_changed() && built.kinds == wanted && built.area == scene.name {
         return;
     }
     for ship in &old {
@@ -462,7 +462,7 @@ fn build(
     let mut glowing: Vec<(&Streak, Handle<OdysseyMaterial>)> = Vec::new();
     for (ship, (model, streak)) in wanted.iter().enumerate() {
         if let Some(model) = model
-            && let Err(why) = add_room_model(&scene.0, model, ship as u32, &mut made)
+            && let Err(why) = add_room_model(scene, model, ship as u32, &mut made)
         {
             warn!("sky: {why}, so that ship is not drawn");
         }
@@ -480,7 +480,7 @@ fn build(
         let material = match known {
             Some((_, material)) => material.clone(),
             None => {
-                let ambient = scene.0.area_light().ambient;
+                let ambient = scene.area_light().ambient;
                 let material = glows.add(streak_material(streak, picture, ambient));
                 glowing.push((streak, material.clone()));
                 material
@@ -515,7 +515,7 @@ fn build(
         ]));
         commands.insert_resource(Places(places.clone()));
         for (texture, corners) in made {
-            let Some(stored) = scene.0.textures.get(&texture) else {
+            let Some(stored) = scene.textures.get(&texture) else {
                 warn!("sky: the ships' texture {texture} is not loaded, so they are not drawn");
                 continue;
             };
@@ -529,7 +529,7 @@ fn build(
                 Mesh3d(meshes.add(corners.mesh())),
                 MeshMaterial3d(materials.add(ShipMaterial {
                     light: Light::default(),
-                    colour: scene.0.images.image(&texture, stored, &mut images),
+                    colour: scene.images.image(&texture, stored, &mut images),
                     ships: places.clone(),
                     sky: SKY_TABLE,
                 })),
@@ -541,7 +541,7 @@ fn build(
             ));
         }
     }
-    built.area.clone_from(&scene.0.name);
+    built.area.clone_from(&scene.name);
     built.kinds = wanted;
 }
 
@@ -687,7 +687,7 @@ fn card(at: Vec3, way: Vec3, eye: Vec3, size: Vec2) -> Transform {
 #[allow(clippy::too_many_arguments)]
 fn fly(
     now: Res<SkyNow>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
     eyes: Query<&GlobalTransform, SceneCamera>,
@@ -699,7 +699,7 @@ fn fly(
     mut materials: ResMut<Assets<ShipMaterial>>,
     mut last: Local<Vec<(ShipNow, i64)>>,
 ) {
-    let (Some(scene), Some(eye)) = (scene, eyes.iter().next()) else {
+    let (Some(scene), Some(eye)) = (primary.get(), eyes.iter().next()) else {
         return;
     };
     if fleets.is_empty() && glows.is_empty() {
@@ -707,7 +707,7 @@ fn fly(
         return;
     }
     let eye = eye.translation();
-    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.look.as_deref());
     let suns = now.suns(Reader::Ships);
     let night = drawn.sky.is_some() && suns.iter().all(|sun| sun.way.y <= 0.0);
     let seconds = f64::from(animation_seconds(&time, &held));
@@ -742,7 +742,7 @@ fn fly(
         };
         // 1 for a mod's own model, and 2 when it has a lighter version.
         let own = (kind.model.as_ref())
-            .and_then(|model| scene.0.area_data.ships().get(model))
+            .and_then(|model| scene.area_data.ships().get(model))
             .map_or(0.0, |own| if own.far.is_empty() { 1.0 } else { 2.0 });
         let turn = Vec4::from(turn);
         let was = last.get(ships.len()).filter(|(_, was)| *was == round);

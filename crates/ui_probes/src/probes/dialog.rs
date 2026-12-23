@@ -107,6 +107,7 @@ pub(super) fn all() -> Vec<Check> {
             (glyphs(&WORD[..2]), glyphs(&WORD[2..])),
             (glyphs(&WORD[1..3]), glyphs(&WORD[3..])),
         ],
+        computers: Vec::new(),
         accept: glyphs(&WORD[..1]),
         end: glyphs(&WORD[1..2]),
         waiting: None,

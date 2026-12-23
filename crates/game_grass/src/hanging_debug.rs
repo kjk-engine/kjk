@@ -28,7 +28,7 @@ use kjk_game::hanging::{
     M_WATER,
 };
 use kjk_game::lights::{AreaLight, Lighting};
-use kjk_game::scene::{self, SceneContent, SceneRoot};
+use kjk_game::scene::{self, PrimaryScene};
 use kjk_game::surface::Surface;
 
 #[derive(Component)]
@@ -66,15 +66,14 @@ pub(crate) fn initial_view() -> HangingView {
         .unwrap_or(HangingView::Off)
 }
 
-/// Keeps the measure overlay and hold marker pins in sync with `SceneContent`
+/// Keeps the measure overlay and hold marker pins in sync with `PrimaryScene`
 /// and `HangingView`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_debug(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     view: Res<HangingView>,
     time: Res<Time<Real>>,
-    roots: Query<Entity, With<SceneRoot>>,
     old_measure: Query<Entity, With<HangingDebugMesh>>,
     old_holds: Query<Entity, With<HangingHoldsMesh>>,
     mut vis: Query<&mut Visibility, DebugMeshes>,
@@ -82,7 +81,7 @@ pub(crate) fn sync_debug(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut cache: Local<DebugCache>,
 ) {
-    let Some(scene) = scene else {
+    let Some(loaded) = primary.get() else {
         if !cache.rooms.is_empty() || !cache.hold_entities.is_empty() {
             for e in &old_measure {
                 commands.entity(e).try_despawn();
@@ -95,7 +94,7 @@ pub(crate) fn sync_debug(
         return;
     };
 
-    if scene.is_changed() {
+    if primary.is_changed() {
         for e in &old_measure {
             commands.entity(e).try_despawn();
         }
@@ -114,7 +113,7 @@ pub(crate) fn sync_debug(
         let now = time.elapsed_secs();
         if now - cache.last_stat_secs >= 0.5 {
             cache.last_stat_secs = now;
-            if let Some(path) = bake_file_path(&scene.0)
+            if let Some(path) = bake_file_path(loaded)
                 && let Ok(meta) = std::fs::metadata(&path)
                 && let Ok(mtime) = meta.modified()
                 && cache.holds_mtime != Some(mtime)
@@ -137,10 +136,9 @@ pub(crate) fn sync_debug(
         HangingView::Measure(measure) => {
             set_visible(&mut vis, cache.hold_entities.iter().copied(), false);
             if cache.field.is_none() {
-                let Ok(root) = roots.single() else {
+                let Some(root) = primary.root() else {
                     return;
                 };
-                let loaded = &scene.0;
                 let Some(field_path) = loaded.area_data.hanging_field_file() else {
                     bevy::log::warn!(
                         "hanging debug: hanging view `{}` asked, but area {} has no flora/{}.hanging.field.bin",
@@ -210,13 +208,12 @@ pub(crate) fn sync_debug(
         HangingView::Holds => {
             set_visible(&mut vis, cache.rooms.iter().map(|r| r.entity), false);
             if !cache.holds_loaded || holds_stale_on_disk {
-                let Ok(root) = roots.single() else {
+                let Some(root) = primary.root() else {
                     return;
                 };
                 for e in cache.hold_entities.drain(..) {
                     commands.entity(e).try_despawn();
                 }
-                let loaded = &scene.0;
                 match load_rules_and_bake(loaded) {
                     Some((rules, bake, mtime)) => {
                         let built = build_hold_markers(

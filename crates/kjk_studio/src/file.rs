@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::window::WindowCloseRequested;
 use bevy_egui::egui;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::set_primary_scene_commands;
 
 use crate::state::EditorState;
 use crate::ui::UiState;
@@ -471,7 +471,7 @@ pub(crate) fn close_requests(
 pub(crate) fn leave(
     mut state: ResMut<EditorState>,
     mut ui_state: ResMut<UiState>,
-    mut content: ResMut<SceneContent>,
+    mut commands: Commands,
     mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
     headless: Res<Headless>,
@@ -488,11 +488,12 @@ pub(crate) fn leave(
     ) {
         match ui_state.file.released {
             None => {
-                *content.0 = kjk_game::viewer::LoadedScene {
+                let empty = kjk_game::viewer::LoadedScene {
                     name: state.editor.project.module.clone(),
                     game: Some(state.setup.game),
                     ..Default::default()
                 };
+                set_primary_scene_commands(&mut commands, Box::new(empty));
                 ui_state.file.released = Some(0);
                 ui_state.file.leaving = Some(leave);
                 // The editor stays awake through the frames it waits.
@@ -545,7 +546,7 @@ pub(crate) fn leave(
                     apply_switch(
                         &mut state,
                         &mut ui_state,
-                        &mut content,
+                        &mut commands,
                         &mut camera_request,
                         new_state,
                         scene,
@@ -572,7 +573,7 @@ pub(crate) fn leave(
                     apply_switch(
                         &mut state,
                         &mut ui_state,
-                        &mut content,
+                        &mut commands,
                         &mut camera_request,
                         new_state,
                         scene,
@@ -599,7 +600,7 @@ pub(crate) fn leave(
                     apply_switch(
                         &mut state,
                         &mut ui_state,
-                        &mut content,
+                        &mut commands,
                         &mut camera_request,
                         new_state,
                         scene,
@@ -620,7 +621,7 @@ pub(crate) fn leave(
 fn apply_switch(
     state: &mut EditorState,
     ui_state: &mut UiState,
-    content: &mut SceneContent,
+    commands: &mut Commands,
     camera_request: &mut console::CameraRequest,
     new_state: EditorState,
     scene: kjk_game::viewer::LoadedScene,
@@ -650,7 +651,7 @@ fn apply_switch(
             fov: None,
         });
     }
-    *content.0 = scene;
+    set_primary_scene_commands(commands, Box::new(scene));
 }
 
 /// Whether the run has no window (`--headless`).

@@ -52,7 +52,7 @@ use kjk_game::ui_composite::UiComposite;
 
 /// The layer the target's mesh copies are on: only the glow's camera draws
 /// it.
-pub const MASK_LAYER: usize = 23;
+pub use kjk_game::gui_scene::MASK_LAYER;
 
 /// The glow round a target that is not hostile in `game`, in the world's
 /// stored (gamma-encoded) values: the colour the game's screens and HUD
@@ -280,7 +280,8 @@ fn fade(
 ) {
     let glows = &mut *glows;
     let swap_gen = swap.map(|s| s.generation);
-    if *seen_swap != swap_gen {
+    let swapped = *seen_swap != swap_gen;
+    if swapped {
         *seen_swap = swap_gen;
         for slot in &mut glows.slots {
             slot.clear(&mut commands);
@@ -344,20 +345,25 @@ fn fade(
         );
     }
     let showing = glows.slots.iter().any(|slot| slot.level > 0.0);
-    occlude(
-        glows,
-        showing,
-        &scene,
-        (
-            &children,
-            &mesh_assets,
-            shapes.as_deref(),
-            &odyssey,
-            &copies,
-            &mut materials,
-        ),
-        &mut commands,
-    );
+    // On a `SceneSwap` frame, keep occluders empty so outgoing-module meshes
+    // are not copied right before teardown; background pre-spawning begins on
+    // subsequent frames once the new module's scene is settled.
+    if !swapped || showing {
+        occlude(
+            glows,
+            showing,
+            &scene,
+            (
+                &children,
+                &mesh_assets,
+                shapes.as_deref(),
+                &odyssey,
+                &copies,
+                &mut materials,
+            ),
+            &mut commands,
+        );
+    }
     // A cut material that no mesh copy uses any more is let go. Its copies
     // went with their meshes, as an area's do when the player leaves it, and
     // the map's handle alone would keep the material and its texture loaded
@@ -430,15 +436,24 @@ fn fade(
     }
 }
 
+/// The most occluder copies spawned in a frame while no glow is showing. The
+/// copies are made over the frames after a load, so the first target hovered
+/// in a fight does not cost 50 to 80 ms in one frame.
+const BACKGROUND_OCCLUDERS_PER_FRAME: usize = 16;
+
 /// Keeps an occluder copy (`GlowMaterial::occluder`) on every solid mesh of
-/// the scene that is not part of a glowing target, while a glow shows: the
-/// rooms, the doors and placeables, and every body, the player's own too.
-/// The glow's camera draws them first, so the mask knows how far away the
-/// nearest surface is at each pixel. The target's outline is hidden where
-/// any of them stands in front of it, and the glow is not painted over a
-/// surface nearer than the outline it comes from (`ui_composite.wgsl`). A
-/// mesh that becomes part of a target loses its copy, and a mesh that goes
-/// takes its copy with it.
+/// the scene that is not part of a glowing target: the rooms, the doors and
+/// placeables, and every body, the player's own too. The glow's camera draws
+/// them first, so the mask knows how far away the nearest surface is at each
+/// pixel. The target's outline is hidden where any of them stands in front of
+/// it, and the glow is not painted over a surface nearer than the outline it
+/// comes from (`ui_composite.wgsl`). A mesh that becomes part of a target
+/// loses its copy, and a mesh that goes takes its copy with it.
+///
+/// While no glow is showing, `BACKGROUND_OCCLUDERS_PER_FRAME` copies are made
+/// a frame. While one is showing, all that are missing are made at once. The
+/// glow's camera is off until then, so the copies' pipelines are first asked
+/// for when a glow shows.
 #[allow(clippy::type_complexity)]
 fn occlude(
     glows: &mut Glows,
@@ -463,9 +478,6 @@ fn occlude(
     ),
     commands: &mut Commands,
 ) {
-    if !showing {
-        return;
-    }
     let targets: std::collections::HashSet<Entity> = glows
         .slots
         .iter()
@@ -483,7 +495,11 @@ fn occlude(
         .occluder
         .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
         .clone();
+    let mut spawned = 0usize;
     for (entity, mesh, made, skin, held_skin) in scene {
+        if !showing && spawned >= BACKGROUND_OCCLUDERS_PER_FRAME {
+            break;
+        }
         if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
             continue;
         }
@@ -512,6 +528,7 @@ fn occlude(
         }
         let copy = copy.id();
         glows.occluders.insert(entity, copy);
+        spawned += 1;
     }
 }
 
@@ -782,9 +799,11 @@ fn occlude_and_swap_probe() -> Result<String, String> {
         .init_resource::<Glows>()
         .insert_resource(SceneSwap {
             generation: 1,
+            session_generation: 1,
             body: None,
             level: sim::Level::arena(),
             scene: true,
+            resolver: None,
         })
         .add_systems(PostUpdate, (fade, sync_copies).chain());
 

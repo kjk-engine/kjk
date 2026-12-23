@@ -1652,8 +1652,22 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     texture_arc(resolver, name).map(|arc| (*arc).clone())
 }
 
+/// Loads a texture and returns its physical VFS cache key alongside it so
+/// callers can record `TextureProvenance` without re-probing the VFS (`M3`).
+fn texture_with_key(resolver: &Resolver, name: &str) -> Option<(TextureIr, Option<TextureKey>)> {
+    let (arc, key) = texture_arc_with_key(resolver, name)?;
+    Some(((*arc).clone(), key))
+}
+
 /// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
+    texture_arc_with_key(resolver, name).map(|(arc, _)| arc)
+}
+
+fn texture_arc_with_key(
+    resolver: &Resolver,
+    name: &str,
+) -> Option<(Arc<TextureIr>, Option<TextureKey>)> {
     let key = resolver.texture_cache_key(name);
     let scratch = current_speculative_scratch();
     if let Some(key) = key.as_ref() {
@@ -1665,17 +1679,17 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
                 .get(key)
                 .cloned();
             if let Some(hit) = local_hit {
-                return Some(hit);
+                return Some((hit, Some(key.clone())));
             }
             if let Ok(cache) = TEXTURES.lock()
                 && let Some(hit) = cache.peek(key)
             {
-                return Some(Arc::clone(hit));
+                return Some((Arc::clone(hit), Some(key.clone())));
             }
         } else if let Ok(mut cache) = TEXTURES.lock()
             && let Some(hit) = cache.get(key)
         {
-            return Some(Arc::clone(hit));
+            return Some((Arc::clone(hit), Some(key.clone())));
         }
     }
     let parsed = resolver.read_texture(name)?;
@@ -1699,25 +1713,25 @@ pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
         (decoded.as_ref()).and_then(|texture| crate::scene::fit_to_gpu(texture, Some(name)));
     let result = fitted.or(decoded)?;
     let arc = Arc::new(result);
-    if let Some(key) = key
+    if let Some(key_ref) = key.as_ref()
         && !rules::task_budget::is_tainted_or_cancelled()
     {
         if let Some(scratch) = scratch.as_ref() {
             scratch
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert_texture(key, Arc::clone(&arc));
+                .insert_texture(key_ref.clone(), Arc::clone(&arc));
         } else {
             if is_speculative_cache_active() {
                 GLOBAL_INSERTS_WHILE_SPECULATIVE.fetch_add(1, Ordering::Relaxed);
             }
             if let Ok(mut cache) = TEXTURES.lock() {
                 let bytes = texture_byte_size(&arc);
-                cache.insert(key, Arc::clone(&arc), bytes);
+                cache.insert(key_ref.clone(), Arc::clone(&arc), bytes);
             }
         }
     }
-    Some(arc)
+    Some((arc, key))
 }
 
 /// A companion map of a texture pack, read and decoded by its whole name
@@ -3773,7 +3787,8 @@ pub fn textures<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
 ) -> (BTreeMap<String, TextureIr>, Vec<String>) {
-    textures_with(resolver, models, Vec::new())
+    let (textures, missing, _) = textures_with_provenance(resolver, models, Vec::new());
+    (textures, missing)
 }
 
 /// The textures that only the meshes added by the mods' replacements
@@ -3802,16 +3817,24 @@ fn added_textures(
     names
 }
 
-/// `textures`, with the diffuse textures `added` as well.
-fn textures_with<'m>(
+/// Loads every texture and lightmap the placed models name, recording physical
+/// VFS provenance (`TextureProvenance::Vfs`) at load time without re-probing
+/// the VFS (`M3`). The diffuse textures `added` are loaded as well.
+fn textures_with_provenance<'m>(
     resolver: &Resolver,
     models: impl IntoIterator<Item = &'m Placed>,
     added: Vec<String>,
-) -> (BTreeMap<String, TextureIr>, Vec<String>) {
+) -> (
+    BTreeMap<String, TextureIr>,
+    Vec<String>,
+    BTreeMap<String, crate::vram_pool::TextureProvenance>,
+) {
     let mut textures = BTreeMap::new();
     let mut missing = Vec::new();
+    let mut provenance: BTreeMap<String, crate::vram_pool::TextureProvenance> = BTreeMap::new();
     let load_many = |names: Vec<String>,
                      textures: &mut BTreeMap<String, TextureIr>,
+                     provenance: &mut BTreeMap<String, crate::vram_pool::TextureProvenance>,
                      mut missing: Option<&mut Vec<String>>| {
         let mut seen = BTreeSet::new();
         let mut todo = Vec::new();
@@ -3828,11 +3851,20 @@ fn textures_with<'m>(
             if rules::task_budget::is_cancelled() {
                 return None;
             }
-            texture(resolver, name)
+            texture_with_key(resolver, name)
         });
         for (name, tex) in todo.into_iter().zip(decoded) {
             match tex {
-                Some(tex) => {
+                Some((tex, key)) => {
+                    if let Some((tex_key, txi_key)) = key {
+                        provenance.insert(
+                            name.to_ascii_lowercase(),
+                            crate::vram_pool::TextureProvenance::Vfs {
+                                tex: tex_key,
+                                txi: txi_key,
+                            },
+                        );
+                    }
                     textures.insert(name, tex);
                 }
                 None => {
@@ -3880,7 +3912,7 @@ fn textures_with<'m>(
             diffuse.insert(name.to_ascii_lowercase());
         }
     }
-    load_many(names, &mut textures, Some(&mut missing));
+    load_many(names, &mut textures, &mut provenance, Some(&mut missing));
     // Env maps the loaded textures' TXI names, and the objects'. A TXI's
     // `DEFAULT` placeholder resolves to the area's default env map at spawn
     // time, not a literal texture named `default`.
@@ -3890,7 +3922,7 @@ fn textures_with<'m>(
         .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
-    load_many(envmaps, &mut textures, Some(&mut missing));
+    load_many(envmaps, &mut textures, &mut provenance, Some(&mut missing));
     // The bump maps water draws (`crate::surface::water_for_lighting`), including
     // `wateralpha >= 1.0` textures that use the classic bump-ripple path.
     let bumps: Vec<String> = textures
@@ -3900,13 +3932,13 @@ fn textures_with<'m>(
                 .map(|(_, bump)| bump.to_string())
         })
         .collect();
-    load_many(bumps, &mut textures, Some(&mut missing));
+    load_many(bumps, &mut textures, &mut provenance, Some(&mut missing));
     // Optional bump/normal maps for non-water surfaces.
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .collect();
-    load_many(all_bumps, &mut textures, None);
+    load_many(all_bumps, &mut textures, &mut provenance, None);
     // The companion maps a mod's override folder holds, each under its own
     // key (`material_maps::companions`).
     let companions: Vec<(String, String)> = diffuse
@@ -3939,7 +3971,7 @@ fn textures_with<'m>(
         }
     }
     crate::material_maps::settle_rm_maps(&mut textures);
-    (textures, missing)
+    (textures, missing, provenance)
 }
 
 /// Incrementally loads into `textures` only the textures referenced by `models`
@@ -6242,7 +6274,8 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let added = added_textures(&area_data, &rooms, &models);
-    let (mut textures, mut missing) = textures_with(resolver, &models, added.keys().cloned().collect());
+    let (mut textures, mut missing, mut tex_provenance) =
+        textures_with_provenance(resolver, &models, added.keys().cloned().collect());
     for (name, user) in &added {
         if missing.contains(name) {
             bevy::log::warn!(
@@ -6261,11 +6294,23 @@ pub fn module_scene_with(
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case("default"))
         })
-        && let Some(tex) = texture(resolver, default_env)
+        && let Some((tex, key)) = texture_with_key(resolver, default_env)
     {
+        if let Some((tex_key, txi_key)) = key {
+            tex_provenance.insert(
+                default_env.to_ascii_lowercase(),
+                crate::vram_pool::TextureProvenance::Vfs {
+                    tex: tex_key,
+                    txi: txi_key,
+                },
+            );
+        }
         textures.insert(default_env.to_string(), tex);
     }
     if let Some(sky) = &sky {
+        for name in sky.textures.keys() {
+            tex_provenance.remove(&name.to_ascii_lowercase());
+        }
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
     }
@@ -6278,8 +6323,17 @@ pub fn module_scene_with(
     }
     for name in grass.iter().flat_map(SceneGrass::textures) {
         if !textures.contains_key(name)
-            && let Some(texture) = texture(resolver, name)
+            && let Some((texture, key)) = texture_with_key(resolver, name)
         {
+            if let Some((tex_key, txi_key)) = key {
+                tex_provenance.insert(
+                    name.to_ascii_lowercase(),
+                    crate::vram_pool::TextureProvenance::Vfs {
+                        tex: tex_key,
+                        txi: txi_key,
+                    },
+                );
+            }
             textures.insert(name.clone(), texture);
         }
     }
@@ -6296,6 +6350,12 @@ pub fn module_scene_with(
             tex.facts.clamp = true;
         }
     }
+    // Baked lightmaps and directional maps replace stock VFS entries from bake
+    // files, so remove any VFS provenance for them (`M3`).
+    for lm in stored_lightmaps.keys() {
+        tex_provenance.remove(&lm.to_ascii_lowercase());
+    }
+    tex_provenance.retain(|k, _| !k.ends_with("_dir"));
     laps.lap("textures");
     // The water belongs to the validated floor bake. It is independent
     // of the mask that will be made from the standing plants below.
@@ -6512,6 +6572,10 @@ pub fn module_scene_with(
         module,
         &used_bake_sources,
     );
+    // Attach the VFS provenance recorded at read time (zero redundant VFS
+    // lookups or loose-file `stat()` calls; synthetic/baked textures stay
+    // unpooled so they can never alias VFS assets, `M3`).
+    scene.images.adopt_provenance(tex_provenance);
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
     scene.surroundings = crate::surroundings::read_area(
@@ -8203,6 +8267,14 @@ fn scripted_clips_in(
         .chain(
             (own && !creature)
                 .then(crate::acting::rifle_gait_names)
+                .into_iter()
+                .flatten(),
+        )
+        // A body on its own clips that is not a creature model crouches
+        // with its own kneel and stealth walk (`acting::CROUCH`).
+        .chain(
+            (own && !creature)
+                .then(crate::acting::crouch_names)
                 .into_iter()
                 .flatten(),
         )

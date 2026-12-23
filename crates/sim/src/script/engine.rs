@@ -2,6 +2,7 @@
 //! bound ones over the step's `View` and the scripts' `State`; every other
 //! one a counted gap.
 
+use crate::math::DetFloat as _;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -960,7 +961,7 @@ pub(super) fn destroy_going(
 }
 
 pub(super) fn seconds_ms(seconds: f32) -> u32 {
-    (seconds.max(0.0) * 1000.0).round() as u32
+    (seconds.fmax(0.0) * 1000.0).round() as u32
 }
 
 /// Who holds `item` (`GetItemPossessor`): the first PC for the party's
@@ -1705,9 +1706,10 @@ impl Engine<'_> {
                 // A cone: along the axis from the origin, within `size` of it.
                 let axis: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
                 let to: [f32; 3] = std::array::from_fn(|i| p[i] - origin[i]);
-                let length = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt().max(0.01);
+                let length = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt().fmax(0.01);
                 let along = (to[0] * axis[0] + to[1] * axis[1]) / length;
-                let across = (flat(p, origin).powi(2) - along * along).max(0.0).sqrt();
+                let flat_len = flat(p, origin);
+                let across = (flat_len * flat_len - along * along).fmax(0.0).sqrt();
                 along >= 0.0 && along <= length + size && across <= size
             }
         };
@@ -1748,7 +1750,7 @@ impl Engine<'_> {
                     .and_then(|facts| facts.senses)
                     .filter(|_| thing.character.is_some())
                     .map_or(f32::MAX, |senses| senses.hearing);
-                let near = distance(thing.position, from) <= reach.min(hearing);
+                let near = distance(thing.position, from) <= reach.fmin(hearing);
                 let number = self
                     .state
                     .patterns
@@ -5303,7 +5305,7 @@ impl Engine<'_> {
                     caller,
                     Action::Follow {
                         object: followed,
-                        range: float(args, 1).max(self.book.scripts.moves.follow_least),
+                        range: float(args, 1).fmax(self.book.scripts.moves.follow_least),
                     },
                 ),
             },
@@ -5333,7 +5335,9 @@ impl Engine<'_> {
                 if let Some(best) = best {
                     let best = self.state.one_of(best);
                     let back = items::holder(view, &self.state.party, caller);
-                    self.state.equip(self.out, best, caller.0, slot, back);
+                    let catalog = self.library.items();
+                    self.state
+                        .equip(catalog, self.out, best, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (best.0, slot));
                 }
                 Value::Int(0)
@@ -5346,8 +5350,9 @@ impl Engine<'_> {
                 if let Some(best) = self.most_effective_armour(caller) {
                     let best = self.state.one_of(best);
                     let back = items::holder(view, &self.state.party, caller);
+                    let catalog = self.library.items();
                     self.state
-                        .equip(self.out, best, caller.0, slots::BODY, back);
+                        .equip(catalog, self.out, best, caller.0, slots::BODY, back);
                     super::forfeit_equip(
                         self.library,
                         view,
@@ -6452,7 +6457,8 @@ impl Engine<'_> {
                 if let Some(slot) = slot {
                     let item = self.state.one_of(item);
                     let back = items::holder(view, &self.state.party, caller);
-                    self.state.equip(self.out, item, caller.0, slot, back);
+                    self.state
+                        .equip(catalog, self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
                     // A weapon a script puts in the hand of a party member
                     // taking part in a conversation is out for the rest of
@@ -6491,7 +6497,7 @@ impl Engine<'_> {
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
                     let to = items::holder(view, &self.state.party, caller);
-                    self.state.carry(self.out, item, to);
+                    self.state.stow(catalog, self.out, item, to);
                 }
                 Value::Int(0)
             }
@@ -7354,7 +7360,7 @@ impl Engine<'_> {
                 Some(_) => self.queue(
                     caller,
                     Action::FollowOwner {
-                        range: float(args, 0).max(self.book.scripts.moves.follow_least),
+                        range: float(args, 0).fmax(self.book.scripts.moves.follow_least),
                     },
                 ),
                 None => Value::Int(0),

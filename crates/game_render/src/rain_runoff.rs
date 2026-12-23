@@ -56,7 +56,7 @@ use bevy::shader::ShaderRef;
 
 use crate::rain::RainExposure;
 use kjk_game::lights::AREA_LIGHTS;
-use kjk_game::scene::{SceneContent, SceneEntity, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, SceneEntity, game_to_bevy, primary_scene_changed};
 use kjk_game::viewer::LoadedScene;
 
 const SHADER: Handle<Shader> = crate::shaders::RAIN_RUNOFF.handle();
@@ -1251,7 +1251,7 @@ fn splash_slots(p: &Point, seed: f32, look: &RunoffLook) -> Vec<crate::rain_spla
 #[allow(clippy::too_many_arguments)]
 fn spawn_runoff(
     mut commands: Commands,
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     old: Query<Entity, With<RunoffEntity>>,
     mut splashes: ResMut<crate::rain_splashes::ExtraSplashes>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1272,11 +1272,14 @@ fn spawn_runoff(
     if !drawn.is_some_and(|drawn| drawn.0) {
         return;
     }
-    let Some(look) = scene.0.look.as_deref().and_then(read_look) else {
+    let Some(scene) = primary.get() else {
+        return;
+    };
+    let Some(look) = scene.look.as_deref().and_then(read_look) else {
         return;
     };
     // The loader walked the meshes (`prebuild`).
-    let Some(points) = scene.0.builds.get::<RunoffPoints>().map(|points| &points.0) else {
+    let Some(points) = scene.builds.get::<RunoffPoints>().map(|points| &points.0) else {
         return;
     };
     if points.is_empty() {
@@ -1440,7 +1443,7 @@ impl Plugin for RainRunoffPlugin {
                     .after(crate::rain::update_rain_map)
                     .after(crate::spawn::spawn_scene)
                     .before(crate::warmup::start)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
+                    .run_if(primary_scene_changed),
             )
             .add_systems(
                 PostUpdate,

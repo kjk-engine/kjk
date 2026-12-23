@@ -60,8 +60,8 @@ use kjk_game::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{
-    Animator, BodyClips, OwnFxDrawn, OwnFxPosed, SceneContent, SceneModel, StagedModels,
-    animation_seconds, game_to_bevy, unbound,
+    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel,
+    StagedModels, animation_seconds, game_to_bevy, has_primary_scene, unbound,
 };
 use kjk_game::sim_host::PresentedSnapshot;
 use kjk_game::viewer::Plays;
@@ -85,7 +85,7 @@ impl Plugin for OwnFxPlugin {
                 PostUpdate,
                 (OwnFxPosed, OwnFxDrawn)
                     .chain()
-                    .run_if(resource_exists::<SceneContent>)
+                    .run_if(has_primary_scene)
                     .after(kjk_game::play_view::Drawn)
                     .before(bevy::transform::TransformSystems::Propagate),
             )
@@ -319,15 +319,20 @@ impl Look {
 /// play (`made`, which adds to the scene's `own_fx` unnoticed) as it
 /// comes; one whose model left the scene is dropped.
 fn bind(
-    scene: Res<SceneContent>,
-    models: Query<(Entity, &SceneModel)>,
+    primary: PrimaryScene,
+    models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut movers: ResMut<Movers>,
     mut assets: ModelAssets,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
+    mut last_rev: Local<u64>,
 ) {
-    let loaded = &scene.0;
-    if scene.is_changed() {
+    let Some((primary_cell, loaded)) = primary.cell().zip(primary.get()) else {
+        return;
+    };
+    let rev = primary.rev();
+    if *last_rev != rev {
+        *last_rev = rev;
         *movers = Movers::default();
     }
     movers.movers.retain(|mover| models.contains(mover.root));
@@ -337,7 +342,9 @@ fn bind(
             let model = loaded.own_fx[fx].model;
             Some((
                 fx,
-                models.iter().find(|(_, spawned)| spawned.index == model)?,
+                models
+                    .iter()
+                    .find(|(_, spawned)| spawned.cell == primary_cell && spawned.index == model)?,
             ))
         })
         .collect();
@@ -405,12 +412,12 @@ fn bind(
 /// Each placeable's look as the presented snapshot has it; as placed
 /// where no sim runs (`kjk module`).
 fn look(
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     presented: Option<Res<PresentedSnapshot>>,
     mut movers: ResMut<Movers>,
     mut pose_epoch: Option<ResMut<kjk_game::shadows::PlaceablePoseEpoch>>,
 ) {
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
     let Some(presented) = presented else {
         for mover in &mut movers.movers {
             if let (Some(look), Plays::Look { placed, clips, .. }) =
@@ -456,7 +463,7 @@ type PoseMaterials<'w> = (
 #[allow(clippy::too_many_arguments)]
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     (presented, bodies, staged): (
         Option<Res<PresentedSnapshot>>,
         Res<BodyClips>,
@@ -475,7 +482,7 @@ fn pose(
     if movers.movers.is_empty() {
         return;
     }
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
     let seconds = animation_seconds(&time, &held);
     movers.dt = movers
         .seconds
@@ -606,7 +613,7 @@ type DrawVisuals<'w> = (
 /// and draws a shown model's, facing the camera as placed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
-    (scene, room_light): (Res<SceneContent>, kjk_game::particle_light::ParticleLight),
+    (primary, room_light): (PrimaryScene, kjk_game::particle_light::ParticleLight),
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
     cameras: Query<(Entity, &Projection, Option<&Camera>, Option<&MipBias>), SceneCamera>,
@@ -632,12 +639,16 @@ fn draw(
         });
     let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced()) && modern_water;
     let movers = &mut *movers;
+    let Some(loaded) = primary.get() else {
+        body_lights.set_if_neq(kjk_game::scene::BodyLights(Vec::new()));
+        return;
+    };
     if movers.movers.is_empty() {
         body_lights.set_if_neq(kjk_game::scene::BodyLights(Vec::new()));
         return;
     }
     let mut carried = Vec::new();
-    let (loaded, dt) = (&scene.0, movers.dt);
+    let dt = movers.dt;
     // The emitters whose job the water map gives the water system to draw
     // (`EmitterEntry::replace`), hidden under modern water.
     let water_map = loaded.area_data.water().filter(|_| suppress_wave_sprites);
@@ -1051,8 +1062,7 @@ fn loop_start_probe() -> Result<String, String> {
 /// have particles.
 #[cfg(feature = "probes")]
 fn script_room_clip_probe() -> Result<String, String> {
-    use crate::spawn::spawn_scene;
-    use kjk_game::scene::{Culling, SceneContent};
+    use kjk_game::scene::{Culling, set_primary_scene_world};
     let (module, room, anim) = SCRIPTED_ROOM;
     let discovery = kjk_game::discover();
     if discovery.get(vfs::Game::Kotor2).is_none() {
@@ -1076,12 +1086,9 @@ fn script_room_clip_probe() -> Result<String, String> {
     app.add_plugins(OwnFxPlugin)
         .init_resource::<crate::spawn::SceneTextures>()
         .init_resource::<Culling>()
-        .insert_resource(presented(0))
-        .insert_resource(SceneContent(Box::new(scene)))
-        .add_systems(
-            Update,
-            spawn_scene.run_if(resource_exists_and_changed::<SceneContent>),
-        );
+        .insert_resource(presented(0));
+    crate::spawn::add_spawn_systems(&mut app);
+    set_primary_scene_world(app.world_mut(), Box::new(scene));
     for step in 0..=20u64 {
         let world = app.world_mut();
         world.resource_mut::<AnimationTime>().0 = Some(step as f32 / 10.0);

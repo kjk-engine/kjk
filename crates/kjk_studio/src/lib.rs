@@ -431,7 +431,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
                     quit: true,
                 });
             }
-            app.insert_resource(kjk_game::scene::SceneContent(Box::new(scene)));
+            kjk_game::scene::set_primary_scene_world(app.world_mut(), Box::new(scene));
             // A new bake is put in place of the shown one without spawning the
             // scene again (`game_render::bake_swap`).
             app.insert_resource(game_render::spawn::KeepBakeLitMeshes);

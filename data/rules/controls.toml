@@ -107,8 +107,17 @@ Critical Strike to the medium style and Power Attack to the strong style.
 
 With a double-bladed lightsaber, [Saber style or pistol grip] turns the
 second blade off and on. With one blade lit, it fights like a single
-lightsaber. It then has no special attacks except the fast style's lunge. A
-character with two weapons always fights in the dual style.
+lightsaber in the medium style. A character who cannot use the medium style
+fights in the first style it knows. The character makes every special attack
+and the kata of that style.
+
+With two lightsabers, [Saber style or pistol grip] turns the second
+lightsaber off and on. With one lightsaber lit, the character fights in the
+fast style. A character without Flurry fights in the medium style, or else in
+the first style it knows. The
+character then makes no special attack except the fast style's lunge, and no
+kata, as in Jedi Academy. With both lit, a character with two weapons always
+fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
@@ -136,7 +145,9 @@ Press [Attack] and [Alt attack] together while standing on the ground with no
 movement key held. This works from the ready stance or at the start of a
 swing. Each style has its own kata. A character with two weapons spins to
 protect itself, but only if it is a Force user. A double-bladed lightsaber
-makes the Soulcal attack. The character can walk during the fast style's
+makes the Soulcal attack, or the kata of its single style with one blade lit.
+Two lightsabers with one of them off make no kata. The character can walk
+during the fast style's
 kata. The other katas move the character's body on their own. A kata uses up
 {saber_moves.costs.kata} of the second bar.
 """

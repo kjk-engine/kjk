@@ -48,6 +48,7 @@ pub fn build_stamp() -> BuildStamp {
 }
 
 pub mod acting;
+pub mod active_scenes;
 mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
@@ -129,6 +130,7 @@ mod gpu_load;
 pub mod dunes;
 pub mod falls;
 pub mod gpu_particles;
+pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
 pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass_blades;
@@ -161,6 +163,7 @@ pub mod holster_view;
 mod hud;
 pub mod hud_api;
 pub mod import_verbs;
+pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
 pub mod lamps;
@@ -265,6 +268,7 @@ pub mod tone;
 pub mod view_mods;
 pub mod water_field;
 pub mod water_files;
+pub mod vram_pool;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
@@ -362,6 +366,7 @@ pub mod ui_view;
 pub mod upscale;
 mod use_view;
 pub mod video_effect;
+pub mod view_cache;
 pub mod view_clock;
 pub mod view_material;
 pub mod view_rng;

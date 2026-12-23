@@ -244,6 +244,16 @@ impl Step<'_> {
         self.line(line);
     }
 
+    /// Whether `by` waits for the host to approve its reply on a computer's
+    /// screen. Its mark names that reply (`request` runs the one marked), so
+    /// pointing at another meanwhile must not move it. Picking another does.
+    pub(super) fn asks_computer(&self, by: ObjectId) -> bool {
+        by != ObjectId::INVALID
+            && self.state.talk.conversations.iter().any(|c| {
+                c.asking == by && self.library.dialogue(&c.dialog).is_some_and(is_computer)
+            })
+    }
+
     /// `by` picked a story reply of the conversation at `at`, where no PC
     /// stands: it asks the host in (R5), unless another asks already.
     pub(super) fn ask(&mut self, at: usize, by: ObjectId) {
@@ -313,15 +323,39 @@ impl Step<'_> {
     /// The host's answer to the request to join conversation `id` (R5).
     /// While the party is in combat, or the host stands in another locked
     /// conversation, the request waits and the answer does nothing; so it
-    /// does for one gone or not asking. Accepted, it becomes the host's
-    /// (`hand_to_host`), the listener before joined. Refused, it is cut short,
-    /// locked or not.
+    /// does for one gone or not asking. For a computer conversation, accepting
+    /// runs the guest's marked reply in place so the guest keeps the terminal
+    /// and its own Computer Use or Repair rank, while refusing clears the
+    /// request so the guest can choose another option or log out. For a
+    /// spoken conversation, accepting hands it to the host (`hand_to_host`)
+    /// and refusing cuts it short, locked or not.
     pub(super) fn request(&mut self, id: u32, accept: bool) {
         let talk = &self.state.talk;
-        let asking = talk
+        let Some(at) = talk
             .index(id)
-            .is_some_and(|at| talk.conversations[at].asking != ObjectId::INVALID);
-        if !asking || self.host_locked_elsewhere(id) || self.view.in_combat {
+            .filter(|&at| talk.conversations[at].asking != ObjectId::INVALID)
+        else {
+            return;
+        };
+        if self.host_locked_elsewhere(id) || self.view.in_combat {
+            return;
+        }
+        let computer = self
+            .library
+            .dialogue(&talk.conversations[at].dialog)
+            .is_some_and(is_computer);
+        if computer {
+            let c = &mut self.state.talk.conversations[at];
+            let asker = std::mem::replace(&mut c.asking, ObjectId::INVALID);
+            let nth = self
+                .view
+                .seat_of(asker)
+                .and_then(|seat| c.marks.get(&seat).copied());
+            c.marks.clear();
+            if accept && let Some(nth) = nth {
+                c.asker = asker;
+                self.choose(id, usize::from(nth), asker);
+            }
             return;
         }
         if !accept {
@@ -338,8 +372,10 @@ impl Step<'_> {
     /// Conversation `id` becomes the party's, for the host to answer (R5,
     /// R12): the host's own conversations cut short (`why`; one it joined,
     /// it steps out of), the host's character its listener, every seat
-    /// gathered to its owner but those in another player's own. The
-    /// listener before; `None` when an end script ended it too.
+    /// gathered to its owner but those in another player's own. A computer's
+    /// screen becomes the host's own instead, used by the body the host acts
+    /// through (`computer_user`), and gathers nobody. The listener before;
+    /// `None` when an end script ended it too.
     pub(super) fn hand_to_host(&mut self, id: u32, why: &'static str) -> Option<ObjectId> {
         let host = self.host();
         let own: Vec<u32> = self
@@ -357,14 +393,22 @@ impl Step<'_> {
             c.joined.retain(|body| !host.contains(body));
         }
         let c = &mut talk.conversations[at];
-        let before = std::mem::replace(&mut c.listener, host[0]);
-        c.party = true;
+        let computer = self.library.dialogue(&c.dialog).is_some_and(is_computer);
+        let [character, acting] = host;
+        let user = if computer { acting } else { character };
+        let before = std::mem::replace(&mut c.listener, user);
+        if computer {
+            c.asker = user;
+        }
+        c.party = !computer;
         c.asking = ObjectId::INVALID;
-        self.out.changes.push(crate::script::Change::Gather {
-            around: c.owner,
-            who: crate::script::Gathered::Everyone,
-        });
-        self.close_stores();
+        if !computer {
+            self.out.changes.push(crate::script::Change::Gather {
+                around: c.owner,
+                who: crate::script::Gathered::Everyone,
+            });
+            self.close_stores();
+        }
         Some(before)
     }
 }

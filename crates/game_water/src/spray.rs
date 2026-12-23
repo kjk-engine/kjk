@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 
 use kjk_game::gpu_particles::{Emitter, Emitters, Kind};
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
 use kjk_game::water_field::WaterField;
 
 const OWNER: &str = "shore";
@@ -16,15 +16,15 @@ const OWNER: &str = "shore";
 /// is written only when it changes, because a write respawns every emitter
 /// (`game_render::gpu_particles`), whose drops would then start again.
 pub(crate) fn place(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     mut emitters: ResMut<Emitters>,
     mut placed: Local<Vec<Emitter>>,
 ) {
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let field = scene
-        .as_ref()
-        .and_then(|scene| scene.0.builds.get::<WaterField>())
+    let field = primary
+        .get()
+        .and_then(|scene| scene.builds.get::<WaterField>())
         .filter(|_| enhanced);
     let wanted = field.map_or_else(Vec::new, of);
     if *placed != wanted {

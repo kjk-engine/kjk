@@ -28,7 +28,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::render::{RenderApp, RenderStartup};
 
 use kjk_game::area_builds::AreaBuilder;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::{PrimaryScene, primary_scene_changed};
 use kjk_game::viewer::LoadedScene;
 use kjk_game::water_field::{
     WATER_FIELD, WATER_FIELD_COARSE, WATER_PARAMS, WATER_WAVES, WAVE_BANDS, WAVE_SIZE, WaterField,
@@ -133,7 +133,7 @@ impl Plugin for WaterPlugin {
             .add_systems(
                 Update,
                 (
-                    load.run_if(resource_exists_and_changed::<SceneContent>),
+                    load.run_if(primary_scene_changed),
                     tick,
                     spray::place,
                     fumes::place,
@@ -183,12 +183,13 @@ fn waves_image() -> Image {
 
 /// Puts the drawn area's field in place, or the empty one.
 fn load(
-    scene: Res<SceneContent>,
+    primary: PrimaryScene,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut frame: ResMut<render::WavesFrame>,
 ) {
-    let builds = &scene.0.builds;
+    let Some(scene) = primary.get() else { return };
+    let builds = &scene.builds;
     match builds.get::<WaterField>() {
         Some(field) => {
             let _ = images.insert(&WATER_FIELD, field.fine.clone());
@@ -211,15 +212,15 @@ fn load(
 fn tick(
     time: Res<Time>,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut frame: ResMut<render::WavesFrame>,
     mut live: ResMut<kjk_game::water_field::WaterLive>,
 ) {
     frame.clock =
         kjk_game::render_options::shader_clock().unwrap_or_else(|| time.elapsed_secs_wrapped());
-    let field = scene
-        .as_ref()
-        .is_some_and(|scene| scene.0.builds.get::<WaterField>().is_some());
+    let field = primary
+        .get()
+        .is_some_and(|scene| scene.builds.get::<WaterField>().is_some());
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
     if live.0 != (enhanced && field) {
         live.0 = enhanced && field;
@@ -228,8 +229,8 @@ fn tick(
         frame.spectrum = None;
     } else if enhanced
         && frame.spectrum.is_none()
-        && let Some(scene) = scene
-        && let Some(spectrum) = scene.0.builds.shared::<waves::Spectrum>()
+        && let Some(scene) = primary.get()
+        && let Some(spectrum) = scene.builds.shared::<waves::Spectrum>()
     {
         frame.spectrum = Some(spectrum);
     }

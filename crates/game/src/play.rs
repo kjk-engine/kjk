@@ -409,12 +409,14 @@ pub fn compose(
     let (mut water_sdf, mut surroundings, mut look) = (None, None, None);
     let mut builds = crate::area_builds::AreaBuilds::default();
     let mut name = body.label.clone();
+    let mut module_provenance = BTreeMap::new();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
     if let Some(module) = module {
         name = format!("{name} in {}", module.name);
         models = module.models;
         textures.extend(module.textures);
+        module_provenance = module.images.clone_provenance();
         ambient = module.ambient;
         fog = module.fog;
         cameras = module.cameras;
@@ -492,11 +494,18 @@ pub fn compose(
         bodies.push(first);
     }
     if let Some((ir, course_textures)) = course {
+        for (tex_name, _) in course_textures {
+            module_provenance.remove(&tex_name.to_ascii_lowercase());
+        }
         textures.extend(course_textures.iter().cloned());
         models.push(Placed {
             is_static: true,
             ..Placed::at(ir.clone(), [0.0; 3])
         });
+    }
+    let images = crate::scene::SharedImages::default();
+    if !module_provenance.is_empty() {
+        images.adopt_provenance(module_provenance);
     }
     let scene = LoadedScene {
         loose: None,
@@ -504,7 +513,7 @@ pub fn compose(
         game,
         models,
         textures,
-        images: Default::default(),
+        images,
         missing,
         missing_body_textures,
         default_envmap: None,

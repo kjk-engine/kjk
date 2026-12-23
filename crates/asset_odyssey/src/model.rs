@@ -1,6 +1,7 @@
 //! A model as the renderer needs it: a flat node list with world
 //! transforms, and drawable meshes with their own vertex and index buffers.
 
+use fmt_odyssey::DetFloat as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmt_odyssey::mdl::{self, Model, Node};
@@ -469,8 +470,8 @@ impl ModelIr {
     pub fn bounds(&self, worlds: &[Matrix]) -> Option<[f32; 6]> {
         self.mesh_bounds(worlds).into_iter().reduce(|mut all, b| {
             for axis in 0..3 {
-                all[axis] = all[axis].min(b[axis]);
-                all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+                all[axis] = all[axis].fmin(b[axis]);
+                all[axis + 3] = all[axis + 3].fmax(b[axis + 3]);
             }
             all
         })
@@ -492,8 +493,8 @@ impl ModelIr {
             let mut take = |at: [f32; 3]| {
                 let b = bounds.get_or_insert([at[0], at[1], at[2], at[0], at[1], at[2]]);
                 for axis in 0..3 {
-                    b[axis] = b[axis].min(at[axis]);
-                    b[axis + 3] = b[axis + 3].max(at[axis]);
+                    b[axis] = b[axis].fmin(at[axis]);
+                    b[axis + 3] = b[axis + 3].fmax(at[axis]);
                 }
             };
             match &mesh.skin {

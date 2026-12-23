@@ -3069,6 +3069,62 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     prebuilt
 }
 
+/// Shifts a serialized fitted-lights grid (`grid`) in place by `offset_bevy`
+/// (adding `offset_bevy` to `frame.xy` and every light entry's XYZ position),
+/// so shaders evaluate fitted lights directly in shifted Bevy render space
+/// without any precision-losing `f32` `position + world_origin` addition (`H2`, `M7`).
+pub(crate) fn shift_grid_bytes(grid: &mut [u8], offset_bevy: Vec3) {
+    if offset_bevy == Vec3::ZERO || grid.len() < 32 {
+        return;
+    }
+    let read_u32 = |buf: &[u8], word: usize| -> u32 {
+        let i = word * 4;
+        u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]])
+    };
+    let write_f32 = |buf: &mut [u8], word: usize, val: f32| {
+        let i = word * 4;
+        buf[i..i + 4].copy_from_slice(&val.to_bits().to_le_bytes());
+    };
+    let columns = read_u32(grid, 0) as usize;
+    let rows = read_u32(grid, 1) as usize;
+    if columns == 0 || rows == 0 {
+        return;
+    }
+    let lists_at = (read_u32(grid, 2) as usize) * 4;
+    let total_words = grid.len() / 4;
+    if lists_at >= total_words || CELLS_AT + columns * rows > total_words {
+        return;
+    }
+    let low_x = f32::from_bits(read_u32(grid, 4)) + offset_bevy.x;
+    let low_z = f32::from_bits(read_u32(grid, 5)) + offset_bevy.z;
+    write_f32(grid, 4, low_x);
+    write_f32(grid, 5, low_z);
+
+    // Find the total number of packed light entries across all grid cells.
+    let mut max_entry = 0usize;
+    for cell_idx in 0..(columns * rows) {
+        let listed = read_u32(grid, CELLS_AT + cell_idx);
+        let count = (listed & 0xfff) as usize;
+        if count == 0 {
+            continue;
+        }
+        let start = (listed >> 12) as usize;
+        max_entry = max_entry.max(start + count);
+    }
+    for entry in 0..max_entry {
+        let base = lists_at + ENTRY_WORDS * entry;
+        if base + 3 > total_words {
+            break;
+        }
+        let px = f32::from_bits(read_u32(grid, base)) + offset_bevy.x;
+        let py = f32::from_bits(read_u32(grid, base + 1)) + offset_bevy.y;
+        let pz = f32::from_bits(read_u32(grid, base + 2)) + offset_bevy.z;
+        write_f32(grid, base, px);
+        write_f32(grid, base + 1, py);
+        write_f32(grid, base + 2, pz);
+    }
+}
+
 /// Puts `grid` (`grid`) in `GRID`, and makes `GRID` the first time.
 pub fn fill_grid(
     buffers: &mut bevy::asset::Assets<bevy::render::storage::ShaderBuffer>,

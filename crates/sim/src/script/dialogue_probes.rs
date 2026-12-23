@@ -724,6 +724,8 @@ fn named_difference() -> Check {
         },
         after: crate::snapshot::SnapshotHash([3; 32]),
         component_digests: Vec::new(),
+        anim_parts: None,
+        voice_durations: None,
     };
     let carried =
         crate::install::Announcement::decode(&announced.encode()).ok() == Some(announced.clone());

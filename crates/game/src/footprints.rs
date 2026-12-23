@@ -348,7 +348,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
 }
 
 pub(crate) fn update(
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     view: Option<Res<crate::play_view::View>>,
     time: Res<Time>,
     mut list: Local<List>,
@@ -362,7 +362,7 @@ pub(crate) fn update(
     });
     let changes = &mut frame.prints;
     *changes = Changes::default();
-    let ground = scene.as_ref().and_then(|s| s.0.ground.as_ref());
+    let ground = primary.get().and_then(|s| s.ground.as_ref());
     if list.area.renew(ground) || view.as_ref().is_some_and(|v| v.is_added()) {
         let area = std::mem::take(&mut list.area);
         *list = List {
@@ -384,9 +384,9 @@ pub(crate) fn update(
             list.tracks.entry(id).or_default().walk(id.0, w, &mut steps);
         }
     }
-    let water = scene
-        .as_ref()
-        .and_then(|s| s.0.floor_shapes.as_ref()?.water.as_ref());
+    let water = primary
+        .get()
+        .and_then(|s| s.floor_shapes.as_ref()?.water.as_ref());
     let mut rows = BTreeSet::new();
     for step in steps {
         let pool = water.map_or(0., |w| w.at(step.sole.at));

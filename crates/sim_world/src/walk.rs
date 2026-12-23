@@ -1,5 +1,6 @@
 //! Navigation walker state carried on [`crate::combat::ai::Mind`].
 
+use crate::math::DetFloat as _;
 use collision::UNIT;
 use sim_core::SimId;
 
@@ -84,22 +85,22 @@ pub fn build_ground_nav_arc(
     book: &rules::RuleBook,
 ) -> (u32, f32) {
     let horiz_m = math::flat_distance(arc_start, land) * UNIT;
-    let speed = effective_speed_mps.max(1.0);
+    let speed = effective_speed_mps.fmax(1.0);
     match kind {
         collision::nav::LinkKind::Jump => {
             let duration_ms = ((horiz_m / speed) * 1000.0).round().clamp(240.0, 1200.0) as u32;
-            let apex_z = arc_start[2].max(land[2]) + book.walking.links.arc_lip_m / UNIT;
+            let apex_z = arc_start[2].fmax(land[2]) + book.walking.links.arc_lip_m / UNIT;
             (duration_ms, apex_z)
         }
         collision::nav::LinkKind::Drop => {
-            let drop_m = ((arc_start[2] - land[2]) * UNIT).max(0.0);
-            let g_mps2 = (book.movement.air.gravity * UNIT).max(1.0);
+            let drop_m = ((arc_start[2] - land[2]) * UNIT).fmax(0.0);
+            let g_mps2 = (book.movement.air.gravity * UNIT).fmax(1.0);
             let step_off_s = (horiz_m / speed) * 0.35;
             let fall_s = (2.0 * drop_m / g_mps2).sqrt();
             let horiz_min_s = horiz_m / speed;
-            let total_s = (step_off_s + fall_s).max(horiz_min_s);
+            let total_s = (step_off_s + fall_s).fmax(horiz_min_s);
             let duration_ms = (total_s * 1000.0).round().clamp(180.0, 2000.0) as u32;
-            (duration_ms, arc_start[2].max(land[2]))
+            (duration_ms, arc_start[2].fmax(land[2]))
         }
     }
 }
@@ -156,7 +157,7 @@ impl LinkCrossing {
             phase_since_ms: now_ms,
             arc_start: leave,
             arc_duration_ms: 0,
-            arc_apex_units: leave[2].max(land[2]),
+            arc_apex_units: leave[2].fmax(land[2]),
         }
     }
 

@@ -7,6 +7,7 @@ use crate::combat::fighter::{Fighter, FighterSimExt as _};
 use crate::combat::mind;
 use crate::combat::sheet::skills;
 use crate::input::{Command, Seat, TickInput, buttons};
+use crate::math::DetFloat as _;
 use crate::module::{ObjectData, ObjectKind, Placement};
 use crate::motion::{self};
 use crate::notice::{Notice, Screen};
@@ -238,6 +239,16 @@ pub fn probes() -> Vec<Case> {
         "trigger_destroyed_hears_once",
         trigger_destroyed_hears_once(),
     ));
+    cases.extend(computer_terminals().unwrap_or_else(|why| vec![("computer_terminals", Err(why))]));
+    cases.push(("computer_pointing_keeps_the_ask", computer_pointing()));
+    cases.push(("computer_box_screen_is_its_users", computer_box_screen()));
+    cases.push(("computer_unskippable_is_its_users", computer_unskippable()));
+    cases.push(("computer_led_companion_sees_it", computer_led_companion()));
+    cases.push((
+        "computer_dropped_guest_to_led_host",
+        computer_dropped_guest(),
+    ));
+    cases.push(("guest_talker_stays_put", guest_talker_stays_put()));
     cases.push((
         "same_every_run",
         check(
@@ -1173,7 +1184,7 @@ fn least_most(distances: &BTreeMap<SimId, f32>) -> (f32, f32) {
     distances
         .values()
         .fold((f32::MAX, 0.0f32), |(least, most), d| {
-            (least.min(*d), most.max(*d))
+            (least.fmin(*d), most.fmax(*d))
         })
 }
 
@@ -1239,7 +1250,9 @@ fn program(ops: &[Op]) -> Ncs {
 /// - `probe_aborted` sets `ABORT_TOKEN` to 1;
 /// - `probe_console` queues `probe_talk` with the first PC
 ///   (`ActionStartConversation`), `probe_lever` begins it with whoever
-///   used it (`BeginConversation`), `probe_scene` begins `probe_talk`
+///   used it (`BeginConversation`), `probe_box_screen` queues the
+///   computer's `probe_screen` with whoever used its caller,
+///   `probe_scene` begins `probe_talk`
 ///   with the first PC (`BeginConversation` naming it);
 /// - `probe_global` sets a global (the story's);
 /// - `probe_busy` sets `BUSY_TOKEN` to `GetIsInConversation(GetFirstPC())`;
@@ -1326,6 +1339,8 @@ int SetPartyLeader(int nNPC);
 object GetPartyMemberByIndex(int nIndex);
 // 29
 int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
+// 30
+void SetItemStackSize(object oItem, int nSize);
 "#;
     let call = |routine, args| Op::Action { routine, args };
     // `SetCustomToken(token, IntToString(GetSkillRank(SKILL_COMPUTER_USE,
@@ -1452,6 +1467,17 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
         Op::Const(Const::String(b"probe_talk".to_vec())),
         call(6, 2),
     ]);
+    // `ActionStartConversation(GetLastUsedBy(), "probe_screen")`, the
+    // caller's own, as Taris's strongbox starts its password screen
+    // (`k_ptar_boxconv`), after its own conversation has ended.
+    let box_screen = program(&[
+        Op::Const(Const::Int(0)),
+        Op::Const(Const::Int(0)),
+        Op::Const(Const::Int(0)),
+        Op::Const(Const::String(b"probe_screen".to_vec())),
+        call(11, 0),
+        call(10, 5),
+    ]);
     // `SetGlobalNumber("probe_global", 1)`.
     let global = program(&[
         Op::Const(Const::Int(1)),
@@ -1562,6 +1588,13 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
         Op::Const(Const::Object(0)),
         call(23, 2),
     ]);
+    // `SetItemStackSize(OBJECT_SELF, 1)`: item stack update as a computer
+    // spike consumption script calls.
+    let spike = program(&[
+        Op::Const(Const::Int(1)),
+        Op::Const(Const::Object(0)),
+        call(30, 2),
+    ]);
     // `SetCustomToken(PATTERN_TOKEN, IntToString(GetListenPatternNumber()))`.
     let pattern = program(&[
         call(25, 0),
@@ -1604,9 +1637,25 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
         kind: fmt_odyssey::dlg::Kind::Computer,
         ..talking(2, "")
     };
+    // A computer terminal where reply 0 ("Again.") spends an item stack
+    // (`SetItemStackSize`) and reply 2 ("Join me.") writes a global
+    // (`SetGlobalNumber`), with `probe_who` recording Computer Use on entry 0.
+    let mut terminal_story = joining(talking(2, "probe_who"), "probe_global");
+    terminal_story.kind = fmt_odyssey::dlg::Kind::Computer;
+    terminal_story.replies[usize::from(AGAIN)].script.script = "probe_spike".into();
+    terminal_story.replies[usize::from(JOIN)].links =
+        terminal_story.replies[usize::from(AGAIN)].links.clone();
+    // A computer's screen whose lines cannot be skipped, as Telos's
+    // `med_term` is.
+    let locked_screen = Dlg {
+        skippable: false,
+        ..screen.clone()
+    };
     let dialogues: BTreeMap<String, Dlg> = [
         ("probe_talk", talk),
         ("probe_screen", screen),
+        ("probe_locked_screen", locked_screen),
+        ("probe_terminal_story", terminal_story),
         ("probe_bark", talking(0, "")),
         ("probe_shop", talking(2, "probe_store")),
         ("probe_deal", talking(2, "probe_deal")),
@@ -1638,6 +1687,7 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
             ("probe_lead_back", lead_back),
             ("probe_lever", lever),
             ("probe_terminal", terminal),
+            ("probe_box_screen", box_screen),
             ("probe_global", global),
             ("probe_leave", leave),
             ("probe_unset", unset),
@@ -1651,6 +1701,7 @@ int GetSkillRank(int nSkill, object oTarget=OBJECT_SELF);
             ("probe_once", once),
             ("probe_ask", ask),
             ("probe_pattern", pattern),
+            ("probe_spike", spike),
         ],
     )
     .with_dialogues(dialogues, BTreeMap::new())
@@ -2549,7 +2600,7 @@ fn faces_off(run: &Run, who: SimId, toward: SimId) -> Result<f32, String> {
     let yaw = from.player.as_ref().ok_or("it does not move")?.view[1];
     let (a, b) = (from.position, to.position);
     let off = (yaw - crate::math::atan2_deg(b[1] - a[1], b[0] - a[0])).rem_euclid(360.0);
-    Ok(off.min(360.0 - off))
+    Ok(off.fmin(360.0 - off))
 }
 
 /// R1, R7, R10: what holds every seat, and placeables' uses.
@@ -5356,4 +5407,364 @@ fn led_back_to_talk() -> Result<Vec<Case>, String> {
             ),
         ),
     )])
+}
+
+/// Co-op computer terminal rules:
+/// 1. A guest's companion slices a terminal whose reply calls `SetItemStackSize`
+///    directly without asking the host or turning the terminal into a party talk.
+/// 2. A computer reply that sets a global still asks the host; when the host
+///    accepts, it runs in place for the guest (`party == false`) while keeping
+///    the guest as listener and preserving the guest's Computer Use rank.
+/// 3. A script-started computer dialogue (`asker == INVALID`, e.g. a strongbox
+///    password screen) stays private to its listener and never pulls Seat 1 in.
+/// 4. A second player cannot join an active computer terminal via `Step::join`.
+fn computer_terminals() -> Result<Vec<Case>, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    let host_pc = run.body(0)?;
+    let guest = run.body(1)?;
+    let terminal = object(&run.last, TALKER)?;
+    run.rebuilt(|snapshot| {
+        for (id, rank) in [(host_pc, HOST_COMPUTER_USE), (guest, GUEST_COMPUTER_USE)] {
+            let entity = (snapshot.entities.iter_mut())
+                .find(|entity| entity.id == id)
+                .ok_or(format!("{id:?} is gone"))?;
+            let sheet = entity
+                .sheet
+                .get_or_insert_with(crate::combat::Sheet::dev_soldier);
+            sheet.skills[skills::COMPUTER_USE] = rank;
+        }
+        Ok(())
+    })?;
+    let lib = library();
+    let guest_rank = run
+        .last
+        .get(guest)
+        .and_then(|entity| entity.sheet)
+        .map(|sheet| {
+            crate::stealth::rank(Some(&lib), &sheet, &sheet, skills::COMPUTER_USE, false)
+                .to_string()
+        });
+
+    // 1. Guest opens terminal and picks reply 0 (`probe_spike`: `SetItemStackSize`).
+    let talk_id = run.start(1, TALKER, "probe_terminal_story")?;
+    run.replies_up();
+    let before_picks = run
+        .world
+        .script_report()
+        .talk
+        .iter()
+        .filter(|l| matches!(l, Line::Picked { id, .. } if *id == talk_id))
+        .count();
+    run.answers(&[(1, Pick::Reply(AGAIN))]);
+    run.replies_up();
+    let after_picks = run
+        .world
+        .script_report()
+        .talk
+        .iter()
+        .filter(|l| matches!(l, Line::Picked { id, .. } if *id == talk_id))
+        .count();
+    let after_spike = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| (c.party, c.listener.0, c.asking.0));
+
+    // 4. Host clicking the same terminal cannot join the guest's computer screen.
+    let _ = run.begin(TALKER, (host_pc, host_pc), "probe_terminal_story");
+    let after_join_try = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| c.joined.clone());
+
+    // 2a. Guest picks reply 2 (`probe_global`: `SetGlobalNumber`) -> asks host,
+    // then immediately picks reply 0 (`probe_spike`) before the host answers ->
+    // new line clears `asking` so no stale request remains.
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    let asking_before_move = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| c.asking.0);
+    run.answers(&[(1, Pick::Reply(AGAIN))]);
+    run.replies_up();
+    let asking_after_move = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| c.asking.0);
+
+    // 2b. Guest asks again, host declines -> `asking` cleared, global unset,
+    // guest keeps the terminal.
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    run.request(talk_id, false);
+    let after_decline = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| (c.party, c.listener.0, c.asking.0));
+    let global_after_decline = run
+        .world
+        .script_state()
+        .numbers
+        .get("probe_global")
+        .copied();
+
+    // 2c. Guest picks reply 2 (`probe_global`: `SetGlobalNumber`) -> asks host,
+    // host accepts -> runs in place without `hand_to_host`.
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    let while_asking = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| (c.party, c.asking.0));
+    let global_before = run
+        .world
+        .script_state()
+        .numbers
+        .get("probe_global")
+        .copied();
+    run.forget_tokens();
+    run.request(talk_id, true);
+    run.replies_up();
+    let global_after = run
+        .world
+        .script_state()
+        .numbers
+        .get("probe_global")
+        .copied();
+    let after_accept = run
+        .last
+        .talk
+        .conversations
+        .iter()
+        .find(|c| c.id == talk_id)
+        .map(|c| (c.party, c.listener.0, c.asking.0, c.joined.len()));
+    let skill_token = run.last.talk.tokens.get(&LEADER_SKILL_TOKEN).cloned();
+    run.answers(&[(1, Pick::Reply(GOODBYE))]);
+    run.idle(2);
+
+    // 3. Script-started computer dialogue (`asker == INVALID`) does not hold Seat 1.
+    let mut state = run.world.script_state().clone();
+    state.talk.asked.push(Start {
+        owner: ObjectId(terminal.0),
+        pc: ObjectId(host_pc.0),
+        asker: ObjectId::INVALID,
+        partner: ObjectId::INVALID,
+        dialog: "probe_screen".into(),
+        bark: false,
+        cue: None,
+        after_talk: None,
+    });
+    run.world.set_script_state(state);
+    run.step(&[]);
+    let script_comp = run
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.party, c.listener.0));
+    let seat1_sees = run.last.talk_for(Seat(1)).is_some();
+
+    Ok(vec![
+        (
+            "computer_item_reply_direct_for_guest",
+            check(
+                after_picks == before_picks + 1
+                    && after_spike == Some((false, guest.0, ObjectId::INVALID.0)),
+                format!("picks {before_picks} -> {after_picks}, state {after_spike:?}"),
+            ),
+        ),
+        (
+            "computer_join_refused",
+            check(
+                after_join_try.as_deref() == Some(&[]),
+                format!("joined after host clicked active computer: {after_join_try:?}"),
+            ),
+        ),
+        (
+            "computer_item_reply_clears_pending_request",
+            check(
+                asking_before_move == Some(guest.0)
+                    && asking_after_move == Some(ObjectId::INVALID.0),
+                format!("asking {asking_before_move:?} -> {asking_after_move:?}"),
+            ),
+        ),
+        (
+            "computer_decline_clears_request",
+            check(
+                after_decline == Some((false, guest.0, ObjectId::INVALID.0))
+                    && global_after_decline.is_none(),
+                format!("after_decline {after_decline:?}, global {global_after_decline:?}"),
+            ),
+        ),
+        (
+            "computer_global_asks_host_and_keeps_guest_skill",
+            check(
+                while_asking == Some((false, guest.0))
+                    && global_before.is_none()
+                    && global_after == Some(1)
+                    && after_accept == Some((false, guest.0, ObjectId::INVALID.0, 0))
+                    && guest_rank.is_some()
+                    && skill_token == guest_rank,
+                format!(
+                    "asking {while_asking:?}, global {global_before:?}->{global_after:?}, accept {after_accept:?}, skill {skill_token:?} vs {guest_rank:?}"
+                ),
+            ),
+        ),
+        (
+            "computer_script_start_never_holds_other_seat",
+            check(
+                script_comp == Some((false, host_pc.0)) && !seat1_sees,
+                format!("script_comp {script_comp:?}, seat1_sees {seat1_sees}"),
+            ),
+        ),
+    ])
+}
+
+/// A guest waiting for the host to approve "Join me." (`probe_global`) moves
+/// its highlight to "Again.": the host's approval still runs "Join me.".
+fn computer_pointing() -> Result<String, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    let id = run.start(1, TALKER, "probe_terminal_story")?;
+    run.replies_up();
+    run.answers(&[(1, Pick::Reply(JOIN))]);
+    run.answers(&[(1, Pick::Point(AGAIN))]);
+    let marked = (run.conversation(id)).and_then(|c| c.marks.get(&1).copied());
+    run.request(id, true);
+    let global = (run.world.script_state().numbers.get("probe_global")).copied();
+    check(
+        marked == Some(JOIN) && global == Some(1),
+        format!("marked {marked:?} after pointing at {AGAIN}, the global {global:?}"),
+    )
+}
+
+/// A box a guest's companion used starts a computer's screen by a script of
+/// its own, naming `GetLastUsedBy()`: the screen is the guest's, and the
+/// host plays on.
+fn computer_box_screen() -> Result<String, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    let guest = run.body(1)?;
+    let hooked = object(&run.last, HOOKED)?;
+    let mut state = run.world.script_state().clone();
+    (state.last).insert((hooked.0, crate::script::last::USED), guest.0);
+    run.world.set_script_state(state);
+    run.run_script("probe_box_screen")?;
+    run.idle(2);
+    let talk = run
+        .talk()
+        .map(|c| (c.dialog.clone(), c.listener.0, c.party));
+    let sees = [0, 1].map(|seat| run.last.talk_for(Seat(seat)).is_some());
+    check(
+        talk == Some(("probe_screen".into(), guest.0, false)) && sees == [false, true],
+        format!(
+            "(dialog, listener, party) {talk:?}, the guest #{}, seats see it {sees:?}",
+            guest.0
+        ),
+    )
+}
+
+/// A guest's own use of a computer whose lines cannot be skipped is the
+/// guest's alone too, and still locked as a cutscene is.
+fn computer_unskippable() -> Result<String, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    let guest = run.body(1)?;
+    let id = run.start(1, TALKER, "probe_locked_screen")?;
+    let talk = (run.conversation(id)).map(|c| (c.listener.0, c.party, c.locked));
+    let host = run.last.talk_for(Seat(0)).is_some();
+    check(
+        talk == Some((guest.0, false, true)) && !host,
+        format!("(listener, party, locked) {talk:?}, the host sees it {host}"),
+    )
+}
+
+/// One player leading through a companion: a computer's screen a script
+/// starts with the first PC shows on that player's screen, and a reply
+/// answers it.
+fn computer_led_companion() -> Result<String, String> {
+    let mut run = Run::new(1, None)?;
+    run.lead(Some(BUDDY))?;
+    let (buddy, pc) = (
+        run.body(0)?,
+        run.last.own(Seat(0)).map(|own| own.id).ok_or("no PC")?,
+    );
+    run.begin(TALKER, (pc, SimId(ObjectId::INVALID.0)), "probe_screen")?;
+    let shown = (run.last.talk_for(Seat(0))).map(|c| (c.listener.0, c.pc.0));
+    run.replies_up();
+    run.answers(&[(0, Pick::Reply(GOODBYE))]);
+    run.idle(2);
+    let left = run.talk().is_some();
+    check(
+        buddy != pc && shown == Some((buddy.0, pc.0)) && !left,
+        format!(
+            "(listener, PC) shown {shown:?}, the companion #{}, the PC #{}, still up {left}",
+            buddy.0, pc.0
+        ),
+    )
+}
+
+/// A guest at a locked computer drops while the host leads through a
+/// companion: the screen goes to the body the host plays, which sees it.
+fn computer_dropped_guest() -> Result<String, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    run.lead(Some(AIDE))?;
+    let acting = run.body(0)?;
+    let id = run.start(1, TALKER, "probe_locked_screen")?;
+    run.drop_seat(1);
+    let talk = (run.conversation(id)).map(|c| (c.listener.0, c.party));
+    let shown = (run.last.talk_for(Seat(0))).map(|c| c.id);
+    check(
+        talk == Some((acting.0, false)) && shown == Some(id),
+        format!(
+            "(listener, party) {talk:?}, the host's body #{}, shown {shown:?} of {id}",
+            acting.0
+        ),
+    )
+}
+
+/// A party companion (`mind.leader = Some(Seat(0))`, AI-driven) who takes part
+/// in a private co-op conversation while Seat 0 stands far away stays put
+/// instead of running `Task::Follow` toward Seat 0 and walking out of the scene.
+fn guest_talker_stays_put() -> Result<String, String> {
+    let mut run = Run::new(SEATS, Some(Seat(1)))?;
+    run.follow(&[(BUDDY2, None)], Some(Seat(0)))?;
+    let host_pc = run.body(0)?;
+    let guest = run.body(1)?;
+    let companion = object(&run.last, BUDDY2)?;
+    run.put(host_pc, [10.0, 0.0]);
+    run.put(guest, [1.0, 0.0]);
+    run.put(companion, [2.0, 0.0]);
+    run.start(1, BUDDY2, "probe_talk")?;
+    let start_pos = run
+        .last
+        .get(companion)
+        .map(|e| e.position)
+        .ok_or("no companion body")?;
+    let host_free = run.last.talk_for(Seat(0)).is_none();
+    run.idle(60);
+    let end_pos = run
+        .last
+        .get(companion)
+        .map(|e| e.position)
+        .ok_or("no companion body after idle")?;
+    let drifted = apart(start_pos, end_pos);
+    check(
+        host_free && drifted < 0.1,
+        format!(
+            "host_free {host_free}, companion moved {drifted:.2} m while in a private conversation"
+        ),
+    )
 }

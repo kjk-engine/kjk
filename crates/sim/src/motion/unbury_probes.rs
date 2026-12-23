@@ -10,6 +10,7 @@
 //! The level is a corridor 1.6 m wide and 2 m high, drawn as triangles,
 //! inside a hull 6 m wide and 5 m high, with a hollow between them.
 
+use crate::math::DetFloat as _;
 use collision::{Contents, Level, LevelBuilder, TRIANGLE_DEPTH, Tag, UNIT};
 
 use super::{AnimTable, HALF_WIDTH, MotionState, SOLE_Z, STAND_HEIGHT, move_body};
@@ -62,7 +63,7 @@ fn corridor() -> Level {
             ],
         );
         let (near, far) = (side * hy, side * (hy + 0.2));
-        builder.aabb([-hx, near.min(far), 0.0], [hx, near.max(far), hz], solid);
+        builder.aabb([-hx, near.fmin(far), 0.0], [hx, near.fmax(far), hz], solid);
         builder.aabb(
             [side * hx - 0.1, -hy, 0.0],
             [side * hx + 0.1, hy, hz],

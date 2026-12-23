@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy_egui::egui;
 use kjk_game::distance_file::{self, Distance, Haze};
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::ActiveScenes;
 use toml_edit::{DocumentMut, Item, Table};
 
 use crate::state::EditorState;
@@ -148,11 +148,13 @@ fn revert(state: &mut EditorState) {
 }
 
 /// Hands the draft's haze to the drawn scene.
-pub(crate) fn show_draft(state: Res<EditorState>, scene: Option<ResMut<SceneContent>>) {
-    let (Some(mut scene), Some(draft)) = (scene, state.far_haze.as_ref()) else {
+pub(crate) fn show_draft(state: Res<EditorState>, scenes: Option<ResMut<ActiveScenes>>) {
+    let (Some(mut scenes), Some(draft)) = (scenes, state.far_haze.as_ref()) else {
         return;
     };
-    let loaded = &mut scene.bypass_change_detection().0;
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
+        return;
+    };
     if draft.module.eq_ignore_ascii_case(loaded.area_data.area())
         && let Some(fog) = loaded.fog.as_mut()
         && fog.haze != Some(draft.haze)

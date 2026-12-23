@@ -868,7 +868,10 @@ pub fn sandy(scene: &crate::viewer::LoadedScene) -> bool {
 /// When a redo asks (`redo::AreaUploads`), reads the area's entries again,
 /// and the pictures and wear maps whose files changed.
 fn redo_built(
-    mut scene: ResMut<crate::scene::SceneContent>,
+    (mut scenes, mut slots): (
+        ResMut<crate::scene::ActiveScenes>,
+        Option<ResMut<crate::vram_pool::StreamSlotAllocator>>,
+    ),
     mut places: ResMut<BuiltPlaces>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -877,7 +880,9 @@ fn redo_built(
     if !uploads.is_changed() || uploads.is_added() {
         return;
     }
-    let loaded = &mut scene.bypass_change_detection().0;
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
+        return;
+    };
     let entries = match loaded.area_data.built() {
         Ok(entries) => entries,
         Err(why) => {
@@ -909,7 +914,7 @@ fn redo_built(
     places.renew(Some(&fresh), sandy(loaded), &mut images, &mut buffers);
     loaded.builds.insert(fresh);
     if respawn {
-        scene.set_changed();
+        scenes.respawn_primary(slots.as_deref_mut());
     }
 }
 
@@ -932,7 +937,7 @@ impl Plugin for SurfaceBuiltPlugin {
             Update,
             redo_built
                 .before(crate::scene::SceneSpawn)
-                .run_if(resource_exists::<crate::scene::SceneContent>)
+                .run_if(crate::scene::has_primary_scene)
                 .run_if(resource_exists::<crate::redo::AreaUploads>),
         );
     }

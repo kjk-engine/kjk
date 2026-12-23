@@ -19,7 +19,7 @@ use console::{CaptureTarget, Command, DumpFacts, RunFolder};
 use kjk_game::display::game_window;
 use kjk_game::render_options::parse_vulkan_extra_exts;
 use kjk_game::run_files::create_run_folder;
-use kjk_game::scene::{FrameSize, Headless, SceneContent};
+use kjk_game::scene::{FrameSize, Headless, set_primary_scene_world};
 use kjk_game::screens::{add_games, back_saves_up};
 use kjk_game::viewer::LoadedScene;
 
@@ -275,7 +275,7 @@ pub fn run(options: RunOptions) -> AppExit {
             None
         }
         Scene::Loaded(scene) => {
-            app.insert_resource(SceneContent(scene));
+            set_primary_scene_world(app.world_mut(), scene);
             None
         }
         Scene::Sim(setup) => Some(setup),

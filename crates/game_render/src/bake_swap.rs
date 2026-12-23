@@ -15,7 +15,7 @@
 
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::ActiveScenes;
 use kjk_game::viewer::{DIR_LIGHTMAP_SUFFIX, LoadedScene};
 
 use std::collections::BTreeMap;
@@ -44,7 +44,9 @@ pub fn swap_baked_light(
         .filter(|name| is_lightmap(&new, name))
         .collect();
     let replaced = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-        let shown = &world.resource::<SceneContent>().0;
+        let Some(shown) = world.resource::<ActiveScenes>().primary() else {
+            return 0;
+        };
         lightmaps
             .iter()
             .filter(|name| {
@@ -86,10 +88,11 @@ pub fn swap_baked_light(
     }
     // The new scene in the shown one's place, with the shown images, which
     // the spawned materials use.
-    let mut content = world.resource_mut::<SceneContent>();
-    let shown = &mut content.bypass_change_detection().0;
-    std::mem::swap(&mut shown.images, &mut new.images);
-    **shown = new;
+    let mut scenes = world.resource_mut::<ActiveScenes>();
+    if let Some(shown) = scenes.primary_mut() {
+        std::mem::swap(&mut shown.images, &mut new.images);
+        *shown = new;
+    }
     world
         .resource_mut::<kjk_game::light_probes::ProbesSwapped>()
         .0 += 1;
@@ -153,10 +156,10 @@ fn fits(range: &LitRange, light: &[[f32; 3]]) -> Option<usize> {
 /// vertices, or why the light of `new` cannot be put in place of the shown
 /// scene's.
 fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
-    let Some(content) = world.get_resource::<SceneContent>() else {
-        return Err("no scene is shown".into());
-    };
-    let shown = &content.0;
+    let shown = world
+        .get_resource::<ActiveScenes>()
+        .and_then(ActiveScenes::primary)
+        .ok_or("no scene is shown")?;
     if shown.name != new.name || shown.models.len() != new.models.len() {
         return Err("the shown scene is of another area or has other models".into());
     }

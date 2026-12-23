@@ -27,6 +27,7 @@
 //!   neutral and clears its actions on the very step on which it chose the
 //!   medpac. The case first runs without the script to find that step.
 
+use crate::math::DetFloat as _;
 use script_ncs::asm::{Expr, call, script};
 use script_ncs::catalog::Catalog;
 use script_ncs::vm::ObjectId;
@@ -722,7 +723,7 @@ fn jedi_choice(power: u16, saber_throw: bool) -> Result<String, String> {
         if let Some(p_ent) = snap.get(player) {
             let dx = p_ent.position[0] - start_pos[0];
             let dy = p_ent.position[1] - start_pos[1];
-            max_moved = max_moved.max((dx * dx + dy * dy).sqrt());
+            max_moved = max_moved.fmax((dx * dx + dy * dy).sqrt());
         }
         if let Some(ent) = snap.get(enemy)
             && let Some(fighter) = ent.fighter
@@ -738,7 +739,7 @@ fn jedi_choice(power: u16, saber_throw: bool) -> Result<String, String> {
                 ]);
                 let dx = thrown.at[0] - origin[0];
                 let dy = thrown.at[1] - origin[1];
-                max_throw_dist = max_throw_dist.max((dx * dx + dy * dy).sqrt());
+                max_throw_dist = max_throw_dist.fmax((dx * dx + dy * dy).sqrt());
             } else {
                 launch_from = None;
             }

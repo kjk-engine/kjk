@@ -2103,15 +2103,15 @@ fn canvas_image(side: u32, levels: u32) -> Image {
 /// Where the camera is for the canvas, and the canvas's image when its size
 /// changes. Runs once the camera's transform is final for the frame.
 fn plan_canvas(
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
     mut frame: ResMut<GroundCanvasFrame>,
     mut images: ResMut<Assets<Image>>,
     mut made: Local<Option<(u32, u32)>>,
 ) {
-    let allowed = scene
-        .as_ref()
-        .and_then(|s| s.0.ground.as_ref())
+    let allowed = primary
+        .get()
+        .and_then(|s| s.ground.as_ref())
         .is_some_and(|g| g.canvas_allowed());
     let (side, levels) = if allowed { canvas_size() } else { (0, 0) };
     if *made != Some((side, levels)) {
@@ -2258,7 +2258,7 @@ impl<T> Uploaded<T> {
 /// or a redo asks (`redo::AreaUploads`), and the params again when the view
 /// changes.
 fn update_ground(
-    scene: Res<crate::scene::SceneContent>,
+    primary: crate::scene::PrimaryScene,
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -2266,11 +2266,12 @@ fn update_ground(
     uploads: Option<Res<crate::redo::AreaUploads>>,
     mut canvas: ResMut<GroundCanvasFrame>,
 ) {
-    let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
+    let Some(scene) = primary.get() else { return };
+    let again = primary.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
     if !(again || view.is_changed()) {
         return;
     }
-    let ground: Option<&Arc<AreaGround>> = scene.0.ground.as_ref();
+    let ground: Option<&Arc<AreaGround>> = scene.ground.as_ref();
     if again {
         // The canvas is drawn again from what is uploaded now.
         canvas.generation = canvas.generation.wrapping_add(1);
@@ -2319,7 +2320,7 @@ fn update_ground(
             let _ = crate::shader_data::replace_bytes(&mut buffer, bytes);
         }
     }
-    let water = scene.0.floor_shapes.as_ref().and_then(|f| f.water.as_ref());
+    let water = scene.floor_shapes.as_ref().and_then(|f| f.water.as_ref());
     if again {
         let _ = images.insert(&GROUND_WATER, water.map_or_else(empty_water, water_image));
     }
@@ -2421,7 +2422,7 @@ impl Plugin for GroundPlugin {
             >::default())
             .add_systems(
                 Update,
-                update_ground.run_if(resource_exists::<crate::scene::SceneContent>),
+                update_ground.run_if(crate::scene::has_primary_scene),
             )
             .add_systems(
                 PostUpdate,

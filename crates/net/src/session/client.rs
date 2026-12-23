@@ -187,6 +187,7 @@ pub struct Kept {
 }
 
 /// What happened, for the caller.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
     /// The host accepted the connection.
@@ -256,6 +257,12 @@ pub enum ClientEvent {
         tick: u64,
         epoch: u16,
         notices: Vec<sim::notice::ModNotice>,
+    },
+    /// Structured digest and voice breakdown captured right before ending the
+    /// session for a level mismatch, written to `coop-mismatch-<module>.txt`.
+    LevelMismatch {
+        module: String,
+        report: String,
     },
 }
 
@@ -627,6 +634,8 @@ struct Session {
     /// This client told the host it loaded the world of the current epoch
     /// (`Message::Loaded`), so the host takes its actions (`Client::act`).
     told_loaded: bool,
+    /// Host operating system and processor architecture from `Welcome`.
+    host_target: wire::PeerTarget,
 }
 
 enum State {
@@ -893,6 +902,7 @@ impl Client {
         self.state = State::Ended(last);
         self.rejoin = None;
         self.unsent.clear();
+        self.withheld = None;
         self.events.push_back(ClientEvent::Ended(why));
     }
 
@@ -911,8 +921,10 @@ impl Client {
         if now >= until {
             return self.end(Refusal::Timeout);
         }
-        // The actions held for the session that timed out go with it.
+        // The actions and any withheld `Loaded` for the timed-out session go
+        // with it so an old epoch never reaches the new session.
         self.unsent.clear();
+        self.withheld = None;
         self.nonce = next_nonce(&self.config.nonce_key, self.nonce);
         let credentials = Credentials {
             reconnect: self.token,
@@ -1055,6 +1067,7 @@ impl Client {
             stats: ClientStats::default(),
             copies: CopyAssembly::default(),
             told_loaded: false,
+            host_target: wire::PeerTarget::default(),
         }));
         self.events.push_back(ClientEvent::Accepted { session });
     }
@@ -1388,6 +1401,7 @@ impl Client {
         match message {
             Message::Welcome(welcome) => {
                 session.seat = welcome.seat;
+                session.host_target = welcome.host_target;
                 self.token = Some(welcome.token);
                 session.rate = TickRate::new(welcome.hz).unwrap_or(TickRate::default());
                 session.epoch = welcome.epoch;
@@ -1612,14 +1626,37 @@ impl Client {
         let Some(request) = session.wanted.take() else {
             return;
         };
-        let checked = match &request {
-            LevelRequest::Stage(id) => id.check(&level).map_err(|error| error.to_string()),
-            LevelRequest::Module(announcement) => announcement
-                .check(&level)
-                .map_err(|mismatch| mismatch.to_string()),
+        let host_target = session.host_target;
+        let (level, checked, mismatch_report) = match &request {
+            LevelRequest::Stage(id) => {
+                let result = id.check(&level).map_err(|error| {
+                    let msg = error.to_string();
+                    (msg.clone(), msg)
+                });
+                (level, result, None)
+            }
+            LevelRequest::Module(announcement) => {
+                let level = announcement.adopt_voices(level);
+                let mismatches = announcement.check_all(&level);
+                if mismatches.is_empty() {
+                    (level, Ok(()), None)
+                } else {
+                    let (wire_why, local_why, report) =
+                        level_mismatch_diagnostics(announcement, &level, &mismatches, host_target);
+                    (
+                        level,
+                        Err((wire_why, local_why)),
+                        Some((announcement.module.clone(), report)),
+                    )
+                }
+            }
         };
-        if let Err(why) = checked {
-            self.leave(now, Refusal::Level(why));
+        if let Err((wire_why, local_why)) = checked {
+            if let Some((module, report)) = mismatch_report {
+                self.events
+                    .push_back(ClientEvent::LevelMismatch { module, report });
+            }
+            self.leave_with_local(now, Refusal::Level(wire_why), Refusal::Level(local_why));
             return;
         }
         session.level = Some(level);
@@ -1629,11 +1666,18 @@ impl Client {
     /// Ends the session from this side, telling the host why (in
     /// `DISCONNECTS` packets `poll_transmit` gives next).
     pub fn leave(&mut self, now: NetTime, why: Refusal) {
+        self.leave_with_local(now, why.clone(), why);
+    }
+
+    /// Sends a compact refusal over the wire to the host while surfacing a
+    /// fuller local explanation (such as a cross-processor bug hint) to this
+    /// player.
+    fn leave_with_local(&mut self, now: NetTime, wire_why: Refusal, local_why: Refusal) {
         if let State::Connected(session) = &mut self.state {
             self.goodbye
-                .extend(super::goodbye(&mut session.link, now, &why));
+                .extend(super::goodbye(&mut session.link, now, &wire_why));
         }
-        self.end(why);
+        self.end(local_why);
     }
 
     /// The rule book this client's worlds play by (`ClientConfig::rules`).
@@ -1676,8 +1720,13 @@ impl Client {
             epoch: session.epoch,
             tick: snapshot.tick,
             check,
-        };
-        tell_loaded(session, &loaded.to_bytes(), &mut self.unsent);
+        }
+        .to_bytes();
+        if self.hold_loaded {
+            self.withheld = Some(loaded);
+        } else {
+            tell_loaded(session, &loaded, &mut self.unsent);
+        }
         session.play = Some(Play::new(world, &snapshot, session.seat));
         session.fresh = false;
         self.events.push_back(ClientEvent::Loaded {
@@ -1698,9 +1747,21 @@ impl Client {
         else {
             return;
         };
-        let (epoch, announcement, level) = (*epoch, announcement.clone(), level.clone());
-        if let Err(mismatch) = announcement.check(&level) {
-            self.leave(now, Refusal::Level(mismatch.to_string()));
+        let host_target = session.host_target;
+        let (epoch, announcement, level) = (
+            *epoch,
+            announcement.clone(),
+            announcement.adopt_voices(level.clone()),
+        );
+        let mismatches = announcement.check_all(&level);
+        if !mismatches.is_empty() {
+            let (wire_why, local_why, report) =
+                level_mismatch_diagnostics(&announcement, &level, &mismatches, host_target);
+            self.events.push_back(ClientEvent::LevelMismatch {
+                module: announcement.module.clone(),
+                report,
+            });
+            self.leave_with_local(now, Refusal::Level(wire_why), Refusal::Level(local_why));
             return;
         }
         let tick = announcement.tick;
@@ -2122,6 +2183,178 @@ pub fn other_world(error: &sim::InstallError) -> String {
         }
         other => other.to_string(),
     }
+}
+
+/// Builds a compact refusal for the host wire packet, a fuller player-facing
+/// explanation for the local screen, and a structured per-component dump for a
+/// module mismatch.
+fn level_mismatch_diagnostics(
+    announcement: &sim::Announcement,
+    level: &Level,
+    mismatches: &[sim::Mismatch],
+    host_target: wire::PeerTarget,
+) -> (String, String, String) {
+    use std::fmt::Write as _;
+
+    let local_target = wire::PeerTarget::current();
+    let computed_mismatch = mismatches.iter().any(|mismatch| {
+        matches!(
+            mismatch,
+            sim::Mismatch::Animations(
+                sim::AnimMismatch::Soles | sim::AnimMismatch::Skeleton | sim::AnimMismatch::Unknown
+            ) | sim::Mismatch::Collision { .. }
+                | sim::Mismatch::Nav
+                | sim::Mismatch::ModuleData
+        )
+    });
+    let wire_reason = sim::format_mismatches(mismatches);
+    let mut local_reason = wire_reason.clone();
+    if host_target.differs_arch(local_target) && computed_mismatch {
+        let _ = write!(
+            local_reason,
+            ". Both machines matched game files when joining, while the host runs {} and this machine runs {}. This is a fault in kjk rather than your game files. Please send a report with F12 from both machines",
+            host_target.plain_name(),
+            local_target.plain_name(),
+        );
+    }
+
+    let hex = |bytes: &[u8; 32]| -> String {
+        let mut s = String::with_capacity(64);
+        for b in bytes {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    };
+    let cmp_line = |out: &mut String, label: &str, host: Option<&str>, local: Option<&str>| {
+        let status = if host == local { "MATCH" } else { "DIFF" };
+        let h = host.unwrap_or("none");
+        let l = local.unwrap_or("none");
+        let _ = writeln!(out, "{label}: {status} host={h} local={l}");
+    };
+
+    let mut report = String::new();
+    let _ = writeln!(report, "module: {}", announcement.module);
+    let _ = writeln!(report, "game: {}", announcement.game);
+    let _ = writeln!(report, "host_target: {host_target}");
+    let _ = writeln!(report, "local_target: {local_target}");
+    let _ = writeln!(report, "mismatches:");
+    for mismatch in mismatches {
+        let _ = writeln!(report, "  - {mismatch}");
+    }
+    let host_d = &announcement.digests;
+    let local_d = level.digests();
+    let cmp_hash = |out: &mut String, label: &str, host: &[u8; 32], local: &[u8; 32]| {
+        cmp_line(out, label, Some(&hex(host)), Some(&hex(local)));
+    };
+    let cmp_opt_hash =
+        |out: &mut String, label: &str, host: Option<&[u8; 32]>, local: Option<&[u8; 32]>| {
+            let h = host.map(hex);
+            let l = local.map(hex);
+            cmp_line(out, label, h.as_deref(), l.as_deref());
+        };
+    cmp_hash(&mut report, "module_data", &host_d.module, &local_d.module);
+    cmp_line(
+        &mut report,
+        "collision",
+        Some(host_d.collision.as_str()),
+        Some(local_d.collision.as_str()),
+    );
+    cmp_hash(&mut report, "anims.whole", &host_d.anims, &local_d.anims);
+    let local_anim = level.anims().digests();
+    if let Some(host_anim) = announcement.anim_parts.as_deref() {
+        let _ = writeln!(
+            report,
+            "anims.stand_in: {} host={} local={}",
+            if host_anim.stand_in == local_anim.stand_in {
+                "MATCH"
+            } else {
+                "DIFF"
+            },
+            host_anim.stand_in,
+            local_anim.stand_in
+        );
+        cmp_hash(
+            &mut report,
+            "anims.lengths",
+            &host_anim.lengths,
+            &local_anim.lengths,
+        );
+        cmp_hash(
+            &mut report,
+            "anims.soles",
+            &host_anim.soles,
+            &local_anim.soles,
+        );
+        cmp_opt_hash(
+            &mut report,
+            "anims.skeleton",
+            host_anim.skeleton.as_ref(),
+            local_anim.skeleton.as_ref(),
+        );
+    }
+    cmp_opt_hash(
+        &mut report,
+        "nav",
+        host_d.nav.as_ref(),
+        local_d.nav.as_ref(),
+    );
+    cmp_opt_hash(
+        &mut report,
+        "scripts.whole",
+        host_d.scripts.as_deref().map(|s| &s.whole),
+        local_d.scripts.as_deref().map(|s| &s.whole),
+    );
+    cmp_opt_hash(
+        &mut report,
+        "scripts.code",
+        host_d.scripts.as_deref().map(|s| &s.code),
+        local_d.scripts.as_deref().map(|s| &s.code),
+    );
+    cmp_opt_hash(
+        &mut report,
+        "scripts.text",
+        host_d.scripts.as_deref().map(|s| &s.text),
+        local_d.scripts.as_deref().map(|s| &s.text),
+    );
+    cmp_opt_hash(
+        &mut report,
+        "scripts.voices",
+        host_d.scripts.as_deref().map(|s| &s.voices),
+        local_d.scripts.as_deref().map(|s| &s.voices),
+    );
+    if let (Some(host_voices), Some(scripts)) =
+        (announcement.voice_durations.as_deref(), level.scripts())
+    {
+        let names = scripts.referenced_voice_names();
+        let local_voices = scripts.voices_map();
+        if host_voices.len() != names.len() {
+            let _ = writeln!(
+                report,
+                "voices.count: host={} local={}",
+                host_voices.len(),
+                names.len()
+            );
+        } else {
+            let mut diffs = Vec::new();
+            for (name, &host_ms) in names.iter().zip(host_voices.iter()) {
+                let local_ms = local_voices.get(name.as_str()).copied();
+                if host_ms != local_ms {
+                    diffs.push((name.as_str(), host_ms, local_ms));
+                }
+            }
+            if !diffs.is_empty() {
+                let _ = writeln!(
+                    report,
+                    "voices.diffs ({} total, showing up to 20):",
+                    diffs.len()
+                );
+                for (name, host_ms, local_ms) in diffs.into_iter().take(20) {
+                    let _ = writeln!(report, "  {name}: host={host_ms:?} local={local_ms:?}");
+                }
+            }
+        }
+    }
+    (wire_reason, local_reason, report)
 }
 
 /// Counts a frame that was rebuilt and kept. The snapshot is also kept

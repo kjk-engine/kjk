@@ -280,6 +280,13 @@ pub(super) fn join() -> Vec<Check> {
     let advanced = enter(&mut stack, &mut assets, &vm, "[::1]:29170");
     let asks_name = stack.text_of("LBL_TITLE", &vm);
     let joined = enter(&mut stack, &mut assets, &vm, "Bastila");
+    // A join code typed in small letters goes in as capitals. The name box
+    // keeps the letters as typed.
+    let mut coded = Stack::new(crate::screens::open);
+    coded.open("join", &vm);
+    coded.step(&mut assets, &vm, &keys(&[]));
+    let code_taken = enter(&mut coded, &mut assets, &vm, "k4p-9tx");
+    let code_joined = enter(&mut coded, &mut assets, &vm, "Bastila");
     let mut fresh = crate::edit::EditBox::with("Player", 16);
     fresh.type_text("Carth", fmt_odyssey::CodePage::Western);
     let mut erased = crate::edit::EditBox::with("Player", 16);
@@ -300,12 +307,15 @@ pub(super) fn join() -> Vec<Check> {
         "192.0.2.2",
         "steam:76561197960287930",
         "Bastila Shan",
+        "STEAM:76561197960287930",
+        "CODE:K4P-9TX",
         "",
         "  ",
         "a b:29170",
         "h:0",
         "h:70000",
         "steam:spacewar",
+        "CODE:K4P-9TI",
     ]
     .iter()
     .map(|address| crate::screens::join::valid_address(address))
@@ -333,12 +343,12 @@ pub(super) fn join() -> Vec<Check> {
         check("join_address_validates", {
             expect(
                 &format!(
-                    "host, host:port, [v6]:port, steam:<id> and a friend's name only: {valid:?}"
+                    "host, host:port, [v6]:port, steam:<id>, a friend's name and code:<join code> only, the prefixes in any case: {valid:?}"
                 ),
                 valid
                     == [
-                        true, true, true, true, true, true, false, false, false, false, false,
-                        false,
+                        true, true, true, true, true, true, true, true, false, false, false,
+                        false, false, false, false,
                     ],
             )
             .and_then(|()| {
@@ -365,6 +375,20 @@ pub(super) fn join() -> Vec<Check> {
                 )
             })
             .map(|()| "address, name, join".into())
+        }),
+        check("join_code_capitals", {
+            expect(
+                &format!(
+                    "a join code typed in small letters joins in capitals, the name as typed: {code_taken:?} {code_joined:?}"
+                ),
+                code_taken.is_empty()
+                    && code_joined
+                        == vec![Intent::Session(SessionIntent::Join {
+                            address: "K4P-9TX".into(),
+                            name: "Bastila".into(),
+                        })],
+            )
+            .map(|()| "the address box types capitals".into())
         }),
     ]
 }

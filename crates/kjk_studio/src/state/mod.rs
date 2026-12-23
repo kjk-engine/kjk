@@ -28,7 +28,10 @@ use vfs::Game;
 use vfs::resolver::{Layer, Location, Rank, Resolver};
 
 use kjk_game::project_props::{self, PropModel};
-use kjk_game::scene::{FlyCamera, SceneContent, SceneModel, game_to_bevy};
+use kjk_game::scene::{
+    ActiveScenes, FlyCamera, PrimaryScene, SceneModel, game_to_bevy, set_primary_scene_commands,
+    set_primary_scene_world,
+};
 use kjk_game::viewer::{LoadedScene, Placed, ResolverSource};
 
 mod commands;

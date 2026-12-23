@@ -668,9 +668,13 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<kjk_game::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    kjk_game::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals, jittered) =
         view.into_inner();
     if kjk_game::render_options::overdraw_debug() != 0 {

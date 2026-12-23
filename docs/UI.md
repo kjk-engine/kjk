@@ -484,6 +484,21 @@ item gone leaves the slots empty. The
 recoloured saber is drawn by its own template (`weapons::sheet_models`:
 the worn item's `ModelVariation`).
 
+The bench names who has each item equipped. This is kjk's own addition,
+and neither game does it. A player asked for it on 20 December 2026,
+because they keep every lightsaber they find and could not tell which one
+each companion holds. When a party member has an item equipped in one of
+their slots, the second weapon set included, the item's row in the list
+shows the member's name in parentheses after the item's name, as in
+"Lightsaber (Visas Marr)". The slot screen's title shows the same words.
+The name is the one the party screens show for that member. An item in
+the party's inventory, an item that a member holds without having it
+equipped, and an item whose wearer has no name show the item's name
+alone. On a base such as the Ebon Hawk, the bench also lists the items of
+the companions who wait there, so their items show their names too
+(`character::upgrades`, `UpgradeItem::worn_by` and `UpgradeItem::label`).
+UI probe `upgrade_wearer`.
+
 Party selection (`party`, KOTOR 2's `partyselect_p`, `game::script_screens`)
 is KOTOR's over the party table the host tells (`vm::PartySelectionView`,
 `docs/WORLD-STATE.md`, "The selection screen"): each available companion's
@@ -669,7 +684,10 @@ of more than one seat:
   while a guest asks the host in, each "Carth asks you to join:
   Garouk", then "Y: accept   N: end" in the highlight colour, the bound
   keys named (key mapping "Accept a join request" Y, "End a join
-  request" N). It stands in the top bar's bottom right corner while the
+  request" N). A guest at a computer needs the host for one reply only,
+  so its card reads "Carth asks you to approve a choice: Terminal", then
+  "Y: approve   N: decline". It stands in the top bar's bottom right
+  corner while the
   host walks, under the top bar while the host talks, never wider than
   half the replies, on a black backing. The keys answer the first
   guest asking (`Action::Request`) while no screen is open; while an
@@ -1084,10 +1102,12 @@ Running and checking:
   uses (`play_view::Hands`, `ui::draw::RETICLES`):
   - Interaction Stepping (`display.interaction_stepping`): it starts on,
     and an unset setting counts as on (`draw::interaction_stepping`). On,
-    Swap to previous and next interaction and the mouse wheel step past the
-    target's interactions to other objects ("Targeting and use", "The
-    block"). Off, they only move through the target's own interactions
-    and go round again, as in v0.25.0. With no target, they do nothing.
+    Swap to previous and next interaction step past the target's
+    interactions to other objects ("Targeting and use", "The block"). Off,
+    they only move through the target's own interactions and go round
+    again, as in v0.25.0. With no target, they do nothing. The mouse wheel
+    always works as these keys do with the option off, and it never steps
+    to another object or, locked on, to another enemy.
     A revision 1 settings file saved it off, and its first load drops that
     value (`camera_tune::retire_old_defaults`, `MOVEMENT.md`).
   - Interaction reticle on non-enemies (`display.interact_reticle`): the

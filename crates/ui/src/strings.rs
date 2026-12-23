@@ -215,6 +215,10 @@ pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
 pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
 pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
+pub const INPUT_DEVICES_AUTO: &str = "Input Device: Automatic";
+pub const INPUT_DEVICES_PAD: &str = "Input Device: Controller Only";
+pub const INPUT_DEVICES_KEYS: &str = "Input Device: Keyboard and Mouse Only";
+pub const INPUT_DEVICES_HELP: &str = "This setting chooses which devices the game listens to.\n\nAutomatic: The keyboard, the mouse and every controller all work, and the button prompts follow the device you used last. Automatic is the default.\n\nController Only: The game ignores the keyboard and the mouse while a controller is connected. Choose this when Steam Input makes one controller press reach the game twice, once as a controller button and once as a key or a mouse click. Text typed into a text box still arrives, so Steam's on-screen keyboard works. With no controller connected, the keyboard and the mouse work again.\n\nKeyboard and Mouse Only: The game ignores every controller.";
 pub const LOOK_CURVE_HELP: &str = "How the right stick's push becomes the speed the view turns at.\n\nNon-linear: A small push turns the view slowly, for fine aim, and the speed quickens toward the stick's edge. The default.\n\nLinear: The speed grows evenly with the push, from the middle to the edge.\n\nExponential: Finer still near the middle; the speed stays low until the stick nears its edge.";
 pub const ADS_LOOK_SPEED_HELP: &str = "How fast the right stick looks around while you aim a blaster down its sights, relative to the screen's zoom: 0% to 150%.\n\nAt 100% the sensitivity decrease is proportional to the amount of zoom, so it moves at the same relative speed. Above 100% it moves faster than that, and below 100% slower.\n\nDefault: 100%.";
 pub const AIM_ASSIST: &str = "Aim Assist";
@@ -580,7 +584,7 @@ pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
 pub const INTERACT_RETICLE_HELP: &str = "ON: The door, container, corpse or character you can talk to that is your target is marked, as \"Non-enemy reticle style\" says: the original game's reticle, a glow around its outline, or a white dot.\n\nOFF: A door, a container, a corpse or a character you can talk to is not marked. The target's name and actions still show.\n\nDefault: On.";
 pub const ENEMY_RETICLE: &str = "Reticle on enemies";
 pub const INTERACTION_STEPPING: &str = "Interaction Stepping";
-pub const INTERACTION_STEPPING_HELP: &str = "ON: Swap to previous and next interaction, and the mouse wheel, move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: Swap to previous and next interaction, and the mouse wheel, only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nDefault: On.";
+pub const INTERACTION_STEPPING_HELP: &str = "ON: The Swap to previous and next interaction keys move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: The Swap to previous and next interaction keys only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nThe mouse wheel also moves through your target's actions. It never moves to another object or to another enemy, whether this option is on or off.\n\nDefault: On.";
 pub const INTERACT_RETICLE_STYLE: &str = "Non-enemy reticle style";
 pub const INTERACT_RETICLE_STYLE_HELP: &str = "Vanilla: The door, container, corpse or character you can talk to that you are looking at has the original game's reticle around it.\n\nGlow Outline: The reticle is replaced by a thin glow around the outline of the door, container, corpse or character, in the colour of the menus.\n\nDot: A white dot the size of the crosshair's is drawn on the target, on a character's chest and on the middle of a door, container or corpse, with a thin white glow around the dot.\n\nThis option does nothing while \"Interaction reticle on non-enemies\" is off.\n\nDefault: Vanilla.";
 pub const INTERACT_RETICLE_VANILLA: &str = "Vanilla";
@@ -749,6 +753,8 @@ pub const LOBBY_READY: &str = "Ready";
 pub const LOBBY_CONNECTING: &str = "Connecting";
 pub const LOBBY_OPEN: &str = "Open";
 pub const LOBBY_WAITING: &str = "Waiting for a player";
+pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
+pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";
 pub const LOBBY_SAVE: &str = "Save";
 pub const LOBBY_AREA: &str = "Area";
@@ -942,6 +948,17 @@ pub fn pazaak_result(name: &[u8], won: Option<bool>, whole: bool) -> Vec<u8> {
 /// A guest asking the host in (R5): "Carth asks you to join: Davik".
 pub fn asks(name: &[u8], npc: &[u8]) -> Vec<u8> {
     [name, b" asks you to join: ", npc].concat()
+}
+
+/// A guest at a computer asking the host to approve the reply it picked:
+/// "Carth asks you to approve a choice: Security Terminal".
+pub fn asks_computer(name: &[u8], terminal: &[u8]) -> Vec<u8> {
+    [name, b" asks you to approve a choice: ", terminal].concat()
+}
+
+/// The keys that answer a request from a computer: "Y: approve   N: decline".
+pub fn answers_computer(accept: &[u8], end: &[u8]) -> Vec<u8> {
+    [accept, b": approve   ", end, b": decline"].concat()
 }
 
 /// The keys that answer a request (R5): "Y: accept   N: end".

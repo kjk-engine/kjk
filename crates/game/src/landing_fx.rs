@@ -99,7 +99,7 @@ impl Plugin for LandingFxPlugin {
 
 fn sound(
     presented: Res<PresentedSnapshot>,
-    (swap, scene): (Res<SceneSwap>, Option<Res<crate::scene::SceneContent>>),
+    (swap, primary): (Res<SceneSwap>, crate::scene::PrimaryScene),
     mut falls: ResMut<Falls>,
     (mut cues, mut bursts): (ResMut<Cues>, ResMut<Bursts>),
 ) {
@@ -110,7 +110,7 @@ fn sound(
             ..Falls::default()
         };
     }
-    let area_ground = scene.as_ref().and_then(|s| s.0.ground.as_deref());
+    let area_ground = primary.get().and_then(|s| s.ground.as_deref());
     for snapshot in &presented.1 {
         for entity in &snapshot.entities {
             let Some(player) = &entity.player else {

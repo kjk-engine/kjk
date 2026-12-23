@@ -7,6 +7,7 @@
 //! same for every seat, kept per module across module changes: in the
 //! snapshot, so in saves.
 
+use crate::math::DetFloat as _;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// How near (metres) a party member comes to a cell to explore it.
@@ -87,8 +88,8 @@ impl Chart {
                 return Vec::new();
             }
             let (from, to) = (point[axis] - reach * scale, point[axis] + reach * scale);
-            let first = (from * count).floor().max(0.0);
-            let last = (to * count).floor().min(count - 1.0);
+            let first = (from * count).floor().fmax(0.0);
+            let last = (to * count).floor().fmin(count - 1.0);
             if first > last {
                 return Vec::new();
             }

@@ -54,6 +54,10 @@ fn sim_determinism() {
         ground.door_opened_at.is_some(),
         "the pilot never opened the proving ground's door: the run no longer exercises door states"
     );
+    if let Ok(path) = std::env::var("KJK_SIM_DETERMINISM_DIGEST") {
+        std::fs::write(&path, format!("sim_determinism={}\n", report.final_hash))
+            .unwrap_or_else(|err| panic!("failed to write {path}: {err}"));
+    }
     if !left.is_empty() {
         println!("the pin is left to the merge: {}", left.join(", "));
         return;
@@ -140,6 +144,17 @@ fn surface_probes() {
 fn sound_device_layouts() {
     approved_tests::init_stage_plugins();
     probed("sound device", &audio::probes::device_layouts(), 45);
+}
+
+/// `audio::probes::device_switches`: the mix on a made-up sound system
+/// whose default device changes, goes away, comes back, refuses streams,
+/// reports errors or stops asking for sound. The mix moves to each new
+/// default device at its rate, channel count and sample type, keeps its
+/// pitch, and opens one new stream for each change.
+#[test]
+fn sound_device_switches() {
+    approved_tests::init_stage_plugins();
+    probed("sound device switch", &audio::probes::device_switches(), 18);
 }
 
 /// `bink::probes`: the movie decoder's parts, without a movie. The Huffman
@@ -417,6 +432,38 @@ fn grunts() {
     probed("grunts", &kjk_game::grunts::probes(), 7);
 }
 
+/// A model given a clip is never drawn in its rest pose
+/// (`game_render::first_pose_probes`). A model spawned in a frame after the
+/// clips were posed, as a screen's 3D view is, is drawn in its clip's pose
+/// in that frame, not with its arms out in its bind pose (#1307). A model
+/// the clips had already posed keeps what later systems did to it, and one
+/// whose clip was taken off stays at rest. Needs `--features rig`; no
+/// installs (proposed 2026-12-20, approved 2026-12-21).
+#[test]
+fn first_pose() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("first_pose skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("first pose", &game_render::first_pose_probes(), 4);
+}
+
+/// A screen's new 3D view shows the picture drawn before it in its place
+/// until its own camera has drawn it whole (`kjk_game::gui_scene::probes`).
+/// The party selection's next companion thus shows the last one, not an
+/// empty view that the black panel shows through (#1307). A new view with
+/// no picture before it in its place shows nothing until its own picture is
+/// whole, not a backdrop without its figure. Needs `--features rig`; no
+/// installs (proposed 2026-12-20, approved 2026-12-21).
+#[test]
+fn view_stand_ins() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("view_stand_ins skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("view stand-ins", &kjk_game::gui_scene::probes(), 6);
+}
+
 /// Where a disruptor's beam aims from (`kjk_game::shot_fx::probes`). A
 /// companion leading the party aims its beam from its crosshair line, the
 /// line the sim shoots along, and not from its eye. Needs `--features
@@ -468,6 +515,28 @@ fn photo_camera() {
     println!("photo_camera skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
+}
+
+/// One press that reaches the game from two devices counts once, and the
+/// Input Device setting (`kjk_game::input_devices::probes`, also `kjk sim
+/// probes --only "input devices"`). Steam Input can send a keyboard key as
+/// well as a gamepad button for one press, and Windows can show one
+/// controller as two pads. Enter with A in one frame activates a menu
+/// once, the Down arrow with the D-pad's Down moves it once, and Space with
+/// A jumps once. The second device's press a frame later counts once too,
+/// and two pads pressing A in one frame activate once. A double tap on one
+/// device still counts twice, and another device's press 11 frames later
+/// counts. "Controller only" ignores the keyboard while a pad is connected,
+/// shows the pad's prompts and still takes typed text, and reads the
+/// keyboard with no pad connected. "Keyboard and mouse only" ignores every
+/// pad. Needs `--features rig`; no installs (proposed 2026-12-20 for
+/// issue 1309, approved 2026-12-21).
+#[test]
+fn input_devices() {
+    #[cfg(not(feature = "rig"))]
+    println!("input_devices skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("input devices", &kjk_game::input_devices::probes(), 7);
 }
 
 /// The movement keys with Always Face Forward off
@@ -10616,6 +10685,7 @@ fn stance_sets_coop() {
         name: "player".to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        target: Default::default(),
     };
     let refused = Err(Refusal::GameData {
         game: STANCE_GAME.to_string(),
@@ -10938,7 +11008,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 31] = [
+const PREPASS_READERS: [(&str, &str); 32] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -11018,6 +11088,10 @@ const PREPASS_READERS: [(&str, &str); 31] = [
     (
         "rt_direct.rs",
         "ReSTIR DI reads full depth, normals, and motion. `rolloff::mark` declares `phase6 rt` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "shadow_rays.rs",
+        "Compute shadow rays read full depth, normals, and the hardware surface-ID prepass target. `shadow_rays::mark` declares `shadow_rays` (`PrepassNeeds`: full depth + normals) for it.",
     ),
     (
         "ssr.rs",

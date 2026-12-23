@@ -740,18 +740,19 @@ impl AreaWalls {
 /// changes, when a redo asks (`redo::AreaUploads`), and the params again
 /// when the view changes.
 fn update_walls(
-    scene: Res<crate::scene::SceneContent>,
+    primary: crate::scene::PrimaryScene,
     view: Res<GroundView>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut uploaded: Local<crate::ground::Uploaded<Surfaces>>,
     uploads: Option<Res<crate::redo::AreaUploads>>,
 ) {
-    let again = scene.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
+    let Some(scene) = primary.get() else { return };
+    let again = primary.is_changed() || uploads.is_some_and(|uploads| uploads.is_changed());
     if !(again || view.is_changed()) {
         return;
     }
-    let walls: Option<&Arc<AreaWalls>> = scene.0.walls.as_ref();
+    let walls: Option<&Arc<AreaWalls>> = scene.walls.as_ref();
     if again && uploaded.renew(walls.map(|w| &w.surfaces)) {
         let colour = walls.map_or_else(crate::ground::empty_surfaces, |w| {
             w.surfaces.image(&w.surfaces.colour)
@@ -790,7 +791,7 @@ impl Plugin for SurfaceWallsPlugin {
         upload_root_contacts(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>(), &[]);
         app.add_systems(
             Update,
-            update_walls.run_if(resource_exists::<crate::scene::SceneContent>),
+            update_walls.run_if(crate::scene::has_primary_scene),
         );
     }
 }

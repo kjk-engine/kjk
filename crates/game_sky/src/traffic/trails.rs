@@ -23,7 +23,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
-use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, animation_seconds, game_to_bevy};
 use kjk_game::sky_file::flash::Flash;
 use kjk_game::sky_file::traffic::{Lane, Trail};
 use kjk_game::sky_now::{Reader, SkyNow, Suns};
@@ -305,7 +305,7 @@ fn mirrored(faces: &[(Vec3, f32)], (at, turn): (Vec3, Quat), eye: Vec3, suns: &S
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     now: Res<SkyNow>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
     (eyes, frusta): (
@@ -322,8 +322,8 @@ pub(super) fn draw(
     mut commands: Commands,
     mut flashes: Local<Vec<Flash>>,
 ) {
-    let Some(scene) = scene else { return };
-    let drawn = Drawn::now(&now, lighting.as_deref(), scene.0.look.as_deref());
+    let Some(scene) = primary.get() else { return };
+    let drawn = Drawn::now(&now, lighting.as_deref(), scene.look.as_deref());
     let seconds = f64::from(animation_seconds(&time, &held));
     let wind = profile.wind_game().unwrap_or(Vec2::ZERO);
     let view = frusta.iter().next();

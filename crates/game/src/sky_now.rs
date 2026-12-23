@@ -316,15 +316,15 @@ type Taken = (String, Option<Arc<Sky>>, Suns);
 
 /// Takes the shown area's sky when it is another than the last one taken.
 pub fn follow_scene(
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     mut taken: Local<Option<Taken>>,
     mut now: ResMut<SkyNow>,
 ) {
-    let Some(scene) = scene else { return };
-    let sky = &scene.0.sky;
+    let Some(scene) = primary.get() else { return };
+    let sky = &scene.sky;
     let suns = sky.suns();
     let same = taken.as_ref().is_some_and(|(name, file, held)| {
-        *name == scene.0.name
+        *name == scene.name
             && *held == suns
             && match (file, &sky.file) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -335,7 +335,7 @@ pub fn follow_scene(
     if same {
         return;
     }
-    *taken = Some((scene.0.name.clone(), sky.file.clone(), suns));
+    *taken = Some((scene.name.clone(), sky.file.clone(), suns));
     now.take(sky);
 }
 

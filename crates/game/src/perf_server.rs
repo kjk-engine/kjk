@@ -978,7 +978,7 @@ struct Reach<'w> {
     shader_edits: crate::shader_checks::Edits<'w>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
-    scene: Option<ResMut<'w, crate::scene::SceneContent>>,
+    scenes: Option<ResMut<'w, crate::scene::ActiveScenes>>,
     flora_redraw: ResMut<'w, crate::grass_load::FloraRedraw>,
     photo: Option<ResMut<'w, crate::photo_mode::PhotoMode>>,
 }
@@ -1005,9 +1005,10 @@ impl Reach<'_> {
     }
 
     fn module(&self) -> Option<String> {
-        self.scene
-            .as_ref()
-            .map(|scene| crate::pipelines::module_of(&scene.0.name))
+        self.scenes
+            .as_deref()
+            .and_then(crate::scene::ActiveScenes::primary)
+            .map(|scene| crate::pipelines::module_of(&scene.name))
     }
 
     fn graphics_options(&self) -> BTreeMap<String, String> {
@@ -1408,12 +1409,11 @@ fn settle_settings(run: &mut Running, variant: Option<usize>, world: &mut Reach)
 /// (`viewer::rebuild_flora`). True when another change needs the area
 /// loaded again.
 fn reload_area_data(world: &mut Reach) -> bool {
-    let Some(scene) = world.scene.as_mut() else {
+    let Some(loaded) = (world.scenes.as_mut())
+        .and_then(|scenes| scenes.bypass_change_detection().primary_mut())
+    else {
         return false;
     };
-    // Read through `bypass_change_detection`, so the scene is not spawned
-    // again.
-    let loaded = &mut scene.bypass_change_detection().0;
     let mut data = (*loaded.area_data).clone();
     let changed = data.reload();
     if changed.is_empty() {

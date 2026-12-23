@@ -20,7 +20,7 @@
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLight};
 use bevy::prelude::*;
 
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::PrimaryScene;
 
 /// How dark the plants' shadow is at most under a sun, and from the sky
 /// alone.
@@ -45,9 +45,8 @@ impl Plugin for FloraShadowPlugin {
 pub struct FloraSun;
 
 /// Whether the scene's flora has a layer that casts.
-fn casts(scene: &SceneContent) -> bool {
+fn casts(scene: &kjk_game::viewer::LoadedScene) -> bool {
     scene
-        .0
         .grass
         .as_ref()
         .and_then(|grass| grass.flora.as_ref())
@@ -57,13 +56,13 @@ fn casts(scene: &SceneContent) -> bool {
 /// The light while the flora casts on the Ultra path, along the sun's way
 /// (Bevy space, toward the sun), else none.
 fn keep_light(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     contact: Res<crate::GrassContact>,
     sky: Res<kjk_game::sky_now::SkyNow>,
     mut lights: Query<(Entity, &mut Transform, &mut DirectionalLight), With<FloraSun>>,
     mut commands: Commands,
 ) {
-    let wanted = contact.0 && scene.as_deref().is_some_and(casts);
+    let wanted = contact.0 && primary.get().is_some_and(casts);
     if !wanted {
         for (entity, _, _) in &lights {
             commands.entity(entity).despawn();

@@ -159,6 +159,16 @@ pub struct LightList {
     /// Per-tile `u32` bitmasks of overlapping `LIGHT_COMBAT` lights (`32x18` grid,
     /// 4 tiles packed per `UVec4`).
     pub tile_masks: [UVec4; TILE_MASK_WORDS],
+    /// Current `RenderOrigin` in Bevy Y-up metres (`xyz`), `w = 0`.
+    pub world_origin: Vec4,
+    /// Precision-safe `f64`-wrapped Bevy XYZ phase offset in `[-2048, +2048)`
+    /// for periodic world-space shader noise (water, foam, puddles, ripples,
+    /// streaks) so shaders remain invariant even at `±10,000 km` (`H3`).
+    pub world_phase_xz: Vec4,
+    /// Precomputed sRGB-decoded linear color (`tone::decode(color_multiplier.rgb)`)
+    /// for each light in `lights`, with `w = max3(rgb) * multiplier` so fragment
+    /// loops over 32 combat lights execute zero `pow()` calls per pixel.
+    pub linear_colors: [Vec4; MAX_LIGHTS],
 }
 
 impl Default for LightList {
@@ -176,6 +186,9 @@ impl Default for LightList {
             light_masks: UVec4::ZERO,
             tile_viewport: Vec4::ZERO,
             tile_masks: [UVec4::ZERO; TILE_MASK_WORDS],
+            world_origin: Vec4::ZERO,
+            world_phase_xz: Vec4::ZERO,
+            linear_colors: [Vec4::ZERO; MAX_LIGHTS],
         }
     }
 }
@@ -237,8 +250,23 @@ impl LightList {
     pub fn of(lights: impl IntoIterator<Item = GpuLight>) -> LightList {
         let mut list = LightList::default();
         let mut best_score = 0.0_f32;
+        let srgb_decode = |v: f32| -> f32 {
+            let v = v.max(0.0);
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
         for (idx, (slot, light)) in list.lights.iter_mut().zip(lights).enumerate() {
             *slot = light;
+            let c = light.color_multiplier;
+            list.linear_colors[idx] = Vec4::new(
+                srgb_decode(c.x),
+                srgb_decode(c.y),
+                srgb_decode(c.z),
+                c.x.max(c.y).max(c.z) * c.w,
+            );
             list.count += 1;
             let bit = 1u32 << idx;
             if light.kind.z == LIGHT_COMBAT {
@@ -270,7 +298,89 @@ impl LightList {
         }
         list
     }
+}
 
+/// Projects a world-space sphere `(center, radius)` into conservative inclusive
+/// tile coordinates `(x0, x1, y0, y1)` on the `32x18` screen-space tile grid.
+/// Returns `None` when the sphere lies entirely outside the camera view.
+pub(crate) fn project_sphere_tiles(
+    center: Vec3,
+    radius: f32,
+    view_from_world: Mat4,
+    proj: Mat4,
+) -> Option<(usize, usize, usize, usize)> {
+    if radius <= 0.0 {
+        return None;
+    }
+    let is_perspective = proj.w_axis.w.abs() < 0.5;
+    let fx = proj.x_axis.x.abs();
+    let fy = proj.y_axis.y.abs();
+    if !is_perspective || fx <= 1e-4 || fy <= 1e-4 {
+        return Some((0, TILE_COLS - 1, 0, TILE_ROWS - 1));
+    }
+    let near = proj.w_axis.z.abs().max(0.05);
+    let c = view_from_world.transform_point3(center);
+    // Right-handed view space looks down -Z; forward distance is -c.z.
+    let d = -c.z;
+    if d + radius <= near {
+        // Entire bounding sphere is behind the near plane.
+        return None;
+    }
+    if c.length_squared() <= radius * radius {
+        // Camera eye sits inside the bounding sphere.
+        return Some((0, TILE_COLS - 1, 0, TILE_ROWS - 1));
+    }
+    let (mut min_nx, mut max_nx) = project_sphere_axis(c.x, d, radius, fx, near);
+    let (mut min_ny, mut max_ny) = project_sphere_axis(c.y, d, radius, fy, near);
+    // Account for asymmetric / jittered projection offset if any.
+    min_nx -= proj.z_axis.x.abs();
+    max_nx += proj.z_axis.x.abs();
+    min_ny -= proj.z_axis.y.abs();
+    max_ny += proj.z_axis.y.abs();
+    if max_nx < -1.0 || min_nx > 1.0 || max_ny < -1.0 || min_ny > 1.0 {
+        return None;
+    }
+    let tx_lo = ((min_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize - 1;
+    let tx_hi = ((max_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize + 1;
+    // NDC +1 is top of screen (frag y = 0 => tile row 0).
+    let ty_lo = ((0.5 - max_ny * 0.5) * TILE_ROWS as f32).floor() as isize - 1;
+    let ty_hi = ((0.5 - min_ny * 0.5) * TILE_ROWS as f32).floor() as isize + 1;
+    let x0 = tx_lo.clamp(0, (TILE_COLS - 1) as isize) as usize;
+    let x1 = tx_hi.clamp(0, (TILE_COLS - 1) as isize) as usize;
+    let y0 = ty_lo.clamp(0, (TILE_ROWS - 1) as isize) as usize;
+    let y1 = ty_hi.clamp(0, (TILE_ROWS - 1) as isize) as usize;
+    Some((x0, x1, y0, y1))
+}
+
+/// Projects a world-space sphere `(center, radius)` into conservative inclusive
+/// screen-space tiles and sets `bit` in `masks` for every overlapped tile.
+pub(crate) fn stamp_sphere_tiles(
+    masks: &mut [UVec4; TILE_MASK_WORDS],
+    bit: u32,
+    center: Vec3,
+    radius: f32,
+    view_from_world: Mat4,
+    proj: Mat4,
+) {
+    let Some((x0, x1, y0, y1)) = project_sphere_tiles(center, radius, view_from_world, proj) else {
+        return;
+    };
+    for ty in y0..=y1 {
+        let row = ty * TILE_COLS;
+        for tx in x0..=x1 {
+            let tile_idx = row + tx;
+            let word = &mut masks[tile_idx >> 2];
+            match tile_idx & 3 {
+                0 => word.x |= bit,
+                1 => word.y |= bit,
+                2 => word.z |= bit,
+                _ => word.w |= bit,
+            }
+        }
+    }
+}
+
+impl LightList {
     /// Projects all active `LIGHT_COMBAT` bounding spheres into the main camera's
     /// `32x18` screen-space tile grid (`tile_masks`).
     pub fn update_tiles(&mut self, view_from_world: Mat4, proj: Mat4, viewport: Vec4) {
@@ -280,77 +390,21 @@ impl LightList {
             return;
         }
         self.tile_viewport = viewport;
-        let is_perspective = proj.w_axis.w.abs() < 0.5;
-        let fx = proj.x_axis.x.abs();
-        let fy = proj.y_axis.y.abs();
-        let near = if is_perspective {
-            proj.w_axis.z.abs().max(0.05)
-        } else {
-            0.05
-        };
-
-        let mut set_rect = |bit: u32, x0: usize, x1: usize, y0: usize, y1: usize| {
-            for ty in y0..=y1 {
-                let row = ty * TILE_COLS;
-                for tx in x0..=x1 {
-                    let idx = row + tx;
-                    let word = &mut self.tile_masks[idx >> 2];
-                    match idx & 3 {
-                        0 => word.x |= bit,
-                        1 => word.y |= bit,
-                        2 => word.z |= bit,
-                        _ => word.w |= bit,
-                    }
-                }
-            }
-        };
 
         let mut remaining = self.light_masks.x;
         while remaining != 0 {
             let idx = remaining.trailing_zeros() as usize;
             remaining &= remaining - 1;
             let light = self.lights[idx];
-            let bit = 1u32 << idx;
             let radius = (light.position_radius.w + light.way.w.max(0.0)).max(0.0);
-            if radius <= 0.0 {
-                continue;
-            }
-            if !is_perspective || fx <= 1e-4 || fy <= 1e-4 {
-                set_rect(bit, 0, TILE_COLS - 1, 0, TILE_ROWS - 1);
-                continue;
-            }
-            let c = view_from_world.transform_point3(light.position_radius.truncate());
-            // Right-handed view space looks down -Z; forward distance is -c.z.
-            let d = -c.z;
-            if d + radius <= near {
-                // Entire bounding sphere is behind the near plane.
-                continue;
-            }
-            if c.length_squared() <= radius * radius {
-                // Camera eye sits inside the light's bounding sphere.
-                set_rect(bit, 0, TILE_COLS - 1, 0, TILE_ROWS - 1);
-                continue;
-            }
-            let (mut min_nx, mut max_nx) = project_sphere_axis(c.x, d, radius, fx, near);
-            let (mut min_ny, mut max_ny) = project_sphere_axis(c.y, d, radius, fy, near);
-            // Account for asymmetric / jittered projection offset if any.
-            min_nx -= proj.z_axis.x.abs();
-            max_nx += proj.z_axis.x.abs();
-            min_ny -= proj.z_axis.y.abs();
-            max_ny += proj.z_axis.y.abs();
-            if max_nx < -1.0 || min_nx > 1.0 || max_ny < -1.0 || min_ny > 1.0 {
-                continue;
-            }
-            let tx_lo = ((min_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize - 1;
-            let tx_hi = ((max_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize + 1;
-            // NDC +1 is top of screen (frag y = 0 => tile row 0).
-            let ty_lo = ((0.5 - max_ny * 0.5) * TILE_ROWS as f32).floor() as isize - 1;
-            let ty_hi = ((0.5 - min_ny * 0.5) * TILE_ROWS as f32).floor() as isize + 1;
-            let x0 = tx_lo.clamp(0, (TILE_COLS - 1) as isize) as usize;
-            let x1 = tx_hi.clamp(0, (TILE_COLS - 1) as isize) as usize;
-            let y0 = ty_lo.clamp(0, (TILE_ROWS - 1) as isize) as usize;
-            let y1 = ty_hi.clamp(0, (TILE_ROWS - 1) as isize) as usize;
-            set_rect(bit, x0, x1, y0, y1);
+            stamp_sphere_tiles(
+                &mut self.tile_masks,
+                1u32 << idx,
+                light.position_radius.truncate(),
+                radius,
+                view_from_world,
+                proj,
+            );
         }
     }
 }

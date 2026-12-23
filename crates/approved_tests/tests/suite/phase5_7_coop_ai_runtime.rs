@@ -1655,6 +1655,7 @@ mod classic_soak {
             name: name.to_string(),
             reconnect: None,
             client_mods: net::wire::ClientModsSummary::default(),
+            target: Default::default(),
         };
         let mut server = Server::new(
             ServerConfig {

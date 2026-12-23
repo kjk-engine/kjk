@@ -23,7 +23,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::rolloff::{LightingMode, linear_main_active};
-use kjk_game::scene::{Culling, RoomOf, RoomsCulled, SceneContent};
+use kjk_game::scene::{Culling, RoomOf, RoomsCulled, PrimaryScene};
 use kjk_game::sky_file::Sky;
 use kjk_game::sky_now::{Reader, SkyNow, SkySet, Suns};
 
@@ -269,17 +269,16 @@ fn follow(
 fn hide_rooms(
     now: Res<SkyNow>,
     wanted: Res<tables::Wanted>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     mut culling: ResMut<Culling>,
     mut rooms: Query<(&RoomOf, &mut Visibility)>,
 ) {
     let mut hidden = std::collections::BTreeSet::new();
     if wanted.0.is_some()
-        && let (Some(sky), Some(scene)) = (now.file(), scene)
+        && let (Some(sky), Some(scene)) = (now.file(), primary.get())
     {
         hidden.extend(
             scene
-                .0
                 .rooms
                 .iter()
                 .enumerate()

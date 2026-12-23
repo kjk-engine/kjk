@@ -8,7 +8,7 @@
 //! a script waits for a count and not for a sleep.
 //!
 //! `RedoKind::Scene` spawns every entity of the loaded area again from the
-//! scene already loaded (`scene::SceneContent`), as a draw does, with
+//! scene already loaded (`scene::ActiveScenes`), as a draw does, with
 //! nothing read from the install or the mods.
 //!
 //! `RedoKind::Walls` shapes the rock walls again (`wall_bake::bake_rooms`)
@@ -48,7 +48,9 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 
-use crate::scene::SceneContent;
+use crate::scene::ActiveScenes;
+use crate::viewer::LoadedScene;
+use crate::vram_pool::StreamSlotAllocator;
 
 /// What a redo does again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -110,14 +112,18 @@ const WAIT_LIMIT: Duration = Duration::from_secs(30);
 /// materials' swaps check it, and not the walls they started from, so a
 /// redo of the materials may swap the walls while a redo of the walls
 /// shapes them.
-fn drawn(scene: &SceneContent) -> Weak<crate::light_probes::AreaProbes> {
-    Arc::downgrade(&scene.0.probes)
+fn drawn(scene: &LoadedScene) -> Weak<crate::light_probes::AreaProbes> {
+    Arc::downgrade(&scene.probes)
 }
 
 /// Whether `scene` is the scene `token` was taken from (`drawn`).
-fn same_scene(scene: &SceneContent, token: &Weak<crate::light_probes::AreaProbes>) -> bool {
-    std::ptr::eq(Arc::as_ptr(&scene.0.probes), token.as_ptr())
+fn same_scene(scene: &LoadedScene, token: &Weak<crate::light_probes::AreaProbes>) -> bool {
+    std::ptr::eq(Arc::as_ptr(&scene.probes), token.as_ptr())
 }
+
+/// Why a scene cannot be spawned again (`ActiveScenes::respawn_primary`).
+const NO_SPAWN: &str =
+    "no area is loaded, or its textures were let go of after they reached the graphics card";
 
 /// How many outcomes `Redos` keeps.
 const KEPT: usize = 20;
@@ -299,12 +305,16 @@ impl Redos {
     }
 }
 
-/// Starts the redos asked: a scene redo marks the loaded scene changed, so
-/// the scene's systems spawn it again this frame.
+/// Starts the redos asked: a scene redo asks for the primary cell's scene to
+/// be spawned again (`ActiveScenes::respawn_primary`), which happens this
+/// frame.
 fn start(
     mut redos: ResMut<Redos>,
     mut messages: MessageReader<Redo>,
-    scene: Option<ResMut<SceneContent>>,
+    (mut scenes, mut slots): (
+        Option<ResMut<ActiveScenes>>,
+        Option<ResMut<StreamSlotAllocator>>,
+    ),
     mut uploads: ResMut<AreaUploads>,
 ) {
     for Redo(kind) in messages.read() {
@@ -313,7 +323,6 @@ fn start(
     if redos.waiting.is_empty() {
         return;
     }
-    let mut scene = scene;
     let shaping = (redos.running.iter()).any(|r| matches!(r.stage, Stage::Shaping { .. }));
     let mut walls = Vec::new();
     for (kind, number) in std::mem::take(&mut redos.waiting) {
@@ -329,7 +338,12 @@ fn start(
                         spawns: crate::scene::spawns(),
                     },
                 };
-                ask_spawn(&mut redos, running, scene.as_mut());
+                ask_spawn(
+                    &mut redos,
+                    running,
+                    scenes.as_deref_mut(),
+                    slots.as_deref_mut(),
+                );
             }
             RedoKind::Walls => walls.push(number),
             RedoKind::Ground => {
@@ -341,9 +355,9 @@ fn start(
                     waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
-                let job = (scene.as_deref())
+                let job = (scenes.as_deref().and_then(ActiveScenes::primary))
                     .ok_or_else(|| "no area is loaded".to_string())
-                    .and_then(|scene| crate::viewer::GroundJob::new(&scene.0));
+                    .and_then(|scene| crate::viewer::GroundJob::new(scene));
                 match job {
                     Ok(job) => {
                         let area = job.area();
@@ -365,7 +379,7 @@ fn start(
                     waited: None,
                     stage: Stage::Upload { frames: 0 },
                 };
-                match scene.as_deref().map(remake_walls) {
+                match (scenes.as_deref().and_then(ActiveScenes::primary)).map(remake_walls) {
                     Some(Some(stage)) => {
                         running.stage = stage;
                         redos.running.push(running);
@@ -395,7 +409,7 @@ fn start(
         stage: Stage::Spawn { spawns: 0 },
         waited: None,
     };
-    match scene.as_deref().map(shape_walls) {
+    match (scenes.as_deref().and_then(ActiveScenes::primary)).map(shape_walls) {
         Some(Ok(stage)) => {
             running.stage = stage;
             redos.running.push(running);
@@ -407,7 +421,12 @@ fn start(
 
 /// Puts `running` to wait for the scene spawned again, which it asks, or
 /// joins it to a redo of its kind that waits for that already.
-fn ask_spawn(redos: &mut Redos, mut running: Running, scene: Option<&mut ResMut<SceneContent>>) {
+fn ask_spawn(
+    redos: &mut Redos,
+    mut running: Running,
+    scenes: Option<&mut ActiveScenes>,
+    slots: Option<&mut StreamSlotAllocator>,
+) {
     let joined = (redos.running.iter_mut())
         .find(|r| r.kind == running.kind && matches!(r.stage, Stage::Spawn { .. }));
     if let Some(joined) = joined {
@@ -417,21 +436,17 @@ fn ask_spawn(redos: &mut Redos, mut running: Running, scene: Option<&mut ResMut<
     running.stage = Stage::Spawn {
         spawns: crate::scene::spawns(),
     };
-    match scene {
-        Some(scene) => {
-            // Marked changed, so the scene's systems spawn it again.
-            scene.set_changed();
-            redos.running.push(running);
-        }
-        None => redos.finish(&running, Some("no area is loaded".into())),
+    match scenes.and_then(|scenes| scenes.respawn_primary(slots)) {
+        Some(_) => redos.running.push(running),
+        None => redos.finish(&running, Some(NO_SPAWN.into())),
     }
 }
 
 /// Starts making the walls of `scene`'s area again from the rock's file on
 /// a thread of the compute pool. Their pictures are read again only when
 /// their files changed. None when the area has no rock walls.
-fn remake_walls(scene: &SceneContent) -> Option<Stage> {
-    let loaded = &scene.0;
+fn remake_walls(scene: &LoadedScene) -> Option<Stage> {
+    let loaded = scene;
     let walls = Arc::clone(loaded.walls.as_ref()?);
     let area_data = Arc::clone(&loaded.area_data);
     let token = drawn(scene);
@@ -452,8 +467,8 @@ fn remake_walls(scene: &SceneContent) -> Option<Stage> {
 
 /// Starts shaping the walls of `scene`'s area on a thread of the compute
 /// pool, from a copy of its rooms' placed models.
-fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
-    let loaded = &scene.0;
+fn shape_walls(scene: &LoadedScene) -> Result<Stage, String> {
+    let loaded = scene;
     if loaded.walls.is_none() {
         return Err("the area has no rock walls".into());
     }
@@ -502,7 +517,10 @@ fn shape_walls(scene: &SceneContent) -> Result<Stage, String> {
 /// Moves the running redos on, and counts those whose frame is drawn.
 fn follow(
     mut redos: ResMut<Redos>,
-    mut scene: Option<ResMut<SceneContent>>,
+    (mut scenes, mut slots): (
+        Option<ResMut<ActiveScenes>>,
+        Option<ResMut<StreamSlotAllocator>>,
+    ),
     mut uploads: ResMut<AreaUploads>,
 ) {
     if redos.running.is_empty() {
@@ -512,6 +530,9 @@ fn follow(
     let builds = crate::render_options::room_builds();
     let mut done = Vec::new();
     let mut spawn = Vec::new();
+    let mut scene = scenes
+        .as_mut()
+        .and_then(|scenes| scenes.bypass_change_detection().primary_mut());
     for (at, running) in redos.running.iter_mut().enumerate() {
         let late = running.since.elapsed() > WAIT_LIMIT;
         match &mut running.stage {
@@ -520,13 +541,13 @@ fn follow(
                     continue;
                 };
                 let swapped = made.and_then(|fresh| {
-                    let scene = scene.as_mut().ok_or("no area is loaded")?;
+                    let scene = scene.as_deref_mut().ok_or("no area is loaded")?;
                     if !same_scene(scene, token) {
                         return Err(
                             "the area was drawn again while its walls were made again".into()
                         );
                     }
-                    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
+                    let held = (scene.walls.as_ref()).ok_or("the area has no rock walls now")?;
                     let fresh = fresh.map(|mut fresh| {
                         // Kept from the scene, as a redo of the walls may have
                         // shaped them meanwhile.
@@ -535,7 +556,7 @@ fn follow(
                         Arc::new(fresh)
                     });
                     // Not a change of the scene: nothing is spawned again.
-                    scene.bypass_change_detection().0.walls = fresh;
+                    scene.walls = fresh;
                     Ok(())
                 });
                 match swapped {
@@ -552,8 +573,8 @@ fn follow(
                     continue;
                 };
                 let swapped = made.and_then(|fresh| {
-                    let scene = scene.as_mut().ok_or("no area is loaded")?;
-                    let same = (scene.0.area_source.as_ref()).is_some_and(|source| {
+                    let scene = scene.as_deref_mut().ok_or("no area is loaded")?;
+                    let same = (scene.area_source.as_ref()).is_some_and(|source| {
                         std::ptr::eq(Arc::as_ptr(&source.area), area.as_ptr())
                     });
                     if !same {
@@ -564,13 +585,9 @@ fn follow(
                     let textures = |ground: Option<&Arc<crate::ground::AreaGround>>| {
                         ground.map(|g| g.ground.textures.clone())
                     };
-                    let respawn = textures(scene.0.ground.as_ref()) != textures(fresh.as_ref());
-                    if respawn {
-                        // The spawn reads the ground's textures.
-                        scene.0.ground = fresh;
-                    } else {
-                        scene.bypass_change_detection().0.ground = fresh;
-                    }
+                    let respawn = textures(scene.ground.as_ref()) != textures(fresh.as_ref());
+                    // The spawn reads the ground's textures.
+                    scene.ground = fresh;
                     Ok(respawn)
                 });
                 match swapped {
@@ -594,7 +611,7 @@ fn follow(
                 let Some(shaped) = block_on(future::poll_once(task)) else {
                     continue;
                 };
-                match shaped.and_then(|shapes| swap_walls(scene.as_mut(), token, shapes)) {
+                match shaped.and_then(|shapes| swap_walls(scene.as_deref_mut(), token, shapes)) {
                     Ok(()) => spawn.push(at),
                     Err(why) => done.push((at, Some(why))),
                 }
@@ -635,14 +652,22 @@ fn follow(
             }
         }
     }
-    // The walls swapped in wait for the scene spawned again, which the swap
-    // asked by changing the scene.
+    // The walls and the ground swapped in wait for the scene spawned again.
+    let respawned = spawn.is_empty()
+        || (scenes.as_mut())
+            .and_then(|scenes| scenes.respawn_primary(slots.as_deref_mut()))
+            .is_some();
     for at in spawn {
+        if !respawned {
+            done.push((at, Some(NO_SPAWN.into())));
+            continue;
+        }
         redos.running[at].stage = Stage::Spawn {
             spawns: crate::scene::spawns(),
         };
         redos.running[at].since = Instant::now();
     }
+    done.sort_by_key(|(at, _)| *at);
     for (at, error) in done.into_iter().rev() {
         let running = redos.running.remove(at);
         redos.finish(&running, error);
@@ -650,10 +675,10 @@ fn follow(
 }
 
 /// Puts `shapes` in the place of the scene's walls' shapes, when the scene
-/// is still the one they were shaped for (`token`). The scene is changed,
-/// so it is spawned again.
+/// is still the one they were shaped for (`token`). The caller then asks for
+/// the scene to be spawned again.
 fn swap_walls(
-    scene: Option<&mut ResMut<SceneContent>>,
+    scene: Option<&mut LoadedScene>,
     token: &Weak<crate::light_probes::AreaProbes>,
     shapes: crate::wall_bake::WallShapes,
 ) -> Result<(), String> {
@@ -661,10 +686,10 @@ fn swap_walls(
     if !same_scene(scene, token) {
         return Err("the area was drawn again while its walls were shaped".into());
     }
-    let held = (scene.0.walls.as_ref()).ok_or("the area has no rock walls now")?;
+    let held = (scene.walls.as_ref()).ok_or("the area has no rock walls now")?;
     let mut fresh = (**held).clone();
     fresh.shapes = Some(Arc::new(shapes));
-    scene.0.walls = Some(Arc::new(fresh));
+    scene.walls = Some(Arc::new(fresh));
     Ok(())
 }
 

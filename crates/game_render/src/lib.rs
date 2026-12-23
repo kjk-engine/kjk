@@ -13,9 +13,12 @@ pub mod atmosphere;
 pub mod bake_swap;
 mod blade_debug;
 mod built_material;
+pub mod cell_streamer;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;
+#[cfg(feature = "probes")]
+mod first_pose_probes;
 pub mod fitted_lights;
 pub mod fog_beams;
 pub mod fog_grid;
@@ -27,7 +30,13 @@ mod gui_scene_view;
 pub mod legacy_blend;
 pub mod shader_clock;
 #[cfg(feature = "probes")]
+pub mod m2_stream_probes;
+#[cfg(feature = "probes")]
+pub mod m3_stream_probes;
+#[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
+#[cfg(feature = "probes")]
+pub use first_pose_probes::probes as first_pose_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
@@ -59,6 +68,7 @@ pub mod rt_gi;
 pub mod runtime;
 pub mod saber_capsule;
 pub mod shaders;
+pub mod shadow_rays;
 pub mod shadow_tiles;
 pub mod shell;
 mod skin_once;

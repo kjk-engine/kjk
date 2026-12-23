@@ -30,7 +30,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use kjk_game::gpu_particles::{Emitter, Emitters, Kind};
-use kjk_game::scene::{SceneContent, SceneEntity};
+use kjk_game::scene::{PrimaryScene, SceneEntity};
 
 pub(crate) const SHADER: Handle<Shader> = crate::shaders::GPU_PARTICLES.handle();
 
@@ -258,7 +258,7 @@ fn decoded(colour: Vec3) -> Vec3 {
 fn write_frame(
     particles: Query<(), With<ParticlesOf>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     air: Option<Res<crate::weather_air::AirNow>>,
     flash: Option<Res<crate::weather::Flash>>,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
@@ -274,9 +274,9 @@ fn write_frame(
         clock: Vec4::new(seconds, 0.0, 0.0, 0.0),
         ..FrameParams::default()
     };
-    if let Some(scene) = scene.as_deref() {
-        params.ambient = decoded(Vec3::from_array(scene.0.ambient)).extend(0.0);
-        if let Some(fog) = scene.0.fog.as_ref() {
+    if let Some(scene) = primary.get() {
+        params.ambient = decoded(Vec3::from_array(scene.ambient)).extend(0.0);
+        if let Some(fog) = scene.fog.as_ref() {
             params.fog_colour = decoded(Vec3::from_array(fog.color)).extend(1.0);
             params.fog_range = Vec4::new(fog.near, fog.far, 0.0, 0.0);
             if let Some(haze) = fog.haze.filter(|_| enhanced) {

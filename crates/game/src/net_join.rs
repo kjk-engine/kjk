@@ -34,7 +34,7 @@ use net::{NetTime, Peer, Transport};
 use sim::{Level, Presented, Seat, Snapshot, TickRate};
 
 use crate::net_thread::{NetThread, Shared, lock};
-use crate::scene::SceneContent;
+use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
     PresentedSnapshot, Read, SceneSwap, SelectedPower, player_command,
@@ -626,10 +626,15 @@ pub(crate) struct Joined {
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
     generation: u32,
+    session_generation: u32,
+    welcome_epoch: u16,
     /// The level is still to be handed over (the stage finished loading).
     provide: bool,
     rebuilt: Option<std::io::BufWriter<std::fs::File>>,
+    folder: std::path::PathBuf,
     ended: Option<String>,
+    /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
+    pub(crate) rejoining: bool,
     left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
@@ -700,14 +705,17 @@ pub fn install(
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
+        session_generation: 1,
         body: None,
         level: level.clone(),
         scene: false,
+        resolver: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
         .extend(states.0);
     app.insert_resource(waiting_screen(&level, lifecycle.as_ref()));
+    let initial_epoch = joining.epoch;
     app.insert_resource(Joined {
         joining,
         level,
@@ -720,9 +728,13 @@ pub fn install(
         lifecycle,
         job: None,
         generation: 0,
+        session_generation: 1,
+        welcome_epoch: initial_epoch,
         provide: true,
         rebuilt,
+        folder,
         ended: None,
+        rejoining: false,
         left: false,
         frames: 0,
         facts: serde_json::Value::Null,
@@ -1024,12 +1036,15 @@ pub(crate) fn advance(
                 }
                 *swap = SceneSwap {
                     generation: 1,
+                    session_generation: joined.session_generation,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
+                    resolver: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
+                joined.rejoining = true;
                 warn!(target: "net", "the connection to the host timed out: joining again");
                 if let Some(told) = told.as_deref_mut() {
                     told.0
@@ -1042,6 +1057,7 @@ pub(crate) fn advance(
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
             ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+                joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
@@ -1057,7 +1073,14 @@ pub(crate) fn advance(
                 joined.ended = Some(why);
             }
             ClientEvent::Welcome(welcome) => {
+                joined.rejoining = false;
+                own.followed = None;
                 info!(target: "net", seat = welcome.seat.0, "joined again");
+                if welcome.epoch != joined.welcome_epoch {
+                    joined.welcome_epoch = welcome.epoch;
+                    joined.session_generation = joined.session_generation.wrapping_add(1);
+                    swap.session_generation = joined.session_generation;
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(welcome.epoch);
                 }
@@ -1073,13 +1096,20 @@ pub(crate) fn advance(
             ClientEvent::NeedLevel(request) => {
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 let same = match &request {
-                    LevelRequest::Module(announcement) => announcement.check(&joined.level).is_ok(),
+                    LevelRequest::Module(announcement) => announcement
+                        .check(&announcement.adopt_voices(joined.level.clone()))
+                        .is_ok(),
                     LevelRequest::Stage(id) => id.check(&joined.level).is_ok(),
                 };
                 let mut client = joined.joining.client();
                 match (&request, &joined.lifecycle) {
-                    _ if same => client.provide_level(now, Ok(joined.level.clone())),
+                    _ if same => {
+                        client.provide_level(now, Ok(joined.level.clone()));
+                        drop(client);
+                        joined.joining.wake();
+                    }
                     (LevelRequest::Module(announcement), Some(lifecycle)) => {
+                        drop(client);
                         joined.job = Some(Job::spawn(
                             lifecycle.installer.clone(),
                             planned(&InstallRequest::of(announcement)),
@@ -1090,11 +1120,31 @@ pub(crate) fn advance(
                         ));
                     }
                     _ => {
-                        client.provide_level(now, Err("the host's level is not this run's".into()))
+                        client.provide_level(now, Err("the host's level is not this run's".into()));
+                        drop(client);
+                        joined.joining.wake();
                     }
                 }
             }
+            ClientEvent::LevelMismatch { module, report } => {
+                error!(target: "net", "level mismatch details for {module}:\n{report}");
+                let safe: String = module
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let path = joined.folder.join(format!("coop-mismatch-{safe}.txt"));
+                if let Err(err) = std::fs::write(&path, &report) {
+                    warn!(target: "net", "failed to write {}: {err}", path.display());
+                }
+            }
             ClientEvent::Ended(why) => {
+                joined.rejoining = false;
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
@@ -1129,13 +1179,15 @@ pub(crate) fn advance(
                         }
                         None => scene,
                     };
-                    commands.insert_resource(SceneContent(Box::new(scene)));
+                    set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
                 *swap = SceneSwap {
                     generation: joined.generation,
+                    session_generation: joined.session_generation,
                     body,
                     level: joined.level.clone(),
                     scene,
+                    resolver: prepared.resolver,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -1402,6 +1454,11 @@ pub(crate) fn advance(
     if stepped > 0 || dialog_woke {
         joined.joining.wake();
     }
+    crate::crash::note_play(
+        presented.0.current(),
+        &joined.level,
+        Some(joined.joining.seat),
+    );
     if let Some(file) = &mut joined.rebuilt {
         for (epoch, tick, hash) in audit {
             let _ = writeln!(file, "{epoch} {tick} {hash}");

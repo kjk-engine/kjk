@@ -11,7 +11,7 @@ use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 use bevy::transform::{TransformPlugin, TransformSystems};
 
-use super::{Culling, FlyCamera, RoomOf, SceneContent, add_cut_culling, game_to_bevy};
+use super::{Culling, FlyCamera, RoomOf, add_cut_culling, game_to_bevy, set_primary_scene_world};
 use crate::probe_kit::{Checks, check};
 use crate::room_queries::is_cut;
 use crate::viewer::{LoadedScene, RoomView};
@@ -297,8 +297,11 @@ fn cut_app(start: Vec3) -> App {
         },
         camera,
     ));
-    app.insert_resource(SceneContent(Box::new(LoadedScene { rooms, ..default() })))
-        .insert_resource(culling);
+    set_primary_scene_world(
+        app.world_mut(),
+        Box::new(LoadedScene { rooms, ..default() }),
+    );
+    app.insert_resource(culling);
     app
 }
 

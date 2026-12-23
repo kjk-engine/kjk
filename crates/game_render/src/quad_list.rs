@@ -35,6 +35,18 @@ impl Quads {
 }
 
 impl QuadList {
+    #[cfg(feature = "probes")]
+    pub(crate) fn for_probe() -> Self {
+        Self {
+            mesh: Handle::default(),
+            list: Handle::default(),
+            material: Handle::default(),
+            quads: 0,
+            coloured: false,
+            white: Vec::new(),
+        }
+    }
+
     pub fn new(mut material: OdysseyMaterial, coloured: bool, assets: SprayAssets) -> QuadList {
         let (meshes, buffers, materials) = assets;
         let quads = FIRST_QUADS;

@@ -22,6 +22,7 @@ mod doors;
 pub mod encounters;
 pub mod imported;
 mod items;
+pub mod ja_anims;
 pub mod journal;
 mod library;
 pub mod links;
@@ -34,6 +35,7 @@ mod objects;
 mod parallel;
 mod pazaak;
 pub mod portraits;
+pub mod recording_source;
 pub mod rows;
 mod sheets;
 pub mod view_rig;
@@ -55,12 +57,16 @@ pub use area_additions::AreaAdditions;
 pub use doors::door_open_ms;
 pub use items::item_catalog;
 pub use library::{
-    clip_names, clip_probes, dialog_animations, gather_probes, health_regeneration,
-    mod_power_shapes, regeneration, voice_resolution_probes,
+    clear_static_libraries_cache, clip_names, clip_probes, dialog_animations, gather_probes,
+    health_regeneration, mod_power_shapes, regeneration, voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
 pub use parallel::{load_map, par_map, par_slices};
+pub use recording_source::{
+    COLD_COLLISION_TXI_RESTYPES, RecordingSource, SIM_ALLOWED_RESTYPES, SourceOp, SourceRead,
+    is_sim_allowed_restype,
+};
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
     speed_probes, talents,
@@ -335,8 +341,9 @@ pub struct Facts {
     pub cached: bool,
     /// The script library's gathering came from the store.
     pub gathered_stored: bool,
-    /// The loading screen's image for the module (reone: `load_<module>`,
-    /// else the area's `loadscreens.2da` row), if either exists.
+    /// The area's table-declared loading screen name from `loadscreens.2da`
+    /// (`BmpResRef`), resolved without probing presentation `TPC` art (`Seam 10`).
+    /// The render host (`Installer::loading_screen`) still checks `load_<module>.tpc` first.
     pub load_screen: Option<String>,
 }
 
@@ -1632,7 +1639,7 @@ pub fn plan_with_additions(
         collision_ms,
         cached,
         gathered_stored,
-        load_screen: load_screen(source, module, ir.areas[area].load_screen),
+        load_screen: load_screen(source, ir.areas[area].load_screen),
     };
     let mut level = Level::new(&request.module, built.collision, anims)
         .with_module(data)
@@ -1770,14 +1777,10 @@ fn force_rooms(source: &dyn Source, area: &AreaIr) -> Vec<sim::module::ForceRoom
         .collect()
 }
 
-/// reone shows `load_<module>`; a module without one gets its area's row of
-/// `loadscreens.2da` (`BmpResRef`), as the game's own table names it.
-fn load_screen(source: &dyn Source, module: &str, row: Option<u32>) -> Option<String> {
-    let tpc = fmt_odyssey::ResType::TPC;
-    let own = format!("load_{module}");
-    if source.exists(&own, tpc) {
-        return Some(own);
-    }
+/// Resolves the area's table-declared loading screen name from `loadscreens.2da`
+/// (`BmpResRef`) without probing presentation `TPC` art (`Seam 10`). The render
+/// host (`Installer::loading_screen`) still checks `load_<module>.tpc` first.
+fn load_screen(source: &dyn Source, row: Option<u32>) -> Option<String> {
     let table = source.read("loadscreens", fmt_odyssey::ResType::TWO_DA)?;
     let table = fmt_odyssey::twoda::TwoDa::parse(&table).ok()?;
     let column = table.column("bmpresref")?;
@@ -1793,6 +1796,12 @@ impl Plan {
             Announcement::new(&self.level, self.request.arrival.as_deref(), &after)
                 .expect("a plan's level has its module"),
         )
+    }
+
+    /// Adopts the host's authoritative voice lengths into this plan's level
+    /// when the scripts match and the local voice lengths differ.
+    pub fn adopt_voices(&mut self, announcement: &Announcement) {
+        self.level = announcement.adopt_voices(self.level.clone());
     }
 
     /// Whether this plan (made here from `announcement`) is the host's.

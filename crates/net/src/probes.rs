@@ -857,6 +857,7 @@ fn host_credentials() -> Credentials {
         name: "host".to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     }
 }
 
@@ -1614,6 +1615,7 @@ pub fn handshake() -> Probes {
         reconnect: Some(u64::MAX),
         games: (0..MAX_GAMES).map(game).collect(),
         client_mods: crate::wire::ClientModsSummary::default(),
+        target: Default::default(),
     };
     let trimmed = Credentials {
         games: vec![GameFingerprint {

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::ActiveScenes;
 use kjk_game::sky_file::Sky;
 use kjk_game::sky_now::{Reader, SkyNow, Suns, light_placed, light_seen_at};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
@@ -255,15 +255,17 @@ pub(crate) fn revert(state: &mut EditorState) {
 /// is no draft. `SkyNow` takes it in the same frame.
 pub(crate) fn show_draft(
     mut state: ResMut<EditorState>,
-    scene: Option<ResMut<SceneContent>>,
+    scenes: Option<ResMut<ActiveScenes>>,
     now: Res<SkyNow>,
 ) {
-    let Some(mut scene) = scene else { return };
+    let Some(mut scenes) = scenes else { return };
+    let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
+        return;
+    };
     let suns = now.suns(Reader::Editor);
     if state.suns_now != suns {
         state.suns_now = suns;
     }
-    let loaded = &mut scene.bypass_change_detection().0;
     let drafted = (state.sky_draft.as_ref())
         .filter(|draft| draft.module.eq_ignore_ascii_case(loaded.area_data.area()))
         .map(|draft| Arc::clone(&draft.sky));

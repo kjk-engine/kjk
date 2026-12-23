@@ -5,6 +5,7 @@ use super::super::{Fighting, Id, Object, SimWorld};
 use super::*;
 use crate::action::Action;
 use crate::input::Seat;
+use crate::math::DetFloat as _;
 use crate::module::{Body, Placement};
 use crate::probe::check;
 use crate::snapshot::{EntityState, Kind, Snapshot, Spawned};
@@ -823,13 +824,13 @@ fn walked_through() -> Result<(bool, f32), String> {
             .iter()
             .find(|entity| matches!(entity.kind, Kind::Avatar(_)))
         {
-            furthest = furthest.max(player.position[0]);
+            furthest = furthest.fmax(player.position[0]);
         }
         let Some(body) = creature(&snapshot, first).filter(|_| tick > KILL_STEP) else {
             continue;
         };
         let at = *lay.get_or_insert(body.position);
-        drift = drift.max(crate::math::length(crate::math::sub(body.position, at)));
+        drift = drift.fmax(crate::math::length(crate::math::sub(body.position, at)));
     }
     let passed = lay.is_some_and(|lay| furthest > lay[0] + 1.0);
     Ok((passed, drift))

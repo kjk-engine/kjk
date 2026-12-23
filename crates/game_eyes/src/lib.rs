@@ -15,7 +15,7 @@ use kjk_game::hud_api::{OwnSeat, PresentedSnapshot};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::look_file::{Look, number};
 use kjk_game::rolloff::LightingMode;
-use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, animation_seconds, game_to_bevy};
 use kjk_game::temporal::TemporalCut;
 use kjk_game::visual_settings::{self, VisualSettings};
 
@@ -148,7 +148,7 @@ impl Plugin for EyesPlugin {
 /// `KJK_EYES_DEBUG=1` draws what the eyes measure.
 #[allow(clippy::too_many_arguments)]
 fn follow(
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     (lighting, visual): (Option<Res<LightingMode>>, Option<Res<VisualSettings>>),
     cut: Option<Res<TemporalCut>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
@@ -165,14 +165,14 @@ fn follow(
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
     // The look file as it is now, so kjk Studio changes the numbers in the
     // drawn scene.
-    let shown = scene.filter(|_| enhanced && more > 0.0).and_then(|scene| {
-        let look = scene.0.look.as_ref()?;
+    let shown = primary.get().filter(|_| enhanced && more > 0.0).and_then(|scene| {
+        let look = scene.look.as_ref()?;
         if !(last.read.as_ref()).is_some_and(|(of, _)| Arc::ptr_eq(of, look)) {
             last.read = Some((look.clone(), eyes_of(look)));
         }
         let eyes = last.read.as_ref()?.1?;
-        if last.area != scene.0.name {
-            last.area.clone_from(&scene.0.name);
+        if last.area != scene.name {
+            last.area.clone_from(&scene.name);
             last.settling = FIRST_FRAMES;
         }
         Some(eyes)

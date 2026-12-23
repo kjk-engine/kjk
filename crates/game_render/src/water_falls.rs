@@ -1320,7 +1320,7 @@ fn pockets(area: &AreaFalls) -> Vec<crate::weather_air::Pocket> {
 /// Puts the falls of the area drawn now on the graphics card, and their
 /// emitters and pockets in place, under Enhanced lighting.
 fn follow_scene(
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut images: ResMut<Assets<Image>>,
@@ -1329,9 +1329,9 @@ fn follow_scene(
     mut replaced_now: ResMut<ReplacedEmitters>,
 ) {
     let enhanced = lighting.is_some_and(|l| l.enhanced());
-    let area = scene
-        .as_deref()
-        .and_then(|scene| scene.0.builds.get::<AreaFalls>())
+    let area = primary
+        .get()
+        .and_then(|scene| scene.builds.get::<AreaFalls>())
         .filter(|_| enhanced);
     if let Some(mut buffer) = buffers.get_mut(&FALL_LIST) {
         kjk_game::shader_data::set(&mut buffer, &gpu_list(area));
@@ -1344,11 +1344,11 @@ fn follow_scene(
             let _ = images.insert(&FALL_MICRO, img.clone());
         }
     }
-    if let (Some(area), Some(scene)) = (area, scene.as_deref()) {
+    if let (Some(area), Some(scene)) = (area, primary.get()) {
         info!(
             "water falls: {} falls drawn, area ambient {:?}",
             area.falls.falls.len(),
-            scene.0.ambient
+            scene.ambient
         );
     }
     emitters_now.set("water falls", area.map_or_else(Vec::new, emitters));
@@ -1372,10 +1372,10 @@ fn follow_scene(
 
 /// Whether the scene or the lighting mode changed this frame.
 fn scene_or_lighting_changed(
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
 ) -> bool {
-    scene.is_some_and(|s| s.is_changed()) || lighting.is_some_and(|l| l.is_changed())
+    primary.is_changed() || lighting.is_some_and(|l| l.is_changed())
 }
 
 pub struct WaterFallsPlugin;

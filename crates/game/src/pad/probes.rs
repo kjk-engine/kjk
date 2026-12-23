@@ -30,6 +30,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("triggers turn on screens", triggers_turn_on_screens()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
+        ("stick full at any angle", stick_any_angle()),
         ("keys over stick", keys_over_stick()),
         ("stick directed", stick_directed()),
         ("stick strafes", stick_strafes()),
@@ -497,6 +498,7 @@ impl PadWorld {
                 SCREEN_FRAME,
                 &mut held,
                 &mut None,
+                crate::input_devices::Reading::ALL,
             );
             seen.0.extend(input.keys);
             seen.1.extend(input.raw);
@@ -619,6 +621,42 @@ fn stick_step() -> Result<String, String> {
     check(
         (light, half, full, back) == (26, 76, 127, (-127, 0)) && walks(light, 0) && !walks(full, 0),
         format!("light {light}, half {half}, full {full}, back {back:?}"),
+    )
+}
+
+/// A stick pushed all the way asks for a full run at any angle. Its longer
+/// axis is 127, and the two axes keep the stick's angle to within 1°. A
+/// stick pushed half way asks for the same speed along a diagonal as
+/// straight ahead.
+fn stick_any_angle() -> Result<String, String> {
+    let read = |degrees: f32, push: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        step(
+            &Actions {
+                stick: Vec2::new(sin * push, cos * push),
+                ..Actions::default()
+            },
+            false,
+            || false,
+        )
+    };
+    let longest = |(forward, right): (i8, i8)| forward.unsigned_abs().max(right.unsigned_abs());
+    let mut wrong = Vec::new();
+    for degrees in (0..=90).step_by(5).map(|d| d as f32) {
+        let axes = read(degrees, 1.0);
+        let angle = f32::from(axes.1).atan2(f32::from(axes.0)).to_degrees();
+        if longest(axes) != 127 || (angle - degrees).abs() > 1.0 {
+            wrong.push(format!("{degrees}°: {axes:?}"));
+        }
+    }
+    let (half_ahead, half_diagonal) = (read(0.0, 0.5), read(45.0, 0.5));
+    check(
+        wrong.is_empty() && longest(half_ahead) == longest(half_diagonal),
+        format!(
+            "a full push at 45° gives {:?}; wrong angles: {wrong:?}; a half push gives \
+             {half_ahead:?} ahead and {half_diagonal:?} along a diagonal",
+            read(45.0, 1.0)
+        ),
     )
 }
 
@@ -914,6 +952,7 @@ fn remapped_modifier() -> Result<String, String> {
             SCREEN_FRAME,
             &mut held,
             &mut None,
+            crate::input_devices::Reading::ALL,
         );
         seen.0.extend(input.keys);
         seen.1.extend(input.raw);

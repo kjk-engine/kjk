@@ -43,7 +43,7 @@ use console::AnimationTime;
 use kjk_game::area_builds::AreaBuilder;
 use kjk_game::impostor::{self, BakeInfo};
 use kjk_game::impostor_band::{self, Band, Strip, Tree};
-use kjk_game::scene::{self, BackgroundStrip, Culling, SceneContent, SceneRoot};
+use kjk_game::scene::{self, BackgroundStrip, Culling, PrimaryScene};
 use kjk_game::viewer::LoadedScene;
 
 pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
@@ -498,9 +498,8 @@ fn band_bounds(trees: &[&Tree], info: &impostor::BakeInfo, lean_m: f32) -> Aabb 
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<kjk_game::rolloff::LightingMode>>,
-    roots: Query<Entity, With<SceneRoot>>,
     old: Query<Entity, With<BandOf>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ImpostorMaterial>>,
@@ -511,12 +510,11 @@ fn spawn(
     mut spawned_enhanced: Local<Option<bool>>,
     mut watch: Local<Watch>,
 ) {
-    let Some(scene) = scene else { return };
-    let loaded = &scene.0;
+    let Some(loaded) = primary.get() else { return };
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
     let now = time.elapsed_secs();
     let mut files_changed = false;
-    if scene.is_changed() {
+    if primary.is_changed() {
         watch.band = loaded.builds.shared::<AreaBand>();
         watch.print = Some(files_print(loaded));
         watch.looked = now;
@@ -530,14 +528,14 @@ fn spawn(
             info!("tree background: its files changed, so the band is made again");
         }
     }
-    if !scene.is_changed() && !files_changed && *spawned_enhanced == Some(enhanced) {
+    if !primary.is_changed() && !files_changed && *spawned_enhanced == Some(enhanced) {
         return;
     }
     *spawned_enhanced = Some(enhanced);
     for entity in &old {
         commands.entity(entity).try_despawn();
     }
-    let (Some(area_band), Ok(root), true) = (watch.band.clone(), roots.single(), enhanced) else {
+    let (Some(area_band), Some(root), true) = (watch.band.clone(), primary.root(), enhanced) else {
         return;
     };
     let clock = match clock {

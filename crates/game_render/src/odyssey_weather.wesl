@@ -7,7 +7,7 @@ import kjk::lighting::{flash, fog};
 import kjk::tone::{decode, encode, decode_22, encode_22};
 @if(MATERIAL_WEATHER) import kjk::rain_map;
 @if(MATERIAL_WEATHER) import kjk::rain_ripples;
-import kjk::odyssey_bindings::{HAS_PBR_RM, LUMA, params};
+import kjk::odyssey_bindings::{HAS_PBR_RM, LUMA, lights, params};
 @if(MATERIAL_WEATHER) import kjk::odyssey_bindings::{
     puddle_map, puddle_sampler, rain_map_params, rain_map_sampler, rain_map_texture, weather
 };
@@ -101,7 +101,7 @@ fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
         let texel = textureSampleLevel(puddle_map, puddle_sampler, uv, 0.0).rg;
         pool_rim = vec2<f32>(texel.r, (texel.g - 0.5) * 0.11);
     } else {
-        pool_rim = puddle_field(world_xz);
+        pool_rim = puddle_field(world_xz + lights.world_phase_xz.xz);
     }
     // Relief (0 = recessed depression/grate hollow, 1 = raised rib/strip) lets raised metal
     // ribs and texture transitions poke naturally out of the water instead of being plastered over.
@@ -256,13 +256,14 @@ fn wet_surface(
         let streak_near = 1.0 - smoothstep(35.0, 55.0, cam_d);
         let across_raw = vec2<f32>(-geom_normal.z, geom_normal.x);
         let across_dir = select(vec2<f32>(1.0, 0.0), normalize(across_raw), dot(across_raw, across_raw) > 1e-6);
-        let h = dot(world_pos.xz, across_dir);
-        let wobble = (wet_gnoise2(vec2<f32>(h * 1.3, world_pos.y * 0.9)) - 0.5) * 0.35;
-        let s = wet_fbm(vec2<f32>((h + wobble) * 9.0, world_pos.y * 0.45));
+        let phased_pos = world_pos + lights.world_phase_xz.xyz;
+        let h = dot(phased_pos.xz, across_dir);
+        let wobble = (wet_gnoise2(vec2<f32>(h * 1.3, phased_pos.y * 0.9)) - 0.5) * 0.35;
+        let s = wet_fbm(vec2<f32>((h + wobble) * 9.0, phased_pos.y * 0.45));
         streak = smoothstep(0.52, 0.62, s) * side * min(weather.wet.w, 1.0) * streak_near;
         let drops_near = 1.0 - smoothstep(WET_DROPS_FAR * 0.6, WET_DROPS_FAR, cam_d);
         if drops_near > 0.01 {
-            drip = wet_drips(h + wobble, world_pos.y, globals.time) * (drops_near * side);
+            drip = wet_drips(h + wobble, phased_pos.y, globals.time) * (drops_near * side);
         }
     }
 
@@ -338,8 +339,9 @@ fn wet_surface(
     let ring_near = (1.0 - smoothstep(WET_DROPS_FAR * 0.5, WET_DROPS_FAR, cam_d)) * top * wet;
     if ring_near > 0.01 {
         let drops = rain_map::drops_now(rain_map_params, weather.rain.xy);
-        let r1 = rain_ripples::ring_layer(world_pos.xz * 5.5, globals.time * 1.7, 2.3, drops);
-        let r2 = rain_ripples::ring_layer(world_pos.xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1, drops);
+        let ring_xz = world_pos.xz + lights.world_phase_xz.xz;
+        let r1 = rain_ripples::ring_layer(ring_xz * 5.5, globals.time * 1.7, 2.3, drops);
+        let r2 = rain_ripples::ring_layer(ring_xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1, drops);
         let rip = (r1 + r2 * 0.8) * ring_near;
         n = normalize(n + vec3<f32>(rip.x, 0.0, rip.y) * 0.09);
         // The ring's crest catches less of the room's light than the flat

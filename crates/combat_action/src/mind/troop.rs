@@ -2,6 +2,7 @@
 //!
 //! The `Troop` snapshot struct lives in [`sim_world::combat::troop`].
 
+use sim_core::math::DetFloat as _;
 use sim_world::combat::pace::Dice;
 use sim_world::combat::sheet::Blaster;
 pub use sim_world::combat::troop::Troop;
@@ -16,7 +17,7 @@ pub fn spread(aim: i8) -> f32 {
 #[inline]
 pub fn spread_with_rules(aim: i8, book: &rules::RuleBook) -> f32 {
     let s = &book.ai.gunners.spread;
-    (s.base + f32::from(s.par - aim) * s.per_aim).max(s.floor)
+    (s.base + f32::from(s.par - aim) * s.per_aim).fmax(s.floor)
 }
 
 /// How a creature's gun is spaced and bursted under `book`.

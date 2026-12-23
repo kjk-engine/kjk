@@ -22,6 +22,7 @@
 //! pays.
 
 use collision::{Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, UNIT};
+use sim_core::math::DetFloat as _;
 
 use sim_core::SimId;
 use sim_world::combat::damage;
@@ -144,7 +145,7 @@ pub fn segments_with_rules(
             return traces;
         }
         (base, direction) = (far_base, far_direction);
-        at = (at + step).min(1.0);
+        at = (at + step).fmin(1.0);
     }
 }
 

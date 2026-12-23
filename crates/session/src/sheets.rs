@@ -143,8 +143,8 @@ impl<'a> Tables<'a> {
                 };
                 let all = bounds.get_or_insert(b);
                 for axis in 0..3 {
-                    all[axis] = all[axis].min(b[axis]);
-                    all[axis + 3] = all[axis + 3].max(b[axis + 3]);
+                    all[axis] = sim::math::fmin(all[axis], b[axis]);
+                    all[axis + 3] = sim::math::fmax(all[axis + 3], b[axis + 3]);
                 }
             }
         }
@@ -391,7 +391,7 @@ fn body(tables: &mut Tables, row: usize, bag: u8, walk_rate: Option<i64>) -> sim
     let mut ms = |column: &str| {
         tables
             .float("appearance", row, column)
-            .map(|seconds| (seconds.max(0.0) * 1000.0).round() as u32)
+            .map(|seconds| (sim::math::fmax(seconds, 0.0) * 1000.0).round() as u32)
     };
     let (destroy_ms, fade_ms) = (ms("destroyobjectdelay"), ms("fadedelayondeath"));
     sim::module::Body {
@@ -1188,14 +1188,12 @@ fn walkmesh_footprint(tables: &mut Tables, appearance: Option<i64>) -> Vec<[f32;
     let (mut least, mut most) = ([f32::MAX; 3], [f32::MIN; 3]);
     for vertex in &walkmesh.vertices {
         for axis in 0..3 {
-            least[axis] = least[axis].min(vertex[axis]);
-            most[axis] = most[axis].max(vertex[axis]);
+            least[axis] = sim::math::fmin(least[axis], vertex[axis]);
+            most[axis] = sim::math::fmax(most[axis], vertex[axis]);
         }
     }
     let count = |axis: usize| {
-        ((most[axis] - least[axis]) / FOOTPRINT_CELL_M)
-            .ceil()
-            .max(1.0) as usize
+        sim::math::fmax(((most[axis] - least[axis]) / FOOTPRINT_CELL_M).ceil(), 1.0) as usize
     };
     let (across, along) = (count(0), count(1));
     let size = |axis: usize, n: usize| (most[axis] - least[axis]) / n as f32;

@@ -1,6 +1,7 @@
 //! Real-time combat AI pacing and troop coordination implementing
 //! [`sim_world::ActionMind`].
 
+use sim_core::math::DetFloat as _;
 pub mod pace;
 #[cfg(feature = "probes")]
 pub mod pace_probes;
@@ -437,7 +438,7 @@ fn shot_clear(
     let (forward, right, up) = math::angle_vectors([pitch, yaw, 0.0]);
     let [f, r_base, u] = spec.muzzle;
     let dist = math::length(math::sub(chest, eye_pos));
-    let travel = (dist - f - HALF_WIDTH).max(0.0);
+    let travel = (dist - f - HALF_WIDTH).fmax(0.0);
     let half = spec.half_size * UNIT;
     let hands: &[u8] = if pair { &[0, 1] } else { &[0] };
     for &hand in hands {

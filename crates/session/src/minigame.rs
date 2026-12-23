@@ -35,7 +35,7 @@ fn model(source: &dyn Source, name: &str) -> Option<Model> {
 }
 
 fn ms(seconds: f32) -> u32 {
-    (seconds.max(0.0) * 1000.0).round() as u32
+    (sim::math::fmax(seconds, 0.0) * 1000.0).round() as u32
 }
 
 /// Model `name`'s own name, as its MDL spells it (`211TEL_MGM05`); the
@@ -241,12 +241,7 @@ fn turn_of(m: &[[f32; 4]; 4]) -> [f32; 4] {
             (m[1][0] - m[0][1]) / s,
         ]
     };
-    let n = q
-        .iter()
-        .map(|v| v * v)
-        .sum::<f32>()
-        .sqrt()
-        .max(f32::EPSILON);
+    let n = sim::math::fmax(q.iter().map(|v| v * v).sum::<f32>().sqrt(), f32::EPSILON);
     q.map(|v| v / n)
 }
 
@@ -312,9 +307,12 @@ fn accel_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {
         .filter_map(|node| {
             let mesh = node.mesh.as_ref().filter(|mesh| mesh.render)?;
             let x = node.position[0];
-            Some((mesh.bounds[0] + x).abs().max((mesh.bounds[3] + x).abs()))
+            Some(sim::math::fmax(
+                (mesh.bounds[0] + x).abs(),
+                (mesh.bounds[3] + x).abs(),
+            ))
         })
-        .fold(0.0, f32::max);
+        .fold(0.0, sim::math::fmax);
     match passing(&main.path, pad.path.at(0.0)) {
         Some(Pass { across, height }) if across <= PAD_NEAR && height > 0.0 => {
             (half_width * half_width + height * height).sqrt()

@@ -30,7 +30,7 @@ use kjk_game::area_wind::{AreaWind, GUST_SPEED};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::rolloff::{LightingMode, linear_main_active};
-use kjk_game::scene::{SceneContent, SceneRoot, SceneSpawn, animation_seconds, game_to_bevy};
+use kjk_game::scene::{PrimaryScene, SceneSpawn, animation_seconds, game_to_bevy};
 use kjk_game::sky_now::{Reader, SkyNow, SkySet};
 use kjk_game::viewer::LoadedScene;
 
@@ -277,24 +277,23 @@ fn quads() -> Mesh {
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
-    roots: Query<Entity, With<SceneRoot>>,
     old: Query<Entity, With<SandOf>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SandMaterial>>,
     mut spawned: Local<Option<bool>>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = primary.get() else { return };
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
-    if !scene.is_changed() && *spawned == Some(enhanced) {
+    if !primary.is_changed() && *spawned == Some(enhanced) {
         return;
     }
     *spawned = Some(enhanced);
     for entity in &old {
         commands.entity(entity).try_despawn();
     }
-    let (Some(sand), Ok(root), true) = (scene.0.builds.get::<AreaSand>(), roots.single(), enhanced)
+    let (Some(sand), Some(root), true) = (scene.builds.get::<AreaSand>(), primary.root(), enhanced)
     else {
         return;
     };
@@ -379,17 +378,17 @@ fn strength(sand: &AreaSand, at: Vec3, seconds: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn blow(
     now: Res<SkyNow>,
-    scene: Option<Res<SceneContent>>,
+    primary: PrimaryScene,
     lighting: Option<Res<LightingMode>>,
     cameras: Query<&Msaa, SceneCamera>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     mut places: Query<(&SandOf, &MeshMaterial3d<SandMaterial>, &mut Visibility)>,
     mut materials: ResMut<Assets<SandMaterial>>,
 ) {
-    let Some(scene) = scene.filter(|_| !places.is_empty()) else {
+    let Some(scene) = primary.get().filter(|_| !places.is_empty()) else {
         return;
     };
-    let Some(sand) = scene.0.builds.get::<AreaSand>() else {
+    let Some(sand) = scene.builds.get::<AreaSand>() else {
         return;
     };
     let switch = kjk_game::live_env::var("KJK_BLOWN_SAND");
@@ -400,7 +399,7 @@ fn blow(
     let seconds = animation_seconds(&time, &held);
     let [(way1, sun1), (way2, sun2)] = now.suns(Reader::BlownSand).packed();
     let soft = (now.file().and_then(|sky| sky.soft_light))
-        .map_or(Vec3::from_array(scene.0.ambient), |soft| {
+        .map_or(Vec3::from_array(scene.ambient), |soft| {
             Vec3::from_array(soft.map(|v| v as f32))
         })
         .powf(kjk_game::stored_fill::GAMMA);

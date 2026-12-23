@@ -19,7 +19,7 @@ use bevy::render::storage::{ShaderBuffer, ShaderBufferData};
 use kjk_game::area_data::{AreaData, System};
 use kjk_game::level_data::LevelData;
 use kjk_game::look_file::TrafficLane;
-use kjk_game::scene::SceneContent;
+use kjk_game::scene::{ActiveScenes, set_primary_scene_world};
 use kjk_game::sky_file::Sky;
 use kjk_game::sky_file::traffic::Path as Way;
 use kjk_game::sky_now::{Reader, Record, SceneSky, SkyNow, Sun, Suns, has_moved};
@@ -265,12 +265,15 @@ fn app(sky: SceneSky) -> App {
         .init_resource::<kjk_game::scene::SceneLights>()
         .init_resource::<kjk_game::lights::AreaLights>()
         .init_resource::<console::DumpFacts>()
-        .add_plugins(kjk_game::light_probes::LightProbesPlugin)
-        .insert_resource(SceneContent(Box::new(kjk_game::viewer::LoadedScene {
+        .add_plugins(kjk_game::light_probes::LightProbesPlugin);
+    set_primary_scene_world(
+        app.world_mut(),
+        Box::new(kjk_game::viewer::LoadedScene {
             name: "tat_m18aa".into(),
             sky,
             ..Default::default()
-        })));
+        }),
+    );
     app
 }
 
@@ -325,9 +328,10 @@ fn a_moved_sun_reaches_the_surfaces_in_the_same_frame() {
 
     // A changed file moves the suns too, without another area.
     let lower = Sky::parse(&SKY.replace("0.848]", "0.4]"), Some(PRESETS)).unwrap();
-    let mut scene = app.world_mut().resource_mut::<SceneContent>();
-    scene.bypass_change_detection().0.sky.file = Some(Arc::new(lower));
-    let wanted = scene.0.sky.suns().first.unwrap();
+    let mut scenes = app.world_mut().resource_mut::<ActiveScenes>();
+    let scene = scenes.primary_mut().unwrap();
+    scene.sky.file = Some(Arc::new(lower));
+    let wanted = scene.sky.suns().first.unwrap();
     app.update();
     assert!(on_surfaces(&app, wanted));
 }

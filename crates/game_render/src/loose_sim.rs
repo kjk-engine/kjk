@@ -13,7 +13,7 @@ use bevy::transform::TransformSystems;
 use console::{AnimationTime, DumpFacts};
 use loose::Frame;
 
-use kjk_game::scene::{SceneContent, SceneModel, animation_seconds};
+use kjk_game::scene::{ActiveScenes, SceneModel, animation_seconds};
 use loose_wear::model::Model;
 use loose_wear::wearing::Wearing;
 
@@ -36,25 +36,23 @@ struct Stats {
 /// The solver set up on a scene's first model, once it is spawned.
 fn start(
     mut commands: Commands,
-    scene: Option<Res<SceneContent>>,
+    scenes: Option<Res<ActiveScenes>>,
     added: Query<(Entity, &SceneModel), Added<SceneModel>>,
 ) {
-    let Some(scene) = scene else { return };
-    if !scene.0.loose.as_ref().is_some_and(|loose| loose.sim) {
-        return;
-    }
+    let Some(scenes) = scenes else { return };
     for (entity, model) in &added {
         if model.index != 0 {
             continue;
         }
-        let placed = &scene.0.models[model.index];
+        let Some(scene) = scenes.scene_of(model.cell) else {
+            continue;
+        };
+        if !scene.loose.as_ref().is_some_and(|loose| loose.sim) {
+            continue;
+        }
+        let placed = &scene.models[model.index];
         let ir = &placed.ir;
-        let clips: Vec<_> = scene
-            .0
-            .loose
-            .iter()
-            .flat_map(|loose| &loose.chain)
-            .collect();
+        let clips: Vec<_> = scene.loose.iter().flat_map(|loose| &loose.chain).collect();
         let Some(model) = Model::new(ir, None, &clips, None) else {
             warn!("{}: --sim found no garment or hood", ir.name);
             continue;

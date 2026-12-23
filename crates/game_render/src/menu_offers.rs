@@ -19,16 +19,15 @@ impl Plugin for MenuOffersPlugin {
 /// It is looked at only while a screen is open, as nothing else reads it.
 fn area_has(
     ui: Option<ResMut<Ui>>,
-    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    primary: kjk_game::scene::PrimaryScene,
     materials: Option<Res<crate::spawn::AnimatedMaterials>>,
 ) {
     let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
         return;
     };
-    let has = scene.map(|scene| ui::vm::AreaHas {
+    let has = primary.get().map(|scene| ui::vm::AreaHas {
         water: materials.is_some_and(|materials| materials.has_modern_water()),
         grass: scene
-            .0
             .grass
             .as_ref()
             .is_some_and(|grass| !grass.patches.is_empty()),

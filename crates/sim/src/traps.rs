@@ -3,6 +3,7 @@
 //! trap is (`Trap`, a `traps.2da` row's `TrapRow`). Pure: the authority
 //! applies them (`world::traps`).
 
+use crate::math::DetFloat as _;
 use crate::module::{ObjectData, Standing};
 
 #[cfg(feature = "probes")]
@@ -512,7 +513,7 @@ pub mod animations {
 pub fn floor_middle(level: &crate::Level, geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
     let mut middle = centre(geometry, position);
     if let Some(floor) = level.nav().and_then(|nav| nav.height(middle, 1.0, 1.0)) {
-        middle[2] = middle[2].max(floor);
+        middle[2] = middle[2].fmax(floor);
     }
     let top = [middle[0], middle[1], middle[2] + 1.0].map(|m| m / collision::UNIT);
     let bottom = [middle[0], middle[1], middle[2] - 1.0].map(|m| m / collision::UNIT);
@@ -526,7 +527,7 @@ pub fn floor_middle(level: &crate::Level, geometry: &[[f32; 3]], position: [f32;
         )
     });
     if solid.fraction < 1.0 && !solid.start_solid {
-        middle[2] = middle[2].max(solid.end[2] * collision::UNIT);
+        middle[2] = middle[2].fmax(solid.end[2] * collision::UNIT);
     }
     middle
 }

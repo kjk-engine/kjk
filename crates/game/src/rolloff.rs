@@ -364,7 +364,7 @@ fn mark(
     temporal: Option<Res<crate::temporal::Temporal>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     mut cameras: Query<MarkedCamera, SceneCamera>,
     mut needs: ResMut<PrepassNeeds>,
     mut commands: Commands,
@@ -373,7 +373,9 @@ fn mark(
     let traced = queries.is_some_and(|q| q.traced);
     // A bake that leaves the suns' direct light out needs them drawn live,
     // so "auto" turns the ray-traced direct light on for it.
-    let baked = scene.as_ref().is_some_and(|s| s.0.baked && !s.0.indirect_bake);
+    let baked = primary
+        .get()
+        .is_some_and(|s| s.baked && !s.indirect_bake);
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
@@ -485,7 +487,7 @@ fn tell_shader(
     lighting: Res<LightingMode>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<crate::render_options::RayQueries>>,
-    scene: Option<Res<crate::scene::SceneContent>>,
+    primary: crate::scene::PrimaryScene,
     cameras: Query<&Msaa, SceneCamera>,
     area: Option<ResMut<AreaLights>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -523,13 +525,15 @@ fn tell_shader(
             0
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
-        let baked = scene.as_ref().is_some_and(|s| s.0.baked && !s.0.indirect_bake);
+        let baked = primary
+            .get()
+            .is_some_and(|s| s.baked && !s.indirect_bake);
         let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {
             0
         };
-        let indirect = if scene.as_ref().is_some_and(|s| s.0.baked && s.0.indirect_bake) {
+        let indirect = if primary.get().is_some_and(|s| s.baked && s.indirect_bake) {
             INDIRECT_BAKE_BIT
         } else {
             0
@@ -853,6 +857,8 @@ fn run_fullscreen_transfer(
     time_span.end(ctx.command_encoder());
 }
 
+type ViewBindGroups = HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>;
+
 fn decode_pass(
     view: ViewQuery<
         (
@@ -867,9 +873,13 @@ fn decode_pass(
     compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
-    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    (live_views, mut bind_groups): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<ViewBindGroups>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut bind_groups, live_views.as_deref());
     let (extracted, camera, target, id) = view.into_inner();
     let Some(render) = compiled.render(&cache, id.0) else {
         return;
@@ -921,9 +931,13 @@ fn classic_dlss_decode(
     compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
-    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    (live_views, mut bind_groups): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<ViewBindGroups>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut bind_groups, live_views.as_deref());
     let (extracted, camera, target, decode, encode) = view.into_inner();
     let Some((render, _)) = classic_dlss_pair(&compiled, &cache, decode, encode) else {
         return;
@@ -948,9 +962,13 @@ fn classic_dlss_encode(
     compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
-    mut bind_groups: Local<HashMap<RetainedViewEntity, Vec<(TextureViewId, BindGroup)>>>,
+    (live_views, mut bind_groups): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<ViewBindGroups>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut bind_groups, live_views.as_deref());
     let (extracted, camera, target, decode, encode) = view.into_inner();
     let Some((_, render)) = classic_dlss_pair(&compiled, &cache, decode, encode) else {
         return;
@@ -999,9 +1017,11 @@ fn pass(
     mut fused: ResMut<FusedPostViews>,
     active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     night_eye: Option<Res<crate::night_eye::NightEye>>,
+    live_views: Option<Res<crate::view_cache::LiveViews>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewRollOffCache>>,
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, camera, target, id, sharpen, ui, has_video_grade) = view.into_inner();
     let view_key = extracted.retained_view_entity;
     fused.composited.remove(&view_key);
