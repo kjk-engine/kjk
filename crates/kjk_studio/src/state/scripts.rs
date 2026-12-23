@@ -1546,16 +1546,23 @@ pub(crate) fn by_record(what: &str, file: &str) -> String {
     format!("The file {file} of this mod makes the {what}. Change it in that file.")
 }
 
-/// Makes `jrl` the project's journal.
-pub(super) fn set_journal(state: &mut EditorState, jrl: fmt_odyssey::gff::Gff) {
-    state.apply(Edit::SetTemplate {
+/// Makes `jrl` the project's journal, in which the quest `tag` was made,
+/// changed or deleted. A save writes only the quests that are the project's
+/// own, so the quest becomes one, or stops being one when it was deleted.
+pub(super) fn set_journal(state: &mut EditorState, jrl: fmt_odyssey::gff::Gff, tag: &str) {
+    let own = match studio_core::journal::quest(&jrl, tag) {
+        Some(_) => Edit::MarkQuestOwned(tag.to_string()),
+        None => Edit::UnmarkQuestOwned(tag.to_string()),
+    };
+    let changed = Edit::SetTemplate {
         name: studio_core::journal::NAME.to_string(),
         template: Box::new(studio_core::Template {
             restype: ResType::JRL,
             from: studio_core::journal::NAME.to_string(),
             gff: jrl,
         }),
-    });
+    };
+    state.apply_many(vec![own, changed]);
 }
 
 /// Adds a trigger to `module`'s entry area that leads into this project's

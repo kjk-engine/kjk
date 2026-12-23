@@ -309,7 +309,7 @@ pub(super) fn set_typed(
         TypedText::QuestEntry { tag, id, end } => {
             let mut jrl = journal(state);
             studio_core::journal::set_entry(&mut jrl, &tag, id, text, end)?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, &tag);
             Ok(())
         }
         TypedText::PanelTexture(at) => {
@@ -1784,7 +1784,7 @@ pub(super) fn command_words(
         ["quest", "new", tag, name @ ..] => {
             let mut jrl = journal(state);
             studio_core::journal::add_quest(&mut jrl, tag, &name.join(" "))?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, tag);
         }
         ["quest", how @ ("entry" | "end"), tag, n, text @ ..] => {
             let id: u32 = n
@@ -1800,7 +1800,7 @@ pub(super) fn command_words(
         ["quest", "drop", tag] => {
             let mut jrl = journal(state);
             studio_core::journal::drop_quest(&mut jrl, tag)?;
-            set_journal(state, jrl);
+            set_journal(state, jrl, tag);
         }
         ["quest", "show", tag] => {
             let (tag, name, entries) = studio_core::journal::quest(&journal(state), tag)

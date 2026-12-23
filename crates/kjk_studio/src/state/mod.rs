@@ -1315,6 +1315,7 @@ fn draws_nothing(edit: &Edit) -> bool {
     match edit {
         // A template no object of the area is made from.
         Edit::SetTemplate { .. } | Edit::DropTemplate(_) => true,
+        Edit::MarkQuestOwned(_) | Edit::UnmarkQuestOwned(_) => true,
         _ => changes_talk(edit),
     }
 }

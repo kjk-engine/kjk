@@ -202,6 +202,36 @@ pub(crate) fn names(objects: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// A quest that somebody makes in Studio is in the mod after the save, with its
+/// entries. An undo takes a new quest back in one step. The save after the last
+/// quest was deleted takes the file away.
+#[test]
+fn a_new_quest_is_in_the_saved_mod() {
+    let kjk = kjk("m6-quest");
+    let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "demo"]);
+    let mut claude = studio.connect(CLAUDE);
+    let file = (studio.projects.join("demo")).join(studio_core::project::QUESTS_REC_REL);
+    let mut run = |lines: &[&str]| {
+        let done = call(&mut claude, "studio_run", json!({ "lines": lines }));
+        assert_eq!(done["ok"], true, "{done}");
+        std::fs::read_to_string(&file).ok()
+    };
+    let saved = run(&[
+        "quest new lost_crate The Lost Crate",
+        "quest entry lost_crate 10 Find the crate.",
+        "save",
+    ]);
+    let text = saved.clone().expect("the file with the quests");
+    for part in ["lost_crate", "The Lost Crate", "Find the crate."] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(
+        run(&["quest new second Another Quest", "undo", "save"]),
+        saved
+    );
+    assert_eq!(run(&["quest drop lost_crate", "save"]), None);
+}
+
 /// The milestone: an AI adds something to a level, sees it in a picture, and
 /// Studio names the AI. A second AI, the file inbox and the player's rules
 /// work in the same Studio.
