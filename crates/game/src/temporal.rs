@@ -201,7 +201,7 @@ impl Antialias {
     }
 
     /// The samples a pixel of the world's target takes.
-    pub(crate) fn msaa(self) -> Msaa {
+    pub fn msaa(self) -> Msaa {
         match self {
             Antialias::Msaa(1) | Antialias::Taa | Antialias::Upscale(..) => Msaa::Off,
             Antialias::Msaa(2) => Msaa::Sample2,

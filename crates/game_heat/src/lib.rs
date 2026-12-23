@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use kjk_game::area_builds::AreaBuilder;
 use kjk_game::area_wind::AreaWind;
-use kjk_game::look_file::number;
+use kjk_game::look_file::{Look, number};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
 use kjk_game::viewer::LoadedScene;
@@ -42,15 +42,14 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
     probes: &[],
 };
 
-/// An area's hot air, from its look file.
+/// What an area's hot air is made from while the area loads.
 struct AreaHeat {
     map: HeatMap,
     wind: AreaWind,
-    look: HeatLook,
 }
 
 /// The numbers of the `[heat]` table.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct HeatLook {
     /// How many times the usual exaggeration.
     strength: f32,
@@ -70,6 +69,20 @@ struct HeatLook {
 const DESERT_NOON: f32 = 25.0;
 
 impl HeatLook {
+    fn of(table: &toml_edit::Table) -> HeatLook {
+        let set = |key: &str, usual: f32, least: f32, most: f32| {
+            number(table, key).unwrap_or(usual).clamp(least, most)
+        };
+        HeatLook {
+            strength: set("strength", 1.0, 0.0, 4.0),
+            hotter_by: set("hotter_by", DESERT_NOON, 0.0, 60.0),
+            height_m: set("height_m", 1.5, 0.2, 10.0),
+            wave_m: set("wave_m", 1.1, 0.1, 10.0),
+            start_m: set("start_m", 8.0, 2.0, 200.0),
+            mirage: set("mirage", 1.0, 0.0, 20.0),
+        }
+    }
+
     /// How much hotter the ground is than a desert's at noon, as a factor.
     fn warmth(&self) -> f32 {
         self.hotter_by / DESERT_NOON
@@ -85,11 +98,8 @@ impl HeatLook {
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
     let look = scene.look.as_deref()?;
-    let table = look.heat()?;
+    look.heat()?;
     let started = std::time::Instant::now();
-    let set = |key: &str, usual: f32, least: f32, most: f32| {
-        number(table, key).unwrap_or(usual).clamp(least, most)
-    };
     let rooms =
         match distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None) {
             Ok(rooms) => rooms,
@@ -119,14 +129,6 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
     Some(Arc::new(AreaHeat {
         map,
         wind: AreaWind::of(scene),
-        look: HeatLook {
-            strength: set("strength", 1.0, 0.0, 4.0),
-            hotter_by: set("hotter_by", DESERT_NOON, 0.0, 60.0),
-            height_m: set("height_m", 1.5, 0.2, 10.0),
-            wave_m: set("wave_m", 1.1, 0.1, 10.0),
-            start_m: set("start_m", 8.0, 2.0, 200.0),
-            mirage: set("mirage", 1.0, 0.0, 20.0),
-        },
     }))
 }
 
@@ -135,6 +137,7 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
 #[extract_app(bevy::render::RenderApp)]
 struct HeatNow {
     heat: Option<Arc<AreaHeat>>,
+    look: HeatLook,
     seconds: f32,
     /// A multiple of the look file's strength.
     more: f32,
@@ -152,13 +155,17 @@ impl Plugin for HeatPlugin {
     }
 }
 
-/// Takes the shown area's hot air and the clock. `KJK_HEAT` is a multiple of
-/// its strength, or `off`, and `KJK_HEAT_DEBUG=1` shows how much heat each
-/// place of the picture is seen through.
+/// Takes the shown area's hot air and the clock. The numbers come from the
+/// look file as it is now, so kjk Studio changes them in the drawn scene.
+/// `KJK_HEAT` is a multiple of the strength, or `off`, and `KJK_HEAT_DEBUG=1`
+/// shows how much heat each place of the picture is seen through.
 fn follow(
     scene: Option<Res<SceneContent>>,
     lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<kjk_game::visual_settings::VisualSettings>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
+    mut read: Local<Option<(Arc<Look>, HeatLook)>>,
+    mut made: Local<Option<(String, Option<Arc<AreaHeat>>)>>,
     mut now: ResMut<HeatNow>,
 ) {
     let more = match kjk_game::live_env::var("KJK_HEAT").as_deref() {
@@ -166,19 +173,35 @@ fn follow(
         Some(value) => value.parse().unwrap_or(1.0),
         None => 1.0,
     };
-    let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let heat = scene
-        .filter(|_| enhanced && more > 0.0)
-        .and_then(|scene| scene.0.builds.shared::<AreaHeat>())
-        .filter(|heat| heat.look.strength > 0.0);
-    if heat.is_none() {
+    let wanted = lighting.is_some_and(|mode| mode.enhanced())
+        && kjk_game::visual_settings::active(visual.as_deref()).heat_haze
+        && more > 0.0;
+    let next = scene.filter(|_| wanted).and_then(|scene| {
+        let look = scene.0.look.as_ref()?;
+        look.heat()?;
+        let heat = scene.0.builds.shared::<AreaHeat>().or_else(|| {
+            // kjk Studio gave the drawn area its first `[heat]` table.
+            if (made.as_ref()).is_none_or(|(area, _)| *area != scene.0.name) {
+                let heat = build(&scene.0, vfs::Game::Kotor1).and_then(|heat| heat.downcast().ok());
+                *made = Some((scene.0.name.clone(), heat));
+            }
+            made.as_ref()?.1.clone()
+        })?;
+        if !(read.as_ref()).is_some_and(|(of, _)| Arc::ptr_eq(of, look)) {
+            *read = Some((look.clone(), HeatLook::of(look.heat()?)));
+        }
+        let look = read.as_ref()?.1;
+        (look.strength > 0.0 && look.hotter_by > 0.0).then_some((heat, look))
+    });
+    let Some((heat, look)) = next else {
         if now.heat.is_some() {
             *now = HeatNow::default();
         }
         return;
-    }
+    };
     *now = HeatNow {
-        heat,
+        heat: Some(heat),
+        look,
         seconds: animation_seconds(&time, &held),
         more,
         debug: kjk_game::live_env::var("KJK_HEAT_DEBUG").is_some(),

@@ -340,6 +340,10 @@ These parts are taste:
 - The height of the hot air, which thins out faster than real air does.
 - The plumes, which make the waves stronger and weaker in turn, and the patches of the mirage, which a gust thins out.
 
+A player can turn the hot air off with Heat Haze in the graphics options, on the Quality tab.
+
+In kjk Studio, Heat beside Sky in the lighting tools opens a window with these numbers. The scene shows each change at once, when Studio was started with `KJK_AA=taa`. With Studio's usual anti-aliasing the view cannot draw the heat, and the window says so. `heat set strength 0.5`, `heat show`, `heat save` and `heat revert` do the same from the agent link and `--cmds`. The changes go into the area's look file in the project. When the look file comes from another mod, the project gets a copy of it.
+
 `KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through, and in green where a mirage lies.
 
 ## Eyes
@@ -359,5 +363,9 @@ People are often brighter than a sunlit wall, so they are treated apart. They ke
 | `adapt` | 1 | How strongly the picture follows the eyes, from 0 to 3. |
 | `glare` | 0 | How strongly bright light scatters in the eyes, from 0 to 4. 0 turns the glare off, and 1 is the usual strength. |
 | `bleach` | 0 | How strongly the brightest places lose their colour, from 0 to 2. 0 turns this off, and 1 is the usual strength. |
+
+In kjk Studio, Eyes beside Heat in the lighting tools opens a window with these numbers. The scene shows each change at once. `eyes set glare 0.9`, `eyes show`, `eyes save` and `eyes revert` do the same through the agent link, and `ui eyes on` opens the window. The heat and the eyes stand in one look file, so saving or reverting one also takes the other. In Studio's view people get a little paler in the sun, because no game runs there that tells where they stand.
+
+The option Reduce flashes and glare (`game.reduce_glare`) turns off the short blindness and the glare. The settled picture and the bleached highlights stay.
 
 `KJK_EYES=2` doubles `adapt` for a run, and `KJK_EYES=off` turns the eyes, the glare and the bleaching off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.

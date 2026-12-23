@@ -7,28 +7,25 @@
 //! is used to on the graphics card. An area without the table runs no pass
 //! and holds no memory.
 
-use std::any::Any;
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
-use kjk_game::area_builds::AreaBuilder;
 use kjk_game::hud_api::{OwnSeat, PresentedSnapshot};
 use kjk_game::lifecycle_view::SceneCamera;
-use kjk_game::look_file::number;
+use kjk_game::look_file::{Look, number};
 use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
 use kjk_game::temporal::TemporalCut;
-use kjk_game::viewer::LoadedScene;
+use kjk_game::visual_settings::{self, VisualSettings};
 
 mod glare;
 mod pass;
 
-pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
-    &[
-        kjk_game::system_shader!("eyes.wesl", clamped = ["counts["]),
-        kjk_game::system_shader!("glare.wesl"),
-    ];
+pub const SHADERS: &[kjk_game::shader_checks::SystemShader] = &[
+    kjk_game::system_shader!("eyes.wesl", clamped = ["counts["]),
+    kjk_game::system_shader!("glare.wesl"),
+];
 
 pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
     name: "eyes",
@@ -36,11 +33,7 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
         app.add_plugins(EyesPlugin);
     },
     shaders: SHADERS,
-    area_builders: &[AreaBuilder {
-        name: "eyes",
-        after: &[],
-        build,
-    }],
+    area_builders: &[],
     vertex_attributes: &[],
     probes: &[],
 };
@@ -61,20 +54,19 @@ struct AreaEyes {
     bleach: f32,
 }
 
-fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
-    let look = scene.look.as_deref()?;
+fn eyes_of(look: &Look) -> Option<AreaEyes> {
     let table = look.table.get("eyes")?.as_table()?;
     let set = |key: &str, usual: f32, least: f32, most: f32| {
         number(table, key).unwrap_or(usual).clamp(least, most)
     };
     let darkest = set("darkest", 0.02, 0.0005, 4.0);
-    Some(Arc::new(AreaEyes {
+    Some(AreaEyes {
         darkest,
         brightest: set("brightest", 0.23, 0.001, 16.0).max(darkest * 1.1),
         adapt: set("adapt", 1.0, 0.0, 3.0),
         glare: set("glare", 0.0, 0.0, 4.0),
         bleach: set("bleach", 0.0, 0.0, 2.0),
-    }))
+    })
 }
 
 /// The eyes now.
@@ -88,6 +80,8 @@ struct EyesNow {
     settled: bool,
     /// How much of a quick turn of the head this frame is, from 0 to 1.
     turning: f32,
+    /// The player asked for no flashes and no glare.
+    calm: bool,
     /// Where the nearest people stand (Bevy's space), so that their faces and
     /// clothes keep their colours.
     people: Vec<Vec3>,
@@ -97,7 +91,10 @@ struct EyesNow {
 /// What the last frame showed.
 #[derive(Default)]
 struct Before {
-    of: Option<Arc<AreaEyes>>,
+    /// The shown area.
+    area: String,
+    /// Its look file, and the eyes read from it.
+    read: Option<(Arc<Look>, Option<AreaEyes>)>,
     seconds: f32,
     camera: Transform,
     turning: f32,
@@ -109,6 +106,9 @@ struct Before {
 
 /// A new area's picture is not whole in its first frames.
 const FIRST_FRAMES: u32 = 20;
+/// Nor is the picture after a cut, because what the last frames hid is still
+/// left out.
+const CUT_FRAMES: u32 = 8;
 /// The camera cut to another place when it moved this far in one frame, or
 /// turned this far.
 const CUT_METRES: f32 = 3.0;
@@ -146,12 +146,13 @@ impl Plugin for EyesPlugin {
 /// Takes the shown area's eyes, the clock and the camera's cuts. `KJK_EYES`
 /// is a multiple of the look file's `adapt`, or `off`, and
 /// `KJK_EYES_DEBUG=1` draws what the eyes measure.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     scene: Option<Res<SceneContent>>,
-    lighting: Option<Res<LightingMode>>,
+    (lighting, visual): (Option<Res<LightingMode>>, Option<Res<VisualSettings>>),
     cut: Option<Res<TemporalCut>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
-    cameras: Query<&GlobalTransform, SceneCamera>,
+    cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
     (presented, seat): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
     mut last: Local<Before>,
     mut now: ResMut<EyesNow>,
@@ -162,23 +163,31 @@ fn follow(
         None => 1.0,
     };
     let enhanced = lighting.is_some_and(|mode| mode.enhanced());
-    let eyes = scene
-        .filter(|_| enhanced && more > 0.0)
-        .and_then(|scene| scene.0.builds.shared::<AreaEyes>());
-    let Some(eyes) = eyes else {
+    // The look file as it is now, so kjk Studio changes the numbers in the
+    // drawn scene.
+    let shown = scene.filter(|_| enhanced && more > 0.0).and_then(|scene| {
+        let look = scene.0.look.as_ref()?;
+        if !(last.read.as_ref()).is_some_and(|(of, _)| Arc::ptr_eq(of, look)) {
+            last.read = Some((look.clone(), eyes_of(look)));
+        }
+        let eyes = last.read.as_ref()?.1?;
+        if last.area != scene.0.name {
+            last.area.clone_from(&scene.0.name);
+            last.settling = FIRST_FRAMES;
+        }
+        Some(eyes)
+    });
+    let Some(eyes) = shown else {
         if now.eyes.is_some() {
             *now = EyesNow::default();
             *last = Before::default();
         }
         return;
     };
-    if !last.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, &eyes)) {
-        last.settling = FIRST_FRAMES;
-    }
-    let camera = cameras
-        .iter()
-        .next()
-        .map_or(last.camera, GlobalTransform::compute_transform);
+    let calm = visual_settings::active(visual.as_deref()).reduce_glare;
+    // A headless kjk Studio turns its camera off while it has nothing to do.
+    let asleep = !cameras.iter().any(|(_, camera)| camera.is_active);
+    let camera = (cameras.iter().next()).map_or(last.camera, |(at, _)| at.compute_transform());
     let turned = camera.rotation.angle_between(last.camera.rotation);
     let jumped = camera.translation.distance(last.camera.translation) > CUT_METRES
         || turned.to_degrees() > CUT_DEGREES;
@@ -191,7 +200,10 @@ fn follow(
     } else {
         last.turning
     };
-    let settled = jumped || last.settling > 0 || cut.is_some_and(|cut| cut.0);
+    if jumped || asleep || cut.is_some_and(|cut| cut.0) {
+        last.settling = last.settling.max(CUT_FRAMES);
+    }
+    let settled = last.settling > 0;
     let in_talk = presented.as_deref().is_some_and(|presented| {
         let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
         presented.0.current().talk_for(seat).is_some()
@@ -204,22 +216,23 @@ fn follow(
         last.talking + (wanted - last.talking).clamp(-eased, eased)
     };
     let to_bevy = game_to_bevy();
-    let mut people: Vec<Vec3> = presented
-        .filter(|_| eyes.bleach > 0.0)
-        .map_or_else(Vec::new, |presented| {
-            (presented.0.entities())
-                .filter(|entity| {
-                    matches!(
-                        entity.kind,
-                        sim::Kind::Avatar(_)
-                            | sim::Kind::Wanderer
-                            | sim::Kind::Object(sim::module::ObjectKind::Creature, _)
-                    )
-                })
-                .map(|entity| to_bevy * Vec3::from(entity.position))
-                .filter(|at| at.distance(camera.translation) < PEOPLE_METRES)
-                .collect()
-        });
+    let mut people: Vec<Vec3> =
+        presented
+            .filter(|_| eyes.bleach > 0.0)
+            .map_or_else(Vec::new, |presented| {
+                (presented.0.entities())
+                    .filter(|entity| {
+                        matches!(
+                            entity.kind,
+                            sim::Kind::Avatar(_)
+                                | sim::Kind::Wanderer
+                                | sim::Kind::Object(sim::module::ObjectKind::Creature, _)
+                        )
+                    })
+                    .map(|entity| to_bevy * Vec3::from(entity.position))
+                    .filter(|at| at.distance(camera.translation) < PEOPLE_METRES)
+                    .collect()
+            });
     people.sort_by(|a, b| {
         (a.distance_squared(camera.translation)).total_cmp(&b.distance_squared(camera.translation))
     });
@@ -227,21 +240,19 @@ fn follow(
     *now = EyesNow {
         eyes: Some(AreaEyes {
             adapt: eyes.adapt * more,
-            glare: eyes.glare * (1.0 + (TALK_LEAVES - 1.0) * talking),
-            ..*eyes
+            glare: if calm { 0.0 } else { eyes.glare } * (1.0 + (TALK_LEAVES - 1.0) * talking),
+            ..eyes
         }),
         step,
         turning,
+        calm,
         people,
         settled,
         debug: kjk_game::live_env::var("KJK_EYES_DEBUG").is_some(),
     };
-    *last = Before {
-        of: Some(eyes),
-        seconds,
-        camera,
-        turning,
-        talking,
-        settling: last.settling.saturating_sub(1),
-    };
+    last.seconds = seconds;
+    last.camera = camera;
+    last.turning = turning;
+    last.talking = talking;
+    last.settling = last.settling.saturating_sub(1);
 }

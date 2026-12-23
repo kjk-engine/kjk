@@ -5730,7 +5730,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 15]| {
+    let rows = |rows: [(&str, bool, bool, bool); 16]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -5787,6 +5787,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Lightsaber dismemberment: Full", false, true, false),
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
+        ("Reduce flashes and glare", false, false, false),
         ("Aim down the sights", true, false, false),
         ("Automatic low ready: 4 seconds", false, true, false),
     ]);
@@ -5795,7 +5796,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..15)
+    let activated: Vec<_> = (0..16)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -5812,6 +5813,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("game.dismemberment", "classic"),
         ("game.dismember_hitstop", "false"),
         ("game.camera_shake", "false"),
+        ("game.reduce_glare", "true"),
         ("game.aim_sights", "false"),
         ("game.low_ready_after", "6"),
     ]);
@@ -5840,6 +5842,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Lightsaber dismemberment: Full", false, true, false),
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
+        ("Reduce flashes and glare", false, false, false),
         ("Aim down the sights", true, false, false),
         ("Automatic low ready: 4 seconds", false, true, false),
     ]);
@@ -5922,7 +5925,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 6]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 7]].concat(),
             )
         })
         .and_then(|()| {

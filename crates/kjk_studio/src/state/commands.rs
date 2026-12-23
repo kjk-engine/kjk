@@ -2029,6 +2029,14 @@ pub(super) fn command_words(
             let what = if *what == "check" { "check" } else { "inspect" };
             crate::distance::start(state, what)?;
         }
+        ["heat", rest @ ..] => {
+            let said = crate::look_tables::command(state, &crate::look_tables::HEAT, rest)?;
+            state.answer = Some(said);
+        }
+        ["eyes", rest @ ..] => {
+            let said = crate::look_tables::command(state, &crate::look_tables::EYES, rest)?;
+            state.answer = Some(said);
+        }
         ["distance", rest @ ..] => {
             let said = crate::far_haze::command(state, rest)?;
             state.answer = Some(said);

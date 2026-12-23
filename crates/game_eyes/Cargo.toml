@@ -16,7 +16,6 @@ game.workspace = true
 game_render.workspace = true
 bevy.workspace = true
 console.workspace = true
-vfs.workspace = true
 sim.workspace = true
 
 [features]

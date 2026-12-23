@@ -2133,12 +2133,13 @@ pub const LOW_READY_TIMES: &[(&str, &str)] = &[
 /// the damage the party and the enemies take, whether the player joins
 /// nearby conversations in co-op, how often lightsaber kills dismember,
 /// whether heavy dismemberments freeze the action for a moment, whether
-/// perfect blocks and dismemberments shake the camera, whether Aim raises a
+/// perfect blocks and dismemberments shake the camera, whether flashes and
+/// glare are left out, whether Aim raises a
 /// gun to the eye in first person, and how long a gun waits before it goes to
 /// the low ready by itself. Each one is off or at its first value while its
 /// setting is unset, the damage rows at 100%. Joining nearby conversations,
 /// the stances, the dismemberment hit-stop, the camera shake and aiming down
-/// the sights are on. All fifteen are kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
+/// the sights are on. All sixteen are kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
 /// Duels' own are greyed or offer fewer values without it installed
 /// (`JA_OWN`). The combat rules' row is greyed while a session runs
 /// (`FIXED_IN_SESSION`). Targeted blocks are switched off, so the page has
@@ -2149,7 +2150,7 @@ const DISMEMBERMENT_VALUES: &[(&str, &str)] = &[
     ("off", strings::DISMEMBERMENT_OFF),
 ];
 
-const SABERS: [Line; 15] = [
+const SABERS: [Line; 16] = [
     stepped(
         strings::SABER_RULES,
         strings::SABER_RULES_HELP,
@@ -2216,6 +2217,11 @@ const SABERS: [Line; 15] = [
         "game.camera_shake",
         strings::CAMERA_SHAKE,
         strings::CAMERA_SHAKE_HELP,
+    ),
+    ticked_by(
+        "game.reduce_glare",
+        strings::REDUCE_GLARE,
+        strings::REDUCE_GLARE_HELP,
     ),
     ticked_on_by(AIM_SIGHTS, strings::AIM_SIGHTS, strings::AIM_SIGHTS_HELP),
     stepped(

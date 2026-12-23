@@ -10789,7 +10789,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 30] = [
+const PREPASS_READERS: [(&str, &str); 31] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -10909,6 +10909,10 @@ const PREPASS_READERS: [(&str, &str); 30] = [
     (
         "pass.rs",
         "The hot air (`game_heat`) reads full depth, so that far things waver and near ones stay still. `pass::mark` declares `heat` (`PrepassNeeds`) for it while the area has heat.",
+    ),
+    (
+        "pass.rs",
+        "The eyes (`game_eyes`) read full depth to find where people stand, so that their faces and clothes keep their colours. `pass::mark` declares it (`PrepassNeeds`) while the area has eyes.",
     ),
 ];
 
