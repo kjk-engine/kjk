@@ -18,6 +18,11 @@
 //! player's client has the cell behind it. When a character waits there for
 //! [`PATIENCE`], the player sees the loading screen of that module.
 //!
+//! **A scene that cannot be loaded again.** The client told the host that it has
+//! the cell, so the host lets the character in. The game tries the scene again
+//! after [`PAUSE`]. When the character is in the cell and the scene failed
+//! [`TRIES`] times, the session ends with a message.
+//!
 //! A session in the classic form has no cells, and nothing here runs in it.
 
 use std::collections::BTreeMap;
@@ -47,6 +52,12 @@ use crate::video_memory::{Pressure, pressure};
 /// How long a character waits at a closed portal before the player sees the
 /// loading screen.
 pub const PATIENCE: Duration = Duration::from_secs(4);
+
+/// How often the scene of a cell whose level is here may fail to load.
+pub const TRIES: u32 = 3;
+
+/// The pause before such a scene is loaded again.
+pub const PAUSE: Duration = Duration::from_secs(2);
 
 /// Why the player cannot go into a cell that is no module.
 pub const CANNOT_LOAD: &str = "this version of the game cannot load the host's place";
@@ -78,15 +89,35 @@ pub struct Seated {
     pub wears: Vec<Wear>,
 }
 
+/// The loads of a cell's scene that failed, one after another.
+struct Failed {
+    times: u32,
+    last: Instant,
+    why: String,
+}
+
+/// How much the player's character needs a cell.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    #[default]
+    Later,
+    /// It waits for the cell.
+    Waits,
+    /// It is in the cell.
+    Home,
+}
+
 struct Cell {
     place: CellPlace,
     /// A character waits for the cell.
     urgent: bool,
+    need: Need,
     level: Option<Result<Level, String>>,
     resolver: Option<Arc<Resolver>>,
     /// The templates of the creatures that play may make (`made::Forecast`).
     made: Vec<String>,
     scene: Scene,
+    failed: Option<Failed>,
     screen: Option<LoadingScreen>,
     /// What the client was told already.
     told_level: bool,
@@ -102,10 +133,12 @@ impl Cell {
         Cell {
             place,
             urgent: false,
+            need: Need::Later,
             level: None,
             resolver: None,
             made: Vec::new(),
             scene: Scene::None,
+            failed: None,
             screen: None,
             told_level: false,
             told_scene: false,
@@ -150,20 +183,43 @@ impl Cell {
         matches!(&self.scene, Scene::Spawned(spawned) if scenes.is_hidden(spawned.render))
     }
 
-    fn take(&mut self, loaded: Result<LoadedModule, String>) {
+    /// Takes what the loader made of it. A cell whose scene is gone is loaded
+    /// again only for the scene. The client has its level already, and keeps it.
+    fn take(&mut self, loaded: Result<LoadedModule, String>, now: Instant) {
+        let has_level = matches!(self.level, Some(Ok(_)));
         match loaded {
             Ok(loaded) => {
+                self.failed = None;
                 self.resolver = loaded.resolver;
                 self.made = loaded.made;
                 self.scene = loaded.scene.map_or(Scene::None, Scene::Loaded);
-                // A cell that was left is loaded again for its scene. The client
-                // has its level already.
-                if !matches!(self.level, Some(Ok(_))) {
+                if !has_level {
                     self.level = Some(Ok(loaded.level));
                 }
             }
+            Err(why) if has_level => {
+                let times = self.failed.as_ref().map_or(1, |failed| failed.times + 1);
+                let last = now;
+                self.failed = Some(Failed { times, last, why });
+            }
             Err(why) => self.level = Some(Err(why)),
         }
+    }
+
+    /// Whether its scene may be loaded at `now`. After [`TRIES`] failures it may
+    /// not, until the character needs the cell more than before.
+    fn may_load(&mut self, is_home: bool, now: Instant) -> bool {
+        let need = match (is_home, self.urgent) {
+            (true, _) => Need::Home,
+            (false, true) => Need::Waits,
+            (false, false) => Need::Later,
+        };
+        if need > self.need {
+            self.failed = None;
+        }
+        self.need = need;
+        let may_again = |failed: &Failed| failed.times < TRIES && now >= failed.last + PAUSE;
+        self.failed.as_ref().is_none_or(may_again)
     }
 }
 
@@ -375,14 +431,14 @@ impl NetCells {
 
     /// Goes on with every cell, without waiting for anything. `views` are the
     /// cells that the client knows, `home` is the one with the player's
-    /// character, and `here` is the level that is shown. Returns what the client
-    /// has to be told, and the cell that is shown from now on, if it is another
-    /// one.
+    /// character, and `here` is the level that is shown at `now`. Returns what the
+    /// client has to be told, and the cell that is shown from now on, if it is
+    /// another one.
     pub fn follow(
         &mut self,
         views: &[CellView],
         home: Option<CellId>,
-        here: &Level,
+        (here, now): (&Level, Instant),
         mut scenes: Option<&mut ActiveScenes>,
     ) -> (Vec<Told>, Option<Entered>) {
         if let Some(scenes) = scenes.as_deref_mut() {
@@ -397,7 +453,7 @@ impl NetCells {
             }
         }
         self.adopt_first(home, here);
-        self.load();
+        self.load(home, now);
         if let Some(scenes) = scenes.as_deref_mut() {
             self.spawn_waiting(scenes);
         }
@@ -434,8 +490,16 @@ impl NetCells {
         }
     }
 
+    /// Why the scene of `home`, the cell with the player's character, cannot be
+    /// shown, after the last try.
+    pub fn gave_up(&self, home: Option<CellId>) -> Option<&str> {
+        let home = home.filter(|home| self.shown != Some(*home))?;
+        let failed = self.cells.get(&home)?.failed.as_ref()?;
+        (failed.times >= TRIES).then_some(&*failed.why)
+    }
+
     /// Takes what is loaded, and starts to load what is missing.
-    fn load(&mut self) {
+    fn load(&mut self, home: Option<CellId>, now: Instant) {
         let Some(loader) = &mut self.loader else {
             for cell in self.cells.values_mut() {
                 cell.level
@@ -454,13 +518,14 @@ impl NetCells {
                 error!(target: "net", cell = cell.0, "cannot load a cell: {why}");
             }
             if let Some(had) = self.cells.get_mut(&cell) {
-                had.take(loaded);
+                had.take(loaded, now);
             }
         }
         for (cell, had) in &mut self.cells {
-            let has_failed = matches!(had.level, Some(Err(_)));
+            let has_no_level = matches!(had.level, Some(Err(_)));
             let is_shown = self.shown == Some(*cell);
-            if had.has_left || has_failed || is_shown || had.is_here(self.draws) {
+            let may_load = had.may_load(home == Some(*cell), now);
+            if had.has_left || has_no_level || is_shown || !may_load || had.is_here(self.draws) {
                 continue;
             }
             let CellPlace::Module(request) = &had.place else {
@@ -678,6 +743,7 @@ pub(crate) fn follow(
     mut loading: ResMut<Loading>,
     mut scenes: Option<ResMut<ActiveScenes>>,
     forecast: Option<ResMut<Forecast>>,
+    mut notices: Option<ResMut<crate::loot::Told>>,
     mut commands: Commands,
 ) {
     if joined.cells.is_idle() {
@@ -687,7 +753,8 @@ pub(crate) fn follow(
     let now = joined.joining.now();
     let mut client = joined.joining.client();
     let (views, home) = (client.cells(), client.home_cell());
-    let (told, entered) = (joined.cells).follow(&views, home, &joined.level, scenes.as_deref_mut());
+    let here = (&joined.level, Instant::now());
+    let (told, entered) = (joined.cells).follow(&views, home, here, scenes.as_deref_mut());
     let tells = !told.is_empty();
     for told in told {
         match told {
@@ -703,6 +770,11 @@ pub(crate) fn follow(
     drop(client);
     if tells {
         joined.joining.wake();
+    }
+    if let Some(why) = joined.cells.gave_up(home) {
+        let why = format!("the next area could not be loaded ({why})");
+        joined.end(why, notices.as_deref_mut());
+        return;
     }
     match joined.cells.screen(&views, home, Instant::now()) {
         Screen::Up(cell) => {

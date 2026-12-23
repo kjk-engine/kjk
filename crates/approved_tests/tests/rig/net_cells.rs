@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kjk_game::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use kjk_game::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress};
 use kjk_game::lifecycle::LoadingScreen;
-use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, Screen, Told};
+use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told};
 use kjk_game::stream_loader::StreamPriority;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
@@ -93,6 +93,8 @@ struct Game {
     here: Level,
     views: BTreeMap<CellId, CellView>,
     home: Option<CellId>,
+    /// The time of the next frame.
+    now: Instant,
 }
 
 impl Game {
@@ -106,6 +108,7 @@ impl Game {
             here: level(A),
             views: BTreeMap::new(),
             home: Some(A),
+            now: Instant::now(),
         };
         if let Some(scenes) = &mut game.scenes {
             // The area that the run loaded before it joined.
@@ -173,8 +176,8 @@ impl Game {
     fn frame(&mut self) -> (Vec<String>, Option<Entered>) {
         let views: Vec<CellView> = self.views.values().copied().collect();
         let shows = self.cells.shows(self.home, &self.here);
-        let (told, entered) =
-            (self.cells).follow(&views, self.home, &self.here, self.scenes.as_mut());
+        let here = (&self.here, self.now);
+        let (told, entered) = (self.cells).follow(&views, self.home, here, self.scenes.as_mut());
         if let Some(entered) = &entered {
             self.here = entered.level.clone();
         }
@@ -211,6 +214,16 @@ impl Game {
         self.frame();
         self.add_entities();
         self.frame();
+    }
+
+    /// Video memory is short, and the scene of `cell` goes.
+    fn take_down(&mut self, cell: CellId) {
+        let scenes = self.scenes.as_mut().expect("it draws");
+        let own = |(render, entry): (&RenderCell, &CellSceneEntry)| {
+            (entry.sim_cell == Some(cell)).then_some(*render)
+        };
+        let render = scenes.iter().find_map(own).expect("it is spawned");
+        scenes.evict_cell(render, false);
     }
 
     /// The cells whose scenes have entities, beside the area that the run loaded
@@ -301,12 +314,7 @@ fn a_scene_that_was_taken_down_is_loaded_again() {
         vec![C]
     };
     let short_of_memory = |game: &mut Game| {
-        let scenes = game.scenes.as_mut().expect("it draws");
-        let own = |(render, entry): (&RenderCell, &CellSceneEntry)| {
-            (entry.sim_cell == Some(B)).then_some(*render)
-        };
-        let render = scenes.iter().find_map(own).expect("B is spawned");
-        scenes.evict_cell(render, false);
+        game.take_down(B);
         game.frame();
         vec![]
     };
@@ -344,6 +352,49 @@ fn a_cell_that_is_late_gets_a_loading_screen() {
             assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
         }
         assert!(game.cells.waits());
+/// The second load of a cell can fail. The client keeps the level that it has,
+/// and the scene is tried again after a pause. The tries start over when the
+/// character waits for the cell, and when it is in the cell. The game gives up
+/// when it is in the cell and no try worked.
+#[test]
+fn a_scene_that_cannot_be_loaded_again_is_tried_a_few_times() {
+    let moment = Duration::from_millis(1);
+    for last_works in [true, false] {
+        let mut game = Game::playing(true, 2);
+        game.need(B, false);
+        game.bring(B);
+        game.is_ready(B);
+        game.take_down(B);
+        let later: fn(&mut Game) = |_| {};
+        let waits: fn(&mut Game) = |game| game.need(B, true);
+        let is_there: fn(&mut Game) = |game| game.home = Some(B);
+        for (needs, is_last) in [(later, false), (waits, false), (is_there, true)] {
+            needs(&mut game);
+            for number in 1..=TRIES {
+                assert!(game.frame().1.is_none());
+                assert_eq!(game.cells.gave_up(game.home), None);
+                assert!(game.loads().runs.contains_key(&B), "try {number}");
+                game.finish(B, is_last && last_works && number == TRIES);
+                let (told, entered) = game.frame();
+                assert!(told.is_empty(), "{told:?}");
+                assert!(!game.loads().runs.contains_key(&B), "the pause");
+                if let Some(entered) = entered {
+                    assert_eq!(entered.level.name(), name(B));
+                }
+                game.now += PAUSE - moment;
+                game.frame();
+                assert!(!game.loads().runs.contains_key(&B), "the pause");
+                game.now += moment;
+            }
+            game.frame();
+            assert!(!game.loads().runs.contains_key(&B), "no more tries");
+        }
+        let why = (!last_works).then_some("a broken file");
+        assert_eq!(game.cells.gave_up(game.home), why);
+        assert_eq!(game.here.name() == name(B), last_works);
+    }
+}
+
         let later = begun + 2 * PATIENCE;
         assert_eq!(game.screen(later), Screen::Same, "it is up already");
 

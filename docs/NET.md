@@ -644,6 +644,11 @@ session in the classic form does not run this code.
 - The loading screen: when a cell for which the character waits is not ready after
   4 seconds, the player sees the loading screen of its module. The same happens
   when the character is in a cell whose scene is not there.
+- A scene that cannot be loaded again: when a scene was taken down and its second
+  load fails, the client keeps the level of the cell. The game tries the scene
+  again after 2 seconds, and at most 3 times. The tries start over when the
+  character waits for the cell or comes into it. When the character is in the cell
+  and the last try failed, the session ends with a message.
 - A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
   loaded yet. When a character needs such a place, the session ends with a message.
 - What a run writes: `net.json` has under `cells` how often the player came into

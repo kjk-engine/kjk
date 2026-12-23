@@ -839,6 +839,22 @@ impl Joined {
     }
 
     /// Non-blocking snapshot of client network counters for `net_graph`.
+    /// Ends the session from this side. The host is told that the player left,
+    /// and the player reads `why`. Does nothing when the session ended before.
+    pub(crate) fn end(&mut self, why: String, told: Option<&mut crate::loot::Told>) {
+        if self.ended.is_some() {
+            return;
+        }
+        error!(target: "net", "{why}");
+        if let Some(told) = told {
+            told.0.push(format!("Session ended: {why}."));
+        }
+        let now = self.joining.now();
+        let left = net::handshake::Refusal::Left;
+        self.joining.client().leave(now, left);
+        self.ended = Some(why);
+    }
+
     pub(crate) fn graph_sample(&self) -> Option<crate::net_graph::NetGraphSample> {
         let client = self.joining.client.try_lock().ok()?;
         let link = client.link_stats()?;
@@ -1114,15 +1130,7 @@ pub(crate) fn advance(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
                     welcome.seat.0, joined.joining.seat.0
                 );
-                error!(target: "net", "{why}");
-                if let Some(told) = told.as_deref_mut() {
-                    told.0.push(format!("Session ended: {why}."));
-                }
-                joined
-                    .joining
-                    .client()
-                    .leave(now, net::handshake::Refusal::Left);
-                joined.ended = Some(why);
+                joined.end(why, told.as_deref_mut());
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
