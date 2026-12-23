@@ -198,7 +198,7 @@ fn upload(
         card.map = Some(texture.create_view(&TextureViewDescriptor::default()));
         card.of = Some(heat.clone());
     }
-    let (look, wind) = (heat.look, heat.wind);
+    let (look, wind) = (now.look, heat.wind);
     card.params.set(HeatParams {
         map: Vec4::from((heat.map.low, heat.map.extent())),
         waves: Vec4::new(

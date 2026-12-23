@@ -19,6 +19,7 @@ mod details;
 mod distance;
 mod elsewhere;
 mod far_haze;
+mod heat;
 mod file;
 mod gizmos;
 mod items;

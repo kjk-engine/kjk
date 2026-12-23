@@ -340,6 +340,10 @@ These parts are taste:
 - The height of the hot air, which thins out faster than real air does.
 - The plumes, which make the waves stronger and weaker in turn, and the patches of the mirage, which a gust thins out.
 
+A player can turn the hot air off with Heat Haze in the graphics options, on the Quality tab.
+
+In kjk Studio, Heat beside Sky in the lighting tools opens a window with these numbers. The scene shows each change at once, when Studio was started with `KJK_AA=taa`. With Studio's usual anti-aliasing the view cannot draw the heat, and the window says so. `heat set strength 0.5`, `heat show`, `heat save` and `heat revert` do the same from the agent link and `--cmds`. The changes go into the area's look file in the project. When the look file comes from another mod, the project gets a copy of it.
+
 `KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through, and in green where a mirage lies.
 
 ## Eyes

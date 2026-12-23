@@ -361,6 +361,9 @@ pub struct EditorState {
     pub(crate) show_sky: bool,
     pub(crate) show_far_haze: bool,
     pub(crate) far_haze: Option<crate::far_haze::Draft>,
+    /// Whether the Heat window is shown, and its changes (`heat`).
+    pub(crate) show_heat: bool,
+    pub(crate) heat: Option<crate::heat::Draft>,
     pub(crate) sky_draft: Option<crate::sky::SkyDraft>,
     pub(crate) sky_lanes: crate::sky::lanes::Chosen,
     pub(crate) suns_now: kjk_game::sky_now::Suns,
@@ -686,6 +689,8 @@ impl EditorState {
             show_sky: false,
             show_far_haze: false,
             far_haze: None,
+            show_heat: false,
+            heat: None,
             sky_draft: None,
             sky_lanes: Default::default(),
             suns_now: Default::default(),
@@ -843,6 +848,7 @@ impl EditorState {
                 .far_haze
                 .as_ref()
                 .is_some_and(crate::far_haze::Draft::unsaved)
+            || (self.heat.as_ref()).is_some_and(crate::heat::Draft::unsaved)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is

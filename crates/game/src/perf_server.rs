@@ -812,6 +812,7 @@ fn merge(base: VisualSettings, before: VisualSettings, after: VisualSettings) ->
         volumetrics_quality,
         volumetrics_strength,
         soft_particles,
+        heat_haze,
         rt_direct,
         rt_gi,
         rt_gi_strength,
