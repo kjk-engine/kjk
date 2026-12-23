@@ -104,6 +104,7 @@ impl Workspace for SceneWorkspace {
         crate::lighting::room_levels(ctx, state);
         crate::sky::window(ctx, state);
         crate::far_haze::window(ctx, state);
+        crate::look_tables::windows(ctx, state);
     }
 }
 

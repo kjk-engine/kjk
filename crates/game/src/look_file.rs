@@ -102,6 +102,14 @@ pub struct Look {
 }
 
 impl Look {
+    /// The `[heat]` table, which the hot air of the whole picture reads
+    /// (`game_heat`). In an area that has it, the older hot air over the
+    /// dunes is not drawn and the far land does not waver, so nothing is bent
+    /// twice.
+    pub fn heat(&self) -> Option<&toml_edit::Table> {
+        self.table.get("heat")?.as_table()
+    }
+
     /// The look file of `module` from the profile's mods, read and parsed,
     /// when one has it.
     pub fn read(resolver: &Resolver, module: &str) -> Option<Arc<Look>> {

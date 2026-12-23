@@ -162,6 +162,10 @@ pub const VALUES_LEN: usize = NUMBERS_AT + TABLE_LEN;
 /// look-dev build, and that declares the look-dev bindings.
 pub const LOOKDEV: &str = "LOOKDEV";
 
+/// The feature switch of a variant whose soft switches stay decided when it
+/// is linked, as in players' builds, while the others are wide.
+pub const ONE_COMBINATION: &str = "ONE_COMBINATION";
+
 /// The names of the spare slots of the look-dev build (docs/MAIN-SHADER.md,
 /// "Spare slots"): the module `kjk::lookdev` of the spare values and
 /// textures, a spare switch (`LOOKDEV_` and a name), and the look-dev

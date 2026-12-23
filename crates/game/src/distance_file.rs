@@ -17,6 +17,8 @@ pub struct Distance {
     pub land: Option<Land>,
     #[serde(default, rename = "landmark")]
     pub landmarks: Vec<Landmark>,
+    #[serde(default, rename = "built")]
+    pub built: Vec<Built>,
     #[serde(default)]
     pub keep: Vec<Keep>,
     pub haze: Option<Haze>,
@@ -57,6 +59,44 @@ pub struct Land {
     pub ripples: Ripples,
     #[serde(default)]
     pub layers: Layers,
+    /// The most triangles that the land has, all the way round. They follow
+    /// its outline on the screen, and its slopes and colours are in a picture.
+    #[serde(default = "land_triangles")]
+    pub triangles: usize,
+    /// Parts of the land that no place in the area sees, which are not made.
+    #[serde(default)]
+    pub hidden: Vec<Hidden>,
+    /// The area whose land this is, when that is another one next to it.
+    pub shared: Option<Shared>,
+}
+
+/// A part of the land behind something that always covers it, such as a town.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hidden {
+    /// In degrees counterclockwise from east, from the middle of this area's
+    /// playable ground.
+    pub arc: [f32; 2],
+    /// How far out from there it goes.
+    pub to_m: f32,
+}
+
+/// The land of a neighbouring area, seen from this one. The shapes and the
+/// landmarks keep the neighbour's numbers, and so stand at the same places of
+/// its land. The land's `base_m` and `ripples` are this area's.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    /// One place in the neighbour, and the same place in this area.
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// How far the neighbour is turned to lie beside this area, in degrees
+    /// counterclockwise.
+    pub turn: f32,
+    /// The middle of the neighbour's playable ground, and how far the edge of
+    /// its drawn ground stands from there on average.
+    pub middle: [f32; 2],
+    pub edge_m: f32,
 }
 
 /// The broad ripples and the wind's streaks on the land's sand. They are
@@ -176,6 +216,41 @@ fn whole() -> f32 {
     1.0
 }
 
+fn land_triangles() -> usize {
+    23_000
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Far buildings, or ground beyond the area's own, as a model in the area's
+/// own metres and at its own place. Each of its meshes is drawn by itself, so
+/// that those behind the camera cost nothing.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Built {
+    pub name: String,
+    /// A `.glb` in the file's folder, with texture coordinates for the two
+    /// pictures.
+    pub model: String,
+    /// A `.png` in the file's folder: the colour (stored levels), and in the
+    /// alpha how much of the sky each place sees.
+    pub picture: String,
+    /// A `.png` in the file's folder that says how the light falls: how much
+    /// of the first sun (red) and of the second sun (green) reaches the
+    /// place, with the angle of its surface and the shadows on it, and how
+    /// far the surface faces up (blue, 0 is straight down).
+    pub light: String,
+    /// How much of the haze it takes. Over 1 it gets pale sooner than the
+    /// land.
+    #[serde(default = "whole")]
+    pub haze: f32,
+    /// Whether it is ground, which the land joins at its edge.
+    #[serde(default)]
+    pub ground: bool,
+}
+
 /// A room whose models beyond the edge stay, with land under them.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +279,10 @@ pub struct Haze {
     /// colour to the sky's.
     #[serde(default = "sky_from")]
     pub sky_m: [f32; 2],
+    /// Whether the area's own surfaces take this haze too. Without it they
+    /// keep the area's fog.
+    #[serde(default = "yes")]
+    pub area: bool,
     /// The haze that lies on the horizon, in which the foot of a very far
     /// thing gets lost. Only the land has it.
     #[serde(default)]
@@ -275,6 +354,9 @@ impl Distance {
             && !(500.0..=20_000.0).contains(&land.reach_m)
         {
             return Err("reach_m must be from 500 to 20000".into());
+        }
+        if (file.land.iter()).any(|land| land.triangles < 500) {
+            return Err("triangles must be at least 500".into());
         }
         if let Some(haze) = &file.haze
             && !((0.0..1.0).contains(&haze.low_most) && haze.low_m > 1.0 && haze.thin_m > 1.0)

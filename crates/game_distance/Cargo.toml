@@ -17,6 +17,9 @@ game_render.workspace = true
 bevy.workspace = true
 vfs.workspace = true
 distance.workspace = true
+image.workspace = true
+half = "2.7"
+meshopt.workspace = true
 
 [features]
 probes = ["game/probes", "game_render/probes"]

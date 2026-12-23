@@ -78,6 +78,7 @@ use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
 use crate::cloth_wind::ClothWind;
+use crate::moving_parts::Moves;
 use crate::shared_model::{Group, Stand};
 
 /// The most triangles one replacement file may hold.
@@ -92,13 +93,16 @@ pub(crate) const MOST_BYTES: u64 = MOST_TRIANGLES as u64 * 160;
 type Built = (Vec<Option<std::time::SystemTime>>, Option<Drawn>);
 
 /// A replacement's meshes, and by the same index the generated trunks among
-/// them, their lighter versions and how the wind moves them.
-type Drawn = (
-    Arc<Vec<MeshIr>>,
-    Arc<Vec<Option<Trunk>>>,
-    Arc<Vec<Vec<LighterMesh>>>,
-    Arc<Vec<Option<ClothWind>>>,
-);
+/// them, their lighter versions, how the wind moves them and how they move by
+/// themselves.
+#[derive(Clone)]
+struct Drawn {
+    meshes: Arc<Vec<MeshIr>>,
+    trunks: Arc<Vec<Option<Trunk>>>,
+    lighter: Arc<Vec<Vec<LighterMesh>>>,
+    winds: Arc<Vec<Option<ClothWind>>>,
+    moves: Arc<Vec<Option<Arc<Moves>>>>,
+}
 
 /// A mesh of a file, with the numbers of how the wind moves it
 /// (`cloth_wind::REACH` and `cloth_wind::TILT`).
@@ -266,7 +270,7 @@ impl Trunk {
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// one of its files changes, so the loader thread can build it first.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, true).map(|(meshes, ..)| meshes)
+    built(area_data, ir, is_room, true).map(|drawn| drawn.meshes)
 }
 
 /// How the wind moves the meshes that `draw_meshes` (with `baked`) or
@@ -278,8 +282,16 @@ pub fn cloth_winds(
     is_room: bool,
     baked: bool,
 ) -> Option<Arc<Vec<Option<ClothWind>>>> {
-    let (.., winds) = built(area_data, ir, is_room, baked)?;
+    let winds = built(area_data, ir, is_room, baked)?.winds;
     winds.iter().any(Option::is_some).then_some(winds)
+}
+
+/// How the meshes that `draw_meshes` (with `baked`) or `unbaked_meshes` gives
+/// for room `ir` move by themselves (`moving_parts`), by the same index, each
+/// in its mesh's own space. `None` when none does.
+pub fn moving_parts(area_data: &AreaData, ir: &ModelIr, baked: bool) -> Option<Arc<Vec<Option<Arc<Moves>>>>> {
+    let moves = built(area_data, ir, true, baked)?.moves;
+    moves.iter().any(Option::is_some).then_some(moves)
 }
 
 /// The lighter versions of the meshes that `draw_meshes` (with `baked`) or
@@ -291,14 +303,14 @@ pub fn lighter_meshes(
     is_room: bool,
     baked: bool,
 ) -> Option<Arc<Vec<Vec<LighterMesh>>>> {
-    let (_, _, lighter, _) = built(area_data, ir, is_room, baked)?;
+    let lighter = built(area_data, ir, is_room, baked)?.lighter;
     lighter.iter().any(|levels| !levels.is_empty()).then_some(lighter)
 }
 
 /// The generated trunks among the meshes `draw_meshes` gives for room `ir`,
 /// by the same index, or `None` when it has none.
 pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Option<Trunk>>>> {
-    let (_, trunks, ..) = built(area_data, ir, true, true)?;
+    let trunks = built(area_data, ir, true, true)?.trunks;
     trunks.iter().any(Option::is_some).then_some(trunks)
 }
 
@@ -309,7 +321,7 @@ pub fn generated_trunks(area_data: &AreaData, ir: &ModelIr) -> Option<Arc<Vec<Op
 /// also makes solid (`kjk_solid`) are the exception: they apply there too,
 /// without their new lightmaps.
 pub fn unbaked_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
-    built(area_data, ir, is_room, false).map(|(meshes, ..)| meshes)
+    built(area_data, ir, is_room, false).map(|drawn| drawn.meshes)
 }
 
 /// Whether one of the meshes of the file `bytes` (a `.glb`) has the extra
@@ -420,14 +432,13 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
             Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
         }
     }
-    let result = fit.done().map(|(meshes, trunks, lighter, winds)| {
+    let result = fit.done().inspect(|drawn| {
         info!(
             "replacement: the {kind} {} draws {} meshes from {}",
             ir.name,
-            meshes.len(),
+            drawn.meshes.len(),
             fitted.join(", ")
         );
-        (Arc::new(meshes), Arc::new(trunks), Arc::new(lighter), Arc::new(winds))
     });
     if result.is_none() && tried {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
@@ -523,6 +534,8 @@ struct Fit<'a> {
     trunks: (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
     /// How the wind moves the meshes `added`, by index.
     winds: Vec<Option<ClothWind>>,
+    /// How the meshes `added` move by themselves, by index.
+    moves: Vec<Option<Arc<Moves>>>,
     /// The file that replaced or hid each of the model's own meshes.
     by: HashMap<usize, String>,
     /// How many files fitted.
@@ -538,6 +551,7 @@ impl<'a> Fit<'a> {
             lighter: Vec::new(),
             trunks: (vec![None; ir.meshes.len()], Vec::new()),
             winds: Vec::new(),
+            moves: Vec::new(),
             by: HashMap::new(),
             fitted: 0,
         }
@@ -549,21 +563,25 @@ impl<'a> Fit<'a> {
         self.own.iter().chain(&self.added).cloned().collect()
     }
 
-    /// The meshes drawn, the generated trunks among them and their lighter
-    /// versions and how the wind moves them, or `None` when no file fitted.
-    #[allow(clippy::type_complexity)]
-    fn done(
-        self,
-    ) -> Option<(Vec<MeshIr>, Vec<Option<Trunk>>, Vec<Vec<LighterMesh>>, Vec<Option<ClothWind>>)> {
+    /// What is drawn, or `None` when no file fitted.
+    fn done(self) -> Option<Drawn> {
         let mut out = self.own;
         let mut lighter = vec![Vec::new(); out.len()];
         lighter.extend(self.lighter);
         let mut winds = vec![None; out.len()];
         winds.extend(self.winds);
+        let mut moves = vec![None; out.len()];
+        moves.extend(self.moves);
         out.extend(self.added);
         let (mut trunks, added) = self.trunks;
         trunks.extend(added);
-        (self.fitted > 0).then_some((out, trunks, lighter, winds))
+        (self.fitted > 0).then(|| Drawn {
+            meshes: Arc::new(out),
+            trunks: Arc::new(trunks),
+            lighter: Arc::new(lighter),
+            winds: Arc::new(winds),
+            moves: Arc::new(moves),
+        })
     }
 
     /// The name of the node of mesh `mesh`.
@@ -586,10 +604,12 @@ impl<'a> Fit<'a> {
         let mut trunks = self.trunks.clone();
         let mut lighter = self.lighter.clone();
         let mut winds = self.winds.clone();
+        let mut moves = self.moves.clone();
         let mut slots = Vec::new();
         for (stand, group) in groups {
             let into = (own.as_mut_slice(), &mut added, &mut lighter);
-            slots.extend(fit_meshes(self.ir, group, stand, into, &mut trunks, &mut winds)?);
+            slots.extend(fit_meshes(self.ir, group, stand.as_ref(), into, &mut trunks, &mut winds, &mut moves)?);
+            debug_assert_eq!(moves.len(), added.len());
         }
         // A file that gives a mesh back unchanged, as a whole room written
         // by `kjk export-room` does, does not claim it. A later file that
@@ -612,6 +632,7 @@ impl<'a> Fit<'a> {
         self.lighter = lighter;
         self.trunks = trunks;
         self.winds = winds;
+        self.moves = moves;
         self.fitted += 1;
         Ok(())
     }
@@ -638,15 +659,17 @@ fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
 /// (`kjk_lod`) at the same place in `lighter`. Gives the indices of the meshes
 /// of `own` it replaced or hid. A generated trunk's facts go in `trunks`,
 /// by the same index as its mesh. How the wind moves each mesh of `added`
-/// goes on the end of `winds`. The meshes of a shared model stand at `stand`,
+/// goes on the end of `winds`, and how it moves by itself on the end of
+/// `moves`. The meshes of a shared model stand at `stand`,
 /// under the model's first node, and take no settings from a mesh of its own.
 fn fit_meshes(
     ir: &ModelIr,
     glb: Vec<FileMesh>,
-    stand: Option<Stand>,
+    stand: Option<&Stand>,
     (own, added, lighter): (&mut [MeshIr], &mut Vec<MeshIr>, &mut Vec<Vec<LighterMesh>>),
     trunks: &mut (Vec<Option<Trunk>>, Vec<Option<Trunk>>),
     winds: &mut Vec<Option<ClothWind>>,
+    moves: &mut Vec<Option<Arc<Moves>>>,
 ) -> Result<Vec<usize>, String> {
     use crate::model_glb::{transform_dir, transform_point};
     let neutral = placed_mesh();
@@ -758,6 +781,8 @@ fn fit_meshes(
             lighter.push(Vec::new());
             trunks.1.push(Trunk::of(g, &whole_way(&inv))?);
             winds.push(ClothWind::read(&g.name, n, blown, |v| turned(&whole_way(&inv), v))?);
+            let own = stand.and_then(|stand| stand.moves_of(&g.name));
+            moves.push(own.map(|own| Arc::new(own.in_space(&whole_way(&inv)))));
         } else {
             own[slot] = mesh;
             trunks.0[slot] = Trunk::of(g, &whole_way(&inv))?;
@@ -788,6 +813,8 @@ fn fit_meshes(
         mesh.uv1 = if g.uv1.len() == n { g.uv1 } else { vec![[0.0; 2]; n] };
         mesh.indices = g.indices;
         let wind = ClothWind::read(&g.name, n, blown, |v| turned(&whole_way(&inv), v))?;
+        // A larger copy of the model is off by more.
+        let error_m = error_m * stand.map_or(1.0, |stand| stand.size as f32);
         lighter[index].push(LighterMesh { mesh, error_m, wind });
     }
     for levels in lighter.iter_mut() {
@@ -891,10 +918,10 @@ mod tests {
         let ir = room();
         let mut fit = Fit::new(&ir);
         fit.take(vec![(None, read_meshes(&write_glb(meshes, json!({})))?)], "file")?;
-        let (drawn, trunks, lighter, _) = fit.done().expect("the file fits");
-        assert_eq!(drawn.len(), lighter.len());
-        assert_eq!(drawn.len(), trunks.len());
-        Ok(lighter)
+        let drawn = fit.done().expect("the file fits");
+        assert_eq!(drawn.meshes.len(), drawn.lighter.len());
+        assert_eq!(drawn.meshes.len(), drawn.trunks.len());
+        Ok(drawn.lighter.to_vec())
     }
 
     fn full(name: &str) -> GlbMesh {
@@ -995,7 +1022,7 @@ mod tests {
         let ir = room();
         let mut fit = Fit::new(&ir);
         fit.take(vec![(None, read_meshes(&file).unwrap())], "file").unwrap();
-        let (drawn, _, lighter, _) = fit.done().unwrap();
+        let Drawn { meshes: drawn, lighter, .. } = fit.done().unwrap();
         assert_eq!(drawn[1].positions, [[8.0, 0.0, -1.0], [12.0, 0.0, -1.0], [10.0, 4.0, -1.0], [10.0, 0.0, 7.0]]);
         assert_eq!(drawn[1].normals[0], [0.0, 0.0, 1.0]);
         let far = &lighter[1][0].mesh;

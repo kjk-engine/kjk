@@ -70,6 +70,21 @@ var<private> built_rough: f32;
 var<private> built_metalness: f32;
 var<private> built_occlusion: f32;
 
+// A part that moves (`moving_part.wesl`): where the point rests, and where
+// the part's turn takes the world's X and Y.
+@if(MOVING_BUILT)
+struct MovedPlace {
+    @location(8) rest: vec3<f32>,
+    @location(9) @interpolate(flat) turned_x: vec3<f32>,
+    @location(10) @interpolate(flat) turned_y: vec3<f32>,
+}
+@if(MOVING_BUILT) var<private> built_place: MovedPlace;
+
+@if(MOVING_BUILT)
+fn built_turn() -> mat3x3<f32> {
+    return mat3x3<f32>(built_place.turned_x, built_place.turned_y, cross(built_place.turned_x, built_place.turned_y));
+}
+
 fn built_hash(p: vec2<f32>) -> vec2<f32> {
     var q = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
     q = q + dot(q, q.yzx + 33.33);
@@ -259,6 +274,16 @@ fn built_surface(world: vec3<f32>, uv: vec2<f32>, uv_light: vec2<f32>, face: vec
     }
     built_rough = clamp(built_rough, 0.05, 1.0);
     return encode_22(min(colour, vec3<f32>(1.0)));
+}
+
+// `built_surface` for a point of a part that moves. The close-ups are read
+// where the point rests, and their relief turns with the part.
+@if(MOVING_BUILT)
+fn built_surface_moved(uv: vec2<f32>, uv_light: vec2<f32>, face: vec3<f32>, large: vec3<f32>) -> vec3<f32> {
+    let turn = built_turn();
+    let colour = built_surface(built_place.rest, uv, uv_light, transpose(turn) * face, large);
+    built_tilt = turn * built_tilt;
+    return colour;
 }
 
 // `normal`, the large picture's shading normal, with the close-up's tilt.

@@ -94,6 +94,9 @@ const SLOTS: u32 = 1 << 17;
 pub(crate) const WIND_CLOCK_SLOT: u32 = SLOTS;
 pub(crate) const WIND_SLOTS: u32 = 2;
 
+/// The list of the moving parts of shared models follows (`moving_parts`).
+pub(crate) const MOVING_FIRST_SLOT: u32 = WIND_CLOCK_SLOT + WIND_SLOTS;
+
 static UPLOADED: AtomicU64 = AtomicU64::new(0);
 
 pub struct DanglyPlugin;
@@ -119,7 +122,7 @@ impl Plugin for DanglyPlugin {
 pub fn init_sway(app: &mut App) {
     load_internal_asset!(app, SWAY_SHADER, "sway.wesl", crate::shader_checks::wesl);
     let list = ShaderBuffer::with_size(
-        ((WIND_CLOCK_SLOT + WIND_SLOTS) as usize * SLOT_BYTES) as u64,
+        ((MOVING_FIRST_SLOT + crate::moving_parts::SLOTS) as usize * SLOT_BYTES) as u64,
         RenderAssetUsages::RENDER_WORLD,
     );
     let _ = app

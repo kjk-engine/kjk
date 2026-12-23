@@ -132,12 +132,14 @@ pub enum Reader {
     Ships,
     /// How far the eye is used to the dark (`night_eye`).
     NightEye,
+    /// The sand that the wind blows off high edges.
+    BlownSand,
     /// kjk Studio's Sky window.
     Editor,
 }
 
 impl Reader {
-    pub const ALL: [Reader; 18] = [
+    pub const ALL: [Reader; 19] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -155,6 +157,7 @@ impl Reader {
         Reader::FarLand,
         Reader::Ships,
         Reader::NightEye,
+        Reader::BlownSand,
         Reader::Editor,
     ];
 }

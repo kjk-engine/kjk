@@ -10789,7 +10789,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 28] = [
+const PREPASS_READERS: [(&str, &str); 31] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -10859,6 +10859,10 @@ const PREPASS_READERS: [(&str, &str); 28] = [
         "Soft GPU particles read the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass particles draw without soft depth fade.",
     ),
     (
+        "blown_sand.wesl",
+        "The dust of the sand blown off high edges reads the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass the dust draws without the soft fade.",
+    ),
+    (
         "motion_debug.wesl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
     ),
@@ -10901,6 +10905,14 @@ const PREPASS_READERS: [(&str, &str); 28] = [
     (
         "draw.rs",
         "The fires (`game_fires`) read full depth, so that smoke and flames stop at what is nearer. `draw::mark` declares `fires` (`PrepassNeeds`) for them while the area has fires.",
+    ),
+    (
+        "pass.rs",
+        "The hot air (`game_heat`) reads full depth, so that far things waver and near ones stay still. `pass::mark` declares `heat` (`PrepassNeeds`) for it while the area has heat.",
+    ),
+    (
+        "pass.rs",
+        "The eyes (`game_eyes`) read full depth to find where people stand, so that their faces and clothes keep their colours. `pass::mark` declares it (`PrepassNeeds`) while the area has eyes.",
     ),
 ];
 

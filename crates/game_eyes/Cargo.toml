@@ -1,0 +1,26 @@
+[package]
+name = "game_eyes"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Eyes that take a moment to get used to the light of a bright or a dark place."
+
+# A rendering system in a crate of its own (docs/SYSTEM-CRATES.md). Only the
+# programs `kjk` and `kjk-studio` depend on it, and hand it to the game
+# (`kjk_game::systems`).
+
+[dependencies]
+game.workspace = true
+game_render.workspace = true
+bevy.workspace = true
+console.workspace = true
+sim.workspace = true
+
+[features]
+probes = ["game/probes", "game_render/probes"]
+disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
+
+[lints]
+workspace = true

@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 96] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1438,6 +1438,7 @@ const DEFAULTS: [(&str, &str); 94] = [
     ("display.volumetrics", "low"),
     ("display.volumetrics_strength", "1.00"),
     ("display.soft_particles", "true"),
+    ("display.heat_haze", "true"),
     ("display.rt_direct", "off"),
     ("display.rt_gi", "false"),
     ("display.rt_gi_strength", "1.00"),
@@ -1483,6 +1484,7 @@ const DEFAULTS: [(&str, &str); 94] = [
     (DISMEMBERMENT, "full"),
     (DISMEMBER_HITSTOP, "true"),
     (CAMERA_SHAKE, "true"),
+    (REDUCE_GLARE, "false"),
     (AIM_SIGHTS, "true"),
     (PISTOL_GRIP, "two"),
     (LOW_READY_AUTO, "4"),
@@ -1541,6 +1543,7 @@ const DUEL_SLOW_MOTION: &str = "game.duel_slow_motion";
 const DISMEMBERMENT: &str = "game.dismemberment";
 const DISMEMBER_HITSTOP: &str = "game.dismember_hitstop";
 const CAMERA_SHAKE: &str = "game.camera_shake";
+const REDUCE_GLARE: &str = "game.reduce_glare";
 
 /// How often slashing killing blows dismember enemies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1846,6 +1849,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DISMEMBERMENT,
             DISMEMBER_HITSTOP,
             CAMERA_SHAKE,
+            REDUCE_GLARE,
             HILT_SINGLE,
             HILT_DOUBLE,
             STANCE_SETS,
@@ -1893,6 +1897,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             GRASS_DENSITY,
             ANISOTROPY,
             CLOTH,
+            "display.heat_haze",
         ],
         "options_graphics_lighting" => &[
             "display.tonemap",
@@ -2950,6 +2955,7 @@ impl Settings {
                 EXPOSURE_RANGE.1,
             ),
             dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
+            reduce_glare: bool_or(REDUCE_GLARE, false),
             pbr: bool_or("display.pbr", true),
             pbr_specular: f32_or(
                 "display.pbr_specular",
@@ -2988,6 +2994,7 @@ impl Settings {
                 VOLUMETRICS_RANGE.1,
             ),
             soft_particles: bool_or("display.soft_particles", true),
+            heat_haze: bool_or("display.heat_haze", true),
             rt_direct: crate::render_options::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
             rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),

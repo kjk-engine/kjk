@@ -23,6 +23,11 @@ pub struct VolumetricsPass;
 #[extract_app(bevy::render::RenderApp)]
 pub struct VolumetricsEnabled;
 
+/// The eyes that adapt (`game_eyes`). What bends or veils the finished picture
+/// runs before it, and the bloom after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EyesPass;
+
 /// Marks a scene camera that draws the ray-traced direct light (`rt_direct`).
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]

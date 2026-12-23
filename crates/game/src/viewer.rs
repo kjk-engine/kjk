@@ -566,7 +566,8 @@ impl SceneGrass {
 /// why a file does not read.
 fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_file::Haze> {
     let mods: Vec<&std::path::Path> = area_data.mod_dirs().collect();
-    crate::distance_file::find(mods.into_iter(), area_data.area())?.ok()?.1.haze
+    let (_, file) = crate::distance_file::find(mods.into_iter(), area_data.area())?.ok()?;
+    file.haze.filter(|haze| haze.area)
 }
 
 impl LoadedScene {

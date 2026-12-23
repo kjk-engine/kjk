@@ -218,7 +218,9 @@ Every frame, the rain's intensity moves toward what the area's weather roll give
 |---|---|---|
 | `air` | `plain` | What is in the air: `plain`, `rain`, `mist`, `dust`, `sand`, `snow` or `ash`. It sets the colour the air gives to light. |
 | `chance_rain`, `chance_snow`, `chance_lightning` | the area file's | The chances, from 0 to 100, in each roll of the area's weather. A look file with rain has a 100% chance of rain unless it says otherwise. |
-| `wind` | the rain's, else the area file's | The wind, two numbers in metres a second. The rain, the runoff, the game's own rain and snow, and the fog grid's drifting air all take it. |
+| `wind` | the rain's, else the area file's | The wind, two numbers in metres a second. The rain, the runoff, the game's own rain and snow, the fog grid's drifting air, the cloth that moves in the wind and the blown sand all take it. |
+| `gust_length` | 16 | How long a gust is, in metres. A gust crosses the area with the wind at 6.5 metres a second, and moves the cloth and the blown sand when it passes. |
+| `gust_calm` | 0.45 | How much the edges of the cloth still move between two gusts, from 0 to 1. |
 | `rain` | `[rain]`'s `rain_intensity`, else 0.6 | How hard it rains when it rains, from 0 to 1. |
 | `rise` | 6 | How many seconds the rain takes to rise or die away. |
 | `height_floor`, `height_scale` | `height_fog_floor_y`, 0 | The fog grid's air halves every `height_scale` metres above `height_floor` (Bevy's Y). A scale of 0 keeps it the same at every height. |
@@ -282,3 +284,88 @@ These environment variables are not settings. `docs/RUN.md` lists them with the 
 - `KJK_WEATHER_ROLL_S=30` rolls the weather of an area with a profile every 30 seconds instead of every 300, to watch it change.
 - `KJK_FOG_GRID=off`, `KJK_FOG_BEAMS=off` and `KJK_SKY_HAZE=off` turn the fog grid, the beams' shadow maps and the sky haze off in every area, so a benchmark can measure what each costs. The perf server can change them while kjk runs.
 - `KJK_FOG_GRID_DEBUG`, `KJK_RAIN_DEBUG`, `KJK_RAIN_RUNOFF_DEBUG` and `KJK_FOG_BEAMS_DUMP` draw or write debug views.
+
+## Sand blown off high edges
+
+The `[blown_sand]` table lets the wind tear thin veils of sand off high edges, such as the corners of roofs and towers. The game finds the edges from the shape of the area while it loads. An edge counts when a flat top lies before it, the ground lies well below it, and nothing keeps the wind from it. Corners and the highest edges come first. An edge in the shade of everything around it is left out. No sand comes off a material that has a `[built.wind]` table, because that is cloth.
+
+A place blows when one of the wind's gusts crosses it, and only when it is its turn. The sand takes its light from the area's suns, and a place in the shade is dark. It is drawn under Enhanced lighting only. An area needs a wind for it. Without the table nothing is worked out or drawn.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `strength` | 1 | How dense the sand is, from 0 to 4. |
+| `colour` | 0.80 0.60 0.34 | The sand's colour, as stored levels from 0 to 1. |
+| `places` | 16 | The most places that the game finds by itself, up to 64. |
+| `apart_m` | 14 | The least distance between two places, in metres. |
+| `least_height_m` | 5 | How far below an edge the next surface lies at least, in metres. |
+| `edge_m` | 4 | How long the stretch of an edge that sand comes off may get, in metres. It ends sooner where the edge ends. 0 keeps the short stretch that the game finds first. |
+| `share` | 0.17 | Which part of the places blows in one gust, from 0.02 to 0.5. The places take turns, and none blows in two gusts in a row. |
+| `reach_m` | 6 | How far the sand flies, in metres. |
+
+`[[blown_sand.place]]` adds a place by hand. `from` and `to` are the two ends of its edge, and `strength` (1) is its own density. `[[blown_sand.keep_free]]` keeps a part of the area free of the places that the game finds. It has a middle, `at`, and a `radius` (5) in metres.
+
+`KJK_BLOWN_SAND=on` lets every place blow all the time, and `KJK_BLOWN_SAND=off` hides them all.
+
+## Heat
+
+The `[heat]` table makes the air waver over sunlit ground. Where the view passes low over hot ground, the picture behind it bends a little, and far away the ground mirrors what stands behind it. The effect grows with the distance, so nothing near the camera ever bends. The hot air is drawn under Enhanced lighting, with anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. It is drawn over the finished picture, before the interface. Without the table nothing is worked out or drawn.
+
+It takes the place of the older hot air over the dunes (`air_m` in the ground file) and of the wavering in the far view (`strength` in `[haze.shimmer]`). An area with a `[heat]` table does not draw those two. The far view keeps the bright strip under its far things (`mirage` in `[haze.shimmer]`).
+
+The game works out where the ground lies and which parts of it the suns reach while the area loads. Ground in the shade gives 15% of the heat of sunlit ground.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `hotter_by` | 25 | How many degrees Celsius hotter sunlit ground is than the air, from 0 to 60. A desert at noon has 20 to 30. A windy area has less, because the wind cools the ground. |
+| `strength` | 1 | How strongly the waves are exaggerated, from 0 to 4. This is a matter of taste. |
+| `mirage` | 1 | How strongly the mirage is exaggerated, from 0 to 20. 1 shows it only where a real one could be, and 0 turns it off. This is a matter of taste. |
+| `height_m` | 1.5 | How high the hot air stands, in metres. At this height it has 37% of the heat it has at the ground. |
+| `wave_m` | 1.1 | How wide a wave is 20 metres away, in metres. Waves farther away are larger. |
+| `start_m` | 8 | Nothing bends nearer than this, in metres. The bending is whole at three times this distance. |
+
+A mirage lies on ground that is far away, flat and hot. It is a thin strip that mirrors the sky and the feet of the things behind it. It breaks up and joins again, and it is gone when the player walks closer.
+
+These parts follow physics:
+
+- **Warmth.** The bending grows in proportion to `hotter_by`. The waves rise faster with its square root. Both come from the similarity theory of the air near the ground (Monin and Obukhov, with the temperature function of Wyngaard, 1971).
+- **Distance.** The bends of the air along the view are random, so they add up as the square root of the way through hot air. A bend close to the eye moves the picture more than one close to the thing that is seen.
+- **The mirage's distance.** The ground mirrors only a view that meets it at less than a critical angle, which is the square root of twice the change of the air's refractive index. At 25 degrees this is 0.36 degrees of angle, so a true mirage begins about 270 metres from a standing player.
+- **Wind.** It carries the waves. By the same theory, a gust hardly changes the bending while the ground stays as hot. A steady wind weakens it by cooling the ground, and `hotter_by` stands for that.
+
+These parts are taste:
+
+- How strongly a mirage mirrors, and `mirage` itself.
+- The size of the bending. Real hot air bends a view far less than the game shows.
+- The size of the waves, how slowly they rise and how little the wind carries them.
+- The height of the hot air, which thins out faster than real air does.
+- The plumes, which make the waves stronger and weaker in turn, and the patches of the mirage, which a gust thins out.
+
+A player can turn the hot air off with Heat Haze in the graphics options, on the Quality tab.
+
+In kjk Studio, Heat beside Sky in the lighting tools opens a window with these numbers. The scene shows each change at once, when Studio was started with `KJK_AA=taa`. With Studio's usual anti-aliasing the view cannot draw the heat, and the window says so. `heat set strength 0.5`, `heat show`, `heat save` and `heat revert` do the same from the agent link and `--cmds`. The changes go into the area's look file in the project. When the look file comes from another mod, the project gets a copy of it.
+
+`KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through, and in green where a mirage lies.
+
+## Eyes
+
+The `[eyes]` table gives the player eyes that need a moment to get used to the light. After a step from a dark street into the sun, the picture is much too bright for one to two seconds. After a step back into the shade it is too dark for a moment. Then it settles.
+
+The graphics card measures the finished picture in every frame. It leaves out the darkest 35% and the brightest 8% of it, so that black corners, the suns and flashes do not count. A change of less than about half a stop is hardly felt, so a small turn of the head changes nothing. A quick look around changes little too, because the light around the player stays the same: the eyes feel only 15% of a change that comes from a turn faster than 160 degrees a second, and all of it below 40 degrees a second. After a camera cut, a load or a jump the eyes are settled at once. The eyes run under Enhanced lighting, after the hot air and before the bloom, and the interface keeps its brightness. Without the table nothing is measured or drawn.
+
+Glare comes from everything that is bright after the eyes have settled. A sunlit wall gets a soft glow, and a sun washes out the picture around it. A sun behind a building gives no glare, because the glare is made from the picture itself. The glare has a limit, so that a character in front of a sun can still be seen. The brightest places also lose their colour and go towards white.
+
+People are often brighter than a sunlit wall, so they are treated apart. They keep their colours, and their faces and clothes hardly glare. Under MSAA the game cannot tell where they are in the picture, and they lose a little of their colour. In a conversation a quarter of the glare is left, because its cameras stand close to a face.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `darkest` | 0.02 | The eyes get used to nothing darker than this. It is linear light, where 1 is white. |
+| `brightest` | 0.23 | The eyes get used to nothing brighter than this. In a place this bright, the settled picture is the same as without the eyes. |
+| `adapt` | 1 | How strongly the picture follows the eyes, from 0 to 3. |
+| `glare` | 0 | How strongly bright light scatters in the eyes, from 0 to 4. 0 turns the glare off, and 1 is the usual strength. |
+| `bleach` | 0 | How strongly the brightest places lose their colour, from 0 to 2. 0 turns this off, and 1 is the usual strength. |
+
+In kjk Studio, Eyes beside Heat in the lighting tools opens a window with these numbers. The scene shows each change at once. `eyes set glare 0.9`, `eyes show`, `eyes save` and `eyes revert` do the same through the agent link, and `ui eyes on` opens the window. The heat and the eyes stand in one look file, so saving or reverting one also takes the other. In Studio's view people get a little paler in the sun, because no game runs there that tells where they stand.
+
+The option Reduce flashes and glare (`game.reduce_glare`) turns off the short blindness and the glare. The settled picture and the bleached highlights stay.
+
+`KJK_EYES=2` doubles `adapt` for a run, and `KJK_EYES=off` turns the eyes, the glare and the bleaching off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.

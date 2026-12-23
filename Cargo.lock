@@ -4074,6 +4074,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_blown_sand"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "console",
+ "distance",
+ "game",
+ "game_render",
+ "vfs",
+]
+
+[[package]]
 name = "game_distance"
 version = "0.0.0"
 dependencies = [
@@ -4081,6 +4093,9 @@ dependencies = [
  "distance",
  "game",
  "game_render",
+ "half",
+ "image",
+ "meshopt",
  "vfs",
 ]
 
@@ -4102,6 +4117,17 @@ dependencies = [
  "sim",
  "ui",
  "vfs",
+]
+
+[[package]]
+name = "game_eyes"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "console",
+ "game",
+ "game_render",
+ "sim",
 ]
 
 [[package]]
@@ -4128,6 +4154,21 @@ dependencies = [
  "game_render",
  "serde_json",
  "sim",
+ "vfs",
+]
+
+[[package]]
+name = "game_heat"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bevy_post_process",
+ "console",
+ "distance",
+ "game",
+ "game_render",
+ "half",
+ "toml_edit",
  "vfs",
 ]
 
@@ -5174,10 +5215,13 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "embed-resource",
+ "game_blown_sand",
  "game_distance",
  "game_effects",
+ "game_eyes",
  "game_fires",
  "game_grass",
+ "game_heat",
  "game_impostors",
  "game_sky",
  "game_water",
@@ -7961,10 +8005,13 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "studio"
 version = "0.0.0"
 dependencies = [
+ "game_blown_sand",
  "game_distance",
  "game_effects",
+ "game_eyes",
  "game_fires",
  "game_grass",
+ "game_heat",
  "game_impostors",
  "game_sky",
  "game_water",

@@ -156,6 +156,10 @@ impl Run<'_> {
         if !output.status.success() {
             return Err(failed("the game did not end well"));
         }
+        // What the far view costs, as `game_distance` counts it while it loads.
+        for line in log.lines().filter_map(|line| line.split_once("far land: ")) {
+            println!("distance check: {}: far land: {}", self.side, line.1);
+        }
         Ok(())
     }
 }
