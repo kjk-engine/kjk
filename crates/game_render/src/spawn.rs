@@ -3540,7 +3540,7 @@ pub(crate) fn spawn_cells(
                 keep_lit: keep_lit.is_some(),
             };
             let pool = streaming.pool.as_deref_mut();
-            if let Some(jobs) = in_parts.as_deref_mut() {
+            if let Some(jobs) = &mut in_parts {
                 jobs.begin(loaded, site, (&mut assets, pool), adopted);
                 continue;
             }
@@ -3664,7 +3664,7 @@ impl BuiltCell {
 pub(crate) fn build_cell(
     loaded: &LoadedScene,
     site: CellSite,
-    (images, mut pool): (
+    (images, pool): (
         &mut dyn Shelf<Image>,
         Option<&mut kjk_game::vram_pool::AssetTexturePool>,
     ),
@@ -3690,7 +3690,7 @@ pub(crate) fn build_cell(
         loaded.area_light(),
         images,
         &loaded.images,
-        pool.as_deref_mut(),
+        pool,
         site.bypass_pool,
     );
     let images_ms = t_images.elapsed().as_secs_f64() * 1000.0;

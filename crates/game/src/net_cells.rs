@@ -735,7 +735,7 @@ pub(crate) fn follow(
     joined.level = entered.level.clone();
     joined.generation += 1;
     let scene = entered.seated.is_some();
-    let Seated { bodies, wears } = entered.seated.unwrap_or_default();
+    let Seated { bodies, wears } = entered.seated.unwrap_or_else(Seated::default);
     // A player who changed clothes after the scene was made is dressed again
     // (`wardrobe`).
     let body = joined.lifecycle.as_ref().and_then(|own| own.body.as_ref());
@@ -754,6 +754,6 @@ pub(crate) fn follow(
     };
     let was = std::mem::replace(&mut *swap, now);
     if let Some(left) = entered.left {
-        (joined.cells).put_back(left, was.resolver, made, wore.unwrap_or_default());
+        (joined.cells).put_back(left, was.resolver, made, wore.unwrap_or_else(Vec::new));
     }
 }

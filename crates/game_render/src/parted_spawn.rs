@@ -422,13 +422,16 @@ impl PartList {
         let mut bindposes = self.bindposes.into_groups();
         let mut buffers = self.buffers.into_groups();
         let mut capsules = self.capsules.into_groups();
+        fn next<G: Default>(groups: &mut impl Iterator<Item = G>) -> G {
+            groups.next().unwrap_or_else(G::default)
+        }
         let steps = (self.parts.into_iter())
             .map(|(commands, sways)| Step {
-                meshes: meshes.next().unwrap_or_default(),
-                materials: materials.next().unwrap_or_default(),
-                bindposes: bindposes.next().unwrap_or_default(),
-                buffers: buffers.next().unwrap_or_default(),
-                capsules: capsules.next().unwrap_or_default(),
+                meshes: next(&mut meshes),
+                materials: next(&mut materials),
+                bindposes: next(&mut bindposes),
+                buffers: next(&mut buffers),
+                capsules: next(&mut capsules),
                 sways,
                 commands,
             })
