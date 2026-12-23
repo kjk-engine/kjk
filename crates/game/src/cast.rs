@@ -9944,7 +9944,7 @@ fn place<T: Transforms>(
                         one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
-            let fall = fall.and_then(|fall| fall.layers(acted)).unwrap_or_default();
+            let fall = (fall.and_then(|fall| fall.layers(acted))).unwrap_or(Vec::new());
             let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
                 (paired.iter().chain(&fall))
