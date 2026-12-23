@@ -36,16 +36,40 @@ fn profile_with(dir: &Path) -> Profile {
     profile
 }
 
+/// The message of `kjk mod check` for `path`, which has a mistake.
+fn refused(path: &Path, discovery: &Discovery) -> String {
+    let (code, text) = exec_check_with_discovery(path, OutputFormat::Json, false, discovery);
+    assert_eq!(code, ExitCode::from(2), "{text}");
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"));
+    report["message"].as_str().expect("a message").to_string()
+}
+
+/// `message` has one line for each of `broken`, a file and what is wrong in
+/// it, and no other lines.
+#[track_caller]
+fn names_every(message: &str, broken: &[(&str, &str)]) {
+    for (file, words) in broken {
+        let lines: Vec<&str> = (message.lines())
+            .filter(|line| line.contains(file))
+            .collect();
+        let [line] = lines.as_slice() else {
+            panic!("{file}: {lines:?} in {message}");
+        };
+        assert!(line.contains(words), "{file}: {line}");
+    }
+    assert_eq!(message.lines().count(), broken.len(), "{message}");
+}
+
 /// `kjk mod check` names every file that kjk cannot read in one answer, one
-/// line for each file. The check of a profile does the same for its mods.
+/// line for each file. The check of a profile does the same for its mods, and
+/// it names the mods that kjk cannot read at all.
 #[test]
 fn a_check_names_every_broken_file() {
     let game = Temp::new("every-broken-game");
     let discovery = small_game(&game);
     // A file, what is wrong in it, and what its line says.
-    let broken: [(&str, &[u8], &str); 11] = [
+    let broken: [(&str, &[u8], &str); 13] = [
         ("areas/tar_m02aa.toml", b"module = 5\n", "schema_version"),
-        ("override/broken.wav", b"no sound", ""),
         ("powers/one.toml", b"[power]\n", "`power` must be"),
         ("records/items.rec.toml", b"[[records]\n", "line 1"),
         ("records/more/two.rec.toml", b"\xff\xfe", "UTF-8"),
@@ -54,50 +78,71 @@ fn a_check_names_every_broken_file() {
             b"[[records]]\nrecord = \"k1:override/uti/other\"\nfields = { Cost = 5 }\n",
             "targets game k1",
         ),
+        ("rules/a.toml", b"= 5\n", "line 1"),
+        ("rules/b.toml", b"[no.such]\nrule = 5\n", "no.such"),
         ("styles/one.toml", b"[strange]\n", "strange"),
         ("text/one.toml", b"[lines]\nName = \"x\"\n", "lower-case"),
         ("text/two.toml", b"[lines]\nname = 5\n", "must be a string"),
         ("textures/my_metal.png", b"no picture", "my_metal.png"),
         ("ui/one.toml", b"strange = 1\n", "strange"),
+        ("ui/tokens.json", b"{", "line 1"),
+    ];
+    let sound: [(&str, &[u8]); 2] = [
+        // A sound that does not play is a warning and not a broken file.
+        ("override/broken.wav", b"no sound"),
+        // The broken file with the tokens can define this one.
+        (
+            "ui/hud.toml",
+            b"layout = \"hud\"\nframe = [800, 600]\n[root]\ncolor = \"color.mine\"\n",
+        ),
     ];
     let temp = Temp::new("every-broken-mod");
     let mut files = whole_mod();
-    for (file, bytes, _) in broken {
+    let without_words = broken.map(|(file, bytes, _)| (file, bytes));
+    for (file, bytes) in without_words.into_iter().chain(sound) {
         files.insert(file.into(), bytes.to_vec());
     }
     write_mod(&temp.0, &files);
-    let profile = temp.0.join("test.toml");
-    fs::write(&profile, profile_with(&temp.0).to_toml()).expect("writes the profile");
+    let mut wanted = broken.map(|(file, _, words)| (file, words)).to_vec();
+    names_every(&refused(&temp.0, &discovery), &wanted);
 
-    let read = |path: &Path| -> Value {
-        let (code, text) = exec_check_with_discovery(path, OutputFormat::Json, false, &discovery);
-        assert_eq!(code, ExitCode::from(2), "{text}");
-        serde_json::from_str(&text).unwrap_or_else(|why| panic!("{why}: {text}"))
-    };
-    let report = read(&temp.0);
-    let message = report["message"].as_str().expect("a message");
-    let mut named = 0;
-    for (file, _, words) in broken {
-        let lines: Vec<&str> = (message.lines())
-            .filter(|line| line.contains(file))
-            .collect();
-        // A sound that does not play is a warning and not a broken file.
-        if words.is_empty() {
-            assert!(lines.is_empty(), "{file}: {lines:?}");
-            continue;
+    // The game stops at the first broken file of a profile.
+    let more = Temp::new("every-broken-more");
+    let mut profile = profile_with(&temp.0);
+    type Files<'a> = &'a [(&'a str, &'a [u8])];
+    let mods: [(&str, Files); 3] = [
+        (
+            "second",
+            &[
+                ("records/second.rec.toml", b"\xff\xfe"),
+                ("rules/second.toml", b"= 5\n"),
+            ],
+        ),
+        ("damaged", &[("mod.toml", b"[mod\n")]),
+        ("gone", &[]),
+    ];
+    for (name, files) in mods {
+        let dir = more.0.join(name);
+        if !files.is_empty() {
+            let manifest = mod_toml(name, Game::Kotor2);
+            write_files(&dir, &[("mod.toml", manifest.as_bytes())]);
+            write_files(&dir, files);
         }
-        let [line] = lines.as_slice() else {
-            panic!("{file}: {lines:?} in {message}");
-        };
-        assert!(line.contains(words), "{file}: {line}");
-        named += 1;
+        profile.layers.push(ProfileLayer {
+            name: name.into(),
+            path: Some(dir),
+            ..profile.layers[profile.layers.len() - 1].clone()
+        });
     }
-    assert_eq!(message.lines().count(), named, "{message}");
-
-    // The profile does not load with the broken files, and its check says so.
-    let report = read(&profile);
-    let message = report["message"].as_str().expect("a message");
-    assert!(!message.is_empty(), "{report}");
+    let file = more.0.join("test.toml");
+    fs::write(&file, profile.to_toml()).expect("writes the profile");
+    wanted.extend([
+        ("second: mod file \"records/second.rec.toml\"", "UTF-8"),
+        ("second/rules/second.toml", "line 1"),
+        ("kjk cannot read the mod damaged", "line 1"),
+        ("The files of gone are missing", ""),
+    ]);
+    names_every(&refused(&file, &discovery), &wanted);
 }
 
 /// A text line with a letter that the game cannot show does not stop the mod.
