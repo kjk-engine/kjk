@@ -154,6 +154,10 @@ fn apart(levels: &[Level]) -> Rig {
     let mut rig = Rig::new(setup, |_| {});
     rig.compares = false;
     rig.gather(levels.len());
+    // The host sends differences to a keyframe before the client has it.
+    for guest in &mut rig.guests {
+        guest.client.cells.errors.remove("no baseline");
+    }
     for seat in 1..seats {
         rig.wait_live(seat, cell_of(seat));
     }
