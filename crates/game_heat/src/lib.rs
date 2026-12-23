@@ -52,22 +52,40 @@ struct AreaHeat {
 /// The numbers of the `[heat]` table.
 #[derive(Clone, Copy, Debug)]
 struct HeatLook {
+    /// How many times the usual exaggeration.
     strength: f32,
+    /// How many degrees hotter sunlit ground is than the air.
+    hotter_by: f32,
     /// How high the hot air stands. It thins out by this height.
     height_m: f32,
     /// How wide a wave is 20 m away.
     wave_m: f32,
-    /// How fast the waves rise, in metres a second, 20 m away.
-    rise: f32,
     /// Nothing bends nearer than this.
     start_m: f32,
-    /// How much still wavers in a calm moment, from 0 to 1.
-    calm: f32,
+    /// How many times its true angle the mirage's critical angle is.
+    mirage: f32,
+}
+
+/// How many degrees hotter than the air a desert's ground is at noon.
+const DESERT_NOON: f32 = 25.0;
+
+impl HeatLook {
+    /// How much hotter the ground is than a desert's at noon, as a factor.
+    fn warmth(&self) -> f32 {
+        self.hotter_by / DESERT_NOON
+    }
+
+    /// The steepest view, in radians, that hot ground still mirrors: the
+    /// square root of twice the change of the air's refractive index, which
+    /// is 0.8 millionths a degree in hot air at sea level.
+    fn critical_angle(&self) -> f32 {
+        (2.0 * 0.8e-6 * self.hotter_by).sqrt() * self.mirage
+    }
 }
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
     let look = scene.look.as_deref()?;
-    let table = look.table.get("heat")?.as_table()?;
+    let table = look.heat()?;
     let started = std::time::Instant::now();
     let set = |key: &str, usual: f32, least: f32, most: f32| {
         number(table, key).unwrap_or(usual).clamp(least, most)
@@ -103,11 +121,11 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
         wind: AreaWind::of(scene),
         look: HeatLook {
             strength: set("strength", 1.0, 0.0, 4.0),
+            hotter_by: set("hotter_by", DESERT_NOON, 0.0, 60.0),
             height_m: set("height_m", 1.5, 0.2, 10.0),
             wave_m: set("wave_m", 1.1, 0.1, 10.0),
-            rise: set("rise", 0.45, 0.0, 5.0),
             start_m: set("start_m", 8.0, 2.0, 200.0),
-            calm: set("calm", 0.35, 0.0, 1.0),
+            mirage: set("mirage", 1.0, 0.0, 20.0),
         },
     }))
 }
