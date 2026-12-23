@@ -39,11 +39,14 @@ Studio shows what the mod changes:
 
 Opening a mod writes nothing into its folder. Studio makes `.kjk-studio/project.toml` when you save for the first time.
 
-Studio keeps the parts of a file that it does not know. Comments, unknown fields and the order of the entries stay as they were when Studio saves. Three rules protect the rest of the mod:
+Studio keeps the parts of a file that it does not know. Comments, unknown fields and the order of the entries stay as they were when Studio saves. These rules protect the rest of the mod:
 
 - When Studio cannot keep something in a file, it does not write that file. A message names the file and the reason.
 - When another program changed a file while the project was open, Studio leaves that file alone and names it.
-- When a file of the mod is damaged, Studio does not open the mod. The message names the file.
+- When another program deleted a file while the project was open, the file stays deleted. Studio writes the file again only when you changed something in it in Studio. A message says which of the two happened.
+- Studio never replaces a link and never writes through one. A message names the link, and your change stays unsaved.
+- When a file of one level is damaged, Studio opens the mod without that level. The Problems panel names the file, and a save leaves the files of the level alone.
+- When another file that Studio reads is damaged, such as `mod.toml`, `records/quests.rec.toml`, `lighting/kinds.toml` or a conversation, Studio does not open the mod. The message names the file.
 
 A conversation, an item or a quest that a file in `records/` makes is shown read-only, with the name of that file. Change it in the file.
 
@@ -150,7 +153,7 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.
-- **Quests.** Add new quests or edit existing game quests in **Items & quests**. Studio writes only your project's own quests and your edits to game quests into `records/quests.rec.toml`. When the game loads your profile, it merges them into `global.jrl` by quest tag (ignoring case, later layer wins), never shipping a copy of the whole `global.jrl` file. Inline quest text uses Windows-1252 encoding, or you can reference talk-table strings from `text/`.
+- **Quests.** Add new quests or edit existing game quests in **Items & quests**. Studio writes only your project's own quests and your edits to game quests into `records/quests.rec.toml`. When the game loads your profile, it merges them into `global.jrl` by quest tag (ignoring case, later layer wins), never shipping a copy of the whole `global.jrl` file. Inline quest text uses Windows-1252 encoding, or you can name a line of the mod's `text/` files with its key, such as `Name = { strref = "@my-mod.title" }`. Studio shows the key as the text, and it keeps the key when it saves.
 - **Conversations and skill checks.** Build dialogue trees in the conversation editor, attach scripts or journal updates, and add built-in skill checks (Computer Use, Repair, Security, Persuade, Awareness, Demolitions, Stealth, or Treat Injury, with optional spike or part costs). Skill checks generate `kjc_` condition scripts and `kjp_` action scripts automatically. Use **Try** to run a conversation headlessly and inspect its transcript and script calls.
 - **Logic blocks.** On any object event (`OnUsed`, `OnFailToOpen`, `ScriptOnEnter`, `ScriptDeath`, and others), assemble ordered blocks such as `once`, `if_has_item`, `unlock`, `open_door`, `give_item`, `journal`, or `message` without writing NWScript by hand. Studio writes them as `kjb_` scripts in `override/`.
 - **Scripts workspace.** Write and edit NWScript files in `override/*.nss`. Studio compiles scripts when you check or save to catch errors and update script-to-object links, and stores debug notes in `.kjk-studio/debug/<script>.ndb`. Compiled `.ncs` files are not stored in the mod folder because `kjk` compiles `override/*.nss` automatically when loading the profile. Use **Try** and **Debug** to run a script headlessly on any tagged object and step forward or backward through every line, local variable, and global.
@@ -161,7 +164,7 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 
 Instead of copying KOTOR room models and walkmeshes into a `.mod` archive, a new map is stored as a lightweight recipe in `maps/<module>.toml`.
 
-The recipe records the map's title, base level (for starting lighting and fog), entry point, module scripts, optional Jedi Academy sky (`ja_sky`), and list of rooms with their positions and rotations. When `kjk` first loads that map, it builds the rooms lazily from the player's own untouched installs and caches them in kjk's local store. Because no game files are copied into the mod folder, new maps stay small and can be shared and synced in co-op.
+The recipe records the map's title, base level (for starting lighting and fog), entry point, module scripts, optional Jedi Academy sky (`ja_sky`), and list of rooms with their positions and rotations. When `kjk` first loads that map, it builds the rooms lazily from the player's own untouched installs and caches them in kjk's local store. Because no game files are copied into the mod folder, new maps stay small, and you can share them.
 
 ### Cutting Jedi Academy Rooms
 
@@ -214,6 +217,7 @@ Saves created during test play are stored separately in `<kjk>/studio/test-saves
 Click **Problems** in the menu bar to see what is wrong with your project. The panel lists:
 
 - the scripts that do not compile;
+- the levels and files that Studio left out when it opened the project;
 - objects and settings that Studio cannot save;
 - everything that `kjk mod check` finds in the files of the project;
 - the issues that the profile of test play has with the project, in the same words as the kjk Launcher.

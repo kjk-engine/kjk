@@ -288,10 +288,11 @@ const LEGAL_README_STUDIO: &str = "
 Star Wars, Knights of the Old Republic and Jedi Academy are trademarks of
 their respective owners; kjk is not affiliated with or endorsed by
 them. kjk and kjk Studio are MIT licensed (LICENSE.txt). NOTICE.txt
-credits the reference projects and includes the MIT licence notice for
-the embedded line-md marker icons. THIRD-PARTY-LICENSES.html lists the
-libraries kjk is built from, and THIRD-PARTY-LICENSES-studio.html lists
-kjk Studio's.
+credits the reference projects. It includes the MIT licence notice for
+the embedded line-md marker icons, and the SIL Open Font License of the
+embedded fonts Geist, Geist Mono and Jost. THIRD-PARTY-LICENSES.html
+lists the libraries kjk is built from, and
+THIRD-PARTY-LICENSES-studio.html lists kjk Studio's.
 ";
 
 /// `LEGAL_README` in a package with NVIDIA's files, which LICENSE does not

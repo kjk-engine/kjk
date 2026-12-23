@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fmt_odyssey::gff::Gff;
 use level_data::cut::CutFile;
 use record::{ModManifest, ModSource, check_level_files};
 use studio_core::git::{self, Kind};
@@ -377,6 +378,51 @@ fn studio_never_writes_through_a_link() {
         fs::remove_file(folder.join(name)).expect("removes the link");
         fs::rename(&elsewhere, folder.join(name)).expect("puts it back");
     }
+}
+
+/// A quest can name lines of the mod's `text/` files by their keys. Studio
+/// shows the keys, and a save keeps them.
+#[test]
+fn a_quest_keeps_the_keys_of_its_texts() {
+    use studio_core::journal;
+
+    let name = "records/quests.rec.toml";
+    let quest = with(
+        ONE_QUEST,
+        &[
+            ("{ text = \"The Hunt\" }", "{ strref = \"@needs.hunt\" }"),
+            ("{ text = \"Go.\" }", "\"@needs.go\""),
+        ],
+    );
+    let temp = Temp::new("files-text-key");
+    let folder = by_hand(&temp);
+    write_files(&folder, &[(name, quest.as_bytes())]);
+    let mut project = open(&folder).expect("opens the mod");
+    let journal = project.templates.get_mut(journal::NAME);
+    let gff = &mut journal.expect("the journal").gff;
+    let (_, title, entries) = journal::quest(gff, "hunt").expect("the quest");
+    assert_eq!(title, "@needs.hunt");
+    assert_eq!(entries, [(10, "@needs.go".to_string(), true)]);
+
+    // The entry no longer closes the quest, and its text stays as it is.
+    journal::set_entry(gff, "hunt", 10, "@needs.go", false).expect("changes the entry");
+    let own = gff.clone();
+    assert_eq!(save(&project), (Vec::new(), Vec::new()));
+    let saved = read(&folder, name);
+    for key in ["@needs.hunt", "@needs.go"] {
+        assert!(saved.contains(&format!("\"{key}\"")), "{saved}");
+    }
+    let again = open(&folder).expect("opens the mod again");
+    let quests = |gff: &Gff| journal::quest(gff, "hunt");
+    assert_eq!(quests(&again.templates[journal::NAME].gff), quests(&own));
+
+    // A new text takes the place of the key.
+    let gff = &mut project.templates.get_mut(journal::NAME).expect("it").gff;
+    journal::set_entry(gff, "hunt", 10, "Run.", false).expect("changes the text");
+    assert_eq!(save(&project), (Vec::new(), Vec::new()));
+    let saved = read(&folder, name);
+    assert!(saved.contains("text = \"Run.\""), "{saved}");
+    assert!(!saved.contains("@needs.go"), "{saved}");
 }
 
 /// A new script needs the capability for `override/`. A script whose file name

@@ -9,6 +9,7 @@ use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 use level_data::area::{self, Entry};
 
 use crate::editor::Target;
+use crate::keep::on_disk;
 use crate::project::Project;
 
 /// A place that Studio can go to.
@@ -33,11 +34,22 @@ impl Place {
         {
             return Some(Place::Thing(target));
         }
-        let script = file.extension().is_some_and(|ending| ending == "nss");
+        let script = (file.extension()).is_some_and(|ending| ending.eq_ignore_ascii_case("nss"));
         Some(match file.file_stem() {
-            Some(name) if script => Place::Script(name.to_string_lossy().into_owned(), line),
+            Some(name) if script => {
+                Place::Script(name.to_string_lossy().to_ascii_lowercase(), line)
+            }
             _ => Place::File(project.folder.join(file), line),
         })
+    }
+
+    /// The place of the mistake `why` in the script `name`. The mistake can be
+    /// in another script, which `name` includes.
+    pub fn of_script(project: &Project, name: &str, why: &str) -> Place {
+        match Place::of(project, why) {
+            Some(place @ Place::Script(..)) => place,
+            _ => Place::Script(name.to_string(), line_after(why)),
+        }
     }
 }
 
@@ -59,7 +71,8 @@ fn file_in(project: &Project, text: &str) -> Option<(PathBuf, Option<usize>)> {
         // A script is named by its file alone.
         let file = [path.to_path_buf(), Path::new("override").join(path)]
             .into_iter()
-            .find(|file| project.folder.join(file).is_file())?;
+            .find_map(|file| on_disk(&project.folder, &file))?;
+        let file = file.strip_prefix(&project.folder).ok()?.to_path_buf();
         let line = parts.next().and_then(|line| line.parse().ok());
         Some((file, line.or_else(|| line_after(text))))
     })

@@ -60,7 +60,7 @@ The importer never modifies or deletes files inside your game folder. Instead, w
 ## Important Details After Importing
 
 - **Automatic names for links, lights, and lamps.** Old area files had unnamed `[[link]]`, `[[light]]`, and `[[lamp]]` entries. The importer assigns each one a deterministic name (`<mod-id>.link-1`, `<mod-id>.light-1`, `<mod-id>.lamp-1`, and so on) so entry-by-entry merging across mods works cleanly.
-- **Old exported maps without a recipe.** An old `override/kjk-*` export of a new map only shipped a compiled `modules/<map>.mod` file and had no map recipe (`maps/<module>.toml`). The importer keeps `modules/<map>.mod` in the new mod folder so the level still plays locally, and sets `redistributable = false` in `mod.toml`. Because `modules/<map>.mod` contains copied game room files, that mod cannot be marked redistributable or synced in co-op. If you still have the original 0.20.x project folder (with `kjk-map.toml`), import the project folder instead so Studio creates a clean `maps/<module>.toml` recipe.
+- **Old exported maps without a recipe.** An old `override/kjk-*` export of a new map only shipped a compiled `modules/<map>.mod` file and had no map recipe (`maps/<module>.toml`). The importer keeps `modules/<map>.mod` in the new mod folder so the level still plays locally, and sets `redistributable = false` in `mod.toml`. Because `modules/<map>.mod` contains copied game room files, that mod cannot be marked redistributable. If you still have the original 0.20.x project folder (with `kjk-map.toml`), import the project folder instead so Studio creates a clean `maps/<module>.toml` recipe.
 
 ## Verifying and Cleaning Up
 

@@ -26,6 +26,7 @@ fn a_problem_names_its_place() {
             ("areas/first.toml", AREA.as_bytes()),
             ("areas/tar_m02aa.toml", b"schema_version = 1\n"),
             ("override/k_open.nss", b"void main() {}\n"),
+            ("override/K_SHUT.NSS", b"void main() {}\n"),
             ("records/items.rec.toml", b"\n"),
         ],
     );
@@ -53,12 +54,28 @@ fn a_problem_names_its_place() {
             "The script `override/k_open.nss` has no main.",
             script(None),
         ),
+        (
+            "override/K_SHUT.NSS: no main",
+            Some(Place::Script("k_shut".into(), None)),
+        ),
         (whole.as_str(), file("records/items.rec.toml", Some(12))),
         ("another/mod.txt: a file that the mod lacks", None),
         ("../my-mod/mod.toml: outside", None),
         ("The mod has no description.", None),
     ] {
         assert_eq!(Place::of(&project, text), want, "{text}");
+    }
+    // The message of a compiler does not always name the script.
+    for (why, want) in [
+        ("line 4: a `;` is missing", script(Some(4))),
+        (
+            "k_shut.nss:2: no value",
+            Some(Place::Script("k_shut".into(), Some(2))),
+        ),
+        ("It has no main.", script(None)),
+    ] {
+        let place = Place::of_script(&project, "k_open", why);
+        assert_eq!(Some(place), want, "{why}");
     }
 }
 
@@ -221,6 +238,20 @@ mod with_a_game {
         let named = problems(&status)[0];
         assert!(named.contains("k_open.nss line 4"), "{named}");
         assert!(named.contains("until this is corrected"), "{named}");
+    }
+
+    /// Studio opens a mod without a file that it cannot show, and the panel
+    /// says so.
+    #[test]
+    fn a_file_that_studio_left_out_is_a_problem() {
+        let kjk = kjk("m6-left-out");
+        let mut studio = open_mod(&kjk, "", ("override/nowhere.git", ""));
+        let mut claude = studio.connect(CLAUDE);
+        let status = call(&mut claude, "studio_status", json!({}));
+        assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
+        let wanted = "Project: Studio does not show override/nowhere.git, because it found no level with the area nowhere.";
+        let all = problems(&status);
+        assert!(all.contains(&wanted), "{all:?}");
     }
 
     /// The profile that the player chose for test play can be deleted or

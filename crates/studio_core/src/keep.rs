@@ -199,6 +199,15 @@ pub(crate) fn subfolder(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or(plain)
 }
 
+/// The file `file` of the mod in `folder` as the disk names it.
+pub(crate) fn on_disk(folder: &Path, file: &Path) -> Option<PathBuf> {
+    let place = (file.parent()?.iter()).fold(folder.to_path_buf(), |place, name| {
+        subfolder(&place, &name.to_string_lossy())
+    });
+    let found = listing(&place).remove(&key(&place.join(file.file_name()?)))?;
+    found.into_iter().find(|path| path.is_file())
+}
+
 /// The path of `path` inside `folder`, with `/` between folders.
 fn inside(folder: &Path, path: &Path) -> String {
     let name = path.strip_prefix(folder).unwrap_or(path);

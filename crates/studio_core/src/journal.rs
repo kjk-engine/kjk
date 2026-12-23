@@ -65,6 +65,12 @@ fn list<'a>(item: &'a mut GffStruct, label: &str) -> &'a mut Vec<GffStruct> {
     }
 }
 
+/// What a text key has in the place of the language. A record can name a line of
+/// a mod's `text/*.toml` files by its key, such as `@my-mod.title`, and the line
+/// gets its number when the game loads the mod. Studio shows the key as the
+/// text, and a save writes it as a key again.
+const TEXT_KEY: u32 = u32::MAX;
+
 /// A text of the project's own, with no line of the talk table.
 fn own_text(text: &str) -> GffValue {
     GffValue::LocString(LocString {
@@ -195,7 +201,8 @@ pub fn add_quest(jrl: &mut Gff, tag: &str, name: &str) -> Result<(), String> {
 
 /// Sets the entry `id` of the quest `tag`: its text, and whether it closes
 /// the quest. An entry the quest does not have yet is added, and the
-/// entries are kept in the order of their numbers.
+/// entries are kept in the order of their numbers. A text that stays as it is
+/// can still be a line of the talk table.
 pub fn set_entry(jrl: &mut Gff, tag: &str, id: u32, text: &str, end: bool) -> Result<(), String> {
     if text.is_empty() {
         return Err("Journal entry text cannot be empty.".into());
@@ -206,7 +213,9 @@ pub fn set_entry(jrl: &mut Gff, tag: &str, id: u32, text: &str, end: bool) -> Re
     let numbered = |entry: &GffStruct| entry.int("ID").map(|n| n as u32);
     match entries.iter_mut().find(|entry| numbered(entry) == Some(id)) {
         Some(entry) => {
-            set(entry, "Text", own_text(text));
+            if text_of(entry, "Text") != text {
+                set(entry, "Text", own_text(text));
+            }
             set(entry, "End", GffValue::Word(u16::from(end)));
         }
         None => {
@@ -329,19 +338,17 @@ fn format_locstring(loc: Option<&LocString>) -> String {
     let Some(loc) = loc else {
         return "{ text = \"\" }".to_string();
     };
-    let text = loc
-        .strings
-        .first()
-        .map(|(_, bytes)| crate::game_text(bytes));
-    match (loc.strref != u32::MAX, text) {
-        (true, Some(text)) => format!(
-            "{{ strref = {}, text = {} }}",
-            loc.strref,
-            crate::quoted(&text)
-        ),
-        (true, None) => format!("{{ strref = {} }}", loc.strref),
-        (false, Some(text)) => format!("{{ text = {} }}", crate::quoted(&text)),
-        (false, None) => "{ text = \"\" }".to_string(),
+    let quoted = |key: bool| {
+        let mut strings = loc.strings.iter();
+        let (_, bytes) = strings.find(|(language, _)| (*language == TEXT_KEY) == key)?;
+        Some(crate::quoted(&crate::game_text(bytes)))
+    };
+    let number = (loc.strref != u32::MAX).then(|| loc.strref.to_string());
+    match (quoted(true).or(number), quoted(false)) {
+        (Some(line), Some(text)) => format!("{{ strref = {line}, text = {text} }}"),
+        (Some(line), None) => format!("{{ strref = {line} }}"),
+        (None, Some(text)) => format!("{{ text = {text} }}"),
+        (None, None) => "{ text = \"\" }".to_string(),
     }
 }
 
@@ -442,15 +449,21 @@ fn locstring_from_record_value(
     label: &str,
 ) -> Result<LocString, String> {
     match val {
-        Some(record::FieldValue::Str(s)) => Ok(LocString {
-            strref: u32::MAX,
-            strings: vec![(0, crate::game_bytes(s))],
-        }),
+        Some(record::FieldValue::Str(s)) => {
+            let language = record::text_key(s).map_or(0, |_| TEXT_KEY);
+            Ok(LocString {
+                strref: u32::MAX,
+                strings: vec![(language, crate::game_bytes(s))],
+            })
+        }
         Some(record::FieldValue::Table(map)) => {
             let strref = int_from_record_value(map.get("strref"))
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(u32::MAX);
             let mut strings = Vec::new();
+            if let Some(record::FieldValue::Str(key)) = map.get("strref") {
+                strings.push((TEXT_KEY, crate::game_bytes(key)));
+            }
             if let Some(record::FieldValue::Str(s)) = map.get("text") {
                 strings.push((0, crate::game_bytes(s)));
             }

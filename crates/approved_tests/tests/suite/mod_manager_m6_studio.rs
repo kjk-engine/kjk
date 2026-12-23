@@ -346,35 +346,32 @@ fn studio_leaves_a_file_alone_that_another_program_changed() {
     );
 }
 
-/// A mod with a damaged file does not open, and the reason names the file.
-/// Studio writes nothing into the mod.
+/// A mod with a damaged file does not open, and the reason names the file. A
+/// mod with a damaged file of one level opens without that level, and a note
+/// names the file. Studio writes nothing into the mod.
 #[test]
 fn studio_names_the_damaged_file_of_a_mod() {
     let temp = Temp::new("studio-damaged");
     let folder = by_hand(&temp);
-    let quests = "records/quests.rec.toml";
-    for file in [
-        "mod.toml",
-        "areas/taris.toml",
-        quests,
-        "lighting/kinds.toml",
-        "override/a.dlg",
+    for (file, opens) in [
+        ("mod.toml", false),
+        ("areas/taris.toml", true),
+        ("records/quests.rec.toml", false),
+        ("lighting/kinds.toml", false),
+        ("override/a.dlg", false),
     ] {
         let path = folder.join(file);
         let had = fs::read(&path).ok();
         write_files(&folder, &[(file, b"= broken")]);
         let before = files(&folder);
         let opened = open(&folder).map(|project| project.notes);
-        let said = match &opened {
-            // One level that cannot be shown does not stop the others.
-            Ok(notes) => notes.join(" "),
-            Err(why) => why.clone(),
+        let said = match (opened, opens) {
+            (Ok(notes), true) => notes.join(" "),
+            (Err(why), false) => why,
+            (opened, _) => panic!("{file}: {opened:?}"),
         };
-        let name = Path::new(file)
-            .file_name()
-            .expect("a name")
-            .to_string_lossy();
-        assert!(said.contains(&*name), "{file}: {opened:?}");
+        let (_, name) = file.rsplit_once('/').unwrap_or(("", file));
+        assert!(said.contains(name), "{file}: {said}");
         assert_eq!(files(&folder), before, "{file}");
         match had {
             Some(had) => fs::write(&path, had).expect("restores the file"),

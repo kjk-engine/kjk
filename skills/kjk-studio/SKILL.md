@@ -146,7 +146,7 @@ kjk mod check my-adventure --json
 
 - `kjk mod check` validates schemas, coordinates, box sizes (>= 0.02 m), prop scales (`0.05..=20.0`), unique names per kind, capabilities, map room references, scripts (when installs are present), and Jedi Academy level digests. Without Jedi Academy installed, JA checks are listed under `skipped_checks` so `--strict` still passes in CI.
 - The mod is finished when `check` finds no mistake and the player likes it in the game. The game loads the mod from its folder, so there is nothing more to make. Another player adds the folder, or a zip file of it, in the mod manager.
-- If kept lightmap bakes push a redistributable mod near or over the 64 MiB co-op sync limit, split `bakes/` into a separate client-only lighting mod.
+- If kept lightmap bakes make the mod large, put `bakes/` into a lighting mod of its own. Players with different bakes can still play co-op together.
 
 ### 5. Character Preview Mode & Live Asset Hot-Reload
 

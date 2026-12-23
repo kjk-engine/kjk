@@ -253,10 +253,7 @@ pub(crate) fn rows(state: &EditorState, kept: &mut Option<Rows>) -> Arc<[Row]> {
     }
     let project = &state.editor.project;
     let scripts = state.script_errors.iter().map(|(name, why)| Row {
-        place: Some(match Place::of(project, why) {
-            Some(place @ Place::Script(..)) => place,
-            _ => Place::Script(name.clone(), None),
-        }),
+        place: Some(Place::of_script(project, name, why)),
         finding: Finding::new("Script", Level::Error, format!("{name}: {why}")),
     });
     let own = project.problems().into_iter().map(|problem| Row {
@@ -270,6 +267,11 @@ pub(crate) fn rows(state: &EditorState, kept: &mut Option<Rows>) -> Arc<[Row]> {
         place: Place::of(project, &left.why),
         finding: left_out(left),
     });
+    // What Studio left out when it opened the project.
+    let notes = project.notes.iter().map(|note| Row {
+        place: Place::of(project, note),
+        finding: Finding::new("Project", Level::Warning, note),
+    });
     // The check of the files and of the profile finds the same mistake.
     let why = state.setup.left_out.as_ref().map(|left| &left.why);
     let again = |finding: &&Finding| why != Some(&finding.title);
@@ -277,6 +279,7 @@ pub(crate) fn rows(state: &EditorState, kept: &mut Option<Rows>) -> Arc<[Row]> {
         place: Place::of(project, &finding.title),
         finding: finding.clone(),
     });
+    let own = own.chain(notes);
     let rows: Arc<[Row]> = (scripts.chain(left_out).chain(own)).chain(looked).collect();
     *kept = Some((now, rows.clone()));
     rows
