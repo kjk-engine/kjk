@@ -100,6 +100,25 @@ impl Known {
     pub fn skip(&self, path: &Path, why: &str) {
         self.see(path, Seen::Skipped(why.to_string()));
     }
+
+    /// The files whose content Studio has now.
+    pub(crate) fn contents(&self) -> BTreeSet<PathBuf> {
+        (self.files().seen.iter())
+            .filter(|(_, seen)| matches!(seen, Seen::Content(_)))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Remembers that Studio does not show the files that it read and that are
+    /// not in `before`. A save would otherwise delete them, because the project
+    /// does not have their content.
+    pub(crate) fn skip_after(&self, before: &BTreeSet<PathBuf>, why: &str) {
+        for (path, seen) in &mut self.files().seen {
+            if !before.contains(path) {
+                *seen = Seen::Skipped(why.to_string());
+            }
+        }
+    }
 }
 
 /// `path` with its file name in lowercase, because the game does not

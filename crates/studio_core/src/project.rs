@@ -1339,12 +1339,14 @@ impl Files<'_> {
     }
 
     /// Adds a level that `meta` does not name. A level that cannot be shown
-    /// does not stop the others.
+    /// does not stop the others, and its files stay as they are.
     fn look(&self, found: &mut Found, module: &str) {
         if found.levels.contains_key(module) {
             return;
         }
+        let before = self.known.contents();
         if let Err(why) = self.add(found, module, None) {
+            self.known.skip_after(&before, &why);
             found
                 .notes
                 .push(format!("Studio does not show the level {module}: {why}"));

@@ -380,6 +380,47 @@ fn studio_names_the_damaged_file_of_a_mod() {
     }
 }
 
+/// Studio cannot show a level whose file has a mistake, and it opens the mod
+/// without that level. A save keeps every file of the level, also after the
+/// person added the level to the project again.
+#[test]
+fn a_save_keeps_the_files_of_a_level_that_studio_cannot_show() {
+    let temp = Temp::new("studio-kept-level");
+    let folder = by_hand(&temp);
+    let level = "areas/taris.toml";
+    let broken = with(AREA, &[("yaw = 0.0\n", "")]);
+    let objects = studio_core::git::empty();
+    write_files(
+        &folder,
+        &[
+            (level, broken.as_bytes()),
+            ("override/taris_area.git", &objects.write()),
+        ],
+    );
+    let before = files(&folder);
+    let mut project = open(&folder).expect("opens the mod");
+    assert!(
+        project.notes[0].contains("has no yaw"),
+        "{:?}",
+        project.notes
+    );
+    assert_eq!(project.save(), Ok(Vec::new()));
+    let only_ours = [".kjk-studio/project.toml"];
+    assert_eq!(changed(&before, &files(&folder)), only_ours);
+
+    project
+        .switch_to("taris", || Ok(("taris_area".to_string(), objects.clone())))
+        .expect("adds the level");
+    project.put_box(wall("by-hand.box-1"));
+    let left = project.save().expect("saves the rest");
+    assert_eq!(changed(&before, &files(&folder)), only_ours, "{left:?}");
+    assert!(
+        left.iter()
+            .any(|why| why.contains(level) && why.contains("has no yaw")),
+        "{left:?}"
+    );
+}
+
 /// `merged` puts only the difference into a file, and refuses a change that
 /// would lose a comment.
 #[test]
