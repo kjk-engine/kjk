@@ -1629,6 +1629,11 @@ impl Client {
                 self.unsent.clear();
                 self.events.push_back(ClientEvent::Installing(request));
             }
+            Message::Hold { payload }
+                if read_cells_hold(payload).is_ok_and(|tick| !session.believes(tick)) =>
+            {
+                self.end(Refusal::Kicked("the host sent a malformed message".into()));
+            }
             Message::Hold { payload } => {
                 // A classic hold can come after the switch to the cell form.
                 let in_cells = (session.cells().and(read_cells_hold(payload).ok()))
@@ -1683,7 +1688,7 @@ impl Client {
                 }
                 self.try_commit(now);
             }
-            Message::Resume { tick } if tick > MAX_TICK => {
+            Message::Resume { tick } if !session.believes(tick) => {
                 self.end(Refusal::Kicked("the host sent a malformed message".into()));
             }
             Message::Resume { tick } => {
@@ -2246,6 +2251,19 @@ impl Client {
             && let State::Connected(session) = &mut self.state
         {
             session.die = (true, true);
+        }
+    }
+
+    /// The probes' way to have the work of the threads done before the next
+    /// frame, on a computer of any speed.
+    #[cfg(feature = "probes")]
+    pub fn wait_for_threads(&mut self, now: NetTime) {
+        while let Some(signal) = self.prepare_frame(now) {
+            signal.wait();
+        }
+        let set = self.session().and_then(Session::cells);
+        for signal in set.into_iter().flat_map(CellSet::pending) {
+            signal.wait();
         }
     }
 

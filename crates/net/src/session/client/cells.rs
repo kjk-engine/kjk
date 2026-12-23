@@ -61,6 +61,8 @@ use crate::codec::{
 };
 use crate::handshake::Refusal;
 use crate::wire::frame;
+#[cfg(feature = "probes")]
+use crate::worker::PendingSignal;
 use crate::worker::{Queued, Worker};
 
 /// The latest tick that a client believes, 278 years after the first one. The
@@ -141,16 +143,18 @@ struct Work {
 
 type Made = Result<(CellRebuilt, TickInput), CodecError>;
 
+/// A snapshot that nobody can rebuild.
+const WRONG: CodecError = CodecError::Invalid {
+    what: "snapshot of a cell",
+    at: 0,
+};
+
 impl Work {
     fn run(&self) -> Made {
         let header = &self.whole.header;
-        let wrong = |_| CodecError::Invalid {
-            what: "snapshot of a cell",
-            at: 0,
-        };
         let payload =
-            Payload::read_cell(header.epoch, header.tick, &self.whole.bytes).map_err(wrong)?;
-        let (commands, waiting) = payload.read_behind(&self.commands).map_err(wrong)?;
+            Payload::read_cell(header.epoch, header.tick, &self.whole.bytes).map_err(|_| WRONG)?;
+        let (commands, waiting) = payload.read_behind(&self.commands).map_err(|_| WRONG)?;
         let base = self.base.as_ref();
         let rebuilt = rebuild_state(self.cell.0, header, payload.packed, base, &waiting)?;
         Ok((rebuilt, commands))
@@ -160,7 +164,7 @@ impl Work {
 #[derive(Debug)]
 struct Running {
     thread: Queued<Made>,
-    work: Work,
+    whole: Whole,
 }
 
 /// One stay of a cell in the player's set.
@@ -281,9 +285,9 @@ impl Stay {
                 if !running.thread.is_finished() {
                     return None;
                 }
-                let Running { thread, work } = self.running.take()?;
-                let made = thread.wait().unwrap_or_else(|| work.run());
-                return Some((work.whole, made));
+                let Running { thread, whole } = self.running.take()?;
+                // The bytes of a job that panicked would panic here too.
+                return Some((whole, thread.wait().unwrap_or(Err(WRONG))));
             }
             let whole = self.waiting.pop_front()?;
             let work = match self.work(cell, &whole) {
@@ -301,7 +305,7 @@ impl Stay {
                 };
                 let given = work.clone();
                 if let Some(thread) = worker.run(move || given.run()) {
-                    self.running = Some(Running { thread, work });
+                    self.running = Some(Running { thread, whole });
                     continue;
                 }
             }
@@ -346,7 +350,7 @@ impl Stay {
     /// keyframe or a new one is on its way through the client.
     fn confirm(&self) -> Option<CellConfirm> {
         let is_keyframe = |whole: &Whole| whole.header.baseline.is_none();
-        let running = self.running.iter().map(|running| &running.work.whole);
+        let running = self.running.iter().map(|running| &running.whole);
         let comes = running.chain(&self.waiting).any(is_keyframe);
         let tick = match self.lost {
             true if comes => return None,
@@ -659,14 +663,20 @@ impl CellSet {
         })
     }
 
+    /// The snapshots that a thread rebuilds.
+    fn running(&self) -> impl Iterator<Item = &Running> {
+        let stays = self.records.iter().flat_map(|record| &record.stay);
+        stays.flat_map(|stay| &stay.running)
+    }
+
     /// Whether a snapshot waits for `Client::work_cells`.
     fn is_ready(&self) -> bool {
-        let stays = self
-            .records
-            .iter()
-            .filter_map(|record| record.stay.as_ref());
-        let mut running = stays.filter_map(|stay| stay.running.as_ref());
-        running.any(|running| running.thread.is_ready())
+        self.running().any(|running| running.thread.is_ready())
+    }
+
+    #[cfg(feature = "probes")]
+    pub(super) fn pending(&self) -> impl Iterator<Item = PendingSignal> {
+        self.running().map(|running| running.thread.pending())
     }
 }
 
@@ -678,6 +688,14 @@ impl Session {
 
     fn cells_mut(&mut self) -> Option<&mut CellSet> {
         self.cells.as_deref_mut().filter(|set| set.active)
+    }
+
+    /// Whether an honest host could hold its world at `tick`, or go on from it.
+    pub(super) fn believes(&self, tick: u64) -> bool {
+        match self.cells() {
+            Some(set) => set.believes(tick),
+            None => tick <= MAX_TICK,
+        }
     }
 
     /// The host's newest snapshot of the cell with the player's body. In the

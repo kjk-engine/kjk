@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sim::{CellFrame, CellId, Command, Level, Portal, PortalSpec, Seat, SimRng, TickInput};
 
@@ -20,11 +22,12 @@ use crate::session::cells_msg::{
     CellActivate, CellChange, CellCommands, CellDeactivate, CellNotice, CellPlace, CellPrepare,
     MAX_CELLS, UniversePart, datagrams,
 };
-use crate::session::client::{Client, ClientConfig, ClientEvent, ClientStats, Memory};
+use crate::session::client::{Client, ClientConfig, ClientEvent, ClientStats, Memory, RebaseOn};
 use crate::session::msg::{Message, Welcome, cells_hold};
 use crate::session::parts::{CellPart, MAX_PARTS, PART, Part};
 use crate::session::probes::{credentials, wider};
 use crate::wire::{PeerTarget, frame};
+use crate::worker::{Queued, Worker};
 use crate::{NetTime, Peer};
 
 const HOST: Peer = Peer::Local(0);
@@ -40,9 +43,22 @@ const SENDS: usize = 400;
 
 pub(super) fn probes(probes: &mut Probes) {
     let tape = Tape::record();
-    tricks(probes, &tape);
-    crossing_without_a_word(probes, &tape);
-    random_lies(probes, &tape);
+    for on in [RebaseOn::Caller, RebaseOn::Thread] {
+        tricks(probes, &tape, on);
+        crossing_without_a_word(probes, &tape, on);
+        random_lies(probes, &tape, on);
+    }
+    jobs_for_nobody(probes);
+}
+
+/// Where the client of a check rebuilds snapshots and rewinds. The game does
+/// both on threads. The order of events is then another one, and a cell can go
+/// while a thread still rebuilds its keyframe.
+fn place(on: RebaseOn) -> &'static str {
+    match on {
+        RebaseOn::Caller => "in the frame",
+        RebaseOn::Thread => "on threads",
+    }
 }
 
 /// One send of the honest host.
@@ -99,14 +115,17 @@ struct Liar<'a> {
     ended: Option<Refusal>,
     /// The most that the client kept.
     most: Memory,
+    on: RebaseOn,
+    frames: u64,
 }
 
 impl<'a> Liar<'a> {
     /// The client joins and plays in the cell form.
-    fn new(tape: &'a Tape) -> Liar<'a> {
+    fn new(tape: &'a Tape, on: RebaseOn) -> Liar<'a> {
         let now = NetTime(0);
         let config = ClientConfig {
             audit: true,
+            rebase_on: on,
             ..ClientConfig::default()
         };
         let mut client = Client::connect(credentials("player"), HOST, 1, now, config)
@@ -135,6 +154,8 @@ impl<'a> Liar<'a> {
             shown: BTreeSet::new(),
             ended: None,
             most: Memory::default(),
+            on,
+            frames: 0,
         };
         liar.tell(&Message::Welcome(Welcome {
             seat: Seat(0),
@@ -274,6 +295,11 @@ impl<'a> Liar<'a> {
                 ClientEvent::Ended(why) => self.ended = Some(why),
                 _ => {}
             }
+        }
+        // Every second frame finds the threads at whatever they do then.
+        self.frames += 1;
+        if self.on == RebaseOn::Thread && self.frames.is_multiple_of(2) {
+            self.client.wait_for_threads(now);
         }
         let frame = self.client.frame(now, Command::default());
         self.shown.extend(frame.and_then(|frame| frame.cell));
@@ -499,7 +525,26 @@ const TRICKS: &[Trick] = &[
             liar.tell(&Message::Hold { payload: &payload });
             liar.tell(&Message::Resume { tick: liar.tick() });
         },
-        Then::PlaysOn,
+        Then::Ends,
+    ),
+    (
+        "a break two minutes ahead",
+        |liar| {
+            let payload = cells_hold(liar.tick() + 15_000);
+            liar.tell(&Message::Hold { payload: &payload });
+        },
+        Then::Ends,
+    ),
+    (
+        "a break that ends two minutes ahead",
+        |liar| {
+            let tick = liar.tick();
+            let payload = cells_hold(tick);
+            liar.tell(&Message::Hold { payload: &payload });
+            let tick = tick + 15_000;
+            liar.tell(&Message::Resume { tick });
+        },
+        Then::Ends,
     ),
     (
         "a doorway round everything, and the character on both sides of it",
@@ -508,10 +553,10 @@ const TRICKS: &[Trick] = &[
     ),
 ];
 
-fn tricks(probes: &mut Probes, tape: &Tape) {
+fn tricks(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
     let (mut wrong, mut most) = (Vec::new(), Memory::default());
     for (name, play, then) in TRICKS {
-        let mut liar = Liar::new(tape);
+        let mut liar = Liar::new(tape, on);
         let honest = liar.goes_on() && liar.ended.is_none();
         let before = liar.client.stats();
         play(&mut liar);
@@ -538,8 +583,8 @@ fn tricks(probes: &mut Probes, tape: &Tape) {
     let longest = MAX_PARTS * PART;
     let kept = most.held_bytes;
     probes.check(
-        "the client and a host that lies: a table of tricks",
-        "impossible activations and a fifth cell end the session; everything else that is wrong is dropped, and half a second later the client has the host's newest snapshot",
+        &format!("the client and a host that lies: a table of tricks, {}", place(on)),
+        "impossible activations and breaks and a fifth cell end the session; everything else that is wrong is dropped, and half a second later the client has the host's newest snapshot",
         wrong.is_empty() && (longest / 2..longest + MAX_WINDOW_BYTES).contains(&kept),
         match wrong.is_empty() {
             true => format!("{} tricks, each did what it should; at most {kept} bytes waited", TRICKS.len()),
@@ -566,9 +611,9 @@ fn standing(cell: CellId, tick: u64, has_body: bool) -> Vec<u8> {
 /// The last states before a break come as large snapshots, one cell after the
 /// other. When the character went to another cell in that tick, no list of
 /// crossings has told the client of it.
-fn crossing_without_a_word(probes: &mut Probes, tape: &Tape) {
+fn crossing_without_a_word(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
     let seen = [true, false].map(|arrives| {
-        let mut host = Liar::new(tape);
+        let mut host = Liar::new(tape, on);
         let tick = host.tick();
         host.prepare(OTHER, false);
         host.activate(host.activation(OTHER, 2, tick));
@@ -588,7 +633,7 @@ fn crossing_without_a_word(probes: &mut Probes, tape: &Tape) {
     });
     let waits = (Some(HOME), true, false);
     probes.check(
-        "the client and a crossing without a word",
+        &format!("the client and a crossing without a word, {}", place(on)),
         "it keeps the last state with the character until the other cell's state of that tick is here, and then takes that cell, or the state without the character",
         seen == [
             [waits, (Some(OTHER), true, true)],
@@ -672,7 +717,7 @@ fn send_lie(rng: &mut SimRng, liar: &mut Liar<'_>, sample: &Sample, corpus: &[Ve
     }
 }
 
-fn random_lies(probes: &mut Probes, tape: &Tape) {
+fn random_lies(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
     const SESSIONS: u64 = 200;
     let mut rng = SimRng::new(82, 1);
     let sample = Sample::new(&mut rng);
@@ -684,7 +729,7 @@ fn random_lies(probes: &mut Probes, tape: &Tape) {
     for session in 0..SESSIONS {
         let mut rng = SimRng::new(83, session);
         let played = quietly(AssertUnwindSafe(|| {
-            let mut liar = Liar::new(tape);
+            let mut liar = Liar::new(tape, on);
             if session % 2 == 0 {
                 liar.open_everywhere();
             }
@@ -709,7 +754,7 @@ fn random_lies(probes: &mut Probes, tape: &Tape) {
     }
     let rings = CLIENT_RING + MAX_CELLS * CELL_RING;
     probes.check(
-        "the client and a host that lies: random messages",
+        &format!("the client and a host that lies: random messages, {}", place(on)),
         "no session panics, and the client never keeps more snapshots, commands or fragments than its limits",
         panics.is_empty()
             && ended < SESSIONS
@@ -718,5 +763,36 @@ fn random_lies(probes: &mut Probes, tape: &Tape) {
             && most.reassembly <= 4 * (MAX_CELLS + 1)
             && most.held_bytes <= 2 * MAX_PARTS * PART,
         format!("{SESSIONS} sessions with {lies} lies, {ended} ended before their time, panics in {panics:?}, at most {most:?}"),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Jobs that nobody waits for.
+
+/// A host can send a cell with a large keyframe, take it away and send it
+/// again, faster than a thread rebuilds the keyframes.
+fn jobs_for_nobody(probes: &mut Probes) {
+    const JOBS: usize = 1_000;
+    static THREAD: Worker = Worker::new("net probe");
+    let (go, waits) = std::sync::mpsc::channel::<()>();
+    let first = THREAD.run(move || waits.recv().is_ok());
+    let bytes = Arc::new(AtomicU32::new(0));
+    let queue = |bytes: &Arc<AtomicU32>| {
+        let bytes = bytes.clone();
+        THREAD.run(move || bytes.fetch_add(1, Ordering::Relaxed))
+    };
+    let mut jobs: Vec<_> = (0..JOBS).map(|_| queue(&bytes)).collect();
+    let wanted = jobs.pop().flatten();
+    drop(jobs);
+    let kept = Arc::strong_count(&bytes) - 1;
+    let _ = go.send(());
+    let is_first_done = first.and_then(Queued::wait) == Some(true);
+    let is_wanted_done = wanted.and_then(Queued::wait) == Some(0);
+    let ran = bytes.load(Ordering::Relaxed);
+    probes.check(
+        "jobs that nobody waits for",
+        "the bytes of a job are freed as soon as nobody waits for its result, and the thread does not do it",
+        is_first_done && is_wanted_done && (kept, ran) == (1, 1),
+        format!("of {JOBS} jobs {kept} kept its bytes and {ran} ran"),
     );
 }
