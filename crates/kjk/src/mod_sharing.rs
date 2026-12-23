@@ -12,6 +12,7 @@ use mod_manager::mod_folder::{FOLDERS, document};
 use record::ModManifest;
 use serde_json::{Value, json};
 use vfs::Discovery;
+use vfs::check_time::CheckTime;
 use vfs::kjkm::{self, KjkmArchive};
 
 /// The code of a file name in `README.md` that is not a file of the mod.
@@ -42,8 +43,9 @@ pub struct Sharing {
 /// kjk also looks for copied rooms of the game.
 pub fn checked(manifest: &ModManifest, dir: &Path, discovery: &Discovery, rooms: bool) -> Sharing {
     let mut found = Sharing::default();
-    let files: BTreeMap<String, PathBuf> =
-        (KjkmArchive::dir_paths(dir).unwrap_or_default().into_iter()).collect();
+    let files: BTreeMap<String, PathBuf> = (KjkmArchive::dir_paths(dir).into_iter())
+        .flatten()
+        .collect();
     let text = |name: &str| {
         let path = &files[&document(&files.keys().cloned().collect(), name)?];
         let name = path.file_name()?.to_string_lossy().into_owned();
@@ -75,7 +77,8 @@ pub fn checked(manifest: &ModManifest, dir: &Path, discovery: &Discovery, rooms:
     found.warnings.extend(
         wrong.map(|why| format!("{}: a package cannot have this file. {why}", manifest.id)),
     );
-    if rooms {
+    // The report of a check that ended early says nothing about rooms.
+    if rooms && CheckTime::now().left_out().is_empty() {
         match copied_rooms(manifest, dir, discovery) {
             Ok(()) => {}
             Err(error @ CopiedRoomError::MissingInstall { .. }) => {
@@ -144,7 +147,7 @@ fn is_file(text: &str) -> bool {
     let Some((folder, _)) = text.split_once('/') else {
         return false;
     };
-    let last = text.rsplit('/').next().unwrap_or_default();
+    let last = text.rsplit('/').next().unwrap_or("");
     let has_ending = last
         .rsplit_once('.')
         .is_some_and(|(_, ending)| !ending.is_empty());

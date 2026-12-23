@@ -328,14 +328,13 @@ fn character_files(lines: Content, more: impl IntoIterator<Item = File>) -> Vec<
 /// `kjk mod guide templates`. The three oldest templates have one lesson.
 pub fn lessons() -> impl Iterator<Item = (&'static str, &'static str)> {
     let kinds = [None, Some(TemplateKind::Merchant)];
-    let every = ModTemplate::all().iter().flat_map(move |template| {
+    ModTemplate::all().iter().flat_map(move |template| {
         let own = kinds.into_iter().filter(|kind| {
             let kinds = template.kinds();
             kind.is_none_or(|kind| kinds.contains(&kind))
         });
         own.map(|kind| (template.lesson_name(kind), template.lesson(kind)))
-    });
-    every
+    })
 }
 
 /// `lesson` as `kjk mod guide templates` prints it. `reference` adds the text
@@ -1081,7 +1080,7 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
         }
     };
     let mut fill = Fill::of(wish, &spec, number);
-    let filled = |fill: &Fill, text: &str| fill.line(text).unwrap_or_default();
+    let filled = |fill: &Fill, text: &str| fill.line(text).unwrap_or_else(String::new);
     let description = filled(&fill, spec.description);
     fill.values.push(("DESCRIPTION", description.clone()));
     let mut files = vec![(
@@ -1104,7 +1103,7 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
     let kind = (wish.kind).map(|kind| format!(" with the kind `{}`", kind.as_str()));
     let made = format!(
         "The mod started from the template `{template}` of kjk{}. {}",
-        kind.unwrap_or_default(),
+        kind.unwrap_or_else(String::new),
         filled(&fill, spec.more)
     );
     let about = About {
@@ -1141,7 +1140,7 @@ impl Fill {
         let mut values = vec![
             ("ID", id.to_string()),
             ("NAME_TOML", quoted(wish.name)),
-            ("AUTHORS", wish.author.map(quoted).unwrap_or_default()),
+            ("AUTHORS", wish.author.map_or_else(String::new, quoted)),
             ("CAPABILITIES", spec.capabilities.to_string()),
             ("ENGINE_API", spec.engine_api.to_string()),
             ("VERSION", FIRST_VERSION.to_string()),

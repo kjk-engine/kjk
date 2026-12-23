@@ -351,7 +351,7 @@ fn topic_of(target: &str) -> Option<&'static str> {
 fn templates(section: Option<&str>) -> Result<(String, Vec<Section>)> {
     let lessons = || mod_templates::lessons().zip(1..);
     let title = |lesson: &str| {
-        let line = lesson.lines().next().unwrap_or_default();
+        let line = lesson.lines().next().unwrap_or("");
         line.trim_start_matches("# ").to_string()
     };
     if let Some(section) = section {
