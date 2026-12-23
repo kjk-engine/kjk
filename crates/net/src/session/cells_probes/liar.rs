@@ -12,7 +12,7 @@ use sim::{CellFrame, CellId, Command, Level, Portal, PortalSpec, Seat, SimRng, T
 
 use super::viewer::{EPOCH, bytes_of};
 use super::{Sample, message, notice, sends::Running, snapshots};
-use crate::codec::{CELL_RING, CLIENT_RING, RowCache};
+use crate::codec::{CELL_RING, CLIENT_RING, CellState, RowCache};
 use crate::handshake::{self, Event, Refusal};
 use crate::link::{Config, Link, MAX_WINDOW_BYTES};
 use crate::probes::{Probes, mutate, quietly};
@@ -41,6 +41,7 @@ const SENDS: usize = 400;
 pub(super) fn probes(probes: &mut Probes) {
     let tape = Tape::record();
     tricks(probes, &tape);
+    crossing_without_a_word(probes, &tape);
     random_lies(probes, &tape);
 }
 
@@ -534,6 +535,56 @@ fn tricks(probes: &mut Probes, tape: &Tape) {
             true => format!("{} tricks, each did what it should; at most {kept} bytes waited", TRICKS.len()),
             false => wrong.join("; "),
         },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A crossing without a word.
+
+/// A keyframe of `cell` at `tick`, with the player's body or without it.
+fn standing(cell: CellId, tick: u64, has_body: bool) -> Vec<u8> {
+    let mut running = Running::new(cell.0, 4);
+    let mut snapshot = running.world.snapshot();
+    snapshot.tick = tick;
+    let body = snapshot.body(Seat(0)).map(|body| body.id);
+    let stays = |id| has_body || Some(id) != body;
+    snapshot.entities.retain(|entity| stays(entity.id));
+    let state = CellState::stepped(&snapshot, running.frame.clone(), None);
+    bytes_of(&state, None, &mut RowCache::default())
+}
+
+/// The last states before a break come as large snapshots, one cell after the
+/// other. When the character went to another cell in that tick, no list of
+/// crossings has told the client of it.
+fn crossing_without_a_word(probes: &mut Probes, tape: &Tape) {
+    let seen = [true, false].map(|arrives| {
+        let mut host = Liar::new(tape);
+        let tick = host.tick();
+        host.prepare(OTHER, false);
+        host.activate(host.activation(OTHER, 2, tick));
+        host.parts(OTHER, 2, tick, &standing(OTHER, tick, false));
+        host.run(10);
+        let last = host.tick() + 2;
+        [(HOME, EPOCH, false), (OTHER, 2, arrives)].map(|(cell, epoch, has_body)| {
+            host.parts(cell, epoch, last, &standing(cell, last, has_body));
+            for _ in 0..5 {
+                host.exchange();
+            }
+            let newest = host.client.authority();
+            let has_body = newest.is_some_and(|newest| newest.body(Seat(0)).is_some());
+            let is_last = newest.is_some_and(|newest| newest.tick == last);
+            (host.client.home_cell(), has_body, is_last)
+        })
+    });
+    let waits = (Some(HOME), true, false);
+    probes.check(
+        "the client and a crossing without a word",
+        "it keeps the last state with the character until the other cell's state of that tick is here, and then takes that cell, or the state without the character",
+        seen == [
+            [waits, (Some(OTHER), true, true)],
+            [waits, (Some(HOME), false, true)],
+        ],
+        format!("the cell, whether the character is in it, and whether it is the last tick: {seen:?}"),
     );
 }
 

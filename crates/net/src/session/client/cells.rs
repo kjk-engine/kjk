@@ -527,7 +527,7 @@ impl CellSet {
             None => {
                 let home = self.home.as_ref();
                 let body = home.and_then(|home| home.made.snapshot.body(seat));
-                if body.is_some_and(|body| self.crossings.waits(body.id)) {
+                if body.is_some_and(|body| self.crossings.waits(body.id) || self.is_behind()) {
                     return false;
                 }
                 let last = self
@@ -554,6 +554,20 @@ impl CellSet {
             });
         }
         is_new
+    }
+
+    /// Whether a loaded cell has no snapshot yet of the newest tick of the cell
+    /// that had the player's body. The body can be there when it is gone from
+    /// its cell. The list of crossings does not always say so in time, because
+    /// it does not come with a reliable snapshot.
+    fn is_behind(&self) -> bool {
+        let newest = |stay: &Stay| Some(stay.ring.newest()?.state.tick);
+        let gone = self.home().and_then(|cell| newest(self.stay(cell)?));
+        let mut stays = self
+            .records
+            .iter()
+            .filter_map(|record| record.stay.as_ref());
+        stays.any(|stay| stay.told_loaded && newest(stay).is_some_and(|tick| Some(tick) < gone))
     }
 
     /// Applies the crossings that the snapshots allow. `drawn` is the oldest
