@@ -82,7 +82,7 @@ my-adventure/
 ├── ja/
 │   └── cuts/<level>.toml    # Jedi Academy room cuts
 └── .kjk-studio/             # Editor-only files, never packed or read by the game
-    ├── project.toml         # Open levels, test-play mode, optional base profile
+    ├── project.toml         # Open levels, and the mods of test play
     ├── bake-levels.toml     # Room brightness targets for baking
     ├── bakes/<module>.made-from
     └── debug/<script>.ndb   # Script debug notes
@@ -123,7 +123,7 @@ Because none of those live inside your mod folder, you can keep a Studio project
 Mods can change the same level without overwriting each other's entire area file.
 
 - **Entry-by-entry merging.** Every entry in `areas/<module>.toml` — props, panels, boxes, links, effects, placed lights, and lamps — has a name that is unique for its kind within the module. Studio prefixes new entries with your mod ID (such as `my-adventure.box-1`) so unrelated mods do not collide by chance.
-- **Editing lower-mod entries.** When your project tests on top of a base profile or required mods, Studio shows entries from lower mods as read-only. If you edit one, Studio saves a replacement entry with the same name in your project's `areas/<module>.toml` and leaves the lower mod untouched.
+- **Editing lower-mod entries.** When your project needs other mods, or when you chose a profile by its name for test play, Studio shows entries from lower mods as read-only. If you edit one, Studio saves a replacement entry with the same name in your project's `areas/<module>.toml` and leaves the lower mod untouched.
 - **Removing lower-mod entries.** Deleting a lower mod's entry adds it to your area file's `remove` list (for example `remove = ["box:other-mod.door-block", "light:other-mod.lamp-1"]`). Removing a custom sun writes `remove = ["sun"]`, which restores the level's original sun.
 - **Light kinds.** Entries in `lighting/kinds.toml` merge by their glowing texture name and whether they light rooms or placeables.
 - **Map recipes and cuts.** Each `maps/<module>.toml` and `ja/cuts/<level>.toml` is replaced as a single unit if a later mod provides the same name. `kjk mod check` and in-game mod notices report every cross-mod replacement.
@@ -191,13 +191,21 @@ That command updates `data/lights/<game>.toml`, `data/lights/fittings.toml`, `da
 
 ## Test Play, Audits, and Trials
 
-Whenever you click **Play**, **Play here**, **Audit**, **Bake**, or **Try**, Studio saves your project, writes a temporary profile atomically to `<kjk>/studio/profiles/`, and launches its sibling `kjk` with `--profile <temp-profile>`. If you have a fresh bake that is not yet saved in `bakes/`, Studio also passes `--bake <folder>`.
+Whenever you click **Play**, **Play here**, **Audit**, **Bake**, or **Try**, Studio saves your project, writes a temporary profile atomically to `<kjk>/studio/profiles/`, and starts its sibling `kjk` with `--profile <temp-profile>`. If you have a fresh bake that is not yet saved in `bakes/`, Studio also passes `--bake <folder>`.
 
-Choose how the temporary profile is built in your project settings (saved in `.kjk-studio/project.toml`):
+Test play uses the mods that you play with. The **Play** menu has a list with these choices:
 
-1. **Clean install (default).** Enables only the base game install, disables the install's `override/` folder and Steam Workshop, mounts any mods listed in your `[requires]` (found in kjk's `mods/` folder and your profile folders), and mounts your project folder last. Other mods you play with cannot accidentally leak into your test runs or bakes.
-2. **On top of a base profile.** Copies the layers from a chosen profile (such as K1CP or TSLRCM), adds any missing required mods, and mounts your project folder last.
-3. **With install overrides and Workshop.** Enables the game folder's `override/` and Steam Workshop alongside your required mods and project folder, useful for compatibility checks.
+1. **Active profile (default).** Studio copies the profile that you play the project's game with.
+2. **Another profile.** Studio copies the profile that you choose from the list.
+3. **Only the game.** Studio uses the game without its `override/` folder and without the Steam Workshop. Choose this when you want to see your mod without any other mod.
+
+Studio then adds your project from its own folder, and it adds the mods that your project needs. When the profile has your project already, the project keeps its place in the load order, and it is there only once. Test play changes none of your profiles.
+
+Studio keeps the choice in `.kjk-studio/project.toml`. An older project with `test_play = "clean"` keeps **Only the game**. A project with `test_play = "with_install_overrides"` uses the game with its `override/` folder and the Steam Workshop.
+
+An audit, a bake and the trial of a script use only the game, the mods that your project needs, and your project. So the other mods that you play with cannot change a bake. When you chose a profile by its name, they use that profile too.
+
+**Manage mods** in the Play menu opens the kjk Launcher on the mods of the chosen profile. Studio finds the launcher after you have started the launcher once.
 
 Saves created during test play are stored separately in `<kjk>/studio/test-saves/<mod-id>/` so they never mix with your personal playthrough saves. Test-play saves load with the Fit policy so you can keep reusing a test save even when your mod's schema version or dependencies change.
 

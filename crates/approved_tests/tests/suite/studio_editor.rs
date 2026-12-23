@@ -2301,8 +2301,8 @@ fn studio_two_projects_sequentially_no_global_leak() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Ephemeral test-play profile builder (decision D8): clean install default
-/// omits `override/` and Workshop, puts required mods in order and project
+/// Ephemeral test-play profile builder (decision D8): the mode with only the
+/// game omits `override/` and Workshop, puts required mods in order and project
 /// last, writes atomically, and supports base-profile and install-overrides
 /// modes plus `studio/test-saves/<mod-id>`. No installs.
 #[test]
@@ -2315,8 +2315,9 @@ fn studio_ephemeral_test_play_profile_modes() {
     let mut req_map = BTreeMap::new();
     req_map.insert("dep-mod".into(), req_dir.clone());
 
-    // Default CleanInstall mode: override/ and Workshop disabled!
-    assert_eq!(project.test_play, TestPlayMode::CleanInstall);
+    // CleanInstall mode: override/ and Workshop disabled!
+    assert_eq!(project.test_play, TestPlayMode::ActiveProfile);
+    project.test_play = TestPlayMode::CleanInstall;
     let clean = build_test_profile(&project, None, &req_map).expect("clean profile");
     assert!(
         !clean.uses_override(),

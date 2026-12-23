@@ -246,6 +246,8 @@ pub struct UiState {
     /// finishes so focused inspector fields commit on `lost_focus()` (finding 54).
     pub(crate) pending_select: Option<(Target, bool, bool)>,
     pub(crate) copy_asked: bool,
+    /// The profiles that the Play menu lists, and when they were read.
+    pub(crate) profiles: Option<(std::time::Instant, crate::test_play::Profiles)>,
     /// The breakpoints by script, as line numbers, and the stop of the
     /// last debugged run shown.
     pub(crate) breakpoints: BTreeMap<String, std::collections::BTreeSet<u32>>,
@@ -353,6 +355,7 @@ impl Default for UiState {
             talk_checks_round: 0,
             pending_select: None,
             copy_asked: false,
+            profiles: None,
             breakpoints: BTreeMap::new(),
             debug_at: 0,
             drawing: None,
@@ -697,6 +700,10 @@ pub(crate) fn ui_command(
                 .map(|target| (target, event.to_string()));
         }
         ["blocks"] => ui.blocks_event = None,
+        ["mods"] => {
+            let said = crate::test_play::manage_mods(&state.editor.project)?;
+            state.say(said);
+        }
         ["keys"] => ui.keys_window.open = true,
         ["keys", "off"] => ui.keys_window.open = false,
         ["adventure"] => ui.adventure_open = true,
@@ -1128,6 +1135,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 view_menu(ui, state, ui_state);
                 crate::lighting::lighting_menu(ui, state);
                 markers_menu(ui, state);
+                crate::test_play::menu(ui, state, ui_state);
                 crate::scripts_ws::scripts_menu(ui, state, ui_state);
                 crate::conversations::conversations_menu(ui, state, ui_state);
                 ui.separator();

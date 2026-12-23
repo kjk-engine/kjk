@@ -57,40 +57,44 @@ pub(super) fn fresh_bake(state: &EditorState) -> Option<PathBuf> {
     bake.is_dir().then(|| bake.clone())
 }
 
-/// Starts `kjk play` on the project's module, at its entry or at `spot`,
-/// using the project's ephemeral `--profile` and dedicated test-saves folder.
-pub(super) fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
-    let project = state.editor.project.clone();
-    let profile = crate::write_project_profile(&project)?;
-    let mut play = std::process::Command::new(&state.setup.program);
-    play.args(lighting_args(state));
-    play.arg(crate::child::profile_arg(&profile));
-    if let Some(bake) = fresh_bake(state) {
-        play.arg("--bake").arg(bake);
-    }
-    play.arg("play");
-    play.arg(format!("--stage={}", project.module));
-    play.args(["--class", "jedi"]);
-    if let Some(spot) = spot {
-        play.arg(at_arg(spot));
-    }
+/// `kjk` with the mods and the lighting of test play. The saves of a test go to
+/// a folder of their own.
+fn test_play(state: &EditorState) -> Result<std::process::Command, String> {
+    let project = &state.editor.project;
+    let profile = crate::test_play::write_play_profile(project)?;
+    let mut game = std::process::Command::new(&state.setup.program);
+    game.args(lighting_args(state));
+    game.arg(crate::child::profile_arg(&profile));
     if let Ok(saves) =
         studio_core::launch::test_saves_folder(&project.id, |var| std::env::var(var).ok())
     {
         let _ = std::fs::create_dir_all(&saves);
-        play.env("KJK_SAVES", saves);
+        game.env("KJK_SAVES", saves);
+    }
+    Ok(game)
+}
+
+/// Starts `kjk play` on the project's module, at its entry or at `spot`.
+pub(super) fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
+    let mut play = test_play(state)?;
+    if let Some(bake) = fresh_bake(state) {
+        play.arg("--bake").arg(bake);
+    }
+    let module = state.editor.project.module.clone();
+    play.arg("play");
+    play.arg(format!("--stage={module}"));
+    play.args(["--class", "jedi"]);
+    if let Some(spot) = spot {
+        play.arg(at_arg(spot));
     }
     play.spawn()
         .map_err(|error| format!("kjk play did not start: {error}"))?;
+    let at = spot.map_or_else(String::new, |spot| format!(" at {}", at_value(spot)));
     let lit = crate::play_lighting::choice(state.play_lighting).name;
-    state.say(match spot {
-        Some(spot) => format!(
-            "kjk play started on {} at {}, lighting {lit}",
-            project.module,
-            at_value(spot)
-        ),
-        None => format!("kjk play started on {}, lighting {lit}", project.module),
-    });
+    let mods = crate::test_play::shown(&state.editor.project);
+    state.say(format!(
+        "kjk play started on {module}{at}. Lighting: {lit}. Mods: {mods}."
+    ));
     Ok(())
 }
 
@@ -107,25 +111,16 @@ pub(super) fn lighting_args(state: &EditorState) -> Vec<&'static str> {
 /// view is: its mode, its bake (`--bake`), and ephemeral `--profile`.
 pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
     use kjk_game::light_mode::Mode;
-    let project = state.editor.project.clone();
-    let profile = crate::write_project_profile(&project)?;
-    let mut walk = std::process::Command::new(&state.setup.program);
-    walk.args(lighting_args(state));
-    walk.arg(crate::child::profile_arg(&profile));
+    let mut walk = test_play(state)?;
     if let (Mode::Baked, Some(bake)) = (state.light_view, &state.bake) {
         walk.arg("--bake").arg(bake);
     }
+    let module = state.editor.project.module.clone();
     walk.arg("play");
-    walk.arg(format!("--stage={}", project.module));
+    walk.arg(format!("--stage={module}"));
     walk.arg("--walk");
     if let Some(spot) = spot {
         walk.arg(at_arg(spot));
-    }
-    if let Ok(saves) =
-        studio_core::launch::test_saves_folder(&project.id, |var| std::env::var(var).ok())
-    {
-        let _ = std::fs::create_dir_all(&saves);
-        walk.env("KJK_SAVES", saves);
     }
     walk.env(
         "KJK_FITTED_LIGHTS",
@@ -141,7 +136,7 @@ pub(crate) fn walk(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Re
     }
     walk.spawn()
         .map_err(|error| format!("kjk play --walk did not start: {error}"))?;
-    state.say(format!("walk mode started on {}", project.module));
+    state.say(format!("walk mode started on {module}"));
     Ok(())
 }
 
@@ -167,7 +162,7 @@ pub(super) fn try_script(
         return Err(format!("{name} did not compile: {why}"));
     }
     let project = &state.editor.project;
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     let debug_dir = project.folder.join(".kjk-studio").join("debug");
     let plan = crate::script_edit::Plan {
         program: state.setup.program.clone(),

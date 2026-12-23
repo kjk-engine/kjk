@@ -133,7 +133,7 @@ pub(crate) fn soon<T>(what: &str, make: impl FnMut() -> Option<T>) -> T {
 }
 
 /// Tries `make` for up to `seconds` until it has something.
-fn within<T>(seconds: u64, what: &str, mut make: impl FnMut() -> Option<T>) -> T {
+pub(crate) fn within<T>(seconds: u64, what: &str, mut make: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(made) = make() {
@@ -404,12 +404,20 @@ fn only_the_players_account_opens_the_pipe() {
     }
 }
 
+/// Writes the program `path`, which runs a shell script.
+#[cfg(unix)]
+pub(crate) fn shell_program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, script).expect("writes a program");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("makes it a program");
+}
+
 /// `studio_open` starts the program that the launcher names, and answers what
 /// that Studio shows. It starts nothing for an AI that may not change mods.
 #[cfg(unix)]
 #[test]
 fn studio_open_starts_the_program_of_the_launcher() {
-    use std::os::unix::fs::PermissionsExt as _;
     let kjk = kjk("m6-pipe-open");
     let link = link_of(&kjk);
     let paths = kjk.paths();
@@ -435,9 +443,7 @@ fn studio_open_starts_the_program_of_the_launcher() {
             "#!/bin/sh\necho \"$1\" >> '{}'\n{does}\n",
             started.display()
         );
-        std::fs::write(&program, script).expect("writes a program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("makes it a program");
+        shell_program(&program, &script);
         let launcher = json!({ "path": "/nowhere", "studio": program });
         std::fs::write(paths.root.join("launcher.json"), launcher.to_string())
             .expect("writes the launcher's file");

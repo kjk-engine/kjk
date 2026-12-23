@@ -43,6 +43,7 @@ mod script_edit;
 mod script_view;
 mod scripts_ws;
 mod state;
+mod test_play;
 mod theme;
 mod thumbs;
 mod ui;
@@ -1132,7 +1133,7 @@ pub(crate) fn open_project_install(
     game: Game,
     project: &Project,
 ) -> Result<(Arc<kjk_game::installs::Install>, PathBuf), String> {
-    let profile_path = write_project_profile(project)?;
+    let profile_path = test_play::write_work_profile(project)?;
     let loaded = kjk_game::profile::LoadedProfile::from_file(&profile_path)
         .map_err(|err| format!("profile {}: {err}", profile_path.display()))?;
     let cache =
@@ -1146,40 +1147,6 @@ pub(crate) fn open_project_install(
         discovery.get(Game::JediAcademy),
     )?;
     Ok((install, profile_path))
-}
-
-/// Writes the project's ephemeral `--profile` file atomically to
-/// `<kjk>/studio/profiles/<mod-id>-test-play.toml` (section 5.13, D8).
-pub(crate) fn write_project_profile(project: &Project) -> Result<PathBuf, String> {
-    let var = |name: &str| std::env::var(name).ok();
-    let profile_path = studio_core::launch::temp_profile_path(&project.id, var)?;
-    let mut search_roots = Vec::new();
-    if let Some(kjk_dir) = store::kjk_folder(var) {
-        search_roots.push(kjk_dir.join("mods"));
-        search_roots.push(kjk_dir.join("profiles"));
-    }
-    if let Some(projects_dir) = studio_core::projects_folder(var) {
-        search_roots.push(projects_dir);
-    }
-    let required_paths =
-        studio_core::launch::find_required_mods(&project.requires_mods, &search_roots);
-    let base_profile = match &project.test_play {
-        studio_core::TestPlayMode::BaseProfile(name) => {
-            let kjk_dir = store::kjk_folder(var)
-                .ok_or_else(|| format!("Base profile {name:?} requires KJK_HOME."))?;
-            let candidate = kjk_dir.join("profiles").join(format!("{name}.toml"));
-            let text = std::fs::read_to_string(&candidate)
-                .map_err(|err| format!("Base profile {}: {err}", candidate.display()))?;
-            let parsed = vfs::profile::Profile::from_toml(&text)
-                .map_err(|err| format!("Base profile {}: {err}", candidate.display()))?;
-            Some(parsed)
-        }
-        _ => None,
-    };
-    let profile =
-        studio_core::launch::build_test_profile(project, base_profile.as_ref(), &required_paths)?;
-    studio_core::launch::write_temp_profile(&profile_path, &profile)?;
-    Ok(profile_path)
 }
 
 /// Builds an install-free synthetic proving-ground `EditSetup` when opening
@@ -1486,7 +1453,7 @@ fn load_lower_mod_layers(discovery: &vfs::Discovery, game: Game, project: &mut P
         return;
     }
     let var = |name: &str| std::env::var(name).ok();
-    let Ok(profile_path) = write_project_profile(project) else {
+    let Ok(profile_path) = test_play::write_work_profile(project) else {
         return;
     };
     let Ok(mut profile) = std::fs::read_to_string(&profile_path).and_then(|t| {

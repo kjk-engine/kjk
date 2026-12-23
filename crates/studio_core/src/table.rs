@@ -1155,6 +1155,11 @@ pub static GROUPS: &[Group] = &[
                 "Picks the lighting of test play: `options`, `classic`, `enhanced` or `baked`.",
             ),
             writes(
+                "play profile <profile>",
+                "changed the mods of test play",
+                "Picks the mods of test play: `active` for the profile that the player plays with, `game` for the game alone, or the name of another profile, such as `default-k1`.",
+            ),
+            writes(
                 "walk",
                 "started the game",
                 "Starts a walk through the level without fights.",
@@ -1217,6 +1222,7 @@ pub static GROUPS: &[Group] = &[
                 "reload",
                 "Reads the files of the project again and draws them.",
             ),
+            player("ui mods", "Opens the launcher on the mods of test play."),
         ],
     ),
     group(

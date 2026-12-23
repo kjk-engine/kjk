@@ -12,23 +12,27 @@ use serde_json::{Value, json};
 
 use crate::mod_manager_m1::{Kjk, kjk};
 use crate::mod_manager_m2::set_access;
-use crate::mod_manager_m6_pipe::{App, CLAUDE, link_of, soon};
+use crate::mod_manager_m6_pipe::{App, CLAUDE, link_of, shell_program, soon, within};
 use crate::studio_editor::studio_bin;
 
 /// A kjk Studio without a window.
-struct Studio {
+pub(crate) struct Studio {
     child: Child,
     link: PathBuf,
-    projects: PathBuf,
+    pub(crate) projects: PathBuf,
 }
 
 impl Studio {
     /// Starts Studio on the kjk folder with `args`. AI access is on.
     fn start(kjk: &Kjk, args: &[&str]) -> Studio {
+        Studio::start_as(&studio_bin(), kjk, args, &[])
+    }
+
+    fn start_as(program: &Path, kjk: &Kjk, args: &[&str], env: &[(&str, &Path)]) -> Studio {
         let paths = kjk.paths();
         let root = &paths.root;
         let log = std::fs::File::create(root.join("studio.log")).expect("makes a log");
-        let child = Command::new(studio_bin())
+        let child = Command::new(program)
             .current_dir(root)
             .args(args)
             .args(["--headless", "--size", "640x360"])
@@ -37,6 +41,8 @@ impl Studio {
             .env("KJK_SAVES", root.join("saves"))
             .env("KJK_STUDIO_PROJECTS", &paths.projects)
             .env(studio::VAR, "1")
+            .env_remove("KJK_LAUNCHER")
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)
@@ -51,7 +57,7 @@ impl Studio {
 
     /// Opens the pipe as `client`. Studio loads its level first, so this can
     /// take a while.
-    fn connect(&mut self, client: &str) -> Connection {
+    pub(crate) fn connect(&mut self, client: &str) -> Connection {
         let end = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(connection) = Connection::open(&self.link, client) {
@@ -72,8 +78,8 @@ impl Studio {
     }
 
     /// Waits until Studio ends by itself.
-    fn ends(&mut self) {
-        let ended = soon("end of Studio", || {
+    pub(crate) fn ends(&mut self) {
+        let ended = within(120, "end of Studio", || {
             self.child.try_wait().expect("asks for Studio")
         });
         assert!(ended.success(), "{ended:?}");
@@ -87,7 +93,62 @@ impl Drop for Studio {
     }
 }
 
-fn call(connection: &mut Connection, tool: &str, args: Value) -> Value {
+/// Studio beside a stand-in for `kjk`. The stand-in writes down how it was
+/// started and where it would put a save, and it answers `mod check` and `mod issues` with the files
+/// `check.json` and `issues.json` beside it.
+#[cfg(unix)]
+pub(crate) struct Program {
+    studio: PathBuf,
+    pub(crate) kjk: PathBuf,
+}
+
+#[cfg(unix)]
+impl Program {
+    pub(crate) fn new(kjk: &Kjk) -> Program {
+        let folder = kjk.temp.0.join("program");
+        std::fs::create_dir_all(&folder).expect("makes a folder");
+        let studio = folder.join("kjk-studio");
+        let real = studio_bin();
+        for name in ["kjk-studio", "libsteam_api.dylib", "libsteam_api.so"] {
+            let file = real.with_file_name(name);
+            if file.is_file() {
+                std::fs::hard_link(&file, folder.join(name))
+                    .or_else(|_| std::fs::copy(&file, folder.join(name)).map(drop))
+                    .expect("puts Studio beside the stand-in");
+            }
+        }
+        let program = folder.join("kjk");
+        let script = format!(
+            "#!/bin/sh\ncd '{}'\necho \"$KJK_SAVES\" > saves\necho \"$*\" >> runs\n[ \"$1\" = mod ] && cat \"$2.json\"\n",
+            folder.display()
+        );
+        shell_program(&program, &script);
+        Program {
+            studio,
+            kjk: program,
+        }
+    }
+
+    pub(crate) fn start(&self, kjk: &Kjk, args: &[&str], env: &[(&str, &Path)]) -> Studio {
+        Studio::start_as(&self.studio, kjk, args, env)
+    }
+
+    /// The answer of `kjk mod <name>` from now on.
+    pub(crate) fn answers(&self, name: &str, answer: &str) {
+        let file = self.kjk.with_file_name(format!("{name}.json"));
+        std::fs::write(file, answer).expect("writes an answer");
+    }
+
+    /// The starts of the stand-in with the word `with`, the oldest first.
+    pub(crate) fn runs(&self, with: &str) -> Vec<String> {
+        let runs = std::fs::read_to_string(self.kjk.with_file_name("runs"));
+        let runs = runs.unwrap_or_else(|_| String::new());
+        let wanted = |line: &&str| line.split(' ').any(|word| word == with);
+        runs.lines().filter(wanted).map(String::from).collect()
+    }
+}
+
+pub(crate) fn call(connection: &mut Connection, tool: &str, args: Value) -> Value {
     let call = json!({ "name": tool, "arguments": args });
     let answer = connection.ask("tools/call", call, &mut |_| {});
     answer.expect("an answer")["structuredContent"].clone()

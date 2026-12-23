@@ -565,7 +565,7 @@ pub(crate) fn try_conversation(
     }
     command(state, &["save"], cameras)?;
     let project = &state.editor.project;
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     let plan = crate::script_edit::Plan {
         program: state.setup.program.clone(),
         profile,

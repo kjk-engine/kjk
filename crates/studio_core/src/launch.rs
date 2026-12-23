@@ -39,17 +39,47 @@ pub fn temp_profile_path(
     Ok(studio.join("profiles").join(format!("{id}-test-play.toml")))
 }
 
+/// Default path for the profile that shows project `mod_id` in Studio's window:
+/// `<kjk>/studio/profiles/<mod-id>-studio.toml`. Bakes, audits and tests of a
+/// script use it too.
+pub fn work_profile_path(
+    mod_id: &str,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    let play = temp_profile_path(mod_id, var)?;
+    Ok(play.with_file_name(format!("{}-studio.toml", validate_mod_id(mod_id)?)))
+}
+
+/// Reads the profile in `file` for a temporary profile in another folder. A
+/// profile names its mods from its own folder, so their paths become whole.
+pub fn read_base_profile(file: &Path) -> Result<Profile, String> {
+    let named = |why: String| format!("{}: {why}", file.display());
+    let text = std::fs::read_to_string(file).map_err(|why| named(why.to_string()))?;
+    let mut profile = Profile::from_toml(&text).map_err(named)?;
+    let folder = file.parent().unwrap_or(Path::new("."));
+    let paths = (profile.layers.iter_mut())
+        .filter_map(|layer| layer.path.as_mut())
+        .chain(&mut profile.rules_override);
+    for path in paths {
+        *path = folder.join(&*path);
+    }
+    Ok(profile)
+}
+
 /// Builds an ephemeral [`Profile`] for running `project` according to its
-/// [`TestPlayMode`] (plan section 5.13, decision D8):
+/// [`TestPlayMode`] (plan section 5.13, decision D8, and section 11.3 of the
+/// mod manager's plan):
 ///
-/// 1. `CleanInstall` (default): `Install` enabled, `Override` and
-///    `Workshop` explicitly disabled, `project.requires_mods` mounted in
-///    order, and `project.folder` mounted last.
-/// 2. `BaseProfile(name)`: starts from `base_profile` (required) with its
-///    Game setup, appends any missing required mods, and appends
-///    `project.folder` last.
-/// 3. `WithInstallOverrides`: `Install`, `Override`, and `Workshop` all
-///    enabled, followed by required mods and `project.folder` last.
+/// 1. `ActiveProfile` (default) and `BaseProfile(name)`: the layers and the
+///    Game setup of `base_profile` (required).
+/// 2. `CleanInstall`: `Install` enabled, `Override` and `Workshop` disabled.
+/// 3. `WithInstallOverrides`: `Install`, `Override`, and `Workshop` enabled.
+///
+/// The project is in the profile once, from its own folder, so every save in
+/// Studio is picked up without packing. When `base_profile` has the project
+/// already, it keeps its place in the load order. Otherwise it loads last. The
+/// mods that the project needs are turned on, and the missing ones load before
+/// it.
 pub fn build_test_profile(
     project: &Project,
     base_profile: Option<&Profile>,
@@ -57,40 +87,11 @@ pub fn build_test_profile(
 ) -> Result<Profile, String> {
     let game = Game::from_key(&project.game)
         .ok_or_else(|| format!("unknown game key {:?}", project.game))?;
-    let mut layers = Vec::new();
-    let mut rules_override = None;
-    let mut foundation = Default::default();
-
-    match &project.test_play {
-        TestPlayMode::CleanInstall => {
-            layers.push(ProfileLayer {
-                name: "install".to_string(),
-                kind: LayerKind::Install,
-                path: None,
-                namespace: None,
-                enabled: true,
-                hidden_files: Vec::new(),
-            });
-            layers.push(ProfileLayer {
-                name: "override".to_string(),
-                kind: LayerKind::Override,
-                path: None,
-                namespace: None,
-                enabled: false,
-                hidden_files: Vec::new(),
-            });
-            layers.push(ProfileLayer {
-                name: "workshop".to_string(),
-                kind: LayerKind::Workshop,
-                path: None,
-                namespace: None,
-                enabled: false,
-                hidden_files: Vec::new(),
-            });
-        }
-        TestPlayMode::BaseProfile(name) => {
+    let name = format!("studio-test-{}", project.id);
+    let mut profile = match &project.test_play {
+        TestPlayMode::ActiveProfile | TestPlayMode::BaseProfile(_) => {
             let base = base_profile
-                .ok_or_else(|| format!("Base profile {name:?} was not provided for test play."))?;
+                .ok_or("The profile of test play is missing. Choose one in Studio's Play menu.")?;
             if base.game != game {
                 return Err(format!(
                     "Base profile {:?} targets {}, not {}.",
@@ -99,49 +100,44 @@ pub fn build_test_profile(
                     game.key()
                 ));
             }
-            layers.extend(
-                base.layers
-                    .iter()
-                    .filter(|layer| !layer_matches_mod_id(layer, &project.id))
-                    .cloned(),
-            );
-            rules_override = base.rules_override.clone();
-            foundation = base.foundation.clone();
+            Profile {
+                name,
+                manager: Default::default(),
+                ..base.clone()
+            }
         }
-        TestPlayMode::WithInstallOverrides => {
-            layers.push(ProfileLayer {
-                name: "install".to_string(),
-                kind: LayerKind::Install,
-                path: None,
-                namespace: None,
-                enabled: true,
-                hidden_files: Vec::new(),
-            });
-            layers.push(ProfileLayer {
-                name: "override".to_string(),
-                kind: LayerKind::Override,
-                path: None,
-                namespace: None,
-                enabled: true,
-                hidden_files: Vec::new(),
-            });
-            layers.push(ProfileLayer {
-                name: "workshop".to_string(),
-                kind: LayerKind::Workshop,
-                path: None,
-                namespace: None,
-                enabled: true,
-                hidden_files: Vec::new(),
-            });
+        TestPlayMode::CleanInstall => {
+            let mut stock = Profile::stock(&name, game);
+            for layer in &mut stock.layers {
+                layer.enabled = layer.kind == LayerKind::Install;
+            }
+            stock
+        }
+        TestPlayMode::WithInstallOverrides => Profile::stock(&name, game),
+    };
+
+    // The project's own layers go, and the last one says where it loads and
+    // which of its files the player hid.
+    let mut own = mod_layer(&project.id, &project.folder);
+    let mut place = None;
+    let mut layers = Vec::new();
+    for layer in std::mem::take(&mut profile.layers) {
+        if layer_matches_mod_id(&layer, &project.id) {
+            own.hidden_files = layer.hidden_files;
+            place = Some(layers.len());
+        } else {
+            layers.push(layer);
         }
     }
 
+    let mut added = Vec::new();
     for req_id in &project.requires_mods {
         let lower = req_id.to_ascii_lowercase();
-        let already_in_base = layers
-            .iter()
-            .any(|l| l.enabled && layer_matches_mod_id(l, &lower));
-        if already_in_base {
+        let there = layers
+            .iter_mut()
+            .rfind(|layer| layer_matches_mod_id(layer, &lower));
+        if let Some(layer) = there {
+            layer.enabled = true;
             continue;
         }
         let path = required_mod_paths
@@ -150,41 +146,29 @@ pub fn build_test_profile(
             .ok_or_else(|| {
                 format!("Required mod {req_id:?} was not found in the mods or profile folders.")
             })?;
-        let kind = if path.is_file() {
+        added.push(mod_layer(&lower, path));
+    }
+    added.push(own);
+    let place = place.unwrap_or(layers.len());
+    layers.splice(place..place, added);
+    profile.layers = layers;
+    Ok(profile)
+}
+
+/// A layer with the mod in `path`, which is a folder or a packed mod.
+fn mod_layer(name: &str, path: &Path) -> ProfileLayer {
+    ProfileLayer {
+        name: name.to_string(),
+        kind: if path.is_file() {
             LayerKind::KjkMod
         } else {
             LayerKind::ModFolder
-        };
-        layers.push(ProfileLayer {
-            name: lower,
-            kind,
-            path: Some(path.clone()),
-            namespace: None,
-            enabled: true,
-            hidden_files: Vec::new(),
-        });
-    }
-
-    // Mount the Studio project folder itself LAST so every save in Studio is
-    // picked up directly without packing.
-    layers.push(ProfileLayer {
-        name: project.id.clone(),
-        kind: LayerKind::ModFolder,
-        path: Some(project.folder.clone()),
+        },
+        path: Some(path.to_path_buf()),
         namespace: None,
         enabled: true,
         hidden_files: Vec::new(),
-    });
-
-    Ok(Profile {
-        schema_version: Profile::SCHEMA_VERSION,
-        name: format!("studio-test-{}", project.id),
-        game,
-        layers,
-        rules_override,
-        foundation,
-        manager: Default::default(),
-    })
+    }
 }
 
 /// Atomically writes `profile` to `path` and verifies it parses back cleanly.

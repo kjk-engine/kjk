@@ -5,7 +5,7 @@
 //! list changed. [`super::ALWAYS`] names the tools that stay in the list.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -313,22 +313,7 @@ fn program(paths: &Paths) -> Result<PathBuf> {
 /// Starts Studio on its own, so that it stays open when the AI app ends.
 fn start(program: &Path, folder: &Path) -> Result<std::process::Child> {
     let mut studio = Command::new(program);
-    (studio.arg(folder))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        studio.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        studio.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
+    super::on_its_own(studio.arg(folder));
     studio
         .spawn()
         .map_err(|why| Error::io(program.display(), why))

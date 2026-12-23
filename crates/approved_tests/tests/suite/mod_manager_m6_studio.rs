@@ -36,7 +36,7 @@ impl Stock for EmptyLevels {
     }
 }
 
-fn open(folder: &Path) -> Result<Project, String> {
+pub(crate) fn open(folder: &Path) -> Result<Project, String> {
     Project::open_with(folder, None, &EmptyLevels)
 }
 

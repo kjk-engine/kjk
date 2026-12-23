@@ -60,20 +60,38 @@ pub const MOD_MANIFEST_FILE: &str = "mod.toml";
 /// Relative path to the quests record patch file.
 pub const QUESTS_REC_REL: &str = "records/quests.rec.toml";
 
-/// How Studio constructs the temporary `--profile` for test play, bake,
-/// audit and trials (plan section 5.13, decision D8).
+/// The mods that Studio starts the game with beside the project (plan section
+/// 5.13, decision D8, and section 11.3 of the mod manager's plan).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TestPlayMode {
-    /// Clean install: install `override/` and Workshop off, required mods
-    /// plus the project folder last. This is the default (D8).
+    /// The mods of the profile that the player plays the project's game with.
     #[default]
+    ActiveProfile,
+    /// Only the game: install `override/` and Workshop off, required mods
+    /// plus the project folder last.
     CleanInstall,
-    /// On top of a named base profile (e.g. K1CP or TSLRCM), with the
-    /// project folder added last.
+    /// The mods of the profile with this file name in `<kjk>/profiles/`.
     BaseProfile(String),
     /// With the install's `override/` and Workshop enabled, plus required
     /// mods and the project folder last.
     WithInstallOverrides,
+}
+
+/// The keys of `.kjk-studio/project.toml` that say the [`TestPlayMode`].
+const TEST_PLAY_KEYS: [&str; 2] = ["test_play", "base_profile"];
+
+impl TestPlayMode {
+    /// The mode as keys and values of `.kjk-studio/project.toml`. The default
+    /// needs none.
+    fn fields(&self) -> Vec<(&'static str, &str)> {
+        let [mode, profile] = TEST_PLAY_KEYS;
+        match self {
+            TestPlayMode::ActiveProfile => Vec::new(),
+            TestPlayMode::CleanInstall => vec![(mode, "clean")],
+            TestPlayMode::BaseProfile(name) => vec![(mode, "base_profile"), (profile, name)],
+            TestPlayMode::WithInstallOverrides => vec![(mode, "with_install_overrides")],
+        }
+    }
 }
 
 /// A problem that blocks saving the project, with a plain message.
@@ -207,7 +225,8 @@ pub struct Project {
     pub home: (String, String),
     /// Other edited levels of this project, keyed by lowercase module name.
     pub parked: BTreeMap<String, Level>,
-    /// Test-play profile mode (D8, section 5.13).
+    /// The mods that test play has beside the project. [`Self::set_test_play`]
+    /// changes and keeps it.
     pub test_play: TestPlayMode,
     /// The game's own GIT of each area that the mod has no copy of, by
     /// lowercase area resref. A save writes `override/<area>.git` only when
@@ -272,7 +291,7 @@ impl Project {
             conversations: BTreeMap::new(),
             home: (module, area),
             parked: BTreeMap::new(),
-            test_play: TestPlayMode::CleanInstall,
+            test_play: TestPlayMode::default(),
             stock: BTreeMap::new(),
             notes: Vec::new(),
             known: Known::default(),
@@ -919,17 +938,8 @@ impl Project {
             "active_module = {}\n",
             crate::quoted(&self.module)
         ));
-        match &self.test_play {
-            TestPlayMode::CleanInstall => {
-                out.push_str("test_play = \"clean\"\n");
-            }
-            TestPlayMode::BaseProfile(name) => {
-                out.push_str("test_play = \"base_profile\"\n");
-                out.push_str(&format!("base_profile = {}\n", crate::quoted(name)));
-            }
-            TestPlayMode::WithInstallOverrides => {
-                out.push_str("test_play = \"with_install_overrides\"\n");
-            }
+        for (key, value) in self.test_play.fields() {
+            out.push_str(&format!("{key} = {}\n", crate::quoted(value)));
         }
         for (module, area) in self.level_list() {
             out.push_str(&format!(
@@ -946,6 +956,29 @@ impl Project {
             ));
         }
         out
+    }
+
+    /// Chooses the mods that test play has beside the project. A project with a
+    /// `.kjk-studio/project.toml` keeps the choice there at once. A mod that
+    /// Studio never saved keeps it from the first save on.
+    pub fn set_test_play(&mut self, mode: TestPlayMode) -> Result<(), String> {
+        let path = self.folder.join(STUDIO_DIR).join(STUDIO_PROJECT_FILE);
+        if path.is_file() {
+            let named = |why: String| format!("{}: {why}", path.display());
+            let text = self.known.read_text(&path)?;
+            let mut doc: toml_edit::DocumentMut =
+                text.parse().map_err(|why| named(format!("{why}")))?;
+            for key in TEST_PLAY_KEYS {
+                doc.remove(key);
+            }
+            for (key, value) in mode.fields() {
+                doc[key] = toml_edit::value(value);
+            }
+            write_atomic(&path, doc.to_string().as_bytes())?;
+            self.known.read(&path)?;
+        }
+        self.test_play = mode;
+        Ok(())
     }
 
     /// Renders `.kjk-studio/bake-levels.toml`.
@@ -1825,7 +1858,8 @@ fn parse_studio_project(text: &str) -> Result<StudioMeta, String> {
         .and_then(toml_edit::Item::as_str)
         .map(str::to_ascii_lowercase);
     let test_play = match doc.get("test_play").and_then(toml_edit::Item::as_str) {
-        None | Some("clean") => TestPlayMode::CleanInstall,
+        None => TestPlayMode::ActiveProfile,
+        Some("clean") => TestPlayMode::CleanInstall,
         Some("base_profile") => {
             let profile = doc
                 .get("base_profile")

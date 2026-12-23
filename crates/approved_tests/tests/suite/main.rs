@@ -39,6 +39,8 @@ mod mod_manager_m6_agent;
 mod mod_manager_m6_commands;
 mod mod_manager_m6_pipe;
 #[cfg(feature = "rig")]
+mod mod_manager_m6_play;
+#[cfg(feature = "rig")]
 mod mod_manager_m6_small;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_studio;

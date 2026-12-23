@@ -1971,6 +1971,10 @@ pub(super) fn command_words(
             let choice = crate::play_lighting::choice(state.play_lighting);
             state.say(format!("play lighting: {}. {}", choice.name, choice.hint));
         }
+        ["play", "profile", name] => {
+            let said = crate::test_play::choose(&mut state.editor.project, name)?;
+            state.say(said);
+        }
         // The audit takes a while, so it runs on a thread of its own and
         // `redraw` shows its result when it ends.
         ["audit"] => {
@@ -1979,7 +1983,7 @@ pub(super) fn command_words(
             }
             command(state, &["save"], cameras)?;
             let project = &state.editor.project;
-            let profile = crate::write_project_profile(project)?;
+            let profile = crate::test_play::write_work_profile(project)?;
             let mut audit = std::process::Command::new(&state.setup.program);
             audit.arg(crate::child::profile_arg(&profile));
             audit.args(["collision", "audit", "--", &project.game, &project.module]);
@@ -2121,7 +2125,7 @@ pub(super) fn start_bake(
             entry.sun_args = studio_core::levels::project_sun_args(&sun, middle);
         }
     }
-    let profile = crate::write_project_profile(project)?;
+    let profile = crate::test_play::write_work_profile(project)?;
     Ok(crate::bake::BakeJob::start(crate::bake::Plan {
         program: state.setup.program.clone(),
         profile,

@@ -15,6 +15,7 @@ pub mod server;
 pub use relay::find_mod;
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -58,6 +59,28 @@ pub fn link_folder(studio: &Path, instance: Option<&str>) -> PathBuf {
 pub(crate) fn link_folder_of(paths: &Paths) -> PathBuf {
     let value = std::env::var(VAR).ok();
     link_folder(&paths.root.join("studio"), instance(value.as_deref()))
+}
+
+/// Makes `program` a program on its own, which reads and writes nothing here
+/// and stays open when this program ends.
+pub fn on_its_own(program: &mut Command) -> &mut Command {
+    program
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        program.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        program.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    program
 }
 
 /// The names of the tools that are always in the list, so that an AI app that

@@ -104,6 +104,9 @@ pub fn refusal(words: &[&str]) -> Option<&'static str> {
         ["ui", "link", "on"] => Some(
             "An AI cannot turn on AI access. Turn it on at the top right of kjk Studio's window.",
         ),
+        ["ui", "mods"] => Some(
+            "An AI cannot open the launcher. The tools of kjk mod mcp change the player's mods.",
+        ),
         ["recover"] | ["recover", "discard"] => Some(NO_RECOVERY),
         ["keys", "set" | "clear" | "reset", ..] => Some(
             "An AI cannot change the keyboard shortcuts. Change them in the Keyboard shortcuts \
