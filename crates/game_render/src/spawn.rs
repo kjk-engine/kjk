@@ -8058,6 +8058,9 @@ pub fn verify_pruning_invariants() -> Result<String, String> {
     {
         return Err("stripped texture upload fallback produced invalid mip count".into());
     }
+    // This fallback was wanted. The probes after this one refuse to start with
+    // any counted.
+    kjk_game::scene::reset_upload_fallback_count();
 
     let mut studio_scene = LoadedScene::default();
     studio_scene
