@@ -74,6 +74,12 @@ full_deg = 60.0                      # and where it is whole
 colour = [0.86, 0.80, 0.68]
 strength = 0.5
 height_deg = 5.0                     # how high the pull reaches
+
+[stars]
+brightness = 0.0                     # the light of the brightest star; 0 draws none
+amount = 0.2                         # how many stars, from 0 to 1
+band = 0.0                           # the light of the galaxy's band
+from_deg = 12.0                      # how far over the horizon the air dims them
 ```
 
 `gas`, `dust` and `ozone` are 1 for the air of the Earth. `[zenith]` is pulled after `[top]` and `[horizon]`, and it darkens the clear sky only. The light that the air scatters around the suns stays. Every key has a default, so a file may set only a few.

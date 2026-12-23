@@ -130,6 +130,30 @@ pub struct Pull {
     pub strength: f64,
 }
 
+/// The stars of a calculated sky.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stars {
+    /// The linear light of the brightest star. 0 draws none.
+    pub brightness: f64,
+    /// The share of the sky's places that hold a star, from 0 to 1.
+    pub amount: f64,
+    /// The linear light of the band of the galaxy at its brightest.
+    pub band: f64,
+    /// How far over the horizon the air hides them, in degrees.
+    pub from_deg: f64,
+}
+
+impl Default for Stars {
+    fn default() -> Stars {
+        Stars {
+            brightness: 0.0,
+            amount: 0.2,
+            band: 0.0,
+            from_deg: 12.0,
+        }
+    }
+}
+
 /// A sky file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
@@ -163,6 +187,7 @@ pub struct Sky {
     /// The sky just over the horizon, and how high its pull reaches.
     pub horizon: Pull,
     pub horizon_height_deg: f64,
+    pub stars: Stars,
     /// The ships that fly over the area.
     pub traffic: traffic::Traffic,
 }
@@ -185,6 +210,7 @@ impl Default for Sky {
             zenith_full_deg: 60.0,
             horizon: Pull::default(),
             horizon_height_deg: 6.0,
+            stars: Stars::default(),
             traffic: traffic::Traffic::default(),
         }
     }
@@ -214,6 +240,7 @@ impl Sky {
             "top",
             "zenith",
             "horizon",
+            "stars",
             "ship",
             "lane",
         ];
@@ -301,6 +328,14 @@ impl Sky {
             horizon.number("strength", &mut sky.horizon.strength, 0.0..=1.0)?;
             horizon.number("height_deg", &mut sky.horizon_height_deg, 0.1..=90.0)?;
             horizon.done()?;
+        }
+        if let Some(stars) = Keys::of(table, "stars")? {
+            let own = &mut sky.stars;
+            stars.number("brightness", &mut own.brightness, 0.0..=20.0)?;
+            stars.number("amount", &mut own.amount, 0.0..=1.0)?;
+            stars.number("band", &mut own.band, 0.0..=5.0)?;
+            stars.number("from_deg", &mut own.from_deg, 0.1..=90.0)?;
+            stars.done()?;
         }
         Ok(sky)
     }

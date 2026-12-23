@@ -699,6 +699,58 @@ fn look(ui: &mut egui::Ui, changes: &mut Vec<Change>, sky: &Sky) {
             colour(ui, changes, ("air.dust_colour", "Dust color", "The share of each color the dust scatters, up to 1. It absorbs the rest."), air.dust_colour);
         });
     });
+    let stars = &sky.stars;
+    egui::CollapsingHeader::new("Stars").show(ui, |ui| {
+        grid(ui, "sky stars", |ui| {
+            for (place, label, value, range, log, hint) in [
+                (
+                    "stars.brightness",
+                    "Brightness",
+                    stars.brightness,
+                    0.0..=5.0,
+                    true,
+                    "The light of the brightest star. 0 draws none.",
+                ),
+                (
+                    "stars.amount",
+                    "Amount",
+                    stars.amount,
+                    0.0..=1.0,
+                    false,
+                    "How many stars there are.",
+                ),
+                (
+                    "stars.band",
+                    "Galaxy",
+                    stars.band,
+                    0.0..=1.0,
+                    true,
+                    "The light of the galaxy's band across the sky.",
+                ),
+                (
+                    "stars.from_deg",
+                    "Hidden below",
+                    stars.from_deg,
+                    0.1..=60.0,
+                    false,
+                    "How far over the horizon the air dims the stars, in degrees.",
+                ),
+            ] {
+                slider(
+                    ui,
+                    changes,
+                    value,
+                    Slider {
+                        place,
+                        label,
+                        hint,
+                        range,
+                        log,
+                    },
+                );
+            }
+        });
+    });
     egui::CollapsingHeader::new("Mood")
         .default_open(true)
         .show(ui, |ui| {
