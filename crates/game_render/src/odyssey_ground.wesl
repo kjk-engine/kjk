@@ -10,7 +10,8 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share, print_look
+    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share, print_look,
+    ground_crumbs, ground_dusty, ground_line, ground_line_band, ground_lines_on, ground_split
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
 @if(GROUND_LAYERS) import kjk::ground_stamps::{stamp_piece_top, stamps_at_time, stamps_on};
@@ -222,6 +223,39 @@ fn ground_surface_at(
     out.roughness *= scale;
     out.occlusion *= scale;
     mud_height *= scale;
+    // The long cracks of the area's line map lead the colour: a broken crust
+    // lies beside them, whose plates lift.
+    if ground_lines_on() {
+        let line = ground_line(game);
+        let foot = max(length(across), length(along));
+        let dusty = ground_dusty(w);
+        let band = ground_line_band(game, line);
+        let middle = smoothstep(ground.lines[4].w, ground.lines[4].w + 1.6, line.away);
+        out.colour *= mix(vec3<f32>(1.0), ground.lines[3].xyz, band);
+        out.colour *= mix(vec3<f32>(1.0), ground.lines[4].xyz, middle);
+        out.normal *= 1.0 + 0.5 * (ground.lines[5].x - 1.0) * band * (1.0 - 0.6 * dusty);
+        if line.away < 2.0 * ground.lines[1].x + 0.05 + foot {
+            let split = ground_split(game, line, foot, dusty);
+            let wall = split.x * (1.0 - smoothstep(0.0, 0.009, -split.z)) * (1.0 - split.y);
+            // The floor's crumbs are the clay's own picture, at a third of
+            // its size.
+            let t = ground.tiles.x * 3.1;
+            let scan = textureSampleGrad(ground_surfaces, ground_surface_sampler, game.yx * t, 0, across.yx * t, along.yx * t).rgb;
+            let grit = clamp(dot(scan, LUMA) / max(dot(ground_bed, LUMA), 0.01), 0.35, 1.5);
+            let crumb = smoothstep(0.5, 0.75, ground_crumbs(game * 0.5));
+            let deepest = smoothstep(0.35, 1.0, -split.z / max(0.5 * ground.lines[1].x * line.share, 0.004));
+            let open = mix(ground.lines[2].xyz * (1.35 - 0.6 * deepest), ground_bed * 0.7, 0.65 * crumb) * grit;
+            // Where dust fills the crack, the plates' own surface shows through
+            // it, sunken and dusty, round the narrow gap that is left.
+            let full = smoothstep(0.4, 1.0, split.y);
+            let hollow = exp(-max(split.z, 0.0) / 0.03) * full * min(line.share, 1.0);
+            out.colour = mix(out.colour, ground_bed * mix(0.9, 1.0, grit), 0.45 * hollow) * (1.0 - 0.14 * hollow);
+            let clear = split.x * (1.0 - 0.45 * full);
+            out.colour = mix(out.colour, open * (1.0 - 0.3 * wall), clear);
+            out.normal = mix(out.normal, line.toward * (0.75 * wall), clear);
+            out.occlusion *= 1.0 - 0.3 * clear;
+        }
+    }
     // A second scale of the scan breaks up the broad clods close to the
     // eye. Filter it by the footprint before the rain and the stamps
     // smooth out puddles and pressed soil.
