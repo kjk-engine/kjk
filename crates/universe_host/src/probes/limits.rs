@@ -31,34 +31,44 @@ fn acts_in_a_break(probes: &mut Probes) {
     let mut rig = Rig::new(two_and_one(2, [8, 8, 0], AddedInterest::default()), |_| {});
     rig.gather(2);
     rig.wait_live(1, B);
-    rig.guests[0].client.send(&Message::Action(Action::Break));
-    let holds = |rig: &Rig| rig.guests.iter().all(|guest| guest.client.held.is_some());
-    rig.wait_for("everybody holds", holds);
-    let before = rig.host.tick();
-    let (mut sent, mut most) = (0, 0);
-    for _ in 0..40 {
-        // The world takes a tick for the last one, and the others wait.
-        for _ in 0..20 {
-            rig.guests[1].client.act(Action::Holster);
+    // In the second break the world takes a tick for one action of every
+    // round. Then the others wait at the host, and not at the server.
+    let breaks = [false, true].map(|passes| {
+        rig.guests[0].client.send(&Message::Action(Action::Break));
+        rig.wait_for("everybody holds", |rig| {
+            rig.guests.iter().all(|guest| guest.client.held.is_some())
+        });
+        let before = rig.host.tick();
+        let mut most = [0; 2];
+        for _ in 0..40 {
+            for _ in 0..20 {
+                rig.guests[1].client.act(Action::Holster);
+            }
+            if passes {
+                rig.guests[1].client.act(Action::SwitchWeapons);
+            }
+            rig.run(0.2);
+            let waiting = [rig.server.waiting().len(), rig.host.waiting()];
+            most = [0, 1].map(|at| most[at].max(waiting[at]));
         }
-        rig.guests[1].client.act(Action::SwitchWeapons);
-        sent += 20;
-        rig.run(0.2);
-        most = most.max(rig.host.waiting());
-    }
-    let ticks = rig.host.tick() - before;
-    rig.guests[0].client.send(&Message::Action(Action::Resume));
-    rig.wait_for("everybody goes on", |rig| {
-        rig.guests.iter().all(|guest| guest.client.held.is_none())
+        let ticks = rig.host.tick() - before;
+        rig.guests[1].client.send(&Message::Action(Action::Resume));
+        rig.wait_for("everybody goes on", |rig| {
+            rig.guests.iter().all(|guest| guest.client.held.is_none())
+        });
+        rig.run(1.0);
+        (ticks, most, rig.server.waiting().len() + rig.host.waiting())
     });
-    rig.run(1.0);
-    let left = rig.host.waiting();
+    let [(stood, [server, _], _), (went, [_, host], _)] = breaks;
     rig.end(
         probes,
         "a client that acts during a break",
-        "the host keeps at most 320 of its actions until the break ends, and then everybody goes on",
-        ticks >= 40 && most == MAX_WAITING_ACTIONS && left == 0,
-        &format!("{sent} actions sent and {ticks} ticks taken in the break; at most {most} waited"),
+        "the host keeps at most 320 of its actions until this client ends the break, and then everybody goes on",
+        stood == 0
+            && went >= 40
+            && [server, host] == [MAX_WAITING_ACTIONS; 2]
+            && breaks.iter().all(|(.., left)| *left == 0),
+        &format!("800 actions in each of two breaks; ticks taken in the break, the most that waited at the server and at the host, and what was left afterwards: {breaks:?}"),
     );
 }
 

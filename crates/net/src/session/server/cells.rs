@@ -57,8 +57,8 @@ use super::cells_job::{
     CellNow, CellsDone, CellsJob, Goal, SentView, Target, TargetCell, TargetDone,
 };
 use super::{
-    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, MAX_WAITING_ACTIONS, Phase, Server,
-    ServerEvent, Slot, applied_at, attach_clock_report, lookup_view_for_base, send_control,
+    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot, applied_at,
+    attach_clock_report, has_room, lookup_view_for_base, send_control,
 };
 use crate::codec::{CELL_RING, CellState, Confirmed, ServerRing};
 use crate::link::Link;
@@ -1021,7 +1021,7 @@ impl Server {
         let Some(seat) = self.connection(from).map(|conn| conn.seat) else {
             return;
         };
-        let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
+        let room = has_room(&self.actions, seat, &asked.action) && !installing;
         let now = (self.cells.as_deref()).and_then(|host| host.now.get(&asked.cell));
         let newest = now.map(|now| now.snapshot.clone());
         let Some(conn) = self.connection_mut(from) else {
@@ -1034,7 +1034,6 @@ impl Server {
                 epoch: stay.epoch,
                 loaded: stay.loaded,
             });
-        let room = waiting < MAX_WAITING_ACTIONS && !installing;
         match asked.admit(stay, newest.as_deref(), room) {
             Ok(action) => self.actions.push((seat, action)),
             Err(_) => conn.stats.actions_dropped += 1,

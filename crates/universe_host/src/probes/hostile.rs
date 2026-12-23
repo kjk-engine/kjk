@@ -66,7 +66,8 @@ const LIMITS: [(&str, usize); 10] = [
     ("crossings", MAX_LISTED),
     // One send, and a break with its end.
     ("datagrams of a player", MAX_CELLS * MAX_FRAGMENTS + 2),
-    ("actions of a player", MAX_WAITING_ACTIONS),
+    // With one `Resume`, which always has room.
+    ("actions of a player", MAX_WAITING_ACTIONS + 1),
     ("actions in a break", 3 * MAX_WAITING_ACTIONS),
     ("snapshots in the classic form", SERVER_RING),
 ];
