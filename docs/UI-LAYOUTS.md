@@ -222,7 +222,11 @@ how it reads. A new field is an entry there, a field of
   `optsound_p` is read in its place. The fields in the file are applied
   to the copy. `kjk gui layout-text GAME LAYOUT` writes a KOTOR layout
   out as the text of a layout file, to see what a part holds. It leaves
-  the game's words out and keeps the numbers of the talk table lines.
+  the game's words out and keeps the numbers of the talk table lines. A
+  player's kjk does not have this command. There, `kjk show tsl
+  equip_p.gui` prints the layout `equip` with the tag, the place, the
+  colours and the pictures of each control. The file of a KOTOR 2 layout
+  has the name of the layout with `_p` behind it.
 - `parent = "TAG"` puts a new control inside another, so it is drawn
   with it. Without it a new control is on the layout's root.
 - `left`, `top`, `width` and `height` are in layout pixels, counted from

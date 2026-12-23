@@ -618,6 +618,17 @@ files in its mod folder or packed `.kjkmod` archive:
 
 ## Client-only UI and view mods
 
+The file `ui/tokens.json` of a mod changes the colours of the menus.
+`color.k1` has the colours of KOTOR's menus. KOTOR 2 has three groups:
+`color.tsl-layout` for the game's own menus, `color.tsl` for the parts that
+kjk adds, and `color.tsl-engine` for conversations and the list of feats and
+Force powers. Each group has `base`, `hilight` and `disabled`, and `color.k1`
+and `color.tsl` also have `panel`. The colours change words, borders, icons
+and backgrounds. They do not change pictures with colours of their own, such
+as the scroll bars and the empty places on the equipment screen. A `.png` file
+with the picture's name in the mod's folder `textures` replaces one. The mod
+that `kjk mod new --template ui` makes names these pictures in its README.
+
 A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
 (`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
 `mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace

@@ -272,25 +272,39 @@ fn for_players(text: &str) -> String {
         }
     }
     let out = out.replace("docs/RULEBOOK.md", "kjk mod guide rules");
-    in_the_source(out.trim_end())
+    with_notes(out.trim_end())
 }
 
-/// The folders of kjk's source code that the documents name.
-const FOLDERS: [&str; 5] = ["`docs/", "`crates/", "`samples/", "`skills/", "`data/"];
+const SOURCE: &str = " in kjk's source code";
 
-/// `text` with a note after each path of kjk's source code, which a player
-/// does not have.
-fn in_the_source(text: &str) -> String {
+/// How the documents name a thing that a player does not have, and the note
+/// that a guide has after such a name.
+const NOT_FOR_PLAYERS: [(&str, &str); 6] = [
+    ("`docs/", SOURCE),
+    ("`crates/", SOURCE),
+    ("`samples/", SOURCE),
+    ("`skills/", SOURCE),
+    ("`data/", SOURCE),
+    ("`kjk gui ", " (only in a developer's build of kjk)"),
+];
+
+/// `text` with a note after each name of a thing that a player does not have.
+fn with_notes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = FOLDERS.iter().filter_map(|folder| rest.find(folder)).min() {
+    let first = |rest: &str| {
+        let named =
+            (NOT_FOR_PLAYERS.iter()).filter_map(|(name, note)| Some((rest.find(name)?, *note)));
+        named.min_by_key(|(at, _)| *at)
+    };
+    while let Some((at, note)) = first(rest) {
         let Some(end) = rest[at + 1..].find('`') else {
             break;
         };
         let end = at + 1 + end + 1;
         out.push_str(&rest[..end]);
-        if !rest[end..].starts_with(" in kjk's source code") {
-            out.push_str(" in kjk's source code");
+        if !rest[end..].starts_with(note) {
+            out.push_str(note);
         }
         rest = &rest[end..];
     }

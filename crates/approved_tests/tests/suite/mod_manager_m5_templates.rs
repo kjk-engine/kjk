@@ -169,22 +169,38 @@ fn the_example_with_two_effects_passes_the_check() {
 }
 
 /// The starts of the names of the games' models, pictures, sounds and items.
-const GAME_NAMES: [&str; 10] = [
-    "p_", "po_", "plc_", "n_", "w_", "iw_", "ia_", "g_", "c_", "mus_",
+const GAME_NAMES: [&str; 14] = [
+    "p_",
+    "po_",
+    "plc_",
+    "n_",
+    "w_",
+    "iw_",
+    "ia_",
+    "g_",
+    "c_",
+    "mus_",
+    "uibit_",
+    "pnl_",
+    "iweap_",
+    "iforearm_",
 ];
 
 /// A README names only models, pictures and music that its game has, and only
 /// commands that work for its game. The names are compared with the real game
-/// when this computer has it.
+/// when this computer has it. The menus of KOTOR have pictures of KOTOR II.
 #[test]
 fn a_readme_says_what_is_true_for_its_game() {
     let temp = Temp::new("template-readmes");
     let here = kjk_game::discover();
+    let open = |game| {
+        (here.get(game).filter(|_| game != Game::JediAcademy))
+            .map(|_| kjk_game::installs::open(&here, game).expect("the game opens"))
+    };
+    let menus = open(Game::Kotor2);
+    let menus = (menus.as_ref()).map(|install| install.base().expect("the game's files"));
     for game in [Game::Kotor1, Game::Kotor2, Game::JediAcademy] {
-        let install = here
-            .get(game)
-            .filter(|_| game != Game::JediAcademy)
-            .map(|_| kjk_game::installs::open(&here, game).expect("the game opens"));
+        let install = open(game);
         let resolver = install
             .as_ref()
             .map(|install| install.base().expect("the game's files"));
@@ -207,11 +223,50 @@ fn a_readme_says_what_is_true_for_its_game() {
                     && !made.files.iter().any(|file| file.contains(word))
             });
             for name in named {
+                if ["uibit_", "pnl_"]
+                    .iter()
+                    .any(|start| name.starts_with(start))
+                {
+                    let known = menus
+                        .is_none_or(|files| files.find(name, fmt_odyssey::ResType::TPC).is_some());
+                    assert!(known, "{what}: {name}");
+                    continue;
+                }
                 let known = names.as_ref().zip(resolver).is_none_or(|(names, files)| {
                     names.contains(name) || files.music(name).is_some()
                 });
                 assert!(known, "{what}: {name}");
             }
+        }
+    }
+}
+
+/// A new mod for the menus changes every colour that its README names, in each
+/// place from which the menus of its game take their colours.
+#[test]
+fn a_new_menu_mod_changes_every_colour() {
+    let temp = Temp::new("template-menus");
+    let stock = ui::tokens::UiTokens::embedded();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        let dir = temp.0.join(game.key());
+        make(&dir, (ModTemplate::Ui, None), game, &Taken::default());
+        let text = fs::read_to_string(dir.join("ui/tokens.json")).expect("the colours");
+        let mut tokens = stock.as_ref().clone();
+        (tokens.apply_override_json("ours", &text, &mut Default::default(), &mut Vec::new()))
+            .expect("reads the colours");
+        let of = |tokens: &ui::tokens::UiTokens| match game {
+            Game::Kotor1 => vec![tokens.k1],
+            _ => vec![tokens.tsl, tokens.tsl_layout, tokens.tsl_engine],
+        };
+        for (at, (before, after)) in of(stock).into_iter().zip(of(&tokens)).enumerate() {
+            let colours = |of: ui::paint::Palette| [of.base, of.hilight, of.disabled];
+            for (old, new) in colours(before).into_iter().zip(colours(after)) {
+                assert_ne!(old, new, "{game:?} {at}");
+                if game == Game::Kotor2 {
+                    assert_eq!(ui::skin::mod_colour(&tokens, old), new);
+                }
+            }
+            assert!(at > 0 || before.panel != after.panel, "{game:?}");
         }
     }
 }

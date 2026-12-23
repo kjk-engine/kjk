@@ -120,12 +120,14 @@ fn every_guide_prints() {
         }
         for text in &texts {
             assert!(!text.contains("](") && !text.contains(".md)"), "{topic}");
-            for path in text.split("`docs/").skip(1) {
-                let after = path.split_once('`').expect("the end of the path").1;
-                assert!(
-                    after.starts_with(" in kjk's source code"),
-                    "{topic}: {after}"
-                );
+            for (name, note) in [
+                ("`docs/", " in kjk's source code"),
+                ("`kjk gui ", " (only in a developer's build of kjk)"),
+            ] {
+                for rest in text.split(name).skip(1) {
+                    let after = rest.split_once('`').expect("the end of the name").1;
+                    assert!(after.starts_with(note), "{topic}: {after}");
+                }
             }
         }
     }

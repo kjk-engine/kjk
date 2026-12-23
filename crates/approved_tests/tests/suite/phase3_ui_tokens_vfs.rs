@@ -1194,6 +1194,27 @@ fn l1_recolour_palette_matches_embedded_stock_tsl_palettes_and_action_bar_uses_a
             "stock TSL colour {name} must map to active custom K1 palette even when TSL tokens are overridden"
         );
     }
+    // In KOTOR 2 each colour of a layout becomes the mod's colour of the same
+    // palette, and every other colour stays, also a colour near a stock one
+    // while no mod is there.
+    let tokens = &custom;
+    for (stock, custom) in [
+        (embedded.tsl, custom.tsl),
+        (embedded.tsl_layout, custom.tsl_layout),
+        (embedded.tsl_engine, custom.tsl_engine),
+    ] {
+        for (incoming, expected) in [
+            (stock.base, custom.base),
+            (stock.hilight, custom.hilight),
+            (stock.disabled, custom.disabled),
+        ] {
+            assert_eq!(ui::skin::mod_colour(tokens, incoming), expected);
+            let near = incoming.map(|part| part + 0.004);
+            assert_eq!(ui::skin::mod_colour(embedded, near), near);
+        }
+    }
+    let gold = [0.94, 0.66, 0.3];
+    assert_eq!(ui::skin::mod_colour(tokens, gold), gold);
     // Overridden TSL colours are NOT treated as stock `.gui` source keys.
     assert_eq!(
         ui::skin::recolour_palette_with(&custom, custom.tsl.base),
