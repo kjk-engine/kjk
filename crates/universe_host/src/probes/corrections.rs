@@ -3,8 +3,8 @@
 //! A client moves its character ahead of the host. It cannot know of a blow, of
 //! the steps of the others, or of a player who stops the game before the host
 //! tells it. When the host did not get the player's command in time, it repeated
-//! the one before, and the client cannot know that either. What is left has no
-//! excuse.
+//! the one before, and the client cannot know that either. A client whose clock
+//! jumps makes no command for some of the ticks. What is left has no excuse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -174,9 +174,10 @@ impl Corrections {
     /// Sorts them. `made` has the player's commands as its client made them, and
     /// `used` has them as the host used them.
     fn sorted(&self, made: &BTreeMap<u64, Command>, used: &BTreeMap<u64, Command>) -> Sorted {
-        let missed = made.iter().filter(|(tick, command)| {
-            let used = used.get(tick);
-            used.is_some_and(|used| used != *command)
+        let first = made.keys().next().copied().unwrap_or(u64::MAX);
+        let missed = used.range(first..).filter(|(tick, used)| {
+            let made = made.get(tick);
+            made != Some(*used)
         });
         let missed: BTreeSet<u64> = missed.map(|(tick, _)| *tick).collect();
         let mut sorted = Sorted::default();

@@ -11,7 +11,7 @@ use net::handshake::Refusal;
 use net::netem::{Conditions, Shaper};
 use net::probes::worked_us;
 use net::session::client::cells::{CellView, Stage};
-use net::session::client::{REBASE_EVERY_US, RebaseOn};
+use net::session::client::{MAX_CATCH_UP, REBASE_EVERY_US, RebaseOn};
 use net::session::probes::credentials;
 use net::session::{Cause, Client, ClientConfig, ClientEvent, LevelRequest};
 use net::{NetTime, Peer};
@@ -96,11 +96,13 @@ pub struct Frame {
     pub command: Command,
 }
 
-/// The commands that the player's client made, by tick.
+/// The commands that the player's client made, by tick. When its clock jumps, it
+/// makes commands only for the last `MAX_CATCH_UP` ticks of the jump.
 pub fn commands_of(log: &[Frame]) -> BTreeMap<u64, Command> {
     let pairs = log.windows(2);
     let made = pairs.flat_map(|pair| {
-        let ticks = pair[0].ahead + 1..=pair[1].ahead;
+        let [before, now] = [pair[0].ahead, pair[1].ahead];
+        let ticks = before.max(now.saturating_sub(MAX_CATCH_UP)) + 1..=now;
         ticks.map(|tick| (tick, pair[1].command))
     });
     made.collect()
