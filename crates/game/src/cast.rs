@@ -9948,7 +9948,7 @@ fn place<T: Transforms>(
             let fall = (at.fighter.as_ref())
                 .filter(|_| odyssey_native && at.alive)
                 .and_then(|fighter| Fall::of(&fighter.saber, ms)?.layers(acted))
-                .unwrap_or_default();
+                .unwrap_or(Vec::new());
             let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
                 (paired.iter().chain(&fall))
