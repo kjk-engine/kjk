@@ -1,5 +1,5 @@
 //! Cutscene combat and Classic grenade flight fallback used when no
-//! `StagePlugin` supplies real-time combat (`combat-action` feature off).
+//! `SimPlugin` supplies real-time combat (`combat-action` feature off).
 //!
 //! Melee cutscene fights and `CutsceneAttack` melee blows already execute
 //! through `minds::think` and `script::run_due_with_rules`. This module adds

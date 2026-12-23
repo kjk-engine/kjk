@@ -3,17 +3,19 @@
 
 use std::collections::BTreeMap;
 
-use sim_core::universe::{CellFrame, FrameMotion, Portal, RigidXform, frame_and_parents};
+use sim_core::universe::{CellFrame, FrameMotion, Portal, frame_and_parents};
 use sim_core::{CellId, SimId};
+use sim_world::craft::CraftBody;
 
 use crate::cell_world::CellWorld;
-use crate::math::{Vec3, add};
+use crate::math::{Vec3, add, cross};
 
 type Frames = BTreeMap<CellId, CellFrame>;
 type Cells = BTreeMap<CellId, CellWorld>;
 
-/// Puts the origin of every anchored cell where its anchor is now, to the
-/// nearest millimetre. `homes` says in which cell each entity is.
+/// Puts the origin of every anchored cell where its anchor is now. `homes` says
+/// in which cell each entity is. The cell turns with its anchor when that is a
+/// craft.
 ///
 /// The origin is measured from the cell that the anchor is in, so it does not
 /// matter which of the cells comes first. The portals between the two cells
@@ -24,36 +26,34 @@ pub(crate) fn follow(
     cells: &mut Cells,
     homes: &BTreeMap<SimId, CellId>,
 ) {
-    let anchored: Vec<(CellId, SimId)> = (frames.values())
-        .filter_map(|frame| Some((frame.id, anchor(frame)?)))
+    let anchored: Vec<(CellFrame, SimId)> = (frames.values())
+        .filter_map(|frame| Some((*frame, anchor(frame)?)))
         .collect();
-    for (id, entity) in anchored {
-        let found = (homes.get(&entity))
-            .and_then(|&home| Some((home, place(frames, cells, (home, entity), id)?)));
-        let Some(frame) = frames.get_mut(&id) else {
-            continue;
-        };
-        let way = found.and_then(|(_, at_mm)| {
-            let there = CellFrame {
-                origin_mm: at_mm,
-                ..*frame
-            };
-            RigidXform::between(frame.origin_mm, there.checked().ok()?.origin_mm)
-        });
-        let (Some((home, at_mm)), Some(way)) = (found, way) else {
-            frame.motion = FrameMotion::Fixed;
-            continue;
-        };
-        // A frame that had no parent was just added, with its portals where
-        // they belong.
-        if let Some(from) = frame.parent {
-            for portal in portals.iter_mut().filter(|portal| portal.joins(id)) {
-                portal.move_box(from, home, way);
+    for (frame, entity) in anchored {
+        let there = (homes.get(&entity))
+            .and_then(|&home| Some((home, place(frames, cells, (home, entity), frame)?)));
+        let now = there.map_or(
+            CellFrame {
+                motion: FrameMotion::Fixed,
+                ..frame
+            },
+            |(_, there)| there,
+        );
+        frames.insert(frame.id, now);
+        for portal in (portals.iter_mut()).filter(|portal| portal.joins(frame.id)) {
+            match (frame.parent, there) {
+                (Some(from), Some((home, _))) => {
+                    portal.go_along(from, home);
+                    portal.ride(frames);
+                }
+                // A frame that had no parent was just added, with its portals
+                // where they belong. Those of a cell that stays where it is
+                // stay there too.
+                _ => {
+                    portal.settle(frames);
+                }
             }
         }
-        frame.motion = FrameMotion::Anchored { cell: home, entity };
-        frame.parent = Some(home);
-        frame.origin_mm = at_mm;
     }
 }
 
@@ -64,33 +64,81 @@ fn anchor(frame: &CellFrame) -> Option<SimId> {
     }
 }
 
-/// Where `entity` is in the cell `home`, in millimetres. The origin of `id`
+/// `frame` with its origin at `entity`, which is in the cell `home`. The origin
 /// cannot follow an entity that is gone or dead, one in a cell that is not
-/// active, or one in a cell that is measured from `id` itself.
+/// active, or one in a cell that is measured from `frame` itself.
 fn place(
     frames: &Frames,
     cells: &mut Cells,
     (home, entity): (CellId, SimId),
-    id: CellId,
-) -> Option<[i64; 3]> {
-    if frame_and_parents(frames, home).any(|frame| frame.id == id) {
+    frame: CellFrame,
+) -> Option<CellFrame> {
+    if frame_and_parents(frames, home).any(|above| above.id == frame.id) {
         return None;
     }
-    let state = cells.get_mut(&home)?.entity(entity)?;
+    let there = CellFrame {
+        parent: Some(home),
+        motion: FrameMotion::Anchored { cell: home, entity },
+        ..frame
+    };
+    let cell = cells.get_mut(&home)?;
+    if let Some(CraftBody { body, .. }) = cell.craft_body(entity) {
+        return there.at_craft(body.pos, body.rot);
+    }
+    let state = cell.entity(entity)?;
     let dead = state.fighter.is_some_and(|fighter| fighter.dead());
     let millimetres = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
-    (!dead).then(|| state.position.map(millimetres))
+    let there = CellFrame {
+        origin_mm: state.position.map(millimetres),
+        ..there
+    };
+    there.checked().ok().filter(|_| !dead)
 }
 
-/// How fast the origin of `cell` moves through the universe, in metres per
-/// second. It is as fast as its anchor, plus the cell that the anchor is in.
-pub(crate) fn velocity(
+/// How something moves through the universe, along the axes of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Moving {
+    /// Metres per second.
+    pub velocity: Vec3,
+    /// Radians per second about each axis.
+    pub spin: Vec3,
+}
+
+/// How the point `at` of `cell`, in metres, moves through the universe when it
+/// stands still in the cell. The answer is along the axes of the cell. The cell
+/// moves like its anchor, plus the cell that the anchor is in.
+pub(crate) fn moving(
     frames: &Frames,
     cells: &mut Cells,
     homes: &BTreeMap<SimId, CellId>,
-    cell: CellId,
-) -> Vec3 {
-    (frame_and_parents(frames, cell).filter_map(anchor))
-        .filter_map(|entity| cells.get_mut(homes.get(&entity)?)?.entity(entity))
-        .fold([0.0; 3], |sum, anchor| add(sum, anchor.velocity))
+    (cell, at): (CellId, Vec3),
+) -> Moving {
+    let mut above = at;
+    let chain: Vec<(&CellFrame, Vec3)> = (frame_and_parents(frames, cell))
+        .map(|frame| {
+            let here = above;
+            above = frame.way_to_parent().apply_metres(here);
+            (frame, here)
+        })
+        .collect();
+    (chain.into_iter().rev()).fold(Moving::default(), |parent, (frame, at)| {
+        let into = frame.rot.inverse();
+        let own = anchor(frame).and_then(|entity| {
+            let cell = cells.get_mut(homes.get(&entity)?)?;
+            let body = cell.craft_body(entity).map(|craft| craft.body);
+            Some(match body {
+                Some(body) => (body.vel, body.spin),
+                None => (cell.entity(entity)?.velocity, [0.0; 3]),
+            })
+        });
+        let (velocity, spin) = own.unwrap_or(([0.0; 3], [0.0; 3]));
+        Moving {
+            // A point away from the middle of a ship that turns is faster.
+            velocity: add(
+                into.turn_f32(add(parent.velocity, velocity)),
+                cross(spin, at),
+            ),
+            spin: add(into.turn_f32(parent.spin), spin),
+        }
+    })
 }

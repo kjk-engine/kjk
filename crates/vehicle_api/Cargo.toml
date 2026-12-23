@@ -1,0 +1,18 @@
+[package]
+name = "vehicle_api"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Contract between the simulation and vehicles: records, handling models and their registry."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on.
+[dependencies]
+collision.workspace = true
+record_types.workspace = true
+sim_core.workspace = true
+sim_world.workspace = true
+
+[lints]
+workspace = true

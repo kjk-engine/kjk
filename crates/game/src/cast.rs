@@ -869,7 +869,10 @@ fn origin_at(history: &[Arc<Snapshot>], id: SimId, ms: f64) -> Option<[f32; 3]> 
     Some(lerp(pa.origin, pb.origin, t))
 }
 
-fn snapshots_at(history: &[Arc<Snapshot>], ms: f64) -> Option<(&Snapshot, &Snapshot, f32)> {
+pub(crate) fn snapshots_at(
+    history: &[Arc<Snapshot>],
+    ms: f64,
+) -> Option<(&Snapshot, &Snapshot, f32)> {
     // The history is in time order, so the first snapshot at or after `ms`
     // is found by halving.
     let after = Some(history.partition_point(|s| (s.time_ms as f64) < ms))
@@ -5785,6 +5788,9 @@ impl Cast {
         let odyssey_native = rig_mode == crate::odyssey_anim::AnimationRigMode::OdysseyNative;
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
+        let riding = newest.map_or_else(BTreeMap::new, |newest| {
+            crate::vehicle_use::poses(newest, level.vehicles())
+        });
         let head_look = head_look::enabled();
         let looks = if head_look {
             history
@@ -6106,6 +6112,7 @@ impl Cast {
                 reach,
                 look,
                 talking: talking(&self.talking, id),
+                riding: riding.get(&id).copied(),
                 touches: Vec::new(),
                 paired: odyssey.paired,
                 base: odyssey.base,
@@ -6404,6 +6411,8 @@ struct Placing<'a> {
     reach: &'a [(Blade, Hand)],
     look: Option<Gaze>,
     talking: Option<Acting>,
+    /// The pose of the seat it sits in (`vehicle_use::poses`).
+    riding: Option<&'a str>,
     /// A grapple finisher's grabber: where its hands hold its victim.
     touches: Vec<GrappleTouch>,
     /// In OdysseyNative mode, the clip of the paired combat exchange it
@@ -6810,7 +6819,7 @@ impl Placing<'_> {
             grounding.as_ref(),
             (self.full, self.armed, self.reach, own),
             (stage.held, self.look, self.drawn, stage.rules),
-            (self.talking, &self.flinches, &self.touches),
+            (self.talking, self.riding, &self.flinches, &self.touches),
             (stage.holdings.wielded(id), self.sighted),
             (
                 stage.odyssey_native,
@@ -9726,6 +9735,16 @@ type Flinch = (Location, Vec3, f32);
 /// A grabber's hand held to its victim: which hand, where, and how much.
 type GrappleTouch = (asset_ja::rig::Side, Vec3, f32);
 
+/// What `place` lays over a body's own pose: what it plays as a conversation's
+/// speaker, the pose of the vehicle's seat it sits in, the bolts that struck it
+/// and where its hands hold a victim.
+type Over<'a> = (
+    Option<Acting>,
+    Option<&'a str>,
+    &'a [Flinch],
+    &'a [GrappleTouch],
+);
+
 /// Puts a body where its character stands and, with `pose`, poses it, a
 /// hand gripping a blade (while `armed`) reaching for it in `reach`
 /// (`asset_ja::rig::Reach`) with the blades `wielded` holds, a gun out held
@@ -9764,7 +9783,7 @@ fn place<T: Transforms>(
     grounding: Option<&Grounding>,
     (pose, armed, reach, own): (bool, bool, &[(Blade, Hand)], bool),
     (world_held, look, drawn, rules): (bool, Option<Gaze>, Option<DrawPose>, SaberRules),
-    (talking, flinches, touches): (Option<Acting>, &[Flinch], &[GrappleTouch]),
+    (talking, riding, flinches, touches): Over<'_>,
     (wielded, sighted): (Option<&Wielded>, Option<Vec3>),
     (odyssey_native, paired, base): (bool, Option<&PairedClip>, Option<&BaseClip>),
     transforms: &mut T,
@@ -9781,17 +9800,23 @@ fn place<T: Transforms>(
     // An item's use (`sim::combat::items::clips`) plays over a drawn
     // weapon too: a shield's band is switched on in the middle of a fight.
     let using = at.fighter.as_ref().is_some_and(|f| f.pack.using.is_some());
-    let moving = (x * x + y * y).sqrt() >= STILL_SPEED;
+    // The vehicle moves a character in a seat, not its own legs.
+    let moving = riding.is_none() && (x * x + y * y).sqrt() >= STILL_SPEED;
     let acting = at
         .fighter
         .as_ref()
         .and_then(|f| drawn_acting(f, moving, ms, ja_body));
+    // It sits as long as nothing else plays on it.
+    let sits = |acting: Option<Acting>, bound: &acting::Bound| {
+        acting.or_else(|| riding.map(|pose| acting::riding(bound, pose)))
+    };
     // A speaker talks standing (`acting::or_talk`); a character has none.
     let talk = talking.filter(|_| !moving && at.alive && at.fighter.is_some());
     // One that hides the equipped items (Security, a mine's) puts the gun
     // away as it begins: the gun going does not break it off.
     let hiding = acting.is_some_and(|acting| acting::hides_items(&acting, ms));
     let still = held.is_some()
+        || riding.is_some() && at.alive
         || (x * x + y * y).sqrt() < STILL_SPEED
             && at.alive
             && (hiding || using || !armed && !readying);
@@ -9826,6 +9851,7 @@ fn place<T: Transforms>(
                 .flatten();
             let plain: &BodyRig = rig;
             let rig = gripping.unwrap_or(&*rig);
+            let acting = sits(acting, acted);
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
             let on_feet = stands_on_feet(at, acting, ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
@@ -10658,6 +10684,7 @@ fn place<T: Transforms>(
         }
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
+            let acting = sits(acting, &clips.acted);
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
             let on_feet = stands_on_feet(at, acting, ms);
             clips

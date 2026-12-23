@@ -247,6 +247,7 @@ impl Script {
                     aim: [0; 3],
                     holds: segment.holds,
                     extra: 0,
+                    vehicle_axes: Default::default(),
                 };
             }
             from = to;

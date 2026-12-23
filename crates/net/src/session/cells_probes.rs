@@ -16,8 +16,8 @@ use std::time::Instant;
 use sim::action::Action;
 use sim::determinism as pinned;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, MAX_ORIGIN_MM, Portal,
-    PortalSpec, SimId, SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Level, MAX_ORIGIN_MM,
+    Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -128,6 +128,14 @@ fn within_mm(rng: &mut SimRng, most: i64) -> [i64; 3] {
     std::array::from_fn(|_| signed(rng) % (most + 1))
 }
 
+fn micrometres(rng: &mut SimRng) -> [u16; 3] {
+    std::array::from_fn(|_| rng.below(1_000) as u16)
+}
+
+fn rotation(rng: &mut SimRng) -> DetQuat {
+    DetQuat::nearest(std::array::from_fn(|_| f64::from(rng.range(-1.0, 1.0))))
+}
+
 fn frame(rng: &mut SimRng) -> CellFrame {
     let kinds = [
         CellKind::Module,
@@ -137,6 +145,8 @@ fn frame(rng: &mut SimRng) -> CellFrame {
     ];
     let mut frame = CellFrame::at_mm(cell(rng), within_mm(rng, MAX_ORIGIN_MM))
         .of_kind(kinds[rng.below(4) as usize]);
+    frame.origin_um = micrometres(rng);
+    frame.rot = rotation(rng);
     if yes(rng) {
         frame.parent = Some(cell(rng));
         frame.motion = FrameMotion::Anchored {
@@ -162,8 +172,13 @@ fn portal(rng: &mut SimRng) -> Portal {
         band_half_depth_units: rng.range(0.0, 200.0),
         open: yes(rng),
     });
-    for moved in &mut portal.moved {
-        moved.delta_mm = within_mm(rng, 4 * MAX_ORIGIN_MM);
+    for rest in &mut portal.rest {
+        *rest = RigidXform {
+            delta_mm: within_mm(rng, 4 * MAX_ORIGIN_MM),
+            delta_um: micrometres(rng),
+            from: rotation(rng),
+            to: rotation(rng),
+        };
     }
     portal
 }

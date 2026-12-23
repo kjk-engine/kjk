@@ -1,7 +1,7 @@
 //! The galaxy map and the game's end over layouts holding KOTOR's tags, on
 //! hand-written view-models.
 
-use fmt_odyssey::gui::Control;
+use fmt_odyssey::gui::{Control, Rect};
 
 use super::chargen::presses;
 use super::clicks::hover;
@@ -11,7 +11,7 @@ use super::vm_screens::{disabled, label, list, opened, words};
 use super::{Check, check, expect};
 use crate::input::{Key, UiInput};
 use crate::intent::{GameAction, Intent, SessionIntent};
-use crate::vm::{GalaxyView, PlanetView, SceneView, ViewModel};
+use crate::vm::{GalaxyView, MapSite, PlanetView, SceneView, ViewModel};
 
 const TARIS: u8 = 1;
 const DANTOOINE: u8 = 3;
@@ -70,6 +70,7 @@ fn layouts(assets: &mut Fake) {
 fn planet(row: u8, tag: &str, name: &str, selectable: bool) -> PlanetView {
     PlanetView {
         row,
+        site: None,
         tag: tag.into(),
         name: name.as_bytes().to_vec(),
         description: format!("{name}'s words").into_bytes(),
@@ -238,6 +239,70 @@ fn galaxy_map() -> Check {
     })
 }
 
+/// A site that a mod puts on the map, on a layout that has no button for it. It
+/// gets a button of the size of a planet's, with its middle where the mod says.
+/// One in the corner stays on the map as a whole. The host chooses it and goes
+/// there; the planets beside it work as before.
+fn mods_site() -> Check {
+    const HARBOUR: &str = "LBL_Planet_a.b:site/harbour";
+    const CORNER: &str = "LBL_Planet_a.b:site/corner";
+    let mut assets = Fake::new();
+    layouts(&mut assets);
+    let site = |tag: &str, id: &str, at: [f32; 2]| PlanetView {
+        site: Some(MapSite { id: id.into(), at }),
+        ..planet(0, tag, "Verge", true)
+    };
+    let mut vm = galaxy_vm(true);
+    if let Some(galaxy) = vm.galaxy.as_mut() {
+        galaxy.planets.extend([
+            site(HARBOUR, "a.b:site/harbour", [0.25, 0.5]),
+            site(CORNER, "a.b:site/corner", [1.0, 1.0]),
+        ]);
+    }
+    let mut map = opened("galaxymap", &mut assets, &vm);
+    let place = |tag: &str| Some((map.extent_of(tag)?, map.extent_of("3D_PlanetDisplay")?));
+    let (harbour, corner) = (place(HARBOUR), place(CORNER));
+    let right = |found: Option<(Rect, Rect)>, at: [f32; 2]| {
+        found.is_some_and(|(button, whole)| {
+            let left = whole.left as f32 + whole.width as f32 * at[0] - 12.0;
+            let left = left.min((whole.left + whole.width - 24) as f32);
+            (button.left as f32 - left).abs() <= 1.0 && button.width == 24
+        })
+    };
+    let placed = right(harbour, [0.25, 0.5]) && right(corner, [1.0, 1.0]);
+    presses(&mut map, &mut assets, &vm, &[HARBOUR]);
+    let chosen = (
+        words(&map, &vm, "LBL_PLANETNAME"),
+        words(&map, &vm, "LBL_DESC"),
+        map.state_of(HARBOUR, &vm)
+            .is_some_and(|state| state.selected),
+        map.state_of("LBL_Planet_Dantooine", &vm)
+            .is_some_and(|state| state.selected),
+    );
+    let accepted = presses(&mut map, &mut assets, &vm, &["BTN_ACCEPT"]);
+    let to_site = Intent::Game(GameAction::TravelTo("a.b:site/harbour".into()));
+    check(
+        "galaxy_map_site_of_a_mod",
+        expect(
+            &format!("the buttons are in their places: {harbour:?}, {corner:?}"),
+            placed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the site's name and words, lit in place of Dantooine: {chosen:?}"),
+                chosen == ("Verge".into(), "Verge's words".into(), true, false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Accept goes to the site and closes the map: {accepted:?}"),
+                accepted.contains(&to_site) && travels(&accepted).is_empty() && !map.is_open(),
+            )
+        })
+        .map(|()| "a site has a button of its own and the host goes there".into()),
+    )
+}
+
 /// The credits rise; the main menu once the last has gone, asked once;
 /// Back asks it at once.
 fn credits() -> Check {
@@ -282,5 +347,5 @@ fn credits() -> Check {
 }
 
 pub(super) fn all() -> Vec<Check> {
-    vec![galaxy_map(), credits()]
+    vec![galaxy_map(), mods_site(), credits()]
 }

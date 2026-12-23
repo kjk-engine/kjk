@@ -1,0 +1,10 @@
+# Space phase 0: crafts in a cell, and cells that turn with a ship.
+
+[formats]
+snapshot = "a cell keeps its vehicles, ships and stations, who rides in them and which AI pilot flies them (`Snapshot::crafts`), and the shots of their guns (`Snapshot::shots`). An area that the party left keeps its vehicles (`Stashed::crafts`). A command has the three axes that steer a vehicle (`Command::vehicle_axes`), and a character can enter a seat (`Action::EnterSeat`). The console can call a vehicle (`CheatOrder::Vehicle`)."
+save = "the frame of a cell has a rotation, micrometres, gravity, a medium and a detail tier, and a portal keeps where its boxes rest. The campaign counts the permanent numbers of ships, parts, items and people."
+replay = "a recording of several cells has the frames and portals of a save. Its commands have the axes that steer a vehicle, and its actions can enter a seat or call a vehicle."
+
+[migrations]
+snapshot = "no older snapshot has crafts, so the lists of crafts and of their shots are empty, also those of the areas that the party left. No older command steers a vehicle, so its axes are 0."
+save = "no released build saved a universe with several cells, so every older save is a save of one cell, which has no frames and no portals."

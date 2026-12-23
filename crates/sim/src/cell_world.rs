@@ -12,6 +12,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::World;
 use bevy_ecs::query::Allow;
 use sim_core::{CellId, CellIds, DecodeError, SimId, SimRng};
+use sim_world::craft::CraftBody;
 use sim_world::{Away, Id, Streams};
 
 use crate::campaign::CampaignState;
@@ -249,6 +250,11 @@ impl CellWorld {
     /// The entity `id` as it is now, if it is in this cell.
     pub(crate) fn entity(&mut self, id: SimId) -> Option<EntityState> {
         self.sim.entity_state(id)
+    }
+
+    /// The body of the craft `id`.
+    pub(crate) fn craft_body(&mut self, id: SimId) -> Option<CraftBody> {
+        self.sim.craft_body(id)
     }
 
     /// Whether something changed this cell since its last snapshot.

@@ -315,6 +315,11 @@ pub enum Net {
 #[derive(Resource, Default)]
 pub struct ReloadRequest(pub Option<String>);
 
+/// Whether the console asked for the vehicles of the mods to be read from their
+/// files again (`reload_vehicles`).
+#[derive(Resource, Default)]
+pub struct VehicleReload(pub bool);
+
 /// The rule book the session plays by: the host's world's, or a joined
 /// client's (`Client::rules`). The view reads it where it must agree with
 /// the simulation (an injection's impact, `items::lands_at_with_rules`).
@@ -1415,6 +1420,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<CameraAim>()
             .init_resource::<crate::preload::PreloadIntent>()
             .init_resource::<ReloadRequest>()
+            .init_resource::<VehicleReload>()
             .init_resource::<crate::save_view::SaveRequest>()
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
@@ -1436,7 +1442,14 @@ impl Plugin for SimHostPlugin {
                 (
                     crate::swallow::hold_up.after(bevy::input::InputSystems),
                     (
-                        (duel, advance, save_world, autosave, script_music)
+                        (
+                            duel,
+                            advance,
+                            save_world,
+                            reload_vehicles,
+                            autosave,
+                            script_music,
+                        )
                             .chain()
                             .run_if(resource_exists::<Authority>),
                         (crate::net_join::advance, crate::net_join::leave_ended)
@@ -1811,6 +1824,8 @@ pub(crate) struct PlayerInput<'w, 's> {
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
     aim: AimAssistParams<'w>,
+    /// The seat of the player's character in a vehicle.
+    vehicle: Option<Res<'w, crate::vehicle_use::VehicleUse>>,
 }
 
 type AimAssistParams<'w> = (
@@ -1836,6 +1851,11 @@ impl PlayerInput<'_, '_> {
     /// (`progress::SummaryHold`).
     pub(crate) fn summary_up(&self) -> bool {
         self.summary.as_ref().is_some_and(|summary| summary.0)
+    }
+
+    /// The seat of the player's character in a vehicle (`vehicle_use`).
+    pub(crate) fn vehicle(&self) -> Option<&crate::vehicle_use::VehicleUse> {
+        self.vehicle.as_deref()
     }
 
     /// Photo mode, while it is on (`photo_mode`).
@@ -2317,6 +2337,8 @@ pub fn player_command(
         weapon: controls.weapon,
         force: bar.force.unwrap_or(0),
         reply: controls.reply,
+        // Set by `vehicle_use::steer` while the character sits in a vehicle.
+        vehicle_axes: sim::VehicleAxes::default(),
         // The camera's, put in as the command is sent (`CameraAim`).
         aim: [0; 3],
         holds: [
@@ -2485,6 +2507,20 @@ struct Landed {
 }
 
 impl Authority {
+    /// A save of the world, which is home and in the state `snapshot`.
+    fn save_of(&self, snapshot: Snapshot) -> sim::Save {
+        sim::Save {
+            hz: self.setup.rate.hz(),
+            level: self.world.level().id(),
+            script: self.world.script_state().clone(),
+            snapshot,
+            stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
+        }
+    }
+
     /// A live world's recording so far kept beside (`inputs-<tick>.kjkr`)
     /// and one started from `after`, the world now: what a replay of it
     /// would not do happened (a save loaded).
@@ -2958,16 +2994,7 @@ fn store(
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
-    let save = sim::Save {
-        hz: authority.setup.rate.hz(),
-        level: authority.world.level().id(),
-        script: authority.world.script_state().clone(),
-        snapshot,
-        stances: authority.world.stance_ids(),
-        power_labels: authority.world.power_labels(),
-        feat_labels: authority.world.feat_labels(),
-        mods: authority.world.saved_mods(),
-    };
+    let save = authority.save_of(snapshot);
     let world = save.encode();
     let copy_world = save.encode_without_authority();
     let story = saves::Story::of(&save, authority.world.level());
@@ -3131,6 +3158,7 @@ fn probe_host_clock_offset(
         .init_resource::<Frozen>()
         .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
+        .init_resource::<VehicleReload>()
         .init_resource::<CameraAim>()
         .init_resource::<crate::preload::PreloadIntent>()
         .init_resource::<States>()
@@ -3400,6 +3428,19 @@ fn reload_start(
 ) -> Result<Option<u64>, String> {
     let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
+    info!(target: "saves", id, "reloading");
+    load_in_place(authority, save, loading)?;
+    Ok(meta.played)
+}
+
+/// The world is made again from `save`: its module is planned as an install, and
+/// the world starts from the save when it is ready. The error says why this
+/// cannot happen now.
+fn load_in_place(
+    authority: &mut Authority,
+    save: Save,
+    loading: &mut Loading,
+) -> Result<(), String> {
     let request = authority
         .lifecycle
         .as_ref()
@@ -3415,7 +3456,7 @@ fn reload_start(
         "The save does not load now: a module is loading, this run plans none, \
          or the save is not in one.",
     )?;
-    info!(target: "saves", id, module = %request.module, "reloading");
+    info!(target: "saves", module = %request.module, "the module is loaded again");
     authority.preload.clear();
     crate::stream_loader::StreamLoader::global().cancel_all();
     let ask = HintAsk {
@@ -3427,7 +3468,53 @@ fn reload_start(
     {
         job.reload = Some(Box::new(save));
     }
-    Ok(meta.played)
+    Ok(())
+}
+
+/// Reads the vehicles of the mods from their files again when the console asks
+/// for it, and loads the module again as it is now. Characters, vehicles and
+/// scripts go on from the same moment. The console's log says how it went.
+fn reload_vehicles(
+    mut authority: ResMut<Authority>,
+    mut wanted: ResMut<VehicleReload>,
+    mut loading: ResMut<Loading>,
+    log: Option<ResMut<crate::console_view::ConsoleLog>>,
+) {
+    if !std::mem::take(&mut wanted.0) {
+        return;
+    }
+    let mut again = || {
+        let live = matches!(authority.source, Source::Live { .. });
+        if !live || authority.solo.hosting() {
+            return Err("Vehicles can only be read again in a game that you play alone.".into());
+        }
+        if authority.job.is_some() {
+            return Err("An area is loading. Try again when it is there.".into());
+        }
+        authority.settle();
+        let install = (authority.lifecycle.as_ref())
+            .map(|lifecycle| Arc::clone(lifecycle.installer.install()))
+            .ok_or("This run loads no modules.")?;
+        let count = install.reload_vehicles()?;
+        let snapshot = authority.world.snapshot();
+        let save = authority.save_of(snapshot);
+        load_in_place(&mut authority, save, &mut loading)?;
+        Ok::<_, String>(format!("{count} vehicles were read again."))
+    };
+    let (text, wrong) = match again() {
+        Ok(text) => (text, false),
+        Err(text) => (text, true),
+    };
+    if wrong {
+        warn!(target: "console", "{text}");
+    } else {
+        info!(target: "console", "{text}");
+    }
+    if let Some(mut log) = log {
+        for line in text.lines() {
+            log.push(line.to_string(), wrong);
+        }
+    }
 }
 
 /// A save just written goes to every player as a copy (I30 P17), saying
@@ -4437,7 +4524,13 @@ fn advance(
                 if let Some(latch) = stealth_latch.as_deref_mut() {
                     latch.apply_to_command(&mut cmd.buttons, last.paused_by.is_some());
                 }
-                Some(cmd)
+                let look = (authority.look, view_offset_deg(last, own_seat));
+                Some(crate::vehicle_use::steer(
+                    input.vehicle(),
+                    actions,
+                    look,
+                    cmd,
+                ))
             }
             // Headless with no keys: no command, but for an answer the
             // console gave (`ui reply`), carried by an idle one.
@@ -5096,6 +5189,9 @@ pub(crate) fn uninstall(world: &mut World) {
     }
     if let Some(mut r) = world.get_resource_mut::<ReloadRequest>() {
         *r = ReloadRequest::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<VehicleReload>() {
+        *r = VehicleReload::default();
     }
     if let Some(mut r) = world.get_resource_mut::<Frozen>() {
         *r = Frozen::default();

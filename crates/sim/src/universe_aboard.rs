@@ -1,0 +1,153 @@
+//! How a crew gets into the seats of a ship with an inside, and out of them.
+//!
+//! The inside of such a ship is a cell of its own, and the ship itself flies in
+//! another one. Who sits in a seat steers the ship, so the character is in the
+//! ship's cell as long as it sits. When it stands up, it goes into the inside, to
+//! the exits of the seat. When somebody inside sits down, the way is the reverse.
+//! The numbers of a vehicle's record are right for both cells, because the middle
+//! of the inside is the middle of the ship.
+
+use sim_core::math::Vec3;
+use sim_core::universe::CrossingEntry;
+use sim_core::{CellId, SimId};
+
+use crate::action::Action;
+use crate::input::{Seat, TickInput, buttons};
+use crate::notice::{Notice, Notices};
+use crate::universe::Universe;
+use crate::world::craft_seats;
+
+/// The number that a crossing over a seat has in the place of a portal's.
+const OVER_A_SEAT: u32 = u32::MAX;
+
+impl Universe {
+    /// Step 1 of a tick: whoever wants to sit down in a ship with an inside goes
+    /// to the seat, and whoever wants to stand up goes inside. The ship's own
+    /// cell lets the character sit down in the same tick.
+    pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> Vec<CrossingEntry> {
+        let insides = self.insides();
+        if insides.is_empty() {
+            return Vec::new();
+        }
+        let pressed: Vec<Seat> = (input.iter())
+            .filter(|(_, command)| command.buttons & buttons::USE != 0)
+            .map(|(seat, _)| seat)
+            .collect();
+        let asked: Vec<(Seat, SimId, u8)> = (input.actions().iter())
+            .filter_map(|(seat, action)| match action.bare() {
+                Action::EnterSeat { vehicle, seat: nth } => Some((*seat, *vehicle, *nth)),
+                _ => None,
+            })
+            .collect();
+        let sitting: Vec<Seat> = asked.iter().map(|(seat, ..)| *seat).collect();
+        let mut went = Vec::new();
+        for (&craft, &inside) in &insides {
+            went.extend(self.stand_up((craft, inside), &pressed, &sitting));
+        }
+        for (seat, craft, nth) in asked {
+            let Some(&inside) = insides.get(&craft) else {
+                continue;
+            };
+            if self.seat_cell(seat) != Some(inside) {
+                continue;
+            }
+            match self.sit_down(seat, (craft, inside), nth) {
+                Ok(entry) => went.push(entry),
+                Err(notice) => {
+                    if let Some(cell) = self.cell_mut(inside) {
+                        let world = &mut cell.sim_mut().world;
+                        world.resource_mut::<Notices>().0.push((seat, notice));
+                    }
+                }
+            }
+        }
+        went
+    }
+
+    /// Lets everybody who wants to leave a seat of `craft` stand up inside of it.
+    /// Somebody for whom there is no room stays in the seat. Somebody who falls
+    /// out of the seat lies where the seat is.
+    fn stand_up(
+        &mut self,
+        (craft, inside): (SimId, CellId),
+        pressed: &[Seat],
+        asked: &[Seat],
+    ) -> Vec<CrossingEntry> {
+        let Some(home) = self.entity_cell(craft).filter(|home| *home != inside) else {
+            return Vec::new();
+        };
+        let body = self.cell_mut(home).and_then(|cell| cell.craft_body(craft));
+        let (Some(body), true) = (body, self.cell(inside).is_some()) else {
+            return Vec::new();
+        };
+        let Some(cell) = self.cell_mut(home) else {
+            return Vec::new();
+        };
+        let catalog = std::sync::Arc::clone(cell.sim().level().vehicles());
+        let rising = craft_seats::rising(cell.peek(), craft, pressed, asked);
+        let mut went = Vec::new();
+        for one in rising {
+            if self.is_held_back(one.seat, inside) {
+                continue;
+            }
+            let room = (self.cell_mut(inside).zip(catalog.vehicle(body.class)))
+                .and_then(|(cell, def)| craft_seats::way_inside(cell.peek(), def, &one));
+            let at_seat = || {
+                let at = one.at.pos.metres_f32();
+                at.map(|metres| metres / collision::UNIT)
+            };
+            let Some(place) = room.or_else(|| one.falls.then(at_seat)) else {
+                continue;
+            };
+            if let Some(cell) = self.cell_mut(home) {
+                craft_seats::let_out(cell.peek(), one.id);
+            }
+            went.extend(self.carry_over(one.id, (home, inside), place));
+        }
+        went
+    }
+
+    fn sit_down(
+        &mut self,
+        seat: Seat,
+        (craft, inside): (SimId, CellId),
+        nth: u8,
+    ) -> Result<CrossingEntry, Notice> {
+        let home = self.entity_cell(craft).ok_or(Notice::CannotUse)?;
+        let person = (self.cell_mut(inside))
+            .and_then(|cell| craft_seats::person(cell.peek(), seat))
+            .ok_or(Notice::CannotUse)?;
+        if self.is_held_back(Some(seat), home) {
+            return Err(Notice::CannotUse);
+        }
+        let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
+        let place = craft_seats::sits_down(cell.peek(), &person, (craft, nth))?;
+        self.carry_over(person.id, (inside, home), place)
+            .ok_or(Notice::CannotUse)
+    }
+
+    /// Whether the client of the player `seat` does not have the cell `to` yet. A
+    /// character without a player does not wait.
+    fn is_held_back(&self, seat: Option<Seat>, to: CellId) -> bool {
+        let waits = self.waits();
+        waits.on && seat.is_some_and(|seat| !waits.ready.contains(&(seat, to)))
+    }
+
+    /// Moves the character `id` into the cell `to` and to `place` in it, in
+    /// units.
+    fn carry_over(
+        &mut self,
+        id: SimId,
+        (from, to): (CellId, CellId),
+        place: Vec3,
+    ) -> Option<CrossingEntry> {
+        self.rehome_entity(id, from, to).then_some(())?;
+        craft_seats::put_down(self.cell_mut(to)?.peek(), id, place);
+        Some(CrossingEntry {
+            target_cell: to,
+            source_cell: from,
+            sim_id: id,
+            portal_id: OVER_A_SEAT,
+        })
+    }
+}

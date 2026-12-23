@@ -31,7 +31,8 @@ const PORTAL_M: f32 = 30.0;
 pub enum Why {
     /// The character that the player plays is there.
     Body,
-    /// The craft that the player flies is there.
+    /// The craft that carries the player's character is there, or the cell is the
+    /// inside of that craft.
     Craft,
     /// The player sees it through a window.
     Window,
@@ -71,8 +72,9 @@ pub struct SeatInterest {
 /// TSL, so their players are sent the same as without it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddedInterest {
-    /// The craft that each player flies. The universe finds it only in a cell
-    /// that runs. The host also names its cell in `windows` until it does.
+    /// The craft that each player looks from, when it is not the one that carries
+    /// the player's character. The universe finds it only in a cell that runs. The
+    /// host also names its cell in `windows` until it does.
     pub crafts: BTreeMap<Seat, SimId>,
     /// The cells that a player sees through windows, the most important first.
     pub windows: BTreeMap<Seat, Vec<CellId>>,
@@ -85,10 +87,13 @@ pub struct AddedInterest {
 
 type Snapshots = BTreeMap<CellId, Arc<Snapshot>>;
 
-/// The portals of each cell. It is made once for all players.
+/// The portals of each cell, and the crafts that have an inside. It is made once
+/// for all players.
 pub struct Doors<'a> {
     universe: &'a Universe,
     portals: BTreeMap<CellId, Vec<&'a Portal>>,
+    /// The inside of each craft that has one.
+    insides: BTreeMap<SimId, CellId>,
 }
 
 impl<'a> Doors<'a> {
@@ -99,7 +104,24 @@ impl<'a> Doors<'a> {
                 portals.entry(cell).or_default().push(portal);
             }
         }
-        Self { universe, portals }
+        Self {
+            universe,
+            portals,
+            insides: universe.insides(),
+        }
+    }
+
+    /// The craft that carries the character `body` of the cell `home`: the one in
+    /// whose seat it sits, or the one whose inside the cell is.
+    fn carrier(&self, body: SimId, home: CellId, snapshots: &Snapshots) -> Option<SimId> {
+        let crafts = &snapshots.get(&home)?.crafts;
+        let at = crafts.binary_search_by_key(&body, |(id, _)| *id).ok();
+        at.and_then(|at| crafts[at].1.attached)
+            .map(|on| on.parent)
+            .or_else(|| {
+                let mut insides = self.insides.iter();
+                insides.find_map(|(craft, inside)| (*inside == home).then_some(*craft))
+            })
     }
 
     /// The portals that lead out of `cell`, each with the cell behind it.
@@ -164,11 +186,16 @@ impl<'a> Doors<'a> {
 
         let mut set = Set::default();
         set.add(home, Why::Body, from);
-        let craft = added.crafts.get(&seat).copied();
+        let craft =
+            (added.crafts.get(&seat).copied()).or_else(|| self.carrier(body?.id, home, snapshots));
         if let Some((cell, at)) = craft.and_then(place) {
             let from = eye(frames, cell, Some(at));
             set.add(cell, Why::Craft, from);
             set.see_from(from);
+        }
+        // Who stands up from the seat is inside at once.
+        if let Some(inside) = craft.and_then(|craft| self.insides.get(&craft)) {
+            set.add(*inside, Why::Craft, eye(frames, *inside, None));
         }
         for cell in added.windows.get(&seat).into_iter().flatten() {
             set.add(

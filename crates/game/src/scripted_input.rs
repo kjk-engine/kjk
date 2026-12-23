@@ -236,6 +236,12 @@ impl ScriptedPlayInput {
         self.keys_scripted = true;
     }
 
+    /// Whether the script holds `key` with `ui key hold`.
+    pub fn holds(&self, key: KeyAction) -> bool {
+        (SCRIPTED_FIGHT.iter().zip(self.fight_by_script))
+            .any(|((_, own), held)| held && *own == key)
+    }
+
     pub fn script(&mut self, words: &[&str]) -> bool {
         let on = |name: &str| {
             Some(match name {

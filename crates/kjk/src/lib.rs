@@ -29,7 +29,9 @@ mod cli_host;
 mod cli_join;
 pub mod cli_mdl;
 pub mod cli_mod;
+mod cli_mod_drive;
 pub mod cli_mod_pkg;
+mod cli_mod_records;
 pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
@@ -1333,7 +1335,7 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 /// runs with no rendering system and no commit stamp, so
 /// `kjk_game::build_stamp` gives `dev` and `unknown`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
@@ -1355,7 +1357,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
@@ -1487,7 +1489,7 @@ pub use kjk_game::BuildStamp;
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
     kjk_game::set_build_stamp(stamp);
     game_render::runtime::install(systems);
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -2175,14 +2177,39 @@ fn launch(
     })
 }
 
+/// What this build of `kjk` consists of: its combat, its vehicles and its star
+/// systems.
+///
+/// # Panics
+///
+/// Panics when two of these crates have the same name or a record of kjk is
+/// wrong. Every start of the program would do this, so no such build is released.
+pub fn engine() -> &'static sim::Engine {
+    static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut engine = sim::EngineBuilder::new();
+        combat_builtin::register(&mut engine)
+            .and_then(|()| vehicle_builtin::register(&mut engine))
+            .and_then(|()| space_builtin::register(&mut engine))
+            .unwrap_or_else(|error| panic!("{error}"));
+        engine.build()
+    })
+}
+
+/// Gives the simulation and the game what this build consists of.
+fn set_engine() {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::installs::set_engine(engine().clone());
+}
+
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
-pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    combat_builtin::stage_plugins()
+pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::SimPlugin>]> {
+    engine().stages()
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.
 pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
-    combat_builtin::combat_modes()
+    engine().combat_modes().clone()
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
@@ -2211,19 +2238,15 @@ fn play_with_context(
     let restart_bake = bake.clone();
     let plugins: Option<runtime::AddPlugins> = match &scene {
         runtime::Scene::Empty | runtime::Scene::Launch(_) => {
-            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
-            {
-                Some(Box::new(|app: &mut bevy::prelude::App| {
-                    #[cfg(feature = "combat-action")]
-                    app.add_plugins(game_action_hud::ActionHudPlugin);
-                    #[cfg(feature = "combat-rtwp")]
-                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
-                }))
-            }
-            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
-            {
-                None
-            }
+            Some(Box::new(|app: &mut bevy::prelude::App| {
+                #[cfg(feature = "combat-action")]
+                app.add_plugins(game_action_hud::ActionHudPlugin);
+                #[cfg(feature = "combat-rtwp")]
+                app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                app.add_plugins(
+                    game_vehicles::VehiclesPlugin::<game_render::render_hub::Hub>::default(),
+                );
+            }))
         }
         runtime::Scene::Sim(_) => {
             #[cfg(feature = "combat-action")]

@@ -1,0 +1,22 @@
+[package]
+name = "game_vehicles"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "How vehicles and ships look to the player: their models, their riders, the prompt at a free seat and the speed on the screen."
+
+[dependencies]
+asset_odyssey.workspace = true
+bevy.workspace = true
+collision.workspace = true
+game.workspace = true
+rules.workspace = true
+sim.workspace = true
+ui.workspace = true
+vehicle_api.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

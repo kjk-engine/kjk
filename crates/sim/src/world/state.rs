@@ -5,7 +5,10 @@ use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
 use crate::visitors::Visitors;
+use bevy_ecs::schedule::ScheduleConfigs;
+use bevy_ecs::system::ScheduleSystem;
 use sim_core::CellIds;
+use sim_world::craft::CraftBody;
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -20,6 +23,7 @@ pub(super) type EntityRow = (
     Option<&'static PlayerSheet>,
     Option<&'static Bolt>,
     Option<&'static Benched>,
+    Option<&'static CraftBody>,
 );
 
 /// An entity's state as plain values at `time_ms`.
@@ -40,6 +44,7 @@ pub(super) fn entity_state(
         sheet,
         bolt,
         benched,
+        craft,
     ) = row;
     let player = player.map(|player| player.0);
     let (position, velocity) = match (&player, motion, placed, bolt) {
@@ -50,7 +55,9 @@ pub(super) fn entity_state(
             scale(bolt.0.at(time_ms), UNIT),
             scale(bolt.0.velocity, UNIT),
         ),
-        (None, None, None, None) => ([0.0; 3], [0.0; 3]),
+        (None, None, None, None) => craft.map_or(([0.0; 3], [0.0; 3]), |craft| {
+            (craft.body.pos.metres_f32(), craft.body.vel)
+        }),
     };
     EntityState {
         id: id.0,
@@ -60,6 +67,7 @@ pub(super) fn entity_state(
             (_, Some(object), _) => Kind::Object(object.kind, object.index),
             (Some(seat), None, _) => Kind::Avatar(seat),
             (None, None, Some(_)) => Kind::Missile,
+            (None, None, None) if craft.is_some() => Kind::Craft,
             (None, None, None) => Kind::Wanderer,
         },
         position,
@@ -262,6 +270,8 @@ impl SimWorld {
             mod_nav_goals: Vec::new(),
             mod_facing_goals: Vec::new(),
             link_crossings: Vec::new(),
+            crafts: Vec::new(),
+            shots: Vec::new(),
             shared,
             authority,
             ids,
@@ -308,6 +318,9 @@ impl SimWorld {
         }
         let carried = world.take_scripts();
         world.enter_module(carried);
+        if world.level().module.is_none() {
+            world.spawn_level_crafts();
+        }
         if let Some(underway) = &underway {
             world.starts_as(underway.cell);
             // Entering a module closes the party's screens (`enter_module`).
@@ -490,6 +503,9 @@ impl SimWorld {
                 away,
                 false,
             );
+            if let Some(state) = crafts::of(&snapshot.crafts, entity.id) {
+                crafts::put(&mut spawned, Some(state));
+            }
         }
         if odyssey_reconcile {
             modes::reconcile_odyssey_load(&mut world, snapshot.time_ms);
@@ -497,12 +513,14 @@ impl SimWorld {
         let schedule = build_schedule(&stage_plugins);
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
+        let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
         Ok(SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
             schedule,
             rows,
             restore_rows,
+            craft_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
         })
@@ -960,13 +978,15 @@ impl SimWorld {
         let mut existing: Vec<(SimId, Entity, u8)> = self
             .restore_rows
             .iter(&self.world)
-            .map(|(ent, id, obj, bolt, wand)| {
+            .map(|(ent, id, obj, bolt, wand, craft)| {
                 let tag = if obj.is_some() {
                     2
                 } else if bolt.is_some() {
                     3
                 } else if wand.is_some() {
                     1
+                } else if craft.is_some() {
+                    4
                 } else {
                     0
                 };
@@ -1007,6 +1027,7 @@ impl SimWorld {
                 Kind::Wanderer => 1,
                 Kind::Object(..) => 2,
                 Kind::Missile => 3,
+                Kind::Craft => 4,
             };
             let matched = keep
                 .binary_search_by_key(&entity.id, |(id, ..)| *id)
@@ -1032,6 +1053,7 @@ impl SimWorld {
                 away,
                 !allow_hybrid,
             );
+            crafts::put(&mut em, crafts::of(&snapshot.crafts, entity.id));
         }
         self.world.resource_mut::<DespawnedIds>().ids.clear();
         // Only sanitize script inventory pairs when restoring a snapshot that
@@ -1221,6 +1243,12 @@ impl SimWorld {
                 .world
                 .resource::<ground_nav::ActiveLinkCrossings>()
                 .to_snapshot(),
+            crafts: crafts::listed(&mut self.craft_rows, &self.world),
+            shots: self
+                .world
+                .resource::<sim_world::craft::CraftShots>()
+                .0
+                .clone(),
             shared,
             authority,
             ids,
@@ -1417,6 +1445,13 @@ fn populate_resources(
     world.insert_resource(crate::notice::Notices::default());
     world.insert_resource(sim_world::UniversePartyView::default());
     world.insert_resource(sim_world::PortalNeighborView::default());
+    world.insert_resource(sim_world::craft::CellPhysics {
+        gravity: level.kind().gravity(),
+        medium: level.kind().medium(),
+    });
+    world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
+    world.insert_resource(sim_world::craft::CraftHits::default());
+    world.insert_resource(super::craft_seats::Insides::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
@@ -1567,6 +1602,10 @@ fn sync_entity(
                 em.remove::<Bolt>();
             }
         }
+        // The rest of it comes after this (`crafts::put`).
+        Kind::Craft => {
+            em.insert(crafts::bare(entity.position, entity.velocity));
+        }
         Kind::Object(kind, index) => {
             let facts = instances
                 .facts(index)
@@ -1655,9 +1694,9 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-/// Parent set for the 44 stages that run while the party is running
+/// Parent set for the 56 stages that run while the party is running
 /// (`party::running`). Putting the condition on one parent set keeps
-/// once-per-tick evaluation across all 44 stages.
+/// once-per-tick evaluation across all 56 stages.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RunningStages;
 
@@ -1667,7 +1706,33 @@ struct RunningStages;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ActionCombatStages;
 
-pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Schedule {
+/// Parent set for the stages of vehicles (`craft_stages::any_craft`). A cell
+/// without a craft asks once in a tick and leaves all of them out.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct VehicleStages;
+
+/// The stages of vehicles, in tick order.
+const VEHICLE_STAGES: [Stage; 9] = [
+    Stage::InputVehicleSeats,
+    Stage::InputVehicleControls,
+    Stage::DecideVehiclePilots,
+    Stage::MoveVehicleSteer,
+    Stage::MoveVehicles,
+    Stage::CombatVehicleWeapons,
+    Stage::HitVehicles,
+    Stage::PostVehicleSystems,
+    Stage::PostAttach,
+];
+
+/// The stages of space, in tick order. They also run in a cell without a craft,
+/// because a traveller may be on foot.
+const SPACE_STAGES: [Stage; 3] = [
+    Stage::MoveSpaceFrames,
+    Stage::PostSpaceCrossings,
+    Stage::StorySpaceTravel,
+];
+
+pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Schedule {
     use sim_world::{StageCoreSet, StageFlushSet, StagePluginSet, StageSet};
 
     let mut schedule = Schedule::default();
@@ -1681,10 +1746,15 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         Stage::ModModeSwitch,
         Stage::ModPausedActions,
         Stage::ModCombat,
-    ] {
+    ]
+    .into_iter()
+    .chain(VEHICLE_STAGES)
+    .chain(SPACE_STAGES)
+    {
         schedule.configure_sets(StageCoreSet(stage).before(StagePluginSet(stage)));
     }
-    let needs_mod_combat_flush = plugins.iter().any(|plugin| plugin.needs_mod_combat_flush());
+    let needs_mod_combat_flush =
+        sim_world::combat_stages(plugins).any(|plugin| plugin.needs_mod_combat_flush());
     if needs_mod_combat_flush {
         schedule.configure_sets(
             StagePluginSet(Stage::ModCombat).before(StageFlushSet(Stage::ModCombat)),
@@ -1717,7 +1787,8 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         }
     }
 
-    let has_action_combat = plugins.iter().any(|plugin| plugin.provides_action_combat());
+    let has_action_combat =
+        sim_world::combat_stages(plugins).any(|plugin| plugin.provides_action_combat());
 
     schedule.configure_sets(StageSet(Stage::PreStances).run_if(modes::combat_action_live));
     schedule.configure_sets(StageSet(Stage::PreFeatStyles).run_if(modes::combat_action_live));
@@ -1728,6 +1799,10 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         Stage::CombatGrapples,
     ] {
         schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
+    }
+    schedule.configure_sets(VehicleStages.run_if(craft_stages::any_craft));
+    for stage in VEHICLE_STAGES {
+        schedule.configure_sets(StageSet(stage).in_set(VehicleStages));
     }
 
     schedule.add_systems((
@@ -1786,6 +1861,33 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(bars::settle, Stage::StoryBars),
         staged(mod_events, Stage::ModEvents),
         staged(mod_mirror, Stage::ModMirror),
+    ));
+
+    fn core<M>(
+        system: impl IntoScheduleConfigs<ScheduleSystem, M>,
+        stage: Stage,
+    ) -> ScheduleConfigs<ScheduleSystem> {
+        staged(system, stage).in_set(StageCoreSet(stage))
+    }
+    schedule.add_systems((
+        core(super::craft_seats::vehicle_seats, Stage::InputVehicleSeats),
+        core(craft_stages::vehicle_controls, Stage::InputVehicleControls),
+        core(
+            super::craft_pilots::vehicle_pilots,
+            Stage::DecideVehiclePilots,
+        ),
+        core(craft_stages::space_frames, Stage::MoveSpaceFrames),
+        core(super::craft_pilots::vehicle_steer, Stage::MoveVehicleSteer),
+        core(craft_stages::vehicles, Stage::MoveVehicles),
+        core(
+            super::craft_guns::vehicle_weapons,
+            Stage::CombatVehicleWeapons,
+        ),
+        core(super::craft_guns::vehicle_hits, Stage::HitVehicles),
+        core(craft_stages::vehicle_systems, Stage::PostVehicleSystems),
+        core(craft_stages::attach, Stage::PostAttach),
+        core(craft_stages::space_crossings, Stage::PostSpaceCrossings),
+        core(craft_stages::space_travel, Stage::StorySpaceTravel),
     ));
 
     for plugin in plugins {

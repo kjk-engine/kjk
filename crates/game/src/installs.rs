@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
@@ -41,6 +41,9 @@ pub struct Install {
     /// Client-only mod IDs active in this profile (display metadata / duel policy).
     client_only_mods: Vec<String>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The vehicles and the star systems of kjk with what the profile's mods
+    /// change and add. `reload_vehicles` replaces them.
+    content: RwLock<Content>,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
     power_shapes: Arc<[record::PowerShape]>,
@@ -497,6 +500,21 @@ fn opened(
                     hasher.update(b"record_db\n");
                     hasher.update(&rec_digest);
                 }
+                // The records of vehicles name handling models, and those are
+                // a part of this program. A profile without such records keeps
+                // the digest that it had before.
+                if record_db
+                    .as_deref()
+                    .is_some_and(record::RecordDB::has_content)
+                {
+                    hasher.update(b"vehicles\n");
+                    for plugin in engine().plugins() {
+                        for text in [plugin.id, plugin.version] {
+                            hasher.update(&(text.len() as u64).to_le_bytes());
+                            hasher.update(text.as_bytes());
+                        }
+                    }
+                }
                 if has_sim_inputs {
                     hasher.update(b"inputs\n");
                     hasher.update(&refined.inputs.digest());
@@ -558,6 +576,7 @@ fn opened(
             None,
         ),
     };
+    let content = content_of(record_db.as_deref())?;
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
         .flatten()
@@ -577,6 +596,7 @@ fn opened(
         mod_txi_impact,
         client_only_mods,
         record_db,
+        content: RwLock::new(content),
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
         loaded,
@@ -590,6 +610,64 @@ fn opened(
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+static ENGINE: OnceLock<sim::Engine> = OnceLock::new();
+
+/// Says what the program is built from. The program does this before it opens an
+/// install. Calls after the first have no effect.
+pub fn set_engine(engine: sim::Engine) {
+    let _ = ENGINE.set(engine);
+}
+
+/// What the program is built from. Tools and tests that do not say it have the
+/// vehicles and the star systems of kjk.
+fn engine() -> &'static sim::Engine {
+    ENGINE.get_or_init(|| {
+        let mut engine = sim::EngineBuilder::new();
+        // An empty engine has nothing of the same name yet.
+        let _ = vehicle_builtin::register(&mut engine);
+        let _ = space_builtin::register(&mut engine);
+        engine.build()
+    })
+}
+
+/// The records of new content that the program itself brings.
+fn own_records() -> record::ContentRecords {
+    (engine().registry()).map_or_else(record::ContentRecords::default, Clone::clone)
+}
+
+/// The checked records of new content.
+#[derive(Clone)]
+struct Content {
+    vehicles: Arc<vehicle_api::VehicleCatalog>,
+    universe: Arc<space_api::UniverseCatalog>,
+}
+
+fn catalogue(records: &record::ContentRecords) -> Result<Content, String> {
+    let models =
+        (engine().registry()).map_or_else(vehicle_api::VehicleModels::default, Clone::clone);
+    let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
+    let vehicles = vehicle_builtin::catalog(records, &models).map_err(says)?;
+    let universe = space_builtin::catalog(records, &vehicles).map_err(says)?;
+    Ok(Content {
+        vehicles: Arc::new(vehicles),
+        universe: Arc::new(universe),
+    })
+}
+
+/// The vehicles and the star systems of the program with what the mods of
+/// `record_db` change and add. Every wrong record is named in the error, with its
+/// mod and its file.
+fn content_of(record_db: Option<&record::RecordDB>) -> Result<Content, String> {
+    static OWN: OnceLock<Result<Content, String>> = OnceLock::new();
+    match record_db.filter(|db| db.has_content()) {
+        Some(db) => {
+            let records = db.content_over(own_records());
+            catalogue(&records.map_err(|error| error.to_string())?)
+        }
+        None => (OWN.get_or_init(|| catalogue(&own_records()))).clone(),
+    }
 }
 
 /// The digest of a rule book for `sim_profile_digest`: the book's edition,
@@ -1578,6 +1656,7 @@ impl Install {
             mod_txi_impact,
             client_only_mods: self.client_only_mods.clone(),
             record_db: self.record_db.clone(),
+            content: RwLock::new(self.content()),
             power_shapes: self.power_shapes.clone(),
             saber_styles: self.saber_styles.clone(),
             loaded: self.loaded.clone(),
@@ -1676,6 +1755,44 @@ impl Install {
     /// opening this profile and were skipped so the game can still start.
     pub fn patch_errors(&self) -> &[String] {
         &self.patch_errors
+    }
+
+    /// The vehicles of kjk with what the active profile's mods change and add.
+    pub fn vehicles(&self) -> Arc<vehicle_api::VehicleCatalog> {
+        self.content().vehicles
+    }
+
+    /// The star systems of kjk with what the active profile's mods change and add.
+    pub fn universe(&self) -> Arc<space_api::UniverseCatalog> {
+        self.content().universe
+    }
+
+    fn content(&self) -> Content {
+        let content = self.content.read();
+        content.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Reads the records of vehicles, their parts and star systems from the files
+    /// of the profile's mods again. The levels that are made from now on have the new
+    /// ones. It gives the number of vehicles, or every wrong record with its mod
+    /// and its file. In that case the old ones stay.
+    ///
+    /// The digests of the profile stay as they were when the game started. Two
+    /// players could thus have the same digest and different vehicles, so only a
+    /// game played alone may call this.
+    pub fn reload_vehicles(&self) -> Result<usize, String> {
+        let own = own_records();
+        let records = match &self.loaded {
+            Some(loaded) => {
+                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
+                record::content_again(mods, sources, self.record_db.as_deref(), own)?
+            }
+            None => own,
+        };
+        let fresh = catalogue(&records)?;
+        let count = fresh.vehicles.vehicles().count();
+        *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
+        Ok(count)
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

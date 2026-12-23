@@ -19,6 +19,8 @@
 //! `docs/LIFECYCLE.md`.
 
 pub mod action;
+#[cfg(feature = "probes")]
+pub mod airlock_probes;
 mod anchor;
 pub mod campaign;
 mod campaign_merge;
@@ -90,9 +92,12 @@ pub mod trace;
 pub mod transition;
 pub mod traps;
 pub mod universe;
+mod universe_aboard;
 mod universe_band;
 mod universe_crossing;
+mod universe_docks;
 pub mod universe_io;
+mod universe_riders;
 pub mod universe_stash;
 mod universe_waits;
 pub mod visitors;
@@ -104,7 +109,7 @@ mod world;
 pub use campaign::CampaignState;
 pub use cell_world::{CellSources, CellState, CellWorld};
 pub use combat_api::CombatModeRegistry;
-pub use input::{Command, Seat, TickInput, buttons, holds};
+pub use input::{Command, Seat, TickInput, VehicleAxes, buttons, holds};
 pub use install::{
     AnimMismatch, Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts,
     format_mismatches,
@@ -128,17 +133,20 @@ pub use sim_core::cold_cx::{
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{
-    CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS,
-    DecodeError, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion, FramePos, ID_BLOCK, IdKind,
-    IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
-    ModuleTransition, OutOfLimits, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng,
-    SnapshotHash, TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams,
-    frame_xform, id_space, within,
+    CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CraftPos, CrossingEntry,
+    DEFAULT_ACTIVE_CELLS, DecodeError, DetQuat, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion,
+    FramePos, GravityField, ID_BLOCK, IdKind, IdSpan, IdsExhausted, InternId, ItemIds,
+    LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
+    PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
+    TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform,
+    id_space, within,
 };
+pub use sim_world::craft;
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
     PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
 };
+pub use sim_world::{Engine, EngineBuilder, EngineError, NativePlugin};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
@@ -158,6 +166,7 @@ pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
+pub use world::LevelCraft;
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;
 #[cfg(feature = "probes")]
@@ -290,7 +299,7 @@ pub use world::weapon_set_probes;
 pub use world::workshop_probes;
 pub use world::{
     ActiveSimModes, CombatExchange, CombatExchangeKind, LocomotionMode, ModSettings,
-    PendingModeSwitch, Phase, Stage, StagePlugin, WeaponGripStyle, default_stage_plugins,
+    PendingModeSwitch, Phase, SimPlugin, Stage, WeaponGripStyle, default_stage_plugins,
     set_default_stage_plugins,
 };
 pub use world::{

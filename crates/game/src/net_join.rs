@@ -1320,7 +1320,9 @@ pub(crate) fn advance(
                 let paused = own.presented.current().paused_by.is_some();
                 latch.apply_to_command(&mut cmd.buttons, paused);
             }
-            cmd
+            let offset =
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat);
+            crate::vehicle_use::steer(input.vehicle(), actions, (joined.look, offset), cmd)
         }
         _ => sim::Command::default(),
     };

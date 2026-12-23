@@ -7,6 +7,12 @@
 
 use std::sync::Arc;
 
+use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId};
+use sim_world::craft::{
+    AttachSlot, Attached, Contact, CraftBody, CraftPilot, CraftShot, CraftState, CraftStats,
+    CraftSystems, FittedPart, RigidState, SeatState, Seats,
+};
+
 use crate::determinism::{GROUND, Run, Setup, pilot, proving_ground, proving_ground_named};
 use crate::script::State;
 use crate::script::party::Npc;
@@ -109,6 +115,10 @@ pub fn kitchen_sink() -> (Level, Save) {
     run.install(&left);
     steps(&mut run, 200);
     run.install(&ground);
+    let (station, fighter) = crafts();
+    let station = run.world.spawn_craft(&station).expect("a free number");
+    let fighter = fighter(station);
+    run.world.spawn_craft(&fighter).expect("a free number");
     steps(&mut run, 200);
     let mut save = Save {
         hz: setup.rate.hz(),
@@ -122,6 +132,79 @@ pub fn kitchen_sink() -> (Level, Save) {
     };
     fill(&mut save, &ground);
     (ground, save)
+}
+
+/// A station that turns, and the fighter that is docked at it once the station
+/// has its number.
+fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
+    let place = |at: [f64; 3]| CraftPos::from_metres(at).expect("a place in the cell");
+    let mut body = RigidState::at(place([30.0, 40.0, 50.5]), DetQuat::IDENTITY);
+    (body.vel, body.spin) = ([0.25, 0.0, -0.125], [0.0, 0.0, 0.1]);
+    let class = InternId::of("fixture:vehicle/station");
+    let station = CraftState {
+        body: Some(CraftBody::new(class, InternId::NONE, body)),
+        seats: Some(Seats(vec![SeatState::default(); 2])),
+        ..CraftState::default()
+    };
+    let fighter = move |parent| {
+        let mut craft = CraftBody::new(
+            InternId::of("fixture:vehicle/fighter"),
+            InternId::of("fixture:handling/fighter"),
+            RigidState::default(),
+        );
+        craft.contact = Contact::Docked(parent, 1);
+        craft.control.throttle = 100;
+        craft.model[0] = 7;
+        let part = FittedPart {
+            instance: PartInstanceId(5),
+            hardpoint: InternId::of("engine"),
+            part: InternId::of("fixture:part/engine"),
+            integrity: 900,
+            heat: 20,
+            wait_ms: 0,
+            on: true,
+        };
+        CraftState {
+            body: Some(craft),
+            pilot: Some(CraftPilot {
+                target: Some(crate::SimId(41)),
+                mode: 1,
+                until_ms: 900,
+                seen_ms: 800,
+                place: place([140.0, -30.0, 12.5]),
+                vel: [20.0, 0.0, -3.0],
+                accel: [0.5, -9.0, 4.0],
+                away: place([-60.0, 10.0, 7.0]),
+                error: [12, -30],
+                ..CraftPilot::new(InternId::of("kjk.vehicles:pilot/regular"), 1)
+            }),
+            seats: Some(Seats(vec![SeatState {
+                occupant: None,
+                aim: [100, -200],
+                fires: 1,
+                busy_ms: 30,
+            }])),
+            systems: Some(CraftSystems {
+                parts: vec![part],
+                pips: [4, 2, 4, 2],
+                hull: 300,
+                shields: [50, 40, 0, 0],
+            }),
+            stats: Some(CraftStats {
+                mass_kg: 9_000.0,
+                thrust: [40.0, 20.0, 10.0, 10.0, 15.0, 15.0],
+                turn: [1.0, 0.5, 2.0],
+                top_speed: 200.0,
+                boost_speed: 300.0,
+            }),
+            attached: Some(Attached {
+                parent,
+                slot: AttachSlot::Dock(1),
+                local: RigidState::at(place([12.0, 0.0, 1.0]), DetQuat::IDENTITY),
+            }),
+        }
+    };
+    (station, fighter)
 }
 
 /// What the run leaves at its start, given by hand: plausible, not played.
@@ -602,6 +685,38 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
             &rules::DEFAULTS,
         ),
     )];
+    let seat = |occupant| SeatState {
+        occupant: Some(occupant),
+        ..SeatState::default()
+    };
+    let mut touching = CraftBody::new(InternId::NONE, InternId::NONE, RigidState::default());
+    touching.contact = Contact::TouchedDown(who);
+    let carried = CraftState {
+        body: Some(touching),
+        seats: Some(Seats(vec![seat(who)])),
+        attached: Some(Attached {
+            parent: who,
+            slot: AttachSlot::Interior,
+            local: RigidState::default(),
+        }),
+        ..CraftState::default()
+    };
+    let carrier = CraftState {
+        seats: Some(Seats(vec![seat(other)])),
+        ..CraftState::default()
+    };
+    snapshot.crafts = vec![(other, carried), (who, carrier)];
+    snapshot.shots = [(who, other), (other, who)]
+        .map(|(shooter, gunner)| CraftShot {
+            kind: InternId::NONE,
+            shooter,
+            gun: 2,
+            gunner: Some(gunner),
+            from: CraftPos::ORIGIN,
+            vel: [1.0, 2.0, 3.0],
+            start_ms: snapshot.time_ms,
+        })
+        .to_vec();
 
     let goods = Arc::make_mut(&mut snapshot.goods);
     let trade = |store: crate::SimId| inventory::Trade {
@@ -807,6 +922,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         mod_nav_goals: _,
         mod_facing_goals: _,
         link_crossings: _,
+        crafts: _,
+        shots: _,
         shared: _,
         authority: _,
         ids: _,
@@ -825,7 +942,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, ids, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, crafts, shots, shared, authority, ids, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {

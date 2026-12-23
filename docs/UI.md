@@ -889,9 +889,10 @@ Running and checking:
   [TURN_RIGHT TURN_DOWN]` (the photo camera's move held, each from -1 to 1,
   and its turn in degrees a second; `ui photo fly 0 0 0` lets go;
   `game::photo_mode`), and `ui script upgrade|levelup|party|death|credits|end|box
-  <strref>|movie <name>|galaxy <planet> [<available> <selectable>]` (`party` lists no
+  <strref>|movie <name>|galaxy <planet> [<available> <selectable> [<site>...]]` (`party` lists no
   companions: `ui open party` in play shows the host's table; rows by commas,
-  `ui script galaxy 3 1,3,4,5,6,7,9 3,4,5,6,7`) (a store opens
+  `ui script galaxy 3 1,3,4,5,6,7,9 3,4,5,6,7`, and after them the sites of a
+  mod by the ids of their records) (a store opens
   with a trade: `kjk play --run k_ptar_larrimsto` on `tar_m02aa`). In a
   conversation: `ui reply N` (the Nth reply offered, 1 to 30, as the
   screen picks it), `ui leave` (Leave; watching a pazaak match, its

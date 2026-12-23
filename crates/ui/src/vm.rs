@@ -1265,14 +1265,26 @@ pub struct LostView {
     pub host: bool,
 }
 
+/// A site of the star systems of mods on the galaxy map: the id of its record,
+/// and where the middle of its button is on the map, from the left and from the
+/// top (0 to 1).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapSite {
+    pub id: String,
+    pub at: [f32; 2],
+}
+
 /// A planet the galaxy map shows (a `planetary.2da` row the scripts made
 /// available): its button's tag (`guitag`), name, description and model,
 /// the picture its button shows (`icon`), and whether the party may travel
-/// there.
+/// there. A `site` that a mod added is shown the same way. It has no row, and the
+/// layout has no button for it, so the map makes one with this tag.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanetView {
     pub row: u8,
+    pub site: Option<MapSite>,
     pub tag: String,
     pub name: Vec<u8>,
     pub description: Vec<u8>,

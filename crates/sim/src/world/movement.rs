@@ -401,18 +401,24 @@ pub(super) fn move_actors(
         Res<super::Rules>,
         Res<super::RuleBookRes>,
     ),
-    (objects, made): (
+    (objects, made, crafts): (
         Query<&Object>,
         Query<(&Id, &Object, &Placed), Without<Player>>,
+        Query<(&Id, &sim_world::craft::CraftBody)>,
     ),
-    mut actors: Query<(
-        &Id,
-        Option<&Avatar>,
-        Option<&Object>,
-        Option<&PlayerSheet>,
-        &mut Player,
-        &mut Fighting,
-    )>,
+    // Who sits in a vehicle does not walk, and nobody bumps into them. The
+    // vehicle takes them along (`craft_stages::attach`).
+    mut actors: Query<
+        (
+            &Id,
+            Option<&Avatar>,
+            Option<&Object>,
+            Option<&PlayerSheet>,
+            &mut Player,
+            &mut Fighting,
+        ),
+        Without<sim_world::craft::Attached>,
+    >,
 ) {
     let rulebook: &rules::RuleBook = &rulebook.0;
     let states = door_states(&level.0, &objects);
@@ -450,6 +456,10 @@ pub(super) fn move_actors(
         .iter()
         .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed, rulebook))
         .collect();
+    props.extend(super::craft_stages::hull_bodies(
+        level.0.vehicles(),
+        crafts.iter(),
+    ));
     props.sort_by_key(|body| body.entity);
     // Where each one stands, for a body inside its footprint (made on top
     // of it: Calo Nord's rubble falls where he surrenders), whose edge
@@ -631,9 +641,8 @@ pub(super) fn move_actors(
     };
     bumped.0.clear();
     let stage_plugins = level.0.stage_plugins();
-    let action_motion = stage_plugins
-        .iter()
-        .find_map(|plugin| plugin.action_motion());
+    let action_motion =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);

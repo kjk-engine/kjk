@@ -564,7 +564,7 @@ pub(crate) fn assemble(
             .entities
             .iter()
             .filter(|entity| {
-                matches!(entity.kind, Kind::Object(..))
+                matches!(entity.kind, Kind::Object(..) | Kind::Craft)
                     && !following(entity)
                     && !matches!(entity.going, Some(crate::snapshot::Going::Departs(_)))
             })
@@ -578,6 +578,12 @@ pub(crate) fn assemble(
             .collect();
         let mut stashed_ids: Vec<SimId> = objects.iter().map(|e| e.id).collect();
         stashed_ids.sort_unstable();
+        // Vehicles stay in the area. A seat of somebody who goes on is free when
+        // the party comes back (`craft_seats::vehicle_seats`).
+        let crafts = (before.crafts.iter())
+            .filter(|(id, _)| stashed_ids.binary_search(id).is_ok())
+            .cloned()
+            .collect();
         let stashed_all = crate::components::take_from_sections(&mut active_all, |eid| {
             stashed_ids.binary_search(&eid).is_ok()
         });
@@ -594,6 +600,7 @@ pub(crate) fn assemble(
             authority_components: stashed_auth,
             // The arrival made the ones its stash entry had (`reconcile`).
             awaited: Vec::new(),
+            crafts,
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -645,15 +652,24 @@ pub(crate) fn assemble(
     let made = stashed.as_ref().map_or(&[][..], |stashed| &stashed.spawned);
     let mut instances = Instances::of(level, made);
     let (mut returned_all, mut returned_auth) = (Vec::new(), Vec::new());
+    let crafts;
     let mut entities = match stashed {
         Some(stashed) => {
             returned_all = stashed.mod_components;
             returned_auth = stashed.authority_components;
+            crafts = stashed.crafts;
             stashed.entities
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut ids, &[])
+            let mut entities = anew(level, &instances, &numbers, &mut ids, &[]);
+            let started = crate::world::level_crafts(level, &mut ids);
+            entities.extend(started.iter().map(|(entity, _)| *entity));
+            crafts = started
+                .into_iter()
+                .map(|(entity, craft)| (entity.id, craft))
+                .collect();
+            entities
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -1016,6 +1032,8 @@ pub(crate) fn assemble(
         mod_nav_goals: Vec::new(),
         mod_facing_goals: Vec::new(),
         link_crossings: Vec::new(),
+        crafts,
+        shots: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).

@@ -133,6 +133,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Object(sim::module::ObjectKind::Creature, _) => "creatures",
         Kind::Object(..) => "objects (doors, placeables, …)",
         Kind::Missile => "missiles",
+        Kind::Craft => "vehicles and ships",
         Kind::Wanderer => "wanderers",
     }
 }

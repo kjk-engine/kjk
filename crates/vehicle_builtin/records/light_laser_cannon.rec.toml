@@ -1,0 +1,13 @@
+schema = 1
+record = "kjk.vehicles:part/light_laser_cannon"
+
+[fields]
+name = "Light laser cannon"
+kind = "weapon"
+size = 1
+mass_kg = 180
+points = 150
+
+[fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 200

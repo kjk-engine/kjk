@@ -1,0 +1,15 @@
+[package]
+name = "record_types"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Typed records of new content, with their readers and their published schemas."
+
+# No crate of kjk. `rules::audit::FIREWALLS` checks it.
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

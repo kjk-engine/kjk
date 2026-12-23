@@ -2,7 +2,7 @@
 //! both `sim` and the combat crates (`combat_action`, `combat_rtwp`).
 //!
 //! This crate holds only ECS components, resources, the `Stage`/`Phase` table,
-//! the `StagePlugin` contract, and small leaf helpers. It contains no tick
+//! the `SimPlugin` contract, the `EngineBuilder`, and small leaf helpers. It contains no tick
 //! systems, no `Snapshot`, no `Level`, and no `scripts::Scripts`.
 
 pub mod bolts;
@@ -10,6 +10,8 @@ pub mod bulk;
 pub mod classic_bridge;
 pub mod combat;
 pub mod components;
+pub mod craft;
+pub mod engine;
 pub mod ground_nav;
 pub mod history;
 pub mod hooks;
@@ -47,6 +49,7 @@ pub use combat::{
     Weapon,
 };
 pub use components::ModComponentTables;
+pub use engine::{Engine, EngineBuilder, EngineError, NativePlugin};
 pub use ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_CLOSE_THROW,
     EXCHANGE_FLAG_DEFLECTED, FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS,
@@ -83,7 +86,8 @@ pub use shared_sections::SharedSections;
 #[cfg(feature = "probes")]
 pub use stages::LockOpening;
 pub use stages::{
-    Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet,
+    CombatStageExt, Phase, SimPlugin, Stage, StageCoreSet, StageFlushSet, StagePluginSet, StageSet,
+    combat_stages,
 };
 pub use stances::InstanceNames;
 pub use step::{

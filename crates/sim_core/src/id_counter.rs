@@ -311,10 +311,23 @@ impl CellIds {
     }
 }
 
-/// Names a universe within a campaign, for connections between universes. A
-/// campaign has one universe today.
+/// The permanent number of a ship, a part, an item or a person. It stays the
+/// same when the thing moves to another cell, another process or another save,
+/// and it is never given out twice. A `SimId` names an entity only inside one
+/// running universe.
+///
+/// The numbers start at 1. Zero is for a thing that has no permanent number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct UniverseId(pub u64);
+
+impl UniverseId {
+    /// The thing has no permanent number.
+    pub const NONE: Self = Self(0);
+
+    pub const fn is_some(self) -> bool {
+        self.0 != 0
+    }
+}
 
 /// The numbers of one kind that no cell has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,17 +422,17 @@ impl Unleased {
 }
 
 /// Leases numbers to the cells of a universe, and has the campaign's counter
-/// of universes.
+/// of permanent numbers ([`UniverseId`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignIdAllocator {
     kinds: [Unleased; IdKind::ALL.len()],
     next_order: u64,
-    next_universe: u64,
+    next_thing: u64,
 }
 
 impl Default for CampaignIdAllocator {
     /// Nothing is left to lease, because a world alone has every number. The
-    /// first universe has the id 0.
+    /// first permanent number is 1.
     fn default() -> Self {
         Self {
             kinds: IdKind::ALL.map(|kind| Unleased {
@@ -427,7 +440,7 @@ impl Default for CampaignIdAllocator {
                 free: Vec::new(),
             }),
             next_order: 0,
-            next_universe: 1,
+            next_thing: 1,
         }
     }
 }
@@ -548,11 +561,11 @@ impl CampaignIdAllocator {
         Some(first)
     }
 
-    /// The id of one more universe in the campaign.
-    pub fn name_universe(&mut self) -> UniverseId {
-        let id = UniverseId(self.next_universe);
-        self.next_universe += 1;
-        id
+    /// A new permanent number. There is none when all of them are used up.
+    pub fn name_thing(&mut self) -> Option<UniverseId> {
+        let number = self.next_thing;
+        self.next_thing = number.checked_add(1)?;
+        Some(UniverseId(number))
     }
 
     pub fn encode(&self, out: &mut Writer) {
@@ -564,7 +577,7 @@ impl CampaignIdAllocator {
             }
         }
         out.u64(self.next_order);
-        out.u64(self.next_universe);
+        out.u64(self.next_thing);
     }
 
     pub fn decode(input: &mut ByteReader) -> Result<Self, DecodeError> {
@@ -586,7 +599,7 @@ impl CampaignIdAllocator {
             }
         }
         read.next_order = input.u64()?;
-        read.next_universe = input.u64()?;
+        read.next_thing = input.u64()?;
         Ok(read)
     }
 }

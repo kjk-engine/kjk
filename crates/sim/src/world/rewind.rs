@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use sim_core::{Rebase, RigidXform};
+use sim_world::craft::CraftState;
 use sim_world::{Clock, NextId, Undo};
 
 use super::history::History;
@@ -214,6 +215,10 @@ impl SimWorld {
         campaign: &CampaignState,
     ) -> Result<(), String> {
         let mut snapshot = self.snapshot();
+        let lost = |craft: &CraftState| craft.body.is_some_and(|body| !body.reaches(way));
+        if let Some((id, _)) = snapshot.crafts.iter().find(|(_, craft)| lost(craft)) {
+            return Err(format!("the craft {} would be too far away", id.0));
+        }
         let hooks = self.world.resource::<Hooks>();
         let sections = [
             &mut snapshot.mod_components,

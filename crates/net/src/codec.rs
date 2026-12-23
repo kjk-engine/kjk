@@ -137,8 +137,9 @@ pub const SERVER_RING: usize = 256;
 pub const CLIENT_RING: usize = 128;
 /// The snapshots that both sides keep for each cell in a session with several
 /// active cells. A client predicts at most `session::client::HORIZON` (50)
-/// ticks past its newest snapshot, so nobody can play with a round trip of
-/// more than 400 ms. 64 sends are 512 ms when every tick is sent, and 1,024 ms
+/// ticks past its newest snapshot, or `DRIVER_HORIZON` (62) while its player
+/// steers a vehicle, so nobody can play with a round trip of more than 400 ms,
+/// or 496 ms. 64 sends are 512 ms when every tick is sent, and 1,024 ms
 /// at the default of every second tick. The host's memory is the reason for
 /// not more: 64 states of a cell with 200 moving creatures need up to 49 MB,
 /// and four such cells need 195 MB, as much as `SERVER_RING` in a classic

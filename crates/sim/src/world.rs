@@ -62,6 +62,14 @@ pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
 pub mod coop_talk;
+mod craft_around;
+pub(crate) mod craft_docks;
+mod craft_guns;
+mod craft_pilots;
+pub(crate) mod craft_seats;
+pub(crate) mod craft_spawn;
+pub(crate) mod craft_stages;
+pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
 use crate::script::dialogue::Told;
@@ -278,7 +286,7 @@ pub fn seen_cuts_with_rules(
         });
         wall.fraction < 1.0 || wall.start_solid
     };
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         let cuts = plugin.seen_cuts(
             &level.anims,
             ps,
@@ -296,16 +304,17 @@ pub fn seen_cuts_with_rules(
     }
     Vec::new()
 }
+pub(crate) use crafts::level_crafts;
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
-pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
+pub use stages::{Phase, SimPlugin, Stage, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
 pub use stages::{
     ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
 };
+pub use {crafts::LevelCraft, interaction::*, level::*};
 use {harm::*, state::*};
-pub use {interaction::*, level::*};
 
 use crate::instance::Instances;
 use crate::snapshot::{
@@ -912,6 +921,7 @@ type RestoreRow = (
     Option<&'static Object>,
     Option<&'static Bolt>,
     Option<&'static Wanderer>,
+    Option<&'static sim_world::craft::CraftBody>,
 );
 
 pub struct SimWorld {
@@ -920,6 +930,7 @@ pub struct SimWorld {
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
+    craft_rows: crafts::CraftRows,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }

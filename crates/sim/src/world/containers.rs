@@ -284,6 +284,7 @@ pub(super) fn containers(
             | Action::Play(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Use { .. }
             | Action::Break
             | Action::Resume
@@ -368,7 +369,8 @@ pub(super) fn containers(
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
             | Action::InCell { .. }
-            | Action::CellReady { .. } => continue,
+            | Action::CellReady { .. }
+            | Action::EnterSeat { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

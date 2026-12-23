@@ -1,0 +1,59 @@
+schema = 1
+record = "kjk.vehicles:vehicle/courier"
+
+[fields]
+name = "Courier"
+mass_kg = 24000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [9.0, 3.0, 2.0] },
+    { at = [-4.0, 5.5, 0.0], half = [3.5, 2.5, 0.8] },
+    { at = [-4.0, -5.5, 0.0], half = [3.5, 2.5, 0.8] },
+]
+tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+hull_points = 1800
+
+# The floor inside of the ship is 1 m under its middle.
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [6.5, 0.6, -0.4]
+channels = ["flight", "weapon.0"]
+camera = "chase"
+exits = [[5.4, 0.6, -1.0], [5.4, -0.6, -1.0]]
+
+[fields.seats.copilot]
+order = 1
+kind = "copilot"
+at = [6.5, -0.6, -0.4]
+channels = ["flight", "systems"]
+camera = "chase"
+exits = [[5.4, -0.6, -1.0], [5.4, 0.6, -1.0]]
+
+# The airlock on the left side. Its doorway is 1.6 m wide and 2.5 m high and
+# begins at the floor.
+[fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [3.0, 3.0, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+# Two guns under the nose. The pilot fires them together.
+[fields.hardpoints.gun_left]
+order = 1
+kinds = ["weapon"]
+size = 2
+at = [7.5, 2.4, -1.2]
+half = [1.2, 0.3, 0.3]
+
+[fields.hardpoints.gun_right]
+order = 2
+kinds = ["weapon"]
+size = 2
+at = [7.5, -2.4, -1.2]
+half = [1.2, 0.3, 0.3]
+
+[fields.loadout]
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"

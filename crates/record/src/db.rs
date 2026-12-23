@@ -14,6 +14,7 @@ use serde::Serialize;
 use vfs::resolver::{Layer, Location, Rank, ResKey, Resolver};
 use vfs::{DirIndex, Game};
 
+use crate::content::ContentRecords;
 use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
@@ -31,6 +32,9 @@ const MAX_REC_DIR_DEPTH: usize = 32;
 pub struct FieldOrigin {
     pub mod_id: String,
     pub file: String,
+    /// The line in the file, for a field of a record of new content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 /// Diagnostic emitted when two distinct mods modify the same `(RecordId, field)`.
@@ -134,6 +138,8 @@ pub struct RecordDB {
     referenced_talk_strrefs: BTreeSet<u32>,
     /// Mod IDs that contributed record patches or compiled scripts to this DB.
     contributing_mods: BTreeSet<String>,
+    /// What the mods change in the records of new content, in load order.
+    content: Vec<(String, Vec<RecordPatch>)>,
 }
 
 struct PendingTwoDaRef {
@@ -163,9 +169,10 @@ impl ProvenanceTracker {
     fn delete_key(record: &RecordId) -> &'static str {
         match record {
             RecordId::TwoDa { .. } => "(row)",
-            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } | RecordId::Custom { .. } => {
-                "(record)"
-            }
+            RecordId::OverrideGff { .. }
+            | RecordId::ModuleGff { .. }
+            | RecordId::Custom { .. }
+            | RecordId::Content { .. } => "(record)",
         }
     }
 
@@ -200,6 +207,7 @@ impl ProvenanceTracker {
             FieldOrigin {
                 mod_id: mod_id.to_string(),
                 file: file.to_string(),
+                line: None,
             },
         );
     }
@@ -252,6 +260,7 @@ impl ProvenanceTracker {
             FieldOrigin {
                 mod_id: mod_id.to_string(),
                 file: file.to_string(),
+                line: None,
             },
         );
     }
@@ -324,12 +333,32 @@ impl ProvenanceTracker {
             FieldOrigin {
                 mod_id: mod_id.to_string(),
                 file: file.to_string(),
+                line: None,
             },
         );
         if is_add_only_list {
             self.add_only_list_fields.insert(key);
         } else {
             self.add_only_list_fields.remove(&key);
+        }
+    }
+}
+
+impl ProvenanceTracker {
+    /// Notes what `patch` changes in a record of new content.
+    fn record_content(&mut self, mod_id: &str, patch: &RecordPatch) {
+        let (record, file) = (&patch.record, &patch.source_file);
+        if patch.deleted {
+            self.record_delete(record, mod_id, file);
+            return;
+        }
+        self.record_revive_if_deleted(record, mod_id, file);
+        for (path, op) in &patch.fields {
+            let adds = matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
+            // An empty table changes no field that is there already.
+            if !matches!(op, FieldOp::Set(FieldValue::Table(table)) if table.is_empty()) {
+                self.record_field(record, path, mod_id, file, true, adds);
+            }
         }
     }
 }
@@ -501,7 +530,7 @@ impl RecordDB {
         // Validate game alignment first.
         for (mod_id, patches) in mod_patches {
             for patch in patches {
-                if patch.record.game() != game {
+                if !patch.record.fits(game) {
                     return Err(RecordError::WrongGame {
                         mod_id: mod_id.clone(),
                         record: Box::new(patch.record.clone()),
@@ -623,7 +652,9 @@ impl RecordDB {
         for (mod_id, patches) in mod_patches {
             for patch in patches {
                 let (key, kind) = match &patch.record {
-                    RecordId::TwoDa { .. } | RecordId::Custom { .. } => continue,
+                    RecordId::TwoDa { .. } | RecordId::Custom { .. } | RecordId::Content { .. } => {
+                        continue;
+                    }
                     RecordId::OverrideGff { kind, resref, .. } => {
                         (GffKey::Global(*kind, resref.clone()), *kind)
                     }
@@ -716,6 +747,28 @@ impl RecordDB {
             }
         }
 
+        // Stage 4: Records of new content. They are merged again on top of the
+        // records that kjk ships (`Self::content_over`), so what is left here
+        // is to note who changed what, and to refuse what does not fit.
+        let mut content: Vec<(String, Vec<RecordPatch>)> = Vec::new();
+        for (mod_id, patches) in mod_patches {
+            let own: Vec<RecordPatch> = (patches.iter())
+                .filter(|patch| patch.record.is_content())
+                .cloned()
+                .collect();
+            for patch in &own {
+                tracker.record_content(mod_id, patch);
+                if patch.deleted {
+                    deleted_records.insert(patch.record.clone());
+                } else {
+                    deleted_records.remove(&patch.record);
+                }
+            }
+            if !own.is_empty() {
+                content.push((mod_id.clone(), own));
+            }
+        }
+
         let mut global_resources: BTreeMap<ResKey, Arc<[u8]>> = BTreeMap::new();
         let mut module_resources: BTreeMap<String, BTreeMap<ResKey, Arc<[u8]>>> = BTreeMap::new();
 
@@ -758,7 +811,19 @@ impl RecordDB {
             talk_lines: Vec::new(),
             referenced_talk_strrefs: BTreeSet::new(),
             contributing_mods,
+            content,
         })
+    }
+
+    /// Whether a mod changes or adds records of new content.
+    pub fn has_content(&self) -> bool {
+        !self.content.is_empty()
+    }
+
+    /// The records of new content: `base`, which kjk or a project ships, with
+    /// the changes of the mods on top.
+    pub fn content_over(&self, base: ContentRecords) -> Result<ContentRecords, RecordError> {
+        base.with(&self.content).map_err(RecordError::Parse)
     }
 
     /// Returns whether no merged resources, tombstones or talk-table lines
@@ -768,6 +833,7 @@ impl RecordDB {
             && self.module_resources.is_empty()
             && self.deleted_records.is_empty()
             && self.talk_lines.is_empty()
+            && self.content.is_empty()
     }
 
     /// Game this record database was built for.
@@ -867,6 +933,10 @@ impl RecordDB {
             hasher.update(id.to_string().as_bytes());
             hasher.update(b"\n");
         }
+        if !self.content.is_empty() {
+            hasher.update(b"content\n");
+            crate::content::hash_patches(&self.content, &mut hasher);
+        }
         if !self.talk_lines.is_empty() {
             hasher.update(b"talk\n");
             for line in &self.talk_lines {
@@ -892,6 +962,7 @@ impl RecordDB {
         if self.global_resources.is_empty()
             && self.module_resources.is_empty()
             && self.deleted_records.is_empty()
+            && self.content.is_empty()
         {
             return None;
         }
@@ -930,6 +1001,10 @@ impl RecordDB {
         for id in &self.deleted_records {
             hasher.update(id.to_string().as_bytes());
             hasher.update(b"\n");
+        }
+        if !self.content.is_empty() {
+            hasher.update(b"content\n");
+            crate::content::hash_patches(&self.content, &mut hasher);
         }
         let referenced_lines: Vec<&TalkLine> = self
             .talk_lines
@@ -1040,6 +1115,34 @@ fn layer_from_parts(
     })
 }
 
+/// The records of new content, read from the files of `mods` again and put on top
+/// of `base`. `built` is what was made from the same mods before. It has the
+/// numbers of the text lines, which stay as they are.
+pub fn content_again(
+    mods: &[SolvedMod],
+    sources: &ModSources,
+    built: Option<&RecordDB>,
+    base: ContentRecords,
+) -> Result<ContentRecords, String> {
+    let numbers = LineNumbers::of(built.map_or(&[], RecordDB::talk_lines));
+    let mut changes = Vec::new();
+    for solved in mods {
+        let id = &solved.manifest.id;
+        let mut patches = Vec::new();
+        for (file, text) in mod_record_files_in(&sources.get(&solved.root)?)? {
+            patches.extend(parse_record_toml(&text, &format!("{id}/{file}"))?);
+        }
+        patches.retain(|patch| patch.record.is_content());
+        for patch in &mut patches {
+            resolve_text_keys(patch, &numbers).map_err(|detail| {
+                invalid_patch(id, &patch.source_file, &patch.record, detail).to_string()
+            })?;
+        }
+        changes.push((id.clone(), patches));
+    }
+    base.with(&changes)
+}
+
 /// The text of every `records/**/*.rec.toml` file of the mod at `mod_root`,
 /// a mod folder or a packed mod, with its path inside the mod, in path
 /// order.
@@ -1130,7 +1233,7 @@ pub fn scan_static_conflicts(
             let patches = parse_record_toml(&text, &display)?;
             for patch in patches {
                 patch_count += 1;
-                if patch.record.game() != expected_game {
+                if !patch.record.fits(expected_game) {
                     return Err(RecordError::WrongGame {
                         mod_id: m.manifest.id.clone(),
                         record: Box::new(patch.record.clone()),
@@ -1139,6 +1242,10 @@ pub fn scan_static_conflicts(
                     .to_string());
                 }
                 validate_patch_offline(&patch)?;
+                if patch.record.is_content() {
+                    tracker.record_content(&m.manifest.id, &patch);
+                    continue;
+                }
                 if patch.deleted {
                     tracker.record_delete(&patch.record, &m.manifest.id, &patch.source_file);
                     continue;

@@ -2003,6 +2003,7 @@ fn target(
         native_kotor_hud,
         mut heard,
         mut selection,
+        vehicle,
     ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
@@ -2012,6 +2013,7 @@ fn target(
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
+        Option<Res<crate::vehicle_use::VehicleUse>>,
     ),
 ) {
     // A view mod's free cursor, or an active mode that provides a free
@@ -2074,7 +2076,10 @@ fn target(
     autopilot.command = None;
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
-    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
+    // A character in a vehicle uses nothing outside of it. The use key leaves
+    // the seat (`vehicle_use`).
+    let rides = vehicle.is_some_and(|vehicle| vehicle.seated.is_some());
+    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary && !rides);
     // The Reticle page says whether the crosshair shows for what the
     // character uses (`play_view::Hands`): with the weapons away, a melee
     // weapon, a blaster, a Force power under way or a grenade.

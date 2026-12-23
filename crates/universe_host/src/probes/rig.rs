@@ -22,8 +22,8 @@ use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEv
 use net::{NetTime, Peer};
 use sim::interest::AddedInterest;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, RecordedCellLifecycle,
-    Seat, SimId, Snapshot, TickInput, Universe, UniverseLoadPolicy, UniverseRecording, WorldConfig,
+    Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, Seat, SimId, Snapshot,
+    TickInput, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
 
 use super::times::times;
@@ -157,7 +157,26 @@ impl Setup {
 }
 
 /// The levels of a universe.
-type Levels = BTreeMap<CellId, Level>;
+pub type Levels = BTreeMap<CellId, Level>;
+
+/// A universe with what a session needs besides.
+pub struct Begun {
+    pub seats: u8,
+    pub link: Conditions,
+    pub universe: Universe,
+    pub levels: Levels,
+    /// Says which cells run.
+    pub cells: Box<dyn Cells>,
+    pub added: AddedInterest,
+}
+
+/// A game that was saved, with what a session needs besides.
+pub struct Saved {
+    pub head: UniverseHead,
+    pub levels: Levels,
+    pub cells: Box<dyn Cells>,
+    pub added: AddedInterest,
+}
 
 /// The place of a cell in the universe before its origin moves.
 fn place(id: CellId, level: &Level) -> CellFrame {
@@ -264,6 +283,8 @@ pub struct Guest {
     /// the first cell. It walks in a lane of its own, so nobody is in its way.
     /// None: it stands.
     pub goal: Option<f32>,
+    /// The whole command of a player who does not walk in a lane.
+    pub steers: Option<Command>,
     /// What the player does besides walking.
     pub held: Command,
     /// What the player may not know of.
@@ -318,6 +339,9 @@ impl Guest {
 
     /// The command of this frame: a step towards the goal in the player's lane.
     fn command(&self) -> Command {
+        if let Some(command) = self.steers {
+            return command;
+        }
         let lane = self.client.seat.map_or(0.0, |seat| f32::from(seat.0 % 4));
         let way = (self.goal.zip(self.place()))
             .map_or([0.0; 2], |(goal, at)| [goal - at[0], lane * LANE - at[1]]);
@@ -484,14 +508,32 @@ impl Rig {
     /// A session without players. `change` changes the universe before its first
     /// tick.
     pub fn new(setup: Setup, change: impl FnOnce(&mut Universe)) -> Rig {
-        let mut universe = setup.universe(change);
+        Self::begin(Begun {
+            seats: setup.seats,
+            link: setup.link,
+            universe: setup.universe(change),
+            levels: setup.levels(),
+            cells: setup.cells(),
+            added: setup.added,
+        })
+    }
+
+    /// The same for a universe that was made elsewhere.
+    pub fn begin(begun: Begun) -> Rig {
+        let Begun {
+            seats,
+            link,
+            mut universe,
+            levels,
+            cells,
+            added,
+        } = begun;
         let recording = UniverseRecording::start(&mut universe);
-        let stage = LevelRequest::Stage(setup.cells[0].level.id());
-        let mut server = Server::new(config_of(setup.seats), stage.clone());
+        let stage = LevelRequest::Stage(levels[&universe.primary_cell()].id());
+        let mut server = Server::new(config_of(seats), stage.clone());
         let now = NetTime(1_000_000);
-        let (cells, levels) = (setup.cells(), setup.levels());
-        let mirror = (setup.cells.len() == 1).then(|| {
-            let mut server = Server::new(config_of(setup.seats), stage);
+        let mirror = (levels.len() == 1).then(|| {
+            let mut server = Server::new(config_of(seats), stage);
             let first = universe.cell_mut(universe.primary_cell());
             let first = first.expect("it is active").shared_snapshot();
             server.stepped_shared(now, &TickInput::default(), first);
@@ -501,13 +543,13 @@ impl Rig {
                 differ: 0,
             }
         });
-        let host = UniverseHost::start(now, &mut server, universe, cells, setup.added);
+        let host = UniverseHost::start(now, &mut server, universe, cells, added);
         Rig {
             now,
             server,
             host,
             guests: Vec::new(),
-            link: setup.link,
+            link,
             mirror,
             past: BTreeMap::new(),
             compares: true,
@@ -533,6 +575,7 @@ impl Rig {
             down: Shaper::new(self.link, u64::from(number) * 2 + 1),
             cut: false,
             goal: None,
+            steers: None,
             held: Command::default(),
             hidden: BTreeSet::new(),
             watched: Vec::new(),
@@ -671,22 +714,14 @@ impl Rig {
                 step_us: stepped.step_us,
                 view_us: stepped.view_us,
             });
-            for change in &stepped.lifecycle {
-                if let RecordedCellLifecycle::RebaseFrame { cell, steps } = change {
-                    let frame = self.frames.get_mut(cell).expect("the cell ran");
-                    frame.move_origin(*steps).expect("a place in the universe");
-                }
-            }
+            self.frames.extend(tick.frames);
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
                 world.newest = Some(snapshot.clone());
                 if !self.compares {
                     continue;
                 }
-                let level = &self.recordings.last().expect("a universe").1[cell];
-                let frame = self.frames.entry(*cell);
-                let frame = frame.or_insert_with(|| place(*cell, level));
-                let bytes = sim::cell_frame_bytes(frame).into();
+                let bytes = sim::cell_frame_bytes(&self.frames[cell]).into();
                 let state = CellState::stepped(snapshot, bytes, world.state.as_ref());
                 world.past.add(state.clone(), (**snapshot).clone());
                 if tick.tick.is_multiple_of(PAST / 4) {
@@ -779,10 +814,26 @@ impl Rig {
     /// The other module is there. The session goes on in the universe of
     /// `setup`, whose first level must be a module.
     pub fn install(&mut self, setup: Setup) {
+        let head = setup.universe(|_| {}).to_head();
+        self.load(Saved {
+            head,
+            levels: setup.levels(),
+            cells: setup.cells(),
+            added: setup.added,
+        });
+    }
+
+    /// The session goes on in a game that was saved. The level of its primary
+    /// cell must be a module.
+    pub fn load(&mut self, saved: Saved) {
+        let Saved {
+            mut head,
+            levels,
+            cells,
+            added,
+        } = saved;
         // The session's ticks go on in the new universe.
-        let mut head = setup.universe(|_| {}).to_head();
         head.tick = self.host.tick();
-        let levels = setup.levels();
         let level = |cell| levels[&cell].clone();
         let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
         let mut universe = loaded
@@ -793,15 +844,14 @@ impl Rig {
         let after = first.snapshot();
         let level = &levels[&head.primary_cell];
         let announced = Announcement::new(level, None, &after).expect("a module");
-        self.server.set_hidden(setup.added.hidden.clone());
+        self.server.set_hidden(added.hidden.clone());
         self.server.installed(self.now, announced, &after);
         let recording = UniverseRecording::start(&mut universe);
         self.recordings.push((recording, levels));
         self.past.clear();
         self.frames.clear();
-        let cells = setup.cells();
         let (now, server) = (self.now, &mut self.server);
-        self.host = UniverseHost::start(now, server, universe, cells, setup.added);
+        self.host = UniverseHost::start(now, server, universe, cells, added);
     }
 
     /// The time that the median tick and the slowest 1% of the ticks took, for

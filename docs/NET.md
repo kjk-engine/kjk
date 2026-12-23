@@ -50,6 +50,16 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   buys (host and player stepping in frames, hitches). Prediction restores the newest
   snapshot and steps again (beside the frames, see `kjk join` below);
   own-avatar mismatches are logged by cause.
+- A tick that the client's clock jumped over has no command. The client then
+  predicts it with the last command, as the host does.
+- The loss margin of a player who steers a vehicle grows to 6 frames
+  (`Margins::driver_loss_frames`), and that of everybody else to 3. The
+  prediction of a driver may run 62 ticks past the newest snapshot
+  (`DRIVER_HORIZON`), and that of everybody else 50 (`HORIZON`). A vehicle is
+  fast, so one late command moves it by metres. `docs/VEHICLES.md` has the
+  measurements.
+- Protocol 26 added the axes of a pilot to a command (`Command::vehicle_axes`,
+  bit 11 of the mask) and the action that takes a seat (`Action::EnterSeat`).
 - Baselines: a client confirms the newest snapshot it rebuilt with every
   commands frame, a frame held at the horizon too (it makes no new
   command, so it sends the commands not acked yet). After 16 frames in a
@@ -430,10 +440,16 @@ the server (`Server::stepped_universe`) and tells it which cells each player
 needs (`Server::set_interest`).
 
 - Which cells: `sim::interest` finds them. A player is sent the cell of the
-  character, the cell of the craft that the player flies, the cells that the host
-  adds as windows, and the cells behind open portals that are at most 30 m from
-  the character. There are at most 4, in this order. The host reads them every 8
-  ticks, after every crossing, and at once when the list of players changes.
+  character, the cell of the craft that carries the player, the inside of this
+  craft, the cells that the host adds as windows, and the cells behind open
+  portals that are at most 30 m from the character. There are at most 4, in this
+  order. A craft carries whoever sits in one of its seats and whoever is in its
+  inside. The host reads them every 8 ticks, after every crossing, and at once when
+  the list of players changes.
+- Actions: the server puts the cell that a client named around each action
+  (`Action::InCell`), and the action goes to that cell. `Action::EnterSeat` is the
+  exception. It goes to the cell that the character is in, because sitting down in
+  a ship from its inside takes the character into the ship's cell first.
 - Stages: a cell that the host does not run yet is `Preparing`. When it runs, the
   host sends its activation and its keyframe, and the cell is `Sending`. When the
   client reports it with the right check (`CELL_LOADED`), it is `Live`. A cell

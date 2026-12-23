@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `22467747cd06f65f`.
+Edition `a99775d80720a400`.
 
 ## Contents
 
@@ -318,6 +318,12 @@ Edition `22467747cd06f65f`.
   - [Shock Bolt](#remote-bolt)
   - [Sonic Blast](#remote-sonic)
   - [Stim Dart](#remote-dart)
+- [Vehicles and Ships](#vehicles)
+  - [Seats](#vehicles-seats)
+  - [Docking](#vehicles-dock)
+  - [Guns and Damage](#vehicles-guns)
+  - [Vehicles from the Console](#vehicles-console)
+  - [Speed Limits](#vehicles-limits)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -13587,6 +13593,129 @@ A dart heals 10% of the party member's maximum hit points.
 A party member revived by a dart gets up with 25% of its maximum hit points.
 
 <sub>Source: Ours. Code: `sim::world::remote::kit::kit`.</sub>
+
+## <a id="vehicles"></a>Vehicles and Ships
+
+A vehicle has seats, and a character enters a free seat that is close enough.
+The character in the pilot's seat steers the vehicle. How fast a vehicle is and
+how it turns stand in its own record, which a mod can change. This chapter
+covers what holds for every vehicle.
+
+### <a id="vehicles-seats"></a>Seats
+
+A character can enter a seat within 3 m of the seat or of
+one of its exits. A character that leaves a seat steps to the first exit of the
+seat that is not blocked. If every exit is blocked, the character stays in the
+seat. A character that is knocked out or dies in a seat falls out of it.
+
+<a id="vehicles-seats-reach-m"></a>**Seat Reach** = **3 m** · `vehicles.seats.reach_m`
+
+A character can enter a seat within 3 m of the seat or of one of its exits.
+
+<sub>Source: ours. Code: `sim::world::craft_seats::vehicle_seats`.</sub>
+
+### <a id="vehicles-dock"></a>Docking
+
+A ship docks when its pilot asks for it and a free dock port of the ship is
+close to a free dock port of another craft. The two ports have to be within
+3 m of each other, they have to face each other to within
+20 deg, and the ship has to be slower than
+4 m/s relative to the other craft. The other craft then
+draws the ship to its port. The ship leaves the port when its pilot asks again.
+A port that is larger than the port of the other craft does not fit.
+
+<a id="vehicles-dock-reach-m"></a>**Docking Reach** = **3 m** · `vehicles.dock.reach_m`
+
+A dock port catches the port of a ship within 3 m.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-angle-deg"></a>**Docking Angle** = **20 deg** · `vehicles.dock.angle_deg`
+
+Two dock ports have to face each other to within 20 deg, and the ships can lean by as much to the side.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-speed-m-s"></a>**Docking Speed** = **4 m/s** · `vehicles.dock.speed_m_s`
+
+A ship that comes to a dock port faster than 4 m/s is not caught.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-draw-m-s"></a>**Drawing Speed** = **1 m/s** · `vehicles.dock.draw_m_s`
+
+A dock port draws a ship in with 1 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-turn-deg-s"></a>**Drawing Turn Rate** = **10 deg/s** · `vehicles.dock.turn_deg_s`
+
+A dock port turns a ship into its place with 10 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-push-m-s"></a>**Undocking Speed** = **1.5 m/s** · `vehicles.dock.push_m_s`
+
+A ship that leaves a dock port is pushed away with 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+### <a id="vehicles-guns"></a>Guns and Damage
+
+A gun fires along the direction in which it is fitted, for as long as the player
+holds the button. A shot flies with its own speed and with that of the vehicle
+that fired it. It takes points from the hull of the vehicle that it hits. When
+it hits the place of a part, that part gets damage too. A hull without points
+puts the vehicle out of action. Nobody can steer it then, and its guns do not
+fire.
+
+<a id="vehicles-guns-part-depth-m"></a>**Depth of a Hit** = **1 m** · `vehicles.guns.part_depth_m`
+
+A shot damages a part that is up to 1 m behind the place where the shot hits the hull.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
+
+A part works normally until it has fewer than 500 ‰ of its points left. A part without points does not work at all.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-delay"></a>**Delay of a Worn Gun** = **2** · `vehicles.guns.worn_delay`
+
+A gun that is about to break needs 2 times as long between two shots. A gun that is less worn needs less time.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+### <a id="vehicles-console"></a>Vehicles from the Console
+
+The console's vehicle command puts a vehicle in front of the player's
+character. When something is in the way there, the vehicle appears on another
+side of the character. When there is no room on any side, no vehicle appears and
+the console says so.
+
+<a id="vehicles-console-gap-m"></a>**Distance of a New Vehicle** = **0.8 m** · `vehicles.console.gap_m`
+
+A vehicle from the console appears at least 0.8 m from the player's character.
+
+<sub>Source: ours. Code: `sim::world::craft_spawn::call_in`.</sub>
+
+### <a id="vehicles-limits"></a>Speed Limits
+
+A record cannot make a vehicle faster than these limits. The game refuses such
+a record when it loads.
+
+<a id="vehicles-limits-hover-m-s"></a>**Fastest Hover Vehicle** = **300 m/s** · `vehicles.limits.hover_m_s`
+
+A swoop bike or a landspeeder can go up to 300 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::hover::Hover`.</sub>
+
+<a id="vehicles-limits-space-m-s"></a>**Fastest Ship** = **3000 m/s** · `vehicles.limits.space_m_s`
+
+A ship in space can fly up to 3000 m/s without a jump.
+
+<sub>Source: ours. Code: `vehicle_handling::space::Space`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 

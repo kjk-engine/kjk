@@ -63,6 +63,7 @@ use super::msg::{
 use super::parts::{Assembly, CellPart, Fragments};
 pub use super::rebase::RebaseOn;
 use super::rebase::{self, Beside, Bolts, Done, Job, Rebaser, Steps};
+use super::server::SUBSTITUTE_TICKS;
 use crate::codec::{
     Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Held, Rebuilt,
 };
@@ -74,6 +75,10 @@ use crate::{NetTime, Peer};
 
 /// The most ticks prediction runs past the newest authority snapshot.
 pub const HORIZON: u64 = 50;
+/// The same for a player who steers a vehicle (`Margins::driver_loss_frames`).
+/// With a round trip of 250 ms and 8% of all packets lost, `HORIZON` leaves no
+/// room for the larger margin.
+pub const DRIVER_HORIZON: u64 = 62;
 /// The most ticks one frame steps.
 pub const MAX_CATCH_UP: u64 = sim::MAX_CATCH_UP as u64;
 /// Packets remembered for their newest command (acks come back within
@@ -514,6 +519,10 @@ struct Play {
     /// The clocks started since the last join or resume.
     started: bool,
     own_id: Option<SimId>,
+    /// The level of the predicted world, which knows the vehicles.
+    level: sim::Level,
+    /// This seat's avatar steers a vehicle in the newest prediction.
+    drives: bool,
     /// This seat's commands by tick, each with its view lag (ms).
     own: VecDeque<(u64, Command, u16)>,
     /// The predicted clock's offset when each command was made, by tick
@@ -538,6 +547,7 @@ impl Play {
     fn new(world: SimWorld, snapshot: &Snapshot, seat: Seat) -> Play {
         let predicted_motion_mods: Arc<[String]> =
             Arc::from(world.hooks().predicted_motion_mod_ids());
+        let level = world.level().clone();
         Play {
             world: Some(Box::new(world)),
             stepped: snapshot.tick,
@@ -550,6 +560,8 @@ impl Play {
             first: u64::MAX,
             started: false,
             own_id: own_id(snapshot, seat),
+            level,
+            drives: false,
             own: VecDeque::new(),
             offsets: [(u64::MAX, 0); 128],
             history: VecDeque::new(),
@@ -573,11 +585,26 @@ impl Play {
         self.own_entry(tick).map(|(command, _)| command)
     }
 
+    /// This seat's command as the host steps `tick`. A tick that the clock
+    /// jumped over has no command. The host then repeats the last one for
+    /// `SUBSTITUTE_TICKS`, and lets go of the keys after that. Without the
+    /// repeat, a vehicle at 60 m/s stood still here for the ticks of the jump,
+    /// and was metres behind the host's.
+    fn stepped_entry(&self, tick: u64) -> Option<(Command, u16)> {
+        let next = self.own.partition_point(|(at, ..)| *at <= tick);
+        let (made, command, lag) = self.own[next.checked_sub(1)?];
+        Some(if tick - made <= u64::from(SUBSTITUTE_TICKS) {
+            (command, lag)
+        } else {
+            (command.idle(), 0)
+        })
+    }
+
     /// A tick's input as predicted: this seat's command with the view lag
     /// it was made with (the host rewinds its shots by it), and the others'
     /// last.
     fn input(&self, seat: Seat, tick: u64) -> TickInput {
-        rebase::tick_input(&self.others, seat, self.own_entry(tick))
+        rebase::tick_input(&self.others, seat, self.stepped_entry(tick))
     }
 
     /// The host holds its world at `held`: what this player sees until it
@@ -2952,11 +2979,11 @@ fn start_rebase(session: &mut Session, now: NetTime) {
     let job = Job {
         generation: play.generation,
         own_id: own_id(&base, session.seat),
-        own: play
-            .own
-            .iter()
-            .filter(|(at, ..)| *at > base.tick)
-            .copied()
+        own: (base.tick + 1..=play.made)
+            .filter_map(|tick| {
+                let (command, lag) = play.stepped_entry(tick)?;
+                Some((tick, command, lag))
+            })
             .collect(),
         to: play.made,
         predicted_motion_mods: Arc::clone(&play.predicted_motion_mods),
@@ -3139,7 +3166,9 @@ fn apply(session: &mut Session, done: Done, starting: bool) {
         moved,
     });
     let keep_from = tick.min(session.acked_through);
-    while play.own.front().is_some_and(|(at, ..)| *at <= keep_from) {
+    // The newest of the old commands stays, for ticks that have none
+    // (`Play::stepped_entry`).
+    while play.own.get(1).is_some_and(|(at, ..)| *at <= keep_from) {
         play.own.pop_front();
     }
     let depth = play.made - tick;
@@ -3229,6 +3258,7 @@ fn land_beside(session: &mut Session, now: NetTime) {
         remember(play, &snapshot);
         landed.push(Arc::new(snapshot));
     }
+    session.clocks.set_drives(play.drives);
     finish_rewind(session, landed);
 }
 
@@ -3298,6 +3328,7 @@ fn remember(play: &mut Play, snapshot: &Snapshot) {
     let Some(own) = snapshot.get(id) else {
         return;
     };
+    play.drives = play.level.steers(snapshot, id);
     let tick = snapshot.tick;
     while play.history.back().is_some_and(|(at, ..)| *at >= tick) {
         play.history.pop_back();
@@ -3325,7 +3356,11 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     }
     let rate = session.rate;
     // Never past the horizon: the clock holds there.
-    let limit = time_us(rate, play.authority + HORIZON);
+    let horizon = match play.drives {
+        true => DRIVER_HORIZON,
+        false => HORIZON,
+    };
+    let limit = time_us(rate, play.authority + horizon);
     if session.clocks.predicted_at(now) > limit {
         session.clocks.predicted = limit - now.0 as i64;
         session.stats.held += 1;

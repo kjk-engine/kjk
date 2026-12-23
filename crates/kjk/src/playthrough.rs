@@ -4251,6 +4251,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                 planet,
                                 available,
                                 selectable,
+                                ..
                             }) => {
                                 map_shown = Some(available & selectable);
                                 let at_planet = planet.map_or("no planet".into(), |planet| format!("planet {planet}"));

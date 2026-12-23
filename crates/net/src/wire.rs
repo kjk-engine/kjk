@@ -89,7 +89,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
 /// and 31 (`session::cells_msg`). A session with one active cell has the same
 /// bytes as before.
-pub const PROTOCOL_VERSION: u16 = 25;
+/// 26: the axes of a pilot (`Command::vehicle_axes`, bit 11 of a command's
+/// mask), and entering a seat of a vehicle (`Action::EnterSeat`, tag 90).
+pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;

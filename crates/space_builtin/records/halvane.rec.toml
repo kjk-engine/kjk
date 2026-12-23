@@ -1,0 +1,125 @@
+# A small star system with one planet that people live on. kjk's space stage is
+# beside its station.
+schema = 1
+
+[[records]]
+record = "kjk.space:system/halvane"
+[records.fields]
+name = "Halvane"
+galaxy_km = [212_000_000_000_000_000, -84_000_000_000_000_000, 1_100_000_000_000_000]
+stars = ["kjk.space:body/halvane_sun"]
+look = "kjk.space:look/halvane_sky"
+
+[[records]]
+record = "kjk.space:body/halvane_sun"
+[records.fields]
+name = "Halvane's Sun"
+kind = "star"
+radius_km = 640_000
+space_radius_km = 9_000_000
+look = "kjk.space:look/yellow_star"
+
+[[records]]
+record = "kjk.space:body/cinder"
+[records.fields]
+name = "Cinder"
+kind = "planet"
+parent = "kjk.space:body/halvane_sun"
+radius_km = 2_700
+space_radius_km = 30_000
+orbit = { radius_km = 61_000_000, period_days = 92, phase_deg = 130, tilt_deg = 3 }
+spin = { period_h = 1_400 }
+look = "kjk.space:look/cinder"
+
+[[records]]
+record = "kjk.space:body/halvane_prime"
+[records.fields]
+name = "Halvane Prime"
+kind = "planet"
+parent = "kjk.space:body/halvane_sun"
+radius_km = 6_100
+space_radius_km = 60_000
+orbit = { radius_km = 151_000_000, period_days = 371, phase_deg = 294 }
+spin = { period_h = 27, tilt_deg = 14 }
+look = "kjk.space:look/halvane_prime"
+
+[[records]]
+record = "kjk.space:body/orsk"
+[records.fields]
+name = "Orsk"
+kind = "moon"
+parent = "kjk.space:body/halvane_prime"
+radius_km = 1_500
+space_radius_km = 8_000
+orbit = { radius_km = 290_000, period_days = 21, phase_deg = 205, tilt_deg = 6 }
+look = "kjk.space:look/orsk"
+
+[[records]]
+record = "kjk.space:body/the_shoal"
+[records.fields]
+name = "The Shoal"
+kind = "belt"
+parent = "kjk.space:body/halvane_sun"
+radius_km = 390_000_000
+look = "kjk.space:look/orsk"
+
+[[records]]
+record = "kjk.space:body/grand_ammar"
+[records.fields]
+name = "Grand Ammar"
+kind = "planet"
+parent = "kjk.space:body/halvane_sun"
+radius_km = 64_000
+space_radius_km = 900_000
+orbit = { radius_km = 770_000_000, period_days = 4_270, phase_deg = 310, tilt_deg = 1 }
+spin = { period_h = 11, tilt_deg = 4 }
+look = "kjk.space:look/grand_ammar"
+
+[[records]]
+record = "kjk.space:station/halvane_waystation"
+[records.fields]
+name = "Halvane Waystation"
+parent = "kjk.space:body/halvane_prime"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 14_000, period_days = 0.19, phase_deg = 57, tilt_deg = 30, node_deg = 119 }
+
+[[records]]
+record = "kjk.space:look/halvane_sky"
+[records.fields]
+haze_color = [0.20, 0.13, 0.32]
+stars = 6_000
+
+[[records]]
+record = "kjk.space:look/yellow_star"
+[records.fields]
+color = [1.0, 0.95, 0.86]
+light = 1.0
+
+[[records]]
+record = "kjk.space:look/cinder"
+[records.fields]
+color = [0.33, 0.27, 0.24]
+second_color = [0.52, 0.36, 0.26]
+
+[[records]]
+record = "kjk.space:look/halvane_prime"
+[records.fields]
+color = [0.10, 0.22, 0.42]
+second_color = [0.32, 0.38, 0.20]
+air_color = [0.35, 0.55, 0.95]
+air_km = 110
+
+[[records]]
+record = "kjk.space:look/orsk"
+[records.fields]
+color = [0.42, 0.41, 0.40]
+second_color = [0.26, 0.25, 0.25]
+
+[[records]]
+record = "kjk.space:look/grand_ammar"
+[records.fields]
+color = [0.72, 0.56, 0.38]
+second_color = [0.86, 0.78, 0.64]
+air_color = [0.85, 0.72, 0.52]
+air_km = 900

@@ -214,10 +214,12 @@ impl Instances {
         self.crossed.here.values().any(Option::is_some)
     }
 
-    /// Whether `id` can come in from another cell.
-    pub(crate) fn has_room_for(&self, id: SimId) -> bool {
+    /// Whether all of these can come in from another cell.
+    pub(crate) fn has_room_for(&self, all: &[SimId]) -> bool {
         let Crossed { here, away } = &*self.crossed;
-        here.len() < MAX_VISITORS || here.values().any(Option::is_none) || away.contains_key(&id)
+        let free = here.values().filter(|kept| kept.is_none()).count();
+        let new = all.iter().filter(|id| !away.contains_key(id)).count();
+        here.len() + new <= MAX_VISITORS + free
     }
 
     /// The object `id`, which has `number`, leaves for another cell. The result

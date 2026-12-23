@@ -657,6 +657,8 @@ pub enum Kind {
     Object(ObjectKind, u32),
     /// A bolt in flight (`combat::Missile`).
     Missile,
+    /// A vehicle, a ship or a station (`Snapshot::crafts`).
+    Craft,
 }
 
 pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
@@ -1087,6 +1089,9 @@ pub struct Stashed {
     /// which the next arrival makes from the module's templates
     /// (`crate::reconcile`). Play never leaves one here.
     pub awaited: Vec<Awaited>,
+    /// The vehicles that were left in it (`Snapshot::crafts`), and who of
+    /// `entities` sits in one. Their entities are in `entities` too.
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
 }
 
 /// A creature of a module left that a story restore kept only by what the
@@ -1220,6 +1225,7 @@ impl Stash {
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
             encode_awaited(&stashed.awaited, &mut out);
+            sim_world::craft::CraftState::encode_list(&stashed.crafts, &mut out);
         }
         let entities = modules
             .iter()
@@ -1370,6 +1376,11 @@ impl Stash {
             } else {
                 Vec::new()
             };
+            let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                sim_world::craft::CraftState::decode_list(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1378,6 +1389,7 @@ impl Stash {
                 mod_components,
                 authority_components,
                 awaited,
+                crafts,
             });
         }
         Ok(Stash::new(modules))
@@ -1749,6 +1761,15 @@ pub struct Snapshot {
     /// (`ActiveLinkCrossings`), in rising actor id order. Empty on levels
     /// without navigation links and left out of `first_party_hash()`.
     pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
+    /// The vehicles, ships and stations, and who rides in them, in rising id
+    /// order. A riding creature and a character in a seat are entities of their
+    /// own kind, and here is only what they have to do with a craft. It is
+    /// empty in KOTOR and TSL without mods, and no part of
+    /// [`Snapshot::first_party_hash`].
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
+    /// The shots from the guns of crafts, in the order in which they were fired.
+    /// It is left out of [`Snapshot::first_party_hash`] like the crafts.
+    pub shots: Vec<sim_world::craft::CraftShot>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     /// Numbers the entities the world makes.
@@ -2950,6 +2971,8 @@ impl Snapshot {
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
             crate::walk::LinkCrossing::encode_list(&named.link_crossings, out);
+            sim_world::craft::CraftState::encode_list(&named.crafts, out);
+            sim_world::craft::CraftShot::encode_list(&named.shots, out);
         }
     }
 
@@ -3102,6 +3125,7 @@ impl Snapshot {
                 mod_pause,
                 world_conversations,
                 link_crossings,
+                (crafts, shots),
             ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
@@ -3174,6 +3198,15 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     };
+                // Older snapshots have no crafts and no shots of them.
+                let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    (
+                        sim_world::craft::CraftState::decode_list(&mut input)?,
+                        sim_world::craft::CraftShot::decode_list(&mut input)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 (
                     ai_styles,
                     mod_nav_goals,
@@ -3181,9 +3214,10 @@ impl Snapshot {
                     mod_pause,
                     world_conversations,
                     link_crossings,
+                    crafts,
                 )
             } else {
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new())
+                Default::default()
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -3313,7 +3347,7 @@ impl Snapshot {
                 damage_taken,
                 cheats,
                 (Vec::new(), Vec::new()),
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new()),
+                Default::default(),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3424,6 +3458,8 @@ impl Snapshot {
             mod_nav_goals,
             mod_facing_goals,
             link_crossings,
+            crafts,
+            shots,
             shared,
             authority,
             ids,
@@ -4445,6 +4481,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Avatar(_) => "avatar",
         Kind::Wanderer => "wanderer",
         Kind::Missile => "bolt",
+        Kind::Craft => "craft",
         Kind::Object(kind, _) => kind.name(),
     }
 }
@@ -4559,6 +4596,10 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
         }
         Kind::Missile => {
             out.u8(3);
+            out.u8(0);
+        }
+        Kind::Craft => {
+            out.u8(4);
             out.u8(0);
         }
         Kind::Object(kind, index) => {
@@ -4735,6 +4776,7 @@ fn decode_entity(
         (0, seat) => Kind::Avatar(Seat(seat)),
         (1, 0) => Kind::Wanderer,
         (3, 0) => Kind::Missile,
+        (4, 0) => Kind::Craft,
         (2, kind) => Kind::Object(
             ObjectKind::from_index(kind).ok_or(input.invalid("object kind", at))?,
             input.u32()?,

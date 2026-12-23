@@ -884,6 +884,7 @@ fn gff_field_label_validation_and_offline_patch_checks() {
         .into_iter()
         .collect(),
         source_file: "manual.rec.toml".to_string(),
+        lines: std::collections::BTreeMap::new(),
     };
     assert!(validate_patch_offline(&manual_bad_gff).is_err());
 

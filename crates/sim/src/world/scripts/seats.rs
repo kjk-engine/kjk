@@ -100,6 +100,7 @@ pub(super) fn seat_actions(
             | Action::AiStyle { .. }
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Pazaak(_)
             | Action::Request { .. }
             | Action::Watch { .. } => continue,

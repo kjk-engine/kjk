@@ -74,7 +74,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
+use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput, VehicleAxes};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellDeactivate, CellLoaded, CellNotice, CellPrepare,
@@ -736,7 +736,8 @@ const SELECT: u16 = 1 << 7;
 const AIM: u16 = 1 << 8;
 const HOLDS: u16 = 1 << 9;
 const EXTRA: u16 = 1 << 10;
-const ALL: u16 = (EXTRA << 1) - 1;
+const VEHICLE: u16 = 1 << 11;
+const ALL: u16 = (VEHICLE << 1) - 1;
 
 /// Appends `command` coded against `before`: a varint mask of the fields
 /// that changed (one byte while only the first seven do), then each.
@@ -755,6 +756,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
         aim,
         holds,
         extra,
+        vehicle_axes,
     } = *command;
     let mut body = Vec::new();
     let mut mask = 0;
@@ -796,6 +798,10 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     if extra != before.extra {
         mask |= EXTRA;
         put_varint(&mut body, extra);
+    }
+    if vehicle_axes != before.vehicle_axes {
+        mask |= VEHICLE;
+        put_varint(&mut body, u64::from(vehicle_axes.0));
     }
     put_varint(out, u64::from(mask));
     out.extend(body);
@@ -875,6 +881,15 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
             return Err(WireError::Invalid { what: "extra" });
         }
     }
+    let mut vehicle_axes = before.vehicle_axes;
+    if mask & VEHICLE != 0 {
+        vehicle_axes = VehicleAxes(input.varint32("vehicle axes")?);
+        if vehicle_axes == before.vehicle_axes {
+            return Err(WireError::Invalid {
+                what: "vehicle axes",
+            });
+        }
+    }
     let [forward, right, up] = axes;
     Ok(Command {
         angles,
@@ -888,6 +903,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
         aim,
         holds,
         extra,
+        vehicle_axes,
     })
 }
 

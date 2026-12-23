@@ -10,10 +10,11 @@
 //! In `UniverseMode::SingleCell` (default), `Universe::step` bypasses all multi-cell
 //! overhead and delegates directly to the active cell.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use bevy_ecs::prelude::With;
+use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use collision::UNIT;
 use sim_core::hooks::{ComponentLifetime, ComponentSync};
@@ -22,8 +23,10 @@ use sim_core::universe::{
     RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
 };
 use sim_core::{
-    CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, SimId, SimRng, SnapshotHash,
+    CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, PartInstanceId, SimId, SimRng,
+    SnapshotHash,
 };
+use sim_world::craft::{Attached, CellPhysics, CraftBody, CraftState, CraftSystems, FittedPart};
 use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
@@ -38,7 +41,7 @@ use sim_world::{
 };
 
 use crate::action::{Action, ActionRoute};
-use crate::anchor;
+use crate::anchor::{self, Moving};
 use crate::campaign::CampaignState;
 use crate::campaign_merge::{self, Changes, Taken};
 use crate::cell_index::{self, CellIndex};
@@ -58,9 +61,12 @@ use crate::snapshot::{Kind, ModPause, Snapshot, Spawned, Stash};
 use crate::universe_band::{Band, Candidate};
 use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
+use crate::universe_riders::{Riders, is_measured_from};
 use crate::universe_stash::encode_cell_frame;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
+use crate::world::craft_seats::Insides;
+use crate::world::crafts;
 use crate::world::falls::Lost;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
@@ -144,6 +150,11 @@ struct TickPlan {
     party: Arc<PartyFacts>,
     neighbors: BTreeMap<CellId, PortalNeighborView>,
     inputs: BTreeMap<CellId, TickInput>,
+    /// How things fall in each cell. A cell that is not here has the gravity of
+    /// the games.
+    physics: BTreeMap<CellId, CellPhysics>,
+    /// The crafts that have an inside of their own.
+    insides: Insides,
 }
 
 impl TickPlan {
@@ -176,6 +187,10 @@ impl TickPlan {
         let neighbors = self.neighbors.get(&id);
         *world.resource_mut::<PortalNeighborView>() =
             neighbors.map_or_else(Default::default, Clone::clone);
+        if let Some(physics) = self.physics.get(&id) {
+            *world.resource_mut::<CellPhysics>() = *physics;
+        }
+        *world.resource_mut::<Insides>() = self.insides.clone();
 
         // B4 (Opus review): a paused cell takes its step too, as a paused world
         // alone does. Its time stands still, and only the actions a pause lets
@@ -351,7 +366,7 @@ impl Universe {
         let cell_id = cell.cell_id();
         let campaign = cell.extract_campaign();
         let mut frames = BTreeMap::new();
-        frames.insert(cell_id, CellFrame::root(cell_id));
+        frames.insert(cell_id, cell.sim().level().frame(cell_id));
         let mut cells = BTreeMap::new();
         cells.insert(cell_id, cell);
         let mut universe = Self {
@@ -444,6 +459,10 @@ impl Universe {
         &self.id_allocator
     }
 
+    pub(crate) const fn waits(&self) -> &PortalWaits {
+        &self.waits
+    }
+
     pub(crate) fn crossing_cooldown(&self) -> &BTreeMap<SimId, u64> {
         &self.crossing_cooldown
     }
@@ -458,8 +477,38 @@ impl Universe {
 
     /// Adds a portal whose boxes are given in the frames as they are now.
     pub fn add_portal(&mut self, portal: PortalSpec) -> Result<(), OutOfLimits> {
-        self.portals.push(Portal::new(portal).checked()?);
+        let mut portal = Portal::new(portal).checked()?;
+        portal.settle(&self.frames);
+        self.portals.push(portal.checked()?);
         Ok(())
+    }
+
+    /// Puts `wanted` in the place of all portals that `replaces` names. A portal
+    /// that is wanted again stays as it is.
+    pub(crate) fn replace_portals(
+        &mut self,
+        mut wanted: Vec<Portal>,
+        replaces: impl Fn(&Portal) -> bool,
+    ) {
+        wanted.sort_by_key(|portal| portal.spec.id);
+        let same = |(old, new): (&Portal, &Portal)| old.spec == new.spec && old.rest == new.rest;
+        let had = || self.portals.iter().filter(|portal| replaces(portal));
+        if had().count() == wanted.len() && had().zip(&wanted).all(same) {
+            return;
+        }
+        self.portals.retain(|portal| !replaces(portal));
+        for mut portal in wanted {
+            if portal.ride(&self.frames).is_some() {
+                self.portals.push(portal);
+            }
+        }
+    }
+
+    /// Lets the portals of `cell_id`, whose frame is new, stay where they are.
+    fn settle_portals(&mut self, cell_id: CellId) {
+        for portal in (self.portals.iter_mut()).filter(|portal| portal.joins(cell_id)) {
+            portal.settle(&self.frames);
+        }
     }
 
     /// The modules that the party left before it had several cells.
@@ -535,7 +584,10 @@ impl Universe {
     ) {
         campaign_merge::publish(&self.campaign, &mut cell.sim_mut().world);
         self.stashed_cells.remove(&cell_id);
-        self.frames.entry(cell_id).or_insert(frame);
+        if let Entry::Vacant(unknown) = self.frames.entry(cell_id) {
+            unknown.insert(frame);
+            self.settle_portals(cell_id);
+        }
         self.cells.insert(cell_id, cell);
         self.tell_leased_end();
         self.update_entity_index();
@@ -687,6 +739,20 @@ impl Universe {
         Some(sim_id)
     }
 
+    /// Puts a craft into an active cell, numbered by the cell. There is none
+    /// without a body, without such a cell, or when the cell has no ids left.
+    pub fn spawn_craft_in_cell(&mut self, cell_id: CellId, craft: &CraftState) -> Option<SimId> {
+        let id = self.cells.get_mut(&cell_id)?.sim_mut().spawn_craft(craft)?;
+        self.update_entity_index();
+        Some(id)
+    }
+
+    /// The craft components of `id`, wherever it is.
+    pub fn craft(&mut self, id: SimId) -> Option<CraftState> {
+        let home = self.entity_cell(id)?;
+        self.cells.get_mut(&home)?.sim_mut().craft(id)
+    }
+
     /// Spawns a non-party NPC creature (`Object` + `Player` + `Fighting`) in `cell_id`
     /// and registers its `ObjectData` in `Module::instances` (`S2` / multi-cell fixtures).
     /// The cell numbers it. `None` when there is no such cell, or when it has no
@@ -703,7 +769,7 @@ impl Universe {
         let cell = self.cells.get_mut(&cell_id)?;
         let world = &mut cell.sim_mut().world;
         let sim_id = world.resource_mut::<NextId>().take()?;
-        if !(world.resource::<Module>().instances).has_room_for(sim_id) {
+        if !(world.resource::<Module>().instances).has_room_for(&[sim_id]) {
             return None;
         }
         let pos_m = [
@@ -940,6 +1006,7 @@ impl Universe {
         sim.set_cell_ids(ids);
         self.id_allocator = id_allocator;
         self.frames.insert(cell_id, frame);
+        self.settle_portals(cell_id);
         self.cells
             .insert(cell_id, CellWorld::from_sim(cell_id, sim));
         self.tell_leased_end();
@@ -1034,10 +1101,7 @@ impl Universe {
         frames.insert(cell_id, frame);
         // Theirs are measured from this one.
         for child in (frames.values_mut()).filter(|frame| frame.parent == Some(cell_id)) {
-            for (mm, moved) in child.origin_mm.iter_mut().zip(way.delta_mm) {
-                *mm = mm.checked_add(moved).ok_or_else(too_far)?;
-            }
-            child.checked().map_err(|_| too_far())?;
+            child.follow_parent(way).ok_or_else(too_far)?;
         }
 
         self.merge_outside_changes();
@@ -1053,7 +1117,7 @@ impl Universe {
         (cell.sim_mut().rebase(way, &campaign)).map_err(|why| refused(&why))?;
         self.frames = frames;
         for portal in &mut self.portals {
-            portal.move_box(cell_id, cell_id, way);
+            portal.ride(&self.frames);
         }
         self.campaign = campaign;
         self.publish();
@@ -1139,7 +1203,8 @@ impl Universe {
         // saber-lock / grapple / Force-Grip fighters (or hostile fighters within
         // melee seam-band range) into the deterministic `portal.band_owner()` cell
         // BEFORE Step 2 runs, and pin them in `band_owner()` during Step 4!
-        let (band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
+        let (mut band_crossings, band_pinned) = self.enforce_single_authority_portal_band();
+        band_crossings.extend(self.seats_with_insides(input));
 
         // Handle universe-level Break / Resume / Solo actions ONCE (`B1` / `S12`).
         let cell_ids = self.active_cell_ids();
@@ -1166,17 +1231,13 @@ impl Universe {
             match act.route(seat_cell, &|id| self.entity_cell(id)) {
                 ActionRoute::Universe => universe_actions.push((*seat, act.clone())),
                 ActionRoute::TargetCell(target_cell) => {
-                    let unwrapped = match act {
-                        Action::InCell { action, .. } => action.as_ref().clone(),
-                        other => other.clone(),
-                    };
                     if let Some(ci) = cell_inputs.get_mut(&target_cell) {
-                        ci.act(*seat, unwrapped);
+                        ci.act(*seat, act.bare().clone());
                     }
                 }
                 ActionRoute::SeatCell => {
                     if let Some(ci) = cell_inputs.get_mut(&seat_cell) {
-                        ci.act(*seat, act.clone());
+                        ci.act(*seat, act.bare().clone());
                     }
                 }
             }
@@ -1286,6 +1347,16 @@ impl Universe {
             party: Arc::new(party),
             neighbors,
             inputs: cell_inputs,
+            physics: (self.frames.values())
+                .map(|frame| {
+                    let physics = CellPhysics {
+                        gravity: frame.gravity,
+                        medium: frame.medium,
+                    };
+                    (frame.id, physics)
+                })
+                .collect(),
+            insides: Insides(Arc::new(self.insides().into_keys().collect())),
         });
         if let Some(applied) = &mut self.applied {
             plan.settle(Arc::make_mut(applied));
@@ -1315,9 +1386,11 @@ impl Universe {
         // STEP 3: Merge campaign changes & drain CampaignIntents by (CellId, seq)
         // =====================================================================
         self.merge(Some((&plan, &mut before)));
+        self.number_new_parts();
         // The ships have flown on, and the cells inside them follow before
         // anybody goes through a portal.
         self.follow_anchors();
+        self.dock_doors();
 
         // =====================================================================
         // STEP 4: Deterministic Entity Crossings (Avatars, NPCs & Bolts, sorted)
@@ -1627,6 +1700,29 @@ impl Universe {
         self.end_what_leavers_do();
     }
 
+    /// Gives the parts of vehicles that came into the game in this tick their
+    /// permanent numbers. The cells cannot do that themselves, because two of
+    /// them would give out the same number. The order of the numbers follows
+    /// from the cells and the vehicles alone.
+    fn number_new_parts(&mut self) {
+        let is_new = |part: &FittedPart| part.instance == PartInstanceId::default();
+        for cell in self.cells.values_mut() {
+            let world = cell.peek();
+            let mut crafts = world.query::<(&sim_world::Id, &mut CraftSystems)>();
+            let mut new: Vec<_> = (crafts.iter_mut(world))
+                .filter(|(_, systems)| systems.parts.iter().any(is_new))
+                .collect();
+            new.sort_unstable_by_key(|(id, _)| id.0);
+            for (_, systems) in &mut new {
+                for part in systems.parts.iter_mut().filter(|part| is_new(part)) {
+                    if let Some(number) = self.id_allocator.name_thing() {
+                        part.instance = number.into();
+                    }
+                }
+            }
+        }
+    }
+
     /// Puts back every cell of `waiting` that took what `taken` has, side by
     /// side, because that takes longer than a tick. Such a cell leaves `waiting`
     /// and does the tick again when its turn comes. A cell before it may have
@@ -1798,7 +1894,7 @@ impl Universe {
             };
             let level = cell.sim().level().clone();
             let world = cell.peek();
-            let mut q = world.query::<(&Player, &Fighting)>();
+            let mut q = world.query_filtered::<(&Player, &Fighting), Without<Attached>>();
             let fighters = q.iter(world).map(|(p, f)| (p.0.origin, &f.0));
             let Some(band) = Band::of(portal, &self.frames, level, fighters, now_ms) else {
                 continue;
@@ -1825,7 +1921,7 @@ impl Universe {
                     .keys()
                     .copied()
                     .collect();
-                let mut q = world.query::<(&Id, &Player, &Fighting)>();
+                let mut q = world.query_filtered::<(&Id, &Player, &Fighting), Without<Attached>>();
                 for (id, p, f) in q.iter(world) {
                     if let Some(waiting) = &waiting
                         && waiting.stays(id.0, f.0.mind.leader, other, owner)
@@ -1876,7 +1972,16 @@ impl Universe {
     /// `ModComponentTables` rows, leaving 0 orphaned rows in `src`. Every place
     /// it keeps is moved into the frame of `dst`. Its velocity through the
     /// universe stays the same, also when one of the cells moves.
+    ///
+    /// All who are attached to it go along, or nobody goes. What is attached to
+    /// something else goes only together with that.
     pub fn rehome_entity(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
+        !self.is_attached(sim_id, src_id)
+            && !self.rehome_with_riders(sim_id, src_id, dst_id).is_empty()
+    }
+
+    /// Moves `sim_id` alone ([`Self::rehome_entity`]).
+    pub(crate) fn rehome_one(&mut self, sim_id: SimId, src_id: CellId, dst_id: CellId) -> bool {
         if src_id == dst_id {
             return false;
         }
@@ -1887,11 +1992,15 @@ impl Universe {
             return false;
         };
         let room = &dst.sim().world.resource::<Module>().instances;
-        if !self.cells.contains_key(&src_id) || !room.has_room_for(sim_id) {
+        if !self.cells.contains_key(&src_id) || !room.has_room_for(&[sim_id]) {
             return false;
         }
-        let [src_velocity, dst_velocity] = [src_id, dst_id].map(|cell| {
-            anchor::velocity(&self.frames, &mut self.cells, &self.index.entities, cell)
+        let src = self.cells.get_mut(&src_id);
+        let Some(at) = src.and_then(|cell| Some(cell.entity(sim_id)?.position)) else {
+            return false;
+        };
+        let [src_moves, dst_moves] = [(src_id, at), (dst_id, way.apply_metres(at))].map(|place| {
+            anchor::moving(&self.frames, &mut self.cells, &self.index.entities, place)
         });
 
         let (
@@ -1909,11 +2018,17 @@ impl Universe {
             nav_goal,
             facing_goal,
             baggage,
+            mut craft,
         ) = {
             let src = self.cells.get_mut(&src_id).unwrap();
             let Some(state) = src.sim_mut().entity_state(sim_id) else {
                 return false;
             };
+            let craft = src.sim_mut().craft(sim_id);
+            let body = craft.as_ref().and_then(|craft| craft.body.as_ref());
+            if body.is_some_and(|body| !body.reaches(way)) {
+                return false;
+            }
             let src_world = &mut src.sim_mut().world;
             let mut q = src_world.query::<(bevy_ecs::prelude::Entity, &Id)>();
             let Some(ecs_ent) = q
@@ -1952,10 +2067,11 @@ impl Universe {
                 .0
                 .remove(&sim_id.0);
             nav_goal.rebase(way);
-            let facing_goal = src_world
+            let mut facing_goal = src_world
                 .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
                 .0
                 .remove(&sim_id.0);
+            facing_goal.rebase(way);
             let baggage = Baggage::take(
                 &mut src_world.resource_mut::<Scripts>().state,
                 sim_id.0,
@@ -1977,6 +2093,7 @@ impl Universe {
                 nav_goal,
                 facing_goal,
                 baggage,
+                craft,
             )
         };
 
@@ -1992,9 +2109,14 @@ impl Universe {
             fighter.mind.yield_step = None;
         }
         state.rebase(way);
-        let gained = math::sub(src_velocity, dst_velocity);
+        let gained = Moving {
+            velocity: math::sub(way.turn(src_moves.velocity), dst_moves.velocity),
+            spin: math::sub(way.turn(src_moves.spin), dst_moves.spin),
+        };
         let now_ms = self.campaign.clock.time_ms;
-        speed_up(&mut state, src_motion.as_mut(), gained, now_ms);
+        craft.rebase(way);
+        let body = craft.as_mut().and_then(|craft| craft.body.as_mut());
+        speed_up((&mut state, src_motion.as_mut(), body), gained, now_ms);
 
         let dst = self.cells.get_mut(&dst_id).unwrap();
         let dst_world = &mut dst.sim_mut().world;
@@ -2049,6 +2171,9 @@ impl Universe {
         if let Some(missile) = state.missile {
             spawned.insert(Bolt(missile));
         }
+        if craft.is_some() {
+            crafts::put(&mut spawned, craft.as_ref());
+        }
         if let Some(hist) = rehomed_history {
             dst_world
                 .resource_mut::<History>()
@@ -2099,6 +2224,7 @@ impl Universe {
         let waiting = Waiting::of(&self.waits, &mut self.cells);
 
         for (&src_cell, cell) in &mut self.cells {
+            let riders = Riders::of(cell);
             let world = cell.peek();
             let now_ms = world.resource::<Clock>().time_ms;
             let active_leaps: BTreeSet<u32> = world
@@ -2114,8 +2240,19 @@ impl Universe {
                 .copied()
                 .collect();
 
-            let mut q = world.query::<(&Id, Option<&Player>, Option<&Fighting>, Option<&Bolt>)>();
-            for (id, player, fighting, bolt) in q.iter(world) {
+            let mut q = world.query::<(
+                &Id,
+                Option<&Player>,
+                Option<&Fighting>,
+                Option<&Bolt>,
+                Option<&CraftBody>,
+                Has<Attached>,
+            )>();
+            for (id, player, fighting, bolt, craft, is_attached) in q.iter(world) {
+                // It goes along with what it is attached to.
+                if is_attached {
+                    continue;
+                }
                 let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2123,6 +2260,8 @@ impl Universe {
                     p.0.origin
                 } else if let Some(b) = bolt {
                     b.0.at(now_ms)
+                } else if let Some(craft) = craft {
+                    math::scale(craft.body.pos.metres_f32(), 1.0 / UNIT)
                 } else {
                     continue;
                 };
@@ -2132,6 +2271,7 @@ impl Universe {
                     let passed = || portal.passed(&self.frames, src_cell, pos_units);
                     if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
+                        && (craft.is_none() || !is_measured_from(&self.frames, dst_cell, &[id.0]))
                     {
                         let waits = |id, leader| {
                             let waiting = waiting.as_ref();
@@ -2150,6 +2290,8 @@ impl Universe {
                             is_past,
                             stays: band_pinned.contains(&id.0)
                                 || waits(id.0, leader)
+                                || (riders.with(id.0).into_iter())
+                                    .any(|(rider, leader)| waits(rider, leader))
                                 || partners.any(|partner| waits(partner, None)),
                             flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),
                         });
@@ -2168,12 +2310,15 @@ impl Universe {
             if self.crossing_cooldown.contains_key(&entry.sim_id) {
                 continue;
             }
-            if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
+            for sim_id in
+                self.rehome_with_riders(entry.sim_id, entry.source_cell, entry.target_cell)
+            {
                 self.crossing_cooldown
-                    .insert(entry.sim_id, cur_tick.saturating_add(4));
-                applied.push(entry);
+                    .insert(sim_id, cur_tick.saturating_add(4));
+                applied.push(CrossingEntry { sim_id, ..entry });
             }
         }
+        applied.sort();
         applied
     }
 

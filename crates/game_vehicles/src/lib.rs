@@ -1,0 +1,72 @@
+//! How vehicles and ships look to the player.
+//!
+//! - [`looks`] gives every craft the model of its record. A craft without a
+//!   model, or with one that the game does not have, is drawn as the boxes of
+//!   its hull.
+//! - [`shots`] draws what the guns of vehicles fire, with a flash where it hits,
+//!   and asks for the sounds of both.
+//! - [`riders`] puts each character in a seat where the seat is drawn.
+//! - [`hud`] says which key enters a vehicle nearby and which key docks, shows the
+//!   speed and the hull to the character who steers, and marks where the guns
+//!   point and where the other vehicles are. It also writes the `core.vehicle.*`
+//!   values for the layouts of screens and for mods.
+//!
+//! What the keys do in a seat and where the camera stands is in
+//! `kjk_game::vehicle_use`. This crate only draws.
+
+pub mod boxes;
+mod hud;
+mod looks;
+mod riders;
+mod shots;
+
+use bevy::prelude::*;
+use kjk_game::hud_api::{PlayViewDrawn, PresentedSnapshot};
+use kjk_game::model_spawn::RenderHub;
+use kjk_game::teardown;
+
+/// The views of vehicles and ships, drawn by the rendering hub `H`.
+pub struct VehiclesPlugin<H>(std::marker::PhantomData<fn() -> H>);
+
+impl<H> Default for VehiclesPlugin<H> {
+    fn default() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<H: RenderHub> Plugin for VehiclesPlugin<H> {
+    fn build(&self, app: &mut App) {
+        teardown::add(app, teardown::Step::Fights, hud::uninstall);
+        app.init_resource::<looks::Looks>()
+            .init_resource::<shots::Shots>()
+            .add_systems(
+                PostUpdate,
+                (
+                    looks::load::<H>,
+                    looks::place,
+                    riders::sit,
+                    shots::draw::<H>,
+                )
+                    .chain()
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .after(PlayViewDrawn)
+                    .before(TransformSystems::Propagate),
+            )
+            .add_systems(
+                Update,
+                (
+                    hud::screen,
+                    hud::enter,
+                    hud::dock,
+                    hud::marks,
+                    hud::speed,
+                    hud::values,
+                )
+                    .run_if(resource_exists::<PresentedSnapshot>),
+            )
+            .add_systems(
+                Update,
+                hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
+            );
+    }
+}

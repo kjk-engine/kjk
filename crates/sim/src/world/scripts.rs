@@ -1080,6 +1080,19 @@ pub(super) fn scripts(
             _ => None,
         })
         .collect();
+    // The host travelling from the map to a site of the star systems.
+    let trips: Vec<(ObjectId, sim_core::InternId)> = inputs
+        .0
+        .actions()
+        .iter()
+        .filter_map(|(seat, action)| match action {
+            Action::TravelTo(site) if *seat == super::LEADER_SEAT => party
+                .iter()
+                .find(|(of, _)| of == seat)
+                .map(|(_, player)| (*player, *site)),
+            _ => None,
+        })
+        .collect();
     // The host's answers to guests asking it into their conversations (R5).
     let requests: Vec<(u8, u32, bool)> = inputs
         .0
@@ -1314,6 +1327,8 @@ pub(super) fn scripts(
         embattled: &embattled,
         chosen: &chosen,
         travels: &travels,
+        trips: &trips,
+        universe: level.universe(),
         pazaak: &pazaak,
         watches: &watches,
         looting,
@@ -1432,8 +1447,9 @@ pub(super) fn scripts(
         );
         let cheat_orders = (&inputs.0, bodies.as_slice());
         let arena = (rules.is_some(), cheats);
+        let known = (&**library, &**level.vehicles());
         arena_edits |=
-            super::cheats::orders(library, &view, state, cheat_orders, arena, &mut out, book);
+            super::cheats::orders(known, &view, state, cheat_orders, arena, &mut out, book);
     }
     // The feat lines the minds chose, by a script's talent or by the
     // engine's chooser.
@@ -2004,6 +2020,7 @@ pub(super) fn scripts(
     let busy = !casts.is_empty()
         || !chosen.is_empty()
         || !travels.is_empty()
+        || !trips.is_empty()
         || !pazaak.is_empty()
         || !state.pazaak.is_empty()
         || !state.strikes.is_empty()

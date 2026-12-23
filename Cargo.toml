@@ -24,6 +24,13 @@ asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
 sim_world = { path = "crates/sim_world" }
+vehicle_api = { path = "crates/vehicle_api" }
+vehicle_handling = { path = "crates/vehicle_handling" }
+vehicle_ai = { path = "crates/vehicle_ai" }
+vehicle_builtin = { path = "crates/vehicle_builtin" }
+vehicle_probes = { path = "crates/vehicle_probes" }
+space_api = { path = "crates/space_api" }
+space_builtin = { path = "crates/space_builtin" }
 combat_action = { path = "crates/combat_action" }
 combat_api = { path = "crates/combat_api" }
 combat_builtin = { path = "crates/combat_builtin", default-features = false }
@@ -48,6 +55,7 @@ store = { path = "crates/store" }
 fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
+record_types = { path = "crates/record_types" }
 level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
 studio_core = { path = "crates/studio_core" }
@@ -63,6 +71,7 @@ main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }
 game_rtwp_hud = { path = "crates/game_rtwp_hud" }
+game_vehicles = { path = "crates/game_vehicles" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }

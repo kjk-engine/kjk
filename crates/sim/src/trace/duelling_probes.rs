@@ -818,8 +818,7 @@ fn charging_looks(
     clear_way: bool,
 ) -> Result<Vec<(Pacing, Keys)>, String> {
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pacing::default();
@@ -1160,8 +1159,7 @@ fn gun_scene(rules: &str, ticks: usize) -> Result<Vec<Snapshot>, String> {
 /// is not.
 fn creature_shots_are_seen() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let fired_at = |rules: &str| -> Result<u64, String> {
@@ -1230,8 +1228,7 @@ const TIERS: [Tier; 3] = [Tier::Ordinary, Tier::Skilled, Tier::Boss];
 /// creature of each tier makes against a tired target.
 fn chain_limits() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let pressed = TIERS.map(|tier| action_mind.chain_limit(tier, true, &rules::DEFAULTS));
@@ -1254,8 +1251,7 @@ fn chain_limits() -> Result<String, String> {
 /// no further.
 fn longest_chain(tier: Tier) -> Result<u8, String> {
     let stage_plugins = crate::default_stage_plugins();
-    let action_mind = stage_plugins
-        .iter()
+    let action_mind = sim_world::combat_stages(&stage_plugins)
         .find_map(|plugin| plugin.action_mind_probes())
         .ok_or("no ActionMindProbes stage plugin registered")?;
     let name = format!("{tier:?}").to_lowercase();

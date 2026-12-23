@@ -9,20 +9,44 @@
 //! selectable; Back closes the map. Every player sees the map; only the
 //! host's Accept travels (I30 P6), a guest's is hidden.
 //!
+//! A mod can put a site of its star systems on the map (`MapSite`). The layout has
+//! no button for it, so the map copies a planet's button to the place that the
+//! mod names. The rest is the same as for a planet.
+//!
 //! A KOTOR 1 campaign keeps KOTOR 1's own layout: KOTOR 2's holds KOTOR 2's
 //! planets (`skin::OWN`).
 
-use fmt_odyssey::gui::Control;
+use fmt_odyssey::gui::{Control, Gui, Rect};
 
 use crate::intent::{GameAction, Intent};
 use crate::paint::ControlState;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::tab::{disabled, hidden};
-use crate::vm::{GalaxyView, PlanetView, SceneView, ViewModel};
+use crate::vm::{GalaxyView, MapSite, PlanetView, SceneView, ViewModel};
+
+/// Where the map can go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Goal {
+    /// A row of `planetary.2da`.
+    Planet(u8),
+    /// The id of a site's record.
+    Site(String),
+}
+
+impl Goal {
+    fn of(planet: &PlanetView) -> Goal {
+        match &planet.site {
+            Some(site) => Goal::Site(site.id.clone()),
+            None => Goal::Planet(planet.row),
+        }
+    }
+}
 
 pub struct GalaxyMap {
-    /// The planet chosen (`planetary.2da` row), if any yet.
-    chosen: Option<u8>,
+    /// What is chosen, if anything yet.
+    chosen: Option<Goal>,
+    /// The buttons that the map makes, by tag, each for a site.
+    made: Vec<(String, MapSite)>,
     /// Where the focus starts: the planet the map opened on, when it may be
     /// chosen.
     focus: Option<String>,
@@ -56,16 +80,47 @@ fn planet<'v>(galaxy: &'v GalaxyView, tag: &str) -> Option<&'v PlanetView> {
         .find(|planet| planet.tag.eq_ignore_ascii_case(tag))
 }
 
+/// Where the party is, if the script knew it.
+fn current(galaxy: &GalaxyView) -> Option<Goal> {
+    galaxy.current.map(Goal::Planet)
+}
+
+/// A copy of the button `like` for the site `site`, with its middle where the site
+/// is on the map `map`. All of the button stays on the map.
+fn button(like: &Control, map: Rect, tag: &str, site: &MapSite, id: i32) -> Control {
+    let (width, height) = (like.extent.width, like.extent.height);
+    let place = |from: i32, long: i32, own: i32, at: f32| {
+        let middle = from as f32 + long as f32 * at;
+        let last = from + (long - own).max(0);
+        ((middle - own as f32 / 2.0).round() as i32).clamp(from, last)
+    };
+    Control {
+        id,
+        tag: tag.into(),
+        extent: Rect {
+            left: place(map.left, map.width, width, site.at[0]),
+            top: place(map.top, map.height, height, site.at[1]),
+            width,
+            height,
+        },
+        moveto: None,
+        ..like.clone()
+    }
+}
+
 impl GalaxyMap {
     pub fn new(vm: &ViewModel) -> Option<GalaxyMap> {
         let galaxy = vm.galaxy.as_ref()?;
         let focus = galaxy
             .planets
             .iter()
-            .find(|planet| Some(planet.row) == galaxy.current && planet.selectable)
+            .find(|planet| Some(Goal::of(planet)) == current(galaxy) && planet.selectable)
             .map(|planet| planet.tag.clone());
         Some(GalaxyMap {
-            chosen: galaxy.current,
+            chosen: current(galaxy),
+            made: (galaxy.planets.iter())
+                .filter_map(|planet| Some((planet.tag.clone(), planet.site.clone()?)))
+                .collect(),
             focus,
         })
     }
@@ -74,13 +129,13 @@ impl GalaxyMap {
         galaxy
             .planets
             .iter()
-            .find(|planet| Some(planet.row) == self.chosen)
+            .find(|planet| Some(Goal::of(planet)) == self.chosen)
     }
 
     /// The host may travel to the chosen planet (never the planet already occupied).
     fn travels(&self, galaxy: &GalaxyView) -> bool {
         galaxy.host
-            && self.chosen != galaxy.current
+            && self.chosen != current(galaxy)
             && self.chosen(galaxy).is_some_and(|planet| planet.selectable)
     }
 }
@@ -92,6 +147,27 @@ impl Screen for GalaxyMap {
 
     fn layout(&self) -> &str {
         "galaxymap"
+    }
+
+    /// Makes the buttons of the sites. They come right after the planet's button
+    /// that they are copies of, so that they are drawn over the map too.
+    fn shape(&self, gui: &mut Gui) {
+        let Some(map) = gui.find(DISPLAY).map(|map| map.extent) else {
+            return;
+        };
+        let like = (gui.controls.iter()).position(|control| control.tag.starts_with(PLANETS[0]));
+        let Some(like) = like else {
+            return;
+        };
+        let last = gui.controls.iter().map(|control| control.id).max();
+        let first = last.unwrap_or(0) + 1;
+        for (nth, (tag, site)) in self.made.iter().enumerate() {
+            if gui.find(tag).is_some() {
+                continue;
+            }
+            let made = button(&gui.controls[like], map, tag, site, first + nth as i32);
+            gui.controls.insert(like + 1, made);
+        }
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
@@ -118,7 +194,7 @@ impl Screen for GalaxyMap {
             ACCEPT if !self.travels(galaxy) => disabled(),
             tag if is_planet(galaxy, tag) => match planet(galaxy, tag) {
                 Some(planet) => ControlState {
-                    selected: Some(planet.row) == self.chosen,
+                    selected: Some(Goal::of(planet)) == self.chosen,
                     disabled: !planet.selectable,
                     fill: planet.icon.clone(),
                     ..ControlState::default()
@@ -140,15 +216,18 @@ impl Screen for GalaxyMap {
         };
         match tag {
             ACCEPT if self.travels(galaxy) => {
-                if let Some(planet) = self.chosen {
-                    out.push(Intent::Game(GameAction::Travel(planet)));
+                if let Some(goal) = self.chosen.clone() {
+                    out.push(Intent::Game(match goal {
+                        Goal::Planet(row) => GameAction::Travel(row),
+                        Goal::Site(id) => GameAction::TravelTo(id),
+                    }));
                 }
                 out.push(Intent::Close);
             }
             BACK => out.push(Intent::Close),
             tag => {
                 if let Some(planet) = planet(galaxy, tag).filter(|planet| planet.selectable) {
-                    self.chosen = Some(planet.row);
+                    self.chosen = Some(Goal::of(planet));
                 }
             }
         }

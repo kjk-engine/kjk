@@ -30,6 +30,12 @@ script_ncs.workspace = true
 patcher.workspace = true
 level_data.workspace = true
 record.workspace = true
+vehicle_api.workspace = true
+vehicle_builtin.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+# A character in a vehicle of a real simulation, for the checks of the keys.
+vehicle_probes = { workspace = true, optional = true }
 store.workspace = true
 ui.workspace = true
 perf_job.workspace = true
@@ -169,6 +175,7 @@ probes = [
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
+    "dep:vehicle_probes",
     "vfs/probes",
 ]
 

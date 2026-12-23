@@ -69,6 +69,7 @@ pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
+mod sites;
 mod state;
 mod stores;
 mod traps;
@@ -2641,6 +2642,11 @@ pub struct View<'a> {
     /// Players (by id) travelling from the galaxy map this step, with the
     /// planet picked (`Action::Travel`).
     pub travels: &'a [(ObjectId, u8)],
+    /// Players (by id) travelling from the galaxy map this step to a site of
+    /// the star systems (`Action::TravelTo`).
+    pub trips: &'a [(ObjectId, sim_core::InternId)],
+    /// The star systems of the game and its mods (`Level::with_universe`).
+    pub universe: &'a space_api::UniverseCatalog,
     /// The moves at the pazaak tables this step (`Action::Pazaak`), each
     /// with the body whose match it is.
     pub pazaak: &'a [(ObjectId, crate::pazaak::Move)],
@@ -3112,6 +3118,8 @@ pub enum Change {
     Trap { object: ObjectId, bits: u8 },
     /// Turn `who` to `yaw` (degrees).
     Face { who: ObjectId, yaw: f32 },
+    /// Put a vehicle next to the player who asked for it.
+    CallVehicle(crate::world::craft_spawn::Called),
     /// Stop `who` where it stands: what was left of its run is gone, so it
     /// does not slide on (a mine being set, `world::traps`).
     Halt { who: ObjectId },
@@ -5511,6 +5519,7 @@ pub fn run_due_with_rules(
     light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
+    sites::travel(&mut step);
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {

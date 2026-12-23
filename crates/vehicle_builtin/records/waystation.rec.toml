@@ -1,0 +1,30 @@
+schema = 1
+record = "kjk.vehicles:vehicle/waystation"
+
+# A small station. It has no handling record, so nothing moves it.
+[fields]
+name = "Waystation"
+mass_kg = 4000000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [25.0, 25.0, 10.0] },
+    { at = [31.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
+    { at = [-31.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
+]
+hull_points = 60000
+
+# A dock port at the end of each arm. The floor inside is 1 m under the middle of
+# the station.
+[fields.hardpoints.dock_front]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [38.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+[fields.hardpoints.dock_rear]
+order = 1
+kinds = ["dock"]
+size = 3
+at = [-38.0, 0.0, 0.25]
+turn_deg = [180.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]

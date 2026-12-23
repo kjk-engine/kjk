@@ -30,15 +30,19 @@
 //!
 //! Level-up waits a frame for the character's view (`character`).
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
+use sim::InternId;
 use sim::notice::{NPCS, Roster, Screen};
+use space_api::{ShownText, UniverseCatalog};
 use ui::assets::GuiAssets;
 use ui::draw::Textures;
 use ui::screens::action_bar::ActionBar;
 use ui::screens::tab::Page;
 use ui::skin::Source;
 use ui::vm::{
-    CharacterView, CompanionView, GalaxyView, LevelUpView, PartySelectionView, PicksView,
+    CharacterView, CompanionView, GalaxyView, LevelUpView, MapSite, PartySelectionView, PicksView,
     PlanetView,
 };
 
@@ -70,8 +74,9 @@ impl Plugin for ScriptScreensPlugin {
 /// it): `upgrade`, `levelup`, `debugterminal`, `party` (no companions: `ui open party` in
 /// play shows the host's table), `death`, `credits`, `end`, `box <strref>`,
 /// `movie <name>`, `tutorial <row>`, `datapad <item template>`,
-/// `galaxy <planet> [<available> <selectable>]` (rows by
-/// commas: `galaxy 3 1,3,4 3,4`; else the planet alone, selectable).
+/// `galaxy <planet> [<available> <selectable> [<site>...]]` (rows by
+/// commas: `galaxy 3 1,3,4 3,4`; else the planet alone, selectable; the
+/// sites by the ids of their records).
 pub fn parse(words: &[&str]) -> Option<Screen> {
     let rows = |listed: &str| -> Option<u32> {
         listed.split(',').try_fold(0u32, |bits, row| {
@@ -98,18 +103,19 @@ pub fn parse(words: &[&str]) -> Option<Screen> {
         },
         ["galaxy", planet, offered @ ..] => {
             let planet: u8 = planet.parse().ok()?;
-            let (available, selectable) = match offered {
+            let (available, selectable, sites) = match offered {
                 [] => {
                     let alone = 1u32.checked_shl(u32::from(planet))?;
-                    (alone, alone)
+                    (alone, alone, &[][..])
                 }
-                [available, selectable] => (rows(available)?, rows(selectable)?),
+                [available, selectable, sites @ ..] => (rows(available)?, rows(selectable)?, sites),
                 _ => return None,
             };
             Screen::GalaxyMap {
                 planet: Some(planet),
                 available,
                 selectable,
+                sites: sites.iter().map(|site| InternId::of(site)).collect(),
             }
         }
         _ => return None,
@@ -205,19 +211,60 @@ pub(crate) fn level_up(me: &CharacterView, made: &Made) -> LevelUpView {
 
 const PLANETARY: &str = "planetary";
 
+/// The words that a record gives, in the code page of the game.
+fn words(assets: &mut GuiAssets, shown: &ShownText) -> Vec<u8> {
+    match shown {
+        ShownText::Text(text) => text.as_bytes().to_vec(),
+        ShownText::Line(line) => assets.text(Source::Campaign, *line).unwrap_or(Vec::new()),
+    }
+}
+
+/// The site `id` of the star systems as the galaxy map shows it, beside the
+/// planets. Its model and its picture are those of its planet's look. A planet
+/// without a picture has the one that the game itself gives to a place without.
+fn site(assets: &mut GuiAssets, universe: &UniverseCatalog, id: InternId) -> Option<PlanetView> {
+    let site = universe.site(id)?;
+    let entry = site.record.galaxy_map.as_ref()?;
+    let look = universe.look_of_site(site).map(|look| &look.record);
+    let plain = match assets.game {
+        vfs::Game::Kotor2 => "gal_m478_2",
+        _ => "whitetarget",
+    };
+    let icon = look.and_then(|look| look.icon.as_deref()).unwrap_or(plain);
+    Some(PlanetView {
+        row: 0,
+        site: Some(MapSite {
+            id: site.name.clone(),
+            at: entry.at,
+        }),
+        tag: format!("LBL_Planet_{}", site.name),
+        name: match universe.site_name(site) {
+            Some(name) => words(assets, name),
+            None => Vec::new(),
+        },
+        description: words(assets, &entry.description),
+        model: look.and_then(|look| look.model.clone()),
+        icon: Some(icon.to_ascii_lowercase()),
+        selectable: true,
+    })
+}
+
 /// The galaxy map's planets (`planetary.2da` rows): those `available`, each
-/// `selectable` or not (bit n: row n), opened on `current`.
+/// `selectable` or not (bit n: row n), opened on `current`. The `sites` of the
+/// star systems come after them.
 fn galaxy(
     assets: &mut GuiAssets,
     current: Option<u8>,
     (available, selectable): (u32, u32),
+    (universe, sites): (&UniverseCatalog, &[InternId]),
     host: bool,
 ) -> GalaxyView {
-    let planets = (0..assets.rows(PLANETARY))
+    let mut planets: Vec<PlanetView> = (0..assets.rows(PLANETARY))
         .filter(|row| Screen::has_planet(available, *row))
         .filter_map(|row| {
             Some(PlanetView {
                 row: u8::try_from(row).ok()?,
+                site: None,
                 tag: assets.cell_as_written(PLANETARY, row, "guitag")?,
                 // A mod's planet has its words in the cells themselves.
                 name: assets
@@ -232,6 +279,8 @@ fn galaxy(
             })
         })
         .collect();
+    let sites = sites.iter().filter_map(|id| site(assets, universe, *id));
+    planets.extend(sites);
     let buttons = (0..assets.rows(PLANETARY))
         .filter_map(|row| assets.cell_as_written(PLANETARY, row, "guitag"))
         .collect();
@@ -488,6 +537,7 @@ fn open(
                 planet,
                 available,
                 selectable,
+                ref sites,
             } => {
                 let Some(assets) = ui.assets.as_mut() else {
                     waiting.push(screen);
@@ -495,7 +545,15 @@ fn open(
                 };
                 // The host is seat 0 (I30 P4); alone, the player is.
                 let host = own.as_ref().is_none_or(|own| own.0 == sim::Seat(0));
-                ui.vm.galaxy = Some(galaxy(assets, planet, (available, selectable), host));
+                let universe = swap.as_ref().map(|swap| Arc::clone(swap.level.universe()));
+                let universe = universe.unwrap_or_default();
+                ui.vm.galaxy = Some(galaxy(
+                    assets,
+                    planet,
+                    (available, selectable),
+                    (&universe, sites),
+                    host,
+                ));
                 // A map shown again opens anew.
                 ui.stack.close("galaxymap");
             }
