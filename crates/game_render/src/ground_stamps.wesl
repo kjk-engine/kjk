@@ -267,7 +267,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // Loose sand (`sandy`, its share here) rises in a softer bank.
                 if sandy > 0.0 {
                     let soft_lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
-                        * (1.0 - smoothstep(0.15, 0.67, edge)) * (0.72 + 0.38 * clod);
+                        * (1.0 - smoothstep(0.15, 0.67, edge))
+                        * select(0.72 + 0.38 * clod, 0.25 + 1.1 * smoothstep(0.25, 0.75, clod + 0.5 * crumbs), in_layer);
                     // The foot pushes more sand to one side than to the other.
                     let to_side = select(-1.0, 1.0, stamp_hash(vec2<i32>(floor(c * 100.0)), 11u, 0u).x < 0.5);
                     let pushed = mix(0.3, 1.3, smoothstep(-0.26, 0.26, to_side * local.x));
@@ -299,7 +300,9 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // remains in the tread and the rest rises beside the sole.
                 // The print's look (`lk0`) says how much deeper than its
                 // picture it presses, its deepest and its highest rim.
-                dz = (lk0.x * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
+                // The clods of mud under the sole, which dry sand has none of.
+                let clods = select(1.0, 0.12, in_layer);
+                dz = (lk0.x * dz + metres * clods * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
                 dz = clamp(dz + min(lk0.z, 1.15 * metres) * lip, -lk0.y * metres, lk0.z);
                 if in_layer {
                     // A step into loose sand cuts through the older prints.

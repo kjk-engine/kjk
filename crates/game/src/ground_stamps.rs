@@ -28,6 +28,9 @@
 //! rest_m = 0.006
 //! # Values defined from the measures, as in a ground file.
 //! vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
+//! # Optional: the values of a picture laid over the area, by name, as in a
+//! # ground file (`drawn_map`).
+//! # [drawn_map]
 //!
 //! [[scatter]]
 //! name = "crumbs"
@@ -138,6 +141,8 @@ pub enum StampKind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileToml {
+    #[serde(default)]
+    drawn_map: Option<crate::drawn_map::DrawnMapToml>,
     footprints: Option<Boots>,
     pictures: String,
     #[serde(default = "default_index")]
@@ -350,6 +355,7 @@ pub struct Stamps {
     pub index_m: f32,
     /// How far over the mud's mean height the pieces rest, in metres.
     pub rest_m: f32,
+    drawn_map: Option<crate::drawn_map::DrawnMap>,
     vars: Vec<(usize, Expr)>,
     slots: usize,
     pub pictures: Vec<Picture>,
@@ -397,6 +403,13 @@ impl Stamps {
         // The measures, then `plants`, as a ground file has them.
         let mut names = Names::new();
         let _ = names.define("plants");
+        let drawn_map = parsed
+            .drawn_map
+            .map(|table| {
+                let folder = file.parent().unwrap_or(Path::new("."));
+                crate::drawn_map::DrawnMap::read(table, folder, &mut names)
+            })
+            .transpose()?;
         let mut vars = Vec::new();
         for var in &parsed.vars {
             let (name, expr) = var
@@ -495,6 +508,7 @@ impl Stamps {
             index_m: parsed.index_m,
             rest_m: parsed.rest_m.clamp(-0.05, 0.05),
             vars,
+            drawn_map,
             slots: names.len(),
             slices: list.slices.iter().map(|s| list_folder.join(s)).collect(),
             pictures: list.pictures,
@@ -509,6 +523,9 @@ impl Stamps {
     fn slots(&self, measures: &[f32; MEASURES.len() + 1], at: Vec2) -> Vec<f32> {
         let mut slots = vec![0.0; self.slots];
         slots[..measures.len()].copy_from_slice(measures);
+        if let Some(map) = &self.drawn_map {
+            map.fill(&mut slots, at);
+        }
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);
         }
