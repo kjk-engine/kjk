@@ -138,7 +138,12 @@ pub enum Thing {
     Placeable(String),
     Model(String),
     Texture(String),
+    /// A look of a character, `look:<row of appearance.2da>`.
+    Look(String),
 }
+
+/// What stands before the row in the name of a [`Thing::Look`].
+const LOOK: &str = "look:";
 
 impl Thing {
     pub fn name(&self) -> &str {
@@ -147,15 +152,23 @@ impl Thing {
             | Thing::Character(name)
             | Thing::Placeable(name)
             | Thing::Model(name)
-            | Thing::Texture(name) => name,
+            | Thing::Texture(name)
+            | Thing::Look(name) => name,
         }
     }
 
-    /// The thing that `name` names: a file name with its ending, or a name
-    /// that the game finds as an item, a character, a placeable, a model or a
-    /// texture, in this order.
+    /// The thing that `name` names: a look, a file name with its ending, or a
+    /// name that the game finds as an item, a character, a placeable, a model
+    /// or a texture, in this order.
     fn named(name: &str, resolver: &Resolver) -> Option<Thing> {
         let name = name.trim().to_ascii_lowercase();
+        if let Some(row) = name.strip_prefix(LOOK) {
+            let row: usize = row.trim().parse().ok()?;
+            let looks = resolver.two_da("appearance")?;
+            return looks
+                .text(row, "label")
+                .map(|_| Thing::Look(format!("{LOOK}{row}")));
+        }
         type Make = fn(String) -> Thing;
         let kinds: [(&[&str], &[ResType], Make); 5] = [
             (&[".uti"], &[ResType::UTI], Thing::Item),
@@ -249,15 +262,20 @@ pub fn scene(
     };
     stage.creatures.default_envmap = Some(ENVMAP.into());
     let preview = match &job.name {
-        Some(name) => {
-            let thing = Thing::named(name, resolver).ok_or_else(|| {
-                format!(
-                    "Neither the mod nor the game has an item, a character, a placeable, a model or a texture with the name {name}."
-                )
-            })?;
-            Preview {
-                shown: vec![stage.show(&thing)?],
-                notes: Vec::new(),
+        Some(names) => {
+            let named = |name: &str| {
+                Thing::named(name, resolver).ok_or_else(|| {
+                    format!(
+                        "Neither the mod nor the game has an item, a character, a placeable, a model or a texture with the name {name}. The look of a character has a name such as look:12, with a row of appearance.2da."
+                    )
+                })
+            };
+            match names.split(',').map(named).collect::<Result<Vec<_>, _>>()? {
+                one if one.len() == 1 => Preview {
+                    shown: vec![stage.show(&one[0])?],
+                    notes: Vec::new(),
+                },
+                many => stage.each(many, true),
             }
         }
         None => stage.everything(),
@@ -283,9 +301,6 @@ impl Stage<'_> {
     /// mod. A model or a texture that is on another thing is not shown again.
     fn everything(&mut self) -> Preview {
         let checked = self.checked;
-        let mut preview = Preview::default();
-        let mut left_out = Vec::new();
-        let mut seen: BTreeSet<String> = BTreeSet::new();
         let templates = [
             (ResType::UTI, Thing::Item as fn(String) -> Thing),
             (ResType::UTC, Thing::Character),
@@ -298,8 +313,17 @@ impl Stage<'_> {
         });
         let models = checked.models().into_keys().map(Thing::Model);
         let textures = checked.textures().into_iter().map(Thing::Texture);
-        for thing in templates.chain(models).chain(textures) {
-            if seen.contains(thing.name()) {
+        self.each(templates.chain(models).chain(textures), false)
+    }
+
+    /// Shows `things`, at most [`MOST`] of them. A thing that is on another
+    /// one is shown again only when somebody `named` it.
+    fn each(&mut self, things: impl IntoIterator<Item = Thing>, named: bool) -> Preview {
+        let mut preview = Preview::default();
+        let mut left_out = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for thing in things {
+            if !named && seen.contains(thing.name()) {
                 continue;
             }
             if preview.shown.len() == MOST {
@@ -318,7 +342,7 @@ impl Stage<'_> {
         }
         if !left_out.is_empty() {
             preview.notes.push(format!(
-                "The mod has more than {MOST} things to show. Name one of the others to see it: {}.",
+                "The pictures show at most {MOST} things. Name one of the others to see it: {}.",
                 left_out.join(", ")
             ));
         }
@@ -339,6 +363,18 @@ impl Stage<'_> {
             }
             Thing::Model(model) => self.model(model, model, None),
             Thing::Texture(texture) => self.texture(texture),
+            Thing::Look(name) => {
+                let row = name.strip_prefix(LOOK).and_then(|row| row.parse().ok());
+                let spec = CharacterPreviewSpec {
+                    appearance: row,
+                    ..CharacterPreviewSpec::default()
+                };
+                let shown = self.person(name, &spec)?;
+                Ok(Shown {
+                    kind: "look".into(),
+                    ..shown
+                })
+            }
         }
     }
 

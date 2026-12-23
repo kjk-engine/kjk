@@ -1496,7 +1496,7 @@ pub(crate) mod game_profiles {
         }
     }
 
-    fn empty_chitin_key() -> Vec<u8> {
+    pub(crate) fn empty_chitin_key() -> Vec<u8> {
         let mut key = vec![0u8; 64];
         key[..8].copy_from_slice(b"KEY V1  ");
         key[16..20].copy_from_slice(&64u32.to_le_bytes());

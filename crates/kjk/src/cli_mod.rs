@@ -22,6 +22,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
 use crate::cli_manager;
+use crate::mod_find::{FindKind, FindWish};
 use crate::mod_reports::{self, CHECK_TEXT, WORK_TEXT};
 use crate::mod_templates::{self, NewMod};
 
@@ -35,6 +36,34 @@ pub enum OutputFormat {
 
 #[derive(clap::Subcommand)]
 pub enum ModCommand {
+    /// Looks up the names of things in your game, for somebody who makes a mod:
+    /// items, looks of characters, Force powers, sounds, models, areas, what
+    /// stands in an area, and the functions of scripts.
+    Find {
+        /// What to look for.
+        #[arg(value_enum)]
+        kind: FindKind,
+        /// Words that an entry must have, such as "blaster pistol", a tag, a
+        /// template or a row number. For places it names the thing that a new
+        /// character stands near. Without it, the answer has the first
+        /// entries.
+        #[arg(default_value = "")]
+        text: String,
+        /// The game, `k1` or `tsl`.
+        #[arg(long)]
+        game: String,
+        /// The code of the area's module, such as tar_m02ac. `kjk mod find
+        /// modules "upper city"` finds it by the name of the area.
+        #[arg(long)]
+        module: Option<String>,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Who asks. The default is the KJK_ACTOR variable, or "Command
+        /// line".
+        #[arg(long)]
+        actor: Option<String>,
+    },
     /// Makes a small mod that works at once, from a template. A mod in My mods
     /// is also added to the end of the active profile and turned on.
     New {
@@ -96,8 +125,9 @@ pub enum ModCommand {
         #[arg(value_name = "MOD")]
         dir: PathBuf,
         /// One item, character, placeable, model or texture, of the mod or of
-        /// the game. Without it, the pictures show everything that the mod
-        /// has.
+        /// the game, or look:ROW for the look in this row of appearance.2da.
+        /// Commas separate up to 8 names. Without a name, the pictures show
+        /// everything that the mod has.
         name: Option<String>,
         /// How many pictures show each thing, from as many sides.
         #[arg(long, default_value_t = crate::mod_preview::TURN)]
@@ -345,6 +375,22 @@ pub enum ModCommand {
 pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     let (code, is_json, output) = match cmd {
         ModCommand::Manage(cmd) => return cli_manager::run(cmd, profile),
+        ModCommand::Find {
+            kind,
+            text,
+            game,
+            module,
+            json,
+            actor,
+        } => {
+            let wish = FindWish {
+                kind,
+                text,
+                game,
+                module,
+            };
+            return cli_manager::find(&wish, actor, json);
+        }
         ModCommand::New {
             dir,
             template,

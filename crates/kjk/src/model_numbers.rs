@@ -14,7 +14,7 @@ use kjk_game::installs::{self, Install};
 use mod_manager::{Paths, store};
 use record::ModManifest;
 use vfs::kjkm::KjkmArchive;
-use vfs::profile::Profile;
+use vfs::profile::{LayerKind, Profile};
 use vfs::{DirIndex, Discovery, Game};
 
 /// The numbers that a new model gets. The games' own models stay below 100.
@@ -48,13 +48,11 @@ impl Taken {
     pub fn read(discovery: &Discovery, paths: Option<&Paths>, game: Game, id: &str) -> Taken {
         let mut taken = Taken::default();
         let profile = paths.and_then(|paths| active_profile(paths, game));
-        let opened = profile
+        let opened = players_game(discovery, paths, game, Some(id)).ok();
+        let base = opened
             .as_ref()
-            .zip(paths)
-            .map(|(profile, paths)| open(discovery, paths, &without(profile, id)))
-            .and_then(Result::ok)
-            .or_else(|| installs::open(discovery, game).ok());
-        if let Some(base) = opened.as_ref().and_then(|install| install.base().ok()) {
+            .and_then(|played| played.install.base().ok());
+        if let Some(base) = base {
             for ((name, _), resolved) in base.all() {
                 let others = resolved.shadowed.iter().map(|(layer, _)| *layer);
                 for layer in std::iter::once(resolved.layer).chain(others) {
@@ -145,6 +143,54 @@ pub fn model_and_icon(class: &str, number: u16) -> Vec<String> {
     let model = asset_odyssey::item::model_name(class, i64::from(number));
     let icon = format!("i{model}");
     vec![model, icon]
+}
+
+/// The game as its player has it.
+pub struct Played {
+    pub install: Arc<Install>,
+    /// Why the mods of the active profile are missing, when they are.
+    pub profile_error: Option<String>,
+}
+
+/// Opens `game` with the mods of its active profile, without the mod `id`. A
+/// profile that does not open leaves the game without its mods.
+pub fn players_game(
+    discovery: &Discovery,
+    paths: Option<&Paths>,
+    game: Game,
+    id: Option<&str>,
+) -> Result<Played, String> {
+    let profile = paths.and_then(|paths| Some((paths, active_profile(paths, game)?)));
+    let mut profile_error = None;
+    if let Some((paths, profile)) = profile {
+        let profile = match id {
+            Some(id) => without(&profile, id),
+            None => profile,
+        };
+        match open(discovery, paths, &profile) {
+            Ok(install) => {
+                return Ok(Played {
+                    install,
+                    profile_error,
+                });
+            }
+            Err(error) => profile_error = Some(error),
+        }
+    }
+    Ok(Played {
+        install: installs::open(discovery, game)?,
+        profile_error,
+    })
+}
+
+/// Opens `game` as it was sold, without the `override` folder and without the
+/// Steam Workshop.
+pub fn sold_game(discovery: &Discovery, paths: &Paths, game: Game) -> Result<Arc<Install>, String> {
+    let mut profile = Profile::stock("game", game);
+    for layer in &mut profile.layers {
+        layer.enabled = layer.kind == LayerKind::Install;
+    }
+    open(discovery, paths, &profile)
 }
 
 /// The active profile of `game`, unless it is missing or damaged.

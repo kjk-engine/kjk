@@ -380,6 +380,33 @@ fn a_texture_of_clothes_is_on_a_whole_character() {
             "{player}: {textures:?}"
         );
     }
+    // A preview shows the looks of characters by their rows, and several
+    // things at once.
+    let looks = drawn(&game, &files, Some("look:1, LOOK:2,my_icon")).expect("makes the scene");
+    let shown: Vec<(&str, &str, bool)> = (looks.preview.shown.iter())
+        .map(|shown| {
+            let has_face = shown.textures.iter().any(|on| on.name == "w_lsabrered01");
+            (shown.name.as_str(), shown.kind.as_str(), has_face)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("look:1", "look", false),
+            ("look:2", "look", true),
+            ("my_icon", "texture", false)
+        ]
+    );
+    for name in ["look:3", "look:one", "my_icon,nothing"] {
+        let refused = drawn(&game, &files, Some(name))
+            .err()
+            .expect("no such thing");
+        let missing = name.rsplit(',').next().expect("a name");
+        assert!(
+            refused.contains(&format!("with the name {missing}.")),
+            "{refused}"
+        );
+    }
 }
 
 const DAY: u64 = 24 * 60 * 60 * 1_000_000;

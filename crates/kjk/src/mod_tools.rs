@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::cli_mod::OutputFormat;
 use crate::cli_mod_pkg::{self, PackCompression};
+use crate::mod_find::{self, FindKind, FindWish};
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_pictures;
 use crate::mod_preview::{self, PreviewWish};
@@ -23,6 +24,15 @@ use crate::mod_try::{self, TryWish, Window};
 
 /// The program's side of the tools.
 pub struct Tools;
+
+#[derive(Deserialize)]
+struct FindArgs {
+    kind: String,
+    #[serde(default)]
+    text: String,
+    game: String,
+    module: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct NewArgs {
@@ -86,6 +96,16 @@ impl Maker for Tools {
             session: Some(call.session.to_string()),
         };
         let answer = match call.making {
+            Making::Find => {
+                let args: FindArgs = read(call)?;
+                let wish = FindWish {
+                    kind: FindKind::from_str(&args.kind, false).map_err(Error::bad)?,
+                    text: args.text,
+                    game: args.game,
+                    module: args.module,
+                };
+                mod_find::find(service, &wish)?.for_ai()
+            }
             Making::New => {
                 let args: NewArgs = read(call)?;
                 let wish = NewWish {

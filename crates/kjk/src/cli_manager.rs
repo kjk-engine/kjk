@@ -33,6 +33,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::cli_mod::OutputFormat;
+use crate::mod_find::{self, FindAnswer, FindWish};
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
 use crate::mod_reports;
@@ -554,6 +555,18 @@ fn who(actor: Option<String>) -> Who {
         actor,
         session: None,
     }
+}
+
+/// `kjk mod find`.
+pub(crate) fn find(wish: &FindWish, actor: Option<String>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    let ai = who(actor).is_ai(in_ai_tool(), true);
+    let answer = service().and_then(|service| mod_find::find(&service, wish));
+    let for_ai = ai.then_some(FindAnswer::for_ai as fn(&FindAnswer) -> Value);
+    finish_for(&flags, answer, FindAnswer::said, for_ai)
 }
 
 /// `kjk mod new`.

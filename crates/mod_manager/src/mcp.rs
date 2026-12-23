@@ -79,7 +79,8 @@ The kjk-mods skill in the kjk folder explains the rules, the error codes and how
 These limits prevent accidents. They are not a sandbox.";
 
 /// What [`INSTRUCTIONS`] go on with when the program can make mods.
-pub const MAKING_INSTRUCTIONS: &str = " The tools new, check, preview, try, build and pack make a new mod. \
+pub const MAKING_INSTRUCTIONS: &str = " The tools find, new, check, preview, try, build and pack make a new mod. \
+find has the names of the things in the player's game. Look a name up with it before you write the name in a file. \
 new writes the files of the mod to a folder in My mods, and you change those files with your own file tools. \
 Read the section about making a mod in the kjk-mods skill first.";
 
@@ -1521,6 +1522,30 @@ const IN_PROFILE: Arg = flag(
     "Use the other mods of the active profile too. A mod that needs other mods needs this.",
 );
 
+/// The kinds of things that `find` looks for, by their names in
+/// `kjk mod find`.
+pub const FIND_KINDS: [&str; 19] = [
+    "items",
+    "base-items",
+    "looks",
+    "powers",
+    "feats",
+    "sounds",
+    "music",
+    "textures",
+    "models",
+    "modules",
+    "scripts",
+    "characters",
+    "containers",
+    "objects",
+    "shops",
+    "goods",
+    "doors",
+    "waypoints",
+    "places",
+];
+
 /// The templates of `new`, by their names in `kjk mod new --template`.
 pub const TEMPLATES: [&str; 13] = [
     "saber",
@@ -1539,7 +1564,28 @@ pub const TEMPLATES: [&str; 13] = [
 ];
 
 /// The tools that make mods.
-static MAKING_TOOLS: [Tool; 7] = [
+static MAKING_TOOLS: [Tool; 8] = [
+    make(
+        Making::Find,
+        "find",
+        "Looks up names in the player's game: items, looks of characters, Force powers, sounds, models, areas, what stands in an area, and the functions of scripts. Use it instead of a guess. The answer has at most 50 entries, and more says how many others fit. The entries that come from a mod are in untrusted_metadata.",
+        &[
+            pick(
+                "kind",
+                "What to look for. characters, containers, objects, shops, goods, doors, waypoints and places need the module of an area. goods lists what the shops of the area sell. places lists free positions on the ground for a new character, near the thing that the text names.",
+                &FIND_KINDS,
+            ),
+            maybe(
+                "text",
+                "Words that an entry must have, such as blaster pistol, a tag, a template or a row number. Without it, the answer has the first entries.",
+            ),
+            pick("game", "The game to look in.", &["k1", "tsl"]),
+            maybe(
+                "module",
+                "The code of the area's module, such as tar_m02ac. The kind modules finds it by the name of the area. With items, scripts, models and textures, the answer has only the files of this module.",
+            ),
+        ],
+    ),
     read(
         "my_mods",
         "Lists the mods in My mods, which are the mods that the player and their AI make, with the folder of each one, its template and the profiles that use it.",
@@ -1580,7 +1626,7 @@ static MAKING_TOOLS: [Tool; 7] = [
             OWN,
             maybe(
                 "name",
-                "One item, character, placeable, model or texture, of the mod or of the game. Without it, the pictures show everything that the mod has, up to 8 things.",
+                "One item, character, placeable, model or texture, of the mod or of the game, or look:ROW for the look in this row of appearance.2da. Commas separate up to 8 names, such as look:47,look:193. Without a name, the pictures show everything that the mod has, up to 8 things.",
             ),
             count(
                 "turn",

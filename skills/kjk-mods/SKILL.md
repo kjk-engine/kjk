@@ -24,8 +24,8 @@ These limits prevent accidents. They are not a sandbox. You may be able to run a
 The player picks one of three AI access modes in the launcher's Activity panel.
 
 - **Allow**, the default. Your changes apply at once, and the launcher shows each one with an Undo button.
-- **Ask first.** Each change that you send waits as a plan for the player's approval.
-- **Off.** You may only read. Every change fails with `ACCESS_DISABLED`. You may still use `check`, `preview` and `try`, because they change nothing of the player's.
+- **Ask first.** Each change of a profile that you send waits as a plan for the player's approval. `new`, `preview`, `try` and `pack` write only new files, so they work at once. When you make a new mod, its folder is there at once, and only its place in the profile waits. The folder stays in My mods when the player rejects that plan. `build` fails with `PERSON_ONLY`, because it runs code on the player's computer.
+- **Off.** You may only read. Every change fails with `ACCESS_DISABLED`. You may still use `find`, `check`, `preview` and `try`, because they change nothing of the player's.
 
 The player can also turn on **Pause AI**. Every change then fails with `AI_PAUSED` until the player turns it off.
 
@@ -85,10 +85,11 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `history`, `undo`, `redo`, `restore <rev>` | Lists, takes back or applies changes again. Each history line and change message lists the touched profiles in `profiles` and the touched mods in `mods`. |
 | `access [pause]` | Shows the access mode, or pauses AI changes. |
 | `report` | Writes a Markdown report of the profile for a chat. |
-| `new <id> --template <template> --game k1\|tsl [--name <name>]` | Makes a new mod in My mods and turns it on in the active profile. The section "Making a mod" below describes this command and the next six. |
+| `find <kind> [<text>] --game k1\|tsl [--module <module>]` | Looks up the names of things in the player's game. The section "Making a mod" below describes this command and the next seven. |
+| `new <id> --template <template> --game k1\|tsl [--name <name>] [--no-add]` | Makes a new mod in My mods and turns it on in the active profile. |
 | `my-mods` | Lists the mods in My mods with their folders (MCP: `my_mods`). |
 | `check <mod>` | Looks for mistakes in a mod. |
-| `preview <mod> [<name>] [--turn <count>]` | Draws the mod's items, characters, models and textures without a window. |
+| `preview <mod> [<names>] [--turn <count>] [--in-profile]` | Draws the mod's items, characters, models and textures without a window. |
 | `try <mod> [--give <item>] [--talk <tag>] ...` | Tries the mod in the game without a window. |
 | `build <mod>` | Builds the WebAssembly modules of a mod with Rust code, and converts the mod's models and pictures ahead of time. |
 | `pack <mod> [--out <file>]` | Packs a mod into one `.kjkmod` file for other players. |
@@ -118,7 +119,7 @@ In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`,
 The commands that make files accept fewer places.
 - `new` with a mod ID, such as `kylo-saber`, makes the mod in My mods and turns it on in the active profile. With an absolute path in the Downloads folder, `new` makes the mod there and adds it to no profile.
 - `pack` writes a new `.kjkmod` file in My mods or in the Downloads folder. It replaces no file, except an older package with the same mod ID and version.
-- `build` works only on a mod in My mods, because it writes into the mod's folder.
+- `build` works only on a mod in My mods, because it writes into the mod's folder and runs the mod's code.
 
 ## A good change
 
@@ -131,16 +132,17 @@ The commands that make files accept fewer places.
 
 ## Making a mod
 
-You can make a new mod for the player with the tools `new`, `check`, `preview`, `try`, `build` and `pack`. The mod is a folder with text files, `.png` pictures and models. You change those files with your own file tools. kjk converts them when the game starts, so there is no build step. Only a mod with Rust code needs `build`.
+You can make a new mod for the player with the tools `find`, `new`, `check`, `preview`, `try`, `build` and `pack`. The mod is a folder with text files, `.png` pictures and models. You change those files with your own file tools. kjk converts them when the game starts, so there is no build step. Only a mod with Rust code needs `build`.
 
 1. **Make the folder.** Call `new` with an ID, the template that is closest to the player's wish, the game, and the name that players see. The new mod works at once. It is on in the player's active profile, at the end of the load order. The answer has the folder in `path`. In the mode Ask first, kjk makes the folder at once, and only the change of the profile waits for the player.
 2. **Read the mod.** Read `README.md` in that folder first. It explains every file and says what to change. Then read the `.toml` files. Their comments list the values that you can use.
-3. **Change the files.** Write only inside the mod's folder.
-4. **Run `check`.** `status` must be `ok`. Read every line of `warnings` too, because a warning names something that does not work in the game. A line names the file, and the line in it when the file is a text file.
-5. **Run `preview` and look at every picture.** This takes a few seconds.
-6. **Run `try` and look at every picture.** This takes about half a minute. Read `log` too. A line with `names_mod` is about your mod. `failure` says why a trial did not work.
-7. **Repeat steps 3 to 6** until the pictures show what the player asked for. A change needs no other command, because the profile uses the mod's folder itself.
-8. **Show the player the pictures** and say where the player finds the new thing in the game. The answer has the files of the pictures in `pictures`.
+3. **Look up the names.** A file of the mod names things of the game, such as an item, an area or a sound. Look up each name with `find` before you write it. The section "Names from the game" below shows how.
+4. **Change the files.** Write only inside the mod's folder.
+5. **Run `check`.** `status` must be `ok`. Read every line of `warnings` too, because a warning names something that does not work in the game. A line names the file, and the line in it when the file is a text file.
+6. **Run `preview` and look at every picture.** This takes a few seconds.
+7. **Run `try` and look at every picture.** This takes about half a minute. Read `log` too. A line with `names_mod` is about your mod. `failure` says why a trial did not work.
+8. **Repeat steps 3 to 7** until the pictures show what the player asked for. A change needs no other command, because the profile uses the mod's folder itself.
+9. **Show the player the pictures** and say where the player finds the new thing in the game. The answer has the files of the pictures in `pictures`.
 
 Call `my_mods` to find a mod from an earlier session. To change a mod of another author, make a mod of your own that loads after it. Never change files in the library.
 
@@ -163,6 +165,24 @@ Call `my_mods` to find a mod from an earlier session. To change a mod of another
 | Something that no file can describe | `code` | `build`, then `try`. It needs Rust. |
 
 One mod can do several of these things. Start with the template of the biggest part. For another part, make a second mod with that template and `no_add`, and write files of the same kind in the first mod. Add the lines that the second mod has under `[capabilities]` in its `mod.toml`, and use the higher `engine_api` of the two. Then delete the folder of the second mod. You may delete it, because you made it.
+
+### Names from the game
+
+`find` looks at the player's own game, with the mods that are on in the active profile. Never guess a name, because the game shows no error for most wrong names. A search needs a `kind` and a `game`. `text` has words that the entry must have. Case does not matter, and the words can stand in different fields. Without a text, the answer has the first entries. An answer has at most 50 entries in `entries`, and `more` says how many others fit. The entries of the player's mods are in `untrusted_metadata.entries`.
+
+| You need | Search |
+|---|---|
+| An item, for a reward or a shop | `{ "kind": "items", "text": "blaster pistol", "game": "k1" }` answers with the template, the kind, the model, the icon and the price. |
+| A row of `baseitems.2da` | `kind` is `base-items`. |
+| A look for a character | `kind` is `looks`. The answer has the `row` of `appearance.2da`. Call `preview` with your mod and the name `look:47,look:193` to see the looks of rows 47 and 193. |
+| A Force power or a feat | `kind` is `powers` or `feats`. |
+| A sound, music, a picture or a model | `kind` is `sounds`, `music`, `textures` or `models`. |
+| An area | `{ "kind": "modules", "text": "upper city", "game": "k1" }` answers with the code of the module, such as `tar_m02ac`, the name, and the name of the area's file. |
+| A function or a constant for a script | `{ "kind": "scripts", "text": "heal", "game": "k1" }` answers with the declaration and the game's own comment. |
+
+These kinds need `module` with the code of an area's module: `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` and `places`. Each entry has the tag, the template, the name and the position. `objects` has everything that stands in the area, and `goods` has what the shops sell. A thing that a script of the game brings in later is missing.
+
+`places` answers with free positions on the ground for a new character. The `text` names the thing that the character stands near, such as `{ "kind": "places", "text": "zelka", "game": "k1", "module": "tar_m02ac" }`. Without a text, the places are near the entry of the area. `facing` is the direction from the new place to the thing. Its two numbers are the X and the Y of the direction, which are `XOrientation` and `YOrientation` in a record.
 
 ### Rules for a new mod
 
@@ -263,7 +283,8 @@ An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. T
 | `AI_PAUSED` | The player paused AI changes. | Wait. Ask the player to turn Pause AI off, then send the change again. |
 | `PERSON_ONLY` | Only the player may do this. | Tell the player where to do it. The message names the place. |
 | `PATH_DENIED` | The path is outside the folders that you may name. | Ask the player to move the file into the Downloads folder. |
-| `MOD_NOT_FOUND` | No mod or library entry has that name. | Run `list` or `library`, and use the exact name. |
+| `MOD_NOT_FOUND` | No mod or library entry has that name. | Run `list`, `my_mods` or `library`, and use the exact name. |
+| `MOD_INVALID` | A file of the mod has a mistake, so `check`, `build` or `pack` failed. | Read `untrusted_metadata.error`, correct the file that it names, and run `check` again. |
 | `PROFILE_NOT_FOUND` | No profile has that slug. | Run `kjk profile list --json`. |
 | `PROFILE_EXISTS` | A profile already has that name. | Pick another name. |
 | `ARCHIVE_INVALID` | kjk cannot read the archive, or it is unsafe. | Tell the player. Do not unpack it yourself. |

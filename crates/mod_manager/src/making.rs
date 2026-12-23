@@ -1,5 +1,5 @@
-//! The tools of `kjk mod mcp` with which an AI makes a mod: `new`, `check`,
-//! `preview`, `try`, `build` and `pack`.
+//! The tools of `kjk mod mcp` with which an AI makes a mod: `find`, `new`,
+//! `check`, `preview`, `try`, `build` and `pack`.
 //!
 //! These tools need the game's own code, which this crate does not have. So
 //! this crate has their names, their arguments and the rules about who may
@@ -29,6 +29,7 @@ pub const PICTURE_BYTES: usize = 640 * 1024;
 /// What a tool does with a mod.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Making {
+    Find,
     New,
     Check,
     Preview,
@@ -47,6 +48,7 @@ impl Making {
     /// What kjk does, for the progress messages.
     fn doing(self) -> &'static str {
         match self {
+            Making::Find => "kjk looks in the game",
             Making::New => "kjk makes the mod",
             Making::Check => "kjk checks the mod",
             Making::Preview => "kjk draws the mod",
@@ -86,7 +88,7 @@ pub struct Made {
     pub pictures: Vec<Image>,
 }
 
-/// The program that makes, checks, draws, tries, builds and packs mods.
+/// The program that finds names in the game, and makes, checks, draws, tries, builds and packs mods.
 pub trait Maker: Sync {
     fn make(&self, service: &Service, call: &Call) -> Result<Made>;
 }

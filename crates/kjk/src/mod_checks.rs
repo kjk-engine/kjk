@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use asset_odyssey::creature::{self, Tables};
 use asset_odyssey::item;
-use asset_odyssey::module::Source as _;
+use asset_odyssey::module::Source as GameSource;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::Gff;
 use kjk_game::installs::{self, Install};
@@ -438,7 +438,7 @@ impl ItemLook {
     /// The look of the item template `template`. An item that the game cannot
     /// read, or whose kind the game does not have, has none.
     pub(crate) fn of(
-        source: &ResolverSource,
+        source: &dyn GameSource,
         template: &str,
         tables: &mut Tables,
     ) -> Option<ItemLook> {
@@ -473,7 +473,7 @@ impl ItemLook {
 
 /// The names of the pictures on the bodies that a player can choose, for
 /// clothes with the letter `letter`, without the number at the end.
-fn player_bodies(source: &ResolverSource, letter: &str, tables: &mut Tables) -> BTreeSet<String> {
+fn player_bodies(source: &dyn GameSource, letter: &str, tables: &mut Tables) -> BTreeSet<String> {
     let rows = player_rows(source, tables);
     let Some(looks) = tables.get(source, "appearance") else {
         return BTreeSet::new();
@@ -485,7 +485,7 @@ fn player_bodies(source: &ResolverSource, letter: &str, tables: &mut Tables) -> 
 }
 
 /// The rows of `appearance.2da` that a player can choose for the character.
-pub(crate) fn player_rows(source: &ResolverSource, tables: &mut Tables) -> Vec<usize> {
+pub(crate) fn player_rows(source: &dyn GameSource, tables: &mut Tables) -> Vec<usize> {
     let Some(portraits) = tables.get(source, "portraits") else {
         return Vec::new();
     };
