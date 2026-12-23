@@ -214,6 +214,9 @@ impl Window<'_, '_> {
             new.take_over(&face);
             *face = new;
         }
+        if let Some(helpers) = kjk_game::settled::HelperBones::bind(&placed.ir, &on.nodes) {
+            self.commands.entity(on.root).insert(helpers);
+        }
     }
 
     /// Tells the materials of a model that the textures `changed` have a new
@@ -386,9 +389,10 @@ pub(crate) fn hold_equipment(
         let (Some(node), Some((_, place))) = (node, place) else {
             return Mat4::IDENTITY;
         };
-        let bind = binds.get(&node).copied().unwrap_or_else(|| {
-            character_gen::dressing::to_mat4(&ir.nodes[node].world).inverse()
-        });
+        let bind = binds
+            .get(&node)
+            .copied()
+            .unwrap_or_else(|| character_gen::dressing::to_mat4(&ir.nodes[node].world).inverse());
         place.to_matrix() * bind
     };
     let moves: Vec<(Entity, Mat4)> = (rig.dressed.gear.iter())
@@ -576,7 +580,9 @@ impl Creator {
             return;
         }
         let outfit = self.person().outfit.as_ref();
-        let tints = outfit.map(|outfit| outfit.tints.clone()).unwrap_or_default();
+        let tints = outfit
+            .map(|outfit| outfit.tints.clone())
+            .unwrap_or_default();
         let Some(rig) = &mut self.rig else { return };
         let Some(parts) = &mut rig.parts else { return };
         rig.dressed.asked.tints = tints;

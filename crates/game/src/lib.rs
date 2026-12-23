@@ -273,6 +273,7 @@ mod script_screens;
 pub mod seat_tokens;
 pub mod session_flow;
 pub mod settings;
+pub mod settled;
 pub mod setup;
 pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};

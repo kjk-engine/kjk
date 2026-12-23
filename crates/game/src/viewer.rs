@@ -4632,6 +4632,19 @@ pub fn module_scene_with(
     Ok(scene)
 }
 
+/// Takes the bare body out of a new body's model. The model has the body
+/// twice: once whole for kjk Studio, and once without the skin that its
+/// underwear covers. The game draws the second one.
+pub fn cover(body: &mut ModelIr) {
+    let ModelIr { meshes, nodes, .. } = body;
+    let is = |node: usize, stem: &str| {
+        (nodes[node].name.get(..stem.len())).is_some_and(|name| name.eq_ignore_ascii_case(stem))
+    };
+    if meshes.iter().any(|mesh| is(mesh.node, "mhr_body_clothed")) {
+        meshes.retain(|mesh| !is(mesh.node, "mhr_body_bare"));
+    }
+}
+
 /// A body model wearing `texture` (`appearance.2da`'s, when the install
 /// has it): as reone retextures, every body mesh, textured or not (the
 /// TSL soldier bodies' torso and arms name none of their own) — except when
@@ -5288,6 +5301,7 @@ impl CreatureLoad {
             }
         };
         retexture(&mut body, look.body_texture.as_deref());
+        cover(&mut body);
         if let Some(texture) = &look.missing_body_texture
             && !self.missing_body_textures.contains(texture)
         {

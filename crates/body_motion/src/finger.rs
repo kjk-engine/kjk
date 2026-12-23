@@ -1,0 +1,372 @@
+//! One finger: how it bends, and where its skin is against a weapon.
+
+use glam::{Affine3A, Quat, Vec3, Vec3A};
+
+use crate::figure::Figure;
+use crate::near::Field;
+use crate::pose::{Joint, Skeleton};
+
+/// How much the last joint of a finger bends for one degree of the joint
+/// before it.
+pub const LAST_BEND: f32 = 0.55;
+/// How deep skin may be pressed by the weapon (metres).
+pub const PRESS: f32 = 0.0012;
+
+/// The bend of the knuckle, the bend of the middle joint and the spread to
+/// the side (radians). A straight finger in line with the hand has none, so
+/// fingers without a spread lie side by side.
+pub type Angles = [f32; 3];
+
+/// A skin point of a finger.
+#[derive(Debug, Clone, Copy)]
+pub struct Touch {
+    /// The index of the point in `Physique::figure`.
+    pub point: usize,
+    /// The part of the finger it is on: 0 at the knuckle, 2 at the tip.
+    pub part: usize,
+    /// On the inner side, which lies on what the hand holds.
+    pub inner: bool,
+}
+
+/// Skin points that a few joints carry, ready to be posed many times.
+#[derive(Debug, Clone, Default)]
+struct Skin {
+    nodes: Vec<usize>,
+    /// For each joint of each point: its index in `nodes`, its share, and the
+    /// point in its space times that share.
+    carried: Vec<(u8, f32, Vec3A)>,
+    /// Where each point's joints end in `carried`.
+    ends: Vec<u32>,
+}
+
+impl Skin {
+    fn new(figure: &Figure, points: impl Iterator<Item = usize>) -> Skin {
+        let mut skin = Skin::default();
+        for point in points {
+            for (node, share, at) in figure.carriers(point) {
+                let index = skin
+                    .nodes
+                    .iter()
+                    .position(|&n| n == node)
+                    .unwrap_or_else(|| {
+                        skin.nodes.push(node);
+                        skin.nodes.len() - 1
+                    });
+                skin.carried.push((index as u8, share, at * share));
+            }
+            skin.ends.push(skin.carried.len() as u32);
+        }
+        skin
+    }
+
+    /// The distance of every point from the weapon.
+    fn far<'a>(
+        &'a self,
+        nodes: &[Affine3A],
+        back: Joint,
+        weapon: &'a Field,
+    ) -> impl Iterator<Item = f32> + 'a {
+        let back = back.affine();
+        let ways: Vec<Affine3A> = self.nodes.iter().map(|&n| back * nodes[n]).collect();
+        let mut from = 0;
+        self.ends.iter().map(move |&end| {
+            let mut at = Vec3A::ZERO;
+            for &(node, share, p) in &self.carried[from..end as usize] {
+                let way = &ways[usize::from(node)];
+                at += way.matrix3 * p + way.translation * share;
+            }
+            from = end as usize;
+            weapon.near(at)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Finger {
+    /// The joint at the knuckle and the one in the middle of the finger.
+    pub joints: [usize; 2],
+    /// The last joint, on a body that has one.
+    pub last: Option<usize>,
+    /// Enough of its skin points to close it on something.
+    pub skin: Vec<Touch>,
+    /// The same points and all of its skin points, to be posed.
+    posed: Skin,
+    all: Skin,
+    /// The finger's end, in the space of its last joint.
+    tip: Vec3,
+    /// What the knuckle bends about and what it spreads about, in the hand's
+    /// space.
+    bends: Vec3,
+    spreads: Vec3,
+    /// What the middle joint bends about, in the knuckle's space.
+    middle: Vec3,
+    /// Both bends and the spread at rest.
+    rest: Angles,
+}
+
+/// Where a finger's skin is against a weapon.
+#[derive(Debug, Clone, Copy)]
+pub struct Feel {
+    /// The deepest point (metres).
+    pub deep: f32,
+    /// How far the inner side of each part is from the weapon: the middle
+    /// between its nearest point and all of them together.
+    pub gap: [f32; 3],
+}
+
+impl Finger {
+    /// `points` are the finger's skin points with their normals, `hand` the
+    /// joint that carries it. `ahead` is the way of the straight fingers and
+    /// `inner` the way that the finger's inner side looks, both in the model
+    /// at rest.
+    pub fn new(
+        (figure, skeleton): (&Figure, &Skeleton),
+        (joints, last, hand): ([usize; 2], Option<usize>, usize),
+        points: &[(usize, Vec3)],
+        (ahead, inner): (Vec3, Vec3),
+    ) -> Finger {
+        let place = |joint: usize| skeleton.rest_global[joint];
+        let [base, middle] = joints.map(place);
+        let low = (middle.at - base.at).normalize_or(ahead);
+        // The end of the finger is the middle of its farthest points. The
+        // skin round the knuckle is not among them.
+        let outer = last.map_or(middle, place).at;
+        let mut far: Vec<(f32, Vec3)> = (points.iter())
+            .map(|&(i, _)| figure.rest[i])
+            .filter(|p| p.distance(outer) < p.distance(base.at))
+            .map(|p| (p.distance(middle.at), p))
+            .collect();
+        far.sort_by(|a, b| b.0.total_cmp(&a.0));
+        far.truncate(6);
+        let tip = far.iter().map(|f| f.1).sum::<Vec3>() / far.len().max(1) as f32;
+        let high = (tip - middle.at).normalize_or(low);
+        let axis = low.cross(inner).normalize_or(low.any_orthonormal_vector());
+        // The bend of `way` away from `from`, towards the inner side.
+        let bend = |from: Vec3, way: Vec3| {
+            let side = axis.cross(from);
+            way.dot(side).atan2(way.dot(from))
+        };
+        let flat = (ahead - axis * ahead.dot(axis)).normalize_or(low);
+        // The spread turns about the back of the hand's way.
+        let up = -(inner - ahead * inner.dot(ahead)).normalize_or(axis.cross(low));
+        let level = (low - up * low.dot(up)).normalize_or(ahead);
+        let splay = ahead.cross(level).dot(up).atan2(ahead.dot(level));
+        let end = last.map(|l| place(l).at);
+        let skin: Vec<Touch> = (points.iter())
+            .map(|&(i, normal)| {
+                let p = figure.rest[i];
+                let along = |joint: Vec3, way: Vec3| (p - joint).dot(way);
+                let part = if along(middle.at, high) < 0.0 {
+                    0
+                } else if along(end.unwrap_or(middle.at.lerp(tip, 0.5)), high) < 0.0 {
+                    1
+                } else {
+                    2
+                };
+                let way = if part == 0 { low } else { high };
+                let out = axis.cross(way);
+                Touch {
+                    point: i,
+                    part,
+                    inner: normal.dot(out) > 0.35,
+                }
+            })
+            .collect();
+        // Enough points of every kind, spread over each part. The first half
+        // of them is spread over the finger as well.
+        let mut kept = [Vec::new(), Vec::new()];
+        for part in 0..3 {
+            for (inner, most) in [(true, 28), (false, 16)] {
+                let kind: Vec<Touch> = (skin.iter().copied())
+                    .filter(|t| t.part == part && t.inner == inner)
+                    .collect();
+                let kind = apart(kind, most, |t| figure.rest[t.point]);
+                let (first, rest) = kind.split_at(kind.len().div_ceil(2));
+                kept[0].extend_from_slice(first);
+                kept[1].extend_from_slice(rest);
+            }
+        }
+        let kept = kept.concat();
+        let back = |joint: usize, v: Vec3| place(joint).turn.inverse() * v;
+        Finger {
+            joints,
+            last,
+            posed: Skin::new(figure, kept.iter().map(|t| t.point)),
+            skin: kept,
+            all: Skin::new(figure, points.iter().map(|p| p.0)),
+            tip: place(last.unwrap_or(joints[1])).inverse().point(tip),
+            bends: back(hand, axis),
+            spreads: back(hand, up),
+            middle: back(joints[0], axis),
+            rest: [bend(flat, low), bend(low, high), splay],
+        }
+    }
+
+    /// The spread that the finger has at rest.
+    pub fn splay(&self) -> f32 {
+        self.rest[2]
+    }
+
+    /// The turns of the knuckle and of the middle joint under their parents.
+    pub fn turns(&self, skeleton: &Skeleton, [knuckle, middle, spread]: Angles) -> [Quat; 2] {
+        let rest = self.joints.map(|j| skeleton.rest[j].turn);
+        [
+            (Quat::from_axis_angle(self.spreads, spread - self.rest[2])
+                * Quat::from_axis_angle(self.bends, knuckle - self.rest[0])
+                * rest[0])
+                .normalize(),
+            (Quat::from_axis_angle(self.middle, middle - self.rest[1]) * rest[1]).normalize(),
+        ]
+    }
+
+    /// The turns of its joints when the hand lies flat. The thumb (`number` 0)
+    /// stays as it is at rest.
+    pub fn flat(&self, skeleton: &Skeleton, number: usize) -> [Quat; 2] {
+        let [_, _, spread] = self.rest;
+        match number {
+            0 => self.turns(skeleton, self.rest),
+            _ => self.turns(skeleton, [0.04, 0.16, spread]),
+        }
+    }
+
+    /// How far a pose bends the finger, whose joints have these turns under
+    /// their parents. This is the opposite of `turns`.
+    pub fn angles(&self, skeleton: &Skeleton, [first, second]: [Quat; 2]) -> Angles {
+        let rest = self.joints.map(|j| skeleton.rest[j].turn);
+        let away = |turn: Quat, rest: Quat| {
+            let away = (turn * rest.inverse()).normalize();
+            (if away.w < 0.0 { -away } else { away }).to_scaled_axis()
+        };
+        let [knuckle, middle] = [away(first, rest[0]), away(second, rest[1])];
+        [
+            self.rest[0] + knuckle.dot(self.bends),
+            self.rest[1] + middle.dot(self.middle),
+            self.rest[2] + knuckle.dot(self.spreads),
+        ]
+    }
+
+    /// The finger's joints in the model, with the hand at `hand`.
+    pub fn place(&self, skeleton: &Skeleton, hand: Joint, turns: [Quat; 2]) -> [Joint; 3] {
+        let rest = self.joints.map(|j| skeleton.rest[j]);
+        let first = hand.then(Joint {
+            at: rest[0].at,
+            turn: turns[0],
+        });
+        let second = first.then(Joint {
+            at: rest[1].at,
+            turn: turns[1],
+        });
+        let third = match self.last {
+            Some(last) => second.then(last_joint(skeleton.rest[last], rest[1], turns[1])),
+            None => second,
+        };
+        [first, second, third]
+    }
+
+    /// The finger's bones as lines, from the knuckle to the tip.
+    pub fn line(&self, [first, second, third]: [Joint; 3]) -> [Vec3; 4] {
+        let tip = third.point(self.tip);
+        let last = if self.last.is_some() {
+            third.at
+        } else {
+            second.at.lerp(tip, 0.55)
+        };
+        [first.at, second.at, last, tip]
+    }
+
+    /// Writes the finger's joints into `nodes`.
+    pub fn write(&self, nodes: &mut [Affine3A], [first, second, third]: [Joint; 3]) {
+        nodes[self.joints[0]] = first.affine();
+        nodes[self.joints[1]] = second.affine();
+        if let Some(last) = self.last {
+            nodes[last] = third.affine();
+        }
+    }
+
+    /// How deep the deepest point of its skin is in the weapon.
+    pub fn deepest(&self, nodes: &[Affine3A], back: Joint, weapon: &Field) -> f32 {
+        self.all
+            .far(nodes, back, weapon)
+            .map(|far| -far)
+            .fold(f32::MIN, f32::max)
+    }
+
+    /// How far the nearest point of the inner side of each part is from what
+    /// it closes on. It is below zero inside.
+    pub fn nearest(&self, nodes: &[Affine3A], back: Joint, weapon: &Field) -> [f32; 3] {
+        let mut near = [f32::MAX; 3];
+        for (touch, far) in self.skin.iter().zip(self.posed.far(nodes, back, weapon)) {
+            if touch.inner {
+                near[touch.part] = near[touch.part].min(far);
+            }
+        }
+        near
+    }
+
+    /// Where the skin is, with the finger's joints in `nodes`. `back` takes
+    /// the model into the weapon's space. A `quick` look takes half of the
+    /// points. None when a point is deeper than `most`.
+    pub fn feel(
+        &self,
+        nodes: &[Affine3A],
+        (back, weapon): (Joint, &Field),
+        (quick, most): (bool, f32),
+    ) -> Option<Feel> {
+        let mut deep = f32::MIN;
+        let mut near = [0.04f32; 3];
+        let mut sum = [(0.0f32, 0.0f32); 3];
+        let count = if quick {
+            self.skin.len().div_ceil(2)
+        } else {
+            self.skin.len()
+        };
+        for (touch, far) in self.skin[..count]
+            .iter()
+            .zip(self.posed.far(nodes, back, weapon))
+        {
+            if -far > most {
+                return None;
+            }
+            deep = deep.max(-far);
+            if touch.inner {
+                near[touch.part] = near[touch.part].min(far);
+                let (all, count) = &mut sum[touch.part];
+                *all += far.clamp(0.0, 0.04);
+                *count += 1.0;
+            }
+        }
+        let gap = [0, 1, 2].map(|part| {
+            let (all, count) = sum[part];
+            0.5 * (near[part].max(0.0) + all / count.max(1.0))
+        });
+        Some(Feel { deep, gap })
+    }
+}
+
+/// At most `most` of `all`, each the farthest from those before it.
+fn apart(mut all: Vec<Touch>, most: usize, at: impl Fn(&Touch) -> Vec3) -> Vec<Touch> {
+    let mut far = vec![f32::MAX; all.len()];
+    let mut kept: Vec<Touch> = Vec::new();
+    while kept.len() < most && !all.is_empty() {
+        let next = (0..all.len())
+            .max_by(|&a, &b| far[a].total_cmp(&far[b]))
+            .unwrap_or(0);
+        let taken = all.swap_remove(next);
+        far.swap_remove(next);
+        for (far, other) in far.iter_mut().zip(&all) {
+            *far = far.min(at(other).distance(at(&taken)));
+        }
+        kept.push(taken);
+    }
+    kept
+}
+
+/// The last joint under the middle one, which has turned to `now`.
+pub fn last_joint(last: Joint, middle: Joint, now: Quat) -> Joint {
+    let bend = middle.turn.inverse() * now;
+    let bend = if bend.w < 0.0 { -bend } else { bend };
+    Joint {
+        at: last.at,
+        turn: (Quat::IDENTITY.slerp(bend, LAST_BEND) * last.turn).normalize(),
+    }
+}

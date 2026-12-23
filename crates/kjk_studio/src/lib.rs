@@ -46,6 +46,7 @@ mod repro;
 mod script_edit;
 mod script_view;
 mod scripts_ws;
+mod settled_live;
 mod state;
 mod theme;
 mod thumbs;

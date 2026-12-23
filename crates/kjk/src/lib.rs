@@ -23,6 +23,7 @@ compile_error!(
 // The saber animation audit's frames and checks, public for the approved
 // test `anim_audit_checks`.
 pub mod anim_audit;
+pub mod body_verbs;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
 pub mod cli_char;
@@ -948,6 +949,11 @@ enum AnimVerb {
     /// under MDA and JA's rules) in the arena and writes each state's worst
     /// values to `cases.json` and `report.md`
     Audit(anim_audit::cases::AuditArgs),
+    /// Turns clips made for Unreal's mannequin, Mixamo's or Unity's skeleton
+    /// or motion capture (`.glb`, `.bvh`) into KOTOR clips, with the fingers
+    /// and the travel over the floor, and writes them as a model that a body
+    /// can have as its supermodel
+    Retarget(body_verbs::RetargetArgs),
 }
 
 #[derive(Subcommand)]
@@ -1842,6 +1848,9 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Anim {
             verb: AnimVerb::Audit(args),
         }) => anim_audit::cases::run(&args),
+        Some(Command::Anim {
+            verb: AnimVerb::Retarget(args),
+        }) => body_verbs::retarget(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Char { cmd }) => cli_char::run_char(cmd),

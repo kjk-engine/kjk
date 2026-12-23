@@ -1,0 +1,209 @@
+//! A bare hand that closes to a fist.
+//!
+//! The clips were made for hands of a few flat faces. A punch leaves their
+//! fingers half open and the thumb under them, which only shows on a hand
+//! with real fingers. `Physique` closes each hand to a fist once: the fingers
+//! bend until they lie in the palm, and the thumb lies across them. `clench`
+//! lays the hand there while the clip bends its fingers nearly that far. An
+//! open hand and a hand at ease stay as the clip has them.
+
+use std::collections::HashSet;
+
+use glam::{Affine3A, Vec3};
+
+use crate::figure::{Figure, Part, Side};
+use crate::finger::{Angles, Finger};
+use crate::grip::close;
+use crate::near::Field;
+use crate::physique::{Arm, Physique};
+use crate::pose::{Joint, Pose, smooth};
+
+/// How far the knuckle and the middle joint of the four fingers bend
+/// together in a clip when the fist begins to close, and when it is closed
+/// (radians).
+const CLOSES: (f32, f32) = (2.44, 2.76);
+/// The bends of a knuckle and a middle joint in a fist (radians).
+const KNUCKLE: f32 = 1.4;
+const MIDDLE: f32 = 1.8;
+/// How far each of them may go.
+const BENDS: [(f32, f32); 2] = [(1.0, 1.6), (1.4, 2.05)];
+const THUMB: [(f32, f32); 3] = [(-0.7, 1.1), (-0.1, 1.4), (-1.1, 1.1)];
+/// Skin that lies on skin goes this far into it (metres).
+const PRESSED: f32 = 0.0015;
+/// The forearm behind the wrist that belongs to the hand here (metres).
+const CUFF: f32 = 0.03;
+
+/// The skin of a hand in its own space. The fingers of `without` shrink to
+/// their knuckles, which closes the skin where they were.
+fn skin(
+    figure: &Figure,
+    (side, back, fingers): (Side, Joint, &[Finger]),
+    nodes: &[Affine3A],
+    without: &HashSet<u8>,
+) -> Vec<[Vec3; 3]> {
+    let wrist = back.inverse().at;
+    let mut posed = Vec::new();
+    figure.skin(nodes, &mut posed);
+    let point = |i: u32| {
+        let part = figure.parts[i as usize];
+        let at = back.point(posed[i as usize]);
+        match part {
+            Part::Finger(s, n) if s == side && without.contains(&n) => {
+                let knuckle = nodes[fingers[usize::from(n)].joints[0]];
+                back.point(knuckle.translation.into())
+            }
+            _ if part.hand(side) => at,
+            Part::Forearm(s) if s == side && at.length() < CUFF => at,
+            _ => back.point(wrist),
+        }
+    };
+    (figure.layers.iter())
+        .flat_map(|l| &l.triangles)
+        .map(|t| t.map(point))
+        .filter(|[a, b, c]| a != b && b != c && c != a)
+        .collect()
+}
+
+/// The turns of the finger joints in a fist, the thumb first.
+pub(crate) fn fist(physique: &Physique, side: Side) -> Vec<Angles> {
+    let arm = &physique.arms[side.index()];
+    let skeleton = &physique.skeleton;
+    let hand = skeleton.rest_global[arm.hand];
+    let back = hand.inverse();
+    let mut nodes: Vec<Affine3A> = skeleton.rest_global.iter().map(|j| j.affine()).collect();
+    let field = |nodes: &[Affine3A], without: &[u8]| {
+        let without = without.iter().copied().collect();
+        let skin = skin(
+            &physique.figure,
+            (side, back, &arm.fingers),
+            nodes,
+            &without,
+        );
+        Field::new(&skin, 0.003, (0.03, 0.25))
+    };
+    let palm = field(&nodes, &[0, 1, 2, 3, 4]);
+    let off = |x: f32, from: f32, wide: f32| ((x - from) / wide).powi(2);
+    let steps = |(low, high): (f32, f32), count: usize| {
+        (0..count).map(move |i| low + (high - low) * i as f32 / (count - 1) as f32)
+    };
+    let mut angles = vec![[0.0; 3]; 5];
+    for number in 1..5 {
+        let finger = &arm.fingers[number];
+        let mut best = f32::MAX;
+        for knuckle in steps(BENDS[0], 13) {
+            for middle in steps(BENDS[1], 14) {
+                let tried = [knuckle, middle, 0.0];
+                finger.write(
+                    &mut nodes,
+                    finger.place(skeleton, hand, finger.turns(skeleton, tried)),
+                );
+                let [_, _, end] = finger.nearest(&nodes, back, &palm);
+                let cost = off(end, -PRESSED, 0.002).min(50.0)
+                    + off(knuckle, KNUCKLE, 0.15)
+                    + off(middle, MIDDLE, 0.2);
+                if cost < best {
+                    best = cost;
+                    angles[number] = tried;
+                }
+            }
+        }
+    }
+    // The fingers lie side by side.
+    for joint in 0..2 {
+        let was: Vec<f32> = angles.iter().map(|a| a[joint]).collect();
+        for number in 1..5 {
+            let near = [number.max(2) - 1, number, (number + 1).min(4)];
+            angles[number][joint] = near.iter().map(|&n| was[n]).sum::<f32>() / 3.0;
+        }
+    }
+    for (finger, a) in arm.fingers.iter().zip(&angles).skip(1) {
+        finger.write(
+            &mut nodes,
+            finger.place(skeleton, hand, finger.turns(skeleton, *a)),
+        );
+    }
+    let closed = field(&nodes, &[0]);
+    // The end of the thumb lies on the middle bones of the index finger and
+    // the middle finger.
+    let line = |number: usize| {
+        let finger = &arm.fingers[number];
+        finger
+            .line(finger.place(skeleton, hand, finger.turns(skeleton, angles[number])))
+            .map(|p| back.point(p))
+    };
+    let [index, second] = [line(1), line(2)];
+    let bone = |l: &[Vec3; 4]| l[1].lerp(l[2], 0.55);
+    let [from, to] = [bone(&index), bone(&second)];
+    let thumb = &arm.fingers[0];
+    let mut try_one = |tried: Angles| {
+        let joints = thumb.place(skeleton, hand, thumb.turns(skeleton, tried));
+        thumb.write(&mut nodes, joints);
+        let [low, middle, end] = thumb.nearest(&nodes, back, &closed);
+        let deep = |far: f32, most: f32| ((-most - far).max(0.0) / 0.001).powi(2);
+        let tip = back.point(thumb.line(joints)[3]);
+        let along = (tip - from).dot(to - from) / (to - from).length_squared();
+        let there = from.lerp(to, along.clamp(0.0, 1.0));
+        (tip.distance(there) / 0.012).powi(2)
+            + (end.max(0.0) / 0.003).powi(2)
+            // The whole thumb lies close, without a hole under it.
+            + 0.5 * (middle.max(0.0) / 0.004).powi(2)
+            + deep(end, PRESSED)
+            + deep(middle, PRESSED)
+            + 0.1 * deep(low, 0.004)
+            + 0.1 * off(tried[1], 0.7, 0.5)
+    };
+    let mut found: Vec<(f32, Angles)> = Vec::new();
+    for knuckle in steps(THUMB[0], 9) {
+        for middle in steps(THUMB[1], 8) {
+            for spread in steps(THUMB[2], 9) {
+                let tried = [knuckle, middle, spread];
+                found.push((try_one(tried), tried));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best = found[0];
+    for from in found.into_iter().take(6) {
+        let mut now = from;
+        let mut step = 0.12;
+        while step > 0.005 {
+            let start = now;
+            for axis in 0..3 {
+                for way in [step, -step] {
+                    let mut tried = start.1;
+                    tried[axis] = (tried[axis] + way).clamp(THUMB[axis].0, THUMB[axis].1);
+                    let cost = try_one(tried);
+                    if cost < now.0 {
+                        now = (cost, tried);
+                    }
+                }
+            }
+            if now.0 >= start.0 {
+                step *= 0.5;
+            }
+        }
+        if now.0 < best.0 {
+            best = now;
+        }
+    }
+    angles[0] = best.1;
+    angles
+}
+
+/// Closes a bare hand to a fist as far as the clip has closed it.
+pub(crate) fn clench(physique: &Physique, arm: &Arm, pose: &mut Pose) {
+    let skeleton = &physique.skeleton;
+    let bent = (arm.fingers.iter().skip(1))
+        .map(|finger| {
+            let turns = finger.joints.map(|j| pose.local[j].turn);
+            let [knuckle, middle, _] = finger.angles(skeleton, turns);
+            knuckle + middle
+        })
+        .sum::<f32>()
+        / 4.0;
+    let share = smooth(CLOSES.0, CLOSES.1, bent);
+    if share > 0.0 {
+        close(arm, pose, &arm.fist, share);
+        pose.update();
+    }
+}

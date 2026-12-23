@@ -1750,6 +1750,7 @@ pub(crate) fn dress(
     let (body_name, body_opt) = viewer::load_lod_model(cache, resolver, &wear.body, detail)?;
     let mut body = body_opt.ok_or_else(|| format!("{body_name}.mdl: not found"))?;
     viewer::retexture(&mut body, wear.texture.as_deref());
+    viewer::cover(&mut body);
     let (resolved_head_name, head) = match wear.head.eq_ignore_ascii_case("none") {
         true => (wear.head.clone(), None),
         false => {

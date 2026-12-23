@@ -389,6 +389,16 @@ pub(crate) fn register_systems(app: &mut App) {
         PreUpdate,
         state::redraw.run_if(resource_exists::<EditorState>),
     )
+    .add_systems(PreUpdate, kjk_game::settled::undo_loops)
+    .add_systems(
+        Update,
+        (
+            kjk_game::settled::settle_loops,
+            crate::settled_live::follow.run_if(resource_exists::<EditorState>),
+        )
+            .chain()
+            .after(kjk_game::scene::animate),
+    )
     .add_systems(
         Update,
         (
