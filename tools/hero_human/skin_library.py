@@ -7,7 +7,7 @@ and `skin_bank.py` then writes them for the character creator.
 A name that ends with `.json` is a character file. Its `skin_look` describes the skin in the same way, and the skin goes to
 `hero/textures/chars/<name of the file>`, where `character.py` finds it.
 
-The work runs on the graphics card and needs 6 GB of its memory. One skin takes about 15 seconds. The skins of one gender share the
+The work runs on the graphics card and needs 4.5 GB of its memory (`KJK_GPU_GB=4.4`). One skin takes about 35 seconds. The skins of one gender share the
 places of their texels, so it is faster to make all of them in one run than one by one.
 """
 from __future__ import annotations

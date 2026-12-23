@@ -38,7 +38,7 @@ LIGHT = row(0.3, 0.59, 0.11)
 # the pores in mm, radius of the pores in mm, strength of the blotches, and how greasy the skin is.
 ZONES = {
     "rest": (0.014, 2.4, 0.0, 0.13, 0.7, 0.0),
-    "nose_region": (0.008, 1.00, 0.013, 0.13, 1.0, 1.0),
+    "nose_region": (0.010, 0.90, 0.016, 0.135, 1.0, 1.0),
     "cheek": (0.012, 1.45, 0.016, 0.16, 1.0, 0.35),
     "zygomatic": (0.012, 1.60, 0.012, 0.15, 1.0, 0.3),
     "parotid": (0.013, 1.90, 0.0, 0.15, 0.8, 0.0),
@@ -55,7 +55,7 @@ ZONES = {
 }
 SIDES = ("cheek", "zygomatic", "parotid", "temple", "brow", "infraorbital", "orbital")
 # The height of the grains in millimetres, for a slit of 0.012 in the table above.
-GRAIN = 0.022
+GRAIN = 0.015
 # Colours of the two things that colour skin. More of one of them multiplies the skin's colour with this.
 MELANIN, BLOOD = row(0.80, 0.68, 0.55), row(0.97, 0.80, 0.80)
 
@@ -362,7 +362,7 @@ def structure(look: Look, skin: Skin) -> dict:
     bend = wander(p, noise)
     parts = colour.areas(skin, Noise(look.seed + 3))
     way, clear, deep = grain.rows(skin, parts, noise)
-    out["areas"] = colour.mixed(parts)
+    out["areas"] = {k: colour.shrunk(skin, w) for k, w in parts.items()}
     del parts
     height, furrow = grain.grains(skin, way, clear, noise)
     # Some places are smoother than others.
@@ -409,7 +409,7 @@ def structure(look: Look, skin: Skin) -> dict:
 
     # Colour: blood and melanin in patches of many sizes, faint brown shades, and freckles.
     red, brown = colour.patches(skin, noise)
-    out["blood"], out["melanin"] = blotches * red, blotches * brown + 0.13 * colour.shades(skin, noise) * (1 - w_full(lip))
+    out["blood"], out["melanin"] = blotches * red, blotches * brown + 0.08 * colour.shades(skin, noise) * (1 - w_full(lip))
     del red, brown, bend, blotches
     where = np.clip(0.9 * share["nose_region"] + 0.6 * share["cheek"] + 1.0 * share["zygomatic"] + 0.5 * share["infraorbital"], 0, 1) * skin.open() * (1 - w_full(lip))
     out["freckles"] = np.clip(where * marks.freckles(skin, noise, look.seed, spread, nearest), 0, 1)
@@ -525,6 +525,18 @@ def darken(skin: Skin, noise: Noise, new: xp.ndarray, s: dict, own: xp.ndarray, 
     return (out * (1 - much) + lips * much).astype(np.float32)
 
 
+def nostrils(own: Path) -> tuple[xp.ndarray, xp.ndarray]:
+    """How far inside a nostril each texel lies, and how deep, both from 0 to 1.
+
+    The painted pictures have patches with hard edges there, some light and some nearly black. Every head has the nostrils at the same place.
+    """
+    hidden = 1 - blur(grey(own / "face_open.png"), 3)
+    y, x = (up(np.arange(SIZE, dtype=np.float32) + 0.5) / SIZE for _ in range(2))
+    near = c.smoothstep(0.050, 0.040, abs(x - 0.5))[None, :] * (c.smoothstep(0.500, 0.510, 1 - y) * c.smoothstep(0.565, 0.555, 1 - y))[:, None]
+    hidden = hidden * near
+    return c.smoothstep(0.16, 0.42, hidden), c.smoothstep(0.35, 0.75, hidden)
+
+
 def neck_of(folder: Path, gender: str) -> xp.ndarray:
     """The colour of the neck of a finished skin, from 0 to 255."""
     from skin_surface import neck_colour
@@ -575,11 +587,10 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     new = plain.reshape(-1, 3)[skin.at] / 255
     del plain, color, lips
     # The areas of the face get the colours of a real one. The neck must keep the colour of the body.
-    middle = np.median(new[s["share"]["forehead_region"] > 0.9], 0)
     face = up(c.smoothstep(0.80, 0.71, np.arange(SIZE) / SIZE))[skin.at // SIZE][:, None]
-    change, sheen, sure = s.pop("areas")
-    new *= 1 + (colour.tint(change, down(middle), look.areas) - 1) * face
-    del change
+    factor, sheen, sure = colour.tint(skin, s.pop("areas"), new, look.areas)
+    new *= 1 + (factor - 1) * face
+    del factor
     # Strong colours of thin skin, such as the lips and the ears, need smaller blotches.
     amount = s["melanin"] + 0.012 * s["hole"] * pores + 0.030 * s["furrow"]
     new *= np.exp(np.log(MELANIN) * amount[:, None]) * np.exp(np.log(BLOOD) * (s["blood"] + 0.05 * s["hole"] * pores)[:, None])
@@ -612,9 +623,16 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     s = {k: s[k] for k in ("height", "hole", "furrow", "crease", "fold")}
     skin.lids.cache_clear()
     new *= 255
-    save(folder / "face_color.png", filled(skin.picture(new), skin.valid, gpu.read(first / "face_color.png")))
-    del new
-    save(folder / "face_rough.png", filled(skin.picture(np.clip(r, 0.22, 0.8)), skin.valid, rough) * 255)
+    new = filled(skin.picture(new), skin.valid, gpu.read(first / "face_color.png"))
+    inside, deep = nostrils(own)
+    # The lining is the skin around the opening, but redder, and it gets darker with the depth.
+    outside = 1 - grown(inside > 0.02, 6)
+    around = blur(new * outside[..., None], 30) / np.maximum(blur(outside.astype(np.float32), 30), 0.02)[..., None]
+    lining = around * (row(0.62, 0.42, 0.38) + (row(0.40, 0.23, 0.20) - row(0.62, 0.42, 0.38)) * deep[..., None])
+    save(folder / "face_color.png", new + (lining - new) * inside[..., None])
+    del new, around, lining, outside, deep
+    r = filled(skin.picture(np.clip(r, 0.22, 0.8)), skin.valid, rough)
+    save(folder / "face_rough.png", (r + (0.62 - r) * inside) * 255)
 
     del r, rough
     xy = gpu.read(first / "face_normal.png")[..., :2] / 127.5 - 1
@@ -623,13 +641,14 @@ def build(folder: Path, gender: str, look: Look, source: Path | None = None) -> 
     xy = big + (fine - big) * keep[..., None] * 0.7
     del big, fine, keep
     slope = skin.picture(relief(skin, s["height"]))
-    xy = filled(np.clip(xy + slope, -0.75, 0.75), skin.valid, xy)
+    xy = filled(np.clip(xy + slope, -0.75, 0.75), skin.valid, xy) * (1 - inside)[..., None]
     z = np.sqrt(1 - np.minimum((xy**2).sum(-1), 0.95))
     save(folder / "face_normal.png", xp.dstack([xy, z]) * 127.5 + 127.5)
 
     cavity = grey(first / "face_cavity.png")
     k = blur(cavity, 9).ravel()[skin.at] * (1 - 0.22 * np.clip(s["hole"], 0, 1)) * (1 - 0.05 * s["furrow"]) * (1 - 0.08 * np.clip(s["crease"], 0, 1)) * (1 - 0.35 * s["fold"])
-    save(folder / "face_cavity.png", filled(skin.picture(k), skin.valid, cavity) * 255)
+    k = filled(skin.picture(k), skin.valid, cavity)
+    save(folder / "face_cavity.png", (k + (0.75 - k) * inside) * 255)
     print(f"{folder.name}: relief {float(s['height'].std()) * 1000:.0f} micrometres, slope {float(abs(slope[skin.valid]).mean()):.3f}", flush=True)
 
 

@@ -1,7 +1,7 @@
 """Moves the teeth, the gums and the tongue of a face back until no expression pushes them through the skin.
 
 A picture does not show where the teeth of a face sit, so a face from a picture may have them too close to its lips or its chin.
-`build_head.Head` uses this for every head. `python teeth_fit.py [female male]` prints how far the base heads need it.
+`settle.settle` uses this for every head. `python teeth_fit.py [female male]` prints how far the base heads need it.
 """
 from __future__ import annotations
 
@@ -14,15 +14,18 @@ import common as c
 
 # The skin over the gums must be at least this thick, in mm, and the teeth never move back further than the second number.
 KEEP, MOST = 0.45, 4.0
+# Only teeth and gums this close (metres) behind the front teeth count. What lies further back shows in no face, and moving all
+# teeth back does not help there.
+FRONT = 0.035
 
 
 @lru_cache(maxsize=1)
 def check() -> check_mouth.Check:
-    """Only the front of the mouth can come through the skin of the lips and the chin."""
+    """Only the front of the mouth can come through the skin of the lips and the chin. The tongue moves with the lower teeth."""
     k = check_mouth.Check()
     g = c.gnm()
     part = [g.group(n) for n in ("upper_teeth_and_gums", "lower_teeth_and_gums", "tongue")]
-    k.inner = np.nonzero(np.any(part, axis=0) & (g.template[:, 2] > np.percentile(g.template[part[0]][:, 2], 20)))[0]
+    k.inner = np.nonzero(np.any(part, axis=0) & (g.template[:, 2] > g.template[part[0]][:, 2].max() - FRONT))[0]
     k.lower = (part[1] | part[2])[k.inner]
     k.tongue = part[2][k.inner]
     return k

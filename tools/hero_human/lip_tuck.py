@@ -25,6 +25,10 @@ BEHIND = 0.3
 # A strong smile makes the mouth wider by this share of the distance between the pupils at most. Photographs and films of real
 # people reach 0.39 where the camera also sees the lips part, and 0.215 is what the muscle alone does on Bastila's head.
 WIDENS = 0.215
+# The controls that open the lips in a grin, a little stronger than in `crates/face_act/src/cues.rs`. The middle of the lower lip then hangs at most this far
+# (mm) below the edge of the upper middle teeth. Thin lips would show the lower teeth, which real people rarely do in a smile.
+GRIN = {"lip_corner_puller": 0.96, "dimpler": 0.28, "lip_stretcher": 0.3, "lower_lip_depressor": 0.56, "upper_lip_raiser": 0.17}
+HANGS = 0.9
 
 
 class Bite:
@@ -71,6 +75,21 @@ def smile_scale(h) -> float:
 
     k = WIDENS * apart / (wide(0.9) - wide(0.0))
     return float(k) if k < 0.995 else 1.0
+
+
+def lower_scale(h) -> float:
+    """How much weaker the muscle that pulls the lower lip down has to be on this head."""
+    bite = Bite(h)
+
+    def hangs(k: float) -> float:
+        v = bite.pose({f"{n}_{s}": x * (k if n == "lower_lip_depressor" else 1.0) for n, x in GRIN.items() for s in "lr"})
+        p, a = ms.place_matrix(v), bite.at
+        return float(bite.edge - np.nanmean(bite.lips.seen(v, np.array([-3.0, 0.0, 3.0]), p[a["l57"], 1] - 4, p[a["l51"], 1] + 4)[:, 0]))
+
+    full, less = hangs(1.0), hangs(0.75)
+    if full <= HANGS or full - less < 0.1:
+        return 1.0
+    return float(np.clip(1.0 - 0.25 * (full - HANGS) / (full - less), 0.5, 1.0))
 
 
 def tuck(h) -> dict:

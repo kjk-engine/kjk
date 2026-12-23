@@ -112,21 +112,22 @@ Both formats were opened in Blender 5.2 and checked there with closed lids, an o
 
 GNM comes with a set of face controls that somebody made by hand. Its smile lifts the chin and leaves the eyes still. A real smile lowers the chin, lifts the cheeks, widens the nostrils and narrows the eyes. So `muscles.py` measures three controls on thousands of scanned expressions instead: `lip_corner_puller`, `cheek_raiser` and `nose_wrinkler`. The pull at the corners of the mouth keeps the lips closed at every strength.
 
-The face moves on 83 bones. After you change a control, solve the bones again and write the rig. The first command takes about 3 minutes.
+The face moves on 83 bones. After you change a control, solve the bones again and write the rig. The first command takes about 3 minutes. The last one shows every expression on 28 random faces and smooths the places where a few triangles of the skin turn over. It takes about 30 minutes.
 
 ```
 $P face_bones.py 76 8 again
 $P face_bones.py 76 rig
 $P check_smile.py
+$P untwist.py 76
 ```
 
-The expressions themselves are in `crates/face_act/src/cues.rs`. `check_smile.py` holds a copy of the values of `happy`, so change both.
+The expressions themselves are in `crates/face_act/src/cues.rs`. The check tools read them from there.
 
 ## Work fast
 
 - `creator_mod.py <mod folder>` builds the whole mod of the character creator in about 3 minutes. Give it the names of the steps to build only a part: `shapes`, `stage`, `skins` and `hair`.
 - Results that did not change come from the folder `hero/kept`. You can delete that folder at any time.
-- Skins are made on the graphics card. One skin takes about 15 seconds and 6 GB of the card's memory.
+- Skins are made on the graphics card. One skin takes about 35 seconds and 4.5 GB of the card's memory (`KJK_GPU_GB=4.4`).
 - Every tool that uses the graphics card or much memory should start through the job queue of the PC.
 
 ## Light on packed models
@@ -139,8 +140,9 @@ Run these after you change the head, the rig or the sliders.
 
 | Command | What it checks |
 |---|---|
-| `check_faces.py` | 1,200 random faces from all sliders. No lid, lip or tooth may pass through another part. |
+| `check_faces.py` | 1,200 random faces from all sliders. No lid, lip or tooth may pass through another part, and no triangle of the skin may show its back. |
 | `check_smile.py` | The size of the teeth and of the open smile, compared with photographs of real people. |
+| `check_emotions.py female male --count 200` | Every expression, and a blink in it, on 200 random faces of each gender. It prints how many triangles show their back and how large they are, how far teeth come through a lip, how far the lids cross, and how many faces have such a fault. |
 | `check_mouth.py --shapes` | The lining of the mouth and the teeth stay behind the lips in 131 expressions. |
 | `neck.py` | The head meets the body's ring at the neck without a gap. |
 
@@ -155,11 +157,15 @@ Run these after you change the head, the rig or the sliders.
 | `creator_mod.py` | Builds the whole mod of the character creator. |
 | `neck.py`, `neck_band.py` | The join of head and body, in shape and in the skin pictures. |
 | `head_parts.py`, `build_head.py` | All meshes of a head, their weights, and the packed model with three detail levels. |
-| `lash_bones.py` | Three bones for the upper lashes of each eye. They keep the lashes in front of the skin when the brow comes down. The first build of a head takes about 3 minutes longer because of them. |
+| `lash_bones.py` | Three bones for the upper lashes of each eye. They keep the lashes in front of the skin when the brow comes down, and they turn the lashes down when the eye closes. The first build of a head takes about 3 minutes longer because of them. |
+| `lids_meet.py` | Two extra controls that let the lids of a head touch in a blink without crossing, also while the head smiles. |
 | `lip_tuck.py` | Measures how the lower lip of a head reaches the upper teeth for an F or a V, and how strong the smile of the head may be. |
-| `crowns.py` | Gives the teeth the size and the shape of real crowns. |
+| `crowns.py` | Gives the teeth the size and the shape of real crowns. The biting edges are slightly rounded, and the row follows a soft arc. |
+| `settle.py` | Repairs one face while its head is built. It moves the teeth back, tucks the lining of the mouth behind the cheeks, and changes the bones' shares of this one face until no triangle of the skin shows its back in any expression. Where that is not enough, it makes the control that folds the skin up to 70% weaker. A face without these faults stays as it is. |
 | `teeth_fit.py` | Moves the teeth of a face back by up to 4 mm, until no expression pushes them through the skin. |
 | `expressions.py`, `rig_fit.py`, `drivers.py`, `face_bones.py` | The face controls, the bones that carry them, and the `.kjkface` file. |
+| `turned.py`, `untwist.py` | Finds triangles of the skin that show their back, and smooths the shares of the bones that all heads start from. |
+| `smooth_sliders.py` | Smooths the face sliders where a mix of them folds the skin of the resting face. It rewrites `face_sliders_female.npz` and `face_sliders_male.npz` in the `hero` folder. |
 | `face_sliders.py`, `guards.py`, `head_bank.py` | The face sliders, their safety limits, and the slider bank for Studio. |
 | `shapes.py`, `original_looks.py` | The ready-made faces and what the people of the games look like. |
 | `skin_layers.py`, `stage.py`, `body_models.py` | Skin recipes, textures, and the bodies of a mod. |

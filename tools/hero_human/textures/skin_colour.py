@@ -18,30 +18,31 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common as c  # noqa: E402
 import skin_marks as marks  # noqa: E402
-from gpu import row, up, xp  # noqa: E402
+from gpu import down, row, up, xp  # noqa: E402
 
 # How much lighter, redder and yellower each area is than the forehead, and how rough its shine is, from 0 to 1.
 AREAS = {
-    "forehead": (0.0, -0.6, 0.9, 0.49),
-    "between_brows": (1.0, 1.2, -1.4, 0.50),
-    "temple": (-1.6, -1.0, -0.4, 0.49),
-    "lid": (-0.6, 0.6, -2.0, 0.51),
-    "below_eye": (-3.0, 0.5, -3.2, 0.57),
-    "inner_eye": (-4.5, 0.6, -3.6, 0.55),
-    "nose_bridge": (1.0, 1.8, -1.4, 0.48),
-    "nose_tip": (-0.2, 5.2, -0.6, 0.39),
-    "nose_wing": (-2.4, 5.2, -1.0, 0.54),
-    "cheek_apple": (-0.2, 4.4, -1.4, 0.52),
-    "cheek": (0.8, 2.6, -1.4, 0.50),
-    "outer_cheek": (0.0, 0.0, -1.0, 0.50),
-    "low_cheek": (0.0, -1.2, -0.2, 0.50),
-    "above_mouth": (-1.2, 0.2, -0.8, 0.49),
-    "beside_mouth": (-2.4, 0.0, 1.0, 0.55),
-    "chin": (-1.2, 1.8, -1.2, 0.48),
-    "jaw": (-1.8, -2.6, 1.0, 0.58),
+    "forehead": (0.0, 0.0, 0.0, 0.49),
+    "between_brows": (-0.5, 1.2, 0.8, 0.50),
+    "temple": (-1.4, -0.2, 0.8, 0.49),
+    "lid": (-0.6, 0.4, 0.4, 0.51),
+    "below_eye": (-2.6, 0.7, -1.2, 0.57),
+    "inner_eye": (-4.0, 0.7, -1.6, 0.55),
+    "nose_bridge": (0.4, 2.8, -2.0, 0.48),
+    "nose_tip": (-1.2, 4.8, -1.0, 0.39),
+    "nose_wing": (-2.0, 3.6, 0.2, 0.54),
+    "cheek_apple": (0.0, 2.8, -0.2, 0.52),
+    "cheek": (0.4, 2.8, 1.0, 0.50),
+    "outer_cheek": (-0.4, 1.2, 1.2, 0.50),
+    "low_cheek": (0.0, -1.6, 1.2, 0.50),
+    "above_mouth": (-1.0, 0.8, 0.4, 0.49),
+    "beside_mouth": (-1.4, -0.4, 1.0, 0.55),
+    "chin": (-1.0, 0.7, 0.4, 0.48),
+    "jaw": (-1.0, -2.6, 1.6, 0.58),
 }
 # The spread of the colour in patches of each size, from the largest to the smallest: the size in millimetres, then blood and pigment.
-PATCHES = ((15.0, 0.022, 0.030), (7.5, 0.022, 0.028), (3.8, 0.022, 0.030), (1.9, 0.024, 0.034), (0.95, 0.026, 0.038), (0.48, 0.030, 0.044))
+PATCHES = ((15.0, 0.022, 0.013), (7.5, 0.024, 0.013), (3.8, 0.028, 0.016), (1.9, 0.032, 0.022), (0.95, 0.038, 0.030), (0.48, 0.045, 0.040))
+STEP = 8  # the areas are computed on a picture of this fraction of the size
 
 
 def areas(skin, noise) -> dict[str, xp.ndarray]:
@@ -92,23 +93,36 @@ def steps(base: np.ndarray) -> xp.ndarray:
     return up(np.stack([np.log(np.maximum(rgb(lab + d), 1e-3) / np.maximum(rgb(lab - d), 1e-3)) / 2 for d in np.eye(3, dtype=np.float32)]))
 
 
-def mixed(parts: dict[str, xp.ndarray]) -> tuple[xp.ndarray, xp.ndarray, xp.ndarray]:
-    """How much lighter, redder and yellower each texel is than the forehead, how rough the skin is there, and how sure that is, from 0 to 1."""
-    total = sum(w.astype("f4") for w in parts.values())
-    # Where areas overlap, each takes its share, so that no place adds up to more than one area.
-    scale = 1 / np.maximum(total, 1)
-    lab, rough = xp.zeros((len(total), 3), "f4"), xp.zeros(len(total), "f4")
+def shrunk(skin, a: xp.ndarray) -> xp.ndarray:
+    """A number for each texel as a small picture. Places without skin are 0."""
+    size, n = skin.valid.shape[0] // STEP, STEP
+    few = lambda x: x.reshape(size, n, size, n).mean((1, 3))  # noqa: E731
+    return few(skin.picture(a.astype("f4"))) / np.maximum(few(skin.valid.astype("f4")), 1e-3)
+
+
+def tint(skin, parts: dict[str, xp.ndarray], new: xp.ndarray, strong: float) -> tuple[xp.ndarray, xp.ndarray, xp.ndarray]:
+    """The factor for red, green and blue of each texel that gives the areas of the face `new` the colours of `AREAS`, how rough the skin
+    is there, and how sure that is, from 0 to 1. `parts` holds small pictures of the areas.
+
+    The picture that the skin is made from has colours of its own. They are measured first, so that each area gets exactly its colour.
+    """
+    from cupyx.scipy.ndimage import zoom
+
+    have = np.log(np.maximum(xp.stack([shrunk(skin, new[:, k]) for k in range(3)], -1), 0.02))
+    mean = {k: (have * w[..., None] ** 2).sum((0, 1)) / (w**2).sum() for k, w in parts.items()}
+    middle = mean["forehead"]
+    step = steps(down(np.exp(middle))).astype("f4")
+    scale = 1 / np.maximum(sum(parts.values()), 1)
+    change, rough = xp.zeros(have.shape, "f4"), xp.zeros(scale.shape, "f4")
     for name, w in parts.items():
-        *change, shine = AREAS[name]
-        for k, x in enumerate(change):
-            lab[:, k] += w * scale * x
+        *lab, shine = AREAS[name]
+        # Where areas overlap, each takes its share, so that no place adds up to more than one area.
+        change += (w * scale)[..., None] * (row(*lab) @ step - (mean[name] - middle))
         rough += w * shine
-    return lab.astype("f2"), (rough / np.maximum(total, 1e-3)).astype("f2"), np.minimum(total, 1).astype("f2")
-
-
-def tint(lab: xp.ndarray, base: np.ndarray, strong: float) -> xp.ndarray:
-    """The factor for red, green and blue of each texel that gives the areas of a face with the forehead colour `base` their own colours."""
-    return np.exp(strong * lab @ steps(base).astype("f4"))
+    total = sum(parts.values())
+    large = lambda a: zoom(a, STEP, order=1, mode="nearest", grid_mode=True).ravel()[skin.at]  # noqa: E731
+    factor = xp.stack([np.exp(strong * large(change[..., k])) for k in range(3)], 1)
+    return factor, large(rough / np.maximum(total, 1e-3)), large(np.minimum(total, 1))
 
 
 def patches(skin, noise) -> tuple[xp.ndarray, xp.ndarray]:
@@ -128,7 +142,9 @@ def patches(skin, noise) -> tuple[xp.ndarray, xp.ndarray]:
     cheek = np.exp(-((((x - 34) / 24) ** 2 + ((y - low) / 17) ** 2) ** 1.2)) + 0.6 * np.exp(-((x / 13) ** 2) - ((y - at["wing"][1] - 6) / 14) ** 2)
     cheek *= c.smoothstep(10, 45, p[:, 2])
     spots = np.maximum(noise(p + 1.5 * bend, 4.2, 1) * 0.6 + noise(p + bend, 2.1, 2) * 0.5 + noise(p, 1.0, 3) * 0.3, -0.4)
-    return blood * more + 0.10 * cheek * spots, brown * more
+    # Large brown patches along the jaw and on the chin look like dirt, so that skin is more even.
+    jaw = c.smoothstep(at["wing"][1] - 8, at["lip_low"] - 6, y)
+    return blood * more * (1 - 0.25 * jaw) + 0.10 * cheek * spots, brown * more * (1 - 0.50 * jaw)
 
 
 def shades(skin, noise) -> xp.ndarray:

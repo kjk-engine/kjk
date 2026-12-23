@@ -522,6 +522,108 @@ def write_rig(b: Bones, path) -> None:
     print(f"{n - 1} bones: {b.count - 1} in the skin, 1 for the lower teeth, {t.count - 1} in the tongue")
 
 
+def root_of_nose(b: Bones) -> None:
+    """Gives the points at the root of the nose the same few bones, so that the skin there does not fold.
+
+    The brows push the skin down there and the nose pushes it up. The solver changes from the brows' bones to the nose's bones between two rows
+    of points, because a point follows four bones at most. The upper row then slides over the lower one, which looks like a small cut.
+    Here every point follows the head, both brows and the upper lid of its own side.
+    """
+    from scipy.optimize import nnls
+    from scipy.sparse import coo_matrix, diags
+
+    rest, at = b.rest * 1000, {n: i for i, n in enumerate(b.names)}
+    top = np.nonzero((np.abs(rest[:, 0]) < 0.8) & (rest[:, 2] > np.percentile(rest[:, 2], 80)))[0]
+    height = rest[:, 1] - 1000 * b.face.eyes[:, 1].mean()
+    root = rest[top[np.argmin(np.abs(height[top] - 0.2))]]
+    over = b.w[top[np.argmin(np.abs(height[top] - 1.9))]]
+    # Just above the root the skin hangs on one bone of each upper lid and on one of each brow.
+    above = np.argsort(-over)[:4]
+    brows = [k for k in above if b.kind[k] == "skin"]
+    lids = {b.kind[k]: k for k in above if b.kind[k] != "skin"}
+    o = rest - root
+    zone = np.nonzero((np.abs(o[:, 0]) < 10) & (np.abs(o[:, 1]) < 12) & (o[:, 2] > -9))[0]
+    faces = [{"brow_lowerer": 1.0}, {"nose_wrinkler": 1.0}, {"brow_lowerer": 0.6, "nose_wrinkler": 0.4}, {"inner_brow_raiser": 1.0}]
+    faces += [{"brow_lowerer": 0.7, "nose_wrinkler": 0.3, "cheek_raiser": 0.7}, {"inner_brow_raiser": 0.6, "brow_lowerer": 0.5}]
+    faces = [ex.both_sides(w, list(at)) for w in faces]
+    faces += [np.eye(len(at))[at[f"{n}_{s}"]] for n in ("brow_lowerer", "nose_wrinkler", "inner_brow_raiser") for s in "lr"]
+    want = np.stack([(b.face.pose(w)[b.ids] - b.rest)[zone] for w in faces], 1)
+    moves = []
+    for w in faces:
+        x = b.m @ w
+        turn = ex.rotation(x[:, 3:])
+        moves.append(np.stack([(b.rest[zone] - b.pivot[k]) @ turn[k].T + b.pivot[k] + x[k, :3] - b.rest[zone] for k in range(b.count)], 1))
+    moves = np.stack(moves, 2) * 1000
+    own = np.zeros((len(zone), b.count))
+    for i, x in enumerate(o[zone, 0]):
+        bones = [0, *brows, lids["lid_l" if x > -0.05 else "lid_r"]]
+        a = np.vstack([moves[i, bones].reshape(len(bones), -1).T, 30 * np.ones(len(bones))])
+        share = nnls(a, np.r_[want[i].ravel() * 1000, 30])[0]
+        own[i, bones] = share / share.sum()
+    near = c.smoothstep(-1.25, -0.75, -np.hypot(o[zone, 0] / 7, o[zone, 1] / 8))
+    w = b.w.astype(np.float64)
+    w[zone] += near[:, None] * (own - w[zone])
+    q = np.full(len(c.gnm().template), -1)
+    q[b.ids] = np.arange(len(b.ids))
+    q = q[c.gnm().quads]
+    q = q[(q >= 0).all(1)]
+    e = np.concatenate([q[:, [i, (i + 1) % 4]] for i in range(4)])
+    e = np.concatenate([e, e[:, ::-1]])
+    left = rest[:, 0] > -0.05
+    e = e[left[e[:, 0]] == left[e[:, 1]]]
+    beside = coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(w), len(w))).tocsr()
+    beside.data[:] = 1
+    beside = diags(1 / np.maximum(np.asarray(beside.sum(1)).ravel(), 1)) @ beside
+    soft = np.zeros(len(w))
+    soft[zone] = 0.5 * np.minimum(1.5 * near, 1)
+    for _ in range(3):
+        w += soft[:, None] * (beside @ w - w)
+    # Without its fifth bone a point would jump. So all of them lose as much as the fifth one has.
+    x = np.maximum(w[zone] - np.sort(w[zone], 1)[:, -5][:, None], 0)
+    w[zone] = x / x.sum(1, keepdims=True)
+    b.w = w.astype(b.w.dtype)
+
+
+def corners_of_mouth(b: Bones) -> None:
+    """Lets the lining of the mouth follow the skin in front of it at the corners, so that it does not come out through that skin.
+
+    A wide smile moves the skin at a corner 12 mm back, but the lining 3 mm behind it only 8 mm. The lining then showed its back as a small
+    bright bead. Here the lining near a corner takes its bones from the points around it: they change evenly from the skin in front to the
+    lining deep in the cheek. The skin in front keeps its bones.
+    """
+    from scipy.sparse import coo_matrix, diags
+    from scipy.sparse.linalg import spsolve
+
+    g, rest = c.gnm(), b.rest * 1000
+    row = np.full(len(g.template), -1)
+    row[b.ids] = np.arange(len(b.ids))
+    q = row[g.quads]
+    q = q[(q >= 0).all(1)]
+    n = np.zeros_like(rest)
+    np.add.at(n, q.ravel(), np.repeat(np.cross(rest[q[:, 2]] - rest[q[:, 0]], rest[q[:, 3]] - rest[q[:, 1]]), 4, 0))
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    e = np.unique(np.sort(np.concatenate([q[:, [i, (i + 1) % 4]] for i in range(4)]), 1), axis=0)
+    e = np.concatenate([e, e[:, ::-1]])
+    near = 1 / np.maximum(np.linalg.norm(rest[e[:, 0]] - rest[e[:, 1]], axis=1), 0.15)
+    beside = coo_matrix((near, (e[:, 0], e[:, 1])), shape=(len(rest), len(rest))).tocsr()
+    pull = (diags(np.asarray(beside.sum(1)).ravel()) - beside).tocsr()
+    # The two lips share a line of points that runs from the corner into the cheek.
+    shared = (g.group("upper_lip_region") & g.group("lower_lip_region"))[b.ids]
+    w = b.w.astype(np.float64)
+    for side in (1, -1):
+        line = np.nonzero(shared & (rest[:, 0] * side > 0))[0]
+        corner = rest[line[np.argmin(np.abs(rest[line, 0]))]]
+        off = rest - corner
+        faces_out = n @ [0.55 * side, 0, 0.83] > 0.1
+        cleft = np.linalg.norm(off, axis=1) < 3
+        lining = (np.linalg.norm(off * [1, 1, 0.8], axis=1) < 14) & (cleft | ~faces_out)
+        x = spsolve(pull[lining][:, lining].tocsc(), -(pull[lining][:, ~lining] @ w[~lining]))
+        # A point follows four bones. All of them lose as much as the fifth one has, so that nothing jumps.
+        x = np.maximum(x - np.sort(x, 1)[:, -5][:, None], 0)
+        w[lining] = x / x.sum(1, keepdims=True)
+    b.w = w.astype(b.w.dtype)
+
+
 def load(count: int) -> Bones:
     """A solved set of skin bones from its file."""
     d = np.load(c.HERO / f"face_bones_{count}.npz")
@@ -544,6 +646,14 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[2] == "rig":
         write_rig(load(n), c.HERO / "face_rig.npz")
         sys.exit()
+    # Repairs one place of a solved set: "root" for the root of the nose, "corners" for the corners of the mouth.
+    if len(sys.argv) > 2 and sys.argv[2] in ("root", "corners"):
+        file = c.HERO / f"face_bones_{n}.npz"
+        d, b = dict(np.load(file)), load(n)
+        (root_of_nose if sys.argv[2] == "root" else corners_of_mouth)(b)
+        np.savez(file, **(d | {"w": b.w}))
+        write_rig(b, c.HERO / "face_rig.npz")
+        sys.exit()
     if len(sys.argv) > 3 and sys.argv[3] == "lids":
         start = with_more_lids(n)
         b = solve(n, int(sys.argv[2]), start=start)
@@ -552,6 +662,8 @@ if __name__ == "__main__":
         b = solve(n, int(sys.argv[2]), start=solved_before(n))
     else:
         b = solve(n, int(sys.argv[2]) if len(sys.argv) > 2 else 12)
+    root_of_nose(b)
+    corners_of_mouth(b)
     np.savez(c.HERO / f"face_bones_{n}.npz", ids=b.ids, w=b.w, m=b.m, pivot=b.pivot, kind=np.array(b.kind), twin=b.twin, names=np.array(b.names),
              rest=b.rest, size=b.size)
     e = b.error()

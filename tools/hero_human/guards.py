@@ -75,7 +75,8 @@ class Teeth:
         middle[2] = np.percentile(v0[hard, 2], 15)
         # The lining hangs on the lips. It follows the teeth from 6 mm behind the lips on.
         sock = g.group("mouth_sock")
-        deep = c.smoothstep(0.003, 0.009, cKDTree(v0[skin]).query(v0)[0])
+        lips = g.group("upper_lip") | g.group("lower_lip")
+        deep = c.smoothstep(0.003, 0.009, cKDTree(v0[lips]).query(v0)[0])
         follow = np.where(hard, 1.0, np.where(sock, deep, 0.0))
         self.lift = (follow * self.SHRINK)[:, None] * (middle - v0)
         f = np.concatenate([g.quads[:, [0, 1, 2]], g.quads[:, [0, 2, 3]]])

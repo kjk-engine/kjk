@@ -234,7 +234,7 @@ class HeadParts:
         k = crowns()
         v = k.points(full)
         ids, uv, f = split_corners(k.f, k.uv)
-        n = c.smooth_normals(v, k.f)
+        n = k.lit(c.smooth_normals(v, k.f))
         return Part("hd_teeth", f"{texture}_teeth", v[ids], uv, f, k.source[ids], n[ids], shadow=False)
 
     def _lids(self, full, eyes, scale, texture):
@@ -306,8 +306,9 @@ class HeadParts:
     @staticmethod
     def _lash(out_v, out_uv, out_f, out_s, out_n, e, s, ids, centre, scale, upper, side):
         """Two curved sheets of lashes that grow from the outer edge `e` of the lid's rim."""
-        # The lower lashes stop before the corners, where the lid turns and would push them into a knot.
-        k = np.linspace(0.03, 0.985, 34) if upper else np.linspace(0.07, 0.93, 34)
+        # The lower lashes stop before the corners, where the lid turns and would push them into a knot. The upper lashes begin where
+        # they do on a real lid, a sixth of its length away from the nose. Nearer to it they would come out of the skin of a wide eye.
+        k = np.linspace(0.16, 0.985, 34) if upper else np.linspace(0.07, 0.93, 34)
         root = np.stack([np.interp(k, s, e[:, i]) for i in range(3)], 1)
         near = ids[np.abs(k[:, None] - s[None]).argmin(1)]
         d = root / np.linalg.norm(root, axis=1, keepdims=True)

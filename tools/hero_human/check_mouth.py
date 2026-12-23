@@ -86,7 +86,8 @@ class Check:
         np.minimum.at(back, i, depth)
         outer = np.zeros(len(p), bool)
         first = depth == back[i]
-        outer[i[first]] = self.outer[k[first]]
+        # Skin that faces away is the far side of the jaw. A point in front of it is still inside the head.
+        outer[i[first]] = self.outer[k[first]] & (area[k[first]] > 0)
         return np.where(outer, back, 0) * 1000, front * 1000
 
     def outside(self, v: np.ndarray) -> np.ndarray:

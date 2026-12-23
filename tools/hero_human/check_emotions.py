@@ -1,8 +1,9 @@
 """Tests the engine's emotions on random faces: `python check_emotions.py [female male] [--count 40] [--jobs 2]`.
 
 It mixes many sliders into one face, fits the rig to that face as the creator does, and shows every emotion of
-`crates/game/src/face_rig/cues.rs` on it. It counts what would look broken: triangles that turn over, skin that stretches
-far, teeth or gums in front of the lips, lids that cross in a blink, and lower teeth that show in a smile.
+`crates/face_act/src/cues.rs` on it, and a blink in every emotion. It counts what would look broken: triangles that show their
+back (`turned.py`) and their size in square millimetres, skin that stretches far, teeth or gums in front of the lips, lids that
+stay open or cross in a blink, and lower teeth that show in a smile. It prints the numbers and does not judge them.
 """
 from __future__ import annotations
 
@@ -22,16 +23,16 @@ import common as c
 import crowns
 import expressions as ex
 import face_measures as ms
+import lids_meet
 import rig_fit
-import teeth_fit
+import settle
+import turned
 from check_faces import Mixer
 from face_sliders import SLIDERS, stretch
 
 SMILES = ("Smile", "Polite", "Shy", "Smirk", "Happy", "Grin", "Laughing")
 # The smiles that show the upper teeth only.
 UPPER = ("Happy", "Grin")
-# The same numbers as `NARROWS` in `face_rig.rs`.
-NARROWS = {"lip_corner_puller": 0.145, "cheek_raiser": 0.56, "nose_wrinkler": 0.455}
 
 
 class Faces:
@@ -47,34 +48,22 @@ class Faces:
     def face(self, sliders: dict):
         d, e = self.mixer.mix(sliders)
         rest, eyes = self.mixer.b.v0 + d, self.mixer.b.j0[2:4] + e
-        m = self.rig.fit(rest, eyes)
-        for _ in range(2):
-            back = np.asarray(teeth_fit.setback(self.rig, rest, eyes, m))
-            if back.max() < 5e-5:
-                break
-            rest = rest + teeth_fit.moved(rest, back)
-            m = self.rig.fit(rest, eyes)
-        return rest, eyes, m
+        self.own, rest, m, meet, _, _ = settle.settle(self.rig, rest, eyes)
+        return rest, eyes, m, meet
 
-    def blink(self, m: np.ndarray, w: np.ndarray) -> np.ndarray:
-        """The engine's blink: it closes only what the emotion has left open."""
-        w, names = w.copy(), self.rig.names
-        size = lambda i: np.linalg.norm(np.concatenate([m[:, :3, i] * 20, m[:, 3:, i]], 1))  # noqa: E731
-        for s in "lr":
-            shut = names.index(f"eyes_closed_{s}")
-            by = sum(k * w[names.index(f"{n}_{s}")] * size(names.index(f"{n}_{s}")) / size(shut) for n, k in NARROWS.items())
-            w[shut] = max(1.0 - by, w[shut])
-            for n in ("upper_lid_raiser", "lid_tightener"):
-                w[names.index(f"{n}_{s}")] = 0
-        return w
+    def blink(self, m: np.ndarray, meet: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The matrices and the weights of the engine's blink. It closes only what the emotion has left open."""
+        return np.concatenate([m, meet], 2), np.concatenate(lids_meet.closing(self.rig.names, m, w))
 
-    def look(self, name: str, w: np.ndarray, rest, eyes, m) -> dict:
-        v = self.rig.pose(rest, eyes, m, w)
-        hi, _, flip = stretch(rest, v, self.mixer.f)
+    def look(self, name: str, w: np.ndarray, rest, eyes, m, meet) -> dict:
+        v = self.own.pose(rest, eyes, m, w)
+        hi = stretch(rest, v, self.mixer.f)[0]
         shut = ex.Face(rest, eyes)
-        q = self.rig.pose(rest, eyes, m, self.blink(m, w))
+        q = self.own.pose(rest, eyes, *self.blink(m, meet, w))
         gap = np.concatenate([shut.lid_gap(q, s) for s in "lr"])
-        out = {"flipped": int(flip.sum()), "stretch": float(np.percentile(hi, 99.9)), "teeth out": float(self.mouth.outside(v).max()), "lids open": float(gap.max()), "lids cross": float(-gap.min())}
+        over = [turned.turned(x, rest) for x in (v, q)]
+        size = max(turned.area(x, k) for x, k in zip((v, q), over)) * (self.scale * 1000) ** 2
+        out = {"turned over": max(int(k.sum()) for k in over), "turned mm2": size, "stretch": float(np.percentile(hi, 99.9)), "teeth out": float(self.mouth.outside(v).max()), "lids open": float(gap.max()), "lids cross": float(-gap.min())}
         if name in SMILES:
             mm = v * self.scale * 1000
             p = ms.place_matrix(mm)
@@ -94,7 +83,9 @@ class Faces:
 
 
 # Whether the largest or the smallest number is the worst one.
-WORST = {"flipped": max, "stretch": max, "teeth out": max, "lids open": max, "lids cross": max, "corners": min, "corner lift": min, "width": min, "below the teeth": max}
+WORST = {"turned over": max, "turned mm2": max, "stretch": max, "teeth out": max, "lids open": max, "lids cross": max, "corners": min, "corner lift": min, "width": min, "below the teeth": max}
+# A face with more than this has the fault. The tool counts such faces.
+FAULT = {"turned over": 0, "teeth out": 0.02, "lids open": 0.05}
 
 
 _faces: Faces | None = None
@@ -112,8 +103,8 @@ def _face(job: tuple[int, bool]) -> dict:
     r = np.random.default_rng(max(k, 0))
     x = np.zeros(len(ids)) if k < 0 else r.uniform(-1, 1, len(ids)) if anywhere else np.clip(r.normal(0, 0.35, len(ids)), -0.9, 0.9)
     f = _faces
-    rest, eyes, m = f.face(dict(zip(ids, x)))
-    return {n: f.look(n, ex.both_sides(w, f.rig.names), rest, eyes, m) for n, w in check_smile.emotions().items()}
+    face = f.face(dict(zip(ids, x)))
+    return {n: f.look(n, ex.both_sides(w, f.rig.names), *face) for n, w in check_smile.emotions().items()}
 
 
 def main() -> None:
@@ -140,7 +131,8 @@ def main() -> None:
                 if np.isnan(v).all():
                     continue
                 i = int(np.nanargmax(v) if worst is max else np.nanargmin(v))
-                print(f"    {key:16s} no sliders {v[0]:7.2f}   median {np.nanmedian(v[1:]):7.2f}   worst {v[i]:7.2f} (face {i - 1})", flush=True)
+                print(f"    {key:16s} no sliders {v[0]:7.2f}   median {np.nanmedian(v[1:]):7.2f}   worst {v[i]:7.2f} (face {i - 1})"
+                      + (f"   faces with it {int((v[1:] > FAULT[key]).sum())}" if key in FAULT else ""), flush=True)
 
 
 if __name__ == "__main__":

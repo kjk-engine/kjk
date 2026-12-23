@@ -33,9 +33,11 @@ rgb = lambda *a: np.array(a, np.float32)  # noqa: E731
 # The colours of enamel: over the thick yellow dentine at the neck, in the middle, and at the biting edge, which has no dentine behind it. Light
 # goes through that edge, so it is a little greyer and bluer. The very last 0.2 mm catch the light again.
 # Natural teeth are far from white. White paint would also be as bright as the shine on it, and the teeth would look dry.
-NECK, BODY, CLEAR, HALO = rgb(0.868, 0.795, 0.705), rgb(0.900, 0.862, 0.803), rgb(0.815, 0.820, 0.808), rgb(0.905, 0.875, 0.820)
-# Each kind of tooth, counted from the middle, has its own shade: how much darker and how much yellower it is.
-SHADES = ((0.0, 0.0), (0.015, 0.0), (0.030, 0.035), (0.020, 0.025), (0.03, 0.035))
+# In sharp photographs of 11 smiling people, the front teeth are only a little less yellow than the skin above the lip.
+NECK, BODY, CLEAR, HALO = rgb(0.868, 0.772, 0.655), rgb(0.905, 0.840, 0.748), rgb(0.775, 0.770, 0.745), rgb(0.910, 0.853, 0.770)
+# Each kind of tooth, counted from the middle, has its own shade: how much darker and how much yellower it is. The teeth further back get less
+# light, which makes them darker and warmer already. So their own paint is a little lighter.
+SHADES = ((0.0, 0.0), (0.0, -0.010), (-0.020, -0.030), (-0.015, -0.020), (0.0, 0.0))
 # Healthy gum is coral pink where it is tied to the bone, and redder where it is loose.
 GUM, LOOSE, POINT, PALATE = rgb(0.845, 0.560, 0.525), rgb(0.745, 0.385, 0.385), rgb(0.815, 0.480, 0.455), rgb(0.72, 0.38, 0.39)
 
@@ -220,16 +222,17 @@ def paint_teeth(m: Mouth, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     clear = np.maximum(clear, 0.40 * (1 - smoothstep(0.1, 0.9, side)) * smoothstep(0.8, 2.5, gum) * cuts)
     halo = np.exp(-(((high - 0.10 - 0.05 * fine) / 0.13) ** 2)) * cuts * front
     colour = NECK + (BODY - NECK) * body[:, None]
-    colour = colour + (CLEAR - colour) * (0.52 * clear)[:, None]
+    colour = colour + (CLEAR - colour) * (0.85 * clear)[:, None]
     colour = colour + (HALO - colour) * (0.45 * halo)[:, None]
     shade = np.array(SHADES + (SHADES[-1],) * 6)[kind]
-    each = np.random.default_rng(8).uniform(-0.012, 0.012, len(m.kind))[own]
-    colour = colour * (1 - shade[:, 0] + each)[:, None] * (1 - shade[:, 1:] * rgb(0.0, 0.35, 1.0))
+    # No two teeth of a person have quite the same colour.
+    each = np.random.default_rng(8).uniform(-1, 1, (len(m.kind), 2)).astype(np.float32)[own]
+    colour = colour * (1 - shade[:, 0] + 0.020 * each[:, 0])[:, None] * (1 - (shade[:, 1:] + 0.022 * each[:, 1:]) * rgb(0.0, 0.35, 1.0))
     # Enamel is never even: faint white clouds, and threads from the neck to the edge.
     clouds = smoothstep(0.35, 0.9, noise(1.7, 14) + 0.4 * fine) * front
-    colour = colour * (1 + 0.016 * patch + 0.010 * threads)[:, None] + rgb(0.020, 0.024, 0.030) * clouds[:, None]
+    colour = colour * (1 + 0.026 * patch + 0.020 * threads)[:, None] + rgb(0.028, 0.034, 0.044) * clouds[:, None]
     # Light goes through enamel from the sides, so the line between two teeth is only a little darker and warmer than they are.
-    seam = 0.16 * (1 - smoothstep(0.0, 0.45, side)) * front + 0.16 * (1 - smoothstep(0.0, 0.35, gum))
+    seam = 0.05 * (1 - smoothstep(0.0, 0.45, side)) * front + 0.16 * (1 - smoothstep(0.0, 0.35, gum))
     grooves = np.where(kind >= 3, smoothstep(0.45, 0.85, np.abs(m.n[t][:, 1])), 0) * np.clip((1 - np.abs(noise(2.1, 9)) - 0.74) / 0.26, 0, 1) ** 2
     dark = np.clip(seam + 0.32 * grooves, 0, 0.4)[:, None]
     colour = colour * (1 - dark) + rgb(0.68, 0.53, 0.44) * dark
@@ -239,7 +242,7 @@ def paint_teeth(m: Mouth, t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     ridge = np.where(kind == 2, np.exp(-((across / 0.30) ** 2)), 0.25 * np.exp(-((across / 0.22) ** 2)))
     waves = np.sin(2 * np.pi * (p[:, 1] + 0.25 * patch) / 0.42) * (1 - smoothstep(2.0, 6.0, gum))
     relief = front * cuts * (-0.050 * lobes + 0.045 * ridge * smoothstep(0.5, 2.5, high) + 0.0006 * waves)
-    relief += front * (0.022 * patch + 0.0055 * fine + 0.0008 * threads) - 0.06 * grooves
+    relief += front * (0.034 * patch + 0.0085 * fine + 0.0012 * threads) - 0.06 * grooves
     rough = 0.15 + 0.03 * fine + 0.10 * (1 - smoothstep(0.0, 0.3, gum)) + 0.08 * grooves
     return colour, rough, relief
 

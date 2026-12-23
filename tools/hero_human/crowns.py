@@ -35,13 +35,23 @@ GAP = 0.04
 # mean sizes of a study of adults, https://pubmed.ncbi.nlm.nih.gov/25858215/.
 SIZES = {True: ((8.4, 10.4), (6.5, 8.8), (7.4, 10.2), (7.3, 7.9)), False: ((5.2, 8.9), (5.9, 9.4), (6.7, 10.8), (7.2, 7.9))}
 # How round the two corners of the biting edge are in mm: on the side of the middle of the mouth, and on the other side. The canine and the
-# premolar have a point in the middle and no edge, so for them it is the height of the slopes beside it.
-CORNERS = {True: ((0.8, 1.5), (1.2, 2.0), (2.1, 2.9), (2.0, 2.2), (2.2, 2.2)), False: ((0.45, 0.5), (0.45, 0.8), (1.9, 2.6), (2.0, 2.4), (2.2, 2.2))}
+# premolar have a point in the middle and no edge, so for them it is the height of the slopes beside it. The inner corners of the two teeth in
+# the middle stay small. Rounder ones leave a hole between them, and a lower tooth shows through it in a smile.
+CORNERS = {True: ((0.45, 1.9), (1.0, 2.3), (2.1, 2.9), (2.0, 2.2), (2.2, 2.2)), False: ((0.45, 0.5), (0.45, 0.8), (1.9, 2.6), (2.0, 2.4), (2.2, 2.2))}
+# The row of the upper teeth is an arc, not a straight line. This is how far in mm the lowest point of each tooth lies above the lowest one of
+# the middle teeth, for the teeth from the right premolar to the left one. The two sides differ a little, as in every real mouth.
+LEVELS = (2.0, 1.4, 0.45, 1.0, 0.0, 0.1, 0.85, 0.35, 1.5, 1.9)
+# How much higher in mm the outer end of a biting edge lies than its lowest place, which is `LOWEST` of half the tooth's width nearer to the
+# middle of the mouth. The canine and the premolar have a point instead.
+BOWS, LOWEST = {True: (0.95, 1.2, 0.0, 0.0, 0.0), False: (0.2, 0.3, 0.0, 0.0, 0.0)}, 0.25
 # How far from the biting edge two neighbours touch, as a share of the tooth's height. Dentists know it as the rule of 50, 40 and 30: the
 # two teeth in the middle touch along half of their height, the next pair along 40 percent, and the pair after that along 30 percent.
 TOUCH = 0.60
 # How much of a longer or shorter jaw the height of the teeth follows.
 TALLER = 0.25
+# How much less the sides of a tooth turn away from the light than their shape does. Light goes through enamel from one tooth to the next, so
+# the sides of real teeth are not dark.
+CLEAR_SIDES = 0.78
 
 
 @dataclass(eq=False)
@@ -234,10 +244,14 @@ class Crowns:
         for _ in range(2):
             beside[quads[beside[quads].any(1) & ~g.group("tongue")[quads].any(1)]] = True
         crown = beside[quads].all(1) & ~g.group("tongue")[quads].any(1) & (tooth | ~(g.group("teeth") & ~g.group("gums"))[quads].any(1))
-        self.s, new, new_uv, self.near = _divide(quads[crown], uv[crown], tooth[crown].astype(int), len(t))
+        part = tooth[crown].astype(int)
+        self.s, new, new_uv, self.first = _divide(quads[crown], uv[crown], part, len(t))
+        # The outlines are made on the points of this first round. A second round makes them round.
+        self.round, newer, newer_uv, near = _divide(new, new_uv, np.repeat(part, 4), len(self.first))
+        self.near = self.first[near]
         self.plain = np.unique(quads[~crown])
         # The gum and the crowns share the points of the gum line, so both name the same ones.
-        n_new = self.s.shape[0]
+        n_new = self.round.shape[0]
         where = np.full(len(t), -1)
         where[self.plain] = n_new + np.arange(len(self.plain))
         shared = np.unique(quads[crown])
@@ -250,8 +264,8 @@ class Crowns:
         for k, x in enumerate(self.teeth):
             owner[x.ids] = k
         for _ in range(6):
-            v = self.points(g.template) * 1000
-            of = owner[self.near]
+            v = self._first(self._plain(g.template)) * 1000
+            of = owner[self.first]
             for k, x in enumerate(self.teeth):
                 # A row has twice `FRONT` teeth, and the two rows follow each other.
                 beside = [j for j in (k - 1, k + 1) if 0 <= j < len(self.teeth) and j // (2 * FRONT) == k // (2 * FRONT)]
@@ -259,16 +273,26 @@ class Crowns:
                 d = min(cKDTree(v[: len(of)][of == j]).query(own)[0].min() for j in beside)
                 width = np.ptp(own @ x.along)
                 x.grow *= 1 + 0.6 * (d - GAP) / width
-        self.shape = self._outlines(new, self.points(g.template) * 1000) / 1000
+        self.shape = self._outlines(new, self._first(self._plain(g.template)) * 1000) / 1000
         v = self.points(g.template)
-        self.quads = np.concatenate([new, where[quads[~crown]]])
-        self.f, self.uv = triangles(self.quads, np.concatenate([new_uv, uv[~crown]]), v)
+        self.quads = np.concatenate([newer, where[quads[~crown]]])
+        self.f, self.uv = triangles(self.quads, np.concatenate([newer_uv, uv[~crown]]), v)
         # What each triangle belongs to: 0 the gums, 1 a tooth, 2 the tongue.
         kinds = np.where(g.group("tongue")[quads].all(1), 2, g.group("teeth")[quads].all(1).astype(int))
-        self.part = np.repeat(np.concatenate([np.repeat(tooth[crown].astype(int), 4), kinds[~crown]]), 2)
+        self.part = np.repeat(np.concatenate([np.repeat(part, 16), kinds[~crown]]), 2)
 
     def points(self, full: np.ndarray) -> np.ndarray:
         """The finished points of the teeth, the gums and the tongue from the points of a head."""
+        v = self._plain(full)
+        return np.concatenate([self.round @ self._first(v), v[self.plain]])
+
+    def _first(self, v: np.ndarray) -> np.ndarray:
+        """The points of the first round, with the outlines of the teeth once these are known."""
+        fine = self.s @ v
+        return fine if self.shape is None else fine + self.shape
+
+    def _plain(self, full: np.ndarray) -> np.ndarray:
+        """The points of a head with its teeth in their places and at their sizes."""
         v = full.copy()
         for jaw in self.jaws:
             v[jaw.ids] = self.plain_teeth[jaw.ids] + jaw.moved(full - self.base)
@@ -277,17 +301,24 @@ class Crowns:
             d = p - p.mean(0)
             v[x.ids] = p + np.outer((d @ x.along) * ((1 + x.wide) * x.grow - 1), x.along)
             v[x.ids, 1] += d[:, 1] * x.high
-        fine = self.s @ v
-        if self.shape is not None:
-            fine = fine + self.shape
-        return np.concatenate([fine, v[self.plain]])
+        return v
+
+    def lit(self, n: np.ndarray) -> np.ndarray:
+        """The normals of the finished points, with the sides of the front teeth turned towards the front."""
+        n = n.copy()
+        of = self.owner[self.near]
+        for k, x in enumerate(self.teeth):
+            own = np.nonzero(of == k)[0]
+            n[own] -= CLEAR_SIDES * np.outer(n[own] @ x.along, x.along)
+        return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
 
     def _outlines(self, quads: np.ndarray, v: np.ndarray) -> np.ndarray:
         """What brings the outline of each front tooth to that of a real one, in mm: small corners at the biting edge, and long sides that
         run along the neighbour's."""
         out = np.zeros((self.s.shape[0], 3))
-        of = self.owner[self.near]
+        of = self.owner[self.first]
         e = np.unique(np.sort(np.concatenate([np.stack([quads[:, i], quads[:, (i + 1) % 4]], 1) for i in range(4)]), 1), axis=0)
+        lowest = min(v[: len(of)][of == k][:, 1].min() for k in (FRONT - 1, FRONT))
         for k, x in enumerate(self.teeth):
             up, place = k < 2 * FRONT, k % (2 * FRONT)
             kind = FRONT - 1 - place if place < FRONT else place - FRONT
@@ -308,7 +339,8 @@ class Crowns:
                     cut = (ha - level) * (hb - level) <= 0
                     share = (level - ha[cut]) / np.where(hb[cut] == ha[cut], 1, hb[cut] - ha[cut])
                     now[i] = max((side * (pa[cut] + (pb[cut] - pa[cut]) * share)).max(initial=0.0), 0.05)
-                most = now.max() - 0.05
+                # The long sides meet the neighbour's. Any gap is a black line, because the dark mouth lies behind it.
+                most = now.max() + 1.2 * GAP
                 bend = 1 - np.clip(at / corner, 0, 1)
                 if kind < 2:
                     want = most - corner * (1 - np.sqrt(1 - bend**2))
@@ -319,6 +351,12 @@ class Crowns:
                 mine = side * (a - mid) > 0
                 ratio = np.interp(h[mine], at, np.clip(want / now, 0.75, 2.2))
                 out[own[mine]] = np.outer((a[mine] - mid) * (ratio - 1), x.along)
+            # The edge gets its curve and its place in the row. The gum line stays where it is.
+            outwards = (a - mid) / (0.5 * np.ptp(a)) * (1 if place >= FRONT else -1)
+            lift = BOWS[up][kind] * ((outwards + LOWEST) / (1 + LOWEST)) ** 2 * (1 - c.smoothstep(0, 0.45, h / height))
+            if up:
+                lift += (LEVELS[place] - (v[own, 1].min() - lowest)) * (1 - c.smoothstep(0, 0.85, h / height))
+            out[own, 1] += lift if up else -lift
         return out
 
 

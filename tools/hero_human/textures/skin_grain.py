@@ -55,7 +55,7 @@ def rows(skin, parts: dict[str, xp.ndarray], noise) -> tuple[xp.ndarray, xp.ndar
     a, b, deep = a / total, b / total, deep / total
     del total, w
     clear = np.minimum(np.hypot(a, b), 1)
-    turn = 0.5 * np.arctan2(b, a) + 0.22 * noise(p, 9.0, 1) + 0.10 * noise(p, 3.5, 2)
+    turn = 0.5 * np.arctan2(b, a) + 0.14 * noise(p, 9.0, 1) + 0.05 * noise(p, 3.5, 2)
     del a, b
     n = c.smooth_normals(skin.v, skin.f)
     n = xp.stack([skin.value(n[:, k]) for k in range(3)], 1)
@@ -85,7 +85,7 @@ def grains(skin, way: xp.ndarray, clear: xp.ndarray, noise) -> tuple[xp.ndarray,
         plain = noise(p, size * 1.25, k + 1)
         return clear * drawn(size, reach, k) + np.sqrt(1 - clear**2) * plain / plain.std()
 
-    g = 0.85 * mixed(0.30, 0.85, 2) + 0.52 * mixed(0.62, 1.5, 4)
+    g = 0.85 * mixed(0.30, 0.65, 2) + 0.52 * mixed(0.62, 1.1, 4)
     # The tops are flat and the slits are narrow.
     height = -np.log1p(np.exp(-1.7 * g)) / 1.7
     return height - height.mean(), 1 / (1 + np.exp((g + 1.15) / 0.28))
