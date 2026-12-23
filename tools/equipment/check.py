@@ -1,0 +1,301 @@
+"""Tests an outfit on all bodies and in every frame of the 20 clips.
+
+    python check.py h_m [bodies|clips|all|quick] [levels]
+
+`levels` is one detail level such as 0, or several such as 0,1,2. Several levels in one run take little more time than one.
+
+A garment covers a part of the skin. The test looks from 14 sides at 512 x 512 points and counts how much of this skin can
+be seen. It counts two things as seen. The first is skin that shows through the garment. The second is a hole, which is a
+place where the skin is left out because the garment should cover it, but where the garment is open. The limit is 0.1 % of
+the covered skin that the same cameras see without the garment.
+
+The numbers go to `check.json` beside the other files of the outfit. `quick` only tests the 24 bodies and the 48 frames that were the
+worst in this file, and writes nothing. It is meant for the time while a garment gets its form. The full test comes after that.
+"""
+from __future__ import annotations
+
+import sys
+import time
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.csgraph as cg
+
+import bind
+import bound
+from common import BUILD, core, read_json, say, write_json
+from render import Tally, camera, renderer, sheet
+
+LIMIT = 0.001
+VIEWS = [(yaw, 0) for yaw in (0, 90, 180, 270)] + [(0, 89.9), (0, -89.9)] + [(yaw, p) for yaw in (45, 135, 225, 315) for p in (35.3, -35.3)]
+SIZE = 512
+RIM = 0.025              # The skin is drawn up to this far inside the edge of the garment, in metres.
+TUCK = 0, 0.004, 0.008   # The game moves covered skin inward by this much at each detail level, in metres (`Tuck` in dressing.rs).
+OPEN = 8e-4              # Open skin below this area, in square metres, does not count as an opening of the garment.
+
+
+def cameras(x):
+    lo, hi = x.min(0), x.max(0)
+    mid, wide = (lo + hi) / 2, float(np.linalg.norm(hi - lo)) * 1.02
+    return [camera(y, p, mid, wide)[0] for y, p in VIEWS]
+
+
+def seen(tri, first, last):
+    """How often each triangle from `first` to `last` is in front."""
+    t = tri[(tri >= first) & (tri < last)] - first
+    return np.bincount(t, minlength=last - first)
+
+
+def below(p, way, v, f, under=0.015, room=0.03):
+    """Which points `p` have a surface over them, at most `room` metres above or `under` metres below them along `way`."""
+    from contact import tensor, torch
+
+    a, b, c = (tensor(v[f[:, k]]) for k in range(3))
+    ab, ac, out = b - a, c - a, []
+    for q, w in zip(tensor(p - under * way).split(512), tensor(way).split(512)):
+        w, to = w[:, None], q[:, None] - a
+        side, turned = torch.linalg.cross(w, ac[None]), torch.linalg.cross(to, ab[None])
+        flat = (ab * side).sum(2)
+        flat = torch.where(flat.abs() < 1e-12, torch.nan, flat)
+        s, t, far = (to * side).sum(2) / flat, (w * turned).sum(2) / flat, (ac * turned).sum(2) / flat
+        out.append(((s >= 0) & (t >= 0) & (s + t <= 1) & (far >= 0) & (far <= under + room)).any(1))
+    return torch.cat(out).cpu().numpy()
+
+
+class Check:
+    def __init__(self, name: str, level: int = 0, first: Check | None = None) -> None:
+        self.name, self.level, self.b, self.r = name, level, bound.Bound(name, level), renderer()
+        b = self.b
+        self.f, self.skin_f, self.shape = b.f, b.skin.f, b.shape
+        self.under = ((b.point < 0) & (b.deep_by > 0.002))[self.f].all(1)
+        self.v, self.body = b.shape([])
+        if level:
+            # The game leaves out the same skin at every level, which is the skin below the first level.
+            first = first or Check(name, 0)
+            self.cover, self.hidden, self.spots = first.cover, first.hidden, first.spots
+        else:
+            self.find_cover()
+        # At the smaller levels the game moves the skin below the garment inward, so that flat triangles do not cut through each other.
+        self.depth = TUCK[level] * below(self.body, core.normals(self.body, self.skin_f), self.v, self.f) if TUCK[level] else None
+        # The plates of the smallest model have no inner side, and the game draws it from both sides.
+        self.tally = Tally(self.r, self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2)
+
+    def find_cover(self) -> None:
+        """Which skin the garment covers, and which skin is left out in the game."""
+        f, x = self.skin_f, self.body
+        lo, hi = x.min(0), x.max(0)
+        cams = [camera(y, p, (lo + hi) / 2, float(np.linalg.norm(hi - lo)) * 1.02)[0] for y, p in VIEWS + [(y, p) for y in range(0, 360, 30) for p in (-60, -20, 20, 60)]]
+        shown, bare = np.zeros(len(f)), np.zeros(len(f))
+        for i in range(0, len(cams), 8):
+            tri, _ = self.r.numbers([(self.v, self.f), (x, f)], cams[i : i + 8], 1024)
+            shown += seen(tri, len(self.f), len(self.f) + len(f))
+            tri, _ = self.r.numbers([(x, f)], cams[i : i + 8], 1024)
+            bare += seen(tri, 0, len(f))
+        area = np.linalg.norm(np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]]), axis=1) / 2
+        e = np.stack([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]], 1).reshape(-1, 2)
+        code = np.sort(e, 1) @ np.array([len(x), 1])
+        order = np.argsort(code, kind="stable")
+        k = np.nonzero(code[order][1:] == code[order][:-1])[0]
+        a, b = order[k] // 3, order[k + 1] // 3
+
+        def patches(label):
+            same = label[a] == label[b]
+            return cg.connected_components(sp.coo_matrix((np.ones(same.sum()), (a[same], b[same])), (len(f), len(f))), directed=False)[1]
+
+        # 0 is open, 1 is covered, and 2 is skin that no camera sees even without the garment, such as deep in an armpit or in
+        # the mouth. That skin goes with most of the skin around it.
+        state = np.where(shown > 0.05 * bare, 0, np.where(bare > 0, 1, 2))
+        who = patches(state)
+        vote = np.zeros((who.max() + 1, 2))
+        for p, q in ((a, b), (b, a)):
+            on = (state[p] == 2) & (state[q] < 2)
+            np.add.at(vote, (who[p[on]], state[q[on]]), 1)
+        cover = np.where(state == 2, vote[who, 1] > vote[who, 0], state == 1)
+        # Small open places inside the covered skin are faults of the garment and not openings. They are filled first. After that,
+        # small covered places inside open skin count as open. In one step, a covered triangle in the middle of a small open place
+        # would become an opening of its own.
+        for kind in (False, True):
+            who = patches(cover)
+            small = (cover == kind) & (np.bincount(who, area)[who] < OPEN)
+            if not kind:
+                self.spots = float(area[small].sum())
+            cover = cover ^ small
+        self.cover = cover
+        ee = np.unique(np.sort(e, 1), axis=0)
+        long = np.linalg.norm(x[ee[:, 0]] - x[ee[:, 1]], axis=1)
+        g = sp.coo_matrix((np.r_[long, long], (np.r_[ee[:, 0], ee[:, 1]], np.r_[ee[:, 1], ee[:, 0]])), (len(x), len(x))).tocsr()
+        start = np.unique(f[~cover])
+        far = cg.dijkstra(g, indices=start, min_only=True) if len(start) else np.full(len(x), np.inf)
+        self.hidden = cover & (far[f].min(1) > RIM)
+        say(f"  {1e4 * area[cover].sum():.0f} of {1e4 * area.sum():.0f} cm2 of skin are covered, and {1e4 * area[self.hidden].sum():.0f} cm2 are left out in the game; small open spots: {1e4 * self.spots:.2f} cm2")
+
+    def tucked(self, y):
+        """The skin of several bodies as the game draws it at this level: bodies x points x 3, on the graphics card."""
+        from contact import tensor, torch, vertex_normals
+
+        return y if self.depth is None else y - vertex_normals(y, tensor(self.skin_f, torch.long)) * tensor(self.depth)[None, :, None]
+
+    @staticmethod
+    def enclosed(empty, outside):
+        """The empty places of a picture that have no way to the real background."""
+        from scipy.ndimage import label
+
+        who, n = label(empty)
+        open_ = np.zeros(n + 1, bool)
+        open_[np.unique(who[outside & empty])] = True
+        return ~open_[who] & empty
+
+    def one(self, x, body, keep=False):
+        """Four shares: covered skin that can be seen, holes, suit that comes through plates, and skin that is left out and would
+        stick out past the outline. The last one cannot be seen in the game and has no limit. With `keep` it also gives the pictures,
+        which it then counts in a second and slower way."""
+        if not keep:
+            return self.many([x], [body])[0]
+        from contact import tensor, torch
+
+        long = lambda a, t: tensor(a, t)  # noqa: E731
+        cams = cameras(np.concatenate([x[self.f].reshape(-1, 3)[::7], body[::7]]))
+        n, fs = len(self.f), self.skin_f
+        drawn = np.nonzero(~self.hidden)[0]
+        # One entry more at the end stands for pixels that show nothing, whose number is -1.
+        no = lambda k: np.zeros(k, bool)  # noqa: E731
+        alone, _ = self.r.numbers([(body, fs)], cams, SIZE)
+        base = max(int(long(np.r_[self.cover, False], torch.bool)[long(alone, torch.long)].sum()), 1)
+        game, front = self.r.numbers([(x, self.f), (body, fs[drawn])], cams, SIZE)
+        full, _ = self.r.numbers([(x, self.f), (body, fs)], cams, SIZE)
+        g, front, full_ = long(game, torch.long), long(front, torch.bool), long(full, torch.long)
+        if self.level == 2:
+            # The plates of the smallest model have no inner side, and the game draws it from both sides.
+            front = torch.ones_like(front)
+        skin = long(np.r_[no(n), self.cover[drawn], False], torch.bool)[g]
+        lost = long(np.r_[no(n), self.hidden, False], torch.bool)[full_]
+        hole, past = lost & (g >= 0) & (g < n) & ~front, lost & (g < 0)
+        if past.any():
+            # Where the picture is empty, skin that is left out either sticks out past the outline of the garment, which nobody
+            # can see, or the camera looks right through the garment. In the second case garment lies all around the empty place.
+            closed = torch.zeros_like(past)
+            for i in torch.nonzero(past.any(2).any(1)).ravel().tolist():
+                closed[i] = tensor(self.enclosed(game[i] < 0, full[i] < 0), torch.bool)
+            hole, past = hole | (past & closed), past & ~closed
+        through = long(np.r_[self.under, no(len(drawn) + 1)], torch.bool)[g] & front
+        out = int(skin.sum()) / base, int(hole.sum()) / base, int(through.sum()) / max(int((g >= 0).sum()), 1), int(past.sum()) / base
+        return out, (game, full, *(q.cpu().numpy() for q in (skin, hole, through)))
+
+    def many(self, xs, bodies) -> list:
+        """The shares of `one` for several poses."""
+        few = self.f.ravel()[::7]
+        got = self.tally([(x, y, cameras(np.concatenate([x[few], y[::7]]).astype(float))) for x, y in zip(xs, bodies)])
+        return [(n[1] / max(n[0], 1), n[2] / max(n[0], 1), n[3] / max(n[4], 1), n[5] / max(n[0], 1)) for n in got]
+
+    def bodies(self, others=(), only=None):
+        """The shares on every body, or on those that `only` names. With more tests of the same outfit in `others` it gives a list for
+        each of them."""
+        from contact import tensor
+
+        got, tests = [b for b in bind.bodies(self.b.side) if only is None or b[0] in only], (self, *others)
+        rows = [[] for _ in tests]
+        names, total = [n for n, _ in got], self.b.table([p for _, p in got])
+        still = [(tensor(c.b.v), tensor(c.b.move)) for c in tests] + [(tensor(self.b.skin.v), tensor(np.stack([self.b.skin.moves()[n] for n in self.b.names])))]
+        for i in range(0, len(got), Tally.BATCH):
+            w = tensor(total[i : i + Tally.BATCH])
+            *xs, body = (v + (w @ m.reshape(len(m), -1)).reshape(len(w), -1, 3) for v, m in still)
+            for c, row, x in zip(tests, rows, xs):
+                row += [(n, *r) for n, r in zip(names[i : i + Tally.BATCH], c.many(x.cpu().numpy(), c.tucked(body).cpu().numpy()))]
+        return rows if others else rows[0]
+
+    def posed(self, parts=(), only=None):
+        """The drawn points and the skin in the frames of the clips, one after the other. `only` picks frames by their names."""
+        for names, xs, ys in self.frames((self,), parts, only):
+            for n, x, y in zip(names, xs[0], ys[0]):
+                yield n, x.astype(float), y.astype(float)
+
+    def frames(self, tests, parts=(), only=None):
+        """The frames in groups: their names, and the drawn points and the skin for each test of the same outfit."""
+        import clips
+        import motion as mo
+        from contact import tensor
+
+        m = clips.motion(self.b.side)
+        names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(self.b.side)]
+        parts, own = list(parts), []
+        for b in (c.b for c in tests):
+            x, body = b.shape(parts)
+            own.append((tensor(x), tensor(b.weight), [m.at[n] for n in b.bones]))
+        y0, wb = [c.tucked(tensor(body)[None])[0] for c in tests], tensor(m.w)
+        joints = mo.joints_of(m.gender, parts) if parts and hasattr(m, "gender") else None
+        some = [i for i, n in enumerate(names) if only is None or n in only]
+        for k in range(0, len(some), Tally.BATCH):
+            now = some[k : k + Tally.BATCH]
+            bones = np.stack([m.bones(i) if joints is None else m.bones(i, joints) for i in now])
+            yield [names[i] for i in now], [mo.skin(x0, w, bones[:, at]).cpu().numpy() for x0, w, at in own], [mo.skin(y, wb, bones).cpu().numpy() for y in y0]
+
+    def clips(self, parts=(), only=None, others=()):
+        """The shares in the frames of the clips, as in `bodies`."""
+        tests = (self, *others)
+        rows = [[] for _ in tests]
+        for names, xs, ys in self.frames(tests, parts, only):
+            for c, row, x, y in zip(tests, rows, xs, ys):
+                row += [(n, *r) for n, r in zip(names, c.many(x, y))]
+        return rows if others else rows[0]
+
+    def faults(self, x, body, views=4):
+        """Pictures from the views with the most faults. Skin that shows is red, a hole is yellow, and suit above a plate is blue."""
+        _, (game, full, skin, hole, through) = self.one(x, body, True)
+        cams = cameras(np.concatenate([x[self.f].reshape(-1, 3)[::7], body[::7]]))
+        fs = np.concatenate([self.f, self.skin_f + len(x)])
+        drawn = np.concatenate([np.arange(len(self.f)), len(self.f) + np.nonzero(~self.hidden)[0]])
+        n = core.unit(np.cross(*(np.concatenate([x, body])[fs[drawn]][:, k] - np.concatenate([x, body])[fs[drawn]][:, 0] for k in (1, 2))))
+        paint = np.r_[self.b.paint[self.f[:, 0]], np.tile([[0.75, 0.55, 0.45]], (len(self.skin_f), 1))][drawn]
+        out = []
+        for i in np.argsort(-(skin.sum((1, 2)) + hole.sum((1, 2))))[:views]:
+            to = core.unit(np.linalg.inv(cams[i])[:3, 2])
+            g = game[i]
+            c = paint[g] * (0.25 + 0.75 * np.abs(n[g] @ to))[..., None]
+            c[g < 0] = 0.3
+            for m, k in ((through[i], (0.2, 0.4, 1)), (skin[i], (1, 0, 0)), (hole[i], (1, 1, 0))):
+                c[m] = k
+            out.append((255 * np.clip(c, 0, 1)).astype(np.uint8)[::-1])
+        return out
+
+
+def tell(what: str, rows) -> dict:
+    a = np.array([r[1:] for r in rows])
+    total = a[:, 0] + a[:, 1]
+    bad = int((total > LIMIT).sum())
+    k = np.argsort(-total)[:6]
+    say(f"  {what}: {bad} of {len(rows)} are over the limit. Skin that shows is at most {100 * a[:, 0].max():.3f} %, holes at most {100 * a[:, 1].max():.3f} %, suit through plates at most {100 * a[:, 2].max():.3f} %, skin past the outline at most {100 * a[:, 3].max():.3f} %")
+    say("    worst: " + ", ".join(f"{rows[i][0]} {100 * total[i]:.3f} %" for i in k))
+    return {"over": bad, "of": len(rows), "worst_skin": float(a[:, 0].max()), "worst_hole": float(a[:, 1].max()), "worst_suit": float(a[:, 2].max()), "worst_past": float(a[:, 3].max()), "rows": [[r[0], *(round(float(x), 6) for x in r[1:])] for r in rows]}
+
+
+def main() -> None:
+    name, what = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "all"
+    if what == "show":
+        # python check.py h_m show out.png "run 0.3000" "walk 0.1000"
+        c = Check(name, 0)
+        sheet([c.faults(x, y) for _, x, y in c.posed(only=sys.argv[4:])], sys.argv[3])
+        return
+    levels = [int(x) for x in sys.argv[3].split(",")] if len(sys.argv) > 3 else [0]
+    first = Check(name, 0)
+    tests = [Check(name, k, first) if k else first for k in levels]
+    path = BUILD / name / "check.json"
+    out = read_json(path) if path.is_file() else {}
+    for k in ("bodies", "clips"):
+        if what in (k, "all", "quick"):
+            t, only = time.time(), None
+            if what == "quick":
+                worst = {}
+                for r in (r for level in levels for r in out.get(f"{k} {level}", {}).get("rows", [])):
+                    worst[r[0]] = max(worst.get(r[0], 0), r[1] + r[2])
+                only = set(sorted(worst, key=worst.get)[-24 if k == "bodies" else -48 :]) or None
+            rows = getattr(tests[0], k)(others=tests[1:], only=only)
+            for level, r in zip(levels, rows if len(levels) > 1 else [rows]):
+                say(f"  Level {level}")
+                out[f"{k} {level}"] = tell(k, r)
+            say(f"    {time.time() - t:.0f} s")
+    if what != "quick":
+        write_json(path, out)
+
+
+if __name__ == "__main__":
+    main()

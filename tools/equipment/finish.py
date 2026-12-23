@@ -1,0 +1,196 @@
+"""Writes the measured numbers of a finished look, and its picture beside the original.
+
+    python finish.py h_01 --original           only takes pictures of the original, before anybody starts to draw its outlines
+    python finish.py h_01                      one row of the list, see item_list.py
+    python finish.py h_01 --verdict "text"     also writes down that a judge who did not work on it accepted the look
+    python finish.py h_01 --reject "text"      writes down what the judge did not accept
+
+For a garment, Studio takes the pictures: the original on KOTOR's own body and the remade one on our man and our woman, from four
+sides and from close up, in the same light. The files are finished/<row>/numbers.json and sheet.png. The row counts as finished when all
+tests are passed at all detail levels, the budgets are kept, and a judge has accepted the look.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+import parts as pt
+import to_game
+from common import BUILD, EQ, GENDER, WORK, read_json, run, say, write_json
+from rebuild import LEVELS, MOD, QUEUE
+
+DONE = EQ / "finished"
+BUDGET = ((20000, 35000), (6000, 10000), (1500, 2500))        # triangles at each detail level
+SIDES = {"front": 0, "left": 90, "back": 180, "right": -90}
+CLOSE = {"chest": (1.30, 1.5, -20), "hips": (0.95, 1.5, 25), "legs": (0.42, 1.7, -25), "back": (1.22, 1.6, 160)}
+
+
+def copy_of(mod: Path, to: Path, changed: dict) -> Path:
+    """The same mod with some other textures. The files are links, so the copy takes no room."""
+    shutil.rmtree(to, ignore_errors=True)
+    for p in mod.rglob("*") if mod.is_dir() else ():
+        q = to / p.relative_to(mod)
+        if p.is_file() and p.name not in changed:
+            q.parent.mkdir(parents=True, exist_ok=True)
+            os.link(p, q)
+    for name, source in changed.items():
+        q = to / "override" / name
+        q.parent.mkdir(parents=True, exist_ok=True)
+        source(q) if callable(source) else shutil.copyfile(source, q)
+    return to
+
+
+def line(char: str, side: str, clip: str, cam: tuple, yaw: float) -> str:
+    high, far = cam
+    row = {"k1": (4, 6), "tsl": (92, 137)}[char.split(":")[0]][side == "m"]          # the row in appearance.2da of somebody whom the game has
+    return (f"KJK-REPRO/1 clip={clip} f=1 spd=0.10 play=0 | char={char} app={row} sex={side} fit=supported uw=athletic | "
+            f"cam=t[0.00,0.00,{high:.2f}] d={far} y={yaw} p=-3 fov=26.0 | light={0 if abs(yaw) < 100 else 180} lod=high dbg=off")
+
+
+def shoot(mod: Path | None, side: str, shots: dict, out: Path, game: str = "k1") -> None:
+    """Studio takes pictures. `shots` has the line and the commands for each picture."""
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "list.lst").write_text("\n".join(x for name, (l, more) in shots.items() for x in (name, l, *(f"> {c}" for c in more))) + "\n", encoding="utf-8")
+    r = subprocess.run([str(QUEUE), "--gb", "3", "--", sys.executable, str(WORK / "agent_kit/shoot3.py"), str(mod or "-"), GENDER[side], str(out / "list.lst"), str(out), "--game", game], capture_output=True, text=True)
+    if r.returncode or "NOT OK" in r.stdout or not all((out / f"{n}.png").is_file() for n in shots):
+        raise SystemExit(f"Studio did not take the pictures: {(r.stdout + r.stderr)[-800:]}")
+
+
+def cameras(side: str) -> dict:
+    size = 0.0 if side == "f" else 0.05
+    return {k: ((0.90 + size, 4.3), y) for k, y in SIDES.items()} | {f"close_{k}": ((h + size, d), y) for k, (h, d, y) in CLOSE.items()}
+
+
+def original(row: dict, side: str, out: Path, more: dict | None = None) -> None:
+    """Pictures of the original on KOTOR's own body with a head, so that the hidden end of its neck stays hidden."""
+    game = row["places"][0][0]
+    model = row["models"][min("mf".index(side), len(row["models"]) - 1)]
+    # The list names the man's texture first and then the woman's. Some designs use the same one for both.
+    of_game = [t.split(":")[1] for t in row["textures"] if t.startswith(f"{game}:")]
+    texture = of_game[min("mf".index(side), len(of_game) - 1)]
+    # Studio does not use the name of the body in the line, so commands put on the original.
+    worn = [f"character body {model}", f"character body_tex {texture}"]
+    shoot(None, side, {k: (line(f"{game}:{model}", side, "rest t=0.0/1.0", c, y), worn) for k, (c, y) in (cameras(side) | (more or {})).items()}, out, game)
+
+
+def pictures(row: dict, side: str, name: str, look: dict, tmp: Path) -> dict:
+    n = to_game.names(pt.load(name))
+    cams = cameras(side)
+    # Our outfit in this look. The usual textures of the model are changed, so Studio needs no command for a look.
+    ours = copy_of(MOD, tmp / f"mod_{name}", {f"{n.stuff(k)}{end}.tpc": MOD / "override" / f"{n.picture(look['name'], k)}{end}.tpc" for k in LEVELS for end in ("", "_n", "_rm", "_e")
+                                               if (MOD / "override" / f"{n.picture(look['name'], k)}{end}.tpc").is_file()})
+    char = "k1:p_bastilaba" if side == "f" else "k1:p_carthba"
+    shoot(ours, side, {k: (line(char, side, "rest t=0.0/1.0", c, y), [f"character wear {n.outfit}"]) for k, (c, y) in cams.items()}, tmp / f"{side}_ours")
+    original(row, side, tmp / f"{side}_original")
+    return {k: (Image.open(tmp / f"{side}_original" / f"{k}.png").convert("RGB"), Image.open(tmp / f"{side}_ours" / f"{k}.png").convert("RGB")) for k in cams}
+
+
+def sheet(row: dict, shown: dict, path: Path) -> None:
+    font = ImageFont.truetype("C:/Windows/Fonts/segoeui.ttf", 30)
+    cell, head = 620, 56
+    rows = [(s, end, [f"{p}{k}" for k in (SIDES if not p else CLOSE)]) for s in shown for p in ("", "close_") for end in (0, 1)]
+    out = Image.new("RGB", (4 * cell, head + len(rows) * (cell + 40)), (24, 25, 28))
+    d = ImageDraw.Draw(out)
+    d.text((16, 8), f"{row['row']}: {row['what']}, {', '.join(row['textures'][:2])}", fill="white", font=font)
+    for y, (s, end, names) in enumerate(rows):
+        top = head + y * (cell + 40)
+        d.text((16, top), f"{ {'m': 'Man', 'f': 'Woman'}[s]}, {'remade' if end else 'original'}", fill=(150, 220, 160) if end else (230, 190, 130), font=font)
+        for x, k in enumerate(names):
+            out.paste(shown[s][k][end].resize((cell, cell), Image.LANCZOS), (x * cell, top + 40))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out.save(path)
+
+
+def outlines(row: dict, name: str) -> float:
+    """How far the outline is from the original on our body, on average over four sides, in millimetres."""
+    import cv2
+    import overpaint
+    from render import renderer
+
+    o = pt.load(name)
+    a, b, r = overpaint.original(o, o["side"], o["texture"]), overpaint.finished(name, o["looks"][0]["name"]), renderer()
+    off = []
+    for yaw in SIDES.values():
+        m = [np.abs(r.look([x], yaw, 0, (0, 0.85, 0), 1.9, (950, 950), ground=(0.5, 0.0, 0.5)).astype(int) - (128, 0, 128)).max(2) > 6 for x in (a, b)]
+        edge = [cv2.morphologyEx(x.astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3))) > 0 for x in m]
+        far = [cv2.distanceTransform((~e).astype(np.uint8), cv2.DIST_L2, 5) for e in edge]
+        off.append(2.0 * (far[0][edge[1]].mean() + far[1][edge[0]].mean()) / 2)
+    return round(float(np.mean(off)), 1)
+
+
+def numbers(row: dict, names: list) -> dict:
+    out, wrong = {}, []
+    for name in names:
+        check = read_json(BUILD / name / "check.json")
+        with np.load(BUILD / name / "light.npz") as z, np.load(BUILD / name / "bind.npz") as b:
+            triangles, growth = [len(z[f"f{k}"]) for k in LEVELS], float(b["growth"].max())
+        one = {"triangles": triangles, "largest growth of a plate in percent": round(100 * growth, 1), "outline off the original in mm": outlines(row, name)}
+        for k in LEVELS:
+            for what in ("bodies", "clips"):
+                c = check.get(f"{what} {k}")
+                if not c or c["over"]:
+                    wrong.append(f"{name}: {what} at level {k}: " + (f"{c['over']} of {c['of']} over the limit" if c else "not tested"))
+                if c:
+                    one[f"{what} at level {k}"] = {"tested": c["of"], "over the limit": c["over"], "most skin in percent": round(100 * max(r[1] + r[2] for r in c["rows"]), 3)}
+        wrong += [f"{name}: {n} triangles at level {k}" for k, (n, (lo, hi)) in enumerate(zip(triangles, BUDGET)) if not lo <= n <= hi]
+        if growth > 0.25:
+            wrong.append(f"{name}: a plate grows by {100 * growth:.0f} %")
+        cloth = BUILD / name / "cloth_check.json"
+        if (BUILD / name / "cloth.npz").is_file():
+            c = read_json(cloth) if cloth.is_file() else {}
+            one["cloth"] = c
+            if not c.get("passed"):
+                wrong.append(f"{name}: the moving cloth " + ("fails" if c else "was not tested"))
+        out[name] = one
+    return {"garments": out, "wrong": wrong}
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("row")
+    p.add_argument("--verdict")
+    p.add_argument("--reject")
+    p.add_argument("--no-pictures", action="store_true")
+    p.add_argument("--original", action="store_true")
+    a = p.parse_args()
+    row = next(r for r in read_json(EQ / "list.json") if r["row"] == a.row)
+    folder = DONE / a.row
+    path = folder / "numbers.json"
+    old = read_json(path) if path.is_file() else {}
+    sides = "mf" if len(row["models"]) == 2 else "f"
+    if a.original:
+        for s in sides:
+            size = 0.0 if s == "f" else 0.05
+            more = {f"neck_{k}": ((1.42 + size, 1.2), y) for k, y in {**SIDES, "half": 35}.items()} | {f"feet_{k}": ((0.25, 1.3), y) for k, y in SIDES.items()} | {f"hand_{k}": ((0.98 + size, 1.6), y) for k, y in SIDES.items()}
+            original(row, s, folder / f"original_{s}", more)
+        say(f"{a.row}: pictures of the original are in {folder}")
+        return
+    names = [f"{row['design']}_{s}" for s in sides]
+    looks = [next((k for k in pt.load(n)["looks"] if row["places"][0] in k["items"]), None) for n in names]
+    if None in looks:
+        raise SystemExit(f"{a.row}: an outfit file has no look for {row['places'][0]}")
+    new = numbers(row, names)
+    if not a.no_pictures and not (a.verdict or a.reject):
+        shown = {s: pictures(row, s, n, k, EQ / "tmp" / a.row) for s, n, k in zip(sides, names, looks)}
+        sheet(row, shown, folder / "sheet.png")
+        old.pop("look", None)
+    elif a.verdict or a.reject:
+        old["look"] = {"accepted": bool(a.verdict), "words": a.verdict or a.reject, "date": str(datetime.date.today())}
+    new["look"] = old.get("look", {"accepted": False, "words": "no judge has seen it"})
+    if not new["look"]["accepted"]:
+        new["wrong"].append(f"look: {new['look']['words']}")
+    new["passed"] = not new["wrong"]
+    write_json(path, new)
+    say(f"{a.row}: " + ("finished" if new["passed"] else "open. " + "; ".join(new["wrong"])))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,619 @@
+"""Ties an outfit to the body: how every point moves with each body slider, and which bones carry it.
+
+    python bind.py h_m
+
+A plate is stiff. For each slider it can move, turn, and grow along its own three axes, and it can do nothing else. Moves
+of several sliders add up, and a sum of such moves is again such a move, so a plate never bends on any body. No body makes a
+plate more than 25 % larger or smaller along one of its axes.
+
+A plate hangs on one bone, or on a fixed mix of a few bones that is the same for all of its points. A shoulder plate is an
+example: it goes partly with the collar bone and partly with the upper arm. The mix is the one that keeps the plate closest to
+the skin below it in all test clips. A mix makes a plate a little smaller while its bones are turned against each other, so
+the mix is only as strong as `SQUEEZE` allows.
+
+The suit below a plate moves exactly as the plate does, up to a few millimetres outside its edge. From there it goes over to
+the movement of the body. So no gap opens at the edge of a plate, whatever the body does.
+"""
+from __future__ import annotations
+
+import sys
+import time
+
+import numpy as np
+import scipy.sparse as sp
+
+import onto_body
+import parts as pt
+from common import BUILD, GENDER, core, save, say, solver
+
+GROWTH = 0.245          # The limit is 25 %. The rest is room for rounding.
+HOLD = 0.006            # The suit follows a plate up to this far outside its edge, in metres.
+FADE = 0.025            # From there the plate's hold on the suit gets weaker over about this distance.
+JOINT = 0.010           # The same distance for the bones. Two plates near a joint hang on bones that are not neighbours, such as the
+                        # chest and the upper arm. The suit between them has to follow the bone in the middle.
+AGREE = (0.30, 0.70)     # A plate has no hold on the bones of the suit where less than the first share of the body hangs on the plate's own
+                        # bones, and the full hold from the second share on.
+SQUEEZE = 0.95           # A plate on a mix of bones keeps at least this share of its size along every direction, in every frame of the clips.
+                        # So only bones that turn little against each other share a plate, such as the pelvis and the belly. A thigh
+                        # plate that hangs partly on the pelvis slides off the thigh when somebody sits down.
+BELOW = 30.0            # How much worse it is when a plate lies below the body than when it stands off.
+
+
+def bodies(side: str, count: int = 200, seed: int = 7) -> list:
+    """All bodies of the tests as lists of (channel, weight): the base body, every slider end, 7 heavy bodies and random ones."""
+    from checks import random_body
+
+    from pictures import STACKS, ends
+
+    skin = onto_body.skin(side)
+    have = skin.moves()
+    g = GENDER[side]
+    out = [("base body", [])] + [(n, [(n, 1.0)]) for n in have if not n.startswith("corr:")]
+    for k, s in STACKS.items():
+        if s:
+            out.append((f"heavy: {k}", [(n, w) for q, v in s.items() for n, w in ends(g, q, v) if n in have]))
+    sliders = sorted({k.rsplit(":", 1)[0] for k in have if not k.startswith("corr:")})
+    rng = np.random.default_rng(seed)
+    out += [(f"random {i + 1}", [(n, w) for n, w in random_body(sliders, rng) if n in have]) for i in range(count)]
+    return [(n, core.with_corrections(p, have)) for n, p in out]
+
+
+def table(side: str, names: list, count: int = 200) -> tuple[list, np.ndarray]:
+    """The bodies of the tests as a matrix: bodies x channels."""
+    got = bodies(side, count)
+    at = {n: i for i, n in enumerate(names)}
+    w = np.zeros((len(got), len(names)))
+    for i, (_, p) in enumerate(got):
+        for n, x in p:
+            w[i, at[n]] += x
+    return [n for n, _ in got], w
+
+
+class Field:
+    """How the space around the body moves with each slider."""
+
+    def __init__(self, side: str, near: np.ndarray) -> None:
+        import warp
+        from contact import tensor, torch
+
+        skin = onto_body.skin(side)
+        self.names = list(skin.moves())
+        self.a = warp.anchors_near(skin.v, near[:: max(1, len(near) // 20000)], 1800)
+        w = warp.Warp(skin.v[self.a], soft=4e-3)
+        self.at, self.inv, self.middle = tensor(w.a - w.middle), torch.as_tensor(w.inv, dtype=torch.float64, device="cuda"), w.middle
+        self.body = torch.as_tensor(np.stack([skin.moves()[n][self.a] for n in self.names]), dtype=torch.float64, device="cuda")      # channels x anchors x 3
+        c, n = self.body.shape[0], self.body.shape[1]
+        self.push = (self.inv @ self.body.permute(1, 0, 2).reshape(n, -1)).float()                # (anchors + 4) x (channels * 3)
+        self.count = c
+
+    def moves(self, x: np.ndarray) -> np.ndarray:
+        """channels x points x 3"""
+        from contact import tensor, torch
+
+        out = []
+        for i in range(0, len(x), 8192):
+            q = tensor(x[i : i + 8192] - self.middle)
+            k = torch.cat([-torch.cdist(q, self.at), torch.ones(len(q), 1, device=q.device), q], 1)
+            out.append((k @ self.push).cpu().numpy())
+        return np.concatenate(out).reshape(len(x), self.count, 3).transpose(1, 0, 2)
+
+
+def stiff_fit(x, d, n, area, axes, middle, total, fixed=None):
+    """The best stiff move of one plate for every channel. `total` holds the tested bodies, bodies x channels.
+
+    Gives move, turn and growth for each channel: channels x 3 each. `n` is the direction outward at each point.
+    """
+    r = (x - middle)
+    q = r @ axes                                    # in the plate's own axes
+    m = len(x)
+    # The unknowns are the move, the turn and the growth along the three axes.
+    a = np.zeros((m, 3, 9))
+    a[:, :, 0:3] = np.eye(3)
+    a[:, 0, 4], a[:, 0, 5] = r[:, 2], -r[:, 1]
+    a[:, 1, 3], a[:, 1, 5] = -r[:, 2], r[:, 0]
+    a[:, 2, 3], a[:, 2, 4] = r[:, 1], -r[:, 0]
+    a[:, :, 6:9] = q[:, None, :] * axes[None]
+    w = area / area.sum()
+    an = np.einsum("mi,mik->mk", n, a)              # the movement outward
+    size = np.maximum(np.sqrt((w[:, None] * r * r).sum(0)).max(), 0.01)
+    ridge = np.diag(np.r_[np.full(3, 1e-6), np.full(3, 1e-3 * size**2), np.full(3, 2e-2 * size**2)])
+    free = np.arange(9) if fixed is None else np.arange(6)
+    c = len(d)
+    y = np.zeros((c, 9))
+    if fixed is not None:
+        y[:, 6:] = fixed
+    rest = d - (0 if fixed is None else np.einsum("mik,ck->cmi", a[:, :, 6:], y[:, 6:]))
+    full = np.einsum("m,mik,mij->kj", w, a, a)[np.ix_(free, free)] + ridge[np.ix_(free, free)]
+    right = np.einsum("m,mik,cmi->ck", w, a, rest)[:, free]
+    dn = np.einsum("mi,cmi->cm", n, rest)
+    z = np.linalg.solve(full, right.T).T
+    for _ in range(14):
+        short = dn - z @ an[:, free].T > 0          # the body would come above the plate here
+        h = w * BELOW * short
+        left = full + np.einsum("cm,mk,mj->ckj", h, an[:, free], an[:, free])
+        new = np.linalg.solve(left, (right + np.einsum("cm,cm,mk->ck", h, dn, an[:, free]))[..., None])[..., 0]
+        if np.abs(new - z).max() < 1e-7:
+            z = new
+            break
+        z = new
+    y[:, free] = z
+    return y[:, 0:3], y[:, 3:6], y[:, 6:9]
+
+
+def grown(turn, growth, axes, total):
+    """The growth along the plate's axes on each body: bodies x 3. A turn is counted too, because sums of small turns stretch a little."""
+    t, s = total @ turn, total @ growth
+    m = np.zeros((len(total), 3, 3))
+    m[:, 0, 1], m[:, 0, 2], m[:, 1, 0], m[:, 1, 2], m[:, 2, 0], m[:, 2, 1] = -t[:, 2], t[:, 1], t[:, 2], -t[:, 0], -t[:, 1], t[:, 0]
+    m += np.eye(3) + np.einsum("ik,bk,jk->bij", axes, s, axes)
+    return np.linalg.norm(m @ axes, axis=1) - 1
+
+
+def groups(m: dict) -> dict:
+    """Hard parts that lie on other hard parts move with them. Gives the lowest part of each hard part."""
+    names = [str(x) for x in m["names"]]
+    out = {}
+    for k, name in enumerate(names):
+        if m["hard"][k]:
+            q = k
+            while str(m["on"][q]):
+                on = str(m["on"][q])
+                j = next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), None)
+                if j is None or not m["hard"][j]:
+                    break
+                q = j
+            out[k] = q
+    return out
+
+
+def mirrored(bones: list) -> np.ndarray:
+    """The number of the bone on the other side of the body, for each bone."""
+    at = {b: i for i, b in enumerate(bones)}
+    return np.array([at.get({"l": "r", "r": "l"}.get(b[0], "") + b[1:], i) for i, b in enumerate(bones)])
+
+
+def hang(side: str, bones: list, plates: list) -> tuple[np.ndarray, float]:
+    """The mix of bones for a plate, and the smallest size that the plate gets in the clips.
+
+    `plates` holds one plate, or the left and the right plate of a pair, which get the same mix. For each plate it has the
+    points, the weights of the skin below each point, and the bone of the outfit file. The mix has the bones of the first plate.
+    """
+    import clips
+    from scipy.optimize import nnls
+
+    move, other = clips.moves(side, 3), mirrored(bones)                             # frames x bones x 3 x 4
+    main = plates[0][2]
+    some = np.array(sorted({main} | set(np.nonzero(plates[0][1].mean(0) > 0.04)[0])))
+    alone = np.zeros(len(bones))
+    alone[main] = 1
+    if len(some) == 1:
+        return alone, 1.0
+    k = int(np.nonzero(some == main)[0][0])
+    left, right, turns = 0, 0, []
+    for i, (x, w, _) in enumerate(plates):
+        q, mine = np.c_[x, np.ones(len(x))], some if i == 0 else other[some]
+        to = np.einsum("fbij,pb,pj->fpi", move, w, q, optimize=True)                # where the skin below takes each point
+        by = np.einsum("fbij,pj->bfpi", move[:, mine], q)
+        a, b = by - by[k], to - by[k]
+        left, right = left + np.einsum("afpi,bfpi->ab", a, a) / len(x), right + np.einsum("afpi,fpi->a", a, b) / len(x)
+        turns.append(move[:, mine, :, :3])
+    left = left + np.eye(len(some)) * 1e-3 * np.trace(left)
+    # Shares of at least 0 that add up to 1. The last row, with its large numbers, holds the sum.
+    root, heavy = np.linalg.cholesky(left).T, 1e3 * np.sqrt(np.trace(left))
+    row = np.full((1, len(some) + 1), heavy)
+    mix = nnls(np.r_[np.c_[root, np.zeros(len(some))], row], np.r_[np.linalg.solve(root.T, right), heavy])[0][:-1]
+    mix[k] = 0
+    mix[mix < 0.05] = 0
+    turns = np.concatenate(turns)
+    size = lambda s: np.linalg.svd(np.einsum("fbij,b->fij", turns, np.where(np.arange(len(some)) == k, 1 - s * mix.sum(), s * mix)), compute_uv=False)[:, 2].min()  # noqa: E731
+    s = next(s for s in np.arange(1, -0.01, -0.05) if s <= 0.001 or size(s) >= SQUEEZE)
+    out = np.zeros(len(bones))
+    out[some] = np.where(s * mix < 0.03, 0, s * mix)
+    out[main] += 1 - out.sum()
+    return out, float(size(s))
+
+
+def cotan(v, f):
+    """The stiffness and the area matrix of a surface."""
+    n = len(v)
+    rows, cols, vals = [], [], []
+    for k in range(3):
+        i, j, l = f[:, (k + 1) % 3], f[:, (k + 2) % 3], f[:, k]
+        a, b = v[i] - v[l], v[j] - v[l]
+        c = np.clip((a * b).sum(1) / np.maximum(np.linalg.norm(np.cross(a, b), axis=1), 1e-12), 0.02, 20) / 2
+        rows += [i, j, i, j]; cols += [j, i, i, j]; vals += [-c, -c, c, c]
+    area = np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1) / 6
+    return sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), (n, n)).tocsr(), np.bincount(f.ravel(), np.repeat(area, 3), n)
+
+
+class Blend:
+    """Lets the soft parts go over smoothly from what a plate does to what the body does.
+
+    Every point wants to do what the body does there, and points at a plate want to do what the plate does. Neighbours want
+    to do the same. The result is the best compromise, so it is smooth everywhere.
+    """
+
+    def __init__(self, v, f, sure, hold, reach: float) -> None:
+        k, a = cotan(v, f)
+        a = np.maximum(a, 1e-12)
+        self.body, self.plate = a * sure, a * hold
+        self.solve = solver(sp.diags(self.body + self.plate) + reach**2 * k)
+
+    def __call__(self, body: np.ndarray, plate: np.ndarray) -> np.ndarray:
+        return self.solve.solve(self.body[:, None] * body + self.plate[:, None] * plate)
+
+
+def ride(side: str, x, n, f, reach: float = 0.004, clear: float = 0.002, rounds: int = 4) -> np.ndarray:
+    """The weights with which a scarf stays above the skin in the clips.
+
+    Every point wants to keep its place above the skin below it: the same distance, in the direction in which the skin faces now. The
+    weights are the ones that come closest to this in every second frame, and neighbours want to have the same ones over about `reach`
+    metres. A point that comes closer to the skin than `clear` metres in a frame counts four times as much there in the next round.
+    The weights of the nearest skin alone would let a neck that bends far come through the scarf."""
+    import clips
+    import motion as mo
+
+    skin = onto_body.skin(side)
+    _, tri, share, d = onto_body.surface(side).closest(x, n, 0.1)
+    own = mo.motion(GENDER[side]).w
+    first = np.einsum("pk,pkb->pb", share, own[skin.f[tri]])
+    some = np.nonzero(first.max(0) > 0.02)[0]
+    first = first[:, some] / first[:, some].sum(1, keepdims=True)
+    move = clips.moves(side, 2)
+    # ---- where each point wants to be in each frame
+    ids = np.unique(skin.f[tri])
+    g = skin.f[np.isin(skin.f, ids).any(1)]
+    ids = np.unique(g)
+    g, at = np.searchsorted(ids, g), np.searchsorted(ids, skin.f[tri])
+    y = np.einsum("pb,fbij,pj->fpi", own[ids], move, np.c_[skin.v[ids], np.ones(len(ids))], optimize=True)
+    up = np.stack([core.normals(q, g) for q in y])
+    up = core.unit(np.einsum("pk,fpki->fpi", share, up[:, at]))
+    goal = np.einsum("pk,fpki->fpi", share, y[:, at]) + up * d[:, None]
+    # ---- the best weights. The shares of a point add up to 1, so `off` times the shares is the way from the goal in metres.
+    off = np.einsum("fbij,pj->fpib", move[:, some], np.c_[x, np.ones(len(x))], optimize=True) - goal[..., None]
+    stiff, area = cotan(x, f)
+    area, b, one = np.maximum(area, 1e-12)[:, None], len(some), np.eye(len(some))
+    row = np.arange(len(x))[:, None, None] * b + np.arange(b)[:, None]
+    row, col = np.broadcast_to(row, (len(x), b, b)).ravel(), np.broadcast_to(row.transpose(0, 2, 1), (len(x), b, b)).ravel()
+    stiff = reach**2 * sp.kron(stiff, sp.eye(b)).tocsr()
+    count = np.ones(off.shape[:2])
+    for _ in range(rounds):
+        # A way of 1 cm counts as 1. The small part keeps the weights of the nearest skin where the clips do not tell.
+        near = np.einsum("fp,fpib,fpic->pbc", count, off, off, optimize=True) / count.sum(0)[:, None, None] * 1e4 + 0.02 * one + 1e3
+        low = np.zeros_like(first, bool)
+        for _ in range(4):
+            m = near + 1e4 * low[..., None] * one
+            w = solver(sp.coo_matrix(((area[..., None] * m).ravel(), (row, col)), stiff.shape).tocsr() + stiff).solve((area * (0.02 * first + 1e3)).ravel()).reshape(-1, b)
+            if not (w < -1e-4)[~low].any():
+                break
+            low |= w < -1e-4
+        w = np.clip(w, 0, None)
+        w /= w.sum(1, keepdims=True)
+        high = np.einsum("fpib,pb,fpi->fp", off, w, up, optimize=True) + d
+        count = np.minimum(count * np.where(high < clear, 4, 1), 256)
+    say(f"  the scarf rides on the skin: in the clips {100 * (high < 0).mean():.2f} % of its points lie below the skin, and at most {100 * (high < 0).mean(1).max():.0f} % in one frame")
+    out = np.zeros((len(x), own.shape[1]))
+    out[:, some] = w
+    return out
+
+
+def make(name: str) -> dict:
+    t0 = time.time()
+    with np.load(BUILD / name / "parts.npz") as z:
+        m = {k: z[k] for k in z.files}
+    side = pt.load(name)["side"]
+    v, f, part = m["v"], m["f"], m["part"]
+    names = [str(x) for x in m["names"]]
+    point = np.full(len(v), -1)
+    point[f.ravel()] = np.repeat(part, 3)
+    field = Field(side, v)
+    label, total = table(side, field.names)
+    c = len(field.names)
+    say(f"  {c} channels, {len(total)} bodies")
+    normal = core.normals(v, f)
+    layers = np.zeros(len(v), bool)                 # the outer side of the cloth layers, which straps lie on
+    if "cloth" in m:
+        layers[np.unique(f[(m["face"] == 0) & m["cloth"].astype(bool)[part]])] = True
+    # The inner side of a part looks for the skin in the same direction as the outer side.
+    outward = normal.copy()
+    outward[np.unique(f[m["face"] == 2])] *= -1
+    move = np.zeros((c, len(v), 3), np.float32)
+    # ---- the plates
+    low = groups(m)
+    plates = {}
+    area = cotan(v, f)[1]
+    for root in sorted(set(low.values())):
+        mine = np.isin(point, [k for k, r in low.items() if r == root])
+        own = np.nonzero(point == root)[0]
+        some = own[:: max(1, len(own) // 900)]
+        x = v[own]
+        # A part that crosses the middle of the body keeps the body's axes, so that it stays the same on both sides.
+        if abs(x[:, 0].mean()) < 1e-3:
+            axes = np.eye(3)
+        else:
+            axes = np.linalg.svd(x - x.mean(0), full_matrices=False)[2].T
+            axes *= np.sign(np.linalg.det(axes))
+        middle = x.mean(0)
+        d = field.moves(m["source"][some])
+        n = normal[some]
+        got = stiff_fit(v[some], d, n, np.maximum(area[some], 1e-9), axes, middle, total)
+        g = grown(got[1], got[2], axes, total)
+        for _ in range(6):
+            most = np.abs(g).max(0)
+            if (most <= GROWTH).all():
+                break
+            fixed = got[2] * np.minimum(1, GROWTH / np.maximum(most, 1e-9)) * np.where(most > GROWTH, 0.995, 1)
+            got = stiff_fit(v[some], d, n, np.maximum(area[some], 1e-9), axes, middle, total, fixed)
+            g = grown(got[1], got[2], axes, total)
+        r = v[mine] - middle
+        move[:, mine] = got[0][:, None] + np.cross(got[1][:, None], r[None]) + np.einsum("pk,ck,ik->cpi", r @ axes, got[2], axes)
+        plates[root] = (got, axes, middle, float(np.abs(g).max()))
+    say("  growth of the plates: " + ", ".join(f"{names[k]} {100 * p[3]:.0f} %" for k, p in sorted(plates.items(), key=lambda q: -q[1][3])[:8]))
+    # ---- the soft parts
+    import motion as mo
+
+    bones = mo.motion(GENDER[side]).names
+    weight = np.zeros((len(v), len(bones)), np.float32)
+    mix, other = {}, mirrored(bones)
+
+    def below(root):
+        own = np.nonzero(point == root)[0]
+        own = own[:: max(1, len(own) // 300)]
+        return v[own], body_weights(side, v[own], normal[own])[0], bones.index(str(m["bone"][root]))
+
+    for root in plates:
+        if root in mix:
+            continue
+        twin = next((r for r in plates if names[root].endswith("_l") and names[r] == names[root][:-2] + "_r"), None)
+        pair = [below(r) for r in (root, twin) if r is not None]
+        if twin is not None and pair[1][2] != other[pair[0][2]]:
+            raise SystemExit(f"{names[root]} and {names[twin]} hang on bones that are no pair")
+        mix[root], small = hang(side, bones, pair)
+        if twin is not None:
+            mix[twin] = mix[root][other]
+        if mix[root].max() < 0.999:
+            say(f"  {names[root]} hangs on " + ", ".join(f"{bones[b]} {100 * mix[root][b]:.0f} %" for b in np.argsort(-mix[root]) if mix[root][b] > 0) + f", and keeps {100 * small:.0f} % of its size")
+    for k in low:
+        weight[point == k] = mix[low[k]]
+    by = np.array([low.get(int(b), -1) for b in range(len(names))] + [-1])[m["by"]]
+    whole = [root for root in plates if pt_field(name, names[root], "open")]
+    for k in range(-1, len(names)):
+        if k in low or not (point == k).any():
+            continue
+        on = np.nonzero(point == k)[0]
+        g = np.full(len(v), -1)
+        g[on] = np.arange(len(on))
+        h = g[f[part == k]]
+        w, sure = body_weights(side, v[on], outward[on])
+        if k >= 0 and "cloth" in m and not m["cloth"][k] and not names[k].startswith(("sole", "glove")):
+            # A strap on cloth moves like the cloth below it. Otherwise the cloth would come through it at a bent joint.
+            under = np.nonzero(layers & (weight.sum(1) > 0.5))[0]
+            if len(under):
+                far, i = core.B.cKDTree(v[under]).query(v[on], k=8, distance_upper_bound=0.05)
+                near = np.where(np.isfinite(far), 1 / (np.minimum(far, 1) + 0.002) ** 2, 0)
+                q = near.sum(1) > 0
+                w[q] = np.einsum("pk,pkb->pb", near[q] / near[q].sum(1, keepdims=True), weight[under[np.minimum(i[q], len(under) - 1)]])
+                sure = np.where(q, 1.0, sure)
+        d = field.moves(m["source"][on])
+        away = np.full(len(on), 1.0)                    # how far each point lies outside the edge of its plate
+        to = np.full(len(on), -1)
+        if k < 0:
+            away, to = -m["deep_by"][on], by[on]
+        elif (m["deep_by"][on] > -0.9).any():
+            # A layer of clothing knows the plates above it, as the suit does.
+            away, to = -m["deep_by"][on], by[on]
+        elif not names[k].startswith(("sole", "glove")) and not ("cloth" in m and m["cloth"][k]):
+            # A strap or a scarf holds on to the plates above and below it.
+            away, to = near_plates(v[on], v, point, low)
+        away = np.where(to < 0, 1.0, away)
+        if "thighs" in m and np.isfinite(m["thighs"][on]).all():
+            # A skirt hangs from the pelvis and follows both thighs. The nearest skin would tear it between the legs.
+            w, sure = np.zeros_like(w), np.ones_like(sure)
+            for q, b in enumerate(("lthigh_g", "rthigh_g")):
+                w[:, bones.index(b)] = m["thighs"][on, q]
+            w[:, bones.index("pelvis_g")] = 1 - m["thighs"][on].sum(1)
+        bone = str(m["bone"][k]) if k >= 0 and pt_field(name, names[k], "bone") else ""
+        if bone:
+            w = np.zeros_like(w)
+            w[:, bones.index(bone)] = 1
+        hold = 500.0 * (1 - core.smoothstep(0.5 * HOLD, 2 * HOLD, away))
+        free = 0.02 + 0.98 * core.smoothstep(HOLD, HOLD + 1.6 * FADE, away)
+        want, one = np.zeros((len(on), c, 3)), np.zeros((len(on), len(bones)))
+        for root in np.unique(to[hold > 0]):
+            q = (to == root) & (hold > 0)
+            (t, turn, grow), axes, middle, _ = plates[root]
+            r = v[on][q] - middle
+            want[q] = (t[:, None] + np.cross(turn[:, None], r[None]) + np.einsum("pk,ck,ik->cpi", r @ axes, grow, axes)).transpose(1, 0, 2)
+            one[q] = mix[root]
+        reach = 0.018 if k < 0 or (m["deep_by"][on] > -0.9).any() else 0.003 if names[k].startswith("glove") else 0.010
+        if hold.any():
+            d = Blend(v[on], h, free, hold, reach)(d.transpose(1, 0, 2).reshape(len(on), -1), want.reshape(len(on), -1)).reshape(len(on), c, 3).transpose(1, 0, 2)
+        if k >= 0 and pt_field(name, names[k], "snug"):
+            # A scarf lies on the neck. If the stiff plates around it held it, a neck that bends would come through it.
+            w = ride(side, v[on], outward[on], h)
+        else:
+            # Where the body hangs on other bones than the plate, the soft part goes with the body and slides below the plate.
+            agree = np.ones(len(on)) if bone else core.smoothstep(*AGREE, 1 - np.abs(w - one).sum(1) / 2)
+            # The suit is whole below an `open` plate. It would fold over at the edge if the stiff plate held it.
+            agree[np.isin(to, whole)] = 0
+            loose = np.maximum(1 - agree, 0.02 + 0.98 * core.smoothstep(0.5 * HOLD, HOLD + JOINT, away))
+            w = np.clip(Blend(v[on], h, sure * loose, hold * agree, min(reach, 0.010))(w, one), 0, None)
+            w /= w.sum(1, keepdims=True)
+        move[:, on] = d
+        weight[on] = w
+    if "cloth" not in m:
+        soft = [k for k in range(-1, len(names)) if k not in low and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
+        stay_below(side, m, point, soft, weight, low, mix, whole)
+    # ---- soft things that are sewn on other soft parts, such as pockets
+    if "cloth" not in m:
+        for k in range(len(names)):
+            under = str(m["on"][k])
+            base = next((names.index(x) for x in (under, under.rsplit("_", 1)[0], under + "_l") if x in names), -1) if under else -1
+            if k in low or base < 0 or base in low:
+                continue
+            on, below_ = np.nonzero(point == k)[0], np.nonzero((point == base) & (m["deep"] >= 0))[0]
+            d, i = core.B.cKDTree(m["source"][below_]).query(m["source"][on], k=4)
+            w = 1 / (d + 5e-4) ** 2
+            w /= w.sum(1, keepdims=True)
+            move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
+            weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
+    if "cloth" in m:
+        cinch(m, names, v, f, point, weight)
+    from weights import strongest
+
+    weight = strongest(weight)
+    used = np.nonzero(weight.sum(0))[0]
+    out = {"channels": np.array(field.names), "move": move, "bones": np.array(bones)[used], "weight": weight[:, used].astype(np.float32), "plate": np.array([low.get(k, -1) for k in range(len(names))]),
+           "growth": np.array([plates[low[k]][3] if k in low else 0 for k in range(len(names))])}
+    save(BUILD / name / "bind.npz", **out)
+    say(f"{name}: bound in {time.time() - t0:.0f} s")
+    return out
+
+
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015) -> None:
+    """Keeps the soft parts below the plates in the clips.
+
+    A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
+    frame each point near a plate is looked up on that plate. A point that comes closer to the outside than `room` metres, or that lies
+    above it, gets a share of the plate's own movement. It is the smallest of six shares with which the point stays below in all
+    frames. From 1.5 cm to `reach` metres away from the plate the share runs out, so an arm can still lie in front of a chest plate.
+    A point follows only the plate that is nearest to it. The suit between a stomach plate and a belt would otherwise go with one
+    of them and slip out from under the other one.
+    """
+    import clips
+
+    v, f, move = m["v"], m["f"], clips.moves(side, 3)
+    on = np.nonzero(np.isin(point, soft))[0]
+    g = np.full(len(v), -1)
+    g[on] = np.arange(len(on))
+    h = g[f[np.isin(m["part"], soft)]]
+    # One point in each cell of 6 mm is looked up. The other points take their share from there.
+    some = on[np.unique(np.floor(v[on] / 0.006).astype(int), axis=0, return_index=True)[1]]
+    tree, x = core.B.cKDTree(v[some]), v[some]
+    far, near = tree.query(v[on], k=3)
+    near_share = 1 / (far + 1e-4) ** 2
+    near_share /= near_share.sum(1, keepdims=True)
+    long = float(np.median(np.linalg.norm(v[on][h[:, 0]] - v[on][h[:, 1]], axis=1)))
+    solve = solver(sp.eye(len(on)) + (0.02 / long) ** 2 / 6 * core.edge_laplacian(v[on], h)).solve
+    got, total, said = np.zeros((len(on), weight.shape[1]), np.float32), np.zeros(len(on)), []
+    outside = {root: f[np.isin(m["part"], [k for k, r in low.items() if r == root]) & (m["face"] == 0)] for root in mix}
+    away = {root: np.minimum(core.B.cKDTree(v[np.unique(t)]).query(x, distance_upper_bound=2 * reach)[0], 2 * reach) for root, t in outside.items() if len(t)}
+    for root, one in mix.items():
+        if root in whole or root not in away:
+            continue
+        d = away[root]
+        # Parts that lie on the suit are about 1 cm thick, so a point below a plate is that far from its outside.
+        others = [np.maximum(a - 0.01, 0) for r, a in away.items() if np.abs(mix[r] - one).sum() > 0.1]
+        mine = np.maximum(d - 0.01, 0) + 0.001
+        mine = 1 - core.smoothstep(0.3, 0.5, mine / (mine + np.min(others, 0) + 0.001)) if others else np.ones(len(d))
+        i = np.nonzero((d < reach) & (mine > 0))[0]
+        if not len(i):
+            continue
+        used, new = np.unique(outside[root], return_inverse=True)
+        plate = core.B.Surface(v[used], new.reshape(-1, 3), 8)
+
+        def comes_out(y):
+            """Which places lie on or above the outside of the plate, seen straight from above."""
+            q, tri, _, _ = plate.closest(y)
+            up = ((y - q) * plate.fn[tri]).sum(1)
+            return (up > -room) & (((y - q) ** 2).sum(1) - up**2 < 0.002**2)
+
+        i = i[~comes_out(x[i])]
+        w = weight[some[i]]
+        b = np.nonzero(w.max(0) > 0)[0]
+        # Where the point lies in each frame, as the plate sees it.
+        a = np.einsum("fbij,b->fij", move, one)
+        y = np.einsum("pb,fbij,pj->fpi", w[:, b], move[:, b], np.c_[x[i], np.ones(len(i))], optimize=True)
+        y = np.einsum("fij,fpj->fpi", np.linalg.inv(a[:, :, :3]), y - a[:, None, :, 3])
+        share, live = np.zeros(len(i)), np.arange(len(i))
+        for s in (0.0, 0.2, 0.4, 0.6, 0.8):
+            z = (1 - s) * y[:, live] + s * x[i[live]]
+            # A point that moves less than its distance to the outside of the plate can not come out.
+            fr, p = np.nonzero(((z - x[i[live]]) ** 2).sum(2) > np.maximum(d[i[live]] - room - 0.001, 0.001) ** 2)
+            live = live[np.unique(p[comes_out(z[fr, p])])] if len(p) else live[:0]
+            share[live] = s + 0.2
+            if not len(live):
+                break
+        # The rule takes back a bulge of about a centimetre. A sleeve at the armpit goes much further away from the chest plate when the arm
+        # reaches far, and it would tear if the plate held it. So no point is moved by more than `most` metres in any frame.
+        share = np.minimum(share, most / np.maximum(np.sqrt(((y - x[i]) ** 2).sum(2).max(0)), most))
+        share *= (1 - core.smoothstep(0.015, reach, d[i])) * mine[i]
+        if share.max() < 0.05:
+            continue
+        said.append((int((share > 0.05).sum()), root))
+        want = np.zeros(len(some))
+        want[i] = share
+        want = (want[near] * near_share).sum(1)
+        # Smoothing lowers the peaks, so they are made higher until the smooth shares reach them again.
+        up = want.copy()
+        for _ in range(8):
+            smooth = np.clip(solve(up), 0, 1)
+            up += np.maximum(want - smooth, 0)
+        got += smooth[:, None] * one
+        total += smooth
+    much = np.maximum(total, 1)[:, None]
+    weight[on] = (1 - np.minimum(total, 1))[:, None] * weight[on] + got / much
+    names = [str(n) for n in m["names"]]
+    say("  the cloth was tied closer to these plates, so that it stays below them: " + (", ".join(names[r] for _, r in sorted(said, reverse=True)[:12]) or "none"))
+
+
+def cinch(m: dict, names: list, v, f, point, weight, near: float = 0.014, far: float = 0.035) -> None:
+    """A belt or a strap holds the cloth below it. So the cloth moves like the strap there, and from `far` metres on by itself.
+    An undershirt lies on the body, and no strap holds it."""
+    strap = np.nonzero([not c and not n.startswith(("sole", "glove")) for c, n in zip(m["cloth"], names)])[0]
+    ids = np.nonzero(np.isin(point, strap))[0]
+    tree, was = core.B.cKDTree(v[ids]), weight[ids].copy()
+    for k in np.nonzero(m["cloth"])[0]:
+        if names[k] == "shirt":
+            continue
+        on = np.nonzero(point == k)[0]
+        d, i = tree.query(v[on], k=6, distance_upper_bound=far)
+        q = np.isfinite(d[:, 0])
+        if not q.any():
+            continue
+        w, plate = weight[on], weight[on].copy()
+        c = np.where(np.isfinite(d[q]), 1 / (np.minimum(d[q], 1) + 0.001) ** 2, 0)
+        plate[q] = np.einsum("pk,pkb->pb", c / c.sum(1, keepdims=True), was[np.minimum(i[q], len(ids) - 1)])
+        # A strap on another limb, such as a wrist next to the hip, holds nothing.
+        one = core.smoothstep(*AGREE, 1 - np.abs(w - plate).sum(1) / 2) * np.where(q, 1 - core.smoothstep(near, far, np.minimum(d[:, 0], 1)), 0)
+        g = np.full(len(v), -1)
+        g[on] = np.arange(len(on))
+        w = np.clip(Blend(v[on], g[f[m["part"] == k]], 0.02 + 0.98 * (1 - one), 50.0 * one**2, 0.006)(w, plate), 0, None)
+        weight[on] = w / w.sum(1, keepdims=True)
+
+
+def pt_field(name: str, part: str, field: str) -> bool:
+    """Whether the outfit file gives this part a field, such as `bone`, which ties a soft part to one bone."""
+    for p in pt.load(name)["parts"]:
+        if part in (p["name"], p["name"] + "_l", p["name"] + "_r"):
+            return bool(p.get(field))
+    return False
+
+
+def near_plates(x, v, point, low, reach: float = 0.05):
+    """The nearest plate to each point of a strap, and how far away it is. The plates that lie on the strap count too."""
+    ids = np.nonzero(np.isin(point, list(low)))[0]
+    d, i = core.B.cKDTree(v[ids]).query(x, distance_upper_bound=reach)
+    ok = np.isfinite(d)
+    to = np.full(len(x), -1)
+    to[ok] = [low[int(p)] for p in point[ids[i[ok]]]]
+    return np.where(ok, d, 1.0), to
+
+
+def body_weights(side: str, x, n) -> tuple[np.ndarray, np.ndarray]:
+    """The weights of the skin below each point, and how sure they are.
+
+    In a fold such as the armpit the nearest skin can belong to another limb. Such points count little, and get what the
+    surface around them has.
+    """
+    import motion as mo
+
+    skin, mot, s = onto_body.skin(side), mo.motion(GENDER[side]), onto_body.surface(side)
+    _, tri, share, d = s.closest(x, n, 0.1)
+    w = np.einsum("pk,pkj->pj", share, mot.w[skin.f[tri]])
+    face = (s.fn[tri] * n).sum(1)
+    return w, np.clip((face - 0.3) / 0.5, 0.003, 1) * np.clip(1.6 - np.abs(d) / 0.025, 0.02, 1)
+
+
+if __name__ == "__main__":
+    make(sys.argv[1])

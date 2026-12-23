@@ -1,0 +1,542 @@
+"""Makes the light meshes of an outfit from its fine parts, and lays out the texture.
+
+    python light.py h_m
+
+All detail levels share one texture layout. The layout is made for the first level, and the smaller levels keep its seams.
+"""
+from __future__ import annotations
+
+import sys
+import time
+
+import numpy as np
+
+import build
+import charts
+import layout
+from common import BUILD, core, save, say
+
+LEVELS = (30000, 8000, 2000)           # the triangles of the three detail levels of a whole outfit
+TUCK = 0.008             # The game moves covered skin inward by this much below the smallest mesh, in metres (`Tuck` in dressing.rs).
+BEND = 0.35                            # How much the triangles around the joints count.
+DENSITY = {"inner": 0.45, "suit": 0.85, "sole": 0.7}
+
+
+def turns(v, f, n, moves, keep):
+    """How the direction outward changes with each slider, at the points `keep`: channels x points x 3."""
+    import torch
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    put = lambda a, kind: torch.as_tensor(np.asarray(a), dtype=kind, device=dev)  # noqa: E731
+    # Only the triangles at these points count.
+    new = np.full(len(v), -1)
+    new[keep] = np.arange(len(keep))
+    g = f[(new[f] >= 0).any(1)]
+    used, g = np.unique(g, return_inverse=True)
+    g = put(g.reshape(-1, 3), torch.long)
+    x, old, at = put(v[used], torch.float64), put(n[keep], torch.float64), put(np.searchsorted(used, keep), torch.long)
+    out = np.empty((len(moves), len(keep), 3), np.float32)
+    for i, m in enumerate(moves):
+        p = (x + put(m[used], torch.float64))[g]
+        c = torch.linalg.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        s = torch.zeros_like(x).index_add_(0, g.T.ravel(), c.repeat(3, 1))[at]
+        out[i] = (s / s.norm(dim=1, keepdim=True).clamp_min(1e-12) - old).cpu().numpy()
+    return out
+
+
+def library():
+    """The simplifier, told what kinds of numbers it takes. The Python package forgets to say so for this function."""
+    import ctypes as c
+
+    from meshoptimizer import simplifier
+
+    whole, part, size = c.POINTER(c.c_uint), c.POINTER(c.c_float), c.c_size_t
+    simplifier.lib.meshopt_simplifyWithAttributes.argtypes = [whole, whole, size, part, size, size, part, size, part, size, c.POINTER(c.c_ubyte), size, c.c_float, c.c_uint, part]
+    simplifier.lib.meshopt_simplifyWithAttributes.restype = size
+    return simplifier
+
+
+def simplify(v, f, n, count: int, weight: float, uv=None, lock=None, options: int = 0, bend=None):
+    """Takes triangles away where the form suffers least. The points that stay do not move.
+
+    `bend` holds numbers that say how each point moves with the bones. More triangles stay where these numbers change, so that joints bend well.
+    """
+    mo = library()
+    a = [n] + ([uv] if uv is not None else []) + ([bend] if bend is not None else [])
+    w = np.concatenate([np.full(3, weight, "f4")] + ([np.full(2, 0.6 if weight else 0, "f4")] if uv is not None else []) + ([np.full(bend.shape[1], BEND, "f4")] if bend is not None else []))
+    v32, a = np.ascontiguousarray(v, "f4"), np.ascontiguousarray(np.concatenate(a, 1), "f4")
+    out = np.zeros(f.size, "u4")
+    err = np.zeros(1, "f4")
+    k = mo.simplify_with_attributes(out, np.ascontiguousarray(f.ravel(), "u4"), v32, a, w, attribute_count=a.shape[1], vertex_lock=lock, target_index_count=3 * count, target_error=1.0,
+                                    options=options, result_error=err)
+    return out[:k].reshape(-1, 3).astype(int), float(err[0]) * float(np.ptp(v, 0).max())
+
+
+def labels(m: dict, v, f, of, names, side: str):
+    """Which triangles share a piece of the texture. Sleeves and trouser legs become one piece each, and the trunk becomes a front and a back."""
+    from register import our_joints
+
+    from common import GENDER
+
+    point = np.full(len(m["v"]), -1)
+    point[m["f"].ravel()] = np.repeat(m["part"], 3)
+    part = point[of[f[:, 0]]]
+    inner = np.zeros(len(m["v"]), bool)
+    inner[m["f"][m["face"] == 2].ravel()] = True
+    inner = inner[of[f]].all(1)
+    # The suit: the limb of each triangle by the nearest line between two joints.
+    j = our_joints(GENDER[side])
+    c = v[f].mean(1)
+    lab = np.zeros(len(f), int)
+    lines = [("upperarm_l", "forearm_l"), ("forearm_l", "hand_l"), ("thigh_l", "shin_l"), ("shin_l", "foot_l")]
+    best = np.full(len(f), np.inf)
+    for k, (a, b) in enumerate(lines):
+        for q, sign in enumerate((1, -1)):
+            a0, b0 = j[a] * [sign, 1, 1], j[b] * [sign, 1, 1]
+            t = ((c - a0) @ (b0 - a0)) / ((b0 - a0) @ (b0 - a0))
+            low = 0.12 if k == 0 else 0.16 if k == 2 else -0.05
+            d = np.linalg.norm(c - a0 - np.clip(t, 0, 1)[:, None] * (b0 - a0), axis=1)
+            ok = (t > low) & (d < 0.16) & (c[:, 0] * sign > 0)
+            hit = ok & (d < best)
+            best[hit] = d[hit]
+            # Both halves of an arm share a piece, and so do both halves of a leg.
+            lab[hit] = 10 + 10 * (k // 2) + q
+    n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    trunk = lab == 0
+    lab[trunk] = np.where(c[trunk, 2] > 0.0, 1, 2)
+    out = np.where(part < 0, lab, 100 + 4 * part + 2 * inner)
+    # Cloth that covers several limbs is cut into the same pieces as the suit. A skirt panel stays whole.
+    for k in np.nonzero(m.get("cloth", np.zeros(0, bool)))[0]:
+        if not names[k].startswith(("skirt", "boot", "sole", "lapel")):
+            on = part == k
+            out[on] = 10000 + 100 * k + 2 * lab[on] + inner[on]
+    for k, name in enumerate(names):
+        if name.startswith("glove"):
+            sign = 1 if name.endswith("_l") else -1
+            from onto_body import skin
+
+            y = core.unit(j["middle1_l"] - j["hand_l"])
+            x = j["index1_l"] - j["pinky1_l"]
+            up = np.cross(y, x)
+            up = core.unit(up if up[1] > 0 else -up) * [sign, 1, 1]
+            on = part == k
+            soft = core.normals(v, f)[f[on]].mean(1)
+            out[on] += (soft @ up < -0.15).astype(int)
+    # A cut is shy of places that are seen: the front, and the upper and outer sides of the arms.
+    nn = core.normals(v, f)
+    shy = 0.15 + np.clip(0.5 + 0.5 * nn[:, 2] + 0.3 * nn[:, 1] + 0.3 * nn[:, 0] * np.sign(v[:, 0]), 0, 1.5)
+    dens = np.where(inner, DENSITY["inner"], np.where(part < 0, DENSITY["suit"], 1.0))
+    for k, name in enumerate(names):
+        if name.startswith("sole"):
+            dens[part == k] = DENSITY["sole"]
+    return out, shy, dens, walls(m, of, f)
+
+
+def walls(m, of, f):
+    """The triangles of the wall at the edge of a part."""
+    low = np.zeros(len(m["v"]), bool)
+    low[m["f"][m["face"] == 1].ravel()] = True
+    return (low[of[f]].all(1) & (m["deep"][of[f]] < 0).any(1)).astype(int)
+
+
+def make(name: str) -> dict:
+    t0 = time.time()
+    with np.load(BUILD / name / "parts.npz") as z:
+        m = {k: z[k] for k in z.files}
+    v, f = m["v"], m["f"]
+    names = [str(x) for x in m["names"]]
+    n = core.normals(v, f)
+    v = pressed(m, names, v, n)
+    with np.load(BUILD / name / "bind.npz") as z:
+        weight, bones = z["weight"].astype(float), [str(x) for x in z["bones"]]
+    # The strongest patterns in the weights of the bones. The library takes only some numbers for each point.
+    c = weight - weight.mean(0)
+    axes = np.linalg.eigh(c.T @ c)[1][:, ::-1][:, :14]
+    bend = (weight @ axes).astype("f4")
+    # Garments with many thin parts tell how much each part may lose.
+    lighter = simplify
+    if "worth" in m:
+        import budget
+
+        whole = point_part(m)
+        pairs = budget.Pairs(m) if "pair" in m else None
+
+        def lighter(v, f, n, count, weight, uv=None, options=0, bend=None, of=None, piece=None):
+            f = pairs.outer(f, of) if pairs else f
+            g, err = budget.simplify(v, f, n, count, weight, (whole if of is None else whole[of])[f[:, 0]], m["worth"], BEND, uv, options, bend, pairs.parts if pairs else ())
+            return (pairs.both(g, of, piece) if pairs else g), err
+    g, err = lighter(v, f, n, LEVELS[0], 0.25, bend=bend)
+    say(f"  {len(f)} -> {len(g)} triangles, error {1000 * err:.2f} mm")
+    used, new = np.unique(g, return_inverse=True)
+    g = new.reshape(-1, 3)
+    lab, shy, dens, wall = labels(m, v[used], g, used, names, name[-1])
+    h, back, uv, piece = layout.lay_out(v[used], g, lab, shy, dens, wall)
+    of = used[back]
+    size, area, turned = layout.stretch(v[of], h, uv, 2048)
+    vis = dens > 0.5
+    w = (area * vis) / (area * vis).sum()
+    say(f"  {float(np.sqrt((size.prod(1) * w).sum())):.0f} texels per metre at 2048, stretched by more than 1.45: {100 * area[size[:, 0] / np.maximum(size[:, 1], 1e-9) > 1.45].sum() / area.sum():.2f} %, mirrored: {100 * area[turned].sum() / area.sum():.3f} %, "
+        f"triangles that lie on others: {layout.covered_twice(uv, h, 4096).sum()}")
+    levels = [(of, h, uv)]
+    point_piece = np.zeros(len(of), int)
+    point_piece[h.ravel()] = np.repeat(piece, 3)
+    # From far away a plate must not sink into the suit when both get coarse. So the suit of the smallest mesh lies lower,
+    # and the plates have no walls and no inner sides. Only at the openings, such as the neck, the walls stay.
+    # The layers of a robe tell with `sink` how much lower each of them lies.
+    deeper = np.append(m["sink"] if "sink" in m else stacked(m, names), 0.011)
+    far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
+    bare, near = openings(name[-1], v, levels[0])
+    edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
+    for i, count in enumerate(LEVELS[1:]):
+        src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | at_openings(v[of[h]].mean(1), edges))]
+        more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
+        q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=bend[of] * (1, 0.5)[i], **more)
+        q = clean(q, of)
+        say(f"  {len(q)} triangles, error {1000 * err:.2f} mm")
+        k, new = np.unique(q, return_inverse=True)
+        levels.append((of[k], new.reshape(-1, 3), uv[k]))
+    placed = v
+    if "worth" in m:
+        placed, good = tuck(m, v, [(a, b) for a, b, _ in levels[:2]])
+        for i, k in enumerate(good):
+            a, b, c = levels[i]
+            on, new = np.unique(b[k], return_inverse=True)
+            levels[i] = a[on], new.reshape(-1, 3), c[on]
+        piece = piece[good[0]]
+    out = {"piece": piece}
+    for i, (a, b, c) in enumerate(levels):
+        out.update({f"of{i}": a, f"f{i}": b, f"uv{i}": c})
+    low = rims_up(m, levels[2], deeper[point_part(m)[out["of2"]]])
+    out["low2"] = off_skin(name[-1], v, n, weight, bones, levels[2], low, near)
+    # The smallest mesh is shaded by its own form. The points at the edge of a plate look sideways in the fine form, and without the walls
+    # this would darken whole plates.
+    ids, same = np.unique(out["of2"], return_inverse=True)
+    out["n2"] = core.normals(v[ids] - n[ids] * out["low2"][np.unique(out["of2"], return_index=True)[1]][:, None], same.reshape(-1)[out["f2"]])[same.reshape(-1)].astype(np.float32)
+    # Everything the pictures, the tests and the game's files need, for the points of the light meshes alone.
+    keep = np.unique(np.concatenate([a for a, _, _ in levels]))
+    new = np.full(len(v), -1)
+    new[keep] = np.arange(len(keep))
+    out.update({f"k{i}": new[a] for i, (a, _, _) in enumerate(levels)})
+    with np.load(BUILD / name / "bind.npz") as z:
+        out["move"] = z["move"][:, keep]
+        out["turn"] = turns(v, f, n, z["move"], keep)
+        out.update({k: z[k] for k in ("channels", "bones", "plate", "growth")})
+    shown = pairs.normals(v, n, m["deep"]) if "worth" in m and pairs else n
+    out.update({"v": placed[keep].astype(np.float32), "n": shown[keep].astype(np.float32), "weight": weight[keep].astype(np.float32), "point_part": point_part(m)[keep]})
+    out.update({k: m[k][keep] for k in ("zone", "deep_by", "deep", "source")})
+    out.update({k: m[k] for k in ("names", "material")})
+    save(BUILD / name / "light.npz", **out)
+    say(f"{name}: light meshes in {time.time() - t0:.0f} s")
+    return out
+
+
+def clean(f, of) -> np.ndarray:
+    """The triangles without those that have no area or that exist twice. The simplifier leaves a few of them at the seams of the texture,
+    and the program that packs the models throws them away."""
+    g = of[f]
+    f = f[(g[:, 0] != g[:, 1]) & (g[:, 1] != g[:, 2]) & (g[:, 2] != g[:, 0])]
+    return f[np.sort(np.unique(np.sort(f, 1), axis=0, return_index=True)[1])]
+
+
+def carriers(m, names) -> dict:
+    """For each plate that lies on another plate, the number of the plate below it."""
+    return {k: next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), -1) for k, on in enumerate(str(x) for x in m["on"]) if on and m["hard"][k]}
+
+
+def pressed(m, names, v, n, by: float = 0.0025) -> np.ndarray:
+    """The points, with each plate pressed `by` metres down where another plate covers it. A thin panel lies 2 to 3 mm above the plate
+    that carries it. The light meshes are less exact than that, so spots of the lower plate would show on the panel."""
+    from scipy.spatial import cKDTree
+
+    out, f, part, face = v.copy(), m["f"], m["part"], m["face"]
+    for k, under in carriers(m, names).items():
+        top, rim = (np.unique(f[(part == k) & (face == i)]) for i in (0, 1))
+        if under < 0 or not len(top) or not len(rim):
+            continue
+        inside = cKDTree(v[rim]).query(v[top])[0]
+        low = np.unique(f[(part == under) & (face == 0)])
+        far, i = cKDTree(v[top]).query(v[low], distance_upper_bound=0.012)
+        low, i = low[np.isfinite(far)], i[np.isfinite(far)]
+        # Only what lies straight below the panel counts, and nothing near its edge.
+        way = v[top[i]] - v[low]
+        height = (way * n[low]).sum(1)
+        ok = (height > 0) & (np.linalg.norm(way - height[:, None] * n[low], axis=1) < 0.003)
+        out[low[ok]] = v[low[ok]] - n[low[ok]] * (by * core.smoothstep(0.003, 0.009, inside[i[ok]]))[:, None]
+    return out
+
+
+def stacked(m, names) -> np.ndarray:
+    """How much lower each part of an armor lies in the smallest mesh, in metres. A plate that carries other plates lies 4 mm lower, or
+    8 mm when these carry plates too. A layer of clothing lies 3 mm lower. So they stay apart when all of them get coarse."""
+    base = carriers(m, names)
+    carries = lambda k: max([1 + carries(q) for q, b in base.items() if b == k], default=0)  # noqa: E731
+    point, out = point_part(m), np.zeros(len(names))
+    for k in range(len(names)):
+        if m["hard"][k]:
+            out[k] = 0.004 * min(carries(k), 2)
+        elif (m["deep_by"][point == k] > -0.9).any():
+            out[k] = 0.003
+    return out
+
+
+def rims_up(m, level, low, up: float = 0.002) -> np.ndarray:
+    """The sink `low` of the smallest mesh with less of it where the suit or a layer of clothing ends below another part. The plates of
+    this mesh have no walls. If the suit also lay low there, a camera could look between the two and through the garment."""
+    of, f, _ = level
+    e = np.sort(np.concatenate([of[f][:, [0, 1]], of[f][:, [1, 2]], of[f][:, [2, 0]]]), 1)
+    e, count = np.unique(e, axis=0, return_counts=True)
+    below = np.maximum(m["cover"], m["deep_by"])[of] > 0.004
+    return np.where(np.isin(of, e[count == 1]) & below, np.minimum(low, up), low)
+
+
+def over(x, f, p, way, back: float = 0.02, far: float = 0.03):
+    """How far each point `p` lies below the outermost surface in the direction `way`, the triangle there, and the place in it."""
+    import trimesh
+
+    mesh = trimesh.Trimesh(x, f, process=False)
+    q, ray, tri = mesh.ray.intersects_location(p - back * way, way, multiple_hits=True)
+    d = ((q - p[ray]) * way[ray]).sum(1)
+    # A surface that the direction only grazes tells nothing.
+    ok = (d < far) & (np.abs((mesh.face_normals[tri] * way[ray]).sum(1)) > 0.3)
+    q, ray, tri, d = q[ok], ray[ok], tri[ok], d[ok]
+    order = np.argsort(d)
+    room, at, hit = np.full(len(p), -np.inf), np.full(len(p), -1), np.zeros((len(p), 3))
+    room[ray[order]], at[ray[order]], hit[ray[order]] = d[order], tri[order], q[order]
+    return room, at, hit
+
+
+def openings(side: str, v, level):
+    """The skin at the openings of a garment: the points of bare skin, and the numbers of the points below the garment up to 3 cm from
+    them."""
+    import onto_body
+
+    skin = onto_body.skin(side)
+    i = np.unique(skin.f)
+    x, way = skin.v[i], core.normals(skin.v, skin.f)[i]
+    bare = over(v[level[0]], level[1], x, way, far=0.12)[0] < 0
+    # Single points where a ray slips through are no opening.
+    bare = bare[core.B.cKDTree(x).query(x, k=20)[1]].mean(1) > 0.6
+    if not bare.any():
+        return x[:0], i[:0]
+    return x[bare], i[~bare & (core.B.cKDTree(x[bare]).query(x)[0] < 0.03)]
+
+
+def at_openings(x, bare, far: float = 0.015) -> np.ndarray:
+    """Which of the places `x` lie at an opening of the garment. The smallest mesh keeps the edges of the parts there. Without its edge a
+    scarf ends 2 to 3 mm lower, and a ring of skin shows around the neck."""
+    return core.B.cKDTree(bare).query(x)[0] < far if len(bare) else np.zeros(len(x), bool)
+
+
+def rim_points(v, of, f, bare, step: float = 0.011, far: float = 0.02, wide: float = 0.018, deep: float = 0.04) -> np.ndarray:
+    """Points that the smallest mesh keeps at the openings of the garment. Along the edge no place is farther than `step` metres from one.
+    Without them the edge of a scarf becomes a triangle, and skin shows where the edge was. On the surface up to `deep` metres from the bare
+    skin no place is farther than `wide` metres from one. Without them a neck that bends comes through the large triangles of a scarf."""
+    lock = np.zeros(len(of), bool)
+    e = np.sort(np.concatenate([of[f][:, [0, 1]], of[f][:, [1, 2]], of[f][:, [2, 0]]]), 1)
+    e, count = np.unique(e, axis=0, return_counts=True)
+    if not len(bare):
+        return lock
+    near = core.B.cKDTree(bare)
+    some = []
+    for ids, most, apart in ((np.unique(e[count == 1]), far, step), (np.unique(e), deep, wide)):
+        ids = ids[near.query(v[ids])[0] < most]
+        left = core.B.cKDTree(v[some]).query(v[ids])[0] if some else np.full(len(ids), np.inf)
+        while len(ids) and left.max() > apart:
+            k = int(left.argmax())
+            some.append(ids[k])
+            left = np.minimum(left, np.linalg.norm(v[ids] - v[ids[k]], axis=1))
+    return np.isin(of, some)
+
+
+def off_skin(side: str, v, n, weight, bones: list, level, low, p, clear: float = 0.002, most: float = 0.008, back: float = 0.02, far: float = 0.03) -> np.ndarray:
+    """The sink `low` of the smallest mesh, changed so that the skin near the openings of the garment stays below it. A scarf of a few
+    dozen triangles would cut through the neck. The points of such triangles go outward by up to `most` metres.
+
+    `p` are the numbers of the skin points near the openings. The skin farther inside needs no room, because the game does not draw it.
+    In the base pose the skin gets `clear` metres of room. In every fourth frame of the clips it may lie higher by the way that the game
+    moves the skin inward below this mesh."""
+    import clips
+    import motion as mo
+    import onto_body
+    from common import GENDER
+
+    if not len(p):
+        return low
+    of, f, _ = level
+    ids, same = np.unique(of, return_inverse=True)
+    skin, own = onto_body.skin(side), mo.motion(GENDER[side])
+    y, up = skin.v[p], core.normals(skin.v, skin.f)[p]
+    # The pairs of a triangle and a skin point that lie close to each other.
+    mid = v[of[f]].mean(1)
+    size = np.linalg.norm(v[of[f]] - mid[:, None], axis=2).max(1)
+    tri, at = np.nonzero(np.linalg.norm(mid[:, None] - y[None], axis=2) < size[:, None] + 0.04)
+    moves = np.concatenate([np.tile(np.eye(3, 4), (1, len(own.names), 1, 1)), clips.moves(side, 4)])
+    cloth = np.einsum("pb,fbij->fpij", weight[ids], moves[:, [own.at[b] for b in bones]], optimize=True)
+    body = np.einsum("pb,fbij->fpij", own.w[p], moves, optimize=True)
+    ways = core.unit(np.einsum("fpij,pj->fpi", body[..., :3], up))
+    starts = np.einsum("fpij,pj->fpi", body[..., :3], y) + body[..., 3] - back * ways
+    turned = np.einsum("fpij,pj->fpi", cloth[..., :3], n[ids])
+    room_for = np.where(np.arange(len(moves)) == 0, clear, clear - TUCK)
+    out, best, counts, left = low.copy(), low, [], np.arange(len(moves))
+    for _ in range(16):
+        x0, push, bad, still = v[of] - n[of] * out[:, None], np.zeros(len(ids)), 0, []
+        for k in left:
+            x = np.einsum("pij,pj->pi", cloth[k][same][..., :3], x0) + cloth[k][same][..., 3]
+            a, ab, ac = (x[f[tri, j]] - (0 if j == 0 else x[f[tri, 0]]) for j in range(3))
+            w, to = ways[k][at], starts[k][at] - a
+            c, q = np.cross(w, ac), np.cross(to, ab)
+            flat = (ab * c).sum(1)
+            # A triangle that the direction only grazes tells nothing.
+            ok = np.abs(flat) > 0.3 * np.linalg.norm(np.cross(ab, ac), axis=1).clip(1e-12)
+            s, t, d = (np.where(ok, z, 0) / np.where(ok, flat, 1) for z in ((to * c).sum(1), (w * q).sum(1), (ac * q).sum(1)))
+            i = np.nonzero(ok & (s >= 0) & (t >= 0) & (s + t <= 1) & (d >= 0) & (d < back + far))[0]
+            i = i[np.lexsort((-d[i], at[i]))]
+            i = i[np.unique(at[i], return_index=True)[1]]                      # the outermost surface over each skin point
+            need = room_for[k] - (d[i] - back)
+            bad += int((need > clear).sum())
+            i, need = i[need > 2e-4], need[need > 2e-4]
+            if not len(i):
+                continue
+            still.append(k)
+            # Each corner goes along its own direction. It helps as much as this direction leads away from the skin.
+            g = same[f[tri[i]]]
+            help_ = (turned[k][g] * w[i][:, None]).sum(2).clip(0) * np.c_[1 - s[i] - t[i], s[i], t[i]].clip(0, 1)
+            np.maximum.at(push, g.ravel(), (need[:, None] * help_ / np.maximum((help_**2).sum(1, keepdims=True), 0.1)).ravel())
+        counts.append(bad)
+        if bad < min(counts[:-1], default=np.inf):
+            best = out.copy()
+        if not still:
+            break
+        left = np.array(still)
+        out = np.maximum(out - push[same], low - most)
+    say(f"  skin near the openings that comes through the smallest mesh: {counts[0]} of {len(p) * len(moves)} points in {len(moves)} poses before, {min(counts)} after")
+    return best
+
+
+def reach(mesh, q, way, far: float = 0.012):
+    """Whether the first surface above each point `q` in the direction `way` is farther away than `far`, or missing."""
+    hit, ray, _ = mesh.ray.intersects_location(q + way * 1e-5, way, multiple_hits=True)
+    d = np.full(len(q), np.inf)
+    np.minimum.at(d, ray, np.linalg.norm(hit - q[ray], axis=1))
+    return d > far
+
+
+def tuck(m, v, levels, rounds: int = 8, clear: float = 0.002, least: float = 0.0006, most: float = 0.006):
+    """The points `v` with the inner sides back below the outer sides. The simplifier may move each side of a thin cloth by more than
+    its thickness. The inner side then lies above the outer side and shows as a dark patch. `levels` holds the points and the triangles
+    of each light mesh. Points of the edge and parts whose two sides have the same triangles (`budget.Pairs`) stay where they are.
+
+    The sides get `clear` metres between them, because a heavy or strong body bends them against each other.
+
+    Also tells for each light mesh which triangles to keep. An inner triangle that still lies above the outer side, or less than `least`
+    below it, because its corners are on the edge, is left out. Nobody can look through there, since the outer side is behind it."""
+    import trimesh
+
+    below, above = np.zeros(len(v), bool), np.zeros(len(v), bool)
+    below[m["f"][m["face"] == 2].ravel()] = True
+    above[m["f"][m["face"] != 2].ravel()] = True
+    loose = m["pair"] < 0 if "pair" in m else np.ones(len(v), bool)
+    free = below & ~above & loose
+    part, start, out = point_part(m), v, v.copy()
+    share = np.random.default_rng(1).dirichlet((1, 1, 1), 16)
+    share = np.r_[share, np.eye(3) * 0.94 + 0.02]
+    first = last = 0
+    for step in range(rounds):
+        push, wrong = np.zeros_like(out), 0
+        size = np.zeros(len(out))
+        good = [np.ones(len(f), bool) for _, f in levels]
+        for (of, f), keep in zip(levels, good):
+            g = of[f]
+            low = below[g].all(1)
+            for p in np.unique(part[g[low & loose[g].all(1), 0]]):
+                mine = part[g[:, 0]] == p
+                a, b = g[mine & ~low], g[mine & low & loose[g].all(1)]
+                if not len(a):
+                    continue
+                outer = trimesh.Trimesh(out, a, process=False)
+                q = np.einsum("sk,tkx->tsx", share, out[b])
+                near, far, at = trimesh.proximity.closest_point(outer, q.reshape(-1, 3))
+                n = outer.face_normals[at]
+                up = ((q.reshape(-1, 3) - near) * n).sum(1)
+                # Only places over the outer side, and not those next to its edge.
+                need = np.where((np.abs(up) > 0.7 * far) & (far < 0.006) & (up > -clear), up + clear, 0)
+                # Where two sheets cross over each other, the inner side of the upper one has its own outer side above it.
+                high = np.nonzero(need > clear)[0]
+                if len(high):
+                    need[high[~reach(outer, q.reshape(-1, 3)[high], n[high])]] = 0
+                need = need.reshape(len(b), -1)
+                wrong += int((need > clear).sum())
+                keep[np.nonzero(mine & low & loose[g].all(1))[0][(need > clear - least).any(1)]] = False
+                n = n.reshape(len(b), -1, 3)
+                can = free[b]
+                # Each corner that may move takes the push of the samples, by its share in them.
+                give = need[:, :, None] * share[None] * can[:, None] / np.maximum(((share[None] * can[:, None]) ** 2).sum(-1, keepdims=True), 0.05)
+                worst = give.argmax(1)
+                for k in range(3):
+                    row = np.arange(len(b))
+                    amount, way = give[row, worst[:, k], k], n[row, worst[:, k]]
+                    for i in np.argsort(amount):
+                        if amount[i] > size[b[i, k]]:
+                            size[b[i, k]], push[b[i, k]] = amount[i], -way[i] * amount[i]
+        first, last = (wrong if step == 0 else first), wrong
+        if not size.any() or step == rounds - 1:
+            break
+        out += push
+        d = out - start
+        long = np.linalg.norm(d, axis=1)
+        out = np.where((long > most)[:, None], start + d * (most / np.maximum(long, 1e-9))[:, None], out)
+    say(f"  inner sides above their outer sides: {first} places before, {last} after, {[int((~k).sum()) for k in good]} triangles left out")
+    return out, good
+
+
+def point_part(m):
+    point = np.full(len(m["v"]), -1)
+    point[m["f"].ravel()] = np.repeat(m["part"], 3)
+    return point
+
+
+def is_inner(m, of, f):
+    inner = np.zeros(len(m["v"]), bool)
+    inner[m["f"][m["face"] == 2].ravel()] = True
+    return inner[of[f]].all(1)
+
+
+def look(name: str, side: str, path) -> None:
+    from render import Mesh, renderer, sheet
+
+    with np.load(BUILD / name / "parts.npz") as z:
+        m = {k: z[k] for k in z.files}
+    with np.load(BUILD / name / "light.npz") as z:
+        l = {k: z[k] for k in z.files}
+    r = renderer()
+    n = core.normals(m["v"], m["f"])
+    paint = np.array([build.COLOURS.get(k, build.COLOURS["cloth"])[0] for k in m["material"]] + [build.COLOURS["suit"][0]])
+    point = np.full(len(m["v"]), -1)
+    point[m["f"].ravel()] = np.repeat(m["part"], 3)
+    rows = []
+    for i in range(3):
+        of, f = l[f"of{i}"], l[f"f{i}"]
+        c = paint[point[of]]
+        x = m["v"][of] - (n[of] * l["low2"][:, None] if i == 2 else 0)
+        nn = n[of]
+        if i == 2:
+            _, a, b = np.unique(np.round(x, 6), axis=0, return_index=True, return_inverse=True)
+            nn = core.normals(x[a], b.ravel()[f])[b.ravel()]
+        rows.append([r.look([Mesh(x, f, nn, colour=c, rough=0.4)], *q, size=(860, 860)) for q in ((20, 6, (0, 0.85, 0), 1.75), (20, 8, (0, 1.3, 0), 0.8), (200, 8, (0, 1.3, 0), 0.8))])
+    uv, f = l["uv0"], l["f0"]
+    rng = np.random.default_rng(1).uniform(0.25, 1, (l["piece"].max() + 1, 3))
+    c = np.zeros((len(uv), 3))
+    c[f.ravel()] = np.repeat(rng[l["piece"]], 3, axis=0)
+    # A checked cloth on the mesh shows stretched places.
+    x = np.indices((2048, 2048)).sum(0) if False else (np.indices((2048, 2048)) // 32).sum(0) % 2
+    check = np.repeat((0.35 + 0.5 * x)[..., None], 3, 2)
+    of = l["of0"]
+    rows.append([r.look([Mesh(np.c_[uv, 0 * uv[:, 0]], f, colour=c, plain=True)], 0, 0, (0.5, 0.5, 0), 1.0, (1290, 1290), ground=(0, 0, 0)),
+                 r.look([Mesh(m["v"][of], f, n[of], uv=uv, texture=check, rough=0.7)], 20, 6, (0, 0.85, 0), 1.75, (1290, 1290))])
+    sheet(rows, path)
+
+
+if __name__ == "__main__":
+    name = sys.argv[1]
+    make(name)
+    look(name, name[-1], BUILD / name / "light.png")

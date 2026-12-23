@@ -145,9 +145,8 @@ def edge_laplacian(v: np.ndarray, f: np.ndarray) -> sp.csr_matrix:
 
 def open_edges(f: np.ndarray) -> np.ndarray:
     """The edges that only one triangle has."""
-    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1)
-    k, times = np.unique(e[e[:, 0] != e[:, 1]], axis=0, return_counts=True)
-    return k[times == 1]
+    e, times = B.edges_and_times(f)
+    return e[(times == 1) & (e[:, 0] != e[:, 1])]
 
 
 def pieces(f: np.ndarray, n: int) -> np.ndarray:

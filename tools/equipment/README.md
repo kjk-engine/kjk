@@ -1,0 +1,123 @@
+# Remade garments
+
+These programs remake the armors, robes and clothes of KOTOR 1 and 2 for the hero characters. Each garment has one file in `outfits/`.
+The file holds outlines, thicknesses, materials and details. Everything else is made from it by the same programs for all garments.
+Each program explains itself in its first lines. This page tells in which order they are used.
+
+All results go to `tools/mpfb_mannequin/work_mpfb/equipment`, which git ignores. Files of the games and pictures made from them stay there.
+`docs/EQUIPMENT-BUILD.md` describes the files that the game reads.
+
+## Before you start
+
+```bash
+cd tools/equipment
+export PYTHONUTF8=1 PYTHONPATH=.
+PY=../mpfb_mannequin/work_mpfb/equipment/venv/Scripts/python.exe
+Q=C:/Users/O2K/Tools/build-queue/gpuq.exe        # every heavy program goes through this queue
+```
+
+An outfit has a name such as `h_m`. The letter is the design and `m` or `f` is the gender. `python item_list.py` lists all looks of all
+designs, and `python item_list.py open` lists the ones that are not finished.
+
+## A new armor
+
+1. Look at the original. `python originals.py k1 pmbhm pmbh01` unpacks the mesh and the texture. `$Q --gb 3 -- $PY charts.py k1 pmbhm m pmbh01`
+   draws the original on our body and unrolls its trunk, arms, legs and feet into pictures with a measuring grid. Look at the texture
+   itself as well. The painter of the original often drew parts that the mesh does not have.
+   Then run `$PY finish.py h_01 --original`. It takes pictures of the original in Studio, with a head, from all sides and from close up.
+   They decide what the neck, the hands and the feet look like. The mesh on our body is misleading at the neck, because its hidden
+   end stands inside the head of the game. There it looks like a high collar or a white cone.
+2. Write `outfits/<name>.json`. `outfits/h_m.json` is the best example. List the parts from the inside to the outside. Draw an outline
+   for each plate, strap and box on its chart, in the numbers of the grid. `parts.py` describes the fields.
+   The woman's file has `"like": "<name of the man's file>"`. It takes the parts from there, and only the outlines that differ are written again.
+   Clear shapes that are painted on the original become real parts when they stand out by more than 2 mm. Smaller ones
+   become details of a look, such as grooves, slots, bolts and ribs. `maps.py` describes them.
+3. Build it with `$PY rebuild.py <name>`. This one command runs all steps that are not up to date: `build.py` makes the fine form,
+   `bind.py` ties it to the sliders and the bones, `light.py` makes three detail levels and the texture layout, `check.py` tests each
+   level on more than 250 bodies and in every frame of 20 clips, `maps.py` paints, and `to_game.py` writes the files of the game.
+   The logs are in `equipment/stamps/<name>`. `rebuild.py` takes one place in the queue for each garment by itself, so it is started
+   without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
+   A change of the looks in an outfit file only starts the painting and the export.
+   While the form is still changing, `$Q --gb 3 -- $PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the
+   worst in the last full test.
+4. Look at it. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form without the game. `$PY overpaint.py views h_m k1_01`
+   draws the finished garment and the original from the same six places.
+5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
+
+## Clothing, pockets and belts of an armor
+
+`outfits/g_m.json` is the example of an armor with a leather vest, trousers and many small parts. `parts.py` describes all fields.
+
+- A vest, trousers or long cuffs have the kind `layer`. A layer lies on the suit and bends with the body. It is left out below hard
+  plates by the same rule as the suit. A layer that goes over two charts gets its second outline in `also`.
+- Pockets, flaps and pouches have the kind `pad`. A pad is soft and moves with the part that it lies on. `drape` lets a flap hang over
+  the rounded edge of its pocket.
+- A belt over several parts names them in `over` and gets a `taut`. It then goes straight over the gaps between them.
+- The original often has a belt or a pocket as a bump in its mesh. A `zone` with a `fair` smooths the original there, so that the
+  bump is not counted twice.
+- Some originals have straps or bags as loose pieces around the clothes. `"loose": false` at the top of the file leaves these pieces out,
+  so that the cloth below them is smooth. The outfit then makes them as parts.
+- Some originals are torn on one side, or their two halves differ by up to 3 cm. `"mirror": "right"` at the top of the file uses the
+  right half for both sides of the body, and `"mirror": "left"` uses the left half.
+- A detail with `inset` follows the edge of its part, which suits stitches along a seam and a groove along a rim.
+
+## Rules that every garment keeps
+
+- At most 0.1 % of the covered skin shows on any body and in any frame, at all three levels. This limit is never made wider.
+- A plate moves, turns and grows along its own axes. It never bends, and it never grows by more than 25 %.
+- 20,000 to 35,000 triangles at the first level, 6,000 to 10,000 at the second and 1,500 to 2,500 at the third.
+- At most 4 bones for each point and 16 for each mesh.
+- A fault is corrected in the program that causes it, and not for one garment alone. After such a change `rebuild.py` runs for all garments.
+- Clothes are never made by pushing the skin of the body outward.
+
+## When skin shows
+
+At the second and the third level the game moves the skin below a garment 4 and 8 mm inward, because flat triangles would cut through each
+other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/dressing.rs`, and `TUCK` in `check.py` has the same numbers.
+
+`check.py` prints the worst bodies and frames. These are the usual causes and cures.
+
+- Two plates leave each other at a joint, and there is no suit between them. The suit is left out below a plate only where the edge of
+  the plate is far enough away. That distance is `HIDE`, which is 14 mm, plus the way that the suit slides below the plate in the clips.
+  `slides` in `build.py` measures this way, and `SLIDE` limits it to 60 mm.
+- A plate lifts off when the body moves, such as a shoulder plate when the arm goes up, and a camera looks under it. `"open": true` on this
+  plate keeps the suit whole below it.
+- A neck that bends comes through a scarf. A `cloth` with a `snug` lies on the skin. `ride` in `bind.py` gives it the weights with which it
+  stays above the skin in the clips. In the smallest mesh `rim_points` in `light.py` keeps enough points at the openings, and `off_skin`
+  moves them up to 8 mm outward where skin would still come through.
+- A scarf or a collar goes up to the chin. The mesh of the original misleads at the neck, because its upper end stands inside the head.
+  `$PY finish.py g_01 --original` takes pictures of the original with a head. Draw the collar as it is there.
+- The outline of a plate ends in the middle of a joint. Move it to where the original ends, or a few millimetres off the bend.
+- The skin of an armpit or a groin comes through the suit. `out_of_skin` in `build.py` lifts the suit, and `unfold` smooths folds.
+
+## Paint
+
+The materials in `materials.py` paint metal, leather, rubber, cloth and wear without any picture. After that a painter works over
+pictures of the finished mesh. A painter works only on a garment that has passed its tests.
+
+1. `$Q --gb 3 -- $PY overpaint.py views h_m k1_01` draws six square pictures into `build/h_m/paint`. They show the upper and the lower
+   half from the front, from the back and from both sides. The garment looks new in them, because a painter keeps every scratch that is
+   already there. Each picture has a partner with the name `_original`, which shows the original from the same place.
+2. The painter paints over each picture, with the original as a reference, and saves it as `front_top_painted.png` and so on. The painter
+   adds chipped paint, scratches, stains, seams and the grain of the cloth. Outlines, light and frame stay as they are.
+3. `$Q --gb 3 -- $PY overpaint.py back h_m` brings the painted detail onto the garment. The next `rebuild.py h_m` uses it. Where no
+   picture shows the surface, the wear of `materials.py` stays.
+4. Look at the garment in Studio from 1 metre away. Repaint a picture when an edge has moved, or when light was painted.
+
+The paintings survive a change of the body or of an outline. Run only step 3 again after such a change.
+
+## Robes and loose cloth
+
+`cloth_layers.py` builds garments of cloth, `drape.py` lays the cloth in folds, and `guides.py` makes the sheets that move in the game.
+`outfits/i_m.json` is the example.
+
+## A finished look
+
+`$PY finish.py h_01` writes `equipment/finished/h_01/numbers.json` and `sheet.png`, which shows the original and the remade garment from
+four sides and from close up. Somebody who did not work on it judges the look, and `--verdict "words"` writes the judgment down.
+`$PY play.py` puts all finished garments and weapons into one mod for each game.
+
+## Weapons
+
+`rebuild.py` also rebuilds and tests weapons when their names are given, for example `$PY rebuild.py w_lghtsbr_001 short_sword`. The
+scripts that build KOTOR's weapons are not in the repository. They lie in `equipment/weapons`, which git ignores.

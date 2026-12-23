@@ -1,0 +1,416 @@
+"""The canvas on which the materials of an outfit are painted.
+
+    c = Canvas("h_m", level=0, size=2048)
+
+Every dot of the texture knows its place on the body, the direction of the fine surface there, the part it belongs to and
+its place on the chart of that part. Noise is read from the place on the body and not from the picture. It therefore
+crosses the edges of the texture pieces without a seam, it never repeats, and all detail levels get the same marks.
+
+All lengths are in metres and all colours are linear. The pictures have their first row at the top, as in the game.
+"""
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+import build
+import charts
+import fine
+import onto_body
+import outlines
+import parts as pt
+from common import BUILD, core, say
+
+DEV = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def T(a, kind=torch.float32) -> torch.Tensor:
+    return torch.as_tensor(np.asarray(a), dtype=kind, device=DEV)
+
+
+def ramp(x, a: float, b: float):
+    """0 below a, 1 above b, and a soft step between them. `a` may be larger than `b`."""
+    t = ((x - a) / (b - a)).clamp(0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def unit(v):
+    return v / v.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+
+
+_VOLUME = {}
+
+
+def _volume(seed: int):
+    k = seed % 5
+    if k not in _VOLUME:
+        _VOLUME[k] = T(np.random.default_rng(900 + k).random((64, 64, 64), np.float32))
+    return _VOLUME[k]
+
+
+def raw_noise(q, seed: int, turn: bool = True):
+    """Soft noise from 0 to 1 with grains of the size 1. Without `turn` it stays sharp along its first direction."""
+    rng = np.random.default_rng(seed)
+    if turn:
+        q = q @ T(np.linalg.qr(rng.normal(size=(3, 3)))[0])
+    vol, out = _volume(seed), torch.empty(len(q), device=DEV)
+    shift = T(rng.uniform(0, 64, 3))
+    for i in range(0, len(q), 1 << 20):
+        p = q[i : i + (1 << 20)] + shift
+        f = torch.floor(p)
+        t = p - f
+        t = t * t * (3 - 2 * t)
+        a = f.long() & 63
+        b = (a + 1) & 63
+        at = lambda x, y, z: vol[x[:, 0], y[:, 1], z[:, 2]]  # noqa: E731
+        c00, c10 = torch.lerp(at(a, a, a), at(b, a, a), t[:, 0]), torch.lerp(at(a, b, a), at(b, b, a), t[:, 0])
+        c01, c11 = torch.lerp(at(a, a, b), at(b, a, b), t[:, 0]), torch.lerp(at(a, b, b), at(b, b, b), t[:, 0])
+        out[i : i + (1 << 20)] = torch.lerp(torch.lerp(c00, c10, t[:, 1]), torch.lerp(c01, c11, t[:, 1]), t[:, 2])
+    return out
+
+
+def noise(p, size: float, seed: int, octaves: int = 3, gain: float = 1.6):
+    """Noise from 0 to 1 with grains of `size` metres."""
+    out, total, w = 0.0, 0.0, 1.0
+    for o in range(octaves):
+        out = out + w * raw_noise(p / size * 2**o, seed * 17 + o)
+        total += w
+        w *= 0.55
+    return ((out / total - 0.5) * gain + 0.5).clamp(0, 1)
+
+
+def raster(uv, f, size: int):
+    """For each dot of the texture the triangle that covers it (-1 for none), and the shares of its corners."""
+    from render import renderer
+
+    # A camera that looks at the flat texture. Row 0 of the answer is the top of the picture, where v is 1.
+    m = np.eye(4)
+    m[0, 0], m[1, 1], m[2, 2] = 2, 2, 0.1
+    m[0, 3], m[1, 3] = -1, -1
+    ids = renderer().numbers([(np.c_[uv, 0 * uv[:, 0]], f)], [m], size)[0][0][::-1].copy()
+    y, x = np.nonzero(ids >= 0)
+    t = T(ids[y, x], torch.long)
+    p = torch.stack([T((x + 0.5) / size), T(1 - (y + 0.5) / size)], 1)
+    a, b, c = (T(uv[f[:, k]])[t] for k in range(3))
+    d1, d2, q = b - a, c - a, p - a
+    det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+    det = torch.where(det.abs() < 1e-14, torch.full_like(det, 1e-14), det)
+    s = (q[:, 0] * d2[:, 1] - q[:, 1] * d2[:, 0]) / det
+    r = (d1[:, 0] * q[:, 1] - d1[:, 1] * q[:, 0]) / det
+    return ids >= 0, t, torch.stack([1 - s - r, s, r], 1).clamp(0, 1)
+
+
+def curvature(v, f, n):
+    """How sharply the surface bends at each point, in 1/m. Edges that stick out are positive."""
+    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    d = v[e[:, 1]] - v[e[:, 0]]
+    k = ((n[e[:, 1]] - n[e[:, 0]]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9)
+    many = np.bincount(e.ravel(), minlength=len(v))
+    out = (np.bincount(e[:, 0], k, len(v)) + np.bincount(e[:, 1], k, len(v))) / np.maximum(many, 1)
+    for _ in range(2):
+        s = np.bincount(e[:, 0], out[e[:, 1]], len(v)) + np.bincount(e[:, 1], out[e[:, 0]], len(v))
+        out = 0.5 * out + 0.5 * s / np.maximum(many, 1)
+    return out
+
+
+def directions(count: int):
+    i = np.arange(count) + 0.5
+    z, a = 1 - 2 * i / count, np.pi * (1 + 5**0.5) * i
+    r = np.sqrt(1 - z * z)
+    return np.stack([r * np.cos(a), r * np.sin(a), z], 1)
+
+
+def openness(pos, nor, others, count: int = 128, cell: float = 0.0028, bias: float = 0.0035, reach: float = 0.03):
+    """How much light from all sides reaches each point, from 0 to 1. Gives two answers.
+
+    `others` are points that lie densely on everything that can take light. In the second answer only things nearer than
+    `reach` metres take light."""
+    p = pos + nor * 0.0015
+    wide, near, total = (torch.zeros(len(pos), device=DEV) for _ in range(3))
+    for d in directions(count):
+        d = T(d)
+        w = (nor @ d).clamp_min(0)
+        x = unit(torch.linalg.cross(d, T([0.0, 0, 1.0]) if abs(float(d[2])) < 0.9 else T([1.0, 0, 0])))
+        y = torch.linalg.cross(d, x)
+        u, v, h = others @ x, others @ y, others @ d
+        u0, v0 = u.min() - cell, v.min() - cell
+        wide_ = int((u.max() - u0) / cell) + 3
+        high = int((v.max() - v0) / cell) + 3
+        grid = torch.full((wide_ * high,), -1e9, device=DEV)
+        grid.scatter_reduce_(0, ((u - u0) / cell).long() * high + ((v - v0) / cell).long(), h, "amax")
+        a = ((p @ x - u0) / cell).long().clamp(0, wide_ - 1) * high + ((p @ y - v0) / cell).long().clamp(0, high - 1)
+        over = grid[a] - p @ d
+        lit = (over < bias + 0.004 * (1 - w)).float()
+        wide += w * lit
+        near += w * (lit + (1 - lit) * (over / reach).clamp(0, 1) ** 2)
+        total += w
+    return wide / total.clamp_min(1e-6), near / total.clamp_min(1e-6)
+
+
+class Dots:
+    """The dots of the texture of one detail level: where each of them lies on the light mesh, and the axes of the normal map there."""
+
+    def __init__(self, name: str, level: int, size: int) -> None:
+        self.name, self.size = name, size
+        with np.load(BUILD / name / "light.npz") as z:
+            l = {k: z[k] for k in ("names", "material", "v", "n", "point_part", f"k{level}", f"f{level}", f"uv{level}")}
+        at, f, uv = l[f"k{level}"], l[f"f{level}"], l[f"uv{level}"].astype(float)
+        self.names, self.material = [str(x) for x in l["names"]], [str(x) for x in l["material"]]
+        self.seen, self.tri, share = raster(uv, f, size)
+        self.n = len(self.tri)
+        ft = T(f, torch.long)[self.tri]
+        get = lambda a: (T(a)[ft] * share[..., None]).sum(1)  # noqa: E731
+        v = l["v"][at].astype(float)
+        self.pos, self.nor = get(v), unit(get(l["n"][at]))
+        self.part = T(l["point_part"][at], torch.long)[ft[:, 0]]
+        # The axes in which the game reads the normal map.
+        p, q = T(v)[ft], T(uv)[ft]
+        d1, d2, e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
+        det = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0])[:, None]
+        det = torch.where(det.abs() < 1e-12, torch.full_like(det, 1e-12), det)
+        self.pu, self.pv = (d1 * e2[:, 1:] - d2 * e1[:, 1:]) / det, (d2 * e1[:, :1] - d1 * e2[:, :1]) / det
+        self.index = torch.full((size, size), -1, dtype=torch.long, device=DEV)
+        self.index[T(self.seen, torch.bool)] = torch.arange(self.n, device=DEV)
+
+    def image(self, v: torch.Tensor, fill: float = 0.0) -> torch.Tensor:
+        out = torch.full((self.size, self.size, *v.shape[1:]), fill, device=DEV)
+        out[self.index >= 0] = v.float()
+        return out
+
+    def turned(self, want: torch.Tensor) -> torch.Tensor:
+        """Directions in space as a normal map for the game's axes, with green pointing up the picture."""
+        n = self.nor
+        a, b = torch.linalg.cross(self.pv, n), torch.linalg.cross(n, self.pu)
+        sign = torch.sign((a * self.pu).sum(1, keepdim=True))
+        a, b = a * sign, b * sign
+        k = torch.maximum(a.norm(dim=1), b.norm(dim=1)).clamp_min(1e-12)[:, None]
+        a, b = a / k, b / k
+        aa, ab, bb = (a * a).sum(1), (a * b).sum(1), (b * b).sum(1)
+        fa, fb, z = (want * a).sum(1), (want * b).sum(1), (want * n).sum(1)
+        det = (aa * bb - ab * ab).clamp_min(1e-6)
+        return unit(torch.stack([(fa * bb - fb * ab) / det, (fb * aa - fa * ab) / det, z.clamp_min(0.12)], 1))
+
+
+class Canvas(Dots):
+    def __init__(self, name: str, level: int = 0, size: int = 2048) -> None:
+        super().__init__(name, level, size)
+        self.o = pt.load(name)
+        self.side = self.o["side"]
+        with np.load(BUILD / name / "parts.npz") as z:
+            m = {k: z[k] for k in ("v", "f", "part", "point_part", "deep", "source", "face")}
+        # What the fine mesh tells about each dot: the nearest points of the same part that look the same way.
+        n = core.normals(m["v"], m["f"])
+        used = np.unique(m["f"])
+        key = lambda x, y, k: np.c_[x, 0.006 * y, 0.5 * k]  # noqa: E731
+        tree = core.B.cKDTree(key(m["v"][used], n[used], m["point_part"][used]))
+        far, near = tree.query(key(self.pos.cpu().numpy(), self.nor.cpu().numpy(), self.part.cpu().numpy()), k=5, workers=-1)
+        near, w = T(used, torch.long)[T(near, torch.long)], 1 / (T(far) + 3e-4) ** 2
+        w = (w / w.sum(1, keepdim=True))[..., None]
+        read = lambda a: (T(a)[near] * w).sum(1)  # noqa: E731
+        self.fine = unit(read(n))
+        # Between the fine points the place moves on with the dot. Without this step, drawn lines would be jagged.
+        away = self.pos[:, None] - T(m["v"])[near]
+        turn = T(n)[near]
+        away = away - (away * turn).sum(2, keepdim=True) * turn
+        self.source = ((T(m["source"])[near] + away) * w).sum(1)
+        self.deep, self.bend = read(m["deep"][:, None])[:, 0], read(curvature(m["v"], m["f"], n)[:, None])[:, 0]
+        under = np.zeros(len(m["v"]))
+        under[m["f"][m["face"] == 2].ravel()] = 1.0
+        self.face_top = read(under[:, None])[:, 0] < 0.5
+        body = T(onto_body.skin(self.side).v)
+        some = self.pos[:: max(1, self.n // 900000)]
+        self.open, self.near = openness(self.pos, self.fine, torch.cat([some, body]))
+        self._places()
+        self.first_kinds = list(self.kinds), self.kind.clone()
+        self.fresh()
+
+    def fresh(self) -> "Canvas":
+        """Takes all paint away, so that another look can be painted."""
+        z = lambda k=None, x=0.0: torch.full((self.n,) if k is None else (self.n, k), x, device=DEV)  # noqa: E731
+        self.base, self.rough, self.metal, self.height = z(3, 0.5), z(x=0.6), z(), z()
+        self.coat, self.glow, self.hollow, self.shade, self.bump = z(), z(3), z(), z(x=1.0), z()
+        self.family = z(x=1.0)            # what the game draws over each dot (materials.family)
+        self.kinds, self.kind = list(self.first_kinds[0]), self.first_kinds[1].clone()
+        return self
+
+    def add_kind(self, name: str) -> int:
+        if name not in self.kinds:
+            self.kinds.append(name)
+        return self.kinds.index(name)
+
+    def _places(self) -> None:
+        """The place of each dot on the chart of its part, and the material of each dot."""
+        o, side = self.o, self.side
+        s = build.plain(o, self.name)
+        self.charts = charts.every(s, side)
+        self.parts = {p.name: (k, p) for k, p in enumerate(pt.make(o, self.charts))}
+        self.xy = torch.zeros(self.n, 2, device=DEV)
+        src, part = self.source.cpu().numpy().astype(float), self.part.cpu().numpy()
+        near = core.B.cKDTree(s.v).query(src, workers=-1)[1]
+        limb = charts.parts_of(s, side)[near]
+        self.limb = T(limb, torch.long)
+        self.at = {}
+        for k, name in enumerate(charts.LIMBS):
+            for sign in (1,) if name == "trunk" else (1, -1):
+                i = np.nonzero((part < 0) & (limb == k + (len(charts.LIMBS) if sign < 0 else 0)))[0]
+                ch = self.charts[name, sign]
+                self.xy[T(i, torch.long)] = T(ch.metres(*ch.place(src[i])))
+        for name, (k, p) in self.parts.items():
+            i = np.nonzero(part == k)[0]
+            if len(i):
+                ch = pt.chart_of(p, self.charts)
+                self.xy[T(i, torch.long)] = T(p.metres(ch, *ch.place(src[i])))
+        # Zones are drawn on the suit. Their borders are as sharp as the texture.
+        kinds = sorted(set(self.material) | {"suit"})
+        self.kinds = kinds
+        self.kind = T([kinds.index(x) for x in self.material] + [kinds.index("suit")], torch.long)[self.part]
+        self.zones = {}
+        suit = np.nonzero(part < 0)[0]
+        for name, (k, p) in self.parts.items():
+            if p.p["thick"] > 0:
+                continue
+            ch = pt.chart_of(p, self.charts)
+            i = suit[ch.on[near[suit]]]
+            u, t = ch.place(src[i])
+            d = p.inside(ch, u, t)
+            i, d = i[d > -0.02], d[d > -0.02]
+            i, d = T(i, torch.long), T(d)
+            self.zones[name] = i, d
+            hit = i[d > 0]
+            self.kind[hit] = kinds.index(p.p["material"])
+            self.xy[hit] = T(p.metres(ch, u, t))[T(p.inside(ch, u, t)) > 0]
+
+    # -- choosing dots ----------------------------------------------------------------------------------------------------
+
+    def of(self, *names) -> torch.Tensor:
+        """The dots of some materials or parts. A part named without _l or _r means both sides."""
+        out = torch.zeros(self.n, dtype=torch.bool, device=DEV)
+        for q in names:
+            if q in self.kinds:
+                out |= self.kind == self.kinds.index(q)
+            for k, name in enumerate(self.names):
+                if name == q or name in (q + "_l", q + "_r"):
+                    out |= self.part == k
+        return torch.nonzero(out)[:, 0]
+
+    def place(self, name: str, i: torch.Tensor, on: str | None = None):
+        """The places of dots on the chart of a part, in metres, and the function that turns chart places into metres."""
+        if on:
+            sign = -1 if name.endswith("_r") else 1
+            ch = self.charts[on, sign]
+            return T(ch.metres(*ch.place(self.source[i].cpu().numpy().astype(float)))), lambda q: ch.metres(q[:, 0], q[:, 1])
+        k, p = self.parts[name]
+        ch = pt.chart_of(p, self.charts)
+        return self.xy[i], lambda q: ch.metres(q[:, 0], q[:, 1])
+
+    # -- pictures ------------------------------------------------------------------------------------------------------------
+
+    def blur(self, v: torch.Tensor, metres: float) -> torch.Tensor:
+        """Softens a value inside each piece of the texture."""
+        dots = metres * self.per_metre()
+        r = max(1, int(np.ceil(2.5 * dots)))
+        k = torch.exp(-0.5 * (torch.arange(-r, r + 1, device=DEV) / max(dots, 1e-3)) ** 2)
+        k = k / k.sum()
+
+        def soft(a):
+            a = torch.nn.functional.conv2d(a[None, None], k[None, None, None, :], padding=(0, r))
+            return torch.nn.functional.conv2d(a, k[None, None, :, None], padding=(r, 0))[0, 0]
+
+        return (soft(self.image(v)) / soft((self.index >= 0).float()).clamp_min(1e-4))[self.index >= 0]
+
+    def per_metre(self) -> float:
+        """How many dots of the texture a metre has."""
+        if not hasattr(self, "_per"):
+            area = torch.linalg.cross(self.pu, self.pv).norm(dim=1)
+            self._per = float(1 / (area.median().sqrt() / self.size))
+        return self._per
+
+    def slope(self, h: torch.Tensor) -> torch.Tensor:
+        """The gradient of a height along the surface, for each dot. Steps to another piece of the texture are left out."""
+        idx = self.index
+        out = torch.zeros(self.n, 3, device=DEV)
+        du = dv = None
+        for axis in (1, 0):
+            a, b = torch.roll(idx, -1, axis)[idx >= 0], torch.roll(idx, 1, axis)[idx >= 0]
+            fa = (a >= 0) & (self.part[a.clamp_min(0)] == self.part) & ((self.pos[a.clamp_min(0)] - self.pos).norm(dim=1) < 0.006)
+            fb = (b >= 0) & (self.part[b.clamp_min(0)] == self.part) & ((self.pos[b.clamp_min(0)] - self.pos).norm(dim=1) < 0.006)
+            d = (h[a.clamp_min(0)] - h) * fa + (h - h[b.clamp_min(0)]) * fb
+            d = d / (fa.float() + fb.float()).clamp_min(1) * self.size
+            if axis == 1:
+                du = d
+            else:
+                dv = -d            # rows run down and v runs up
+        n = self.nor
+        r1, r2 = torch.linalg.cross(self.pv, n), torch.linalg.cross(n, self.pu)
+        det = (self.pu * r1).sum(1)
+        det = torch.where(det.abs() < 1e-12, torch.full_like(det, 1e-12), det)
+        out = (du[:, None] * r1 + dv[:, None] * r2) / det[:, None]
+        return out
+
+    def settle(self) -> None:
+        """Works out edges and hollows from the relief that has been cut so far."""
+        wide, soft = self.blur(self.height, 0.004), self.blur(self.height, 0.0012)
+        self.hollow = ((wide - self.height) / 0.0009).clamp(0, 1.5)
+        self.bump = ((soft - wide) / 0.0005).clamp(0, 1.0)
+        self.shade = 1 - 0.5 * self.hollow.clamp(0, 1)
+
+    def edge(self, soft: float = 0.0012, low: float = 60.0, high: float = 260.0) -> torch.Tensor:
+        """How much a dot lies on an edge that sticks out, from 0 to 1."""
+        return torch.maximum(ramp(self.blur(self.bend.clamp(-50, 500), soft), low, high), 0.8 * self.bump)
+
+    def wanted(self, strength: float = 1.0) -> torch.Tensor:
+        """The direction of the finished surface at each dot, with its relief."""
+        g = self.slope(self.height) * strength
+        size = g.norm(dim=1, keepdim=True)
+        g = g * (1.6 / size.clamp_min(1.6))
+        return unit(self.fine - g)
+
+    def normals(self, strength: float = 1.0) -> torch.Tensor:
+        return self.turned(self.wanted(strength))
+
+    # -- painting ------------------------------------------------------------------------------------------------------------------
+
+    def noise(self, i, size: float, seed: int, octaves: int = 3, gain: float = 1.6):
+        return noise(self.pos[i], size, seed, octaves, gain)
+
+    def streaks(self, i, wide: float, long: float, angle: float, seed: int):
+        """Noise that is drawn out into lines on the chart. `angle` is in degrees from the direction around the limb."""
+        a = np.radians(angle)
+        x, y = self.xy[i, 0], self.xy[i, 1]
+        q = torch.stack([(-np.sin(a) * x + np.cos(a) * y) / wide, (np.cos(a) * x + np.sin(a) * y) / long, self.part[i] * 7.3], 1)
+        return raw_noise(q, seed, turn=False)
+
+    def fill(self, i, base, rough: float, metal: float = 0.0, coat: float = 0.0) -> None:
+        self.base[i], self.rough[i], self.metal[i], self.coat[i] = T(base), rough, metal, coat
+
+    def mix(self, i, mask, base=None, rough=None, metal=None, coat=None) -> None:
+        """Lays another surface over this one where the mask is 1."""
+        m = mask.clamp(0, 1)
+        for a, v in ((self.rough, rough), (self.metal, metal), (self.coat, coat)):
+            if v is not None:
+                a[i] = a[i] * (1 - m) + v * m
+        if base is not None:
+            v = base if torch.is_tensor(base) else T(base)
+            self.base[i] = self.base[i] * (1 - m[:, None]) + v * m[:, None]
+
+    def tint(self, i, factor) -> None:
+        self.base[i] *= factor[:, None] if torch.is_tensor(factor) and factor.ndim == 1 else factor
+
+    def roughen(self, i, amount) -> None:
+        self.rough[i] = (self.rough[i] + amount).clamp(0.05, 1)
+
+
+def spread(img: np.ndarray, seen: np.ndarray) -> np.ndarray:
+    """Fills the empty space between the pieces with the nearest colour, so that smaller sizes do not pull in black."""
+    import cv2
+
+    _, near = cv2.distanceTransformWithLabels((~seen).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    y, x = np.nonzero(seen)
+    order = np.zeros(near.max() + 1, np.int64)
+    order[near[y, x]] = np.arange(len(y))
+    i = order[near]
+    return img[y[i], x[i]]
+
+
+def distance(xy: torch.Tensor, line: np.ndarray, closed: bool) -> torch.Tensor:
+    return T(outlines.distance(xy.cpu().numpy(), line, closed))

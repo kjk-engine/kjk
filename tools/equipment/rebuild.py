@@ -1,0 +1,396 @@
+"""Builds every garment and weapon again whose files are older than what they are made from.
+
+    python rebuild.py                    everything that is not up to date
+    python rebuild.py h_m i_f            only these garments
+    python rebuild.py w_lghtsbr_001      only this weapon
+    python rebuild.py --show             only tells what would run
+    python rebuild.py --all              runs every step again
+    python rebuild.py --body <work folder> [--mod <character mod>]
+                                         takes over a new body first, and then builds everything that it changes
+
+Use it after a change of the body, of a tool or of an outfit file. All steps of one garment take one place in the job queue of the
+computer. While a step runs, the list of all files that it reads is written down with their contents as numbers.
+A step runs again when one of these files has changed, and all later steps of the same garment follow by themselves, because
+they read what it wrote. A change of a comment does not count. A change of the looks in an outfit file only starts the painting and
+the export. A change in the man's file starts the woman's garment only when her garment takes over what has changed.
+
+The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
+WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
+
+The command ends with an error when a step fails or when a garment or a weapon does not pass its tests.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import gc
+import hashlib
+import json
+import msvcrt
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+# One thread for numpy, set before it is loaded. Several jobs share the processor, and the binding step then takes 65 s instead of 76 s.
+for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+    os.environ.setdefault(name, "1")
+
+import outfit_file
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+WORK = REPO / "tools/mpfb_mannequin/work_mpfb"
+EQ = WORK / "equipment"
+BUILD = Path(os.environ.get("EQUIPMENT_BUILD", EQ / "build"))          # another folder for trials, as in common.py
+STAMPS = BUILD.parent / "stamps"
+PAINT = "paint", "maps", "game"         # the steps that depend on the looks of an outfit file; the others only read its form
+QUEUE = Path("C:/Users/O2K/Tools/build-queue/gpuq.exe")
+MOD = BUILD.parent / "mod_remade"
+(MOD / "override").mkdir(parents=True, exist_ok=True)          # a new trial folder has no mod yet
+WEAPONS = EQ / "weapons"
+LEVELS = 0, 1, 2
+# What all garments are made from. These caches hold numbers that were worked out from the body, so they go when it changes.
+BODY = ("h4_body/mod2/mpfb_morphs/*.mpfbm", "h4_body/mod2_tmp/*/*/*_mhr.glb", "hero/body_ring_*.npz")
+CACHES = ("fitting/cache", "build/glove_*.npz")
+# What belongs to a body in the work folder of the body tools. `--body` copies these files.
+NEW_BODY = ("mhr_body_killtest/v2/*.npz", "h4_body/*.npz", "h4_body/mod2/**/*", "h4_body/mod2_tmp/**/*", "hero/*.npz", "hero/build/p_bastilah/packed/*", "hero/build/p_carthh/packed/*")
+
+
+def weapons() -> dict[str, tuple[str, str]]:
+    """The scripts that make and check each design of a weapon."""
+    found = {}
+    for folder, scripts in (("designs", ("make.py", "check_weapon.py")), ("designs/guns", ("make_gun.py", "check_gun.py"))):
+        for p in sorted((WEAPONS / folder).glob("*.py")):
+            if not p.stem.startswith("_") and (folder != "designs" or p.stem.startswith("w_")):
+                found[p.stem] = scripts
+    return found
+
+
+def steps(name: str) -> list[tuple[str, list, int]]:
+    """The steps of a garment or a weapon in their order: a name, the command, and the video memory in GB."""
+    if name in weapons():
+        make, check = weapons()[name]
+        return [("make", [str(WEAPONS / make), name, *(["--maps"] if make == "make.py" else [])], 0), ("check", [str(WEAPONS / check), name], 0)]
+    out = [("build", ["build.py", name], 3), ("bind", ["bind.py", name], 3), ("light", ["light.py", name], 3)]
+    moving = any("guide" in x for x in outfit_file.form(name).get("layers", {}).values())
+    if moving:
+        out.append(("guides", ["guides.py", name], 0))
+    out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))
+    if any((BUILD / name / "paint").glob("*_painted.png")):
+        out.append(("paint", ["overpaint.py", "back", name], 3))
+    out += [("maps", ["maps.py", name], 3), ("game", ["to_game.py", str(MOD), name], 0)]
+    return out + ([("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else [])
+
+
+def garments() -> list[str]:
+    return sorted(p.stem for p in (HERE / "outfits").glob("*_[mf].json"))
+
+
+# ------------------------------------------------ which files a step reads
+
+_known: dict = {}
+
+
+def known() -> dict:
+    """The numbers of files that were read before, so that a large file is not read again."""
+    if not _known:
+        path = STAMPS / "known.json"
+        try:
+            _known.update({(k, *v[:2]): v[2] for k, v in json.loads(path.read_text(encoding="utf-8")).items()} if path.is_file() else {})
+        except (OSError, ValueError):
+            pass
+        _known["", 0, 0] = ""
+    return _known
+
+
+def remember() -> None:
+    new = STAMPS / f"known.{os.getpid()}.new"
+    new.write_text(json.dumps({k: [t, n, x] for (k, t, n), x in _known.items() if k}), encoding="utf-8")
+    try:
+        new.replace(STAMPS / "known.json")
+    except OSError:             # another garment writes it at this moment
+        new.unlink(missing_ok=True)
+
+
+def number(path: str) -> str:
+    """The contents of a file as a short number. A Python file counts without its comments and its texts for people.
+
+    `outfit:h_m` stands for everything in this outfit file, and `form:h_m` for everything but its looks."""
+    kind, _, name = path.partition(":")
+    if kind in ("outfit", "form"):
+        return hashlib.blake2b(json.dumps((outfit_file.form if kind == "form" else outfit_file.load)(name), sort_keys=True).encode(), digest_size=10).hexdigest()
+    p, _known = Path(path), known()
+    try:
+        s = p.stat()
+    except OSError:
+        return "gone"
+    key = path, s.st_mtime_ns, s.st_size
+    if key not in _known:
+        data = p.read_bytes()
+        if p.suffix == ".py":
+            try:
+                tree = ast.parse(data)
+                for n in ast.walk(tree):
+                    b = getattr(n, "body", None)
+                    if isinstance(b, list) and b and isinstance(b[0], ast.Expr) and isinstance(b[0].value, ast.Constant) and isinstance(b[0].value.value, str):
+                        n.body = b[1:] or [ast.Pass()]
+                data = ast.dump(tree).encode()
+            except SyntaxError:
+                pass
+        _known[key] = hashlib.blake2b(data, digest_size=10).hexdigest()
+    return _known[key]
+
+
+class Watch:
+    """Knows which files this program reads and writes."""
+
+    def __init__(self) -> None:
+        self.start, self.read, self.wrote, self.before = time.time(), set(), set(), set()
+        sys.addaudithook(self.note)
+
+    def note(self, event, args) -> None:
+        if event == "subprocess.Popen" and args[0]:
+            self.read.add(str(args[0]))
+        elif event == "open" and isinstance(args[0], (str, os.PathLike)):
+            mode = args[1] or ""
+            (self.wrote if any(c in mode for c in "wax+") or args[2] & (os.O_WRONLY | os.O_RDWR) else self.read).add(os.fspath(args[0]))
+
+    def run(self, argv: list[str], stamp: Path) -> None:
+        """Runs one program in this process, and writes down which of our files it read."""
+        self.read, self.wrote = set(), set()
+        script = HERE / argv[0]
+        sys.argv = [str(script), *argv[1:]]
+        # The first entry of the search path may belong to another folder by now, because our modules put the fitting tools there.
+        if str(script.parent) not in sys.path:
+            sys.path.insert(0, str(script.parent))
+        try:
+            runpy.run_path(str(script), run_name="__main__")
+        except SystemExit as e:
+            if e.code:
+                raise
+        read, wrote = set(self.read), set(self.wrote)            # looking at a file below adds to the sets
+        self.write(stamp, read, wrote)
+        # A module or a body that an earlier step has loaded is not read again. So the later steps count what the earlier steps have read.
+        # The files of the garment itself are different, because each step reads them anew.
+        own = os.path.normcase(str(BUILD / stamp.parent.name)) + os.sep
+        self.before |= {p for p in read if not os.path.normcase(os.path.abspath(p)).startswith(own)}
+
+    def write(self, stamp: Path, read: set, wrote: set) -> None:
+        roots = tuple(os.path.normcase(str(p)) + os.sep for p in {REPO.resolve(), WORK.resolve(), EQ.resolve()})
+        # The outfit files are counted by their contents below, and this program changes no result.
+        skip = tuple(os.path.normcase(str(p)) + os.sep for p in (EQ / "venv", EQ / "tmp", STAMPS, EQ / "lib", HERE / "outfits")) + (os.path.normcase(str(HERE / "rebuild.py")),)
+        tidy = lambda x: str(x).replace(".new.", ".").removesuffix(".new")  # noqa: E731
+        made = {os.path.normcase(os.path.abspath(tidy(p))) for p in wrote}
+        files = {}
+        for p in read | self.before:
+            p = os.path.abspath(p)
+            if p.endswith(".pyc"):
+                p = os.path.join(os.path.dirname(os.path.dirname(p)), os.path.basename(p).split(".")[0] + ".py")
+            low = os.path.normcase(p)
+            if low.startswith(roots) and not low.startswith(skip) and low not in made and ".new" not in os.path.basename(p) and os.path.isfile(p):
+                # A program that somebody changed after it was loaded did not run in its new form.
+                files[p] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
+        if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
+            p = f"{'outfit' if stamp.stem in PAINT else 'form'}:{stamp.parent.name}"
+            files[p] = number(p)
+        remember()
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        new = stamp.with_suffix(".new")
+        new.write_text(json.dumps({"files": files}, indent=0, sort_keys=True), encoding="utf-8")
+        new.replace(stamp)
+
+
+def changed(stamp: Path, maybe: list) -> str:
+    """Why a step has to run again, or nothing. `maybe` are files that the step reads when they are there."""
+    if not stamp.is_file():
+        return "it never ran"
+    files = json.loads(stamp.read_text(encoding="utf-8"))["files"]
+    for p in maybe:
+        if p.is_file() and os.path.normcase(p) not in map(os.path.normcase, files):
+            return f"{p.name} is new"
+    for p, n in files.items():
+        if number(p) != n:
+            return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.startswith(("outfit:", "form:")) else f"{Path(p).name} changed"
+    return ""
+
+
+# ------------------------------------------------ the work
+
+
+def swap(new: Path, old: Path) -> bool:
+    """Puts a copy of `new` in the place of `old` when their contents differ. `old` may be a link that others use, so it is never written over."""
+    if old.is_file() and old.stat().st_size == new.stat().st_size and number(str(old)) == number(str(new)):
+        return False
+    old.parent.mkdir(parents=True, exist_ok=True)
+    part = old.with_name(old.name + ".new")
+    shutil.copyfile(new, part)
+    os.replace(part, old)
+    return True
+
+
+def take_body(source: Path, mod: Path | None) -> None:
+    """Copies a new body from the work folder of the body tools, and its finished files from the mod of the characters."""
+    if source.resolve() == WORK.resolve() or not (source / "h4_body/mod2").is_dir():
+        raise SystemExit(f"{source} is not the work folder of another checkout with a body")
+    files = sorted({p for q in NEW_BODY for p in source.glob(q) if p.is_file()})
+    print(f"{sum(swap(p, WORK / p.relative_to(source)) for p in files)} of {len(files)} files of the body are new", flush=True)
+    if mod:
+        mine = [p for p in MOD.rglob("*") if p.is_file() and p.name != "equipment.json" and (mod / p.relative_to(MOD)).is_file()]
+        print(f"{sum(swap(mod / p.relative_to(MOD), p) for p in mine)} of {len(mine)} files of the characters are new", flush=True)
+
+
+def fresh_body(show: bool) -> None:
+    """Throws the caches away when the body is a new one."""
+    files = sorted(p for q in BODY for p in WORK.glob(q))
+    now = {str(p.relative_to(WORK)): number(str(p)) for p in files}
+    path = STAMPS / "body.json"
+    was = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if was == now:
+        return
+    print("The body is a new one." if was else "The body was not known yet.", flush=True)
+    if show:
+        return
+    if was:
+        for q in CACHES:
+            for p in EQ.glob(q):
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(now, indent=1), encoding="utf-8")
+
+
+_print, _watch = threading.Lock(), None
+
+
+def tell(text: str) -> None:
+    with _print:
+        print(text, flush=True)
+
+
+def queued(name: str, show: bool, always: bool) -> int:
+    """Takes one place in the job queue for all steps of a garment."""
+    todo = steps(name)
+    if show or "GPUQ_HELD" in os.environ or not (always or any(due(name, step) for step, _, _ in todo)):
+        return bool(one(name, show, always))
+    return subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else [])],
+                          env=os.environ | {"PYTHONUTF8": "1"}).returncode
+
+
+def due(name: str, step: str) -> str:
+    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", [BUILD / name / "detail.npz"] if step == "maps" else [])
+
+
+def alone(name: str):
+    """Waits until no other run works on this garment. The lock ends with this program."""
+    path = STAMPS / name / "lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f, told = open(path, "a+"), False
+    while True:
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return f
+        except OSError:
+            if not told:
+                tell(f"{name}: another run works on it, so this one waits")
+            told = True
+            time.sleep(2)
+
+
+def one(name: str, show: bool, always: bool) -> str:
+    """All steps of one garment. Gives the reason when it fails."""
+    held = None if show else alone(name)  # noqa: F841
+    why = run_steps(name, show, always)
+    if why:
+        tell(f"{name}: NOT FINISHED. {why}")
+    return why
+
+
+def run_here(argv: list, stamp: Path, log) -> int:
+    """Runs a step in this process, so that the libraries and the graphics card are only opened once for a garment."""
+    global _watch
+    _watch = _watch or Watch()
+    try:
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            _watch.run(argv, stamp)
+        return 0
+    except BaseException as e:  # noqa: BLE001
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        traceback.print_exc(file=log)
+        return 1
+    finally:
+        gc.collect()
+        if "torch" in sys.modules and sys.modules["torch"].cuda.is_initialized():
+            sys.modules["torch"].cuda.empty_cache()
+
+
+def run_steps(name: str, show: bool, always: bool) -> str:
+    for step, argv, _ in steps(name):
+        stamp = STAMPS / name / f"{step.replace(' ', '_')}.json"
+        why = "all steps were asked for" if always else due(name, step)
+        if not why:
+            continue
+        if show:
+            tell(f"{name}: {step} has to run, because {why}. The later steps may follow.")
+            return ""
+        t = time.time()
+        log = stamp.with_suffix(".log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        # The last step writes a table that all garments share.
+        with alone("game") if step == "game" else open(os.devnull), open(log, "w", encoding="utf-8") as f:
+            if name in weapons():       # they have their own folder and modules
+                code = subprocess.run([sys.executable, str(HERE / "rebuild.py"), "--step", str(stamp), *argv], cwd=(HERE / argv[0]).parent, stdout=f, stderr=subprocess.STDOUT,
+                                      env=os.environ | {"PYTHONUTF8": "1"}).returncode
+            else:
+                code = run_here(argv, stamp, f)
+        if code:
+            stamp.unlink(missing_ok=True)
+            tell(f"{name}: {step} FAILED. The end of {log}:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-6:]))
+            return f"{step} failed"
+        tell(f"{name}: {step} took {time.time() - t:.0f} s, because {why}")
+    if show or name in weapons():        # the check of a weapon is a step that fails when a limit is broken
+        return ""
+    check = json.loads((BUILD / name / "check.json").read_text(encoding="utf-8"))
+    bad = [f"{k}: {check[k]['over']} of {check[k]['of']} over the limit" for k in (f"{a} {b}" for b in LEVELS for a in ("bodies", "clips")) if k not in check or check[k]["over"]]
+    if any(step == "cloth" for step, _, _ in steps(name)):
+        cloth = json.loads((BUILD / name / "cloth_check.json").read_text(encoding="utf-8"))
+        bad += [f"cloth: {len(cloth['wrong'])} numbers over the limit"] if cloth["wrong"] else []
+    return "; ".join(bad)
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--step":
+        Watch().run(sys.argv[3:], Path(sys.argv[2]))
+        return 0
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("names", nargs="*")
+    p.add_argument("--show", action="store_true")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--body", type=Path)
+    p.add_argument("--mod", type=Path)
+    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.inside:
+        return bool(one(a.names[0], False, a.all))
+    names = a.names or [*garments(), *weapons()]
+    if a.body and not a.show:
+        take_body(a.body, a.mod)
+    fresh_body(a.show)
+    with ThreadPoolExecutor(a.jobs) as pool:
+        wrong = [n for n, bad in zip(names, pool.map(lambda n: queued(n, a.show, a.all), names)) if bad]
+    if not a.show:
+        print(f"{len(names) - len(wrong)} of {len(names)} garments and weapons are up to date and pass their tests")
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
