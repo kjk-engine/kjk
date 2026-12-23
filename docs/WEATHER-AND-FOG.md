@@ -287,9 +287,9 @@ These environment variables are not settings. `docs/RUN.md` lists them with the 
 
 ## Sand blown off high edges
 
-The `[blown_sand]` table lets the wind tear thin veils of sand off high edges, such as the corners of roofs and towers. The game finds the edges from the shape of the area while it loads. An edge counts when a flat top lies before it, the ground lies well below it, and nothing keeps the wind from it. Corners and the highest edges come first. No sand comes off a material that has a `[built.wind]` table, because that is cloth.
+The `[blown_sand]` table lets the wind tear thin veils of sand off high edges, such as the corners of roofs and towers. The game finds the edges from the shape of the area while it loads. An edge counts when a flat top lies before it, the ground lies well below it, and nothing keeps the wind from it. Corners and the highest edges come first. An edge in the shade of everything around it is left out. No sand comes off a material that has a `[built.wind]` table, because that is cloth.
 
-A place blows when one of the wind's gusts crosses it, and only in some of the gusts. The sand takes its light from the area's suns, and a place in the shade is dark. It is drawn under Enhanced lighting only. An area needs a wind for it. Without the table nothing is worked out or drawn.
+A place blows when one of the wind's gusts crosses it, and only when it is its turn. The sand takes its light from the area's suns, and a place in the shade is dark. It is drawn under Enhanced lighting only. An area needs a wind for it. Without the table nothing is worked out or drawn.
 
 | Key | Default | What it sets |
 |---|---|---|
@@ -298,7 +298,8 @@ A place blows when one of the wind's gusts crosses it, and only in some of the g
 | `places` | 16 | The most places that the game finds by itself, up to 64. |
 | `apart_m` | 14 | The least distance between two places, in metres. |
 | `least_height_m` | 5 | How far below an edge the next surface lies at least, in metres. |
-| `share` | 0.4 | How often a place blows when a gust crosses it, from 0 to 1. |
+| `edge_m` | 4 | How long the stretch of an edge that sand comes off may get, in metres. It ends sooner where the edge ends. 0 keeps the short stretch that the game finds first. |
+| `share` | 0.17 | Which part of the places blows in one gust, from 0.02 to 0.5. The places take turns, and none blows in two gusts in a row. |
 | `reach_m` | 6 | How far the sand flies, in metres. |
 
 `[[blown_sand.place]]` adds a place by hand. `from` and `to` are the two ends of its edge, and `strength` (1) is its own density. `[[blown_sand.keep_free]]` keeps a part of the area free of the places that the game finds. It has a middle, `at`, and a `radius` (5) in metres.

@@ -38,6 +38,8 @@ pub struct Wanted {
     pub apart_m: f32,
     pub least_height_m: f32,
     pub reach_m: f32,
+    /// How long an edge gets where it goes on past what was found, in metres.
+    pub edge_m: f32,
     /// Places set by hand, as their two ends and their strength.
     pub added: Vec<(Vec3, Vec3, f32)>,
     /// Where no place is, as a middle and a radius.
@@ -157,6 +159,17 @@ impl Tops {
         })
     }
 
+    /// The next place of the edge that passes `at`, one cell along `way`.
+    fn next_of_edge(&self, at: Vec3, way: Vec2, flow: Vec2) -> Option<Vec3> {
+        let beside = at.truncate() + way * CELL_M;
+        [2.0_f32, 1.0, 0.0, -1.0, -2.0].iter().find_map(|cells| {
+            let p = beside + flow * (*cells * CELL_M);
+            let z = self.at(p);
+            let edge = (z - at.z).abs() < 0.35 && self.at(p + flow) < z - 1.5;
+            edge.then(|| p.extend(z))
+        })
+    }
+
     /// How good a lip the cell at `p` is for a wind that blows toward
     /// `flow`, or `None` when it is none.
     fn lip(&self, p: Vec2, flow: Vec2, wanted: &Wanted) -> Option<f32> {
@@ -231,6 +244,21 @@ pub fn find(
         })
         .collect();
     lips.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // How much of each sun reaches the sand on its way from an edge.
+    let lit = |from: Vec3, to: Vec3| {
+        suns.map(|sun| {
+            sun.map_or(Vec3::ZERO, |sun| {
+                Vec3::from_array([0.2, 0.5, 1.0].map(|share: f32| {
+                    let seen = [0.1, 0.3, 0.5, 0.7, 0.9].iter().filter(|across| {
+                        let at =
+                            from.lerp(to, **across) + (flow * share * wanted.reach_m).extend(0.15);
+                        tops.lit(at, sun)
+                    });
+                    seen.count() as f32 / 5.0
+                }))
+            })
+        })
+    };
     let mut ends: Vec<(Vec3, Vec3, f32)> = wanted.added.clone();
     let free = |p: Vec3, ends: &[(Vec3, Vec3, f32)]| {
         ends.iter()
@@ -277,25 +305,36 @@ pub fn find(
                 .map_or(mean.z, |q| q.z);
             p.extend(z)
         };
-        ends.push((end(from), end(to), 1.0));
+        let (mut from, mut to) = (end(from), end(to));
+        // The edge goes on to both sides, as far as it is one edge.
+        let (mut back, mut on) = (true, true);
+        while (back || on) && from.distance(to) < wanted.edge_m {
+            if back {
+                match tops.next_of_edge(from, -way, flow) {
+                    Some(next) => from = next,
+                    None => back = false,
+                }
+            }
+            if on {
+                match tops.next_of_edge(to, way, flow) {
+                    Some(next) => to = next,
+                    None => on = false,
+                }
+            }
+        }
+        // Nobody would see sand that flies in the shade all the way.
+        let light: Vec3 = lit(from, to).into_iter().sum();
+        if suns.iter().any(Option::is_some) && light.max_element() < 0.35 {
+            continue;
+        }
+        ends.push((from, to, 1.0));
     }
     ends.into_iter()
         .map(|(from, to, strength)| Place {
             from,
             to,
             strength,
-            lit: suns.map(|sun| {
-                sun.map_or(Vec3::ZERO, |sun| {
-                    Vec3::from_array([0.2, 0.5, 1.0].map(|share: f32| {
-                        let seen = [0.1, 0.3, 0.5, 0.7, 0.9].iter().filter(|across| {
-                            let at = from.lerp(to, **across)
-                                + (flow * share * wanted.reach_m).extend(0.15);
-                            tops.lit(at, sun)
-                        });
-                        seen.count() as f32 / 5.0
-                    }))
-                })
-            }),
+            lit: lit(from, to),
         })
         .collect()
 }

@@ -76,17 +76,19 @@ impl AreaWind {
     }
 }
 
+/// A random number from 0 to 1 for `n`, the same as in `gusts.wesl`.
+pub fn hash(n: i32) -> f32 {
+    let mut x = n
+        .cast_unsigned()
+        .wrapping_mul(747_796_405)
+        .wrapping_add(2_891_336_453);
+    x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+    x = (x >> 22) ^ x;
+    (x >> 8) as f32 / 16_777_216.0
+}
+
 /// Smooth noise from 0 to 1, the same as in `gusts.wesl`.
 pub fn noise(x: f32) -> f32 {
-    let hash = |n: i32| {
-        let mut x = n
-            .cast_unsigned()
-            .wrapping_mul(747_796_405)
-            .wrapping_add(2_891_336_453);
-        x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
-        x = (x >> 22) ^ x;
-        (x >> 8) as f32 / 16_777_216.0
-    };
     let cell = x.floor();
     let u = x - cell;
     let (a, b) = (hash(cell as i32), hash(cell as i32 + 1));

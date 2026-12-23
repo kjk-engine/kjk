@@ -26,7 +26,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use kjk_game::area_builds::AreaBuilder;
-use kjk_game::area_wind::AreaWind;
+use kjk_game::area_wind::{AreaWind, GUST_SPEED};
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::look_file::{number, vec3};
 use kjk_game::rolloff::{LightingMode, linear_main_active};
@@ -58,11 +58,13 @@ pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrat
 
 /// The quads of a place. As `DUST` in `blown_sand.wesl`, the first of them
 /// are soft dust and the others single grains.
-const QUADS: u32 = 8000;
+const QUADS: u32 = 14000;
 /// A place's strength is worked out at this many moments, this far apart in
 /// seconds, back from now. Together they are longer than any grain flies.
 const MOMENTS: usize = 8;
 const MOMENT_S: f32 = 0.5;
+/// Only makes the order of the turns another one.
+const TURN_SALT: i32 = 0;
 
 /// The kind of the warm-up's stand-in, which compiles the pipeline before
 /// the first gust.
@@ -103,8 +105,8 @@ struct AreaSand {
     /// Linear.
     colour: Vec3,
     strength: f32,
-    /// How often a place blows when a gust crosses it, from 0 to 1.
-    share: f32,
+    /// The places take turns in this many groups, an even number.
+    groups: usize,
     reach_m: f32,
 }
 
@@ -126,6 +128,7 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
     };
     let reach_m = set("reach_m", 6.0, 1.0, 20.0);
     let wanted = Wanted {
+        edge_m: set("edge_m", 4.0, 0.0, 12.0),
         count: set("places", 16.0, 0.0, 64.0) as usize,
         apart_m: set("apart_m", 14.0, 2.0, 200.0),
         least_height_m: set("least_height_m", 5.0, 1.0, 100.0),
@@ -178,7 +181,7 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
         wind,
         colour: colour.max(Vec3::ZERO).powf(kjk_game::stored_fill::GAMMA),
         strength: set("strength", 1.0, 0.0, 4.0),
-        share: set("share", 0.4, 0.0, 1.0),
+        groups: 2 * (0.5 / set("share", 0.17, 0.02, 0.5)).round() as usize,
         reach_m,
     }))
 }
@@ -303,7 +306,7 @@ fn spawn(
         let material = materials.add(SandMaterial {
             params: SandParams {
                 from: from.extend(sand.reach_m),
-                to: to.extend(n as f32),
+                to: to.extend((own_number(place.from.midpoint(place.to)) * 997.0).floor()),
                 wind: wind.extend(0.0),
                 colour: sand.colour.extend(sand.strength * place.strength),
                 lit1: place.lit[0].extend(0.0),
@@ -312,7 +315,7 @@ fn spawn(
             },
         });
         // The scene's root turns game space into Bevy's.
-        let away = (sand.wind.wind.normalize() * sand.reach_m * 1.3).extend(0.0);
+        let away = (sand.wind.wind.normalize() * sand.reach_m * 1.8).extend(0.0);
         let ends = [place.from, place.to, place.from + away, place.to + away];
         let low = ends.into_iter().fold(Vec3::MAX, Vec3::min) - 2.0;
         let high = ends.into_iter().fold(Vec3::MIN, Vec3::max) + 2.0;
@@ -335,17 +338,39 @@ fn spawn(
     }
 }
 
-/// How strongly the place `n` with its middle at `at` (game space) blows at
+/// Which group of places takes part in the wind's turn `turn`, of `groups`.
+/// Even and odd turns have groups of their own, so no place blows in two
+/// turns in a row.
+fn group_of_turn(turn: i32, groups: usize) -> usize {
+    let half = groups / 2;
+    let one = (kjk_game::area_wind::hash(turn.wrapping_add(TURN_SALT)) * half as f32) as usize;
+    2 * one.min(half - 1) + turn.rem_euclid(2) as usize
+}
+
+/// A place's own random number from 0 to 1, from where it stands. So it
+/// keeps its turns and its look when other places come or go.
+fn own_number(at: Vec3) -> f32 {
+    let cell = (at.truncate() / 8.0).round().as_ivec2();
+    let mixed = cell.x.wrapping_mul(73_856_093) ^ cell.y.wrapping_mul(19_349_663);
+    kjk_game::area_wind::hash(mixed)
+}
+
+/// How strongly the place with its middle at `at` (game space) blows at
 /// `seconds`, from 0 to 1.
-fn strength(sand: &AreaSand, n: usize, at: Vec3, seconds: f32) -> f32 {
+fn strength(sand: &AreaSand, at: Vec3, seconds: f32) -> f32 {
     let gust = sand.wind.gust(at.truncate(), seconds);
-    // Which gusts it takes part in. The number changes about as slowly as
-    // the gusts come.
-    let slow = seconds * kjk_game::area_wind::GUST_SPEED / sand.wind.gust_length_m;
-    let turn = kjk_game::area_wind::noise(slow * 0.55 + n as f32 * 37.7 + 500.0);
-    let limit = 0.85 - 0.7 * sand.share;
-    let takes_part = ((turn - limit) / 0.12).clamp(0.0, 1.0);
-    ((gust - 0.15) / 0.85).max(0.0) * takes_part
+    // A turn is about as long as a gust and the calm after it. It crosses
+    // the area with the wind, as the gust does.
+    let along = at.truncate().dot(sand.wind.wind.normalize_or_zero());
+    let turns = (seconds * GUST_SPEED - along) / (2.0 * sand.wind.gust_length_m) + 0.25;
+    let turn = turns.floor();
+    let group = (own_number(at) * sand.groups as f32) as usize;
+    if group != group_of_turn(turn as i32, sand.groups) {
+        return 0.0;
+    }
+    let into = turns - turn;
+    let edge = (into.min(1.0 - into) / 0.08).clamp(0.0, 1.0);
+    ((gust - 0.15) / 0.85).max(0.0) * edge
 }
 
 /// Hands the clock, the gusts and the suns now to each place, and hides the
@@ -389,7 +414,7 @@ fn blow(
             if on {
                 return 1.0;
             }
-            strength(sand, *n, at, seconds - moment as f32 * MOMENT_S)
+            strength(sand, at, seconds - moment as f32 * MOMENT_S)
         });
         let shows = !off && blew.iter().any(|blew| *blew > 0.0);
         visibility.set_if_neq(if shows {

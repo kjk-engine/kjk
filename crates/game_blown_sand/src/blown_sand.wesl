@@ -38,7 +38,7 @@ struct Sand {
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sand: Sand;
 
 // The first quads are dust, the others grains. As `QUADS` in `lib.rs`.
-const DUST: u32 = 1100u;
+const DUST: u32 = 1400u;
 // Seconds between two of `blew`.
 const MOMENT_S: f32 = 0.5;
 // How fast the sand flies once the wind has it, in metres a second.
@@ -46,18 +46,21 @@ const SPEED: f32 = 6.0;
 // The seconds the wind needs to take it up.
 const TAKE_UP_S: f32 = 0.22;
 // The opacity of the thickest dust quad and of a grain.
-const DUST_OPACITY: f32 = 0.075;
+const DUST_OPACITY: f32 = 0.026;
 // How much more of the light behind it the dust takes away than it gives
 // back. Without it, thin dust in front of a blue sky looks pink.
 const SWALLOWS: f32 = 2.0;
-const GRAIN_OPACITY: f32 = 0.9;
+const GRAIN_OPACITY: f32 = 0.85;
 // A grain's width in metres, and the least it is drawn at in pixels.
 const GRAIN_M: f32 = 0.006;
-const LEAST_PX: f32 = 1.2;
+const LEAST_PX: f32 = 1.1;
+// The size of a pixel at the sand, in metres, up to which all grains are drawn.
+const FULL_PIXEL_M: f32 = 0.028;
 // How long a grain's streak stays on the screen, in seconds.
 const STREAK_S: f32 = 0.010;
-// The share of the suns' light that comes out to every side.
-const PASSED_ON: f32 = 0.30;
+// The share of the ground's brightness that the sand has when no sun is
+// behind it.
+const LEAST_LIGHT: f32 = 0.88;
 const PI: f32 = 3.14159265;
 // From the first distance to the second a place fades out.
 const FADE_M: vec2<f32> = vec2<f32>(130.0, 200.0);
@@ -143,7 +146,7 @@ fn place(f: Flight, age: f32) -> vec3<f32> {
     let sway = broad * (0.14 + 0.30 * s) + fine * (0.10 + 0.30 * s);
     // It skips up off the edge, and its weight takes it down behind it.
     let skip = 0.05 + 0.24 * (1.0 - exp(-1.8 * s)) * (1.0 - f.sinks);
-    let fall = mix(0.06, 1.1, f.sinks * f.sinks) * age * age;
+    let fall = mix(0.10, 0.75, f.sinks) * age * age + 0.12 * age;
     at += vec3<f32>(0.0, skip - fall + sway.x * 0.75, 0.0) + side * sway.y;
     at += (f.stray - 0.5) * (0.08 + 0.08 * s);
     return at;
@@ -168,25 +171,27 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let own = random4(id * 92821u + salt);
     // Most grains fall out near the edge. The dust goes farther.
     let reach = sand.from_reach.w * select(mix(0.35, 1.15, own.y), mix(0.15, 1.6, pow(own.y, 1.3)), grain);
-    let life = reach / SPEED + TAKE_UP_S;
+    // Each veil along the edge flies its own distance.
+    let wide = length(sand.to_seed.xyz - sand.from_reach.xyz);
+    let strand = noise(vec3<f32>(own.w * wide * 1.6 + sand.to_seed.w * 5.0, sand.to_seed.w, 7.0));
+    let life = reach * mix(0.7, 1.9, smoothstep(0.2, 0.8, strand)) / SPEED + TAKE_UP_S;
     let turn = sand.wind_clock.w / life + own.x;
     let round = floor(turn);
     let age = (turn - round) * life;
     let r = random4(pcg(id + salt) ^ pcg(u32(i32(round)) * 40503u));
     let r2 = random4(pcg(id * 31u + salt) ^ pcg(u32(i32(round)) * 9973u));
 
-    let wide = length(sand.to_seed.xyz - sand.from_reach.xyz);
     var f: Flight;
-    f.along = r.x * wide;
+    f.along = own.w * wide;
     f.born = sand.wind_clock.w - age;
     f.sinks = select(0.5 * r.z, r.z * r.z, grain);
     f.stray = r2.xyz;
     // The shreds. Little sand leaves the two ends of the edge.
-    let q = vec3<f32>(f.along * 1.3 + sand.to_seed.w * 11.0, f.born * 2.3, 3.0);
+    let q = vec3<f32>(f.along * 2.4 + sand.to_seed.w * 11.0, f.born * 1.5, 3.0);
     let shred = 0.62 * noise(q) + 0.38 * noise(q * 2.9 + 17.0);
     let blew = blew_at(age);
-    let ends = smoothstep(0.0, 0.35, min(r.x, 1.0 - r.x) + 0.12 * shred);
-    let gives = smoothstep(0.70 - 0.28 * blew, 0.94 - 0.28 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
+    let ends = smoothstep(0.0, 0.35, min(own.w, 1.0 - own.w) + 0.25 * shred);
+    let gives = 0.9 * smoothstep(0.66 - 0.26 * blew, 0.96 - 0.26 * blew, shred) * ends * smoothstep(0.0, 0.35, blew);
     if r.y >= gives {
         return out;
     }
@@ -194,7 +199,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     // Dust fades on its way. A grain stays as solid as it is, and the veil
     // thins because the grains fall out one after another. Half-clear grains
     // would mix with a blue sky to pink.
-    let left = select(pow(1.0 - share, 1.8), 1.0 - smoothstep(0.75, 1.0, share), grain);
+    let left = select(pow(1.0 - share, 1.8), 1.0 - 0.9 * smoothstep(0.25, 1.0, share), grain);
     var opacity = sand.colour.w * smoothstep(0.0, 0.05, share) * left;
     // All of the sand is still together at the edge, and would glow there.
     opacity *= mix(0.35, 1.0, smoothstep(0.1, 1.8, flown(age)));
@@ -204,6 +209,11 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let eye = to_eye / far;
     opacity *= 1.0 - smoothstep(FADE_M.x, FADE_M.y, far);
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
+    // A grain is never drawn smaller than about a pixel. So from afar fewer
+    // of them are drawn, or they would pile up into white smoke.
+    if grain && own.z > pow(min(FULL_PIXEL_M / pixel, 1.0), 1.4) {
+        return out;
+    }
     let step = place(f, age + 0.03) - at;
     let speed = length(step) / 0.03;
     var along = step - eye * dot(step, eye);
@@ -217,7 +227,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
         half_wide = 0.5 * max(width, LEAST_PX * pixel);
         half_long = max(0.5 * speed * STREAK_S * seen, half_wide);
         // A grain drawn larger than it is hides less.
-        opacity *= GRAIN_OPACITY * max(min(0.5 * width / half_wide, 1.0), 0.95) * mix(0.45, 0.9, r.w);
+        opacity *= GRAIN_OPACITY * max(min(0.5 * width / half_wide, 1.0), 0.95) * mix(0.7, 1.0, r.w);
     } else {
         half_wide = mix(0.06, 0.17, r2.w) * (1.0 + 2.2 * share);
         half_long = half_wide * mix(1.0, mix(1.5, 2.6, r.w), seen);
@@ -231,9 +241,11 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let cos2 = dot(-eye, sand.way2.xyz);
     let sun1 = sand.sun1.rgb * sun_share(sand.lit1.xyz, share);
     let sun2 = sand.sun2.rgb * sun_share(sand.lit2.xyz, share);
-    let light = PI * (sun1 * phase(cos1, 0.55) + sun2 * phase(cos2, 0.55))
-        + PASSED_ON * (sun1 + sun2) + 0.6 * sand.soft.rgb;
-    out.light = vec4<f32>(sand.colour.rgb * light * mix(0.75, 1.1, r2.x), opacity);
+    // At most as bright as the same sand on open, sunlit ground.
+    let ground = sun1 * max(sand.way1.y, 0.0) + sun2 * max(sand.way2.y, 0.0) + sand.soft.rgb;
+    let onward = saturate(max(phase(cos1, 0.55), phase(cos2, 0.55)) / phase(0.9, 0.55));
+    let light = ground * mix(LEAST_LIGHT, 1.0, onward);
+    out.light = vec4<f32>(sand.colour.rgb * light * mix(0.85, 1.0, r2.x), opacity);
     out.at = vec4<f32>(corner.xy, select(0.0, 1.0, grain), dot(at - view.world_position, -view.world_from_view[2].xyz));
     // The grit in the dust is a few centimetres coarse, and never finer than
     // about two pixels.
