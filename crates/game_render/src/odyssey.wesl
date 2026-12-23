@@ -70,8 +70,8 @@ import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{COAT_SSR, coat};
 @if(HAS_PAINT_COAT) import kjk::odyssey_skin::{
-    MICRO_SCALE, skin_apply_micro, skin_blood, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
-    SKIN_FILM_F0, rough_edge_mirror, skin_film, skin_film_n, skin_dry, skin_fine_open, skin_grazing_sheen, skin_lamp, skin_macro_n, skin_mask, skin_micro_place, skin_micro_twice,
+    MICRO_SCALE, skin_apply_micro, skin_blood, skin_calm, skin_wrinkle_slope, skin_wrinkled, skin_wrinkles_high, skin_curv, skin_diffuse_n, skin_diffuse_weight, skin_geom_n,
+    SKIN_FILM_F0, rough_edge_mirror, skin_film, skin_film_n, skin_dry, skin_fine_open, skin_from_teeth, skin_grazing_sheen, skin_lamp, skin_macro_n, skin_mask, skin_micro_place, skin_micro_twice,
     skin_mirror_open, skin_oil, skin_open, skin_params, skin_reached, skin_shaded, skin_shadow_from, skin_stored, skin_thin,
     skin_warm_probe_fill
 };
@@ -2450,6 +2450,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // The screen's depth holds the outermost strands alone. Light gets past
     // them, so a contact shadow takes no more than half of it.
     contact_vis = mix(0.5, 1.0, contact_vis);
+}
+@if(HAS_PAINT_COAT) {
+    colour = skin_calm(colour + base.rgb * skin_from_teeth(base.rgb, pbr.cavity));
 }
     var debug_diff_lin = decode_22(colour) * diffuse_scale;
     var debug_spec_lin = vec3<f32>(0.0);

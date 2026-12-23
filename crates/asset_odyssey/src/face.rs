@@ -50,8 +50,23 @@ pub struct FaceFile {
     pub visemes: Vec<f32>,
     /// The controls that close the left and the right eye.
     pub blink: [Option<usize>; 2],
+    /// How the lids of the left and the right eye meet in a smile.
+    pub meet: [Option<Meet>; 2],
     /// How this head's lower lip reaches its upper teeth.
     pub tuck: Tuck,
+}
+
+/// How the lids of one eye meet while other parts of the face push the lower
+/// lid up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Meet {
+    /// The control that holds the upper lid back where the lower lid already
+    /// stands. The engine sets its strength itself.
+    pub control: usize,
+    /// The controls that bring the lids closer. The first number is how much
+    /// of the way they bring them at full strength, and the second one is how
+    /// strong `control` is then on a closed eye.
+    pub by: Vec<(usize, f32, f32)>,
 }
 
 /// How the lower lip of a head reaches the upper teeth for an F or V. The

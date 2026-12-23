@@ -15,7 +15,9 @@ pub enum Look {
 /// The line of sight lies this far (degrees) on the nose's side of the
 /// middle of the pupil. So the pupils of a person who looks at you point
 /// slightly outwards, and eyes that aim them straight at you look crossed.
-const OUTWARDS_DEG: f32 = 2.0;
+/// With this angle the pupils lie between the corners of the eyes as they do
+/// on average in films of 44 people who speak to the camera.
+const OUTWARDS_DEG: f32 = 5.0;
 /// The eyes follow a point up to the first angle (degrees) off the head's
 /// front, and give it up at the second.
 const GIVES_UP_DEG: (f32, f32) = (38.0, 58.0);

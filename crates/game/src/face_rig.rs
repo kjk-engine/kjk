@@ -70,7 +70,8 @@ const LEAST_PX: f32 = 13.0;
 /// The controls that bring the lids closer to each other while they move
 /// other parts of the face. The number times the size of the control's
 /// movement, as a share of the movement that closes the eye, is how much of
-/// the way it brings them. Measured on 11 heads.
+/// the way it brings them. Measured on 11 heads. A face file with `meet` has
+/// numbers of its own.
 const NARROWS: [(&str, f32); 3] = [
     ("lip_corner_puller", 0.145),
     ("cheek_raiser", 0.56),
@@ -200,9 +201,13 @@ struct Eye {
     /// The controls that open it wide and squint it. They let go as it
     /// closes, so the lids still meet.
     against: [Option<usize>; 2],
-    /// The controls of `NARROWS` and how much of the way each brings the lids.
-    /// The eye closes the rest of the way, so the lids meet and do not cross.
-    narrows: Vec<(usize, f32)>,
+    /// The controls that bring the lids closer, how much of the way each
+    /// brings them, and how strong `meet` is with each. The eye closes the
+    /// rest of the way, so the lids meet and do not cross.
+    narrows: Vec<(usize, f32, f32)>,
+    /// The control that holds the upper lid back where the lower lid already
+    /// stands.
+    meet: Option<usize>,
     /// The lid's driver.
     lid: Option<usize>,
     /// How much each number of the lid's driver closes the eye, 1 being as
@@ -357,13 +362,18 @@ impl FaceRig {
                     reach: [left, right, LOOK_UP_DEG, LOOK_DOWN_DEG],
                     close: file.blink[side],
                     against: [control("upper_lid_raiser"), control("lid_tightener")],
-                    narrows: (NARROWS.iter())
-                        .filter_map(|(name, share)| {
-                            let (at, close) = control(name).zip(file.blink[side])?;
-                            let [by, whole] = [at, close].map(|at| size(file.control_column(at)));
-                            (whole > 0.0).then_some((at, share * by / whole))
-                        })
-                        .collect(),
+                    narrows: match &file.meet[side] {
+                        Some(meet) => meet.by.clone(),
+                        None => (NARROWS.iter())
+                            .filter_map(|(name, share)| {
+                                let (at, close) = control(name).zip(file.blink[side])?;
+                                let [by, whole] =
+                                    [at, close].map(|at| size(file.control_column(at)));
+                                (whole > 0.0).then_some((at, share * by / whole, 0.0))
+                            })
+                            .collect(),
+                    },
+                    meet: file.meet[side].as_ref().map(|meet| meet.control),
                     lid,
                     lid_closes: lid
                         .zip(file.blink[side])
@@ -945,11 +955,17 @@ impl FaceRig {
             *closed = shut;
             if let Some(close) = eye.close {
                 // What the clip and a smile already closed is not closed again.
-                let narrowed: f32 = (eye.narrows.iter())
-                    .map(|(at, share)| self.weights[*at].clamp(0.0, 1.0) * share)
-                    .sum();
+                let (mut narrowed, mut held) = (0.0f32, 0.0f32);
+                for &(at, share, strength) in &eye.narrows {
+                    let weight = self.weights[at].clamp(0.0, 1.0);
+                    narrowed += weight * share;
+                    held += weight * strength;
+                }
                 let more = over(self.weights[close].clamp(0.0, 1.0), blink) * (1.0 - shut);
                 self.weights[close] = more * (1.0 - narrowed.min(1.0));
+                if let Some(meet) = eye.meet {
+                    self.weights[meet] = more * held.min(1.0);
+                }
                 *closed = shut + more;
             }
             for against in eye.against.into_iter().flatten() {

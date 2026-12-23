@@ -1,9 +1,9 @@
 //! Reads a head's face file (`models/<head>.kjkface`, docs/FACE.md).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use asset_odyssey::face::{FaceFile, LIP_SHAPES, PARTS, Tuck};
+use asset_odyssey::face::{FaceFile, LIP_SHAPES, Meet, PARTS, Tuck};
 use bevy::log::warn;
 use vfs::resolver::Resolver;
 
@@ -123,6 +123,8 @@ struct Raw {
     #[serde(default)]
     blink: Option<RawBlink>,
     #[serde(default)]
+    meet: Option<RawMeet>,
+    #[serde(default)]
     tuck: Option<RawTuck>,
 }
 
@@ -137,6 +139,13 @@ struct RawTuck {
 struct RawBlink {
     left: Option<String>,
     right: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawMeet {
+    left: String,
+    right: String,
+    by: BTreeMap<String, (f32, f32)>,
 }
 
 /// The numbers of `rows` column after column, `rows` having to be `height`
@@ -243,6 +252,27 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             *place = Some(at.ok_or(format!("`blink` names {name}, which is not in `controls`"))?);
         }
     }
+    let mut meet = [None, None];
+    if let Some(raw) = raw.meet {
+        let find = |name: &str| {
+            let name = control_name(name);
+            let at = controls.iter().position(|control| *control == name);
+            at.ok_or(format!("`meet` names {name}, which is not in `controls`"))
+        };
+        for (place, (name, side)) in meet.iter_mut().zip([(raw.left, "_l"), (raw.right, "_r")]) {
+            let mut by = Vec::new();
+            for (name, &(way, strength)) in raw.by.iter().filter(|(name, _)| name.ends_with(side)) {
+                if !(0.0..=1.0).contains(&way) || !(0.0..=1.0).contains(&strength) {
+                    return Err(format!("`meet` needs numbers from 0 to 1 for {name}"));
+                }
+                by.push((find(name)?, way, strength));
+            }
+            *place = Some(Meet {
+                control: find(&name)?,
+                by,
+            });
+        }
+    }
     // A look control that the file leaves out moves the eyeball alone.
     for look in LOOKS {
         if !controls.iter().any(|name| name == look) {
@@ -271,6 +301,7 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         control,
         visemes: visemes.into_iter().flatten().collect(),
         blink,
+        meet,
         tuck,
     })
 }
@@ -295,8 +326,9 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Arc<FaceFile>> {
     }
     let file = match parse(&bytes) {
         Ok(file) => {
-            for name in &file.controls {
-                if !CONTROLS.contains(&name.as_str()) {
+            for (at, name) in file.controls.iter().enumerate() {
+                let own = (file.meet.iter().flatten()).any(|meet| meet.control == at);
+                if !own && !CONTROLS.contains(&name.as_str()) {
                     warn!("{model}.kjkface: control {name} is not one of the OpenXR names");
                 }
             }

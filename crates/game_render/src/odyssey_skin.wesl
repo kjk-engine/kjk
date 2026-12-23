@@ -52,6 +52,12 @@ const SKIN_FILM_F0: f32 = 0.055;
 // Human epidermis / sebum dielectric base reflectance (IOR ~ 1.40).
 const SKIN_F0: vec3<f32> = vec3<f32>(0.028);
 
+// Some light turns back in the outermost dead cells and never takes the colour
+// of the skin. In polarised photographs of a face it is nearly half of all the
+// light that keeps the lamp's colour. It spreads wider than a mirror image, so
+// only a part of it counts here.
+const SKIN_SHALLOW: f32 = 1.4;
+
 struct SkinMicroOut {
     normal: vec3<f32>,
     roughness: f32,
@@ -361,7 +367,9 @@ fn skin_dual_lobe_spec(
     // The skin then hides that light, as it does inside a nostril or a mouth.
     let over_horizon = clamp(1.0 + 4.0 * dot(skin_geom_n, l), 0.0, 1.0);
     let open = skin_open * over_horizon * over_horizon;
-    let primary = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, primary_rough);
+    // Moist skin, such as the lips, is smoother and has less loose surface.
+    let shallow = mix(1.0, SKIN_SHALLOW, smoothstep(0.36, 0.44, primary_rough));
+    let primary = skin_ggx_lobe(ndotv, ndotl, ndoth, omv5, primary_rough) * shallow;
     if oil_mix <= 0.001 {
         return primary * open;
     }
@@ -380,6 +388,26 @@ fn skin_dry() -> f32 {
 // on it is pi times as strong.
 fn skin_lamp(strength: vec3<f32>) -> vec3<f32> {
     return PI * decode_22(strength);
+}
+
+// The light that the teeth and the lower lip throw on the underside of the upper
+// lip, as a stored value. Without it a black band lies above the teeth in a smile.
+// Lips are told from other skin by their colour, which has little green.
+const FROM_TEETH: f32 = 0.30;
+
+fn skin_from_teeth(own: vec3<f32>, open: f32) -> f32 {
+    let lip = skin_dry() * (1.0 - smoothstep(0.64, 0.73, own.g / max(own.r, 1e-3)));
+    return FROM_TEETH * lip * open * smoothstep(0.25, 0.95, -skin_geom_n.y);
+}
+
+// The colour `lit` that the skin gives back, as a stored value. The tone curve of
+// the picture makes dark colours stronger, so shaded skin would turn orange. In
+// photographs, a face has about as strong a colour in the shade as in the light.
+fn skin_calm(lit: vec3<f32>) -> vec3<f32> {
+    let grey = dot(lit, LUMA);
+    let calm = mix(lit, vec3<f32>(grey), 0.20 * (1.0 - smoothstep(0.22, 0.62, grey)) * skin_dry());
+    // The tone curve also turns bright skin yellow, because it holds back red before green.
+    return calm * mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.982, 1.0), smoothstep(0.35, 0.75, grey) * skin_dry());
 }
 
 // The lamps' mirror images in the skin's film of water, over the light `under`
