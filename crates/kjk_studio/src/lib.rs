@@ -61,6 +61,7 @@ use asset_odyssey::module::ModuleIr;
 use clap::Parser;
 use fmt_odyssey::ResType;
 use game_render::runtime;
+use kjk_game::installs::Install;
 use kjk_game::viewer::ResolverSource;
 use studio_core::Project;
 use vfs::Game;
@@ -674,6 +675,7 @@ fn run_character(cli: &Cli) -> ExitCode {
         rooms: Vec::new(),
         ja_skies: Vec::new(),
         light_data: light_data(),
+        left_out: None,
         bakes: Vec::new(),
         program,
         tools,
@@ -1133,21 +1135,26 @@ pub(crate) fn open_project_install(
     discovery: &vfs::Discovery,
     game: Game,
     project: &Project,
-) -> Result<(Arc<kjk_game::installs::Install>, PathBuf), String> {
-    let profile_path = test_play::write_work_profile(project)?;
-    let loaded = kjk_game::profile::LoadedProfile::from_file(&profile_path)
-        .map_err(|err| format!("profile {}: {err}", profile_path.display()))?;
+) -> Result<Arc<Install>, String> {
+    open_profile(discovery, game, &test_play::write_work_profile(project)?)
+}
+
+fn open_profile(
+    discovery: &vfs::Discovery,
+    game: Game,
+    profile: &Path,
+) -> Result<Arc<Install>, String> {
+    let loaded = kjk_game::profile::LoadedProfile::from_file(profile)?;
     let cache =
         store::Store::open().ok_or_else(|| "cannot open kjk store: set KJK_HOME".to_string())?;
-    let install = kjk_game::installs::open_with_profile_in_store_with_ja(
+    kjk_game::installs::open_with_profile_in_store_with_ja(
         discovery,
         game,
         &loaded,
         None,
         &cache,
         discovery.get(Game::JediAcademy),
-    )?;
-    Ok((install, profile_path))
+    )
 }
 
 /// Builds an install-free synthetic proving-ground `EditSetup` when opening
@@ -1233,6 +1240,7 @@ fn setup_proving_ground(
         rooms: Vec::new(),
         ja_skies: Vec::new(),
         light_data: light_data(),
+        left_out: None,
         bakes: Vec::new(),
         program,
         tools,
@@ -1328,7 +1336,16 @@ fn gather(
     mut project: Project,
 ) -> Result<state::EditSetup, String> {
     // Open the install through the project's profile (no globals, section 5.6).
-    let (install, _) = open_project_install(discovery, game, &project)?;
+    // A script or a record with a mistake must not keep the project closed, so
+    // Studio then opens the game without the project's files.
+    let (install, left_out) = match open_project_install(discovery, game, &project) {
+        Ok(install) => (install, None),
+        Err(why) => {
+            let lower = test_play::write_lower_profile(&project)?;
+            let without = open_profile(discovery, game, &lower).map_err(|_| why.clone())?;
+            (without, Some(why))
+        }
+    };
 
     // Populate read-only lower-mod entries from layers below the project
     // (finding 50, decision D19) by reading merged LevelData from lower layers
@@ -1437,6 +1454,7 @@ fn gather(
         rooms,
         ja_skies,
         light_data,
+        left_out,
         bakes,
         program,
         tools,
@@ -1453,38 +1471,8 @@ fn load_lower_mod_layers(discovery: &vfs::Discovery, game: Game, project: &mut P
         project.lower_kinds.clear();
         return;
     }
-    let var = |name: &str| std::env::var(name).ok();
-    let Ok(profile_path) = test_play::write_work_profile(project) else {
-        return;
-    };
-    let Ok(mut profile) = std::fs::read_to_string(&profile_path).and_then(|t| {
-        vfs::profile::Profile::from_toml(&t).map_err(|e| std::io::Error::other(e.to_string()))
-    }) else {
-        return;
-    };
-    // Remove the project's own layer at the top so we only see lower mods.
-    profile
-        .layers
-        .retain(|layer| layer.path.as_deref() != Some(project.folder.as_path()));
-    let Some(studio_dir) = studio_core::studio_folder(var) else {
-        return;
-    };
-    let lower_path = studio_dir
-        .join("profiles")
-        .join(format!("{}-lower.toml", project.id));
-    if studio_core::launch::write_temp_profile(&lower_path, &profile).is_err() {
-        return;
-    }
-    if let Ok(loaded) = kjk_game::profile::LoadedProfile::from_file(&lower_path)
-        && let Some(cache) = store::Store::open()
-        && let Ok(inst) = kjk_game::installs::open_with_profile_in_store_with_ja(
-            discovery,
-            game,
-            &loaded,
-            None,
-            &cache,
-            discovery.get(Game::JediAcademy),
-        )
+    if let Ok(lower) = test_play::write_lower_profile(project)
+        && let Ok(inst) = open_profile(discovery, game, &lower)
     {
         let ld = inst.level_data();
         project.lower_area = ld.area(&project.module).cloned();

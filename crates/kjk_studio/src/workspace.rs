@@ -207,7 +207,7 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
         "Problems".to_string()
     };
     let text = if problem_count > 0 {
-        egui::RichText::new(label).color(egui::Color32::from_rgb(255, 190, 90))
+        egui::RichText::new(label).color(crate::theme::WARN)
     } else {
         egui::RichText::new(label)
     };

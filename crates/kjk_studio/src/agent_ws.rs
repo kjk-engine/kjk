@@ -80,11 +80,14 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
     }
     if ai.on() {
         let clients = ai.clients();
-        ui.label(if clients.is_empty() {
-            "No AI app is connected.".to_string()
+        if clients.is_empty() {
+            ui.label("No AI app is connected.");
         } else {
-            format!("Connected: {}", clients.join(", "))
-        });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Connected:");
+                ui.colored_label(theme::AI, clients.join(", "));
+            });
+        }
         match ai.access() {
             Ok(access) => ui.label(mode_text(access)),
             Err(why) => ui.colored_label(theme::ERROR, why),
@@ -109,7 +112,7 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
         ui.label(
             egui::RichText::new(folder.display().to_string())
                 .monospace()
-                .color(theme::TEXT_DIM),
+                .color(theme::INK_MUTED),
         );
     }
 }
@@ -127,11 +130,11 @@ fn log(ui: &mut egui::Ui, ai: &Ai) {
         .auto_shrink(false)
         .show(ui, |ui| {
             for entry in ai.log.entries() {
-                let color = if entry.ok { theme::TEXT } else { theme::ERROR };
-                ui.label(egui::RichText::new(&entry.says).color(color));
+                let color = if entry.ok { theme::INK } else { theme::ERROR };
+                theme::by_ai(ui, &entry.who, &entry.says, color);
                 ui.indent(entry.n, |ui| {
                     let line = format!("{}   {}", entry.line, entry.answer);
-                    ui.label(egui::RichText::new(line).small().color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new(line).small().color(theme::INK_MUTED));
                 });
             }
         });

@@ -222,6 +222,8 @@ kjk looks at the files and at the profile when you open a project, after each sa
 
 Click a problem to go to its place. Studio selects the object in the level, or it opens the script at the line. A file that Studio has no editor for opens in a window at the line.
 
+A mistake in a script or in a record does not keep your project closed. Studio then shows the level without the scripts, records, textures and models of the project, and the panel says why. Correct the mistake, save, and open the project again.
+
 ## Exporting and Sharing Your Mod
 
 kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.

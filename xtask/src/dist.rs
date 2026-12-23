@@ -634,6 +634,21 @@ const AGENT_SKILLS: &str = "skills";
 const MOD_SKILL: &str = "skills/kjk-mods";
 /// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
 const STUDIO_ICON_LICENSE: &str = "crates/kjk_studio/icons/LICENSE.md";
+/// The fonts embedded in `kjk-studio`: the name, the copyright, and the file
+/// with the text of the SIL Open Font License. Jost's file has no copyright
+/// line of its own.
+const STUDIO_FONTS: [(&str, &str, &str); 2] = [
+    (
+        "Geist and Geist Mono",
+        "Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)",
+        "crates/kjk_studio/fonts/OFL-Geist.txt",
+    ),
+    (
+        "Jost",
+        "Copyright 2019 indestructible type* (https://github.com/indestructible-type)",
+        "crates/kjk_studio/fonts/OFL-Jost.txt",
+    ),
+];
 
 /// Returns the archive stem for either the player package or the Studio package.
 ///
@@ -654,17 +669,42 @@ pub fn studio_readme() -> String {
     format!("{STUDIO_README}{LEGAL_README_STUDIO}")
 }
 
+/// The text of a licence file of the repository, with Unix line ends.
+fn licence_text(root: &Path, file: &str) -> Result<String, String> {
+    let path = root.join(file);
+    std::fs::read_to_string(&path)
+        .map(|text| text.replace("\r\n", "\n"))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The part of `NOTICE.txt` about the fonts in `kjk-studio` ([`STUDIO_FONTS`]).
+fn studio_fonts_notice(root: &Path) -> Result<String, String> {
+    let mut notice = "\nkjk Studio fonts\n\
+                      ----------------\n\
+                      These fonts are in kjk-studio (crates/kjk_studio/fonts), under the SIL\n\
+                      Open Font License 1.1.\n"
+        .to_string();
+    for (name, copyright, file) in STUDIO_FONTS {
+        let licence = licence_text(root, file)?;
+        // The copyright stands above the licence once.
+        let licence = licence.trim().trim_start_matches(copyright).trim_start();
+        if !licence.to_uppercase().contains("SIL OPEN FONT LICENSE") {
+            return Err(format!("dist: {file} is not the SIL Open Font License"));
+        }
+        notice += &format!("\n{name}\n{copyright}\n\n{licence}\n");
+    }
+    Ok(notice)
+}
+
 /// Builds `NOTICE.txt` for a kjk Studio package by combining the repository's
 /// `NOTICE` with the verbatim MIT copyright and permission notice for the
-/// embedded `line-md` marker icons from `crates/kjk_studio/icons/LICENSE.md`.
+/// embedded `line-md` marker icons from `crates/kjk_studio/icons/LICENSE.md`,
+/// and with the licences of the embedded fonts.
 pub fn studio_notice(root: &Path) -> Result<String, String> {
     let notice_path = root.join("NOTICE");
     let mut notice = std::fs::read_to_string(&notice_path)
         .map_err(|error| format!("{}: {error}", notice_path.display()))?;
-    let icon_license_path = root.join(STUDIO_ICON_LICENSE);
-    let icon_license = std::fs::read_to_string(&icon_license_path)
-        .map_err(|error| format!("{}: {error}", icon_license_path.display()))?
-        .replace("\r\n", "\n");
+    let icon_license = licence_text(root, STUDIO_ICON_LICENSE)?;
     let mit_block = icon_license
         .split_once("\n---\n")
         .map(|(_, rest)| rest.trim())
@@ -674,8 +714,8 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         })
         .ok_or_else(|| {
             format!(
-                "dist: {} does not contain the expected line-md MIT permission notice",
-                icon_license_path.display()
+                "dist: {STUDIO_ICON_LICENSE} does not contain the expected line-md MIT permission \
+                 notice"
             )
         })?;
     if !(notice.contains("Vjacheslav Trushkin")
@@ -695,12 +735,14 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         notice.push_str(mit_block);
         notice.push('\n');
     }
+    notice += &studio_fonts_notice(root)?;
     Ok(notice)
 }
 
 /// Stages all non-binary contents of the kjk Studio package into `stage`:
 /// `data/lights`, `docs/modding-sdk`, `docs/skills`, `skills`, `README.txt`,
-/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice).
+/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice and the
+/// licences of the fonts).
 pub fn stage_studio_extras(root: &Path, stage: &Path) -> Result<(), String> {
     copy_folder(&root.join(LIGHT_DATA), &stage.join(LIGHT_DATA))?;
     copy_folder(&root.join(SDK_DOCS), &stage.join(SDK_DOCS))?;

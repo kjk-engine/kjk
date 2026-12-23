@@ -355,6 +355,7 @@ dependencies = [
  "shader_lookdev",
  "sim",
  "sim_core",
+ "skrifa",
  "store",
  "studio_core",
  "syn 2.0.119",

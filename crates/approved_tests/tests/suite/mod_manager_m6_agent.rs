@@ -94,8 +94,8 @@ impl Drop for Studio {
 }
 
 /// Studio beside a stand-in for `kjk`. The stand-in writes down how it was
-/// started and where it would put a save, and it answers `mod check` and `mod issues` with the files
-/// `check.json` and `issues.json` beside it.
+/// started and where a game would put a save. It answers `mod check` and
+/// `mod issues` with the files `check.json` and `issues.json` beside it.
 #[cfg(unix)]
 pub(crate) struct Program {
     studio: PathBuf,
@@ -119,7 +119,7 @@ impl Program {
         }
         let program = folder.join("kjk");
         let script = format!(
-            "#!/bin/sh\ncd '{}'\necho \"$KJK_SAVES\" > saves\necho \"$*\" >> runs\n[ \"$1\" = mod ] && cat \"$2.json\"\n",
+            "#!/bin/sh\ncd '{}'\n[ \"$1\" = mod ] || echo \"$KJK_SAVES\" > saves\necho \"$*\" >> runs\n[ \"$1\" = mod ] && cat \"$2.json\"\n",
             folder.display()
         );
         shell_program(&program, &script);

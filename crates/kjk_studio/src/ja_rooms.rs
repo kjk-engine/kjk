@@ -84,7 +84,6 @@ pub struct Rooms {
     repaint: bool,
     reshow: bool,
     message: String,
-    fonts_set: bool,
     viewport: egui::Rect,
     looking_in_view: bool,
 }
@@ -223,7 +222,6 @@ impl Rooms {
             repaint: false,
             reshow: true,
             message,
-            fonts_set: false,
             viewport: egui::Rect::NOTHING,
             looking_in_view: false,
         };
@@ -887,12 +885,8 @@ fn window(
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let rooms = &mut *rooms;
-    if !rooms.fonts_set {
-        rooms.fonts_set = true;
-        crate::theme::apply(&ctx);
-        if let Ok(fonts) = ::fonts::system() {
-            crate::ui::use_fonts(&ctx, fonts);
-        }
+    if !crate::theme::ready(&ctx) {
+        return;
     }
     if controls.keys.is_none() {
         controls.keys = Some(crate::keys::fly_keys(

@@ -104,10 +104,13 @@ fn studio_package_extras_readme_and_icon_mit_notice() {
         "https://github.com/cyberalien/line-md",
         "Permission is hereby granted, free of charge",
         "THE SOFTWARE IS PROVIDED \"AS IS\"",
+        "The Geist Project Authors",
+        "indestructible type*",
+        "SIL OPEN FONT LICENSE",
     ] {
         assert!(
             notice.contains(expected),
-            "Studio NOTICE.txt missing line-md MIT notice text (finding 64): {expected}"
+            "Studio NOTICE.txt missing the notice of an icon or a font (finding 64): {expected}"
         );
     }
 
@@ -135,6 +138,12 @@ fn studio_notice_appends_line_md_with_existing_mit_and_crlf() {
         "Icons header\r\n---\r\nCopyright 2020 Vjacheslav Trushkin\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy.\r\n",
     )
     .expect("write synthetic CRLF LICENSE.md");
+    let fonts = root.join("crates/kjk_studio/fonts");
+    std::fs::create_dir_all(&fonts).expect("create fonts dir");
+    for name in ["OFL-Geist.txt", "OFL-Jost.txt"] {
+        std::fs::write(fonts.join(name), "SIL OPEN FONT LICENSE\r\nVersion 1.1\r\n")
+            .expect("write synthetic font licence");
+    }
 
     let notice = xtask::dist::studio_notice(&root).expect("build studio notice");
     assert!(

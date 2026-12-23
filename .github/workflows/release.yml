@@ -335,6 +335,8 @@ jobs:
           # Verify the embedded line-md icons' MIT notice is shipped in NOTICE.txt.
           grep -q "Vjacheslav Trushkin" "${stage}NOTICE.txt" || { echo "missing line-md copyright in NOTICE.txt"; exit 1; }
           grep -q "Permission is hereby granted, free of charge" "${stage}NOTICE.txt" || { echo "missing line-md MIT permission notice in NOTICE.txt"; exit 1; }
+          # The fonts in kjk-studio ask for their licence too.
+          grep -q "SIL OPEN FONT LICENSE" "${stage}NOTICE.txt" || { echo "missing the fonts' licence in NOTICE.txt"; exit 1; }
           # kjk Studio and its kjk, each started once.
           for pair in "kjk Studio.app:kjk-studio" "kjk.app:kjk"; do
             app="${stage}${pair%%:*}"

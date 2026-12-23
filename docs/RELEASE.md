@@ -79,7 +79,8 @@ The package holds:
 - The Modding SDK documents (`docs/modding-sdk/`) and AI agent
   instruction files (`docs/skills/` and `skills/`).
 - `README.txt`, `LICENSE.txt`, `NOTICE.txt` (including the MIT copyright
-  and permission notice for the embedded `line-md` SVG icons),
+  and permission notice for the embedded `line-md` SVG icons, and the SIL
+  Open Font License of the embedded fonts Geist, Geist Mono and Jost),
   `THIRD-PARTY-LICENSES.html` for its `kjk`, and
   `THIRD-PARTY-LICENSES-studio.html` for `kjk-studio`.
 
@@ -239,7 +240,8 @@ cache. Until kjk Studio is ready to ship with tagged player releases, the
 `studio` job is gated behind `workflow_dispatch` with `studio: true`, so
 `v*` tags build and draft only `kjk-v*` and omit Studio from `SHA256SUMS`
 and the release notes. When the `studio` job runs, the workflow checks that
-it holds its readme, its licence texts (including the `line-md` MIT notice),
+it holds its readme, its licence texts (including the `line-md` MIT notice and the
+licence of the fonts),
 `data/lights`, SDK docs and skills, that `kjk-studio` and its sibling `kjk`
 start with `--help`, and that this `kjk` exposes `detail-bake`, `collision
 audit`, `try-script`, and `try-conversation`. Removing the `if:` on the

@@ -5,7 +5,7 @@
 //! chosen profile into a temporary one, where the project is once and comes from
 //! its own folder.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bevy_egui::egui;
@@ -119,21 +119,34 @@ fn read_chosen(paths: &Paths, slug: &str) -> Result<Profile, String> {
 /// name is in it, because Studio then shows the levels of its mods too.
 pub(crate) fn write_work_profile(project: &Project) -> Result<PathBuf, String> {
     let path = launch::work_profile_path(&project.id, var)?;
+    launch::write_temp_profile(&path, &work_profile(project)?)
+}
+
+/// Writes that profile without the project, so that only the game and the lower
+/// mods are in it.
+pub(crate) fn write_lower_profile(project: &Project) -> Result<PathBuf, String> {
+    let path = launch::work_profile_path(&project.id, var)?;
+    let mut profile = work_profile(project)?;
+    (profile.layers).retain(|layer| layer.path.as_deref() != Some(project.folder.as_path()));
+    launch::write_temp_profile(
+        &path.with_file_name(format!("{}-lower.toml", project.id)),
+        &profile,
+    )
+}
+
+fn work_profile(project: &Project) -> Result<Profile, String> {
     if project.test_play != TestPlayMode::ActiveProfile {
-        return write(project, &path);
+        return profile_of(project);
     }
     let mut alone = project.clone();
     alone.test_play = TestPlayMode::CleanInstall;
-    write(&alone, &path)
+    profile_of(&alone)
 }
 
 /// Writes the profile that test play uses.
 pub(crate) fn write_play_profile(project: &Project) -> Result<PathBuf, String> {
-    write(project, &launch::temp_profile_path(&project.id, var)?)
-}
-
-fn write(project: &Project, path: &Path) -> Result<PathBuf, String> {
-    launch::write_temp_profile(path, &profile_of(project)?)
+    let path = launch::temp_profile_path(&project.id, var)?;
+    launch::write_temp_profile(&path, &profile_of(project)?)
 }
 
 /// The profile of test play.
@@ -259,7 +272,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         ui.label(
             egui::RichText::new("Test play does not change your profiles or your saves.")
                 .small()
-                .color(crate::theme::TEXT_DIM),
+                .color(crate::theme::INK_MUTED),
         );
         ui.separator();
         if ui

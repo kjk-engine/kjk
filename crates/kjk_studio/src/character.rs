@@ -2364,7 +2364,7 @@ pub(crate) fn character_panel(
         egui::Panel::top("character_reload_error").show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.colored_label(
-                    egui::Color32::from_rgb(255, 110, 95),
+                    crate::theme::ERROR,
                     format!("Reload error (kept previous asset): {err}"),
                 );
                 if ui.button("Retry (F5)").clicked() {

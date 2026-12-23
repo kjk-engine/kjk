@@ -120,6 +120,9 @@ pub struct EditSetup {
     /// `KJK_LIGHT_DATA` names, else the kjk checkout this program was built in.
     /// `None` when neither is found.
     pub light_data: Option<PathBuf>,
+    /// Why the game was opened without the project's own files, when kjk could
+    /// not load them.
+    pub left_out: Option<String>,
     /// The bakes of the fitted lights found for this area (`kjk
     /// detail-bake`): each folder of baked lightmaps, for the Baked view.
     pub bakes: Vec<PathBuf>,

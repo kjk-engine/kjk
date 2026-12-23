@@ -81,7 +81,6 @@ pub(crate) struct Picker {
     message: Option<String>,
     /// A mod that did not open, for the window about it.
     closed: Option<Closed>,
-    fonts_set: bool,
 }
 
 fn recent_file() -> Option<PathBuf> {
@@ -297,7 +296,6 @@ pub fn install(app: &mut App, headless: bool, closed: Option<Closed>) {
         new_map_error: None,
         message: None,
         closed,
-        fonts_set: false,
     })
     .insert_resource(crate::file::Headless(headless))
     .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
@@ -667,12 +665,8 @@ fn window(
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
     let picker = &mut *picker;
-    if !picker.fonts_set {
-        picker.fonts_set = true;
-        theme::apply(&ctx);
-        if let Ok(fonts) = ::fonts::system() {
-            crate::ui::use_fonts(&ctx, fonts);
-        }
+    if !theme::ready(&ctx) {
+        return;
     }
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -689,7 +683,7 @@ fn window(
     egui::Panel::left("projects")
         .resizable(true)
         .default_size(320.0)
-        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12))
+        .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(12))
         .show(&mut root, |ui| {
             theme::section(ui, "Projects");
             ui.horizontal(|ui| {
@@ -730,7 +724,7 @@ fn window(
             if picker.projects.is_empty() {
                 ui.label(
                     egui::RichText::new("No projects yet. Select a level to create one.")
-                        .color(theme::TEXT_DIM),
+                        .color(theme::INK_MUTED),
                 );
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -782,7 +776,7 @@ fn window(
             ui.horizontal_centered(|ui| level_bar(ui, picker, &mut opening));
         });
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(theme::PANEL).inner_margin(12))
+        .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(12))
         .show(&mut root, |ui| {
             ui.horizontal(|ui| {
                 for at in 0..picker.games.len() {
@@ -905,7 +899,7 @@ fn top_bar(root: &mut egui::Ui, quit: &mut bool, ai_on: bool) -> Option<bool> {
         .frame(theme::bar_frame())
         .show(root, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(crate::NAME).strong());
+                ui.heading(crate::NAME);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Quit").on_hover_text(quit_hint).clicked() {
                         *quit = true;
@@ -933,10 +927,10 @@ fn level_bar(ui: &mut egui::Ui, picker: &mut Picker, opening: &mut Option<Openin
     });
     match &selected {
         Some(level) => ui.label(egui::RichText::new(level).strong()),
-        None => ui.label(egui::RichText::new("No level selected").color(theme::TEXT_DIM)),
+        None => ui.label(egui::RichText::new("No level selected").color(theme::INK_MUTED)),
     };
     if let Some(message) = &picker.message {
-        ui.label(egui::RichText::new(message).color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new(message).color(theme::INK_MUTED));
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let ready = picker.picked.is_some() && studio_core::valid_name(&picker.project);
@@ -963,7 +957,7 @@ fn level_bar(ui: &mut egui::Ui, picker: &mut Picker, opening: &mut Option<Openin
         if field.changed() {
             picker.project_edited = !picker.project.is_empty();
         }
-        ui.label(egui::RichText::new("Project").color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("Project").color(theme::INK_MUTED));
         ui.add_space(12.0);
         if ui
             .button("New map…")
@@ -980,8 +974,8 @@ fn new_map_dialog(ctx: &egui::Context, picker: &mut Picker, opening: &mut Option
     let modal = egui::Modal::new(egui::Id::new("new map"))
         .frame(
             egui::Frame::new()
-                .fill(theme::RAISED)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .fill(theme::SURFACE_RAISED)
+                .stroke(egui::Stroke::new(1.0, theme::CONTROL_BORDER))
                 .corner_radius(8)
                 .inner_margin(20),
         )
@@ -1035,7 +1029,8 @@ fn new_map_dialog(ctx: &egui::Context, picker: &mut Picker, opening: &mut Option
                 ui.colored_label(theme::ERROR, problem);
             } else {
                 ui.label(
-                    egui::RichText::new("1–12 characters: a–z, 0–9, and _.").color(theme::TEXT_DIM),
+                    egui::RichText::new("1–12 characters: a–z, 0–9, and _.")
+                        .color(theme::INK_MUTED),
                 );
             }
             ui.add_space(12.0);

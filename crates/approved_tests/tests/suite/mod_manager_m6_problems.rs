@@ -68,6 +68,7 @@ fn studio_shows_what_kjk_says_about_the_mod() {
     use crate::mod_manager_m6_agent::{Program, call};
     use crate::mod_manager_m6_pipe::{CLAUDE, soon};
     use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
 
     let kjk = kjk("m6-problems");
     let program = Program::new(&kjk);
@@ -86,11 +87,14 @@ fn studio_shows_what_kjk_says_about_the_mod() {
     };
     let mut asks = studio.connect("Codex");
     let mut says = |want: &[&str]| {
-        soon("the problems", || {
+        let mut last = Value::Null;
+        let end = Instant::now() + Duration::from_secs(30);
+        while last != json!(want) {
+            assert!(Instant::now() < end, "{want:?} is not {last}");
+            std::thread::sleep(Duration::from_millis(50));
             let status = call(&mut asks, "studio_status", json!({}));
-            let problems = &status["untrusted_metadata"]["problems"];
-            (*problems == json!(want)).then_some(())
-        });
+            last = status["untrusted_metadata"]["problems"].clone();
+        }
     };
     // kjk looks at the files when the project opens and after each save.
     says(&["Files: At the start."]);
@@ -129,4 +133,45 @@ fn studio_shows_what_kjk_says_about_the_mod() {
         program.runs("issues"),
         ["mod issues --json --profile default-tsl"]
     );
+}
+
+/// A script with a mistake does not keep the mod closed. Studio shows the level
+/// without the mod's own files, and the panel names the script.
+#[cfg(unix)]
+#[test]
+fn a_script_with_a_mistake_does_not_keep_the_mod_closed() {
+    use crate::mod_manager_m1::kjk;
+    use crate::mod_manager_m6_agent::{Program, call};
+    use crate::mod_manager_m6_pipe::CLAUDE;
+    use serde_json::json;
+
+    let kjk = kjk("m6-mistake");
+    crate::mod_manager_m5_find::game(&kjk);
+    let folder = kjk.paths().projects.join("my-mod");
+    let area = AREA.replace("\"first\"", "\"syn_m01aa\"");
+    let toml =
+        mod_toml("my-mod", vfs::Game::Kotor1).replace("\"0.1\"", "\"0.4\"") + "areas = true\n";
+    write_files(
+        &folder,
+        &[
+            ("mod.toml", toml.as_bytes()),
+            ("areas/syn_m01aa.toml", area.as_bytes()),
+            ("override/k_open.nss", b"void main()\n{\n    int n = 0\n}\n"),
+        ],
+    );
+    let program = Program::new(&kjk);
+    program.answers("check", "{ \"ok\": true }");
+    let game = kjk.temp.0.join("game");
+    let mut studio = program.start(
+        &kjk,
+        &[folder.to_str().expect("a path")],
+        &[(vfs::Game::Kotor1.env_var(), &game)],
+    );
+    let mut claude = studio.connect(CLAUDE);
+    let status = call(&mut claude, "studio_status", json!({}));
+    assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
+    let problems = &status["untrusted_metadata"]["problems"];
+    let named = problems[0].as_str().expect("a problem");
+    assert!(named.contains("k_open.nss line 4"), "{named}");
+    assert!(named.contains("until this is corrected"), "{named}");
 }

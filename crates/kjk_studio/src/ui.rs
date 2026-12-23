@@ -156,7 +156,6 @@ pub struct UiState {
     pub(crate) viewport: egui::Rect,
     /// The markers' icons, made the first time the view is shown.
     pub(crate) icons: Option<crate::markers::Icons>,
-    pub(crate) fonts_set: bool,
     /// The behaviour section's text fields: each event's script, and the
     /// item to add, as typed, for the selection they were typed for.
     pub(crate) typed: BTreeMap<String, String>,
@@ -318,7 +317,6 @@ impl Default for UiState {
             store: store::Store::open(),
             viewport: egui::Rect::NOTHING,
             icons: None,
-            fonts_set: false,
             typed: BTreeMap::new(),
             typed_for: None,
             typed_at: 0,
@@ -843,13 +841,8 @@ pub(crate) fn panels(
     }
     // The fonts are loaded for the first frame that draws a panel, so a
     // run that only takes a picture of the view never loads them.
-    if !ui.fonts_set {
-        ui.fonts_set = true;
-        crate::theme::apply(&ctx);
-        match ::fonts::system() {
-            Ok(fonts) => use_fonts(&ctx, fonts),
-            Err(why) => state.say(format!("the panels' text has no font: {why}")),
-        }
+    if !crate::theme::ready(&ctx) {
+        return;
     }
 
     // The panels show AI access. It goes back at the end of this system.
@@ -972,25 +965,6 @@ pub(crate) fn panels(
     {
         shortcuts(state, ui, &ctx, &keys, &mut camera_request, &cameras);
     }
-}
-
-/// The system's fonts for the panels: egui's own are not shipped.
-pub(crate) fn use_fonts(ctx: &egui::Context, fonts: ::fonts::Fonts) {
-    let mut definitions = egui::FontDefinitions::empty();
-    for (name, font) in [("system", fonts.text), ("system mono", fonts.mono)] {
-        definitions.font_data.insert(
-            name.to_string(),
-            std::sync::Arc::new(egui::FontData::from_owned(font.bytes)),
-        );
-    }
-    definitions
-        .families
-        .insert(egui::FontFamily::Proportional, vec!["system".into()]);
-    definitions.families.insert(
-        egui::FontFamily::Monospace,
-        vec!["system mono".into(), "system".into()],
-    );
-    ctx.set_fonts(definitions);
 }
 
 pub(crate) fn shortcuts(
@@ -1136,7 +1110,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     egui::Panel::top("menus")
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::BACKGROUND)
+                .fill(crate::theme::GROUND)
                 .inner_margin(egui::Margin::symmetric(8, 4)),
         )
         .show(root, |ui| {
@@ -1165,7 +1139,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                     }
                     ui.label(
                         egui::RichText::new(format!("{} {}", project.game, project.module))
-                            .color(crate::theme::TEXT_DIM),
+                            .color(crate::theme::INK_MUTED),
                     );
                     ui.label(egui::RichText::new(&project.name).strong());
                 });
@@ -1176,7 +1150,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     egui::Panel::top("toolbar")
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::PANEL)
+                .fill(crate::theme::SURFACE)
                 .inner_margin(egui::Margin::symmetric(8, 6)),
         )
         .show(root, |ui| {
@@ -1259,7 +1233,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                             job.started.elapsed().as_secs(),
                             job.status
                         ))
-                        .color(crate::theme::TEXT_DIM),
+                        .color(crate::theme::INK_MUTED),
                     );
                 }
                 if let Some((started, _)) = &state.audit_job {
@@ -1270,7 +1244,7 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                             "Auditing ({} s)",
                             started.elapsed().as_secs()
                         ))
-                        .color(crate::theme::TEXT_DIM),
+                        .color(crate::theme::INK_MUTED),
                     );
                 }
                 let fmt_tip = |text: &str, action: Action| {

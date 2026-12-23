@@ -309,10 +309,13 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     // without restarting the process (plan section 5.6).
     if !state.setup.proving_ground {
         let discovery = vfs::discover(|var| std::env::var(var).ok());
-        if let Ok((install, _)) =
+        if let Ok(install) =
             crate::open_project_install(&discovery, state.setup.game, &state.editor.project)
         {
             state.setup.install = Some(install);
+            if state.setup.left_out.take().is_some() {
+                state.say("kjk can load the project's files now. Open the project again to see its textures and models.");
+            }
         }
     }
     if left.is_empty() {

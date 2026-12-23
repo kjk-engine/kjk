@@ -58,6 +58,8 @@ mod_assets.workspace = true
 mod_manager.workspace = true
 # `mod_manager_m1` builds a 7z archive that unpacks to far more than its size.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
+# `mod_manager_m6_look` looks for signs in the fonts of kjk Studio.
+skrifa = "0.44"
 net = { workspace = true, features = ["probes", "relay"] }
 # `relay_e2e`: the signaling mock's WebSocket end.
 tungstenite.workspace = true

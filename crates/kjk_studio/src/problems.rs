@@ -129,6 +129,13 @@ fn look(program: &Path, project: &Project) -> Vec<Finding> {
     if !project.folder.join("mod.toml").is_file() {
         return Vec::new();
     }
+    if !program.is_file() {
+        let title = format!(
+            "The program kjk is not in Studio's folder, so Studio could not check the mod: {}",
+            program.display()
+        );
+        return vec![Finding::new(FILES, Level::Note, title)];
+    }
     let mut found = in_files(program, &project.folder);
     found.extend(in_profile(program, project));
     found
@@ -239,11 +246,22 @@ pub(crate) fn rows(state: &EditorState, kept: &mut Option<Rows>) -> Arc<[Row]> {
         },
         finding: Finding::new("Project", Level::Error, problem.message),
     });
-    let looked = state.look.found.iter().map(|finding| Row {
+    let left_out = state.setup.left_out.iter().map(|why| Row {
+        place: Place::of(project, why),
+        finding: Finding {
+            body: "Studio shows the level without the scripts, records, textures and models of \
+                   the project until this is corrected."
+                .to_string(),
+            ..Finding::new("Project", Level::Error, why)
+        },
+    });
+    // `kjk mod check` finds the same mistake.
+    let again = |finding: &&Finding| state.setup.left_out.as_ref() != Some(&finding.title);
+    let looked = (state.look.found.iter().filter(again)).map(|finding| Row {
         place: Place::of(project, &finding.title),
         finding: finding.clone(),
     });
-    let rows: Arc<[Row]> = scripts.chain(own).chain(looked).collect();
+    let rows: Arc<[Row]> = (scripts.chain(left_out).chain(own)).chain(looked).collect();
     *kept = Some((now, rows.clone()));
     rows
 }
@@ -345,7 +363,7 @@ fn row_shown(ui: &mut egui::Ui, state: &mut EditorState, row: &Row) -> bool {
     let colour = match finding.level {
         Level::Error => theme::ERROR,
         Level::Warning => theme::WARN,
-        Level::Note => theme::TEXT_DIM,
+        Level::Note => theme::INK_MUTED,
     };
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(colour, egui::RichText::new(&finding.from).strong());

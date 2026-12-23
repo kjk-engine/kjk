@@ -457,7 +457,7 @@ pub(crate) fn script_text(
                     " "
                 };
                 let colour = if Some(line) == stop_line {
-                    egui::Color32::YELLOW
+                    crate::theme::WARN
                 } else if Some(line) == error_line || marks.contains(&(line as u32)) {
                     red
                 } else {
@@ -736,7 +736,7 @@ fn debugged(ui: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState, name
                     .monospace()
                     .size(11.0);
                 ui.label(if n == stop.line as usize {
-                    shown.color(egui::Color32::YELLOW)
+                    shown.color(crate::theme::WARN)
                 } else {
                     shown
                 });
@@ -889,7 +889,7 @@ pub(crate) fn show_workspace(root: &mut egui::Ui, state: &mut EditorState, ui_st
                         }
                         let selected = ui_state.viewing.as_deref() == Some(name.as_str());
                         let text = if has_err {
-                            egui::RichText::new(label).color(egui::Color32::from_rgb(255, 110, 110))
+                            egui::RichText::new(label).color(crate::theme::ERROR)
                         } else {
                             egui::RichText::new(label)
                         };
