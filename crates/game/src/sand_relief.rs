@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use serde::Deserialize;
 
 use crate::footprints::{PER_CELL, PRINT_HALF_M};
@@ -26,6 +26,114 @@ use crate::footprints::{PER_CELL, PRINT_HALF_M};
 /// The ripples' field of the loaded area (`RippleField::image`), or one
 /// blank texel.
 pub const SAND_RIPPLES: Handle<Image> = uuid_handle!("6f1d2c84-93ab-4e57-8d20-5b7c1e9fa346");
+
+/// The sand's maps (`Sand::maps`), which the graphics card draws from the field
+/// when an area loads (`game_render::sand_maps`): the ripples' finished
+/// heights, the swells, the field's slopes, the suns' shadows and the raised
+/// swells.
+pub const SAND_TOPS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d01");
+pub const SAND_FORMS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d02");
+pub const SAND_SLOPES: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d03");
+pub const SAND_SUNS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d04");
+pub const SAND_RISES: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d06");
+/// The random values of the sand's noises, a square of `CELLS_SIDE` cells.
+pub const SAND_CELLS: Handle<Image> = uuid_handle!("0b6a5a1e-52c4-4a0f-9a57-3f0f7a9f6d07");
+pub const CELLS_SIDE: u32 = 1024;
+
+/// How many texels a map of the sand has along a side.
+#[derive(Clone, Copy, Debug)]
+pub enum MapSide {
+    /// One for each this many samples of the field.
+    PerSamples(u32),
+    Fixed(u32),
+}
+
+impl MapSide {
+    /// The texels for a field of `side` samples.
+    pub fn texels(self, side: u32) -> u32 {
+        match self {
+            MapSide::PerSamples(samples) => (side / samples).max(1),
+            MapSide::Fixed(texels) => texels,
+        }
+    }
+}
+
+/// Each map with its format, its side, and whether it has smaller copies.
+pub const SAND_MAPS: [(Handle<Image>, TextureFormat, MapSide, bool); 6] = [
+    (
+        SAND_TOPS,
+        TextureFormat::R16Float,
+        MapSide::PerSamples(1),
+        false,
+    ),
+    (
+        SAND_FORMS,
+        TextureFormat::Rgba16Float,
+        MapSide::PerSamples(4),
+        false,
+    ),
+    (
+        SAND_SLOPES,
+        TextureFormat::Rgb10a2Unorm,
+        MapSide::PerSamples(2),
+        true,
+    ),
+    (
+        SAND_SUNS,
+        TextureFormat::Rgba8Unorm,
+        MapSide::PerSamples(2),
+        false,
+    ),
+    (
+        SAND_RISES,
+        TextureFormat::Rgba16Float,
+        MapSide::PerSamples(4),
+        false,
+    ),
+    (
+        SAND_CELLS,
+        TextureFormat::Rg16Float,
+        MapSide::Fixed(CELLS_SIDE),
+        false,
+    ),
+];
+
+/// The sand's maps for a field of `side` samples, empty until they are drawn.
+/// Without a sand each is one texel. The suns' map stays one texel here, as
+/// only a low sun needs it (`Ground::sand_low_sun_deg`).
+pub fn maps(side: Option<u32>) -> [(Handle<Image>, Image); 6] {
+    SAND_MAPS.map(|(handle, ..)| {
+        let side = side.filter(|_| handle != SAND_SUNS);
+        let image = map(&handle, side);
+        (handle, image)
+    })
+}
+
+/// The sand's map `handle` for a field of `side` samples, or one texel.
+pub fn map(handle: &Handle<Image>, side: Option<u32>) -> Image {
+    let (_, format, texels, smaller) = SAND_MAPS
+        .into_iter()
+        .find(|(map, ..)| map == handle)
+        .expect("one of the sand's maps");
+    let side = side.map_or(1, |side| texels.texels(side));
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        format,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = None;
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+    if smaller {
+        image.texture_descriptor.mip_level_count = side.ilog2() + 1;
+    }
+    image
+}
 
 /// How far from a sole's centre a boot changes the sand, in metres.
 const SOLE_REACH_M: f32 = 0.25;
@@ -180,6 +288,7 @@ pub struct RippleField {
     pub width: u32,
     pub height: u32,
     heights: Vec<u16>,
+    highest: u16,
 }
 
 impl std::fmt::Debug for RippleField {
@@ -206,20 +315,18 @@ impl RippleField {
                 file.display()
             ));
         }
-        Ok(RippleField {
-            width,
-            height,
-            heights: grey.into_raw(),
-        })
+        Ok(RippleField::of(width, height, grey.into_raw()))
     }
 
     #[doc(hidden)]
     pub fn of(width: u32, height: u32, heights: Vec<u16>) -> RippleField {
         assert_eq!(heights.len(), (width * height) as usize);
+        let highest = heights.iter().copied().max().unwrap_or(0);
         RippleField {
             width,
             height,
             heights,
+            highest,
         }
     }
 
@@ -331,6 +438,18 @@ impl Sand {
             print_spill: scale("print_spill", table.print_spill)?,
             print_shade: share("print_shade", table.print_shade)?,
         })
+    }
+
+    /// `GroundParams::sand_layer`.
+    pub fn layer(&self) -> Vec4 {
+        let highest = f32::from(self.field.highest) * self.unit_m;
+        let side = self.field.width as f32;
+        Vec4::new(
+            highest * self.height + 0.5 * self.small_ripples_m + 0.0005,
+            highest.max(1.0e-4),
+            self.per_m / side,
+            0.5 / side,
+        )
     }
 
     /// The sand's numbers in `GroundParams`, from `sand_field` to
@@ -482,8 +601,7 @@ impl SandFloor<'_> {
             let up = f / back;
             let keep = 1.0
                 - size
-                    * (0.16 * (1.0 - smooth(0.04, 0.24, f))
-                        + 0.06 * smooth(back - 0.14, back, f));
+                    * (0.16 * (1.0 - smooth(0.04, 0.24, f)) + 0.06 * smooth(back - 0.14, back, f));
             return (size * up * up * (1.35 - 0.35 * up), keep);
         }
         let down = (1.0 - f) / (1.0 - back);

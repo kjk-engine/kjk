@@ -170,8 +170,11 @@ fn run_shader(
     let linked = link();
     let module = naga::front::wgsl::parse_str(&linked).expect("the linked text parses");
     let instance = wgpu::Instance::default();
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .expect("a graphics card: this test runs the shader on one");
+    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .expect("a graphics card: this test runs the shader on one");
     let (device, queue) =
         block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
