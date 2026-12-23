@@ -163,6 +163,15 @@ impl Loaded {
         untrusted::clean(&self.layer)
     }
 
+    /// The title that the mod gives itself, or else its ID.
+    fn title(&self) -> String {
+        let title = untrusted::clean(&self.manifest.name);
+        match title.trim() {
+            "" => self.id().to_string(),
+            title => title.to_string(),
+        }
+    }
+
     fn records(&self) -> &(ModChanges, Vec<String>) {
         (self.changes).get_or_init(|| ModChanges::readable(&self.source))
     }
@@ -679,7 +688,7 @@ impl Pair<'_> {
     /// The `mod.toml` of the version `nth` of the patch `id`. `empty` says that
     /// the patch has no value.
     fn manifest(&self, id: &str, nth: u64, game: Game, empty: bool) -> String {
-        let [one, other] = self.names();
+        let [one, other] = self.mods.map(Loaded::title);
         let description = match empty {
             false => format!(
                 "{one} and {other} set the same fields to different values. This mod has the values that you chose."

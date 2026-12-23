@@ -31,10 +31,11 @@ fn folder(kjk: &Kjk, name: &str) -> PathBuf {
     kjk.paths().projects.join(name)
 }
 
-/// Writes the mod `name` in My mods with one record file.
+/// Writes the mod `name` in My mods with one record file. Its title is `Mod`
+/// and the name.
 fn write_records(kjk: &Kjk, name: &str, records: &str) {
     let manifest = format!(
-        "[mod]\nid = \"{name}\"\nname = \"{name}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n\n[capabilities]\nrecords = true\n"
+        "[mod]\nid = \"{name}\"\nname = \"Mod {name}\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n\n[capabilities]\nrecords = true\n"
     );
     write_files(
         &folder(kjk, name),
@@ -43,6 +44,14 @@ fn write_records(kjk: &Kjk, name: &str, records: &str) {
             ("records/power.rec.toml", records.as_bytes()),
         ],
     );
+}
+
+/// Changes the title of the mod `name` in My mods to the TOML text `title`.
+fn retitle(kjk: &Kjk, name: &str, title: &str) {
+    let file = folder(kjk, name).join("mod.toml");
+    let text = fs::read_to_string(&file).expect("a mod.toml");
+    let new = text.replace(&format!("Mod {name}"), title);
+    fs::write(&file, new).expect("writes the mod.toml");
 }
 
 /// Writes the mod `name` in My mods, which sets `fields` of one power.
@@ -213,6 +222,8 @@ fn two_mods_show_the_fields_that_differ() {
 #[test]
 fn a_patch_has_the_chosen_values_and_loads_last() {
     let kjk = with_two("m6-patch-make");
+    // Nothing is left of this title when it is shown.
+    retitle(&kjk, "two", "\\u0007");
     let before = rev(&kjk);
     let (points, guardian) = (field("forcepoints"), field("guardian"));
     let reply = kjk.run(vec![take(&[(&points, "one"), (&guardian, "two")])]);
@@ -244,6 +255,10 @@ fn a_patch_has_the_chosen_values_and_loads_last() {
         ModManifest::from_file(&folder(&kjk, "patch-one-two").join("mod.toml")).expect("a mod");
     assert_eq!(manifest.requires_mods, ["one", "two"]);
     assert!(!manifest.redistributable, "the two mods are not either");
+    // The texts have the titles of the two mods, or the ID without a title.
+    assert_eq!(manifest.name, "Patch for Mod one and two");
+    let about = manifest.description.expect("a description");
+    assert!(about.starts_with("Mod one and two set "), "{about}");
     // The same command changes nothing.
     assert!(
         !kjk.run(vec![take(&[(&points, "one"), (&guardian, "two")])])
@@ -611,6 +626,8 @@ fn a_strange_name_is_cleaned_and_still_found() {
         one.expect("one").name = name.into();
     });
     assert_eq!(names(&kjk), [name, "two"], "the profile loads");
+    // The mod has the same title.
+    retitle(&kjk, "one", "one\\u001b[31mEVIL");
     let target = kjk.request(Vec::new()).target;
     let look = |name: &str| {
         let mods = [name.to_string(), "two".to_string()];
