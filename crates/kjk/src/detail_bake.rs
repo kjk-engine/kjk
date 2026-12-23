@@ -232,7 +232,9 @@ pub const SERVE_TAG: &str = "detail-bake-serve";
 /// (`gpu::Kept`). It reads one request a line on its input, with tabs
 /// between the words: `bake`, the lights' dump, the output folder, a levels
 /// file or nothing, and the file for the levels it works out or nothing.
-/// The options are those of the command line. It answers each request with
+/// A sixth word gives other suns and another soft light than the command
+/// line's `--sun`, in the same numbers, so the bake stays open while a sun
+/// moves. The other options are those of the command line. It answers each request with
 /// one line, `detail-bake-serve`, then `baked` and the seconds it took, or
 /// `failed` and why. It writes `detail-bake-serve ready` first, and ends at
 /// the end of its input or at the line `quit`.
@@ -271,14 +273,27 @@ pub fn serve(
     let mut reader = Reader::new(&resolver, &module);
     let mut kept: Vec<gpu::Kept> = built.areas.iter().map(|_| gpu::Kept::default()).collect();
     answer(&["ready"]);
+    let mut lit_by = String::new();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let words: Vec<&str> = line.split('\t').collect();
         match words.as_slice() {
             ["quit"] => break,
-            ["bake", lights, out, levels, levels_out] => {
+            ["bake", lights, out, levels, levels_out, rest @ ..] if rest.len() < 2 => {
                 let started = std::time::Instant::now();
                 let mut asked = options.clone();
+                let suns = rest.first().copied().unwrap_or("");
+                if !suns.is_empty() {
+                    let Some(sun) = asked.sun.and_then(|sun| sun.with_lights(suns)) else {
+                        answer(&["failed", &format!("these are not the numbers of suns: {suns}")]);
+                        continue;
+                    };
+                    asked.sun = Some(sun);
+                }
+                if suns != lit_by {
+                    kept.iter_mut().for_each(gpu::Kept::drop_sun);
+                    lit_by = suns.to_string();
+                }
                 asked.levels = (!levels.is_empty()).then(|| PathBuf::from(levels));
                 if let Some(levels_of) = asked.levels_of.as_mut() {
                     levels_of.out = (!levels_out.is_empty()).then(|| PathBuf::from(levels_out));

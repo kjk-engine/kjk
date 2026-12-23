@@ -372,6 +372,26 @@ pub(crate) struct Sun {
 }
 
 impl Sun {
+    /// This sun with the ways and the colours of `text`, as `--sun` gives
+    /// them: nine numbers, six more for a second sun, and one last for half
+    /// the suns' width. None for another count or a word that is no number.
+    pub(crate) fn with_lights(self, text: &str) -> Option<Sun> {
+        let v: Vec<f32> = (text.split_whitespace().map(str::parse).collect::<Result<_, _>>()).ok()?;
+        if !matches!(v.len(), 9 | 10 | 15 | 16) {
+            return None;
+        }
+        let three = |at: usize| Vec3::new(v[at], v[at + 1], v[at + 2]);
+        let width = (v.len() % 3 == 1).then(|| v[v.len() - 1]);
+        Some(Sun {
+            toward: three(0).normalize_or_zero(),
+            colour: three(3),
+            sky: three(6),
+            second: (v.len() >= 15).then(|| (three(9).normalize_or_zero(), three(12))),
+            width,
+            ..self
+        })
+    }
+
     /// `Params::sky` in the shader: the horizon's share, and what a level
     /// surface under the whole sky sees of it. Its rays come about the
     /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
@@ -895,6 +915,14 @@ pub(crate) struct Kept {
     /// in their groups (`tlas_key`).
     #[allow(clippy::type_complexity)]
     tlas: Option<(Vec<u32>, std::rc::Rc<(wgpu::Tlas, Vec<(wgpu::Buffer, wgpu::BlasTriangleGeometrySizeDescriptor, wgpu::Blas, u32, u8)>)>)>,
+}
+
+impl Kept {
+    /// Drops what the last bake's suns and sky gave. The scene, the
+    /// acceleration structure and the lamps' part hold nothing of them.
+    pub(crate) fn drop_sun(&mut self) {
+        self.sun = None;
+    }
 }
 
 /// The lamps' part of a bake (`Kept::lamps`): what the direct pass, the

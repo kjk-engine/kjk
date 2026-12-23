@@ -1330,7 +1330,9 @@ pub(super) fn command_words(
             }
             state.reload_asked = true;
             state.quiet = SETTLE_FRAMES;
-            state.say(format!("lighting: {value}; the area is drawn again with it"));
+            state.say(format!(
+                "lighting: {value}; the area is drawn again with it"
+            ));
         }
         ["light", "view", view, rest @ ..] => {
             use kjk_game::light_mode::Mode;

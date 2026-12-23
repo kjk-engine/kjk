@@ -332,32 +332,23 @@ pub(crate) fn detail_bake(
             return ExitCode::from(2);
         }
     };
-    let sun = match sun.as_deref().map(|text| {
-        text.split_whitespace()
-            .map(str::parse::<f32>)
-            .collect::<Result<Vec<f32>, _>>()
-    }) {
+    let shape = detail_bake::Sun {
+        toward: bevy::math::Vec3::Z,
+        colour: bevy::math::Vec3::ZERO,
+        sky: bevy::math::Vec3::ZERO,
+        second: None,
+        width: None,
+        horizon: sky_horizon,
+        mist: sky_mist.max(0.0),
+        least: sky_least.clamp(0.0, 2.0),
+        least_walls: sky_least_walls.clamp(0.0, 1.0),
+        mist_gain: sky_mist_gain.clamp(0.0, 8.0),
+        least_undirected: sky_least_undirected,
+    };
+    let sun = match sun.as_deref().map(|text| shape.with_lights(text)) {
         None => None,
-        Some(Ok(v)) if matches!(v.len(), 9 | 10 | 15 | 16) => {
-            let three = |at: usize| bevy::math::Vec3::new(v[at], v[at + 1], v[at + 2]);
-            // A last number on its own is half the suns' width.
-            let width = (v.len() % 3 == 1).then(|| v[v.len() - 1]);
-            let v = &v[..v.len() - usize::from(width.is_some())];
-            Some(detail_bake::Sun {
-                toward: three(0).normalize_or_zero(),
-                colour: three(3),
-                sky: three(6),
-                second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
-                width,
-                horizon: sky_horizon,
-                mist: sky_mist.max(0.0),
-                least: sky_least.clamp(0.0, 2.0),
-                least_walls: sky_least_walls.clamp(0.0, 1.0),
-                mist_gain: sky_mist_gain.clamp(0.0, 8.0),
-                least_undirected: sky_least_undirected,
-            })
-        }
-        Some(_) => {
+        Some(Some(sun)) => Some(sun),
+        Some(None) => {
             eprintln!("--sun: give nine numbers, the way to the sun, its colour and the sky's, six more for a second sun, and one last for half the suns' width");
             return ExitCode::from(2);
         }
