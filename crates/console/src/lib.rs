@@ -396,6 +396,38 @@ struct Stepped {
     progress: (usize, Instant),
 }
 
+impl Stepped {
+    /// Whether every frame asked for is written, and then `<name>.txt`
+    /// in `folder` with them (the frame size, then each frame's moment in
+    /// ms): `Ok(false)` while frames are still being written, or why the
+    /// film failed (a frame or the list not written, or no frame written
+    /// for 30 s). Both `film … FPS` and `cut` end this way.
+    fn finished(&mut self, folder: &std::path::Path, name: &str) -> Result<bool, String> {
+        let recording = &self.recording;
+        let written = recording.written.load(Ordering::Acquire);
+        if written != self.progress.0 {
+            self.progress = (written, Instant::now());
+        }
+        if let Some(why) = recording.failure() {
+            return Err(why);
+        }
+        if written < recording.times.len() {
+            return if self.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
+                Err("no frame was written for 30 s".into())
+            } else {
+                Ok(false)
+            };
+        }
+        let size = recording.size.lock().expect("the recording's size");
+        let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
+        let times: Vec<String> = recording.times.iter().map(u128::to_string).collect();
+        let path = folder.join(format!("{name}.txt"));
+        let text = format!("{size}\n{}\n", times.join("\n"));
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(true)
+    }
+}
+
 impl Recording {
     /// A recording whose frames go to `path` as raw RGB, one after another,
     /// on a thread of its own (encoding a frame takes longer than one).
@@ -697,7 +729,9 @@ fn run_queue(
                 *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
                     1.0 / f64::from(*fps),
                 ));
-                timeline.0 = Some(0.0);
+                // A camera path or a rain ramp already playing plays on: the
+                // roll leaves their clock alone, and one started after it
+                // starts its own (`Command::Path`, `Command::Rain`).
                 queue.rolling = Some(Rolling {
                     name: name.clone(),
                     fps: *fps,
@@ -968,38 +1002,14 @@ fn run_queue(
                     }
                     false
                 }
-                Some(stepped) => {
-                    let recording = &stepped.recording;
-                    let written = recording.written.load(Ordering::Acquire);
-                    if written != stepped.progress.0 {
-                        stepped.progress = (written, Instant::now());
-                    }
-                    if let Some(why) = recording.failure() {
+                Some(stepped) => match stepped.finished(&folder.0, name) {
+                    Ok(done) => done,
+                    Err(why) => {
                         let command = active.command.clone();
                         fail(&mut exit, &command, &why);
                         return;
                     }
-                    if written >= recording.times.len() {
-                        let size = recording.size.lock().expect("the recording's size");
-                        let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
-                        let times: Vec<String> =
-                            recording.times.iter().map(u128::to_string).collect();
-                        let path = folder.0.join(format!("{name}.txt"));
-                        let text = format!("{size}\n{}\n", times.join("\n"));
-                        if let Err(error) = std::fs::write(&path, text) {
-                            let command = active.command.clone();
-                            fail(&mut exit, &command, &format!("{}: {error}", path.display()));
-                            return;
-                        }
-                        true
-                    } else {
-                        if stepped.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
-                            let command = active.command.clone();
-                            fail(&mut exit, &command, "no frame was written for 30 s");
-                        }
-                        false
-                    }
-                }
+                },
             }
         }
 
@@ -1111,34 +1121,13 @@ fn run_queue(
             let Some(rolled) = active.rolled.as_mut() else {
                 return;
             };
-            let recording = &rolled.stepped.recording;
-            let written = recording.written.load(Ordering::Acquire);
-            if written != rolled.stepped.progress.0 {
-                rolled.stepped.progress = (written, Instant::now());
-            }
-            if let Some(why) = recording.failure() {
-                let command = active.command.clone();
-                fail(&mut exit, &command, &why);
-                return;
-            }
-            if written >= recording.times.len() {
-                let size = recording.size.lock().expect("the recording's size");
-                let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
-                let times: Vec<String> = recording.times.iter().map(u128::to_string).collect();
-                let path = folder.0.join(format!("{}.txt", rolled.name));
-                let text = format!("{size}\n{}\n", times.join("\n"));
-                if let Err(error) = std::fs::write(&path, text) {
+            match rolled.stepped.finished(&folder.0, &rolled.name) {
+                Ok(done) => done,
+                Err(why) => {
                     let command = active.command.clone();
-                    fail(&mut exit, &command, &format!("{}: {error}", path.display()));
+                    fail(&mut exit, &command, &why);
                     return;
                 }
-                true
-            } else {
-                if rolled.stepped.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
-                    let command = active.command.clone();
-                    fail(&mut exit, &command, "no frame was written for 30 s");
-                }
-                false
             }
         }
         Command::Quit | Command::Crash => unreachable!("quit and crash never become active"),

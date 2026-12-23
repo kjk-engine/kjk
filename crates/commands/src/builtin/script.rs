@@ -64,7 +64,7 @@ pub static SPECS: &[Spec] = &[
             Arg::new("NAME", ArgKind::Word),
             Arg::new("FPS", ArgKind::Word),
         ],
-        "Film every frame to NAME.rgb while the script goes on, the game's time moving exactly 1/FPS of a second a frame (FPS like 60fps, from 16 to 120), until \"cut\".",
+        "Film every frame to NAME.rgb while the script goes on, the game's time moving exactly 1/FPS of a second a frame (FPS like 60fps, from 16 to 120), until \"cut\". One roll at a time, with no \"film\" inside it.",
         "roll hud 60fps",
     ),
     verb(

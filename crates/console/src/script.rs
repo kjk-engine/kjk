@@ -392,6 +392,10 @@ pub fn parse_with_edits(script: &str) -> Result<Vec<Command>, ParseError> {
 fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
     let mut commands = Vec::new();
     let (mut screenshots, mut dumps, mut films) = (0, 0, 0);
+    // The `roll` not yet cut, for its error: a script never ends, quits or
+    // rolls again with a film still rolling, as its frames would never all
+    // be written.
+    let mut rolling: Option<ParseError> = None;
     let pieces = commands_of(script)?;
     for (index, text) in pieces.into_iter().enumerate() {
         let error = |reason: &str| ParseError {
@@ -634,9 +638,32 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
             }
             _ => Command::Line(text.to_string()),
         };
+        match &command {
+            Command::Roll { .. } if rolling.is_some() => {
+                return Err(error("a roll is rolling already: cut it first"));
+            }
+            Command::Roll { .. } => {
+                rolling = Some(error("a roll needs a cut before the script ends"));
+            }
+            Command::Cut if rolling.take().is_none() => {
+                return Err(error("no roll is rolling"));
+            }
+            Command::Quit | Command::Crash if rolling.is_some() => {
+                return Err(error("cut the roll first"));
+            }
+            // A film sets the game's clock of its own and hands it back to
+            // the real one when it ends, under a roll still rolling.
+            Command::Film(..) | Command::FilmFrames { .. } if rolling.is_some() => {
+                return Err(error("cut the roll before another film"));
+            }
+            _ => {}
+        }
         commands.push(command);
     }
-    Ok(commands)
+    match rolling {
+        Some(error) => Err(error),
+        None => Ok(commands),
+    }
 }
 
 /// A recording: game time held at each frame's moment in turn, a
@@ -729,3 +756,47 @@ fn file_stem(name: &str) -> Option<String> {
 /// 64 ms. A frame longer than that would leave the game behind the film's
 /// clock, so a frame must be at most 1/16 of a second.
 const FILM_FPS_LEAST: u32 = 16;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_roll_is_cut_before_the_script_ends() {
+        let ok = parse("roll hud 60fps; wait 30f; cut; quit").expect("a cut roll");
+        assert!(matches!(ok[0], Command::Roll { fps: 60, .. }));
+        assert!(matches!(ok[2], Command::Cut));
+        for (script, reason) in [
+            (
+                "roll hud 60fps; wait 30f",
+                "a roll needs a cut before the script ends",
+            ),
+            ("roll hud 60fps; quit", "cut the roll first"),
+            (
+                "roll a 60fps; roll b 60fps; cut",
+                "a roll is rolling already: cut it first",
+            ),
+            ("cut", "no roll is rolling"),
+            (
+                "roll a 60fps; film 2s b 30fps; cut",
+                "cut the roll before another film",
+            ),
+            (
+                "roll a 60fps; film 2s b; cut",
+                "cut the roll before another film",
+            ),
+        ] {
+            let error = parse(script).expect_err(script);
+            assert_eq!(error.reason, reason, "{script}");
+        }
+        assert!(parse("roll hud 8fps; cut").is_err(), "below the least rate");
+        // A clip and a recording count the game's time, which the roll moves
+        // on steadily, and leave its clock alone.
+        for script in [
+            "roll a 60fps; clip c 1; cut",
+            "roll a 60fps; record r 0 1; cut",
+        ] {
+            assert!(parse(script).is_ok(), "{script}");
+        }
+    }
+}
