@@ -763,10 +763,17 @@ fn studio_file_names() {
     let _ = std::fs::remove_dir_all(case_root);
 }
 
+/// Runs `line` for an AI, as Studio does after it looked the line up in the
+/// command table.
+fn run_ai_line(bus: &mut CommandBus, editor: &mut Editor, line: &str) -> Result<(), String> {
+    let command = studio_core::bus::parse_line(line)?.expect("a command");
+    bus.dispatch(editor, CommandSource::AgentLink, command)
+        .map(drop)
+}
+
 /// Agent-link command refusals, folder path containment (including rejecting
 /// dangling symlinks inside allowed folders per finding 3), inbox set-aside,
-/// per-state `keep_inbox` (finding 46), and batch guard / 200-step batch
-/// joining (finding 47). No installs.
+/// and batch guard / 200-step batch joining (finding 47). No installs.
 #[test]
 fn agent_link_limits() {
     approved_tests::init_stage_plugins();
@@ -820,35 +827,22 @@ fn agent_link_limits() {
         );
     }
 
-    // set_aside moves inbox.txt -> inbox-old.txt unless keep_inbox is true
+    // set_aside moves inbox.txt -> inbox-old.txt
     std::fs::write(link_dir.join("inbox.txt"), "save\n").expect("write inbox");
-    assert!(studio_core::agent_link::set_aside(&link_dir, false).expect("set_aside"));
+    assert!(studio_core::agent_link::set_aside(&link_dir).expect("set_aside"));
     assert!(!link_dir.join("inbox.txt").exists());
     assert!(link_dir.join("inbox-old.txt").exists());
-    std::fs::write(link_dir.join("inbox.txt"), "save\n").expect("write inbox 2");
-    assert!(!studio_core::agent_link::set_aside(&link_dir, true).expect("keep_inbox"));
-    assert!(link_dir.join("inbox.txt").exists());
 
-    // Finding 46 & 47: AgentLinkState keeps keep_inbox in state, enforces
-    // stopped-batch guard ahead of camera/begin, refuses nested begin, and
-    // joins batches at UNDO_STEPS (200) via State::id.
-    let mut state = AgentLinkState::new(true);
-    assert!(state.keep_inbox);
+    // Finding 47: AgentLinkState refuses nested begin, and batches join at
+    // UNDO_STEPS (200) via State::id.
+    let mut state = AgentLinkState::default();
     state.begin_batch(10).expect("begin");
-    assert!(
-        state.allow_command(&["begin"]).is_err(),
-        "nested begin refused"
-    );
+    assert!(state.begin_batch(10).is_err(), "nested begin refused");
     state.record_error("bad coord");
     assert!(
-        state.allow_command(&["camera", "0", "0", "0"]).is_err(),
-        "camera blocked after batch error"
-    );
-    assert!(
-        state.allow_command(&["begin"]).is_err(),
+        state.begin_batch(10).is_err(),
         "begin blocked after batch error"
     );
-    assert!(state.allow_command(&["end"]).is_ok());
     let (start_id, err) = state.end_batch().expect("end");
     assert_eq!(start_id, 10);
     assert!(err.is_some());
@@ -862,14 +856,10 @@ fn agent_link_limits() {
             .expect("fill undo stack");
     }
     assert_eq!(editor.undo_depth(), UNDO_STEPS);
-    let mut bus = CommandBus::new(false);
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin at 200");
-    bus.run_agent_line(&mut editor, "add box 0 0 0 1 1 1")
-        .expect("box 1");
-    bus.run_agent_line(&mut editor, "add box 3 0 0 1 1 1")
-        .expect("box 2");
-    bus.run_agent_line(&mut editor, "end").expect("end at 200");
+    let mut bus = CommandBus::default();
+    for line in ["begin", "add box 0 0 0 1 1 1", "add box 3 0 0 1 1 1", "end"] {
+        run_ai_line(&mut bus, &mut editor, line).expect(line);
+    }
     assert_eq!(editor.project.area_file.boxes.len(), 2);
     assert!(
         editor.undo(),
@@ -877,56 +867,50 @@ fn agent_link_limits() {
     );
     assert_eq!(editor.project.area_file.boxes.len(), 0);
 
-    // Mid-batch parse error and refused command must stop remaining lines in the batch
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin parse-error batch");
-    bus.run_agent_line(&mut editor, "add box 0 0 0 1 1 1")
-        .expect("first box before parse error");
-    assert!(
-        bus.run_agent_line(&mut editor, "add box bad_float 0 0 1 1 1")
-            .is_err(),
-        "bad float fails parse"
-    );
-    let skipped = bus
-        .run_agent_line(&mut editor, "add box 5 0 0 1 1 1")
-        .expect_err("line after mid-batch parse error must be skipped");
-    assert!(
-        skipped.contains("Skipped"),
-        "expected skipped error, got: {skipped}"
-    );
-    assert!(
-        bus.run_agent_line(&mut editor, "end").is_err(),
-        "end reports batch stopped on error"
-    );
-    assert_eq!(
-        editor.project.area_file.boxes.len(),
-        1,
-        "only the command before the parse error ran"
-    );
-    assert!(editor.undo());
-    assert_eq!(editor.project.area_file.boxes.len(), 0);
-
-    // Mid-batch refused command (`recover`) must also stop the batch
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin refusal batch");
-    assert!(bus.run_agent_line(&mut editor, "recover").is_err());
-    let skipped_refusal = bus
-        .run_agent_line(&mut editor, "add box 2 0 0 1 1 1")
-        .expect_err("line after refused command must be skipped");
-    assert!(skipped_refusal.contains("Skipped"));
-    assert!(bus.run_agent_line(&mut editor, "end").is_err());
-    assert_eq!(editor.project.area_file.boxes.len(), 0);
+    // A command that fails and one that an AI may not run stop the remaining
+    // lines of the batch.
+    let too_flat =
+        |bus: &mut CommandBus, editor: &mut Editor| run_ai_line(bus, editor, "add box 0 0 0 0 1 1");
+    let recover = |bus: &mut CommandBus, editor: &mut Editor| {
+        let command = Command::ReplaceRecovered {
+            project: Box::new(editor.project.clone()),
+            drafts: BTreeMap::new(),
+        };
+        bus.dispatch(editor, CommandSource::AgentLink, command)
+            .map(drop)
+    };
+    type Fails = fn(&mut CommandBus, &mut Editor) -> Result<(), String>;
+    for (what, fails) in [
+        ("a box without a width", too_flat as Fails),
+        ("the copy from before a crash", recover),
+    ] {
+        run_ai_line(&mut bus, &mut editor, "begin").expect("begin");
+        run_ai_line(&mut bus, &mut editor, "add box 0 0 0 1 1 1").expect("the first box");
+        assert!(fails(&mut bus, &mut editor).is_err(), "{what}");
+        let skipped = run_ai_line(&mut bus, &mut editor, "add box 5 0 0 1 1 1")
+            .expect_err("a line after the error is skipped");
+        assert!(skipped.contains("Skipped"), "{what}: {skipped}");
+        assert!(
+            run_ai_line(&mut bus, &mut editor, "end").is_err(),
+            "end reports that the batch stopped: {what}"
+        );
+        assert_eq!(
+            editor.project.area_file.boxes.len(),
+            1,
+            "only the command before the error ran: {what}"
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.project.area_file.boxes.len(), 0);
+    }
 
     // Batch exceeding UNDO_STEPS (205 edits) must still collapse into 1 undo step
-    bus.run_agent_line(&mut editor, "begin")
-        .expect("begin 205-edit batch");
-    for i in 0..205 {
-        let line = format!("add box {i} 0 0 1 1 1");
-        bus.run_agent_line(&mut editor, &line)
-            .expect("add box in large batch");
+    let boxes = (0..205).map(|i| format!("add box {i} 0 0 1 1 1"));
+    for line in std::iter::once("begin".to_string())
+        .chain(boxes)
+        .chain(["end".to_string()])
+    {
+        run_ai_line(&mut bus, &mut editor, &line).expect(&line);
     }
-    bus.run_agent_line(&mut editor, "end")
-        .expect("end 205-edit batch");
     assert_eq!(editor.project.area_file.boxes.len(), 205);
     assert!(
         editor.undo(),
@@ -1443,7 +1427,7 @@ fn studio_logic_blocks() {
     };
     let taken = |_: &str| false;
 
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
     bus.dispatch_with_install(
         &mut editor,
         CommandSource::Window,
@@ -3111,7 +3095,7 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path A: direct GUI Window commands
     let mut ed_win = mk_editor("win");
-    let mut bus_win = CommandBus::new(false);
+    let mut bus_win = CommandBus::default();
     bus_win
         .dispatch(
             &mut ed_win,
@@ -3142,7 +3126,7 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path B: --cmds script lines
     let mut ed_script = mk_editor("script");
-    let mut bus_script = CommandBus::new(false);
+    let mut bus_script = CommandBus::default();
     for line in ["add box 1 2 3 2 2 1", "move by 1 0 0", "role walkable"] {
         bus_script
             .run_script_line(&mut ed_script, line)
@@ -3151,15 +3135,13 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     // Path C: agent-link lines
     let mut ed_agent = mk_editor("agent");
-    let mut bus_agent = CommandBus::new(false);
+    let mut bus_agent = CommandBus::default();
     for line in [
         "edit add box 1 2 3 2 2 1",
         "edit move by 1 0 0",
         "edit role walkable",
     ] {
-        bus_agent
-            .run_agent_line(&mut ed_agent, line)
-            .expect("agent line");
+        run_ai_line(&mut bus_agent, &mut ed_agent, line).expect("agent line");
     }
 
     assert_eq!(ed_win.project.area_file, ed_script.project.area_file);
@@ -3299,7 +3281,7 @@ fn studio_command_bus_parity_and_batch_undo() {
     // Apply recovery through Command::ReplaceRecovered on a fresh editor and verify
     // kinds, levels, and drafts all apply and revert in one undo step.
     let mut ed_rec = mk_editor("rec");
-    let mut bus_rec = CommandBus::new(false);
+    let mut bus_rec = CommandBus::default();
     bus_rec
         .dispatch(
             &mut ed_rec,
@@ -3494,7 +3476,7 @@ fn studio_rig_console_parse_with_edits_feeds_command_bus() {
     )
     .expect("create project");
     let mut editor = Editor::new(project);
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
 
     let script = "edit add box 0 4 0.5 2 2 1; edit role walkable; edit save; quit";
     let parsed = console::parse_with_edits(script).expect("parse_with_edits");
@@ -3608,7 +3590,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
     )
     .expect("create project");
     let mut editor = Editor::new(project);
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
     let added_box = CollisionBox {
         name: "test_wall".into(),
         centre: [0.0, 4.0, 1.0],

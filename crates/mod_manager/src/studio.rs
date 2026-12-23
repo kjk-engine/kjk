@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 
 use crate::Paths;
 
-/// The environment variable that turns on AI access as Studio starts (`1`),
-/// or names a Studio with a link folder of its own (any other name).
+/// The environment variable that turns on AI access as a Studio without a
+/// window starts (`1`), or names a Studio with a link folder of its own (any
+/// other name). A name does not turn AI access on.
 pub const VAR: &str = "KJK_EDITOR_LINK";
 
 /// The environment variable that names the program of kjk Studio.

@@ -2,21 +2,28 @@
 //! and from MCP ([`crate::ai`]).
 //!
 //! A line of an AI runs only when it is in the command table
-//! ([`studio_core::table`]). The table says what the line changes, and the
-//! player's access mode says whether an AI may do that now ([`allowed`]). Then
-//! the line runs as the same line of `--cmds` does, and the undo step that it
-//! makes keeps the name of the AI.
+//! ([`studio_core::table`]). The table says what the line changes. The tool
+//! that sent the line and the player's access mode say whether an AI may
+//! change that now ([`permit`]). Then the line runs as the same line of
+//! `--cmds` does, and the undo step that it makes keeps the name of the AI.
+//!
+//! A button of the window can put work off to a later frame. The work of an AI
+//! is done before its command is answered ([`finish`]), so it is in the undo
+//! step of the AI, and the answer says what went wrong.
 
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use kjk_game::scene::FlyCamera;
 use mod_manager::access::{Access, Mode, person_only};
-use mod_manager::{Error, ErrorCode, Paths};
+use mod_manager::projects::Project;
+use mod_manager::{Error, ErrorCode, Paths, studio};
 use serde_json::Value;
 use studio_core::table::{self, Effect, Known};
+use studio_core::tools::words_of;
 use studio_core::{Target, agent_link};
 
+use crate::file::{Leave, Wish};
+use crate::stage::Stage;
 use crate::state::{self, EditorState};
 use crate::ui::UiState;
 
@@ -28,11 +35,12 @@ pub(crate) const INBOX: &str = "AI (inbox)";
 pub(crate) struct Desk<'a, 'w, 's> {
     pub(crate) state: &'a mut EditorState,
     pub(crate) ui: &'a mut UiState,
-    pub(crate) cameras:
-        &'a Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<FlyCamera>>,
+    pub(crate) stage: &'a mut Stage<'w, 's>,
     pub(crate) camera_request: &'a mut console::CameraRequest,
     /// Whether AI access is on.
     pub(crate) on: bool,
+    /// Whether Studio runs without a window.
+    pub(crate) headless: bool,
     /// The link folder, where commands write their files.
     pub(crate) folder: &'a Path,
 }
@@ -47,8 +55,10 @@ pub(crate) enum Wait {
         file: PathBuf,
         ticket: crate::picture::Ticket,
     },
-    /// Studio opens another level or project.
+    /// Studio opens another level or project, or shows the list of projects.
     Leave,
+    /// Studio reads files or the character again.
+    Reload,
     /// Studio closes.
     Quit,
 }
@@ -128,6 +138,24 @@ pub(crate) enum No {
     Failed(String),
 }
 
+impl From<Error> for No {
+    fn from(why: Error) -> No {
+        No::Refused(why)
+    }
+}
+
+impl From<String> for No {
+    fn from(why: String) -> No {
+        No::Failed(why)
+    }
+}
+
+impl From<&str> for No {
+    fn from(why: &str) -> No {
+        No::Failed(why.to_string())
+    }
+}
+
 impl No {
     /// The reason as the inbox and the Agent log show it.
     pub(crate) fn shown(&self) -> String {
@@ -144,40 +172,6 @@ impl No {
             No::Failed(why) => Error::bad("The command failed in kjk Studio.").quoting(why),
         }
     }
-}
-
-/// A line's words. A part between double quotes is one word, spaces and
-/// all, so a value can have a space in it. The word `edit` in front, which
-/// `--cmds` needs, is left out.
-pub(crate) fn words_of(line: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let (mut quoted, mut any) = (false, false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            c => {
-                word.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        words.push(word);
-    }
-    if words.len() > 1 && words[0] == "edit" {
-        words.remove(0);
-    }
-    words
 }
 
 /// The folders of the mod manager.
@@ -204,6 +198,11 @@ pub(crate) fn allowed(effect: Effect, access: Access) -> Result<(), Error> {
     if effect == Effect::Reads {
         return Ok(());
     }
+    if effect == Effect::Player {
+        return Err(person_only(
+            "Only the player runs this command, in kjk Studio's window.",
+        ));
+    }
     access.allows_ai_changes()?;
     if effect >= Effect::Writes && access.mode == Mode::Ask {
         return Err(person_only(
@@ -213,12 +212,27 @@ pub(crate) fn allowed(effect: Effect, access: Access) -> Result<(), Error> {
     Ok(())
 }
 
-/// The command that `words` are, when an AI may run it now.
-pub(crate) fn known(words: &[&str], character: bool, access: Access) -> Result<Known, Error> {
+/// Whether `words` add a level to the project, which writes the files of that
+/// level at once.
+fn adds_level(state: &EditorState, words: &[&str]) -> bool {
+    let ["ui", "file", "level", module] = words else {
+        return false;
+    };
+    let levels = state.editor.project.level_list();
+    !(levels.iter()).any(|(level, _)| level.eq_ignore_ascii_case(module))
+}
+
+/// The command that `words` are, when an AI may run it now and the tool that
+/// sent it may change at least `most` ([`studio_core::tools::most`]).
+///
+/// Every line of an AI comes through here, whichever tool it is from. So a
+/// tool never does more than its own description says.
+pub(crate) fn permit(state: &EditorState, words: &[&str], most: Effect) -> Result<Known, Error> {
     if let Some(why) = agent_link::refusal(words) {
         return Err(person_only(why));
     }
-    let Some(known) = table::find(words, character) else {
+    let character = state.character_mode;
+    let Some(mut known) = table::find(words, character) else {
         let near = table::near(words, character);
         return Err(if near.is_empty() {
             Error::bad("kjk Studio has no such command.")
@@ -230,8 +244,42 @@ pub(crate) fn known(words: &[&str], character: bool, access: Access) -> Result<K
             ))
         });
     };
-    allowed(known.effect, access)?;
+    if adds_level(state, words) {
+        known.effect = known.effect.max(Effect::Writes);
+    }
+    allowed(known.effect, access()?)?;
+    if known.effect > most {
+        return Err(
+            Error::bad("This command changes more than the tool that sent it may change.")
+                .hint("send the command with studio_run"),
+        );
+    }
     Ok(known)
+}
+
+/// The folder of the mod in My mods that an AI names by its name, its ID or
+/// its folder. An AI opens no other folder, because Studio reads and writes the
+/// files of the folder that it opens.
+pub(crate) fn own_mod(name: &str) -> Result<PathBuf, Error> {
+    let paths = paths()?;
+    let folder = Path::new(name);
+    if !folder.is_absolute() {
+        return Ok(studio::find_mod(&paths, name)?.folder);
+    }
+    match Project::at(&paths, folder)? {
+        Some(project) => Ok(project.folder),
+        None => Err(Error::new(
+            ErrorCode::ModNotFound,
+            "An AI can open only the mods in My mods, and this folder is none of them.",
+        )
+        .hint("call mod_list, which lists the mods in My mods")),
+    }
+}
+
+/// Why a command does not leave the project now.
+pub(crate) fn asks_player() -> Error {
+    person_only("kjk Studio asks the player whether to save the changes of the open project first. Only the player can answer.")
+        .hint("studio_status shows in asks_player whether the question is still open")
 }
 
 /// The name of what is selected, for the Agent log.
@@ -267,25 +315,21 @@ fn told(who: &str, known: &Known, words: &[&str], names: [&str; 2]) -> String {
     format!("{who} {did}")
 }
 
-/// Runs `line` for the AI `who`, and writes it into `log`.
+/// Runs `line` for the AI `who`, and writes it into `log`. The tool that sent
+/// the line may change at most `most`.
 pub(crate) fn line(
     desk: &mut Desk,
     log: &mut Log,
     (who, id): (&str, Option<&str>),
     line: &str,
+    most: Effect,
 ) -> Result<Answer, No> {
     let owned = words_of(line);
     let words: Vec<&str> = owned.iter().map(String::as_str).collect();
     let before = selected_name(desk.state);
-    let known = access()
-        .and_then(|access| known(&words, desk.state.character_mode, access))
-        .map_err(No::Refused);
-    let (known, done) = match known {
-        Ok(known) => {
-            let done = run(desk, who, &words).map_err(No::Failed);
-            (Some(known), done)
-        }
-        Err(no) => (None, Err(no)),
+    let (known, done) = match permit(desk.state, &words, most) {
+        Ok(known) => (Some(known), run(desk, who, &words)),
+        Err(why) => (None, Err(No::Refused(why))),
     };
     let says = match (&known, &done) {
         (Some(known), Ok(_)) => {
@@ -317,19 +361,158 @@ pub(crate) fn line(
     done
 }
 
+/// Does `work` with `who` as the one who changes the project. The undo step
+/// keeps that name.
+pub(crate) fn as_actor<T>(
+    state: &mut EditorState,
+    who: &str,
+    work: impl FnOnce(&mut EditorState) -> T,
+) -> T {
+    state.editor.set_actor(who);
+    let done = work(state);
+    state.editor.set_actor(studio_core::editor::YOU);
+    done
+}
+
 /// Runs `words` with `who` as the one who makes the change.
-fn run(desk: &mut Desk, who: &str, words: &[&str]) -> Result<Answer, String> {
+fn run(desk: &mut Desk, who: &str, words: &[&str]) -> Result<Answer, No> {
     desk.state.editor.set_actor(who);
     // The command's paths are kept to the folders that an AI may use, and it
     // does not publish (`state::save::link_path`).
     desk.state.from_link = true;
-    let done = execute(desk, words);
+    // What the player asked for in this frame stays the player's.
+    let players = PutOff::take(desk.state);
+    let done = execute(desk, words).and_then(|answer| finish(desk, answer));
+    // A command that failed leaves nothing for a later frame.
+    PutOff::take(desk.state);
+    players.put_back(desk.state);
     desk.state.from_link = false;
     desk.state.editor.set_actor(studio_core::editor::YOU);
     done
 }
 
-fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
+/// The commands that wait for a system that runs later.
+struct PutOff {
+    ui: Vec<Vec<String>>,
+    commands: Vec<String>,
+    character: Vec<Vec<String>>,
+    panel: Option<state::PanelMatch>,
+}
+
+impl PutOff {
+    fn take(state: &mut EditorState) -> PutOff {
+        PutOff {
+            ui: std::mem::take(&mut state.pending_ui),
+            commands: std::mem::take(&mut state.pending_commands),
+            character: std::mem::take(&mut state.pending_char_commands),
+            panel: state.pending_match.take(),
+        }
+    }
+
+    fn put_back(self, state: &mut EditorState) {
+        state.pending_ui = self.ui;
+        state.pending_commands = self.commands;
+        state.pending_char_commands = self.character;
+        state.pending_match = self.panel;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ui.is_empty()
+            && self.commands.is_empty()
+            && self.character.is_empty()
+            && self.panel.is_none()
+    }
+}
+
+/// Does what the command of an AI put off to a later frame, before the command
+/// is answered with `answer`.
+fn finish(desk: &mut Desk, mut answer: Answer) -> Result<Answer, No> {
+    loop {
+        let put_off = PutOff::take(desk.state);
+        if put_off.is_empty() {
+            return Ok(answer);
+        }
+        if let Some(wanted) = put_off.panel {
+            let scene = desk.stage.scene().ok_or(NOT_DRAWN)?;
+            answer.says = state::match_surface(desk.state, scene, wanted)?;
+        }
+        for words in put_off.ui {
+            window(desk, &strs(&words))?;
+        }
+        for command in put_off.commands {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            state::command(desk.state, &words, &desk.stage.cameras)?;
+        }
+        for words in put_off.character {
+            let done = character(desk, &strs(&words))?;
+            answer.says = done.says;
+            answer.wait = answer.wait.or(done.wait);
+        }
+    }
+}
+
+/// Why a command that needs the drawn level failed.
+const NOT_DRAWN: &str = "kjk Studio has not drawn the level yet. Send the command again.";
+
+fn strs(words: &[String]) -> Vec<&str> {
+    words.iter().map(String::as_str).collect()
+}
+
+/// Runs a command for what the window shows (`ui`).
+fn window(desk: &mut Desk, words: &[&str]) -> Result<(), No> {
+    crate::ui::ui_command(desk.state, desk.ui, words)?;
+    crate::ui::take_select(
+        desk.state,
+        desk.ui,
+        desk.camera_request,
+        &desk.stage.cameras,
+    );
+    Ok(())
+}
+
+/// Runs a command of the character preview.
+fn character(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
+    let said = (desk.stage)
+        .run(words, desk.state, desk.camera_request)
+        .ok_or("The character preview has no such command.")?;
+    let says = said.strip_prefix("ok: ").ok_or(said.as_str())?.to_string();
+    Ok(Answer {
+        says,
+        wait: reloads(desk),
+        json: None,
+    })
+}
+
+/// The wait for the files or the character that a command asked Studio to
+/// read again.
+fn reloads(desk: &mut Desk) -> Option<Wait> {
+    desk.stage.reloads(desk.state).then(|| {
+        // An error from before is not the error of this command.
+        desk.state.reload_error = None;
+        Wait::Reload
+    })
+}
+
+/// Leaves the project for `leave`, or says that the player has to answer
+/// first.
+fn leaves(desk: &mut Desk, leave: Leave) -> Result<Answer, No> {
+    let quits = leave == Leave::Quit || (leave == Leave::Picker && desk.headless);
+    let says = match leave {
+        _ if quits => "kjk Studio closes",
+        Leave::Picker => "kjk Studio shows the list of the projects",
+        _ => "kjk Studio opens it",
+    };
+    if crate::file::want(desk.state, &mut desk.ui.file, leave) != Wish::Leaves {
+        return Err(asks_player().into());
+    }
+    Ok(Answer {
+        says: says.to_string(),
+        json: None,
+        wait: Some(if quits { Wait::Quit } else { Wait::Leave }),
+    })
+}
+
+fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
     let listed = |count: usize, file: &str| format!("{count} things listed in {file}");
     match words {
         ["camera", numbers @ ..] if numbers.len() == 5 => {
@@ -346,12 +529,14 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
         }
         ["reload"] => {
             desk.state.manual_reload_requested = true;
-            Ok(Answer::says("the files are read again"))
+            Ok(Answer {
+                says: "the files are read again".to_string(),
+                json: None,
+                wait: reloads(desk),
+            })
         }
         [first, ..] if desk.state.character_mode && crate::character::takes(first) => {
-            let words = words.iter().map(|word| (*word).to_string()).collect();
-            desk.state.pending_char_commands.push(words);
-            Ok(Answer::default())
+            character(desk, words)
         }
         ["list"] => {
             let (objects, count) = crate::agent::objects(desk.state);
@@ -374,6 +559,17 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
             let level = state::facts_of(desk.state);
             written(desk, "level.json", level, "level.json is written")
         }
+        ["lamps", "list"] => {
+            state::find_lamps(desk.state);
+            let lamps = crate::agent::lamps(desk.state);
+            let says = listed(lamps.len(), "lamps.json");
+            written(desk, "lamps.json", lamps.into(), says)
+        }
+        ["effects", "list", text @ ..] => {
+            let effects = state::effects_named(desk.state, &text.join(" "));
+            let says = listed(effects.len(), "effects.json");
+            written(desk, "effects.json", effects.into(), says)
+        }
         // The walkable floor as places a thing can stand on, and a new map's
         // rooms by their bounds.
         ["floormap", rest @ ..] => {
@@ -392,7 +588,7 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
         ["details", rest @ ..] => {
             let kept = desk.state.editor.kept_selection();
             let select: Vec<&str> = [&["select"], rest].concat();
-            let found = state::command(desk.state, &select, desk.cameras).and_then(|()| {
+            let found = state::command(desk.state, &select, &desk.stage.cameras).and_then(|()| {
                 desk.state
                     .editor
                     .selected
@@ -421,14 +617,14 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
             let (x, y) = (state::number(x)?, state::number(y)?);
             let found = state::surfaces_at(desk.state, x, y)
                 .ok_or("the level's collision does not build")?;
-            heights(&found).ok_or_else(|| format!("nothing of the level is at {x} {y}"))
+            Ok(heights(&found).ok_or_else(|| format!("nothing of the level is at {x} {y}"))?)
         }
         // The floor that can be walked on there, without the furniture, walls
         // and roofs that `ground` also finds.
         ["floor", x, y] => {
             let (x, y) = (state::number(x)?, state::number(y)?);
-            heights(&state::walkable_at(desk.state, x, y, None))
-                .ok_or_else(|| format!("no walkable floor is at {x} {y}"))
+            Ok(heights(&state::walkable_at(desk.state, x, y, None))
+                .ok_or_else(|| format!("no walkable floor is at {x} {y}"))?)
         }
         ["frame"] => {
             let selected = desk.state.editor.selected;
@@ -438,29 +634,25 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
             {
                 return Err("nothing is selected".into());
             }
-            crate::ui::frame_selection(desk.state, desk.camera_request, desk.cameras);
+            crate::ui::frame_selection(desk.state, desk.camera_request, &desk.stage.cameras);
             Ok(Answer::default())
         }
-        // A click of the view, as `--cmds` takes it: picked once this frame's
-        // panels are done.
         ["pick", x, y] => {
-            desk.state.pending_pick = Some(Vec2::new(state::number(x)?, state::number(y)?));
-            desk.state.pending_pick_adds = false;
-            Ok(Answer::default())
+            let point = Vec2::new(state::number(x)?, state::number(y)?);
+            let scene = desk.stage.scene().ok_or(NOT_DRAWN)?;
+            let picked = crate::ui::pick_at(desk.state, scene, &desk.stage.cameras, point, false)?;
+            Ok(Answer::says(picked))
+        }
+        ["ui", "file", "open", name] => leaves(desk, Leave::OpenProject(own_mod(name)?)),
+        ["ui", "file", "open"] => leaves(desk, Leave::Picker),
+        ["ui", "quit"] => leaves(desk, Leave::Quit),
+        ["ui", "file", rest @ ..] => {
+            let leave = crate::file::other_level(desk.state, rest)?;
+            leaves(desk, leave)
         }
         ["ui", rest @ ..] => {
-            if let ["file", ..] = rest {
-                desk.ui.file.closed = None;
-            }
-            crate::ui::ui_command(desk.state, desk.ui, rest)?;
-            Ok(Answer {
-                wait: match rest {
-                    ["quit"] => Some(Wait::Quit),
-                    ["file", _, _] => Some(Wait::Leave),
-                    _ => None,
-                },
-                ..Answer::default()
-            })
+            window(desk, rest)?;
+            Ok(Answer::default())
         }
         words => {
             let job = Job::of(words);
@@ -468,7 +660,7 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
                 desk.state.ended.remove(&job);
             }
             desk.state.answer = None;
-            state::command(desk.state, words, desk.cameras)?;
+            state::command(desk.state, words, &desk.stage.cameras)?;
             Ok(Answer {
                 says: desk.state.answer.take().unwrap_or_else(String::new),
                 json: None,
@@ -479,12 +671,7 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
 }
 
 /// Writes `json` as the file `name` of the link folder, and answers `says`.
-fn written(
-    desk: &Desk,
-    name: &str,
-    json: Value,
-    says: impl Into<String>,
-) -> Result<Answer, String> {
+fn written(desk: &Desk, name: &str, json: Value, says: impl Into<String>) -> Result<Answer, No> {
     let text = serde_json::to_string_pretty(&json).map_err(|error| error.to_string())?;
     let path = desk.folder.join(name);
     crate::write_atomic(&path, text.as_bytes())
@@ -508,7 +695,7 @@ fn heights(found: &[f32]) -> Option<Answer> {
 
 /// A picture of the view alone, with no panel over it (`shot view`), or of the
 /// window as the player sees it (`shot`), to a file of the link folder.
-fn shot(desk: &mut Desk, words: &[&str]) -> Result<Answer, String> {
+fn shot(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
     let (bare, words) = match words {
         ["view", rest @ ..] => (true, rest),
         rest => (false, rest),

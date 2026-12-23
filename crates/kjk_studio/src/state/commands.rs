@@ -446,6 +446,23 @@ pub(crate) fn command(
     done
 }
 
+/// The effects of Jedi Academy whose names have `text`.
+pub(crate) fn effects_named(state: &EditorState, text: &str) -> Vec<String> {
+    let text = text.to_ascii_lowercase();
+    (state.setup.effects.iter())
+        .filter(|path| path.contains(text.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Looks for the lamps of the game's rooms, for `lamp_library.found`.
+pub(crate) fn find_lamps(state: &mut EditorState) {
+    let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
+    state.lamp_library.start(&state.setup.resolver, rooms);
+    let game = state.setup.game.key();
+    state.lamp_library.finish(&state.setup.resolver, game);
+}
+
 /// Undoes the last edit through `CommandBus`, syncing script drafts and marking
 /// conversation markers stale (findings 48 and 88).
 pub(crate) fn undo(state: &mut EditorState) -> Result<(), String> {
@@ -1019,11 +1036,7 @@ pub(super) fn command_words(
         }
         ["listen", rest @ ..] => listen_command(state, rest)?,
         ["effects", "list", rest @ ..] => {
-            let filter = rest.join(" ").to_ascii_lowercase();
-            let found: Vec<String> = (state.setup.effects.iter())
-                .filter(|path| path.contains(filter.as_str()))
-                .cloned()
-                .collect();
+            let found = effects_named(state, &rest.join(" "));
             state.say(format!("{} effects", found.len()));
             for path in found {
                 state.say(path);
@@ -1073,10 +1086,7 @@ pub(super) fn command_words(
             state.apply(Edit::SetLamp(at, lamp));
         }
         ["lamps", "list"] => {
-            let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
-            state.lamp_library.start(&state.setup.resolver, rooms);
-            let game = state.setup.game.key();
-            state.lamp_library.finish(&state.setup.resolver, game);
+            find_lamps(state);
             let lines: Vec<String> = (state.lamp_library.found.iter())
                 .map(|lamp| {
                     let mesh = if lamp.mesh.is_empty() {

@@ -69,13 +69,40 @@ pub(crate) fn closed_dialog(ctx: &egui::Context, closed: &mut Option<Closed>) {
     }
 }
 
+/// The question "Save changes?", which only the player answers.
+struct Asking {
+    leave: Leave,
+    /// How often the project was saved when Studio asked
+    /// ([`EditorState::saves`]).
+    saves: u64,
+}
+
+/// What Studio leaves the project for at the end of this frame.
+struct Going {
+    leave: Leave,
+    /// Whether the player chose "Don't save".
+    discards: bool,
+}
+
+/// What Studio does when somebody wants to leave the level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wish {
+    /// Studio leaves at the end of this frame.
+    Leaves,
+    /// Studio asks the player about the unsaved changes first.
+    Asks,
+    /// Studio does nothing, because an earlier question still waits for the
+    /// player's answer.
+    Waits,
+}
+
 /// What the File menu and its dialogs hold.
 #[derive(Default)]
 pub(crate) struct FileState {
-    /// Action waiting on the "Save changes?" prompt.
-    pub(crate) asking: Option<Leave>,
-    /// Action ready to execute once the frame completes.
-    pub(crate) leaving: Option<Leave>,
+    asking: Option<Asking>,
+    leaving: Option<Going>,
+    /// How the last attempt to leave the level ended.
+    pub(crate) left: Option<Result<(), String>>,
     /// A mod that did not open, for the window about it.
     pub(crate) closed: Option<Closed>,
     /// Name typed for a new map while its dialog is open.
@@ -90,17 +117,86 @@ pub(crate) struct FileState {
 
 const RECENT_AGE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Requests `leave`, prompting first when unsaved changes exist.
-pub(crate) fn want(state: &EditorState, file: &mut FileState, leave: Leave) {
-    if state.unsaved() {
-        file.asking = Some(leave);
-    } else {
-        file.leaving = Some(leave);
+impl FileState {
+    /// Whether the question about unsaved changes waits for the player.
+    pub(crate) fn asks(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Whether Studio leaves the project at the end of this frame. An edit
+    /// that is made until then would be lost.
+    pub(crate) fn leaves(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Decides whether Studio may leave the project of `state`. Every way out
+    /// comes through here, also in the moment when Studio leaves.
+    ///
+    /// Studio leaves unsaved changes behind only when the player chose "Don't
+    /// save". Otherwise the player is asked.
+    fn may_go(&mut self, state: &EditorState, going: Going) -> Option<Going> {
+        if going.discards || !state.unsaved() {
+            return Some(going);
+        }
+        self.asking = Some(Asking {
+            leave: going.leave,
+            saves: state.saves,
+        });
+        None
+    }
+
+    /// Goes on with what the player was asked about, when somebody saved the
+    /// project since and nothing unsaved is left.
+    fn answered_by_save(&mut self, state: &EditorState) {
+        let saved = |asking: &mut Asking| asking.saves != state.saves && !state.unsaved();
+        if let Some(asking) = self.asking.take_if(saved) {
+            self.leaving = Some(Going {
+                leave: asking.leave,
+                discards: false,
+            });
+        }
     }
 }
 
-/// Validates and queues an in-process switch to `module` in the open project.
-fn to_level(state: &EditorState, file: &mut FileState, module: &str) -> Result<(), String> {
+/// Leaves the level for `leave`, or asks the player first. A question that
+/// waits for the player stays as it is until the player answers it.
+pub(crate) fn want(state: &EditorState, file: &mut FileState, leave: Leave) -> Wish {
+    if file.asks() || file.leaves() {
+        return Wish::Waits;
+    }
+    file.left = None;
+    file.closed = None;
+    let discards = false;
+    file.leaving = file.may_go(state, Going { leave, discards });
+    if file.leaves() {
+        Wish::Leaves
+    } else {
+        Wish::Asks
+    }
+}
+
+/// [`want`] for a command, which fails when another question waits.
+fn command_wants(state: &EditorState, file: &mut FileState, leave: Leave) -> Result<(), String> {
+    match want(state, file, leave) {
+        Wish::Leaves | Wish::Asks => Ok(()),
+        Wish::Waits => Err(
+            "kjk Studio still asks whether to save the changes. Answer that question first.".into(),
+        ),
+    }
+}
+
+/// The level that `file level <module>` opens, or the map that
+/// `file new <name>` makes. `words` are the words after `file`.
+pub(crate) fn other_level(state: &EditorState, words: &[&str]) -> Result<Leave, String> {
+    match words {
+        ["level", module] => to_level(state, module),
+        ["new", name] => validate_new_map(state, name),
+        _ => Err("file takes open, level and a level, or new and a name".into()),
+    }
+}
+
+/// The switch to the level `module`, which the project or the game has.
+fn to_level(state: &EditorState, module: &str) -> Result<Leave, String> {
     let module = module.to_ascii_lowercase();
     let project = &state.editor.project;
     if module == project.module {
@@ -114,8 +210,15 @@ fn to_level(state: &EditorState, file: &mut FileState, module: &str) -> Result<(
     {
         return Err(format!("Module \"{module}\" not found in game install."));
     }
-    want(state, file, Leave::SwitchLevel { module });
-    Ok(())
+    Ok(Leave::SwitchLevel { module })
+}
+
+/// Opens the level that the player picked in the File menu.
+fn go_to_level(state: &mut EditorState, file: &mut FileState, module: &str) {
+    let went = to_level(state, module).and_then(|leave| command_wants(state, file, leave));
+    if let Err(why) = went {
+        state.say(why);
+    }
 }
 
 /// Validates a new map name against the project's levels, `others` areas
@@ -162,10 +265,7 @@ pub(crate) fn command(
     words: &[&str],
 ) -> Option<Result<(), String>> {
     Some(match words {
-        ["file", "open"] => {
-            want(state, file, Leave::Picker);
-            Ok(())
-        }
+        ["file", "open"] => command_wants(state, file, Leave::Picker),
         ["file", "open", name] => {
             let named = |found: &crate::picker::Found| {
                 found.name.eq_ignore_ascii_case(name) || found.id.eq_ignore_ascii_case(name)
@@ -177,17 +277,13 @@ pub(crate) fn command(
                     .map(|found| found.folder),
             };
             folder
-                .map(|folder| want(state, file, Leave::OpenProject(folder)))
                 .ok_or_else(|| format!("Project \"{name}\" not found."))
+                .and_then(|folder| command_wants(state, file, Leave::OpenProject(folder)))
         }
-        ["file", "level", module] => to_level(state, file, module),
-        ["file", "new", name] => {
-            validate_new_map(state, name).map(|leave| want(state, file, leave))
+        ["file", rest @ ..] => {
+            other_level(state, rest).and_then(|leave| command_wants(state, file, leave))
         }
-        ["quit"] => {
-            want(state, file, Leave::Quit);
-            Ok(())
-        }
+        ["quit"] => command_wants(state, file, Leave::Quit),
         ["confirm", answer @ ("save" | "discard" | "cancel")] => answer_prompt(state, file, answer),
         _ => return None,
     })
@@ -198,18 +294,19 @@ fn answer_prompt(
     file: &mut FileState,
     answer: &str,
 ) -> Result<(), String> {
-    let Some(leave) = file.asking.take() else {
+    let Some(Asking { leave, .. }) = file.asking.take() else {
         return Ok(());
     };
-    match answer {
+    let discards = match answer {
         "save" => {
             crate::state::save(state)
                 .map_err(|why| format!("Save failed; level kept open: {why}"))?;
-            file.leaving = Some(leave);
+            false
         }
-        "discard" => file.leaving = Some(leave),
-        _ => {}
-    }
+        "discard" => true,
+        _ => return Ok(()),
+    };
+    file.leaving = file.may_go(state, Going { leave, discards });
     Ok(())
 }
 
@@ -275,9 +372,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
                         .on_hover_text("Switch to this level in-process.")
                         .clicked()
                     {
-                        if let Err(why) = to_level(state, file, &module) {
-                            state.say(why);
-                        }
+                        go_to_level(state, file, &module);
                         ui.close();
                     }
                 }
@@ -307,9 +402,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
                             }
                         });
                     if let Some(module) = picked {
-                        if let Err(why) = to_level(state, file, &module) {
-                            state.say(why);
-                        }
+                        go_to_level(state, file, &module);
                         ui.close();
                     }
                 });
@@ -364,7 +457,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
 /// `modal.should_close()`, and New map displays validation errors inline).
 pub(crate) fn dialogs(ctx: &egui::Context, state: &mut EditorState, file: &mut FileState) {
     closed_dialog(ctx, &mut file.closed);
-    if file.asking.is_some() {
+    if file.asks() {
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
             ui.heading("Save changes?");
@@ -464,7 +557,7 @@ pub(crate) fn close_requests(
     state: Res<EditorState>,
     mut ui_state: ResMut<UiState>,
 ) {
-    if requests.read().count() > 0 && ui_state.file.asking.is_none() {
+    if requests.read().count() > 0 {
         want(&state, &mut ui_state.file, Leave::Quit);
     }
 }
@@ -479,9 +572,14 @@ pub(crate) fn leave(
     mut exit: MessageWriter<AppExit>,
     headless: Res<Headless>,
 ) {
-    let Some(leave) = ui_state.file.leaving.take() else {
+    ui_state.file.answered_by_save(&state);
+    // The project can have new unsaved changes since somebody wanted to leave.
+    let going =
+        (ui_state.file.leaving.take()).and_then(|going| ui_state.file.may_go(&state, going));
+    let Some(Going { leave, .. }) = going else {
         return;
     };
+    let mut left = Ok(());
     match leave {
         Leave::Quit => {
             crate::child::stop_all();
@@ -525,6 +623,7 @@ pub(crate) fn leave(
                 Err(why) => {
                     crate::child::reset_stopped();
                     state.say(format!("Failed to open project: {why}"));
+                    left = Err(why.clone());
                     ui_state.file.closed = Some(Closed { why, folder });
                 }
             }
@@ -548,7 +647,9 @@ pub(crate) fn leave(
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
-                    state.say(format!("Failed to switch to level {module}: {why}"));
+                    let why = format!("Failed to switch to level {module}: {why}");
+                    state.say(why.clone());
+                    left = Err(why);
                 }
             }
         }
@@ -573,11 +674,15 @@ pub(crate) fn leave(
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
-                    state.say(format!("Failed to create new map {name}: {why}"));
+                    let why = format!("Failed to create new map {name}: {why}");
+                    state.say(why.clone());
+                    left = Err(why);
                 }
             }
         }
     }
+    // A switch made the state of the window new, so this comes after it.
+    ui_state.file.left = Some(left);
 }
 
 fn apply_switch(

@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::EguiPrimaryContextPass;
-use kjk_game::scene::FlyCamera;
-use mod_manager::access::{Access, person_only};
+use mod_manager::access::Access;
 use mod_manager::making::Made;
 use mod_manager::studio::pipe::NoPipe;
 use mod_manager::studio::server::{Ask, SECOND_START, Server, Wants};
@@ -35,9 +34,10 @@ use studio_core::table::{self, Effect};
 use studio_core::tools::{self, QUERIES, TOOLS};
 
 use crate::agent::{self, Link};
-use crate::file::{Headless, Leave};
+use crate::file::{Headless, Leave, Wish};
 use crate::picker::Picker;
 use crate::run::{self, Answer, Desk, Entry, Job, Log, No, Wait};
+use crate::stage::Stage;
 use crate::state::EditorState;
 use crate::ui::UiState;
 
@@ -101,6 +101,8 @@ enum Shape {
     Typed { undo: bool },
     /// `studio_query`: the JSON of its command.
     Query { find: Option<String>, limit: usize },
+    /// `studio_query` about the commands themselves.
+    Commands { find: Option<String>, limit: usize },
     /// `studio_shot`: the picture in this file of the link folder.
     Shot(PathBuf),
     /// `studio_open`: what Studio shows then.
@@ -111,6 +113,10 @@ enum Shape {
 struct Call {
     ask: Ask,
     shape: Shape,
+    /// The most that the tool may change ([`tools::most`]).
+    most: Effect,
+    /// The project that the call works on ([`EditorState::session`]).
+    session: u64,
     lines: VecDeque<String>,
     /// The answers of the lines that ran.
     done: Vec<Answer>,
@@ -243,10 +249,10 @@ fn work(
     mut state: ResMut<EditorState>,
     mut ui: ResMut<UiState>,
     mut ai: ResMut<Ai>,
-    cameras: Query<(&'static Camera, &'static GlobalTransform), With<FlyCamera>>,
+    mut stage: Stage,
     mut camera_request: ResMut<console::CameraRequest>,
     pictures: Res<console::Pictures>,
-    character: Option<Res<crate::character::CharacterState>>,
+    headless: Res<Headless>,
 ) {
     let (state, ui, ai) = (&mut *state, &mut *ui, &mut *ai);
     if let Some(on) = ui.ai_wanted.take() {
@@ -258,20 +264,16 @@ fn work(
     let mut desk = Desk {
         state,
         ui,
-        cameras: &cameras,
+        stage: &mut stage,
         camera_request: &mut camera_request,
         on: ai.on(),
+        headless: headless.0,
         folder: &folder,
     };
     ai.turn(&mut desk, &pictures);
     let place = ai.place();
     if let Some(link) = &mut ai.link {
-        link.tick(
-            &mut desk,
-            &mut ai.log,
-            character.as_deref(),
-            place.as_deref(),
-        );
+        link.tick(&mut desk, &mut ai.log, place.as_deref());
     }
 }
 
@@ -338,6 +340,8 @@ fn without_project(
                 ai.calls.push(Call {
                     ask,
                     shape: Shape::Open,
+                    most: Effect::View,
+                    session: 0,
                     lines: VecDeque::new(),
                     done: vec![Answer::default()],
                     failed: None,
@@ -411,8 +415,9 @@ fn check(name: &str, args: &Map<String, Value>) -> Result<()> {
 }
 
 impl Ai {
-    /// AI access as Studio starts. It is off, except when the environment
-    /// variable [`studio::VAR`] turns it on.
+    /// AI access as Studio starts. It is off, except in a Studio without a
+    /// window that starts with the environment variable [`studio::VAR`] set to
+    /// `1`. With a window, only the player turns it on.
     ///
     /// Studio calls this before it loads anything, so one Studio at a time
     /// uses the link folder. `second` says that this start can be a second
@@ -420,7 +425,7 @@ impl Ai {
     /// runs. The error is what that Studio says then, and this one ends.
     pub(crate) fn start(headless: bool, second: Option<Option<PathBuf>>) -> Result<Ai, String> {
         let mut ai = Ai::default();
-        let on = std::env::var(studio::VAR).is_ok_and(|on| !on.is_empty() && on != "0");
+        let on = headless && std::env::var(studio::VAR).is_ok_and(|on| on == "1");
         if headless && !on {
             return Ok(ai);
         }
@@ -464,6 +469,7 @@ impl Ai {
         }
         self.link = None;
         for call in self.calls.drain(..) {
+            call.forget_picture();
             call.ask.answer(Err(access_is_off()));
         }
         self.say_off();
@@ -572,12 +578,17 @@ impl Ai {
     }
 
     /// Takes the calls that came and goes on with the ones that wait.
+    ///
+    /// While Studio leaves the project, new requests wait for the next frame.
+    /// The project that is open then is the one that they are about.
     fn turn(&mut self, desk: &mut Desk, taken: &console::Pictures) {
-        while let Some(ask) = self.next() {
+        while !desk.ui.file.leaves()
+            && let Some(ask) = self.next()
+        {
             if let Wants::Open { folder } = &ask.wants {
                 self.to_front = true;
                 ask.opened(&match folder {
-                    Some(folder) => hand_over(desk, folder.clone()),
+                    Some(folder) => hand_over(desk, &mut self.log, folder),
                     None => IS_OPEN.to_string(),
                 });
                 continue;
@@ -617,6 +628,8 @@ fn begin(desk: &mut Desk, ask: Ask) -> Begun {
     match plan(desk, name, args) {
         Ok((shape, lines)) => Begun::Goes(Box::new(Call {
             shape,
+            most: tools::most(name),
+            session: desk.state.session,
             lines: lines.into(),
             done: Vec::new(),
             failed: None,
@@ -647,7 +660,8 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
     }
     Ok(match name {
         "studio_open" => {
-            let folder = tools::quoted(&named_folder(args)?.display().to_string());
+            let folder = named_folder(args)?.display().to_string();
+            let folder = tools::word(&folder).map_err(Error::bad)?;
             (Shape::Open, vec![format!("ui file open {folder}")])
         }
         "studio_run" => {
@@ -672,21 +686,26 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
                 .iter()
                 .find(|query| Some(query.what) == text("what")))
             .ok_or_else(|| Error::bad("studio_query has no such question."))?;
-            let shape = Shape::Query {
-                find: text("find").map(str::to_lowercase),
-                limit: (args.get("limit").and_then(Value::as_u64))
-                    .map_or(LIMIT, |limit| usize::try_from(limit).unwrap_or(LIMIT)),
-            };
+            let find = text("find").map(str::to_lowercase);
+            let limit = (args.get("limit").and_then(Value::as_u64))
+                .map_or(LIMIT, |limit| usize::try_from(limit).unwrap_or(LIMIT));
             let line = query.line(text("of")).map_err(Error::bad)?;
-            (
-                shape,
-                (!line.is_empty()).then_some(line).into_iter().collect(),
-            )
+            if query.usage.is_empty() {
+                (Shape::Commands { find, limit }, Vec::new())
+            } else {
+                (Shape::Query { find, limit }, vec![line])
+            }
         }
         "studio_shot" => {
             let window = args.get("window").and_then(Value::as_bool) == Some(true);
             let view = if window { "" } else { " view" };
-            let size = text("size").map_or_else(String::new, |size| format!(" {size}"));
+            let size = match text("size") {
+                Some(size) => {
+                    let (wide, high) = crate::parse_size(size).map_err(Error::bad)?;
+                    format!(" {wide}x{high}")
+                }
+                None => String::new(),
+            };
             // Two AIs can ask for a picture at once, so each has its own file.
             static SHOTS: AtomicU64 = AtomicU64::new(1);
             let file = format!("studio_shot-{}.png", SHOTS.fetch_add(1, Ordering::Relaxed));
@@ -701,18 +720,26 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
 
 /// Opens the mod in `folder`, which a second start of Studio hands over. The
 /// answer is a sentence for the player.
-fn hand_over(desk: &mut Desk, folder: PathBuf) -> String {
-    let project = &desk.state.editor.project;
-    if crate::same_folder(&project.folder, &folder) {
+///
+/// This works while AI access is off, because it is the player who starts
+/// Studio a second time. A program of the player could do the same, so it can
+/// do no harm: it loses no unsaved work, it takes no question away from the
+/// player, and it stands in the Agent log.
+fn hand_over(desk: &mut Desk, log: &mut Log, folder: &Path) -> String {
+    if crate::same_folder(&desk.state.editor.project.folder, folder) {
         return "This mod is open in kjk Studio already.".to_string();
     }
-    let unsaved = desk.state.unsaved();
-    crate::file::want(desk.state, &mut desk.ui.file, Leave::OpenProject(folder));
-    if unsaved {
-        "kjk Studio is open, and its project has unsaved changes. Answer the question in its window.".to_string()
-    } else {
-        OPENS.to_string()
-    }
+    let opened = is_mod(folder).and_then(|()| {
+        let leave = Leave::OpenProject(folder.to_path_buf());
+        match crate::file::want(desk.state, &mut desk.ui.file, leave) {
+            Wish::Leaves => Ok(()),
+            Wish::Asks => Err("kjk Studio is open, and its project has unsaved changes. Answer the question in its window."),
+            Wish::Waits => Err("kjk Studio is open, and it still asks whether to save the changes. Answer the question in its window, and open this mod again."),
+        }
+        .map_err(str::to_string)
+    });
+    log.push(handed_over(folder, &opened));
+    opened.map_or_else(|why| why, |()| OPENS.to_string())
 }
 
 impl Call {
@@ -723,29 +750,49 @@ impl Call {
                 return false;
             };
             let script = matches!(waiting.wait, Wait::Job(Job::Script));
+            if matches!(waiting.wait, Wait::Leave) {
+                self.session = desk.state.session;
+            }
             self.wait = None;
             // The test of a script has more to tell than one sentence.
             let more = script.then(|| agent::last_try(desk.state)).flatten();
             self.waited(ended, more);
         }
-        while self.failed.is_none()
-            && let Some(line) = self.lines.pop_front()
-        {
-            let words = run::words_of(&line);
+        while self.failed.is_none() && !self.lines.is_empty() {
+            // Studio leaves the project at the end of this frame, and a change
+            // that is made until then would be lost.
+            if desk.ui.file.leaves() {
+                self.end_step(desk);
+                return false;
+            }
+            // `studio_open` is about no open project.
+            if self.session != desk.state.session && !matches!(self.shape, Shape::Open) {
+                self.failed = Some(OTHER_PROJECT.into());
+                break;
+            }
+            let Some(line) = self.lines.pop_front() else {
+                break;
+            };
+            let words = tools::words_of(&line);
             match words.first().map(String::as_str) {
                 // Every call is one undo step by itself.
                 Some("begin" | "end") => {
-                    self.done.push(Answer::default());
+                    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                    match run::permit(desk.state, &words, self.most) {
+                        Ok(_) => self.done.push(Answer::default()),
+                        Err(why) => self.failed = Some(why.into()),
+                    }
                     continue;
                 }
                 // These work on whole undo steps.
                 Some("undo" | "redo" | "save") => self.end_step(desk),
                 _ if self.step.is_none() => {
-                    self.step = Some(desk.state.editor.begin_batch_undo());
+                    let begin = |state: &mut EditorState| state.editor.begin_batch_undo();
+                    self.step = Some(run::as_actor(desk.state, &self.ask.client, begin));
                 }
                 _ => {}
             }
-            match run::line(desk, log, (&self.ask.client, None), &line) {
+            match run::line(desk, log, (&self.ask.client, None), &line, self.most) {
                 Ok(mut answer) => {
                     let wait = answer.wait.take();
                     self.done.push(answer);
@@ -754,7 +801,6 @@ impl Call {
                     // step of the call ends here.
                     self.end_step(desk);
                     if matches!(wait, Wait::Quit) {
-                        self.failed = desk.ui.file.asking.is_some().then(asks_player);
                         return true;
                     }
                     if let Wait::Job(job) = wait {
@@ -805,8 +851,21 @@ impl Call {
         }
     }
 
+    /// Deletes the picture that Studio took for this call.
+    fn forget_picture(&self) {
+        if let Shape::Shot(file) = &self.shape {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     /// The answer of the call, which is over.
     fn answer(&mut self, desk: &Desk) -> Result<Made> {
+        let made = self.make_answer(desk);
+        self.forget_picture();
+        made
+    }
+
+    fn make_answer(&mut self, desk: &Desk) -> Result<Made> {
         let failed = self.failed.take();
         let last = self.done.pop();
         match &self.shape {
@@ -822,14 +881,15 @@ impl Call {
         }
         let last = last.unwrap_or_else(Answer::default);
         match &self.shape {
-            Shape::Query { find, limit } => query_answer(last, find.as_deref(), *limit),
+            Shape::Query { find, limit } => Ok(query_answer(last, find.as_deref(), *limit)),
+            Shape::Commands { find, limit } => Ok(commands_answer(find.as_deref(), *limit)),
             Shape::Shot(file) => {
+                // The player can have paused AIs while the view settled.
+                run::allowed(self.most, run::access()?)?;
                 let shows = "the level in kjk Studio";
-                let pictures = pictures::for_answer([(file.as_path(), shows)]);
-                let _ = std::fs::remove_file(file);
                 Ok(Made {
                     answer: json!({ "shows": shows }),
-                    pictures: pictures?,
+                    pictures: pictures::for_answer([(file.as_path(), shows)])?,
                 })
             }
             Shape::Open => Ok(made(status(desk))),
@@ -857,6 +917,17 @@ impl Call {
         let (mut answer, name) = selected(desk.state);
         answer["ran"] = json!(ran);
         answer["unsaved"] = json!(desk.state.unsaved());
+        let answers: Vec<Value> = (self.done.iter())
+            .map(|answer| {
+                answer
+                    .json
+                    .clone()
+                    .unwrap_or_else(|| text_or_null(&answer.says))
+            })
+            .collect();
+        let (answers, left_out) = fitted(json!(answers), None, LINES);
+        // How many answers at the end are not in `answers`.
+        answer["left_out"] = left_out;
         let mut error_text = Value::Null;
         if let Some(no) = failed {
             let why = no.error();
@@ -867,17 +938,9 @@ impl Call {
             answer["hint"] = json!(why.hint);
             error_text = json!(why.quoted);
         }
-        let answers: Vec<Value> = (self.done.iter())
-            .map(|answer| {
-                answer
-                    .json
-                    .clone()
-                    .unwrap_or_else(|| text_or_null(&answer.says))
-            })
-            .collect();
         answer[untrusted::KEY] = metadata([
             ("selected", name),
-            ("answers", fitted(json!(answers), None, LIMIT).0),
+            ("answers", answers),
             ("error", error_text),
         ]);
         Ok(made(answer))
@@ -892,13 +955,8 @@ fn text_or_null(text: &str) -> Value {
     }
 }
 
-/// Why a command that leaves the level did not go on.
-fn asks_player() -> No {
-    No::Refused(
-        person_only("kjk Studio asks the player whether to save the changes of the open project first. Only the player can answer.")
-            .hint("studio_status shows in asks_player whether the question is still open"),
-    )
-}
+/// Why a call that worked on a project cannot go on in another one.
+const OTHER_PROJECT: &str = "kjk Studio opened another level before the work ended.";
 
 impl Waiting {
     /// How the work ended, or nothing while it goes on. A sentence comes with
@@ -910,27 +968,21 @@ impl Waiting {
             Wait::Quit => Some(Ok(None)),
             Wait::Leave => {
                 let file = &desk.ui.file;
-                if switched {
-                    return Some(Ok(None));
+                match &file.left {
+                    _ if switched => Some(Ok(None)),
+                    _ if file.leaves() => None,
+                    _ if file.asks() => Some(Err(run::asks_player().into())),
+                    Some(Ok(())) => Some(Ok(None)),
+                    Some(Err(why)) => Some(failed(why)),
+                    None => Some(failed("kjk Studio did not open it.")),
                 }
-                if file.asking.is_some() {
-                    return Some(Err(asks_player()));
-                }
-                // The switch happens in the same frame in which Studio takes
-                // `leaving`. Without a new level it failed.
-                if file.leaving.is_some() {
-                    return None;
-                }
-                let why = (file.closed.as_ref())
-                    .map(|closed| &closed.why)
-                    .or(desk.state.messages.last());
-                Some(failed(
-                    why.map_or("kjk Studio did not open it.", String::as_str),
-                ))
             }
-            _ if switched => Some(failed(
-                "kjk Studio opened another level before the work ended.",
-            )),
+            _ if switched => Some(failed(OTHER_PROJECT)),
+            Wait::Reload if desk.stage.reloads(desk.state) => None,
+            Wait::Reload => Some(match &desk.state.reload_error {
+                Some(why) => failed(why),
+                None => Ok(None),
+            }),
             Wait::Job(job) if job.runs(desk.state) => None,
             Wait::Job(job) => Some(match desk.state.ended.get(job) {
                 Some(Ok(says)) => Ok(Some(says.clone())),
@@ -996,10 +1048,10 @@ fn status(desk: &Desk) -> Value {
         "problems": problems.len(),
     });
     answer["selected"] = place["selected"].clone();
-    answer["camera"] = json!(agent::camera(desk.cameras));
+    answer["camera"] = json!(agent::camera(&desk.stage.cameras));
     answer["last_change_by"] = json!(state.editor.last_by());
     answer["works_on"] = json!(works);
-    answer["asks_player"] = json!(desk.ui.file.asking.is_some());
+    answer["asks_player"] = json!(desk.ui.file.asks());
     answer[untrusted::KEY] = metadata([
         ("project", json!(project.name)),
         ("folder", json!(project.folder)),
@@ -1028,34 +1080,31 @@ fn about_studio(ai_access: bool) -> Value {
     })
 }
 
-/// The answer of `studio_query`.
-fn query_answer(last: Answer, find: Option<&str>, limit: usize) -> Result<Made> {
-    let json = match last.json {
-        Some(json) => json,
-        None if last.says.is_empty() => {
-            let rows = table::rows(false).filter(|row| row.effect != Effect::Player);
-            let rows: Vec<Value> = rows
-                .map(|row| {
-                    json!({ "line": row.shown(), "does": row.text, "changes": row.effect.word() })
-                })
-                .collect();
-            // These are kjk's own words. The whole table fits into one answer
-            // when the call asks for it.
-            let limit = if find.is_none() && limit == LIMIT {
-                rows.len()
-            } else {
-                limit
-            };
-            let (commands, left_out) = cut(&json!(rows), find, limit);
-            return Ok(made(json!({ "commands": commands, "left_out": left_out })));
-        }
-        None => json!(last.says),
+/// The answer of `studio_query` about the commands.
+fn commands_answer(find: Option<&str>, limit: usize) -> Made {
+    let rows: Vec<Value> = table::rows(false)
+        .filter(|row| row.effect != Effect::Player)
+        .map(|row| json!({ "line": row.shown(), "does": row.text, "changes": row.effect.word() }))
+        .collect();
+    // These are kjk's own words. The whole table fits into one answer when the
+    // call asks for it.
+    let limit = if find.is_none() && limit == LIMIT {
+        rows.len()
+    } else {
+        limit
     };
+    let (commands, left_out) = cut(&json!(rows), find, limit);
+    made(json!({ "commands": commands, "left_out": left_out }))
+}
+
+/// The answer of `studio_query` about the project or the game.
+fn query_answer(last: Answer, find: Option<&str>, limit: usize) -> Made {
+    let json = last.json.unwrap_or_else(|| json!(last.says));
     let (answer, left_out) = fitted(json, find, limit);
-    Ok(made(json!({
+    made(json!({
         "left_out": left_out,
         untrusted::KEY: metadata([("answer", answer)]),
-    })))
+    }))
 }
 
 /// `value` with at most `limit` entries in each list, and with fewer when it

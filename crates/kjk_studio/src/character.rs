@@ -2315,17 +2315,10 @@ pub(crate) fn takes(first: &str) -> bool {
 
 /// System: drains queued Character Preview Mode commands (`state.pending_char_commands`)
 /// right before `tick_hot_reload` and `picture::hand_over`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pending_commands(
-    mut commands: Commands,
     mut state: ResMut<EditorState>,
-    mut cs: ResMut<CharacterState>,
+    mut stage: crate::stage::Stage,
     mut camera_request: ResMut<console::CameraRequest>,
-    mut lighting_mode: Option<ResMut<kjk_game::rolloff::LightingMode>>,
-    mut scenes: Option<ResMut<ActiveScenes>>,
-    scene_models: Query<(Entity, &SceneModel)>,
-    mut transforms: Query<&mut Transform>,
-    mut images: ResMut<Assets<Image>>,
 ) {
     if state.pending_char_commands.is_empty() {
         return;
@@ -2333,18 +2326,7 @@ pub(crate) fn run_pending_commands(
     let queued = std::mem::take(&mut state.pending_char_commands);
     for owned in queued {
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
-        if let Some(reply) = handle_command(
-            &words,
-            &mut state,
-            &mut cs,
-            &mut camera_request,
-            lighting_mode.as_deref_mut(),
-            &mut commands,
-            scenes.as_deref_mut(),
-            &scene_models,
-            &mut transforms,
-            &mut images,
-        ) {
+        if let Some(reply) = stage.run(&words, &mut state, &mut camera_request) {
             state.say(reply);
         }
     }

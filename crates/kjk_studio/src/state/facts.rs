@@ -530,7 +530,8 @@ pub(super) fn listen_command(state: &mut EditorState, words: &[&str]) -> Result<
                 }
                 _ => "Nothing is playing".to_string(),
             };
-            state.say(said);
+            state.say(said.clone());
+            state.answer = Some(said);
             Ok(())
         }
         _ => Err(

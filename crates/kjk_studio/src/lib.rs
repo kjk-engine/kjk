@@ -44,6 +44,7 @@ mod run;
 mod script_edit;
 mod script_view;
 mod scripts_ws;
+mod stage;
 mod state;
 mod test_play;
 mod theme;

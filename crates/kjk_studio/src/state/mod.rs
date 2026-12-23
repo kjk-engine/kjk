@@ -545,6 +545,8 @@ pub struct EditorState {
     /// How long the editor's work takes, for `live.json` and the big
     /// level benchmark.
     pub(crate) timings: Timings,
+    /// How often the project was saved since the editor opened it.
+    pub(crate) saves: u64,
     /// The kept bake's facts as last found (`bake_facts`): when, for which
     /// count of changes, its folder, and whether it is stale.
     bake_seen: std::sync::Mutex<Option<BakeSeen>>,
@@ -678,6 +680,7 @@ impl EditorState {
             redraws: 0,
             talks_stale: false,
             timings: Timings::default(),
+            saves: 0,
             bake_seen: Default::default(),
             reload_generation: 0,
             last_reload_ms: 0.0,
@@ -835,6 +838,7 @@ impl EditorState {
             redraws: 0,
             talks_stale: false,
             timings: Timings::default(),
+            saves: 0,
             bake_seen: Default::default(),
             reload_generation: 0,
             last_reload_ms: 0.0,

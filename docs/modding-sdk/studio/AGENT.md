@@ -13,13 +13,19 @@ The player does these two things:
 1. Set up `kjk mod mcp` in the AI app once. For Claude Code, the command is `claude mcp add kjk -- "<kjk>/bin/kjk" mod mcp`.
 2. Start kjk Studio, and turn on **AI access** at the top right of its window.
 
-AI access is off each time Studio starts. An AI cannot turn it on. A script that runs Studio without a window turns it on with the environment variable `KJK_EDITOR_LINK=1`:
+AI access is off each time Studio starts. An AI cannot turn it on. A script that runs Studio without a window turns it on with the environment variable `KJK_EDITOR_LINK=1`. The variable does nothing in a Studio with a window:
 
 ```sh
 KJK_EDITOR_LINK=1 kjk-studio k1 ebo_m12aa --headless
 ```
 
-`kjk mod mcp` finds the running Studio through a local pipe. Only the player's own account on the computer can open the pipe, and nothing listens on the network. One Studio at a time uses the pipe. Studio opens it before it loads the project, and a call that comes during the load is answered after it. A second Studio needs a name of its own, such as `KJK_EDITOR_LINK=second`. A `kjk mod mcp` that starts with the same variable uses that Studio.
+`kjk mod mcp` finds the running Studio through a local pipe. Only the player's own account on the computer can open the pipe, and nothing listens on the network. One Studio at a time uses the pipe. Studio opens it before it loads the project, and a call that comes during the load is answered after it. One message through the pipe can have at most 16 MB.
+
+A second Studio at the same time needs a name of its own, such as `KJK_EDITOR_LINK=second`. A `kjk mod mcp` that starts with the same variable uses that Studio. The name does not turn AI access on. The player does that in the window, and a script does it with a command. A Studio without a window ends when its commands are done, so the script also tells it how long to wait. This Studio works for an hour:
+
+```sh
+KJK_EDITOR_LINK=second kjk-studio k1 ebo_m12aa --headless --cmds "edit ui link on; wait 3600s"
+```
 
 ## The Tools
 
@@ -29,7 +35,7 @@ The tools `studio_status`, `studio_open` and `studio_run` are always in the list
 | --- | --- | --- |
 | `studio_status` | none | Shows whether Studio is open, whether AI access is on, and the project, the level, the selection, the camera, the unsaved changes and the problems. |
 | `studio_open` | `mod` | Opens a mod of My mods. It starts Studio when Studio is closed, which opens a window on the player's screen. Use it only when the player asks for it. |
-| `studio_run` | `lines` | Runs up to 500 command lines and answers each one. It stops at the first line that fails. |
+| `studio_run` | `lines` | Runs up to 500 command lines and answers each one. It stops at the first line that fails. An answer has at most 60 KB, and `left_out` says how many of the last lines have no answer in it. |
 | `studio_query` | `what`, `of`, `find`, `limit` | Answers a question and changes nothing. `objects` lists the things of the level, `catalog` lists what `studio_add` can add, and `commands` lists every command. |
 | `studio_shot` | `window`, `size` | Takes a picture of the level, or of the whole window with `window`. The answer has the picture itself. |
 | `studio_select` | `target`, `more` | Selects a thing. |
@@ -47,7 +53,8 @@ Coordinates are metres, and Z is up. A direction is in degrees, counterclockwise
 
 These points are true for every tool:
 
-- **Undo.** One call is one undo step, whatever number of lines it runs. The Agent log in Studio's window names the AI for each change, such as "Claude Code moved MetalBox". The player's own steps are in the same undo list, so look at `made_by` after `studio_undo`.
+- **Undo.** One call is one undo step, whatever number of lines it runs. A line of `studio_run` that saves, undoes, or waits for long work ends the step, and the lines after it make another one. The Agent log in Studio's window names the AI for each change, such as "Claude Code moved MetalBox". The player's own steps are in the same undo list, so look at `made_by` after `studio_undo`.
+- **Effects.** No tool does more than its description says. Only `studio_run` takes command lines.
 - **Long work.** A picture, a bake and a test of a script answer when they are done. Until then Studio sends a progress message every two seconds when the client asks for progress. When Studio closes or crashes in the middle of a call, the call ends at once with the code `STUDIO_CLOSED`.
 - **Two AIs.** Two AIs can use one Studio at the same time. Each one gets its own answers, and they work on the same project with the same selection. So name the `target` in every call when another AI may work too.
 - **Pictures.** `studio_shot` answers with a JPEG picture of at most 960 by 960 pixels and 640 KB. In a run without a window, `size` changes the size of the image that Studio draws, such as `1280x720`.
@@ -65,7 +72,7 @@ Two choices of the player decide what works. The first one is **AI access** in S
 | Off | Read texts and lists with `studio_status`, `studio_query` and the commands with the word `reads`. `studio_shot` is refused too. |
 | AI is paused | The same as with Off. |
 
-With Ask first, no file of the mod changes without the player. When the work is done, ask the player to look at it in Studio and to save it.
+With Ask first, no file of the mod changes without the player. A script that comes along with an object from another level waits in Studio's memory until the player saves too. An AI cannot open a level that the project does not have yet, because Studio writes the files of a new level at once. When the work is done, ask the player to look at it in Studio and to save it.
 
 Each command in the [list of commands](#the-commands) has one of these words:
 
@@ -77,7 +84,11 @@ Each command in the [list of commands](#the-commands) has one of these words:
 | disk | Files, such as the saved project or a bake. | With Allow. |
 | player | Something that only the player decides. | Never. |
 
-Two questions belong to the player alone. When an AI opens another project or level, or closes Studio, and the project has unsaved changes, Studio asks the player first. The call ends with the code `PERSON_ONLY`, and `asks_player` in `studio_status` is `true` until the player has answered. After a crash, only the player takes or throws away the copy that Studio kept.
+An AI opens only the mods in My mods, by the ID or the folder of the mod. Every other folder is refused with the code `MOD_NOT_FOUND`, also when the player had it open before.
+
+Two questions belong to the player alone. When an AI opens another project or level, or closes Studio, and the project has unsaved changes, Studio asks the player first. The call ends with the code `PERSON_ONLY`, and `asks_player` in `studio_status` is `true` until the player has answered. No other command takes the question away. With Allow, `studio_save` answers it too, because nothing is unsaved after that. After a crash, only the player takes or throws away the copy that Studio kept.
+
+The player can start Studio a second time with another mod while Studio runs. The second start hands the folder of the mod to the running Studio through the pipe and ends. This works while AI access is off, so it is no protection against other programs of the player's own account. It opens only a folder with a `mod.toml`, it asks the player about unsaved changes, and the Agent log calls it "Another start of kjk Studio". A connection that hands over a folder cannot use the tools, and `kjk mod mcp` never hands a folder over.
 
 ### Files That a Command May Name
 
@@ -161,7 +172,11 @@ end
 
 The name `inbox.txt` and a file without `id` work too. Then read `answered` before you write, and wait until it has grown by the number of your commands.
 
-Write `begin` before several edits and `end` after them to make one undo step of them. When a command of the batch fails, the commands after it do not run.
+Write `begin` before several edits and `end` after them to make one undo step of them. When a command of the batch fails, or when Studio does not know it, the commands after it do not run.
+
+The lines after `ui file open` or `ui file level` wait until Studio shows that project or level. When Studio does not open it, they do not run, and the answer to each of them says so. The line that asked for the project then has a second answer, with the reason.
+
+Write the file as UTF-8. When a file is not UTF-8, none of its lines run, and `live.json` has one answer with the name of the file as its `command`.
 
 Lines that were written while AI access was off never run. When the player turns AI access on, Studio renames their files, such as `inbox-5.txt` to `inbox-old-5.txt`, and the answer with the number 0 says so.
 
@@ -226,8 +241,8 @@ These commands change nothing in the project. The tool `studio_query` returns th
 - `ground <x> <y>` (reads): Answers the heights of every surface at that place.
 - `floor <x> <y>` (reads): Answers the heights of the walkable floor at that place.
 - `measure <from...> to <to...>` (reads): Answers how far two things or places are apart. A place is three numbers.
-- `lamps list` (reads): Lists the lamps of the game's rooms that `add lamp` can place.
-- `effects list [<text...>]` (reads): Lists the effects of Jedi Academy whose names have the text.
+- `lamps list` (reads): Lists the lamps of the game's rooms that `add lamp` can place (`lamps.json`).
+- `effects list [<text...>]` (reads): Lists the effects of Jedi Academy, or the ones whose names have the text (`effects.json`).
 - `item find <text...>` (reads): Lists up to 10 items whose name has the text.
 - `item properties <name>` (reads): Lists the properties of an item of the project.
 - `quest show <tag>` (reads): Shows a quest and its entries.
@@ -395,7 +410,7 @@ The project's own items are copies of items of the game. The project's quests ar
 - `item property <name> add <row> <subtype> <value> [<param>]` (edit): Adds a property to an item. `properties` lists the rows.
 - `item property <name> remove <place>` (edit): Removes a property of an item.
 - `item property <name> clear` (edit): Removes every property of an item.
-- `quest new <tag> [<name...>]` (edit): Makes a quest.
+- `quest new <tag> <name...>` (edit): Makes a quest.
 - `quest entry <tag> <number> [<text...>]` (edit): Writes an entry of a quest.
 - `quest end <tag> <number> [<text...>]` (edit): Writes an entry that ends the quest.
 - `quest drop <tag>` (edit): Removes a quest of the project.
@@ -484,8 +499,8 @@ These commands save the project first. The play commands open the game in a wind
 
 When the project has unsaved changes, Studio asks the player first. Only the player answers.
 
-- `ui file open [<project>]` (view): Opens another project of My mods, or shows the list of the projects.
-- `ui file level <module>` (view): Opens another level of the project.
+- `ui file open [<project>]` (view): Opens another project of My mods, by its name or its folder, or shows the list of the projects.
+- `ui file level <module>` (view): Opens another level of the project. A level of the game that the project does not have yet is added to the project and written to the mod's folder. When the player chose Ask first, an AI only opens the levels that the project has.
 - `ui file new <name>` (disk): Makes a new map and opens it.
 - `ui quit` (view): Closes Studio.
 - `reload` (view): Reads the files of the project again and draws them.
@@ -550,12 +565,17 @@ Only `kjk-studio character` has these commands.
 - `lighting <mode>` (view): Picks the light: `enhanced`, `classic` or `baked`.
 - `light_yaw <degrees>` (view): Turns the light around the character.
 - `stage <name> [<place...>]` (view): Picks the place where the character stands.
-- `character <part> <value...>` (view): Changes a part of the character: `mannequin`, `appearance`, `body`, `body_tex`, `head`, `head_tex`, `armor`, `headgear`, `rhand`, `lhand`, `hook` or `compare`.
+- `character mannequin|appearance|body|body_tex|head|head_tex|armor|headgear|rhand|lhand <value>` (view): Changes a part of the character.
+- `character compare on|off` (view): Shows the character of the original game next to this one.
+- `character hook <node> <model>` (view): Puts a model on a node of the character.
 - `clip <name> [<how...>]` (view): Plays an animation. `play`, `pause` and `speed` control it.
 - `talk <voice> [<how...>]` (view): Moves the lips to a voice file. `off` stops it.
 - `speech coarticulation on|off` (view): Changes how the lips move between sounds.
 - `eyelids <gain> <degrees>` (view): Changes how the eyelids move.
-- `physics <what> [<value>]` (view): Turns the cloth on, off or back, and adds wind or a push.
-- `debug <what> [<value...>]` (view): Shows the bones, the wires, the cloth or one channel of the picture. `off` stops it.
+- `physics on|off|reset` (view): Turns the movement of the cloth on or off, or starts it again.
+- `physics wind <force>` (view): Adds wind.
+- `physics impulse spin|hop|shake` (view): Moves the character once, so that the cloth swings.
+- `debug off|wireframe|bones|dangly|capsules` (view): Shows the wires, the bones, the cloth or the shapes that the cloth touches. `off` stops it.
+- `debug channel albedo|normal|roughness|metalness|cavity|coat` (view): Shows one channel of the picture.
 
 <!-- end of commands -->

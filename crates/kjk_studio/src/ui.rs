@@ -546,8 +546,10 @@ fn match_pending(mut state: ResMut<EditorState>, primary: kjk_game::scene::Prima
     let Some(wanted) = state.pending_match.take() else {
         return;
     };
-    if let Err(why) = state::match_surface(state, scene, wanted) {
-        state.say(why);
+    let (Ok(says) | Err(says)) = state::match_surface(state, scene, wanted);
+    // A refused edit has said why already (`EditorState::refuse`).
+    if state.messages.last() != Some(&says) {
+        state.say(says);
     }
 }
 
@@ -562,30 +564,53 @@ fn pick_pending(
     let Some(point) = state.pending_pick.take() else {
         return;
     };
+    let adds = state.pending_pick_adds;
+    let (Ok(says) | Err(says)) = pick_at(state, scene, &cameras, point, adds);
+    state.say(says);
+}
+
+/// Selects what the view shows at `point` of the window, and answers what that
+/// is. With `adds`, it joins what is selected already.
+pub(crate) fn pick_at(
+    state: &mut EditorState,
+    scene: &kjk_game::viewer::LoadedScene,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    point: Vec2,
+    adds: bool,
+) -> Result<String, String> {
     // A marker under the point is picked first, as the view shows it.
-    if let Some((camera, eye)) = cameras.iter().next() {
+    let marker = cameras.iter().next().and_then(|(camera, eye)| {
         let shown = crate::markers::layout(state, camera, eye);
-        if let Some(target) = crate::markers::under(&shown, egui::pos2(point.x, point.y)) {
-            state.editor.select(Some(target), state.pending_pick_adds);
-            let label = target_label(state, target);
-            state.say(format!("Selected {label}."));
-            return;
-        }
-    }
-    match state::ray_at(&cameras, point) {
-        Some(ray) => {
+        crate::markers::under(&shown, egui::pos2(point.x, point.y))
+    });
+    let picked = match marker {
+        Some(target) => Some(target),
+        None => {
+            let ray = state::ray_at(cameras, point).ok_or("Viewport camera is not ready.")?;
             let floor = state::ground(state, ray);
-            let picked = state::pick(state, scene, ray, floor);
-            state.editor.select(picked, state.pending_pick_adds);
-            match state.editor.selected {
-                Some(target) => {
-                    let label = target_label(state, target);
-                    state.say(format!("Selected {label}."));
-                }
-                None => state.say("Nothing under cursor."),
-            }
+            state::pick(state, scene, ray, floor)
         }
-        None => state.say("Viewport camera is not ready."),
+    };
+    state.editor.select(picked, adds);
+    Ok(match state.editor.selected {
+        Some(target) => format!("Selected {}.", target_label(state, target)),
+        None => "Nothing under cursor.".to_string(),
+    })
+}
+
+/// Selects the thing that a list or a problem asked for
+/// ([`UiState::pending_select`]).
+pub(crate) fn take_select(
+    state: &mut EditorState,
+    ui: &mut UiState,
+    camera_request: &mut CameraRequest,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    if let Some((target, add, frame)) = ui.pending_select.take() {
+        state.editor.select(Some(target), add && !frame);
+        if frame {
+            frame_selection(state, camera_request, cameras);
+        }
     }
 }
 
@@ -857,7 +882,7 @@ pub(crate) fn panels(
     );
     let taken = |ui: &UiState| {
         ui.keys_window.catching()
-            || ui.file.asking.is_some()
+            || ui.file.asks()
             || ui.file.new_map.is_some()
             || ui.file.closed.is_some()
             || ui.show_picker_overlay

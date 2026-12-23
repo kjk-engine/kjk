@@ -45,6 +45,8 @@ mod mod_manager_m6_play;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_problems;
 #[cfg(feature = "rig")]
+mod mod_manager_m6_rules;
+#[cfg(feature = "rig")]
 mod mod_manager_m6_small;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_studio;
