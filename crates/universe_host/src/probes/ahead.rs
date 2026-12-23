@@ -1,17 +1,20 @@
 //! What a player sees of its own character. The game's client moves it ahead of
 //! the host, also through a doorway, and corrects it when the host disagrees.
 
+use std::sync::Arc;
+
+use collision::{BoxWorld, Solid, UNIT};
 use net::probes::Probes;
 use net::session::probes::conditions;
 use sim::combat::sheet::Sheet;
 use sim::interest::AddedInterest;
-use sim::{Seat, buttons};
+use sim::{Level, Seat, buttons};
 
 use super::Session;
 use super::drawn::Own;
 use super::player::Player;
 use super::players::{cross, wait_ready};
-use super::rig::{Rig, Setup};
+use super::rig::{Rig, Setup, begins};
 use super::sessions::{A, B, DOOR};
 
 /// Every session of this file with its name.
@@ -40,8 +43,20 @@ fn own(rig: &mut Rig) -> Vec<Own> {
         .collect()
 }
 
+/// A floor from `left` to `right`, in metres along x, with nothing beside it.
+fn strip([left, right]: [f32; 2]) -> Level {
+    let floor = Solid::level([left, -20.0, -1.0], [right, 20.0, 0.0]);
+    let anims = Level::arena().anims().clone();
+    Level::new("strip", Arc::new(BoxWorld::new().with(floor)), anims)
+}
+
 fn crossings(probes: &mut Probes) {
-    let mut rig = Rig::new(far_away(2, 4), |_| {});
+    // Each floor ends 0.4 m behind the doorway. A character that the client
+    // moves in the wrong cell falls.
+    let mut setup = far_away(2, 0);
+    setup.cells[0].level = strip([-20.0, DOOR * UNIT + 0.4]);
+    setup.cells[1].level = strip([(DOOR - begins(B)) * UNIT - 0.4, 20.0]);
+    let mut rig = Rig::new(setup, |_| {});
     rig.gather_players(2, &Player::config());
     for seat in 0..2 {
         wait_ready(&mut rig, seat, &[A, B]);
