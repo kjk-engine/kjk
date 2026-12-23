@@ -1986,6 +1986,7 @@ impl<'t> Spawner<'t> {
             // stays a mesh of its own.
             let air = (dunes.as_ref())
                 .and(self.dunes.as_ref())
+                .filter(|_| !(self.look.as_deref()).is_some_and(|look| look.heat().is_some()))
                 .and_then(|area| area.ground.dunes.as_ref()?.air_m)
                 .map(|air| to_game().inverse().transform_vector3(Vec3::Z * air));
             let blown = (self.built.as_deref())
