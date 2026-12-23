@@ -62,6 +62,15 @@ The hot air moves the vertices of the far land and its landmarks. Nothing else i
 
 In kjk Studio, Distance > Far haze opens a window with these numbers and the haze on far rock. The scene shows each change at once. `distance set drift.strength 0.5`, `distance show`, `distance save` and `distance revert` do the same from the agent link and `--cmds`.
 
+## A town that sees its neighbour's land
+
+An area with walls round it, such as Anchorhead, can show far buildings and the land of the area next to it. Four parts of the file do that. All are off without their lines.
+
+- `[[built]]` draws a model of far buildings or far ground, in the area's own metres and at its own place. `parts` has the colour of each of the model's materials. `haze` is how much of the haze it takes, and more than 1 makes it paler than the land. With `ground = true` the land joins the model's edge. The suns come from the sky file, as for the land. The model's corners can say how much of each sun and of the sky they see (`_KJK_SEEN`), because nothing beyond the area casts a shadow in the game.
+- `[land.shared]` takes the land of the neighbour. Copy the neighbour's `[land]` and its landmarks. `from` is a place in the neighbour, `to` is the same place in this area, and `turn` says how far the neighbour is turned. The cliffs and the landmarks then stand where a player finds them in the neighbour. `base_m` and the wind of `[land.ripples]` have to be this area's own.
+- `fine` in `[land]` draws the land with fewer triangles. 0.5 is half as many each way.
+- `area = false` in `[haze]` leaves the area's own surfaces with their fog, and only the far view takes the haze.
+
 ## The code
 
 `crates/distance` holds the tools. `area` reads the level, `ground` finds the edge and what can be seen, `inspect` and `map` write the report, `places` chooses the places, and `check` runs the game and makes the sheets with `panorama`. `crates/kjk/src/distance_cli.rs` is the command, and `crates/kjk_studio/src/distance.rs` is the menu and its window.

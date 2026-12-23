@@ -17,6 +17,8 @@ pub struct Distance {
     pub land: Option<Land>,
     #[serde(default, rename = "landmark")]
     pub landmarks: Vec<Landmark>,
+    #[serde(default, rename = "built")]
+    pub built: Vec<Built>,
     #[serde(default)]
     pub keep: Vec<Keep>,
     pub haze: Option<Haze>,
@@ -57,6 +59,30 @@ pub struct Land {
     pub ripples: Ripples,
     #[serde(default)]
     pub layers: Layers,
+    /// The triangles across the land and out from it, as a share of the usual
+    /// number each way. An area whose land is seldom seen needs fewer.
+    #[serde(default = "whole")]
+    pub fine: f32,
+    /// The area whose land this is, when that is another one next to it.
+    pub shared: Option<Shared>,
+}
+
+/// The land of a neighbouring area, seen from this one. The shapes and the
+/// landmarks keep the neighbour's numbers, and so stand at the same places of
+/// its land. The land's `base_m` and `ripples` are this area's.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    /// One place in the neighbour, and the same place in this area.
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    /// How far the neighbour is turned to lie beside this area, in degrees
+    /// counterclockwise.
+    pub turn: f32,
+    /// The middle of the neighbour's playable ground, and how far the edge of
+    /// its drawn ground stands from there on average.
+    pub middle: [f32; 2],
+    pub edge_m: f32,
 }
 
 /// The broad ripples and the wind's streaks on the land's sand. They are
@@ -176,6 +202,32 @@ fn whole() -> f32 {
     1.0
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// Far buildings, or ground beyond the area's own, as a model in the area's
+/// own metres and at its own place. Each of its meshes is drawn by itself, so
+/// that those behind the camera cost nothing.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Built {
+    pub name: String,
+    /// A `.glb` in the file's folder. Its corners may have `_KJK_SEEN`: how
+    /// much of the first sun, of the second sun and of the sky each one sees,
+    /// from 0 to 1. The fourth number is not read.
+    pub model: String,
+    /// The colours of the model's materials by name.
+    pub parts: std::collections::BTreeMap<String, [f32; 3]>,
+    /// How much of the haze it takes. Over 1 it gets pale sooner than the
+    /// land.
+    #[serde(default = "whole")]
+    pub haze: f32,
+    /// Whether it is ground, which the land joins at its edge.
+    #[serde(default)]
+    pub ground: bool,
+}
+
 /// A room whose models beyond the edge stay, with land under them.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +256,10 @@ pub struct Haze {
     /// colour to the sky's.
     #[serde(default = "sky_from")]
     pub sky_m: [f32; 2],
+    /// Whether the area's own surfaces take this haze too. Without it they
+    /// keep the area's fog.
+    #[serde(default = "yes")]
+    pub area: bool,
     /// The haze that lies on the horizon, in which the foot of a very far
     /// thing gets lost. Only the land has it.
     #[serde(default)]
@@ -275,6 +331,9 @@ impl Distance {
             && !(500.0..=20_000.0).contains(&land.reach_m)
         {
             return Err("reach_m must be from 500 to 20000".into());
+        }
+        if (file.land.iter()).any(|land| !(0.1..=1.0).contains(&land.fine)) {
+            return Err("fine must be from 0.1 to 1".into());
         }
         if let Some(haze) = &file.haze
             && !((0.0..1.0).contains(&haze.low_most) && haze.low_m > 1.0 && haze.thin_m > 1.0)

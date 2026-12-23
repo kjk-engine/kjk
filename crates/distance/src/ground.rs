@@ -54,6 +54,14 @@ impl Grid {
         self.low + (Vec2::new((i % self.wide) as f32, (i / self.wide) as f32) + 0.5) * self.cell
     }
 
+    /// The cells at the outer end of what is laid in.
+    pub fn rim_cells(&self) -> Vec<usize> {
+        let outside = self.outside();
+        (0..self.values.len())
+            .filter(|i| !self.values[*i].is_nan() && self.beside(*i).any(|beside| outside[beside]))
+            .collect()
+    }
+
     /// Lays a triangle in, keeping the highest height of each cell.
     pub fn lay(&mut self, [a, b, c]: [Vec3; 3]) {
         let low = a.min(b).min(c).truncate();
@@ -354,17 +362,6 @@ impl Ground {
             stands,
             rim,
         })
-    }
-
-    /// The cells of `drawn` at the outer end of the drawn ground.
-    pub fn rim_cells(&self) -> Vec<usize> {
-        let outside = self.drawn.outside();
-        (0..self.drawn.values.len())
-            .filter(|i| {
-                !self.drawn.values[*i].is_nan()
-                    && self.drawn.beside(*i).any(|beside| outside[beside])
-            })
-            .collect()
     }
 
     /// The corners of the box around the playable ground.

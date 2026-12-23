@@ -82,6 +82,8 @@ struct AreaLand {
     /// The plain's colour (linear), which throws light back at the rock.
     ground: Vec3,
     beds: [Vec4; distance_file::MOST_BEDS],
+    /// The file's haze, when the area keeps its own fog.
+    haze: Option<distance_file::Haze>,
 }
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
@@ -127,7 +129,17 @@ fn make(
     let Some(land) = file.land.as_ref() else {
         return Err("the file has no [land]".into());
     };
-    let shaped = land::shape(&area, &ground, file, wind).ok_or("the file has no land")?;
+    let built = built(folder, file)?;
+    let more: Vec<[Vec3; 3]> = built
+        .iter()
+        .filter(|(ground, _)| *ground)
+        .flat_map(|(_, piece)| {
+            let corner = |i: &u32| piece.positions[*i as usize];
+            (piece.indices.as_chunks::<3>().0.iter())
+                .map(move |corners| corners.each_ref().map(corner))
+        })
+        .collect();
+    let shaped = land::shape(&area, &ground, file, wind, &more).ok_or("the file has no land")?;
     let shaper = land::Shaper::new(land, &ground, file);
     let mut pieces = shaped.pieces;
     for mark in &file.landmarks {
@@ -135,10 +147,10 @@ fn make(
         let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         let meshes = kjk_game::model_glb::read_glb(&bytes)
             .map_err(|why| format!("{}: {why}", path.display()))?;
-        let foot = shaped.middle + Vec2::from_angle(mark.bearing.to_radians()) * mark.distance_m;
+        let (foot, turned) = shaper.foot(mark.bearing, mark.distance_m);
         let frame = Mat4::from_scale_rotation_translation(
             Vec3::splat(mark.height_m),
-            Quat::from_rotation_z(mark.turn.to_radians()),
+            Quat::from_rotation_z((mark.turn + turned).to_radians()),
             foot.extend(shaper.at(foot).0 - 0.03 * mark.height_m),
         );
         let mut piece = land::Piece::default();
@@ -169,9 +181,11 @@ fn make(
         piece.haze = Some(mark.haze);
         pieces.push(piece);
     }
+    let of_built: usize = built.iter().map(|(_, piece)| piece.indices.len() / 3).sum();
+    pieces.extend(built.into_iter().map(|(_, piece)| piece));
     let triangles: usize = pieces.iter().map(|piece| piece.indices.len() / 3).sum();
     info!(
-        "far land: {triangles} triangles and {} landmarks in {} ms",
+        "far land: {triangles} triangles, {of_built} of them built, and {} landmarks in {} ms",
         file.landmarks.len(),
         started.elapsed().as_millis()
     );
@@ -189,6 +203,7 @@ fn make(
         ),
         plain: land.base_m,
         streaks: land.ripples.streaks,
+        haze: file.haze.filter(|haze| !haze.area),
         wind: wind.length(),
         ground: Vec3::from_array(land.colour).powf(kjk_game::stored_fill::GAMMA),
         beds: std::array::from_fn(|n| {
@@ -198,6 +213,52 @@ fn make(
             })
         }),
     })
+}
+
+/// The far buildings and the ground of `file`, one piece for each mesh, and
+/// whether it is ground.
+fn built(folder: &std::path::Path, file: &Distance) -> Result<Vec<(bool, land::Piece)>, String> {
+    let mut pieces = Vec::new();
+    for built in &file.built {
+        let path = folder.join(&built.model);
+        let wrong = |why: String| format!("{}: {why}", path.display());
+        let bytes = std::fs::read(&path).map_err(|error| wrong(error.to_string()))?;
+        let meshes = kjk_game::model_glb::read_glb(&bytes).map_err(wrong)?;
+        let seen = kjk_game::model_glb::read_fours(&bytes, "_KJK_SEEN").map_err(wrong)?;
+        let mut last: Option<String> = None;
+        for (mesh, seen) in meshes.iter().zip(seen) {
+            let corners = mesh.positions.len();
+            if mesh.normals.len() != corners {
+                return Err(wrong("a far building needs normals".into()));
+            }
+            // The materials of one mesh are drawn together.
+            if last.as_ref() != Some(&mesh.name) {
+                last = Some(mesh.name.clone());
+                let haze = Some(built.haze);
+                pieces.push((built.ground, land::Piece { haze, ..default() }));
+            }
+            let Some((_, piece)) = pieces.last_mut() else {
+                continue;
+            };
+            let first = piece.positions.len() as u32;
+            let [r, g, b] = *(built.parts.get(&mesh.material))
+                .ok_or_else(|| wrong(format!("no colour for the material {}", mesh.material)))?;
+            (piece.positions).extend(mesh.positions.iter().copied().map(Vec3::from_array));
+            (piece.normals).extend(mesh.normals.iter().copied().map(Vec3::from_array));
+            piece.indices.extend(mesh.indices.iter().map(|i| i + first));
+            piece
+                .colours
+                .extend(std::iter::repeat_n([r, g, b, 0.0], corners));
+            if seen.len() == corners {
+                piece
+                    .seen
+                    .extend(seen.iter().map(|[a, b, sky, _]| [*a, *b, *sky]));
+            } else {
+                piece.seen.extend(std::iter::repeat_n([1.0; 3], corners));
+            }
+        }
+    }
+    Ok(pieces)
 }
 
 /// The numbers of the land's shader (`Land` in `far_land.wesl`).
@@ -255,8 +316,15 @@ struct FarLand;
 fn mesh_of(piece: &land::Piece) -> Mesh {
     let mut mesh = plain_mesh_of(piece);
     if let Some(haze) = piece.haze {
-        let every = vec![[haze, 0.0]; piece.positions.len()];
+        // What is built has 1 and more in the second number: 1 and how much
+        // of the sky a corner sees.
+        let sky = |i: usize| piece.seen.get(i).map_or(0.0, |seen| 1.0 + seen[2]);
+        let every: Vec<_> = (0..piece.positions.len()).map(|i| [haze, sky(i)]).collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, every);
+    }
+    if !piece.seen.is_empty() {
+        let suns: Vec<_> = piece.seen.iter().map(|[a, b, _]| [*a, *b]).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, suns);
     }
     mesh
 }
@@ -339,7 +407,13 @@ fn follow(
     let soft = (now.file().and_then(|sky| sky.soft_light)).map_or(Vec3::splat(0.02), |soft| {
         Vec3::from_array(soft.map(|v| v as f32)).powf(kjk_game::stored_fill::GAMMA)
     });
-    let fog = scene.0.area_light().fog;
+    let Some(land) = scene.0.builds.get::<AreaLand>() else {
+        return;
+    };
+    let fog = (scene.0.area_light().fog).map(|fog| kjk_game::lights::Fog {
+        haze: fog.haze.or(land.haze),
+        ..fog
+    });
     let horizon = fog.and_then(|fog| fog.haze).map_or(Vec4::ZERO, |haze| {
         let far = haze.horizon;
         let [from, to] = far.from_m;
@@ -349,9 +423,6 @@ fn follow(
         .and_then(|fog| fog.haze)
         .map_or([300.0, 2500.0], |haze| haze.sky_m);
     let air = (fog.and_then(|fog| fog.haze)).map(|haze| (haze.drift, haze.shimmer));
-    let Some(land) = scene.0.builds.get::<AreaLand>() else {
-        return;
-    };
     let params = LandParams {
         way1,
         sun1,

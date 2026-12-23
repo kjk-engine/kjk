@@ -128,6 +128,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, packed.instance_index);
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
 @if(VERTEX_COLORS)
     out.color = vertex.color;
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
@@ -211,9 +213,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = distance * 0.0012 / sqrt(grazing);
     let stone = in.color.a;
     var takes = 1.0;
+    // How much of each sun and of the sky a place sees, and 1 for what is
+    // built (`distance_file::Built`).
+    var suns = vec2<f32>(1.0);
+    var open = 1.0;
+    var built = 0.0;
 @if(VERTEX_UVS_A)
     takes = in.uv.x;
-    let sand = 1.0 - stone;
+@if(VERTEX_UVS_B) {
+    suns = in.uv_b;
+    open = clamp(in.uv.y - 1.0, 0.0, 1.0);
+    built = 1.0;
+}
+    let sand = (1.0 - stone) * (1.0 - built);
     // Along the wind and across it, on the ground (Bevy space: z is -north).
     let blows = vec2<f32>(cos(land.sand.w), -sin(land.sand.w));
     let run = dot(at.xz, blows);
@@ -257,14 +269,21 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         shade = mix(1.0, (0.62 + 0.52 * broad.z) * (0.78 + 0.40 * narrow.z), steep * stone);
         own = mix(own, bed * (1.0 + 0.75 * thin + 0.55 * thinner), stone);
     }
+    if built > 0.5 {
+        // Dirt that ran down the walls, and paler and darker patches.
+        let dot_m = distance * 0.0012;
+        let ran = (noises(vec3<f32>(at.x / 1.7, at.y / 14.0, at.z / 1.7)).x - 0.5) * smoothstep(1.1, 0.35, dot_m);
+        let patchy = noises(at / 7.0).y - 0.5;
+        shade = 1.0 + (0.34 * ran + 0.30 * patchy) * (1.0 - 0.6 * normal.y);
+    }
     let albedo = decode_22(own) * streaks * shade;
-    var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0)
-        + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0);
+    var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0) * suns.x
+        + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0) * suns.y;
     // The soft light of the sky from above, and the sand's own light from
     // below on a steep face.
     let up = 0.5 + 0.5 * normal.y;
     let flat_light = land.sun1.rgb * max(land.way1.y, 0.0) + land.sun2.rgb * max(land.way2.y, 0.0);
-    light += land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up);
+    light += (land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up)) * open;
     let colour = albedo * light;
 
     let over_plain = max(at.y - land.plain.x, 0.0);
@@ -278,8 +297,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let low = exp(-over_plain / dust_high);
     let far = smoothstep(land.horizon.y, land.horizon.z, distance);
     let on_horizon = land.horizon.x * far * low;
-    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x))) * takes;
-    let amount = 1.0 - (1.0 - share) * (1.0 - on_horizon) * (1.0 - dust);
+    let share = fog_share(land.fog_range, land.fog_color.w, distance) * mix(mix(1.0, land.ground.w, max(stone, smoothstep(12.0, 50.0, at.y - land.plain.x))), 1.0, built) * takes;
+    let amount = 1.0 - (1.0 - min(share, mix(1.0, 0.96, built))) * (1.0 - on_horizon) * (1.0 - dust);
     // The haze has the area's own colour close by, and that of the sky just
     // over the horizon far away.
     var haze = land.fog_color.rgb;

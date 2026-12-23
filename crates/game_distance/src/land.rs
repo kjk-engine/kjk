@@ -10,7 +10,7 @@
 use bevy::math::{Vec2, Vec3};
 use distance::area::Area;
 use distance::ground::{Grid, Ground, Kind};
-use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind};
+use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind, Shared};
 
 /// The columns of the grid all the way round, and the pieces it is cut
 /// into, so that those behind the camera are not drawn.
@@ -41,11 +41,12 @@ pub struct Piece {
     pub indices: Vec<u32>,
     /// How much of the haze it takes, for a landmark.
     pub haze: Option<f32>,
+    /// How much of each sun and of the sky a corner sees, for what is built.
+    pub seen: Vec<[f32; 3]>,
 }
 
 pub struct Shaped {
     pub pieces: Vec<Piece>,
-    pub middle: Vec2,
 }
 
 /// A place where the land has a given height.
@@ -59,6 +60,7 @@ pub struct Shaper<'a> {
     middle: Vec2,
     /// How far the edge stands from the middle.
     edge_m: f32,
+    shared: Option<Shared>,
     hills: Vec<Hill>,
 }
 
@@ -70,15 +72,24 @@ struct Hill {
     colour: [f32; 3],
 }
 
-pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) -> Option<Shaped> {
+/// The land around `area`. `more` is ground beyond the area's own, which the
+/// land joins as well.
+pub fn shape(
+    area: &Area,
+    ground: &Ground,
+    file: &Distance,
+    wind: Option<Vec2>,
+    more: &[[Vec3; 3]],
+) -> Option<Shaped> {
     let land = file.land.as_ref()?;
     let shaper = Shaper::new(land, ground, file);
-    let drawn = raised(ground, wind);
+    let drawn = joined(raised(ground, wind), more);
+    let middle = ground.middle();
     let anchors = anchors(area, ground, &drawn, file);
     let under = lowest(&drawn, UNDER_M);
     let overlap = file.edge.overlap_m;
     let first = (anchors.iter())
-        .map(|anchor| anchor.at.distance(shaper.middle))
+        .map(|anchor| anchor.at.distance(middle))
         .fold(f32::MAX, f32::min);
     let first = (first - overlap * 1.5).max(20.0);
     let mut radii = vec![first];
@@ -87,22 +98,40 @@ pub fn shape(area: &Area, ground: &Ground, file: &Distance, wind: Option<Vec2>) 
             .iter()
             .find(|(to, _)| last < *to)
             .map_or(1.02, |(_, grows)| *grows);
-        radii.push(last * grows);
+        radii.push(last * (1.0 + (grows - 1.0) / land.fine));
     }
     let split = (radii.iter().position(|r| *r >= BELT_FROM_M)).unwrap_or(radii.len() - 1);
     let place = |p: Vec2| one(&shaper, &under, &anchors, file, p);
-    let mut pieces = belt(&radii[..=split], COLUMNS, shaper.middle, false, &place);
-    pieces.extend(belt(
-        &radii[split..],
-        COLUMNS * 2,
-        shaper.middle,
-        true,
-        &place,
-    ));
-    Some(Shaped {
-        pieces,
-        middle: shaper.middle,
-    })
+    // A whole number of columns for each piece, and an even one.
+    let columns = ((COLUMNS as f32 * land.fine) as usize / (PIECES * 2)).max(1) * PIECES * 2;
+    let mut pieces = belt(&radii[..=split], columns, middle, false, &place);
+    pieces.extend(belt(&radii[split..], columns * 2, middle, true, &place));
+    Some(Shaped { pieces })
+}
+
+/// `drawn` with the triangles of `more` laid in where it has nothing.
+fn joined(drawn: Grid, more: &[[Vec3; 3]]) -> Grid {
+    if more.is_empty() {
+        return drawn;
+    }
+    let corners = || more.iter().flatten().map(|corner| corner.truncate());
+    let far = drawn.low + Vec2::new(drawn.wide as f32, drawn.high as f32) * drawn.cell;
+    // A whole number of cells to the old corner keeps the old cells whole.
+    let out = ((drawn.low - corners().fold(drawn.low, Vec2::min)) / drawn.cell).ceil() + 1.0;
+    let mut all = Grid::new(
+        drawn.low - out * drawn.cell,
+        corners().fold(far, Vec2::max) + drawn.cell,
+        drawn.cell,
+    );
+    for triangle in more {
+        all.lay(*triangle);
+    }
+    for (i, z) in drawn.values.iter().enumerate().filter(|(_, z)| !z.is_nan()) {
+        if let Some(there) = all.index(drawn.middle(i)) {
+            all.values[there] = *z;
+        }
+    }
+    all
 }
 
 /// A place's height and colour, and whether it is part of the land.
@@ -155,7 +184,7 @@ fn belt(
     };
     // A hollow sees less of the sky than a crest does.
     let open = |ring: usize, column: usize| {
-        let beside = columns / 240;
+        let beside = (columns / 240).max(1);
         let here = get(ring, column);
         let all = [
             get((ring + 4).min(rings - 1), column),
@@ -355,7 +384,7 @@ fn anchors(area: &Area, ground: &Ground, drawn: &Grid, file: &Distance) -> Vec<A
             anchors.push(Anchor { at, z });
         }
     };
-    for i in ground.rim_cells() {
+    for i in drawn.rim_cells() {
         add(drawn.middle(i), drawn.values[i]);
     }
     for (i, z) in kept.values.iter().enumerate() {
@@ -368,16 +397,19 @@ fn anchors(area: &Area, ground: &Ground, drawn: &Grid, file: &Distance) -> Vec<A
 
 impl<'a> Shaper<'a> {
     pub fn new(land: &'a Land, ground: &Ground, file: &Distance) -> Shaper<'a> {
-        let middle = ground.middle();
+        let shared = land.shared;
+        let own = ground.middle();
         let sum: f32 = ground
             .rim
             .iter()
-            .map(|rim| rim.truncate().distance(middle))
+            .map(|rim| rim.truncate().distance(own))
             .sum();
+        let middle = shared.map_or(own, |shared| Vec2::from_array(shared.middle));
         Shaper {
             land,
             middle,
-            edge_m: sum / ground.rim.len().max(1) as f32,
+            edge_m: shared.map_or(sum / ground.rim.len().max(1) as f32, |shared| shared.edge_m),
+            shared,
             hills: (file.landmarks.iter())
                 .filter_map(|mark| {
                     let [high, wide] = mark.hill_m?;
@@ -392,8 +424,23 @@ impl<'a> Shaper<'a> {
         }
     }
 
+    /// The place of a landmark, and how far its area is turned (degrees).
+    pub fn foot(&self, bearing: f32, distance_m: f32) -> (Vec2, f32) {
+        let foot = self.middle + Vec2::from_angle(bearing.to_radians()) * distance_m;
+        self.shared.map_or((foot, 0.0), |shared| {
+            let [from, to] = [shared.from, shared.to].map(|p| Vec3::from_array(p).truncate());
+            let turned = Vec2::from_angle(shared.turn.to_radians()).rotate(foot - from);
+            (to + turned, shared.turn)
+        })
+    }
+
     /// The land's height and colour where nothing holds it.
     pub fn at(&self, p: Vec2) -> (f32, [f32; 4]) {
+        // The shapes are those of the area that the land belongs to.
+        let p = self.shared.map_or(p, |shared| {
+            let [from, to] = [shared.from, shared.to].map(|p| Vec3::from_array(p).truncate());
+            from + Vec2::from_angle(-shared.turn.to_radians()).rotate(p - to)
+        });
         let from_edge = p.distance(self.middle) - self.edge_m;
         // No shape starts or ends on a circle.
         let from_edge = from_edge * (1.0 + 0.5 * (noise(p / 1300.0, self.land.seed + 57) - 0.5));
