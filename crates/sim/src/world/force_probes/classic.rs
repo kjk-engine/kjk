@@ -4,8 +4,8 @@
 //! the program hands to `game_probes`.
 //!
 //! A power's script finds its own targets there, and its push slides them
-//! back (`script::CastDelivery`, `world::slide`). Each probe puts one
-//! creature of every sort on a flat floor and casts one power:
+//! back (`script::CastDelivery`, `world::slide`). Most probes put one
+//! creature of every sort on a flat floor and cast one power:
 //! - `near` and `edge` fail their saves and have a free way behind them.
 //!   `edge` stands one metre inside the circle the power reaches;
 //! - `walled` fails its saves, and has a wall 1.4 m behind it;
@@ -17,11 +17,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use bevy_ecs::prelude::Has;
 use collision::{CollisionWorld as _, Contents, LevelBuilder, Tag, UNIT};
 use script_ncs::asm::{Expr, call, not, script, when};
 use script_ncs::catalog::Catalog;
+use script_ncs::vm::{Deferred, ObjectId};
 
-use super::super::{Clock, Fighting, Id, Player, SimWorld};
+use super::super::{Away, Clock, Fighting, Id, Player, SimWorld, pace_probes, slide};
 use super::fixes::{jedi, target};
 use crate::combat::effects::{Lasting, Modifies};
 use crate::combat::passive::Game;
@@ -37,13 +39,16 @@ use crate::hooks::{
     SimModeSpec, SimV7Host, ValidatedSimCmd, consumable_flags,
 };
 use crate::input::{Command, Seat, TickInput};
-use crate::math::{self, DetFloat as _};
-use crate::module::{ModuleData, ObjectData, ObjectKind, Placement, Repute};
+use crate::inventory::{Catalog as Catalogue, ItemFacts, ItemSpell};
+use crate::math;
+use crate::module::{Body, ModuleData, ObjectData, ObjectKind, Placement, Repute};
 use crate::motion::{AnimTable, MotionState};
 use crate::probe::{Checks, check};
-use crate::script::{Library, Talent, Talents};
+use crate::script::actions::{Action, Queued, Target};
+use crate::script::{Cast, CastDelivery, Delayed, Library, State, Talent, Talents};
 use crate::snapshot::{Kind, SimId};
-use crate::{Level, StepReason, WorldConfig};
+use crate::wire::Writer;
+use crate::{Level, Recorder, Recording, Save, StepReason, WorldConfig};
 
 type Found = Result<String, String>;
 type Spot = (f32, f32);
@@ -54,6 +59,8 @@ struct Creature {
     at: Spot,
     sheet: Sheet,
     resists: bool,
+    /// Its appearance does not let it move.
+    turret: bool,
 }
 
 /// The floor's half width and the wall's near face (metres).
@@ -61,14 +68,12 @@ const FLOOR_HALF_M: f32 = 24.0;
 const WALL_X_M: f32 = 5.0;
 /// How far a push slides a creature whose way is free, in both games.
 const PUSHED_M: f32 = 5.0;
-/// How far a slide may end from where it should (metres). A grenade bursts a
-/// little above the floor, and at 30 steps a second up to 0.2 m beside its
-/// target. The direction of its push is therefore a few degrees off.
+/// How far a slide may end from where it should (metres).
 const OFF_M: f32 = 0.02;
-const GRENADE_OFF_M: f32 = 0.4;
 /// How long each probe watches after the cast (ms): past the longest wait in
-/// a script and the time a pushed creature needs to get up.
-const WATCHED_MS: u64 = 4000;
+/// a script, the time a pushed creature needs to get up, and the 12 s for which
+/// KOTOR 2's Force Whirlwind lifts its target.
+const WATCHED_MS: u64 = 15_000;
 /// The step lengths (ms) the probes run at: a fast one, and one of 30 Hz.
 const STEPS_MS: [u32; 2] = [8, 33];
 /// The thermal detonator's row in both games' `spells.2da`.
@@ -162,6 +167,10 @@ impl Bed {
                 .map(|(n, creature)| {
                     Placement::Own(ObjectData {
                         sheet: Some(creature.sheet),
+                        body: creature.turret.then(|| Body {
+                            movement: Body::NOMOVE,
+                            ..pace_probes::body()
+                        }),
                         ..ObjectData::bare(
                             ObjectKind::Creature,
                             &format!("creature{n}"),
@@ -264,7 +273,17 @@ impl Bed {
     }
 
     fn step(&mut self) {
+        self.step_with(TickInput::default());
+    }
+
+    /// One step in which the player also does `action`.
+    fn press(&mut self, action: crate::action::Action) {
         let mut input = TickInput::default();
+        input.act(Seat(0), action);
+        self.step_with(input);
+    }
+
+    fn step_with(&mut self, mut input: TickInput) {
         input.insert(Seat(0), Command::default());
         let tick = self.world.tick() + 1;
         crate::step(
@@ -301,6 +320,47 @@ impl Bed {
                 ([x, y], fighting.0)
             })
             .ok_or_else(|| format!("no body {}", who.0))
+    }
+
+    /// Steps for `ms`.
+    fn pass(&mut self, ms: u64) {
+        for _ in 0..ms / u64::from(self.msec) {
+            self.step();
+        }
+    }
+
+    /// The hit points of `who`, wherever it is.
+    fn health(&mut self, who: SimId) -> Result<i32, String> {
+        let mut fighters = (self.world.world).query::<(&Id, &Fighting, Has<Away>)>();
+        (fighters.iter(&self.world.world))
+            .find(|(id, ..)| id.0 == who)
+            .map(|(_, fighting, _)| fighting.0.hp)
+            .ok_or_else(|| format!("no fighter {}", who.0))
+    }
+
+    /// Puts `action` alone in the queue of `who`, as a script does.
+    fn queue(&mut self, who: SimId, action: Action) {
+        let mut state = self.world.script_state().clone();
+        let queued = Queued {
+            action,
+            started_ms: None,
+        };
+        state.actions.insert(who.0, vec![queued]);
+        self.world.set_script_state(state);
+    }
+
+    /// Steps until `who` has slid a metre from where it stood, for 2 s at the
+    /// most. The distance it has gone then (metres).
+    fn until_sliding(&mut self, who: SimId) -> Result<f32, String> {
+        let (stood, _) = self.look(who)?;
+        for _ in 0..2000 / self.msec {
+            self.step();
+            let gone = apart(self.look(who)?.0, stood);
+            if gone > 1.0 {
+                return Ok(gone);
+            }
+        }
+        Err(format!("{} did not slide", who.0))
     }
 
     /// Gives the order to do `act` in the next step.
@@ -350,12 +410,17 @@ impl Bed {
             .zip(down_ms)
             .map(|((&who, (from, was)), down_ms)| {
                 let (to, is) = self.look(who)?;
-                let away = [from[0] - centre[0], from[1] - centre[1]];
-                let length = (away[0] * away[0] + away[1] * away[1]).sqrt().fmax(1e-6);
+                // One that stands on the centre is pushed along +X.
+                let length = apart(from, centre);
+                let away = if length > 0.0 {
+                    [0, 1].map(|axis| (from[axis] - centre[axis]) / length)
+                } else {
+                    [1.0, 0.0]
+                };
                 let went = [to[0] - from[0], to[1] - from[1]];
                 Ok(Change {
-                    back_m: (went[0] * away[0] + went[1] * away[1]) / length,
-                    aside_m: ((went[0] * away[1] - went[1] * away[0]) / length).abs(),
+                    back_m: went[0] * away[0] + went[1] * away[1],
+                    aside_m: (went[0] * away[1] - went[1] * away[0]).abs(),
                     hurt: was.hp - is.hp,
                     down_ms,
                     up: !is.saber.floored() && !is.force.stunned(now),
@@ -363,6 +428,11 @@ impl Bed {
             })
             .collect()
     }
+}
+
+/// How far `a` is from `b` (metres).
+fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+    math::length([a[0] - b[0], a[1] - b[1], 0.0])
 }
 
 /// What one power did to one creature: how far it went straight back from the
@@ -396,12 +466,12 @@ enum Hurt {
 }
 
 impl Change {
-    /// Whether it slid as `slides` says, to within `off_m`, and took the
-    /// damage `hurt` of `full`.
-    fn fits(&self, slides: Slides, hurt: Hurt, (full, off_m): (i32, f32)) -> bool {
+    /// Whether it slid as `slides` says, took the damage `hurt` of `full`,
+    /// and can act again.
+    fn fits(&self, (slides, hurt): (Slides, Hurt), full: i32) -> bool {
         let slid = match slides {
-            Slides::Not => self.back_m.abs() < off_m,
-            Slides::Whole => (self.back_m - PUSHED_M).abs() < off_m,
+            Slides::Not => self.back_m.abs() < OFF_M,
+            Slides::Whole => (self.back_m - PUSHED_M).abs() < OFF_M,
             // The wall is 1.4 m behind the body's middle, and the body is
             // some 0.4 m thick on that side.
             Slides::ToTheWall => (0.7..1.2).contains(&self.back_m),
@@ -416,7 +486,7 @@ impl Change {
         // A pushed creature is down until it has got up, some 2.6 s later.
         let down = (slides == Slides::Not) == (self.down_ms == 0)
             && (self.down_ms == 0 || (2500..3000).contains(&self.down_ms));
-        slid && hurt && down && self.aside_m < off_m
+        slid && hurt && down && self.up && self.aside_m < OFF_M
     }
 }
 
@@ -448,6 +518,7 @@ fn enemy(at: Spot, save: i8) -> Creature {
         at,
         sheet,
         resists: false,
+        turret: false,
     }
 }
 
@@ -457,7 +528,8 @@ const WEAK: i8 = -20;
 const TOUGH: i8 = 100;
 
 /// The sorts of `SORTS` round the middle of the floor, for a power that
-/// reaches `reach_m`.
+/// reaches `reach_m`. Nobody stands in the way of one in the middle, which a
+/// push slides along the area's +X. The floor is turned from that.
 fn crowd(reach_m: f32) -> Vec<Creature> {
     let resister = Creature {
         resists: true,
@@ -470,7 +542,7 @@ fn crowd(reach_m: f32) -> Vec<Creature> {
         enemy((1.0 - reach_m, 0.0), WEAK),
         enemy((WALL_X_M - 1.4, 0.0), WEAK),
         resister,
-        enemy((2.5, -2.5), TOUGH),
+        enemy((-2.5, 2.5), TOUGH),
         ally,
         enemy((0.0, -1.0 - reach_m), WEAK),
     ]
@@ -478,13 +550,13 @@ fn crowd(reach_m: f32) -> Vec<Creature> {
 
 /// Checks what `act` did to the crowd against `wanted`. `skipped` creatures
 /// at the start of the list are not part of the crowd.
-fn told(changes: &[Change], skipped: usize, wanted: &Wanted, off_m: f32) -> Found {
+fn told(changes: &[Change], skipped: usize, wanted: &Wanted) -> Found {
     let crowd = &changes[skipped..];
     let full = crowd[0].hurt;
     let mut ok = true;
     let mut lines = Vec::new();
-    for ((name, change), (slides, hurt)) in SORTS.iter().zip(crowd).zip(wanted) {
-        let fits = change.fits(*slides, *hurt, (full, off_m));
+    for ((name, change), wanted) in SORTS.iter().zip(crowd).zip(wanted) {
+        let fits = change.fits(*wanted, full);
         ok &= fits;
         lines.push(format!(
             "{name}{}: {change}",
@@ -504,29 +576,29 @@ fn round_the_caster(
 ) -> Found {
     let mut bed = Bed::new(game, (0.0, 0.0), &crowd(reach_m), msec)?;
     let changes = bed.watch(Act::Cast { row, at: None }, None)?;
-    told(&changes, 0, wanted, OFF_M)
+    told(&changes, 0, wanted)
 }
 
-/// A power of an area aimed at one enemy in the middle of the crowd. The
-/// Jedi stands 9 m away.
+/// A power of an area aimed at one enemy in the middle of the crowd, which is
+/// hurt and slides as `slides` says. The Jedi stands 9 m away.
 fn round_the_target(
     game: (&ModuleData, &Library),
     (act, reach_m): (Aimed, f32),
-    wanted: &Wanted,
+    (slides, wanted): (Slides, &Wanted),
     msec: u32,
 ) -> Found {
     let mut creatures = vec![enemy((0.0, 0.0), WEAK)];
     creatures.extend(crowd(reach_m));
     let mut bed = Bed::new(game, (5.0, -7.5), &creatures, msec)?;
     let changes = bed.watch(act(0), Some(0))?;
-    let off_m = match act(0) {
-        Act::Cast { .. } => OFF_M,
-        Act::Throw { .. } => GRENADE_OFF_M,
-    };
-    let found = told(&changes, 1, wanted, off_m);
-    let aimed = format!("the one aimed at: {} damage; ", changes[0].hurt);
+    let found = told(&changes, 1, wanted);
+    let aimed = format!("the one aimed at: {}; ", changes[0]);
     match found {
-        Ok(found) if changes[0].hurt > 0 => Ok(aimed + &found),
+        Ok(found)
+            if changes[0].hurt > 0 && changes[0].fits((slides, wanted[0].1), changes[1].hurt) =>
+        {
+            Ok(aimed + &found)
+        }
         Ok(found) | Err(found) => Err(aimed + &found),
     }
 }
@@ -534,16 +606,16 @@ fn round_the_target(
 /// Force Push at each sort of enemy, one at a time. Nobody else near it is
 /// hurt or moved.
 fn push(game: (&ModuleData, &Library), saver: (Slides, Hurt), msec: u32) -> Found {
-    let (slid, full) = (Slides::Whole, Hurt::Full);
+    let untouched = (Slides::Not, Hurt::Not);
     let cases = [
-        ("near", slid, full),
-        ("walled", Slides::ToTheWall, full),
-        ("resister", Slides::Not, Hurt::Not),
-        ("saver", saver.0, saver.1),
+        ("near", (Slides::Whole, Hurt::Full)),
+        ("walled", (Slides::ToTheWall, Hurt::Full)),
+        ("resister", untouched),
+        ("saver", saver),
     ];
     let creatures = crowd(5.0);
     let (mut ok, mut lines, mut full) = (true, Vec::new(), 0);
-    for (name, slides, hurt) in cases {
+    for (name, wanted) in cases {
         let at = (SORTS.iter().position(|sort| *sort == name)).ok_or("no such sort")?;
         let mut bed = Bed::new(game, (0.0, 0.0), &creatures, msec)?;
         let row = FORCE_POWER_FORCE_PUSH;
@@ -552,9 +624,9 @@ fn push(game: (&ModuleData, &Library), saver: (Slides, Hurt), msec: u32) -> Foun
             full = changes[at].hurt;
         }
         let others = (changes.iter().enumerate())
-            .filter(|(n, change)| *n != at && !change.fits(Slides::Not, Hurt::Not, (full, OFF_M)))
+            .filter(|(n, change)| *n != at && !change.fits(untouched, full))
             .count();
-        let fits = changes[at].fits(slides, hurt, (full, OFF_M)) && others == 0;
+        let fits = changes[at].fits(wanted, full) && others == 0;
         ok &= fits;
         lines.push(format!(
             "{name}{}: {}, {others} others touched",
@@ -563,6 +635,38 @@ fn push(game: (&ModuleData, &Library), saver: (Slides, Hurt), msec: u32) -> Foun
         ));
     }
     check(ok, lines.join("; "))
+}
+
+/// The rows of `spells.2da` for the grenades that both games have, and for the
+/// two more that KOTOR 2 has.
+const GRENADES: std::ops::RangeInclusive<u16> = 87..=95;
+const TSL_GRENADES: std::ops::RangeInclusive<u16> = 186..=187;
+
+/// Each of `rows` thrown at an enemy that fails its saves. The grenade's
+/// script finds the enemy where it stands: it is hurt, or an effect is on it.
+fn grenades(game: (&ModuleData, &Library), rows: impl Iterator<Item = u16>, msec: u32) -> Found {
+    let (mut thrown, mut missed) = (0, Vec::new());
+    for row in rows {
+        let mut bed = Bed::new(game, (5.0, -7.5), &[enemy((0.0, 0.0), WEAK)], msec)?;
+        let at = bed.creatures[0];
+        let (_, was) = bed.look(at)?;
+        bed.act(Act::Throw { row, at: 0 })?;
+        let mut hit = false;
+        for _ in 0..WATCHED_MS / u64::from(msec) {
+            bed.step();
+            let now = bed.now();
+            let (_, is) = bed.look(at)?;
+            hit |= is.hp < was.hp || is.effects != was.effects || is.force.stunned(now);
+        }
+        thrown += 1;
+        if !hit {
+            missed.push(row);
+        }
+    }
+    check(
+        missed.is_empty(),
+        format!("{thrown} grenades thrown, without an effect: {missed:?}"),
+    )
 }
 
 /// The proving ground's module with the name, the costs and the Force rules
@@ -643,14 +747,14 @@ pub fn game_probes(level: &Level) -> Result<Checks, String> {
             "force_whirlwind",
             all(&|msec| {
                 let power = (whirlwind as Aimed, 5.0);
-                round_the_target(game, power, &lifted, msec)
+                round_the_target(game, power, (Slides::Not, &lifted), msec)
             }),
         ),
         (
             "force_storm_at_a_target",
             all(&|msec| {
                 let power = (storm_at as Aimed, 12.0);
-                round_the_target(game, power, &storm, msec)
+                round_the_target(game, power, (Slides::Not, &storm), msec)
             }),
         ),
         (
@@ -659,12 +763,23 @@ pub fn game_probes(level: &Level) -> Result<Checks, String> {
         ),
         (
             "thermal_detonator",
-            all(&|msec| round_the_target(game, (thermal as Aimed, 4.0), &thermal_wanted, msec)),
+            all(&|msec| {
+                let grenade = (thermal as Aimed, 4.0);
+                round_the_target(game, grenade, (Slides::Whole, &thermal_wanted), msec)
+            }),
+        ),
+        (
+            "every_grenade",
+            all(&|msec| {
+                let more = TSL_GRENADES.filter(|_| tsl);
+                grenades(game, GRENADES.chain(more), msec)
+            }),
         ),
     ])
 }
 
 const CATALOG: &str = r#"
+int SHAPE_SPELLCYLINDER = 0;
 int SHAPE_SPHERE = 4;
 int OBJECT_TYPE_CREATURE = 1;
 int DURATION_TYPE_INSTANT = 0;
@@ -695,16 +810,23 @@ effect EffectForcePushTargeted(location lCentre, int nIgnoreTestDirectLine = 0);
 /// How far the made-up script of a power reaches (metres), the DC of its
 /// save, and its damage. A creature that makes the save takes half.
 const REACH_M: f32 = 6.0;
+/// How far the made-up script of an item reaches: not from the middle of a
+/// body to its feet.
+const RAY_M: f32 = 0.3;
+/// An item's row in both games' `spells.2da`.
+const RAY: u16 = 116;
 const SAVE_DC: i32 = 15;
 const DAMAGE: i32 = 8;
+/// The whole damage as hit points count it, in hundredths.
+const FULL: i32 = DAMAGE * 100;
 
 /// A power's script as KOTOR 2 writes Force Wave: it walks the creatures in
-/// a sphere round the place of the cast, and leaves out all but the enemies
-/// that do not resist. A creature that fails its save takes the damage and is
-/// pushed by `push`. One that makes it takes half. The assembler has no loops
-/// and no variables, so each step for the creature number `n` walks to it
-/// again.
-fn area(push: Expr) -> Result<fmt_odyssey::ncs::Ncs, String> {
+/// the `shape` of a number and a size, for the place of the cast, and leaves
+/// out all but the enemies that do not resist. A creature that fails its save
+/// takes the damage and is pushed by `push`. One that makes it takes half. The
+/// assembler has no loops and no variables, so each step for the creature
+/// number `n` walks to it again.
+fn area((shape, size): (i32, f32), push: Expr) -> Result<fmt_odyssey::ncs::Ncs, String> {
     let catalog = Catalog::parse(CATALOG).map_err(|e| format!("{e:?}"))?;
     let found = |n: usize| {
         let routine = if n == 0 {
@@ -715,8 +837,8 @@ fn area(push: Expr) -> Result<fmt_odyssey::ncs::Ncs, String> {
         call(
             routine,
             [
-                Expr::Int(4),
-                Expr::Float(REACH_M),
+                Expr::Int(shape),
+                Expr::Float(size),
                 call("GetSpellTargetLocation", []),
                 Expr::Int(0),
                 Expr::Int(1),
@@ -751,23 +873,37 @@ fn area(push: Expr) -> Result<fmt_odyssey::ncs::Ncs, String> {
     script(&catalog, &statements)
 }
 
-/// The powers whose scripts are made up for `probes`: Force Wave's pushes away
-/// from the Jedi, and Force Whirlwind's away from the place of the cast.
+/// The powers whose scripts are made up for `probes`. Force Wave's pushes away
+/// from the Jedi, and Force Whirlwind's away from the place of the cast. Force
+/// Storm's pushes away from the Jedi in a line. An item's pushes as Force
+/// Whirlwind's, but only right at the place of the cast.
 fn made_up() -> Result<Library, String> {
     let from_place = call(
         "EffectForcePushTargeted",
         [call("GetSpellTargetLocation", []), Expr::Int(0)],
     );
+    let from_jedi = call("EffectForcePushed", []);
+    let (line, sphere) = (0, 4);
+    let whirlwind = FORCE_POWER_FORCE_WHIRLWIND;
     let scripts = [
         (
             FORCE_POWER_FORCE_WAVE,
-            "probe_wave",
-            call("EffectForcePushed", []),
+            "wave",
+            (sphere, REACH_M),
+            from_jedi.clone(),
         ),
-        (FORCE_POWER_FORCE_WHIRLWIND, "probe_whirlwind", from_place),
+        (
+            whirlwind,
+            "whirlwind",
+            (sphere, REACH_M),
+            from_place.clone(),
+        ),
+        (FORCE_POWER_FORCE_STORM, "storm", (line, LINE_M), from_jedi),
+        (RAY, "ray", (sphere, RAY_M), from_place),
     ];
     let hostile = Talent {
         hostile: true,
+        reach_dm: 150,
         ..Talent::default()
     };
     let rows = 1 + scripts
@@ -780,55 +916,307 @@ fn made_up() -> Result<Library, String> {
         ..Talents::default()
     };
     let mut made = Vec::new();
-    for (row, name, push) in scripts {
+    for (row, name, shape, push) in scripts {
         talents.impacts[usize::from(row)] = name.into();
-        made.push((name, area(push)?));
+        made.push((name, area(shape, push)?));
     }
     Ok(crate::probe::library_with(CATALOG, made, talents))
+}
+
+/// The Jedi in the middle of `creatures`, at 30 steps a second.
+fn made_up_bed(creatures: &[Creature], library: Library) -> Result<Bed, String> {
+    let module = ground_of(None)?;
+    Bed::new((&module, &library), (0.0, 0.0), creatures, STEPS_MS[1])
 }
 
 /// A world saved and loaded while creatures slide goes on as the world that
 /// was not saved. A guest in co-op gets its world the same way.
 fn saved_half_way() -> Found {
-    let (module, library) = (ground_of(None)?, made_up()?);
-    let creatures = crowd(REACH_M);
-    let bed = || Bed::new((&module, &library), (0.0, 0.0), &creatures, STEPS_MS[1]);
+    let library = made_up()?;
+    let bed = || made_up_bed(&crowd(REACH_M), library.clone());
     let mut played = bed()?;
     let near = played.creatures[0];
     let (stood, _) = played.look(near)?;
-    let row = FORCE_POWER_FORCE_WAVE;
-    played.act(Act::Cast { row, at: None })?;
-    let went = |bed: &mut Bed| -> Result<f32, String> {
-        let (at, _) = bed.look(near)?;
-        Ok(math::length([at[0] - stood[0], at[1] - stood[1], 0.0]))
-    };
-    for _ in 0..60 {
-        played.step();
-        if went(&mut played)? > 1.0 {
-            break;
-        }
-    }
-    let half_way = went(&mut played)?;
+    played.act(WAVE)?;
+    let half_way = played.until_sliding(near)?;
     let saved = played.world.snapshot().encode();
     let snapshot = crate::Snapshot::decode(&saved).map_err(|e| format!("{e:?}"))?;
     let mut loaded = bed()?;
     let level = loaded.world.level().clone();
     (loaded.world.restore_from(&snapshot, &level)).map_err(|e| e.to_string())?;
     (loaded.world).set_script_state(played.world.script_state().clone());
-    let mut apart = None;
+    let mut parted = None;
     for step in 0..100 {
         played.step();
         loaded.step();
         if played.world.snapshot().hash() != loaded.world.snapshot().hash() {
-            apart = Some(step);
+            parted = Some(step);
             break;
         }
     }
-    let end = went(&mut loaded)?;
+    let end = apart(loaded.look(near)?.0, stood);
     check(
-        (1.0..4.5).contains(&half_way) && (end - PUSHED_M).abs() < 0.05 && apart.is_none(),
-        format!("saved {half_way:.2} m back, ended {end:.2} m back, apart at step {apart:?}"),
+        (1.0..4.5).contains(&half_way) && (end - PUSHED_M).abs() < 0.05 && parted.is_none(),
+        format!("saved {half_way:.2} m back, ended {end:.2} m back, apart at step {parted:?}"),
     )
+}
+
+/// A cast whose script waits keeps in a save, and in a recording, who finds
+/// its targets. A file from before it said so reads as a real-time cast.
+fn delayed_cast_kept() -> Found {
+    let mut bed = made_up_bed(&crowd(REACH_M), made_up()?)?;
+    let snapshot = bed.world.snapshot();
+    let world = &bed.world;
+    let waits = |delivery| {
+        let mut state = world.script_state().clone();
+        state.delayed.push(Delayed {
+            due_ms: 500,
+            order: 1,
+            caller: ObjectId(bed.caster.0),
+            script: "wave".into(),
+            deferred: Deferred {
+                resume: 0,
+                globals: Vec::new(),
+                locals: Vec::new(),
+            },
+            spell: Some(Cast {
+                caster: ObjectId(bed.caster.0),
+                row: FORCE_POWER_FORCE_WAVE,
+                target: ObjectId(bed.creatures[0].0),
+                at: [0.0; 3],
+                caught: Vec::new(),
+                rolled: Vec::new(),
+                from_item: false,
+                area_effect: None,
+                delivery,
+            }),
+            talk: None,
+            cue: None,
+            run: None,
+            ai: false,
+            code: None,
+            bench: false,
+            origin_cell: crate::CellId::ROOT,
+        });
+        state
+    };
+    let kept = |state: &State| {
+        state
+            .delayed
+            .first()?
+            .spell
+            .as_ref()
+            .map(|cast| cast.delivery)
+    };
+    let written = |state: &State| {
+        let mut out = Writer::default();
+        state.encode(&mut out);
+        out.0
+    };
+    let state = waits(CastDelivery::Script);
+    let (now, real_time) = (written(&state), written(&waits(CastDelivery::RealTime)));
+    // The only byte that differs says who finds the targets. The older version
+    // has no such byte.
+    let at = (now.iter().zip(&real_time))
+        .position(|(now, then)| now != then)
+        .ok_or("nothing says who finds the targets")?;
+    let older = |file: &[u8], since: u32| -> Result<Vec<u8>, String> {
+        let section = |script: &[u8]| {
+            let mut out = Writer::default();
+            out.section(script);
+            out.0
+        };
+        let new = section(&now);
+        let old = section(&[&now[..at], &now[at + 1..]].concat());
+        let start = (file.windows(new.len()))
+            .position(|part| part == new)
+            .ok_or("the file has no scripts")?;
+        let mut file = [&file[..start], &old, &file[start + new.len()..]].concat();
+        // The version comes after the four letters that name the format.
+        file[4..8].copy_from_slice(&(since - 1).to_le_bytes());
+        Ok(file)
+    };
+    let hz = crate::TickRate::default().hz();
+    let save = Save {
+        hz,
+        level: world.level().id(),
+        snapshot: snapshot.clone(),
+        script: state.clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    }
+    .encode();
+    let recording = Recorder::new(hz, snapshot.clone(), world.level(), 1, world.stance_ids())
+        .with_script(state)
+        .finish(&snapshot)
+        .encode();
+    let saved = |file: &[u8]| Save::decode(file).map(|save| kept(&save.script));
+    let recorded = |file: &[u8]| Recording::decode_converting(file).map(|r| kept(&r.script));
+    let found = [
+        saved(&save),
+        saved(&older(&save, crate::since::save::CLASSIC_FORCE_PUSH.1)?),
+        recorded(&recording),
+        recorded(&older(&recording, Recording::CLASSIC_FORCE_PUSH)?),
+    ];
+    let wanted = [CastDelivery::Script, CastDelivery::RealTime];
+    check(
+        (found.iter().zip(wanted.iter().cycle()))
+            .all(|(found, wanted)| found.as_ref().is_ok_and(|found| *found == Some(*wanted))),
+        format!("a save, an older save, a recording and an older recording: {found:?}"),
+    )
+}
+
+/// The Jedi's own Force Wave.
+const WAVE: Act = Act::Cast {
+    row: FORCE_POWER_FORCE_WAVE,
+    at: None,
+};
+
+/// A push hurts a turret, and does not move it or knock it down.
+fn turret() -> Found {
+    let mut creatures = crowd(REACH_M);
+    creatures[1].turret = true;
+    let mut bed = made_up_bed(&creatures, made_up()?)?;
+    let changes = bed.watch(WAVE, None)?;
+    let (free, fixed) = (changes[0], changes[1]);
+    check(
+        free.fits((Slides::Whole, Hurt::Full), free.hurt)
+            && fixed.fits((Slides::Not, Hurt::Full), free.hurt),
+        format!("the turret: {fixed}; another creature: {free}"),
+    )
+}
+
+/// A script that moves a sliding creature to a place ends its slide there.
+fn moved_half_way() -> Found {
+    let mut bed = made_up_bed(&crowd(REACH_M), made_up()?)?;
+    let near = bed.creatures[0];
+    bed.act(WAVE)?;
+    bed.until_sliding(near)?;
+    let place @ [x, y, _] = ground_point(-15.0, 15.0, 0.0);
+    let to = Target::Point(place, 0.0);
+    bed.queue(near, Action::Jump { to });
+    bed.step();
+    let mut slides = false;
+    bed.alter(near, |body, _| slides = slide::sliding(body));
+    bed.pass(500);
+    let off = apart(bed.look(near)?.0, [x, y]);
+    check(
+        off < OFF_M && !slides,
+        format!("{off:.2} m from the place, still sliding {slides}"),
+    )
+}
+
+/// A creature that a script sends somewhere is pushed on its way. The clocks of
+/// its walk wait until it is up again, and then it goes there.
+fn sent_on_its_way() -> Found {
+    let mut bed = made_up_bed(&crowd(REACH_M), made_up()?)?;
+    let near = bed.creatures[0];
+    let place @ [x, y, _] = ground_point(0.0, -12.0, 0.0);
+    let walk = Action::Move {
+        to: Target::Point(place, 0.0),
+        run: true,
+        range: 0.5,
+        force_ms: None,
+    };
+    bed.queue(near, walk);
+    bed.act(WAVE)?;
+    bed.until_sliding(near)?;
+    let started = |bed: &Bed| {
+        let queues = &bed.world.script_state().actions;
+        queues
+            .get(&near.0)
+            .and_then(|queue| queue.first()?.started_ms)
+    };
+    // How old the clock of the script's action gets, and how old the one that
+    // says that the walk is blocked.
+    let (mut down_ms, mut late_ms) = (0, [0; 2]);
+    loop {
+        bed.step();
+        let fighter = bed.look(near)?.1;
+        if !fighter.saber.floored() {
+            break;
+        }
+        down_ms += bed.msec;
+        let blocked = fighter.mind.walker.map(|walker| walker.since_ms);
+        for (late_ms, since) in late_ms.iter_mut().zip([started(&bed), blocked]) {
+            *late_ms = since.map_or(0, |since| bed.now() - since).max(*late_ms);
+        }
+    }
+    bed.pass(10_000);
+    let off = apart(bed.look(near)?.0, [x, y]);
+    check(
+        down_ms > 2000 && late_ms.iter().all(|ms| *ms <= 2 * u64::from(bed.msec)) && off < 1.0,
+        format!("down {down_ms} ms, its clocks {late_ms:?} ms old, {off:.2} m from the place"),
+    )
+}
+
+/// How far the made-up line of Force Storm reaches (metres).
+const LINE_M: f32 = 9.0;
+
+/// The script's search for a line finds the enemies on a line that leans, and
+/// neither one beside it nor one that is out of the area.
+fn line_through_the_script() -> Found {
+    let creatures = [(2.0, 1.5), (5.2, 3.9), (4.0, -1.0), (3.6, 2.7)].map(|at| enemy(at, WEAK));
+    let mut bed = made_up_bed(&creatures, made_up()?)?;
+    let away = bed.creatures[3];
+    let mut bodies = bed.world.world.query::<(bevy_ecs::prelude::Entity, &Id)>();
+    let gone = (bodies.iter(&bed.world.world))
+        .find(|(_, id)| id.0 == away)
+        .map(|(entity, _)| entity)
+        .ok_or("no creature")?;
+    bed.world.world.entity_mut(gone).insert(Away);
+    let mut before = Vec::new();
+    for who in bed.creatures.clone() {
+        before.push(bed.health(who)?);
+    }
+    bed.act(storm_at(0))?;
+    let mut found_away = false;
+    for _ in 0..WATCHED_MS / u64::from(bed.msec) {
+        bed.step();
+        let applied = &bed.world.script_state().applied;
+        found_away |= applied.iter().any(|effect| effect.target.0 == away.0);
+    }
+    let mut hurt = Vec::new();
+    for (who, before) in bed.creatures.clone().into_iter().zip(before) {
+        hurt.push(before - bed.health(who)?);
+    }
+    check(
+        hurt == [FULL, FULL, 0, 0] && !found_away,
+        format!(
+            "damage on the line, further along it, beside it and out of the area: {hurt:?}, \
+             found the one out of the area {found_away}"
+        ),
+    )
+}
+
+/// The script of an item that a player uses on a creature gets the creature's
+/// feet as the place.
+fn item_at_the_feet() -> Found {
+    let ray = ItemFacts {
+        stacking: 10,
+        spell: Some(ItemSpell { row: RAY, cost: 1 }),
+        ..super::super::containers::plain("ray")
+    };
+    let catalog = Catalogue::new([ray]);
+    let library = made_up()?.with_items(catalog.clone());
+    let mut bed = made_up_bed(&[enemy((0.0, 3.0), WEAK)], library)?;
+    let mut state = bed.world.script_state().clone();
+    let item = state
+        .make_item(&catalog, "ray", crate::inventory::PARTY, 1, None)
+        .ok_or("no item")?;
+    bed.world.set_script_state(state);
+    let (who, target) = (bed.caster.0, bed.creatures[0]);
+    let before = bed.health(target)?;
+    bed.press(crate::action::Action::UseItem {
+        who,
+        item: item.0,
+        target: target.0,
+    });
+    bed.pass(1000);
+    let hurt = before - bed.health(target)?;
+    check(hurt == FULL, format!("{hurt} damage"))
 }
 
 /// The probes without an install, with made-up scripts.
@@ -849,18 +1237,25 @@ pub fn probes() -> Checks {
         let game = (&module, &library);
         if aimed {
             let power = (whirlwind as Aimed, REACH_M);
-            round_the_target(game, power, &wanted, msec)
+            round_the_target(game, power, (Slides::Whole, &wanted), msec)
         } else {
             round_the_caster(game, (FORCE_POWER_FORCE_WAVE, REACH_M), &wanted, msec)
         }
     };
     let mut checks = crate::script::shape_probes();
+    checks.extend(super::super::slide::probes::probes());
     checks.extend([
         ("area_round_the_jedi", run(false, STEPS_MS[0])),
         ("area_round_the_jedi_at_30_hz", run(false, STEPS_MS[1])),
         ("area_round_the_target", run(true, STEPS_MS[0])),
         ("area_round_the_target_at_30_hz", run(true, STEPS_MS[1])),
         ("slide_saved_half_way", saved_half_way()),
+        ("delayed_cast_kept", delayed_cast_kept()),
+        ("slide_ends_where_a_script_moves_it", moved_half_way()),
+        ("scripted_walk_waits_for_the_fall", sent_on_its_way()),
+        ("turret_is_not_moved", turret()),
+        ("line_through_the_script", line_through_the_script()),
+        ("item_aims_at_the_feet", item_at_the_feet()),
     ]);
     checks
 }

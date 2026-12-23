@@ -4001,7 +4001,8 @@ impl Engine<'_> {
                             (self.position(caller).unwrap_or(at), vector(args, 5)),
                             self.book,
                         );
-                        let things = view.things.iter().filter(|t| self.of_type(t, filter));
+                        let things =
+                            (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
                         (walk::SHAPE, shape.of(things))
                     }
                     _ => {
@@ -4782,9 +4783,11 @@ impl Engine<'_> {
             // centre or its maker. In a cast's impact (a power, a grenade's
             // burst) the shove is the delivery's, JA's (I22 C10), when a
             // real-time delivery ran. In Classic combat none does, and the
-            // script's push throws the target as in the original games.
+            // script's push knocks the target back as in the original games.
             EffectForcePushed | EffectForcePushTargeted
-                if self.spell.is_none_or(|cast| cast.delivery.script_throws()) =>
+                if self
+                    .spell
+                    .is_none_or(|cast| cast.delivery == CastDelivery::Script) =>
             {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))

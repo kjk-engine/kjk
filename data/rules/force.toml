@@ -528,8 +528,9 @@ pushed. In KOTOR, a target that makes its Reflex save against Force Push or
 Force Wave is still pushed. In KOTOR 2, such a target is not pushed. Force
 Whirlwind pushes the enemies near its target, and an enemy that makes its
 Reflex save is not pushed in either game. A target that resists the Force is
-never pushed. Turrets and very large creatures are not pushed by Force
-powers. A target that is already knocked down slides as well. A target that
+never pushed. A turret is never pushed or knocked down. The scripts of the
+Force powers also leave out very large creatures. A target that is already
+knocked down slides as well. A target that
 stands exactly where the push starts slides along the area's X axis.
 """
 applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE", "kind:grenade"]
@@ -540,7 +541,7 @@ value = 5.0
 unit = "m"
 range = [0.0, 30.0]
 summary = "In Classic combat, a pushed character slides {force.push.classic.distance_m:bare} meters."
-detail = "The distance is measured along the line between the two characters. If one of them stands higher than the other, the slide along the ground is a little shorter."
+detail = "The distance is measured along the ground. It is the same when one of the two characters stands higher than the other. In the original games the slide is shorter then."
 source = "K1's and TSL's executables (the apply routine of `EffectForcePushed`)"
 see = "sim::world::slide::start"
 applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]

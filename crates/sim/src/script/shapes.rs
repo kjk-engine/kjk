@@ -128,9 +128,11 @@ impl<'a> Shape<'a> {
             Kind::SpellCone => facing >= self.rules.cone_cosine && ahead * ahead <= size,
             // Both games widen this cone by the distance of the point on the
             // axis from the area's zero point, not from the cone's origin.
+            // A cone of no length contains nothing.
             Kind::Cone => {
-                let width = math::length(on_axis) * (self.size / math::length(axis));
-                facing > 0.0 && width * width >= aside
+                let long = math::length(axis);
+                let width = math::length(on_axis) * self.size;
+                facing > 0.0 && long > 0.0 && width * width >= aside * long * long
             }
         }
     }

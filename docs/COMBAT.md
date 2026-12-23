@@ -645,7 +645,8 @@ A target that is still knocked down, held by Force Whirlwind, or held by a
 state that one of these powers' scripts applied is skipped by the next
 throw, which the caster still pays for (Q-0735). All of this is real-time
 combat's. In Classic combat the impact script finds its targets, rolls and
-throws by itself (`docs/SCRIPTS.md`, `EffectForcePushed`). Force Pull costs what
+pushes them back by itself (`docs/SCRIPTS.md`, `EffectForcePushed`). Force
+Pull costs what
 Force Push costs (Q-0732). Cure, Heal and Master Heal need a free hand and
 hold it out for the cast (Q-0731). A character under Force Resistance or
 Force Immunity gains half of what the caster paid for a throw, or for one

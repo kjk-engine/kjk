@@ -77,11 +77,6 @@ pub(crate) fn apply_cross_fade(
     }
 }
 
-/// KOTOR's clips of a character that is knocked down (`animations.2da` rows
-/// 84 to 86, in both games). It plays the first for as long as a push moves
-/// it. Then it drops to the floor with the second, and gets up with the third.
-const KNOCKED_DOWN: [&str; 3] = ["g1x1", "g1y1", "g1z1"];
-
 /// A character that is knocked down in the Classic mode, and how long (s) it
 /// still takes to get up: none while it lies and has not begun to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,16 +93,17 @@ impl Fall {
         })
     }
 
-    /// The clips of `bound` that show the fall, the lowest first. Each comes
-    /// with how far into it the character is (s) and how strongly it shows.
-    /// They are timed back from the moment the character is up again. None
-    /// for a body that lacks one of the clips.
+    /// The clips of `bound` that show the fall (`knocked_down_clips`), the
+    /// lowest first. Each comes with how far into it the character is (s) and
+    /// how strongly it shows. They are timed back from the moment the
+    /// character is up again. None for a body that has no clips of a fall.
     pub(crate) fn layers(self, bound: &Bound) -> Option<Vec<(&Animator, f32, f32)>> {
         let clip = |name: &str| {
             let mut clips = bound.iter().map(|(_, clip)| clip);
             clips.find(|clip| clip.name().eq_ignore_ascii_case(name))
         };
-        let [pushed, drop, rise] = KNOCKED_DOWN.map(clip);
+        let names = knocked_down_clips(|name| clip(name).is_some())?;
+        let [pushed, drop, rise] = names.map(clip);
         let (pushed, drop, rise) = (pushed?, drop?, rise?);
         let lying = (drop, drop.length(), 1.0);
         let Some(left_s) = self.left_s else {
@@ -115,7 +111,7 @@ impl Fall {
         };
         let rising_s = rise.length() - left_s;
         let dropping_s = rising_s + drop.length();
-        let thrown = (pushed, dropping_s.rem_euclid(pushed.length()), 1.0);
+        let moved = (pushed, dropping_s.rem_euclid(pushed.length()), 1.0);
         let weight = |clip: &Animator, seconds, ends| {
             one_shot_weight(clip.length(), clip.transition(), seconds, ends)
         };
@@ -126,9 +122,9 @@ impl Fall {
             let under = (rising_s < rise.transition()).then_some(lying);
             under.into_iter().chain([(rise, rising_s, shown)]).collect()
         } else if dropping_s >= 0.0 {
-            vec![thrown, (drop, dropping_s, weight(drop, dropping_s, None))]
+            vec![moved, (drop, dropping_s, weight(drop, dropping_s, None))]
         } else {
-            vec![thrown]
+            vec![moved]
         })
     }
 }

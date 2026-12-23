@@ -2,11 +2,17 @@
 //! Classic movement (`ground_nav`), as KOTOR and KOTOR 2 move it.
 //!
 //! A pushed creature turns to face the one who pushed it. It slides straight
-//! back along the floor at one speed, and it does not fly. The games look
-//! once along the whole way as the push begins. A wall, a closed door, an
-//! object, another creature or the edge of the walkable floor ends the way
-//! there. A body then slides without meeting other bodies. It cannot act
-//! while it slides and while it gets up.
+//! back along the floor at one speed, and it does not fly. It cannot act while
+//! it slides and while it gets up.
+//!
+//! The games look along the whole way as the push begins, and again at each
+//! step of the slide. A wall, a closed door, an object, another creature or
+//! the edge of the walkable floor stops the creature. Ours looks for walls,
+//! doors and the edge of the floor at each step too. It looks for objects and
+//! other bodies only as the push begins, because a slide lasts 0.2 s.
+//!
+//! The games take a creature that stands higher or lower than the one who
+//! pushed it less far. Ours always takes it the whole way (`start`).
 //!
 //! A slide needs no state of its own. `MotionState` keeps its velocity, the
 //! time left (`hold_ms`) and the flag `motion_flags::PUSHED`, all of which
@@ -21,9 +27,27 @@ use crate::motion::{Anim, MotionState, motion_flags};
 use crate::walk;
 use collision::{CollisionWorld, UNIT};
 
+#[cfg(feature = "probes")]
+pub(super) mod probes;
+
+/// The part of a body's width that one piece of a slide is long (`along`):
+/// 0.09 m. A longer piece could meet two steps of a stair at once, which
+/// together are higher than a body can step up.
+const PIECE: f32 = 0.125;
+
+/// How near the centre of a push a body stands on it (units, 0.05 m). A thrown
+/// grenade bursts up to 0.01 m beside its target.
+const ON_CENTRE: f32 = 2.0;
+
 /// Whether a push slides the body at `ps`.
 pub(super) fn sliding(ps: &MotionState) -> bool {
     ps.flags & motion_flags::PUSHED != 0
+}
+
+/// Whether a push keeps `fighter`, which stands as `ps`, from walking: it
+/// slides, lies on the floor or gets up. Only for Classic movement.
+pub(super) fn helpless(ps: &MotionState, fighter: &Fighter) -> bool {
+    sliding(ps) || fighter.saber.floored()
 }
 
 /// Whether the way of the slide at `ps` is still to be measured.
@@ -41,9 +65,12 @@ pub(super) fn end(ps: &mut MotionState) {
 }
 
 /// Begins the slide of a living `fighter` that stands as `ps`, away from
-/// `centre` (units, at the height of a body's origin). The push itself lasts
-/// `pushed_ms`. A new push takes the place of an older one, and of a walk. A
-/// `seated` body, which a player moves, turns apart from its camera.
+/// `centre` (units). The push itself lasts `pushed_ms`. A new push takes the
+/// place of an older one, and of a walk. A `seated` body, which a player
+/// moves, turns apart from its camera.
+///
+/// The height of `centre` does not matter. A body that stands on `centre`
+/// slides along +X, as in both games.
 ///
 /// A body that is already down slides too, and stays down for as long as the
 /// later of the two falls says.
@@ -61,7 +88,8 @@ pub(super) fn start(
     }
     let push = &book.force.push.classic;
     let mut away = math::sub(ps.origin, centre);
-    if math::normalize(&mut away) == 0.0 {
+    away[2] = 0.0;
+    if math::normalize(&mut away) <= ON_CENTRE {
         away = [1.0, 0.0, 0.0];
     }
     let yaw = math::atan2_deg(-away[1], -away[0]);
@@ -76,12 +104,12 @@ pub(super) fn start(
     ps.flags &= !(motion_flags::LAND_HOLD | motion_flags::KNOCKBACK_HOLD);
     ps.flags |= motion_flags::PUSHED;
     fighter.mind.walker = None;
-    throw_down(&mut fighter.saber, now + pushed_ms + push.rise_ms, book);
+    knock_down(&mut fighter.saber, now + pushed_ms + push.rise_ms, book);
 }
 
 /// Puts a fighter down, getting up until `until`, unless it is down for
 /// longer already.
-fn throw_down(saber: &mut SaberState, until: u64, book: &rules::RuleBook) {
+fn knock_down(saber: &mut SaberState, until: u64, book: &rules::RuleBook) {
     let knockdown = &book.weapons_in_hand.knockdown;
     let down_until = match saber.getup {
         _ if !saber.floored() => 0,
@@ -96,8 +124,8 @@ fn throw_down(saber: &mut SaberState, until: u64, book: &rules::RuleBook) {
 }
 
 /// Where a body goes from `ps.origin` along `ps.velocity` for `ms`, and for
-/// how much of that time its way is clear. It goes in pieces of half its
-/// width, so that it follows the floor over slopes and steps.
+/// how much of that time its way is clear. It goes in short pieces (`PIECE`),
+/// so that it follows the floor over slopes and steps as a walk does.
 fn along(
     level: &super::Level,
     world: &dyn CollisionWorld,
@@ -111,9 +139,10 @@ fn along(
     }
     let way = [ps.velocity[0] / speed, ps.velocity[1] / speed];
     let whole = speed * ms / 1000.0;
+    let longest = 2.0 * book.movement.body.half_width * PIECE;
     let (mut at, mut gone) = (ps.origin, 0.0f32);
     while whole - gone > GROUND_NAV_MOVE_EPS {
-        let piece = book.movement.body.half_width.fmin(whole - gone);
+        let piece = longest.fmin(whole - gone);
         let (to, hit) = try_ground_step(
             level,
             world,

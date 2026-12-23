@@ -1552,8 +1552,8 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
     let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
         let ps = &mut player.0;
-        // A pushed body stops where it is. The other way to move has its own
-        // throw (`world::slide`).
+        // A pushed body stops where it is. The other way to move does not
+        // slide a body (`world::slide`).
         super::slide::end(ps);
         let was_crossing = had_link
             .get(&id.0.0)

@@ -21,7 +21,7 @@ const FAR: Vec3 = [100.0, 0.0, 0.0];
 /// The shape's number and size, its place and given origin, and points
 /// inside and outside it.
 type Case = (i32, f32, Vec3, Vec3, &'static [Vec3], &'static [Vec3]);
-const CASES: [Case; 6] = [
+const CASES: [Case; 8] = [
     // A line of 8 m and 1.5 m to each side.
     (
         0,
@@ -30,6 +30,15 @@ const CASES: [Case; 6] = [
         CALLER,
         &[[7.9, 0.0, 0.0], [4.0, 1.4, 0.0], [4.0, 0.0, -1.4]],
         &[[8.1, 0.0, 0.0], [4.0, 1.6, 0.0], [-0.5, 0.0, 0.0]],
+    ),
+    // The same line, but it leans.
+    (
+        0,
+        8.0,
+        [10.0, 10.0, 0.0],
+        CALLER,
+        &[[5.0, 5.0, 0.0], [3.0, 5.0, 0.0], [5.0, 3.0, 0.0]],
+        &[[6.0, 6.0, 0.0], [2.8, 5.2, 0.0], [5.2, 2.8, 0.0]],
     ),
     // A cone of 5 m half width at 10 m.
     (
@@ -48,6 +57,15 @@ const CASES: [Case; 6] = [
         FAR,
         &[[104.0, 40.0, 0.0]],
         &[[104.0, 53.0, 0.0], [99.0, 0.0, 0.0]],
+    ),
+    // A cone whose place is its origin has no length and contains nothing.
+    (
+        1,
+        5.0,
+        AT,
+        AT,
+        &[],
+        &[AT, [11.0, 0.0, 0.0], [9.0, 0.0, 0.0]],
     ),
     (
         2,

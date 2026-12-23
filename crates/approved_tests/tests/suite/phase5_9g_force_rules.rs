@@ -193,6 +193,7 @@ fn make_thing(id: u32, sheet: Sheet, lasting: Vec<Lasting>) -> Thing {
             spawn_player_level: 0,
         }),
         persona: None,
+        away: false,
     }
 }
 
@@ -240,7 +241,7 @@ fn run_cast_global(
         minigame: None,
         held: false,
         combat_ai_replaced: false,
-        script_delivers: false,
+        delivery: sim::script::CastDelivery::RealTime,
         has_nav_links: false,
         cell_id: sim::CellId::ROOT,
         party_view: None,

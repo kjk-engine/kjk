@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `09c2754fd68df4ef`.
+Edition `22d57f787c76bf4c`.
 
 ## Contents
 
@@ -5989,15 +5989,16 @@ pushed. In KOTOR, a target that makes its Reflex save against Force Push or
 Force Wave is still pushed. In KOTOR 2, such a target is not pushed. Force
 Whirlwind pushes the enemies near its target, and an enemy that makes its
 Reflex save is not pushed in either game. A target that resists the Force is
-never pushed. Turrets and very large creatures are not pushed by Force
-powers. A target that is already knocked down slides as well. A target that
+never pushed. A turret is never pushed or knocked down. The scripts of the
+Force powers also leave out very large creatures. A target that is already
+knocked down slides as well. A target that
 stands exactly where the push starts slides along the area's X axis.
 
 <a id="force-push-classic-distance-m"></a>**Classic Push Distance** = **5 m** · `force.push.classic.distance_m`
 
 In Classic combat, a pushed character slides 5 meters.
 
-The distance is measured along the line between the two characters. If one of them stands higher than the other, the slide along the ground is a little shorter.
+The distance is measured along the ground. It is the same when one of the two characters stands higher than the other. In the original games the slide is shorter then.
 
 <sub>Source: K1's and TSL's executables (the apply routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
 

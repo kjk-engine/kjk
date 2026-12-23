@@ -438,6 +438,21 @@ impl OdysseyActorState {
         !self.injured_anim_off && self.hp_ratio < INJURED_BELOW
     }
 
+    /// The character as it is once a knockdown is over: it stands still. Its
+    /// fall is drawn over that (`knocked_down_clips`). A character whose body
+    /// has no clips of a fall keeps the status, and `select_base_clip` finds
+    /// it another clip.
+    pub fn under_its_fall(mut self, catalog: &OdysseyClipCatalog) -> Self {
+        if self.status == OdysseyStatusLoop::Knockdown {
+            self.speed_mps = 0.0;
+            self.running = false;
+            if knocked_down_clips(|clip| catalog.has(clip)).is_some() {
+                self.status = OdysseyStatusLoop::None;
+            }
+        }
+        self
+    }
+
     /// Whether the character moves over the ground fast enough to walk.
     pub fn moving(&self) -> bool {
         self.speed_mps >= WALK_SPEED_THRESHOLD_MPS
@@ -836,6 +851,20 @@ pub fn weapon_draw_candidates(grip: WeaponGripStyle, is_k1: bool) -> &'static [&
         WeaponGripStyle::Rifle => &["g7w1", "g7r1"],
         WeaponGripStyle::HeavyWeapon => &["g9w1", "g9r1"],
     }
+}
+
+/// KOTOR's clips of a body that is knocked down: the first of the two sets of
+/// which the body `has` every clip. It plays the first clip for as long as a
+/// push moves it. Then it drops to the floor with the second, and gets up with
+/// the third. A person has the clips of `animations.2da` rows 84 to 86, and a
+/// creature or a droid those of rows 271 to 273, in both games.
+pub fn knocked_down_clips(has: impl Fn(&str) -> bool) -> Option<[&'static str; 3]> {
+    [
+        ["g1x1", "g1y1", "g1z1"],
+        ["ckdbcklp", "ckdbck", "cgustandb"],
+    ]
+    .into_iter()
+    .find(|set| set.iter().all(|clip| has(clip)))
 }
 
 /// Ordered candidate status-effect loop clips.

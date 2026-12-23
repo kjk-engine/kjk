@@ -3132,7 +3132,7 @@ open, and its menu offers Close.
   `manaan_facility_doors_open_at_their_door_event` and the probe
   `door_opening_blocks_until_clear` check it.
 
-## Force powers that throw their targets (23 December 2026)
+## Force powers that push their targets back (23 December 2026)
 
 An agent that tested the Classic mode saw that Force Push hurts its target but
 does not move it. The fix is made on branch `fix/classic-force-push`. This
@@ -3140,7 +3140,7 @@ section covers both games. K1 was read in the decompilation, and TSL was read
 in the disassembly of its Mac binary. Both games do the same unless a line
 says otherwise.
 
-### P1. Force Push does not throw its target, and area powers miss
+### P1. Force Push does not move its target, and area powers miss
 
 #### 1. Reported problem
 
@@ -3153,10 +3153,10 @@ says otherwise.
 
 There are four causes. The fourth one is only in the picture.
 
-- **The script's push was switched off.** kjk's real-time combat throws a
-  power's targets itself, before the power's script runs. The script engine
-  therefore ignored `EffectForcePushed` inside every cast. The Classic mode
-  has no such throw, so nobody was pushed.
+- **The script's push was switched off.** kjk's real-time combat pushes a
+  power's targets back itself, before the power's script runs. The script
+  engine therefore ignored `EffectForcePushed` inside every cast. The Classic
+  mode does not push them itself, so nobody was pushed.
 - **The script found only the aimed target.** For the same reason, a cast's
   script got the creatures that the real-time delivery had caught, and not
   the creatures in the shape that it asks for. A Classic cast named only the
@@ -3185,9 +3185,14 @@ names.
   `EffectForcePushTargeted` names. The target turns to face that place.
 - The target slides 5 m straight away from it at 25 m/s, which takes 0.2
   seconds. It stays on the floor. There is no arc.
-- The game looks along the whole way once, when the push begins. A wall, a
-  door, a placeable or another creature in the way shortens the slide. The
-  second argument of `EffectForcePushTargeted` skips that look.
+- The 5 m are measured in a straight line between the two places. When one of
+  them is higher than the other, the slide along the floor is shorter.
+- The game looks along the whole way when the push begins, and again at every
+  step of the slide. A wall, a door, a placeable or another creature in the
+  way shortens the slide. The second argument of `EffectForcePushTargeted`
+  skips the look at the beginning.
+- The scripts of the powers leave out turrets and other creatures that never
+  move. K1's `k_sup_grenade` has no such check.
 - When the script's effect ends, the target needs another 2.55 seconds to
   get up. It cannot act before that.
 - The push does not look at immunities, or at whether the target is already
@@ -3226,28 +3231,35 @@ names.
 
 #### 4. How kjk does it now
 
-- Each cast says who finds its targets and who throws them
+- Each cast says who finds its targets and who pushes them back
   (`script::CastDelivery`). A real-time cast is marked `RealTime`, and its
-  script's push still does nothing. A Classic cast is marked `Script`. Its
-  script finds the targets in the shape that it names (`script::shapes`), and
-  its push throws them. A Classic grenade is marked `Burst`. Its burst finds
-  the targets, as before, and its script throws them.
-- `world::slide` slides a pushed creature under Classic movement. It looks
-  along the way once and stops at the first thing in it. The three numbers
-  are rules, `force.push.classic` in `data/rules/force.toml`.
-- A Classic cast is aimed at the target's feet, as in both games. It was
-  aimed at the middle of the body before, which made a slide 10 cm shorter.
-- A person who is knocked down in the Classic mode plays the three clips in
-  the same order (`odyssey_anim::Fall`). They are timed back from the moment
-  the character is up again. A hit or a stun does not take their place.
+  script's push still does nothing. A Classic cast and a Classic grenade are
+  marked `Script`. Their script finds the targets in the shape that it names
+  (`script::shapes`), and its push moves them.
+- `world::slide` slides a pushed creature under Classic movement. It looks for
+  walls, doors and the edge of the floor at every step. It looks for objects
+  and other creatures only when the push begins. The slide goes up every step
+  of a stair that a run goes up. The three numbers are rules,
+  `force.push.classic` in `data/rules/force.toml`.
+- A Classic cast is aimed at the target's feet, as in both games. A grenade's
+  script gets the floor below the place where the grenade bursts.
+- A person or a creature that is knocked down in the Classic mode plays its
+  three clips in the same order (`odyssey_anim::Fall`). They are timed back
+  from the moment the character is up again. A hit or a stun does not take
+  their place. A creature model that lacks one of the three clips, such as a
+  bantha or a rancor, does not play them.
+- A script's walk waits until the pushed creature is up again.
 - Real-time combat is not changed.
-- These differences from the original games remain. A creature model that is
-  pushed slides, but it does not play its own three clips yet. kjk ignores
-  the second argument of `EffectForcePushTargeted`. A grenade bursts where it
-  really stopped, which can be up to 0.2 m from its target. A slide away from
-  it can therefore be up to 0.1 m shorter than 5 m and about 4 degrees off.
-  `EffectForceJump` in a Classic cast's script does not move the caster.
-- The probes `classic force` and `classic force scripts` check it. The second
-  group casts each game's own scripts. The probe
+- These differences from the original games remain.
+  - A slide is always up to 5 m long. In K1 the slide is shorter when the
+    creature stands higher or lower than the one who pushed it.
+  - A creature that never moves, such as a turret, is neither pushed nor
+    knocked down by any script. In K1 a grenade's script does not check this.
+  - kjk ignores the second argument of `EffectForcePushTargeted`.
+  - A creature that walks into the way of a slide after it began does not
+    stop it.
+  - `EffectForceJump` in a Classic cast's script does not move the caster.
+- The probes `classic force`, `classic force scripts` and `knocked down clips`
+  check it. The second group casts each game's own scripts. The probe
   `script_push_slides_in_classic` checks a push outside a cast. The approved
   tests are `classic_force_powers` and `classic_knockdown_clips`.

@@ -468,8 +468,9 @@ pub(super) fn move_actors(
         bodies.sort_by_key(|body| body.entity);
     }
     // How far the way is clear for each body that a script's push has just
-    // thrown back under Classic movement (`slide`). Everyone still stands
-    // where the push found them, so the order of the bodies does not matter.
+    // begun to slide back under Classic movement (`slide`). Everyone still
+    // stands where the push found them, so the order of the bodies does not
+    // matter.
     if modes.ground_nav() {
         for (id, _, _, _, player, _) in &mut actors {
             if !slide::unmeasured(&player.0) {
@@ -609,10 +610,11 @@ pub(super) fn move_actors(
     // standing, by id: those `spaced` keeps apart.
     let mut scene_party: Vec<Spaced> = actors
         .iter()
-        .filter(|(id, avatar, .., fighting)| {
+        .filter(|(id, avatar, .., player, fighting)| {
             fighting.0.alive()
                 && in_party(*avatar, &fighting.0)
                 && fighting.0.mind.walker.is_none()
+                && !slide::sliding(&player.0)
                 && !driven.0.contains(&id.0)
                 && held.scene(&talking.0, id.0)
         })

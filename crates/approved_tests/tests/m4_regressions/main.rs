@@ -27,7 +27,7 @@ use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
 use sim::combat::sheet::Weapon;
 use sim::inventory::Item;
-use sim::script::{Library, Pending};
+use sim::script::{Library, Pending, Talents};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
     UniverseHead, UniverseLoadPolicy, UniverseStep, WorldConfig,
@@ -241,6 +241,11 @@ int GetIsObjectValid(object oObject);
 /// A script library with `scripts`, each by its name and with what its `main`
 /// does.
 fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
+    scripted_with(scripts, Default::default())
+}
+
+/// `scripted`, with the powers of `talents`.
+fn scripted_with<const N: usize>(scripts: [(&str, &str); N], talents: Talents) -> Library {
     let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
     let build = |(name, body): (&str, &str)| {
         let source = format!("void main() {{ {body} }}");
@@ -249,7 +254,7 @@ fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
         (name.to_string(), program)
     };
     let scripts = scripts.map(build).into();
-    Library::new(catalog, scripts, Default::default())
+    Library::new(catalog, scripts, talents)
 }
 
 /// Runs the script `name` on `caller` in the next step of `cell`.

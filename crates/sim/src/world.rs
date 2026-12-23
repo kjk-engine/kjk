@@ -726,6 +726,15 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
 }
 
 pub use sim_world::{body, bulk_of, personal_space_of};
+
+/// Whether `object` is a creature that its appearance does not let move
+/// (`moverate` NOMOVE): a turret.
+fn immobile(object: Option<&Object>) -> bool {
+    object
+        .and_then(|object| object.facts.as_ref()?.body)
+        .is_some_and(|body| body.immobile())
+}
+
 pub(crate) use sim_world::{body_with, object_bulk};
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's

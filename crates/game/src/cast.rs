@@ -6517,7 +6517,7 @@ fn odyssey_clips(
     id: SimId,
     (is_k1, free_look): (bool, bool),
 ) -> OdysseyClips {
-    use crate::odyssey_anim::{GaitRole, OdysseyActorState, OdysseyClipCatalog, OdysseyStatusLoop};
+    use crate::odyssey_anim::{GaitRole, OdysseyActorState, OdysseyClipCatalog};
     let Look::Retargeted { acted, .. } = &member.body.look else {
         return OdysseyClips::NONE;
     };
@@ -6557,13 +6557,8 @@ fn odyssey_clips(
     let catalog =
         OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
     let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog);
-    // A knocked-down character's fall is laid over the clip that it stands in
-    // once it is up (`place`).
-    if state.status == OdysseyStatusLoop::Knockdown {
-        state.status = OdysseyStatusLoop::None;
-        state.speed_mps = 0.0;
-        state.running = false;
-    }
+    // `place` lays the fall over this clip.
+    let state = state.under_its_fall(&catalog);
     let role = match state.gait_role() {
         GaitRole::Stand => crate::gait::PAUSE,
         GaitRole::Walk => crate::gait::WALK,
@@ -9788,6 +9783,10 @@ fn place<T: Transforms>(
     if let Some(playing) = &mut body.playing {
         playing.clear();
     }
+    // A knocked-down character's fall is laid over all its other clips.
+    let fall = (at.fighter.as_ref())
+        .filter(|_| odyssey_native && at.alive)
+        .and_then(|fighter| Fall::of(&fighter.saber, ms));
     match &mut body.look {
         Look::Retargeted {
             rig,
@@ -9945,11 +9944,7 @@ fn place<T: Transforms>(
                         one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
-            // A knocked-down character's fall is laid over all of them.
-            let fall = (at.fighter.as_ref())
-                .filter(|_| odyssey_native && at.alive)
-                .and_then(|fighter| Fall::of(&fighter.saber, ms)?.layers(acted))
-                .unwrap_or(Vec::new());
+            let fall = fall.and_then(|fall| fall.layers(acted)).unwrap_or_default();
             let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
                 (paired.iter().chain(&fall))
@@ -10657,7 +10652,8 @@ fn place<T: Transforms>(
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
-            let on_feet = stands_on_feet(at, acting, ms);
+            let falls = fall.is_some_and(|fall| fall.layers(&clips.acted).is_some());
+            let on_feet = stands_on_feet(at, acting, ms) && !falls;
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
@@ -10695,6 +10691,7 @@ fn place<T: Transforms>(
                     figure,
                     at,
                     (ms, world_held, armed),
+                    fall,
                     transforms,
                     playing,
                     face,
@@ -10759,7 +10756,8 @@ impl Clips {
     /// Poses the body in the clip it plays at `ms` (`at`, `pose_own`), a
     /// script's animation laid over it as it shows (`acting::Shows`), as a
     /// humanoid's is: a droid's weld, a beast's sleep, and a weaponless
-    /// hit's flinch. The clips it was posed in and how far into each
+    /// hit's flinch. A knocked-down creature's `fall` is laid over all of
+    /// them. The clips it was posed in and how far into each
     /// (seconds) go to `playing`, where its effects want them. Its hung
     /// head's `face` follows them.
     #[allow(clippy::too_many_arguments)]
@@ -10768,6 +10766,7 @@ impl Clips {
         figure: &Figure,
         at: &Blended,
         (ms, held, armed): (f64, bool, bool),
+        fall: Option<Fall>,
         transforms: &mut impl Transforms,
         mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
         face: Option<&crate::face::Face>,
@@ -10827,6 +10826,11 @@ impl Clips {
             .chain(attack)
             .chain(flinch)
             .chain(throw)
+            .chain(
+                fall.and_then(|fall| fall.layers(&self.acted))
+                    .into_iter()
+                    .flatten(),
+            )
         {
             clip.pose_over(seconds, weight, transforms);
             if let Some(face) = face {

@@ -5624,26 +5624,50 @@ fn tsl_force() {
 /// floor or up to the wall behind it. A target that resists, one that saves,
 /// an ally inside the area and an enemy outside it are not pushed. A world
 /// saved in the middle of a slide goes on as the world that was not saved.
-/// The sim alone (proposed 2026-12-23, awaiting approval).
+/// Turrets are not pushed, a slide goes up the stairs that a run goes up, and
+/// a script that moves the character ends its slide. A save and a recording
+/// say which script a power runs, and older ones are read as they were made.
+/// The sim alone [approved on 2026-12-23].
 #[test]
 fn classic_force_powers() {
     approved_tests::init_stage_plugins();
-    probed("classic force", &sim::force_probes::classic::probes(), 7);
+    probed("classic force", &sim::force_probes::classic::probes(), 15);
+    // A merge folds the bump file into the number of the recordings. Until
+    // then the number written by hand has to be the one the file will get.
+    let root = approved_tests::workspace();
+    let replay = bumps::format("replay").expect("the recordings' number");
+    let pending = bumps::pending(&root).expect("the bump files");
+    let place = (bumps::pending_since(&pending, "replay").into_iter())
+        .find(|(name, _)| name == "CLASSIC_FORCE_PUSH");
+    if let Some((_, place)) = place {
+        let base = bumps::base(&root, replay).expect("the merged number");
+        assert_eq!(sim::Recording::CLASSIC_FORCE_PUSH, base + place);
+    }
 }
 
-/// What the Classic rig shows of a character that is knocked down. The
-/// character plays both games' own knocked-down clip, and a creature model
-/// plays its own one. No blow, and no attack of its own, takes the clip's
-/// place while the character is down (proposed 2026-12-23, awaiting approval).
+/// What the Classic rig shows of a character that is knocked down. A person
+/// and a creature each fall with both games' own clips for their kind of body
+/// (`kjk sim probes --only "knocked down clips"`), laid over the clip that
+/// they stand in. A body without those clips shows the nearest one that it
+/// has. No blow, and no attack of its own, takes the place of the fall while
+/// the character is down. The probe group needs `--features rig` (the game's
+/// library), and the rest does not [approved on 2026-12-23].
 #[test]
 fn classic_knockdown_clips() {
     use session::odyssey_anim::{
         OdysseyActorState, OdysseyAnimRuntime, OdysseyClipCatalog, OdysseyStatusLoop,
+        select_base_clip,
     };
     use sim::SimId;
     use sim::ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
     use sim::hooks::exchange_flags;
     approved_tests::init_stage_plugins();
+    #[cfg(feature = "rig")]
+    probed(
+        "knocked down clips",
+        &kjk_game::gait_probes::fall_probes(),
+        3,
+    );
     let (down, other) = (SimId(1), SimId(2));
     let exchange = |attacker, defender| CombatExchange {
         exchange_id: 7,
@@ -5663,15 +5687,27 @@ fn classic_knockdown_clips() {
         bolt_color: 0,
     };
     let humanoid = OdysseyClipCatalog::humanoid_supermodel(true);
-    let creature = OdysseyClipCatalog::from_names(["cpause1", "cdamages", "ckdbcklp"]);
-    for (is_creature, catalog, clip) in [(false, &humanoid, "g1x1"), (true, &creature, "ckdbcklp")]
-    {
+    let creature = |clips: &[&'static str]| {
+        let stands = ["cpause1", "cwalk", "cdamages"];
+        OdysseyClipCatalog::from_names(stands.into_iter().chain(clips.iter().copied()))
+    };
+    let whole = creature(&["ckdbcklp", "ckdbck", "cgustandb"]);
+    let lacking = creature(&["ckdbcklp"]);
+    for (is_creature, catalog, clip, under) in [
+        (false, &humanoid, "g1x1", "pause1"),
+        (true, &whole, "ckdbcklp", "cpause1"),
+        (true, &lacking, "ckdbcklp", "ckdbcklp"),
+    ] {
+        // It slides at more than a walk's speed.
         let state = OdysseyActorState {
             entity_id: down,
             is_creature,
             status: OdysseyStatusLoop::Knockdown,
+            speed_mps: 2.0,
             ..OdysseyActorState::default()
         };
+        let stands = select_base_clip(&state.under_its_fall(catalog), catalog);
+        assert_eq!(stands.expect("a clip").clip, under);
         for exchanges in [
             vec![],
             vec![exchange(other, down)],

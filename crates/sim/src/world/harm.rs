@@ -520,35 +520,32 @@ pub(super) fn hurt(
                         ));
                     }
                 }
-                // A script's push under Classic movement slides its target
-                // back along the floor, as the original games do. A place
-                // that a script names lies on the floor, so it is raised to
-                // the height of a body's origin.
-                ScriptEffect::Pushed { from } if sim_modes.ground_nav() => {
-                    let centre = from
-                        .map(crate::script::standing)
-                        .or_else(|| find(&actors, by).map(|them| actors[them].4.0.origin));
-                    if let (Some(at), Some(centre)) = (at, centre) {
-                        let lent = super::lent(&scripts.state.party);
-                        let (id, avatar, _, _, player, fighting) = &mut actors[at];
-                        let seated = super::keyed_by(avatar.map(|a| a.0), id.0, lent).is_some();
-                        let pushed_ms = until.map_or(0, |until| until.saturating_sub(now));
-                        slide::start(
-                            &mut player.0,
-                            &mut fighting.0,
-                            centre,
-                            (now, pushed_ms),
-                            seated,
-                            rulebook,
-                        );
-                    }
-                }
                 // A script's push: thrown down and back from its centre.
                 ScriptEffect::Pushed { from } => {
                     let centre = from
                         .map(|metres| scale(metres, 1.0 / collision::UNIT))
                         .or_else(|| find(&actors, by).map(|them| actors[them].4.0.origin));
                     if let (Some(at), Some(centre)) = (at, centre) {
+                        // Under Classic movement the push slides its target
+                        // back along the floor, as the original games do. It
+                        // does not move a turret.
+                        if sim_modes.ground_nav() {
+                            let lent = super::lent(&scripts.state.party);
+                            let (id, avatar, object, _, player, fighting) = &mut actors[at];
+                            let seated = super::keyed_by(avatar.map(|a| a.0), id.0, lent).is_some();
+                            let pushed_ms = until.map_or(0, |until| until.saturating_sub(now));
+                            if !super::immobile(*object) {
+                                slide::start(
+                                    &mut player.0,
+                                    &mut fighting.0,
+                                    centre,
+                                    (now, pushed_ms),
+                                    seated,
+                                    rulebook,
+                                );
+                            }
+                            continue;
+                        }
                         let (.., player, fighting) = &mut actors[at];
                         if fighting.0.alive() {
                             fighting.0.blasted_ms = now;
@@ -995,11 +992,7 @@ pub(super) fn hurt(
         // a turret) is pushed by no blow: KOTOR moves it not at all.
         // Nor is one in a grab: a grapple finisher holds both where it put
         // them (`world::grapples`).
-        let immobile = actors[at]
-            .2
-            .and_then(|object| object.facts.as_ref()?.body)
-            .is_some_and(|body| body.immobile())
-            || actors[at].5.0.grapple.is_some();
+        let immobile = super::immobile(actors[at].2) || actors[at].5.0.grapple.is_some();
         // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
         // and its target does not see invisible creatures. The target loses
         // its Dexterity bonus to Defense against every hit from an unseen

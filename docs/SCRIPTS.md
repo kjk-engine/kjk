@@ -322,19 +322,25 @@ the games' own compiled scripts; nothing of them is in the repo.
     effect always pushes its target.
   - Inside an impact script it depends on who delivered the cast, which the
     cast itself says (`script::CastDelivery`). In real-time combat the
-    power's or the grenade's own delivery has already thrown the targets, and
+    power's or the grenade's own delivery has already moved the targets, and
     the effect does nothing more. Classic combat has no such delivery, so the
     effect pushes its target. The script decides whom to push, as in the
-    original games. It rolls Force Resistance and the Reflex save itself.
+    original games. It rolls Force Resistance and the Reflex save itself. This
+    is also so for a cast in a conversation that began in Classic combat.
   - Under real-time movement a pushed character is knocked down and thrown at
     JA's first-level push strength (`world::pushed`).
   - Under Classic movement it slides straight back along the floor, as both
     original games move it (`world::slide`, `force.push.classic` in
     `data/rules/force.toml`). The first thing in its way stops it. That can
     be a wall, a closed door, an object, another character or the edge of the
-    walkable floor. It stays down for as long as the script's effect lasts
-    and for `rise_ms` more, and it cannot act before it stands. A character
-    that is already down slides too. A dead one does not.
+    walkable floor. The slide goes up a step that a walk goes up. The height
+    of the place that the push comes from does not matter. The character
+    stays down for as long as the script's effect lasts and for `rise_ms`
+    more, and it cannot act or walk before it stands. A script's walk goes on
+    after that. A character that is already down slides too. A dead one does
+    not. A script that moves the character elsewhere ends its slide.
+  - Under Classic movement a creature that never moves, such as a turret,
+    neither slides nor falls (`world::immobile`).
   - `EffectForcePushTargeted`'s second argument tells the original games to
     skip the look along the way. kjk ignores it and always looks.
 
@@ -342,10 +348,11 @@ the games' own compiled scripts; nothing of them is in the repo.
   real-time combat an impact script gets the characters that the delivery
   caught. In Classic combat it gets every object of the asked type in the
   shape that the script names, from the least X coordinate up
-  (`script::shapes`). A grenade's burst finds its own targets in both ways to
-  fight. Neither original game looks at the line of sight argument, and the
-  dead and the caster are in the list, because the scripts leave them out
-  themselves. While a conversation
+  (`script::shapes`). A Classic grenade's script does the same, from the floor
+  below the place where the grenade bursts. A character who is away from the
+  area is not found. A cone with no length contains nobody. Neither original
+  game looks at the line of sight argument, and the dead and the caster are in
+  the list, because the scripts leave them out themselves. While a conversation
   holds the world, a party member's attacks, powers and throws are its
   `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR rolls
   no party attack in a conversation; that this takes in powers and throws

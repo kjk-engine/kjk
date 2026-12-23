@@ -385,7 +385,8 @@ pub fn onto_ground(
         player.ground = rest.ground;
         player.in_air_anim = rest.in_air_anim;
         player.hold_ms = rest.hold_ms;
-        player.flags &= !(motion_flags::LAND_HOLD | motion_flags::KNOCKBACK_HOLD);
+        player.flags &=
+            !(motion_flags::LAND_HOLD | motion_flags::KNOCKBACK_HOLD | motion_flags::PUSHED);
         entity.position = math::scale(to, UNIT);
         entity.velocity = [0.0; 3];
     }

@@ -2528,6 +2528,11 @@ fn spawn_classic_grenade(
         .fmax(1.0);
     let max_flight_s = (book.grenades.flight.fuse_ms as f32 / 1000.0).fmax(0.20);
     let flight_s = (dist_m / speed_mps).clamp(0.20, max_flight_s);
+    // The grenade bursts at the first step after its fuse. A whole number of
+    // steps lets it burst at its target and not some way past it.
+    let step_ms = u64::from(world.resource::<Clock>().msec.max(1));
+    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).next_multiple_of(step_ms);
+    let flight_s = fuse_ms as f32 / 1000.0;
     let velocity = if horiz > 1.0 {
         [
             dx / flight_s,
@@ -2540,7 +2545,6 @@ fn spawn_classic_grenade(
         v[2] += throw_rules.lift;
         v
     };
-    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).clamp(150, book.grenades.flight.fuse_ms);
     let weapon = super::sheet_of(
         world.get::<PlayerSheet>(caster_ent),
         world.get::<Object>(caster_ent),

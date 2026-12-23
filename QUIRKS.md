@@ -2511,9 +2511,10 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   on that target answer with the same rolls, so no target rolls twice
   against one throw. Without a script, Force Whirlwind's stun uses the same
   rolls. This is about real-time combat. In Classic combat the impact script
-  alone decides who is thrown, and it rolls for itself. A target that saves
-  against Force Push or Force Wave is thrown all the same in K1, and is not
-  thrown in TSL, as each game's own script says (changed on 2026-12-23).
+  alone decides who is pushed back, and it rolls for itself. A target that
+  saves against Force Push or Force Wave is pushed back all the same in K1,
+  and is not pushed back in TSL, as each game's own script says (changed on
+  2026-12-23).
 - Ours:       `sim::world::powers::Cast::push_pull`, `sim::script::Cast::rolled`,
   `ResistForce` and `ReflexSave` in `sim::script::engine`
 - Evidence:   `kjk sim probes --only throw_allows_a_save` and
