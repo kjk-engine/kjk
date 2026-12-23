@@ -1,0 +1,39 @@
+# A star system with one star and one planet. The records of star systems are in
+# docs/STAR-SYSTEMS.md of kjk.
+schema = 1
+
+[[records]]
+record = "{{ID}}:system/my_system"
+[records.fields]
+name = "My System"
+# The place in the galaxy in kilometres. One light year is 9,460,730,472,581 km.
+galaxy_km = [90_000_000_000_000_000, 40_000_000_000_000_000, 0]
+stars = ["{{ID}}:body/my_star"]
+
+[[records]]
+record = "{{ID}}:body/my_star"
+[records.fields]
+name = "My Star"
+kind = "star"
+radius_km = 650_000
+
+[[records]]
+record = "{{ID}}:body/my_planet"
+[records.fields]
+name = "My Planet"
+kind = "planet"
+parent = "{{ID}}:body/my_star"
+radius_km = 6_100
+orbit = { radius_km = 150_000_000, period_days = 365 }
+sites = ["{{ID}}:site/landing"]
+look = "{{ID}}:look/my_planet"
+
+# What the planet looks like. The model turns in the middle of the galaxy map, and
+# the icon is the picture on the map's button. Both are files of the game or of the
+# mod, without the ending.
+[[records]]
+record = "{{ID}}:look/my_planet"
+[records.fields]
+model = "{{PLANET_MODEL}}"
+icon = "{{PLANET_ICON}}"
+color = [0.25, 0.45, 0.6]

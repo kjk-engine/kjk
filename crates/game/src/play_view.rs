@@ -846,6 +846,8 @@ pub struct View {
     frames: VecDeque<f32>,
     /// A joined player's own predictions (none in solo or as the host).
     own: OwnTimeline,
+    /// The shots of the vehicle that the player steers.
+    own_vehicle_shots: crate::vehicle_shots::OwnShots,
     /// The keyframed sounds the figures passed since the last frame: each
     /// with whose, where (units) and when (the view's ms).
     keyed: Vec<(asset_ja::events::Keyed, (SimId, Vec3, f32))>,
@@ -1212,6 +1214,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             close: Vec::new(),
             frames: VecDeque::with_capacity(FRAMES_KEPT),
             own: OwnTimeline::default(),
+            own_vehicle_shots: Default::default(),
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunt_head_clips: std::sync::Mutex::default(),
@@ -2745,7 +2748,7 @@ fn draw(
             (
                 Option<Res<crate::vehicle_use::VehicleUse>>,
                 Option<ResMut<crate::vehicle_use::DrawnCrafts>>,
-                Option<ResMut<crate::vehicle_use::DrawnShots>>,
+                Option<ResMut<crate::vehicle_shots::DrawnShots>>,
             ),
         ),
     ),
@@ -3087,11 +3090,24 @@ fn draw(
     let vehicle = vehicle.as_deref();
     let seated = vehicle.and_then(|vehicle| vehicle.seated);
     let steered = seated.filter(|seat| seat.steers).map(|seat| seat.vehicle);
-    if let Some(drawn_crafts) = drawn_crafts.as_deref_mut() {
-        drawn_crafts.0 = crate::vehicle_use::drawn((&view.history, ms), own.as_ref(), steered);
-    }
+    let catalog = view.level.vehicles();
+    let mut crafts = crate::vehicle_use::drawn(catalog, (&view.history, ms), own.as_ref(), seated);
+    let missiles = crate::vehicle_shots::missiles((&view.history, ms), &mut crafts);
     if let Some(mut drawn_shots) = drawn_shots {
-        drawn_shots.0 = crate::vehicle_use::drawn_shots((&view.history, ms), own.as_ref(), steered);
+        let scene = crate::vehicle_shots::Scene {
+            level: &view.level,
+            crafts: &crafts,
+        };
+        let steered = steered.zip(own.as_ref().map(|own| own.history));
+        drawn_shots.0 = crate::vehicle_shots::drawn_shots(
+            (&view.history, ms),
+            (steered, &mut view.own_vehicle_shots),
+            &scene,
+        );
+        drawn_shots.0.extend(missiles);
+    }
+    if let Some(drawn_crafts) = drawn_crafts.as_deref_mut() {
+        drawn_crafts.0 = crafts;
     }
     // Where the sim's blades are, for the hands that grip them to reach.
     // A body looked through its own eyes holds its held block in one pose,
@@ -3508,7 +3524,8 @@ fn draw(
     }
     let chase = drawn_crafts.as_deref().and_then(|crafts| {
         let seen = looked_around(at.view, view.orbit);
-        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov))
+        let first = view.camera_mode == CameraMode::First;
+        crate::vehicle_use::chase(vehicle, &crafts.0, &view.level, (seen, fov, first))
     });
     let near_body = following && view.tuned && chase.is_none();
     near.0 = view.me.filter(|_| near_body).map(|me| {
@@ -6602,11 +6619,13 @@ fn place_camera(
     // hides the own body. A pause does not stop the rig.
     let rig_blocked =
         photo.is_some() || talk.is_some() || view.fixed || watching || first.is_some();
+    let mut exact = None;
     let (shot, aim, mod_active) = match (chase, rig_shot) {
         // Behind the vehicle that the player's character sits in, further away
         // than the rig of a character may stand.
         (Some(chase), _) if !rig_blocked => {
             let from = wall_trace(chase.pivot, chase.at);
+            exact = Some(chase.stands(from));
             let aim = sim::target::Look {
                 from,
                 forward: sim::math::angle_vectors(chase.angles).0,
@@ -6640,10 +6659,10 @@ fn place_camera(
     for (entity, mut projection) in cameras.iter_mut() {
         if let Ok(mut transform) = transforms.get_mut(entity) {
             let (forward, _, up) = sim::math::angle_vectors(angles);
-            *transform = Transform::from_translation(crate::scene::to_bevy_world(
-                Vec3::from_array(location),
-                origin,
-            ))
+            *transform = Transform::from_translation(match exact {
+                Some(at) => crate::scene::to_bevy_exact(at, origin),
+                None => crate::scene::to_bevy_world(Vec3::from_array(location), origin),
+            })
             .looking_to(
                 rotation * Vec3::from_array(forward),
                 rotation * Vec3::from_array(up),

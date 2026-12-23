@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `a99775d80720a400`.
+Edition `50af9dd50b8bac5d`.
 
 ## Contents
 
@@ -322,8 +322,12 @@ Edition `a99775d80720a400`.
   - [Seats](#vehicles-seats)
   - [Docking](#vehicles-dock)
   - [Guns and Damage](#vehicles-guns)
+  - [Sensors](#vehicles-sensors)
+  - [Guided Missiles](#vehicles-missiles)
   - [Vehicles from the Console](#vehicles-console)
   - [Speed Limits](#vehicles-limits)
+- [Open Space](#space)
+  - [Cells in Open Space](#space-cells)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -4468,7 +4472,8 @@ A stroke of strength above 10 knocks a thrown lightsaber out of the air.
 
 In co-op, a player on another machine sees the world a little late. The
 game checks that player's shots and blades against other characters where
-the player saw them, up to 0.4 seconds in the past. When a
+the player saw them, up to 0.4 seconds in the past. The same
+holds for the guns of vehicles and ships. When a
 blade hits a player who could block it, the game waits up to
 0.1 seconds for that player's block.
 
@@ -13664,10 +13669,13 @@ A ship that leaves a dock port is pushed away with 1.5 m/s.
 
 A gun fires along the direction in which it is fitted, for as long as the player
 holds the button. A shot flies with its own speed and with that of the vehicle
-that fired it. It takes points from the hull of the vehicle that it hits. When
-it hits the place of a part, that part gets damage too. A hull without points
-puts the vehicle out of action. Nobody can steer it then, and its guns do not
-fire.
+that fired it. When the vehicle that it hits has a shield on that side, the
+shield takes the damage first. What the shield does not take goes to the hull,
+and to a part when the shot hits the place of one. How much a shot does depends
+on the kind of damage and on how strong the armour is. A hull without points puts
+the vehicle out of action. Some large ships work until their most important parts
+are destroyed. Nobody can steer a vehicle that is out of action, and its guns do
+not fire.
 
 <a id="vehicles-guns-part-depth-m"></a>**Depth of a Hit** = **1 m** · `vehicles.guns.part_depth_m`
 
@@ -13686,6 +13694,60 @@ A part works normally until it has fewer than 500 ‰ of its points left. A part
 A gun that is about to break needs 2 times as long between two shots. A gun that is less worn needs less time.
 
 <sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+### <a id="vehicles-sensors"></a>Sensors
+
+A ship with sensors finds other ships within the range in its record. A planet or
+a station between two ships hides them from each other. Closer to another ship the
+sensors identify it, and still closer they scan it. An AI pilot attacks only a
+ship that the sensors of the pilot's own ship have found. A ship knows of up to 64
+others. When there are more, it keeps the nearest ones.
+
+<a id="vehicles-sensors-identify-share"></a>**Range of Identification** = **0.6** · `vehicles.sensors.identify_share`
+
+Sensors identify a ship from 0.6 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-share"></a>**Range of a Scan** = **0.15** · `vehicles.sensors.scan_share`
+
+Sensors scan a ship from 0.15 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-ms"></a>**Length of a Scan** = **5 seconds** (`5000 ms`) · `vehicles.sensors.scan_ms`
+
+A ship has to stay within the range of a scan for 5000 ms until the scan is complete.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-keep-share"></a>**Edge of the Range** = **1.1** · `vehicles.sensors.keep_share`
+
+Sensors lose a ship that they have found only when it is more than 1.1 times their range away.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-forget-ms"></a>**Memory of the Sensors** = **3 seconds** (`3000 ms`) · `vehicles.sensors.forget_ms`
+
+A ship that the sensors do not see any more stays in their list for 3000 ms.
+
+<sub>Source: ours. Code: `sim::world::craft_sensors::look_around`.</sub>
+
+### <a id="vehicles-missiles"></a>Guided Missiles
+
+A missile launcher locks on a ship that the sensors have found and that is in front
+of the launcher. The lock is complete when the ship has stayed there for long
+enough. Each kind of missile has its own time, angle and distance for this. A
+missile that is fired after that follows the ship. A missile that is fired earlier
+flies straight on, and so does a missile that has lost its target. A missile turns
+only so fast, and a ship that gets behind it is lost. At most 128 missiles can fly
+in one place at the same time. A launcher waits while there are so many.
+
+<a id="vehicles-missiles-lock-loss"></a>**Loss of a Lock** = **2** · `vehicles.missiles.lock_loss`
+
+While the target is not in front of the launcher, the lock gets weaker 2 times as fast as it got stronger.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
 
 ### <a id="vehicles-console"></a>Vehicles from the Console
 
@@ -13711,11 +13773,105 @@ A swoop bike or a landspeeder can go up to 300 m/s.
 
 <sub>Source: ours. Code: `vehicle_handling::hover::Hover`.</sub>
 
+<a id="vehicles-limits-wheeled-m-s"></a>**Fastest Wheeled Vehicle** = **150 m/s** · `vehicles.limits.wheeled_m_s`
+
+A vehicle with wheels or tracks can go up to 150 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::wheeled::Wheeled`.</sub>
+
+<a id="vehicles-limits-walker-m-s"></a>**Fastest Walker** = **40 m/s** · `vehicles.limits.walker_m_s`
+
+A vehicle that walks can go up to 40 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::walker::Walker`.</sub>
+
+<a id="vehicles-limits-mount-m-s"></a>**Fastest Mount** = **30 m/s** · `vehicles.limits.mount_m_s`
+
+A creature that somebody rides can go up to 30 m/s.
+
+<sub>Source: ours. Code: `vehicle_api::mount::MountDef`.</sub>
+
+<a id="vehicles-limits-rail-m-s"></a>**Fastest Vehicle on a Path** = **1000 m/s** · `vehicles.limits.rail_m_s`
+
+A vehicle that follows a path can go up to 1000 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::rail::Rail`.</sub>
+
+<a id="vehicles-limits-air-m-s"></a>**Fastest Ship in Air** = **600 m/s** · `vehicles.limits.air_m_s`
+
+A ship that flies in air can go up to 600 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::atmosphere::Atmosphere`.</sub>
+
 <a id="vehicles-limits-space-m-s"></a>**Fastest Ship** = **3000 m/s** · `vehicles.limits.space_m_s`
 
 A ship in space can fly up to 3000 m/s without a jump.
 
 <sub>Source: ours. Code: `vehicle_handling::space::Space`.</sub>
+
+## <a id="space"></a>Open Space
+
+Ships in open space fly in cells. A cell is a bubble around a group of ships, and
+not a fixed box. Two groups that meet come into one cell, and a group that flies
+away gets a cell of its own. Nobody sees any of this. These rules count only in a
+game whose host turns them on.
+
+### <a id="space-cells"></a>Cells in Open Space
+
+Two cells become one when a ship of one is within 10000 m of a ship
+of the other. A cell becomes two when two groups of its ships have been more than
+20000 m apart for 10 seconds. It stays whole while
+a shot or a pilot's target connects the groups. A cell that no player needs is
+stored after 10 seconds, and it comes back when a ship comes
+close to where its ships are.
+
+<a id="space-cells-merge-m"></a>**Distance to Meet** = **10000 m** · `space.cells.merge_m`
+
+Two groups of ships come into one cell when they are within 10000 m of each other.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-tell-m"></a>**Distance to Tell Clients** = **14000 m** · `space.cells.tell_m`
+
+In a session, the clients of the players get the other cell when two groups are within 14000 m of each other.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-client-wait-ms"></a>**Longest Wait for a Client** = **4 seconds** (`4000 ms`) · `space.cells.client_wait_ms`
+
+Ships that change to another cell wait for the clients of their players for at most 4 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-split-m"></a>**Distance to Part** = **20000 m** · `space.cells.split_m`
+
+Two groups of ships get cells of their own when they are more than 20000 m apart.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-split-after-ms"></a>**Time to Part** = **10 seconds** (`10000 ms`) · `space.cells.split_after_ms`
+
+The groups have to be apart for 10 seconds first.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-widest-m"></a>**Widest Group** = **200000 m** · `space.cells.widest_m`
+
+A group of ships that is wider than 200000 m is parted at its widest gap at once.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-origin-m"></a>**Distance to Move the Origin** = **50000 m** · `space.cells.origin_m`
+
+The origin of a cell moves to the middle of its ships when one of them is more than 50000 m away from it on one axis.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-empty-after-ms"></a>**Time to Store** = **10 seconds** (`10000 ms`) · `space.cells.empty_after_ms`
+
+A cell that no player needs is stored after 10 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 

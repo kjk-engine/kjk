@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:part/missile_launcher"
+
+[fields]
+name = "Missile launcher"
+kind = "weapon"
+size = 2
+mass_kg = 400
+points = 150
+power_draw = 2
+
+[fields.gun]
+shot = "kjk.vehicles:shot/concussion_missile"
+interval_ms = 8000

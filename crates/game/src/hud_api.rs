@@ -130,6 +130,7 @@ pub use crate::combat_modes::{
 };
 pub use crate::dialogue_view::ReplyInput;
 pub use crate::form_view::known as known_forms;
+pub use crate::head_look::hostile_to_party;
 pub use crate::hud::{HudShown, hud_installed};
 pub use crate::lifecycle_view::{OverlayCamera, SceneCamera};
 pub use crate::loot::Outgoing;
@@ -144,7 +145,7 @@ pub use crate::scene::Headless;
 pub use crate::scripted_input::ScriptedPointer;
 pub use crate::session_flow::{SessionGen, SessionLifecycle, SessionTransition};
 pub use crate::settings::{ActiveModInputs, ModKeyMap, ModPadMap};
-pub use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+pub use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 pub use crate::target_view::{
     Acted, ClassicTargetContext, ClassicTargetKind, DrawnTargets, TargetViewProjected,
     TargetViewUpdated, Targeted,
@@ -209,8 +210,9 @@ pub use crate::sim_host::{Controls, Look, player_command};
 pub use crate::sim_host::{InHand, PresentedDoors, view_ms};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
+pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
 pub use crate::vehicle_use::{
-    DrawnCraft, DrawnCrafts, DrawnShot, DrawnShots, Seated, ShotKey, VehicleUse,
+    DrawnCraft, DrawnCrafts, PART_KEYS, POWER_KEYS, Seated, VehicleUse, WING_KEYS,
 };
 pub use crate::weapons::armed as weapon_armed;
 

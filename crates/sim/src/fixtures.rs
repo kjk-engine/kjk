@@ -163,6 +163,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
             heat: 20,
             wait_ms: 0,
             on: true,
+            hot: true,
         };
         CraftState {
             body: Some(craft),
@@ -176,19 +177,33 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 accel: [0.5, -9.0, 4.0],
                 away: place([-60.0, 10.0, 7.0]),
                 error: [12, -30],
+                party: true,
+                stands_in: true,
+                wing: Some(sim_world::craft::Wing {
+                    leader: parent,
+                    slot: 2,
+                    formation: InternId::of("kjk.vehicles:formation/arrowhead"),
+                }),
+                order: sim_world::craft::Order::Hold(place([5.0, 60.0, -8.0])),
                 ..CraftPilot::new(InternId::of("kjk.vehicles:pilot/regular"), 1)
             }),
             seats: Some(Seats(vec![SeatState {
                 occupant: None,
                 aim: [100, -200],
                 fires: 1,
+                lock: Some(crate::SimId(41)),
+                lock_ms: 700,
                 busy_ms: 30,
+                prey: Some(crate::SimId(41)),
+                error: [-6, 15],
+                player: sim_world::craft::Presence::Away(400),
             }])),
             systems: Some(CraftSystems {
                 parts: vec![part],
                 pips: [4, 2, 4, 2],
                 hull: 300,
                 shields: [50, 40, 0, 0],
+                shield_wait_ms: [900, 0, 0, 0],
             }),
             stats: Some(CraftStats {
                 mass_kg: 9_000.0,
@@ -201,6 +216,15 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 parent,
                 slot: AttachSlot::Dock(1),
                 local: RigidState::at(place([12.0, 0.0, 1.0]), DetQuat::IDENTITY),
+            }),
+            // No craft has all of the parts. A list of every part shows that none is
+            // left out of a snapshot.
+            missile: Some(sim_world::craft::CraftMissile {
+                shooter: parent,
+                gun: 2,
+                gunner: Some(crate::SimId(3)),
+                target: Some(crate::SimId(41)),
+                start_ms: 640,
             }),
         }
     };
@@ -391,6 +415,16 @@ fn fill(save: &mut Save, ground: &Level) {
         topic: "fixture.ping".into(),
         payload: vec![1, 2],
     });
+    snapshot.contacts.put(sim_world::contacts::ContactList::new(
+        crate::SimId(1),
+        vec![sim_world::contacts::SensorContact {
+            craft: crate::SimId(2),
+            level: sim_world::contacts::ContactLevel::Identified,
+            since_ms: 1_200,
+            seen_ms: 1_500,
+            scan_ms: 40,
+        }],
+    ));
     save.mods.push(crate::SavedModRecord {
         id: "fixture-mod".into(),
         version: "1.0.0".into(),
@@ -715,6 +749,7 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
             from: CraftPos::ORIGIN,
             vel: [1.0, 2.0, 3.0],
             start_ms: snapshot.time_ms,
+            lag_ms: 250,
         })
         .to_vec();
 
@@ -936,6 +971,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         mod_kv: _,
         authority_kv: _,
         deferred_mod_events: _,
+        contacts: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
@@ -943,7 +979,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, crafts, shots, shared, authority, ids, next_cell,
-        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
+        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events, contacts,
     );
     let State {
         numbers: _,

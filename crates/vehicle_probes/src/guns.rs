@@ -10,7 +10,7 @@ use sim::math::scale;
 use sim::probe::{Checks, check};
 use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
 use sim_core::{CraftPos, InternId, Medium, PartInstanceId, SimId};
-use sim_world::craft::{CraftPilot, CraftShot, CraftState, RigidState};
+use sim_world::craft::{CraftPilot, CraftShot, CraftState, CraftSystems, RigidState};
 use vehicle_api::{VehicleCatalog, turned};
 
 use crate::{BIKE, CELL, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, vehicles};
@@ -21,10 +21,10 @@ pub const STATION: &str = "kjk.vehicles:vehicle/waystation";
 const GUNS: usize = 2;
 
 /// How far the hull of the station goes from its middle, in metres.
-const HUB_M: f32 = 25.0;
+pub(crate) const HUB_M: f32 = 25.0;
 
 /// A gun for the nose of the bike, as a mod adds it.
-const ARMED: &str = r#"
+pub(crate) const ARMED: &str = r#"
 schema = 1
 
 [[records]]
@@ -50,7 +50,7 @@ pub struct Fight {
 }
 
 /// A command that fires and does nothing else.
-fn firing() -> Command {
+pub(crate) fn firing() -> Command {
     Command {
         buttons: buttons::ATTACK,
         ..Command::default()
@@ -75,7 +75,7 @@ impl Fight {
         Self::with(Drive::in_level(level, true)?, WHOLE)
     }
 
-    fn with(mut drive: Drive, state: Hull) -> Result<Self, String> {
+    pub(crate) fn with(mut drive: Drive, state: Hull) -> Result<Self, String> {
         let soles = crate::soles(&drive.character()?);
         let at = [soles[0] - 6.5, soles[1] - 0.6, soles[2] + 1.0];
         drive.craft = put(&mut drive, COURIER, at, (0.0, [0.0; 3]), (state, None))?;
@@ -105,7 +105,11 @@ impl Fight {
     }
 
     pub fn hull(&mut self, craft: SimId) -> Result<i32, String> {
-        Ok(systems(self.drive.universe.craft(craft))?.hull)
+        Ok(self.systems(craft)?.hull)
+    }
+
+    pub fn systems(&mut self, craft: SimId) -> Result<CraftSystems, String> {
+        systems(self.drive.universe.craft(craft))
     }
 
     pub fn shots(&mut self) -> Result<Vec<CraftShot>, String> {
@@ -113,7 +117,7 @@ impl Fight {
     }
 
     /// Fires for `ticks` and returns the shots, each once.
-    fn fire(&mut self, ticks: u64) -> Result<Vec<CraftShot>, String> {
+    pub(crate) fn fire(&mut self, ticks: u64) -> Result<Vec<CraftShot>, String> {
         let mut fired = Vec::new();
         for _ in 0..ticks {
             self.drive.step(firing(), None);
@@ -132,16 +136,50 @@ impl Fight {
     }
 }
 
-fn systems(state: Option<CraftState>) -> Result<sim_world::craft::CraftSystems, String> {
+fn systems(state: Option<CraftState>) -> Result<CraftSystems, String> {
     (state.and_then(|state| state.systems)).ok_or("the craft has no systems".into())
 }
 
+/// Puts a craft into the cell. Its shields are off, so every hit reaches the hull, and
+/// so are its missile launchers.
 pub fn put(
     drive: &mut Drive,
     vehicle: &str,
     at: [f32; 3],
-    (yaw, vel): (f32, [f32; 3]),
+    way: (f32, [f32; 3]),
     (hull, pilot): (Hull, Option<CraftPilot>),
+) -> Result<SimId, String> {
+    let catalog = Arc::clone(drive.level.vehicles());
+    put_as(drive, vehicle, at, way, |craft| {
+        only_guns(&catalog, craft);
+        if let (Some(systems), Some(hull)) = (&mut craft.systems, hull) {
+            systems.hull = hull;
+        }
+        craft.pilot = pilot;
+    })
+}
+
+/// Switches the shield generators and the missile launchers of a new craft off.
+pub(crate) fn only_guns(catalog: &VehicleCatalog, craft: &mut CraftState) {
+    let Some(systems) = &mut craft.systems else {
+        return;
+    };
+    systems.shields = [0; 4];
+    for part in &mut systems.parts {
+        let has_shield = (catalog.part(part.part)).is_some_and(|part| part.record.shield.is_some());
+        let gun = catalog.gun(part.part);
+        let is_launcher = gun.is_some_and(|gun| gun.shot.record.guidance.is_some());
+        part.on = !has_shield && !is_launcher;
+    }
+}
+
+/// Puts a craft into the cell after `change` had its way with it.
+pub(crate) fn put_as(
+    drive: &mut Drive,
+    vehicle: &str,
+    at: [f32; 3],
+    (yaw, vel): (f32, [f32; 3]),
+    change: impl FnOnce(&mut CraftState),
 ) -> Result<SimId, String> {
     let catalog = Arc::clone(drive.level.vehicles());
     let def = (catalog.vehicle(InternId::of(vehicle))).ok_or("there is no such vehicle")?;
@@ -155,21 +193,18 @@ pub fn put(
         parts += 1;
         PartInstanceId(parts)
     });
-    if let (Some(systems), Some(hull)) = (&mut craft.systems, hull) {
-        systems.hull = hull;
-    }
-    craft.pilot = pilot;
+    change(&mut craft);
     (drive.universe.spawn_craft_in_cell(CELL, &craft)).ok_or("no number is left".into())
 }
 
 /// The numbers of the courier's guns and of their shots.
-struct Numbers {
+pub(crate) struct Numbers {
     interval_ms: f32,
-    damage: i32,
-    speed: f32,
+    pub damage: i32,
+    pub speed: f32,
 }
 
-fn numbers(catalog: &VehicleCatalog) -> Result<Numbers, String> {
+pub(crate) fn numbers(catalog: &VehicleCatalog) -> Result<Numbers, String> {
     let part = InternId::of("kjk.vehicles:part/light_laser_cannon");
     let gun = catalog.gun(part).ok_or("there is no such gun")?;
     Ok(Numbers {
@@ -209,7 +244,7 @@ fn rate() -> Result<String, String> {
     )
 }
 
-fn vehicles_of(fight: &Fight) -> &VehicleCatalog {
+pub(crate) fn vehicles_of(fight: &Fight) -> &VehicleCatalog {
     fight.drive.catalog()
 }
 
@@ -273,13 +308,15 @@ fn wears_down() -> Result<String, String> {
     let Numbers { damage, .. } = numbers(vehicles_of(&fight))?;
     let other = fight.target(COURIER, [200.0, 0.0, 0.0], 180.0, [0.0; 3])?;
     let whole = fight.hull(other)?;
+    let cannon = InternId::of("kjk.vehicles:part/light_laser_cannon");
     let mut broken_at = None;
     let mut seconds = 0.0;
     while fight.hull(other)? > 0 && seconds < 30.0 {
         fight.fire(1)?;
         seconds += TICK_MS as f32 / 1_000.0;
-        let parts = systems(fight.drive.universe.craft(other))?.parts;
-        if broken_at.is_none() && parts.iter().all(|part| part.integrity == 0) {
+        let parts = fight.systems(other)?.parts;
+        let guns = parts.iter().filter(|part| part.part == cannon);
+        if broken_at.is_none() && guns.clone().all(|part| part.integrity == 0) {
             broken_at = Some(fight.hull(other)?);
         }
     }
@@ -391,7 +428,7 @@ fn hits_character() -> Result<String, String> {
 }
 
 /// A saved game with shots in the air goes on in the same way. A client that
-/// predicts its own ship has the same shots as the host.
+/// predicts its own ship has every shot that the host has.
 fn goes_on() -> Result<String, String> {
     let mut fight = Fight::new()?;
     fight.target(COURIER, [400.0, 3.0, 0.0], 180.0, [0.0; 3])?;
@@ -419,9 +456,10 @@ fn goes_on() -> Result<String, String> {
         let theirs = (client.cell_mut(CELL).ok_or("no cell")?.snapshot()).shots;
         let ours = fight.shots()?;
         most = most.max(ours.len());
-        if theirs != ours {
+        // The client does not know which shots hit, so it has those too.
+        if !ours.iter().all(|shot| theirs.contains(shot)) {
             return Err(format!(
-                "the client has {} shots and the host {} in tick {tick}",
+                "the client has {} shots and lacks one of the {} of the host in tick {tick}",
                 theirs.len(),
                 ours.len()
             ));

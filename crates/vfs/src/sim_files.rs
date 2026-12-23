@@ -76,6 +76,9 @@ pub fn sim_entry(game: Game, rel: &str) -> Option<SimEntry> {
     None
 }
 
+/// The ending of a file with the shape of a large ship (`collision::BoxTree`).
+pub const BAKED_COLLISION: &str = ".kjkcol";
+
 /// Whether `rel` is a file that the record readers read (`SimEntry::ModData`).
 fn is_mod_data(rel: &str) -> bool {
     let data_toml = ["rules/", "records/", "powers/", "styles/"]
@@ -83,5 +86,6 @@ fn is_mod_data(rel: &str) -> bool {
         .any(|folder| rel.starts_with(folder))
         && rel.ends_with(".toml");
     let script = rel.starts_with("scripts/") && (rel.ends_with(".nss") || rel.ends_with(".rhai"));
-    data_toml || script
+    let shape = rel.starts_with("collision/") && rel.ends_with(BAKED_COLLISION);
+    data_toml || script || shape
 }

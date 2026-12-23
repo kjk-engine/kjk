@@ -8,16 +8,35 @@ use std::process::ExitCode;
 use sim::probe::Checks;
 
 fn main() -> ExitCode {
-    let groups: [(&str, fn() -> Checks); 10] = [
+    let groups: [(&str, fn() -> Checks); 26] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
+        ("wheels and legs", vehicle_probes::rolling::probes),
+        ("mounts", vehicle_probes::mounts::probes),
+        ("dunes", || {
+            let games = vfs::discover(|name| std::env::var(name).ok());
+            vehicle_probes::dunes::probes(&games)
+        }),
         ("ships", vehicle_probes::ships),
+        ("ships in air", vehicle_probes::air::probes),
         ("docks", vehicle_probes::docks::probes),
+        ("baked shapes", vehicle_probes::baked::probes),
         ("vehicle guns", vehicle_probes::guns::probes),
+        ("fair hits", vehicle_probes::fair::probes),
+        ("shields and armour", vehicle_probes::shields::probes),
+        ("sensors", vehicle_probes::sensors::probes),
+        ("missiles", vehicle_probes::missiles::probes),
+        ("parts and power", vehicle_probes::parts::probes),
+        ("vehicle editor", vehicle_probes::editor::probes),
         ("vehicle pilots", vehicle_probes::pilots::probes),
+        ("turrets", vehicle_probes::turrets::probes),
+        ("squads", vehicle_probes::squads::probes),
         ("voyage", vehicle_probes::voyage::probes),
+        ("space cells", vehicle_probes::regions::probes),
         ("vehicle network", vehicle_probes::network::probes),
         ("vehicle crew", vehicle_probes::crew::probes),
+        ("docking as a group", vehicle_probes::boarding::probes),
+        ("six pilots", vehicle_probes::squadron::probes),
         ("star systems", vehicle_probes::systems::probes),
     ];
     let wanted: Vec<String> = std::env::args().skip(1).collect();

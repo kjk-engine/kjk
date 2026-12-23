@@ -8,6 +8,7 @@ use sim_world::craft::{ControlFrame, CraftPilot, CraftStats, RigidState};
 
 use crate::VehicleDef;
 use crate::handling::ModelKey;
+use crate::squad::Orders;
 
 /// A craft as an AI pilot sees it.
 #[derive(Debug, Clone, Copy)]
@@ -41,12 +42,23 @@ pub struct PilotView<'a> {
     pub stats: &'a CraftStats,
     /// None when the craft has no gun that works.
     pub guns: Option<GunReach>,
-    /// The other crafts of the cell, by rising number.
+    /// The craft that the missiles of the pilot's seat are locked on, and the button
+    /// that fires one, as a bit of `sim_world::craft::triggers`. The missiles get
+    /// locked on the target of the pilot (`CraftPilot::target`) while it is in front
+    /// of the launcher.
+    pub locked: Option<(SimId, u8)>,
+    /// How far away the nearest missile is that follows the pilot's craft, in metres.
+    pub missile_m: Option<f32>,
+    /// What the pilot was told to do.
+    pub orders: Orders,
+    /// Other crafts of the cell, by rising number. In [`PilotModel::plan`] these are all
+    /// of them. In [`PilotModel::steer`] these are the target of the pilot and those that
+    /// can get in the way soon ([`PilotModel::looks_ahead_s`]).
     pub others: &'a [SeenCraft<'a>],
 }
 
 impl PilotView<'_> {
-    /// The craft `id`, if it is still there.
+    /// The craft `id`, if it is one of `others`.
     pub fn craft(&self, id: SimId) -> Option<&SeenCraft<'_>> {
         let at = self.others.binary_search_by_key(&id, |craft| craft.id);
         Some(&self.others[at.ok()?])
@@ -77,6 +89,11 @@ pub trait PilotModel: Send + Sync {
     /// is wrong.
     fn check(&self, _numbers: &[f32]) -> Result<(), (&'static str, String)> {
         Ok(())
+    }
+
+    /// How many seconds ahead the pilot looks for crafts in the way.
+    fn looks_ahead_s(&self, _numbers: &[f32]) -> f32 {
+        5.0
     }
 
     /// Decides what to do. Only the authority does this, and not in every tick.

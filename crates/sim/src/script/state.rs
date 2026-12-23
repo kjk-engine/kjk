@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
-use sim_core::{EffectIds, ItemIds};
+use sim_core::{EffectIds, InternId, ItemIds};
+use space_api::{GeneratedGalaxies, MadeBy};
 
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
@@ -1113,6 +1114,10 @@ pub struct Galaxy {
     pub selectable: BTreeSet<u8>,
     pub selected: Option<u8>,
     pub current: Option<u8>,
+    /// The galaxies that a generator fills. The game keeps the generator, its
+    /// version and the seed that it began with, so a later version of kjk or of a
+    /// mod does not change the star systems of a saved game.
+    pub generated: GeneratedGalaxies,
 }
 
 impl Galaxy {
@@ -1125,11 +1130,7 @@ impl Galaxy {
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
     /// shows it, with the `sites` of the star systems it offers.
-    pub fn shown(
-        &self,
-        planet: Option<u8>,
-        sites: Vec<sim_core::InternId>,
-    ) -> crate::notice::Screen {
+    pub fn shown(&self, planet: Option<u8>, sites: Vec<InternId>) -> crate::notice::Screen {
         let bits = |planets: &BTreeSet<u8>| {
             planets
                 .iter()
@@ -1867,6 +1868,7 @@ impl State {
         for cell in &self.location_cells {
             out.u32(cell.0);
         }
+        encode_galaxies(out, &self.galaxy.generated);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2276,8 +2278,47 @@ impl State {
                 state.locals.insert((new_owner, kind, idx), val);
             }
         }
+        if input.since(crate::since::save::M5_SPACE_VEHICLES_SHIPS) {
+            state.galaxy.generated = decode_galaxies(input)?;
+        }
         Ok(state)
     }
+}
+
+fn encode_galaxies(out: &mut Writer, galaxies: &GeneratedGalaxies) {
+    out.u32(galaxies.made_by.len() as u32);
+    for (galaxy, made_by) in &galaxies.made_by {
+        out.string(galaxy);
+        out.string(&made_by.generator);
+        out.u32(made_by.version);
+        out.u32(made_by.seed);
+    }
+    out.u32(galaxies.sectors.len() as u32);
+    for (galaxy, sector) in &galaxies.sectors {
+        out.u64(galaxy.0);
+        sector.iter().for_each(|part| out.u32(*part as u32));
+    }
+}
+
+fn decode_galaxies(input: &mut Reader) -> Result<GeneratedGalaxies, DecodeError> {
+    let mut galaxies = GeneratedGalaxies::default();
+    for _ in 0..input.u32()? {
+        let galaxy = input.string()?;
+        let made_by = MadeBy {
+            generator: input.string()?,
+            version: input.u32()?,
+            seed: input.u32()?,
+        };
+        galaxies.made_by.insert(galaxy, made_by);
+    }
+    for _ in 0..input.u32()? {
+        let galaxy = InternId(input.u64()?);
+        let sector = [input.u32()?, input.u32()?, input.u32()?];
+        galaxies
+            .sectors
+            .insert((galaxy, sector.map(|part| part as i32)));
+    }
+    Ok(galaxies)
 }
 
 impl Watch {

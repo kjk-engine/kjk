@@ -35,6 +35,7 @@ vehicle_api.workspace = true
 vehicle_builtin.workspace = true
 space_api.workspace = true
 space_builtin.workspace = true
+space_kotor.workspace = true
 level_data.workspace = true
 map_build.workspace = true
 store.workspace = true

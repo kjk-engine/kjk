@@ -593,6 +593,9 @@ files in its mod folder or packed `.kjkmod` archive:
 - **`lighting/kinds.toml`** (requires `capabilities.lighting = true`):
   overrides how glowing textures on rooms and placeables emit light, merged by
   texture and fixture.
+- **`collision/<name>.kjkcol`**: the baked shape of a large ship or a station, for
+  shots and for other ships. `kjk bake collision` writes it, and the record of the
+  vehicle names it in `collision` (`docs/VEHICLES.md`).
 - **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
   lightmaps (`.klm`, `.png`, `.dir.png`) and the files that belong to them
   (`fill.txt`, `floor.txt`, `unlit.txt`, `stored.txt`, `placeables.txt`,
@@ -634,7 +637,11 @@ files in its mod folder or packed `.kjkmod` archive:
   `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
   `try-conversation`, `sim replay` and `sim view`. Use
   `kjk mod new <dir> --template studio --game <k1|tsl>` to scaffold a Studio
-  mod, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
+  mod. The templates `vehicle`, `rover` and `mount` scaffold a mod with something to
+  ride, and `ship` scaffolds a mod with a small ship whose parts can be changed
+  (`docs/VEHICLES.md`). `planet` scaffolds a mod with a planet for the galaxy
+  map (`docs/STAR-SYSTEMS.md`). Use `kjk mod schemas <mod folder>` to write a file that
+  lets a text editor show the fields of every record, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
   work into `data/lights/`.
 
 ## Client-only UI and view mods

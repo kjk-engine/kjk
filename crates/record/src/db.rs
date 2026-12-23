@@ -11,10 +11,11 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
 use fmt_odyssey::twoda::TwoDa;
 use serde::Serialize;
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::resolver::{Layer, Location, Rank, ResKey, Resolver};
-use vfs::{DirIndex, Game};
+use vfs::{BAKED_COLLISION, DirIndex, Game};
 
-use crate::content::ContentRecords;
+use crate::content::{ContentFiles, ContentRecords};
 use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
@@ -140,6 +141,8 @@ pub struct RecordDB {
     contributing_mods: BTreeSet<String>,
     /// What the mods change in the records of new content, in load order.
     content: Vec<(String, Vec<RecordPatch>)>,
+    /// The files of the mods that records of new content can name.
+    files: ContentFiles,
 }
 
 struct PendingTwoDaRef {
@@ -464,6 +467,13 @@ impl RecordDB {
             loaded.push((mod_id.clone(), mod_patches));
         }
         let mut db = Self::build_from_patches(game, index, base, mods, &loaded)?;
+        for (m, source) in mods.iter().zip(&opened) {
+            let files = mod_files_in(source, &m.manifest.id).map_err(RecordError::Io)?;
+            if !files.is_empty() {
+                contributing_mods.insert(m.manifest.id.clone());
+                db.files.extend(files);
+            }
+        }
         db.talk_lines = talk_lines;
         db.referenced_talk_strrefs = referenced_talk_strrefs;
         let folders: Vec<(&str, ModSource)> = mods
@@ -812,18 +822,34 @@ impl RecordDB {
             referenced_talk_strrefs: BTreeSet::new(),
             contributing_mods,
             content,
+            files: ContentFiles::new(),
         })
     }
 
-    /// Whether a mod changes or adds records of new content.
+    fn hash_files(&self, hasher: &mut blake3::Hasher) {
+        if self.files.is_empty() {
+            return;
+        }
+        hasher.update(b"files\n");
+        for (name, bytes) in &self.files {
+            for part in [name.as_bytes(), bytes] {
+                hasher.update(&(part.len() as u64).to_le_bytes());
+                hasher.update(part);
+            }
+        }
+    }
+
+    /// Whether a mod changes or adds records of new content, or has a file for
+    /// them.
     pub fn has_content(&self) -> bool {
-        !self.content.is_empty()
+        !self.content.is_empty() || !self.files.is_empty()
     }
 
     /// The records of new content: `base`, which kjk or a project ships, with
     /// the changes of the mods on top.
     pub fn content_over(&self, base: ContentRecords) -> Result<ContentRecords, RecordError> {
-        base.with(&self.content).map_err(RecordError::Parse)
+        let merged = base.with(&self.content).map_err(RecordError::Parse)?;
+        Ok(merged.with_files(self.files.clone()))
     }
 
     /// Returns whether no merged resources, tombstones or talk-table lines
@@ -833,7 +859,7 @@ impl RecordDB {
             && self.module_resources.is_empty()
             && self.deleted_records.is_empty()
             && self.talk_lines.is_empty()
-            && self.content.is_empty()
+            && !self.has_content()
     }
 
     /// Game this record database was built for.
@@ -937,6 +963,7 @@ impl RecordDB {
             hasher.update(b"content\n");
             crate::content::hash_patches(&self.content, &mut hasher);
         }
+        self.hash_files(&mut hasher);
         if !self.talk_lines.is_empty() {
             hasher.update(b"talk\n");
             for line in &self.talk_lines {
@@ -962,7 +989,7 @@ impl RecordDB {
         if self.global_resources.is_empty()
             && self.module_resources.is_empty()
             && self.deleted_records.is_empty()
-            && self.content.is_empty()
+            && !self.has_content()
         {
             return None;
         }
@@ -1006,6 +1033,7 @@ impl RecordDB {
             hasher.update(b"content\n");
             crate::content::hash_patches(&self.content, &mut hasher);
         }
+        self.hash_files(&mut hasher);
         let referenced_lines: Vec<&TalkLine> = self
             .talk_lines
             .iter()
@@ -1126,10 +1154,13 @@ pub fn content_again(
 ) -> Result<ContentRecords, String> {
     let numbers = LineNumbers::of(built.map_or(&[], RecordDB::talk_lines));
     let mut changes = Vec::new();
+    let mut files = ContentFiles::new();
     for solved in mods {
         let id = &solved.manifest.id;
+        let source = sources.get(&solved.root)?;
+        files.extend(mod_files_in(&source, id)?);
         let mut patches = Vec::new();
-        for (file, text) in mod_record_files_in(&sources.get(&solved.root)?)? {
+        for (file, text) in mod_record_files_in(&source)? {
             patches.extend(parse_record_toml(&text, &format!("{id}/{file}"))?);
         }
         patches.retain(|patch| patch.record.is_content());
@@ -1140,7 +1171,19 @@ pub fn content_again(
         }
         changes.push((id.clone(), patches));
     }
-    base.with(&changes)
+    Ok(base.with(&changes)?.with_files(files))
+}
+
+/// The files of the mod `mod_id` that records of new content can name: the baked
+/// collision in its folder `collision`.
+pub fn mod_files_in(source: &ModSource, mod_id: &str) -> Result<ContentFiles, String> {
+    let mut files = ContentFiles::new();
+    for path in source.names("collision", BAKED_COLLISION, true)? {
+        let bytes = source.read_file(&path, MAX_ENTRY_UNCOMPRESSED as u64)?;
+        let name = path[..path.len() - BAKED_COLLISION.len()].to_ascii_lowercase();
+        files.insert(format!("{mod_id}:{name}"), bytes.into());
+    }
+    Ok(files)
 }
 
 /// The text of every `records/**/*.rec.toml` file of the mod at `mod_root`,

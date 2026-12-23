@@ -1,0 +1,18 @@
+schema = 1
+record = "kjk.vehicles:part/afterburner"
+
+[fields]
+name = "Afterburner"
+kind = "booster"
+size = 1
+mass_kg = 60
+points = 100
+heat_per_s = 8
+
+[fields.active]
+effect = "afterburner_burst"
+slot = "special"
+duration_ms = 3000
+cooldown_ms = 9000
+heat_cost = 30
+power_draw = 2

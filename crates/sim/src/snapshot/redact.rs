@@ -169,10 +169,12 @@ impl Hidden<'_> {
     }
 
     /// A seat with a hidden character looks empty. A craft that touches a hidden
-    /// one looks as if it touched nothing.
+    /// one looks as if it touched nothing. A missile that follows a hidden craft
+    /// looks as if it followed none.
     fn rename_in_craft(&self, craft: &mut CraftState) {
         for seat in craft.seats.iter_mut().flat_map(|seats| &mut seats.0) {
             seat.occupant = seat.occupant.filter(|id| !self.has(*id));
+            seat.lock = seat.lock.filter(|id| !self.has(*id));
         }
         if let Some(body) = &mut craft.body
             && body.contact.craft().is_some_and(|id| self.has(id))
@@ -182,6 +184,12 @@ impl Hidden<'_> {
         craft.attached = craft.attached.filter(|to| !self.has(to.parent));
         if let Some(pilot) = &mut craft.pilot {
             pilot.target = pilot.target.filter(|id| !self.has(*id));
+        }
+        if let Some(missile) = &mut craft.missile {
+            self.rename(&mut missile.shooter);
+            for id in [&mut missile.gunner, &mut missile.target] {
+                *id = id.filter(|id| !self.has(*id));
+            }
         }
     }
 

@@ -1,0 +1,18 @@
+schema = 1
+record = "kjk.vehicles:part/sensor_cloak"
+
+[fields]
+name = "Sensor cloak"
+kind = "utility"
+size = 1
+mass_kg = 200
+points = 100
+power_draw = 1
+
+[fields.active]
+effect = "sensor_cloak"
+slot = "special"
+duration_ms = 12000
+cooldown_ms = 30000
+heat_cost = 40
+power_draw = 4

@@ -33,6 +33,14 @@ pub enum ModTemplate {
     Studio,
     #[value(name = "vehicle")]
     Vehicle,
+    #[value(name = "rover")]
+    Rover,
+    #[value(name = "mount")]
+    Mount,
+    #[value(name = "planet")]
+    Planet,
+    #[value(name = "ship")]
+    Ship,
 }
 
 impl ModTemplate {
@@ -43,6 +51,10 @@ impl ModTemplate {
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
             ModTemplate::Studio => "studio",
             ModTemplate::Vehicle => "vehicle",
+            ModTemplate::Rover => "rover",
+            ModTemplate::Mount => "mount",
+            ModTemplate::Planet => "planet",
+            ModTemplate::Ship => "ship",
         }
     }
 
@@ -117,6 +129,63 @@ impl ModTemplate {
                     include_str!("../templates/mod/studio/README.md"),
                 ),
             ],
+            ModTemplate::Rover => &[
+                ("mod.toml", include_str!("../templates/mod/rover/mod.toml")),
+                (
+                    "records/rover.rec.toml",
+                    include_str!("../templates/mod/rover/records/rover.rec.toml"),
+                ),
+                (
+                    "records/handling.rec.toml",
+                    include_str!("../templates/mod/rover/records/handling.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/rover/README.md"),
+                ),
+            ],
+            ModTemplate::Mount => &[
+                ("mod.toml", include_str!("../templates/mod/mount/mod.toml")),
+                (
+                    "records/bantha.rec.toml",
+                    include_str!("../templates/mod/mount/records/bantha.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/mount/README.md"),
+                ),
+            ],
+            ModTemplate::Planet => &[
+                ("mod.toml", include_str!("../templates/mod/planet/mod.toml")),
+                (
+                    "records/system.rec.toml",
+                    include_str!("../templates/mod/planet/records/system.rec.toml"),
+                ),
+                (
+                    "records/landing.rec.toml",
+                    include_str!("../templates/mod/planet/records/landing.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/planet/README.md"),
+                ),
+            ],
+            ModTemplate::Ship => &[
+                ("mod.toml", include_str!("../templates/mod/ship/mod.toml")),
+                (
+                    "records/ship.rec.toml",
+                    include_str!("../templates/mod/ship/records/ship.rec.toml"),
+                ),
+                (
+                    "records/parts.rec.toml",
+                    include_str!("../templates/mod/ship/records/parts.rec.toml"),
+                ),
+                (
+                    "records/handling.rec.toml",
+                    include_str!("../templates/mod/ship/records/handling.rec.toml"),
+                ),
+                ("README.md", include_str!("../templates/mod/ship/README.md")),
+            ],
             ModTemplate::Vehicle => &[
                 (
                     "mod.toml",
@@ -151,7 +220,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -510,6 +579,10 @@ pub fn exec_new(
                 | ModTemplate::Tier1Hybrid
                 | ModTemplate::Studio
                 | ModTemplate::Vehicle
+                | ModTemplate::Rover
+                | ModTemplate::Mount
+                | ModTemplate::Planet
+                | ModTemplate::Ship
         )
     {
         return (
@@ -535,6 +608,14 @@ pub fn exec_new(
         Ok(valid) => valid,
         Err(err) => return (ExitCode::from(2), format!("invalid --id: {err}")),
     };
+    // The ids of the records of a mod start with its own id. Those of the records of a
+    // game start with the short name of the game.
+    if vfs::Game::from_key(&id).is_some() {
+        return (
+            ExitCode::from(2),
+            format!("`{id}` is the short name of a game. Give the mod another name with --id"),
+        );
+    }
     let display_name = name_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -572,6 +653,17 @@ pub fn exec_new(
     let toml_id = toml_escape_basic(&id);
     let toml_name = toml_escape_basic(&display_name);
     let toml_game = toml_escape_basic(game.key());
+    // The planet of the template starts with an area, a model and a picture of the
+    // game.
+    let (area, model, icon) = match game {
+        Game::Kotor2 => ("402dxn", "planet_04", "gal_dxun_2"),
+        _ => ("tat_m18aa", "planet_05", "lbl_imana"),
+    };
+    // Only the first game has the model of a small ship.
+    let ship = match game {
+        Game::Kotor1 => "model = \"mgf_sithfighter\"",
+        _ => "# model = \"my_model\"",
+    };
 
     let mut written = Vec::new();
     for &(rel, raw_content) in template.files() {
@@ -580,6 +672,10 @@ pub fn exec_new(
                 .replace("{{ID}}", &toml_id)
                 .replace("{{NAME}}", &toml_name)
                 .replace("{{GAME}}", &toml_game)
+                .replace("{{PLANET_AREA}}", area)
+                .replace("{{PLANET_MODEL}}", model)
+                .replace("{{PLANET_ICON}}", icon)
+                .replace("{{SHIP_MODEL}}", ship)
         } else {
             raw_content
                 .replace("{{ID}}", &id)
@@ -781,8 +877,12 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    match crate::cli_mod_records::check(&all_patches) {
-        Ok(()) => {}
+    let named = match crate::cli_mod_records::files(&mods) {
+        Ok(files) => files,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    match crate::cli_mod_records::check(manifest.game, &all_patches, named) {
+        Ok(found) => warnings.extend(found),
         // A mod can change the records of another mod, and that one is not here
         // now.
         Err(found) if !manifest.requires_mods.is_empty() => warnings.push(format!(
@@ -1247,8 +1347,10 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    if let Err(err) = crate::cli_mod_records::check(&patches) {
-        return check_error(path, "profile", format, &err);
+    let named = crate::cli_mod_records::files(&mods);
+    match named.and_then(|files| crate::cli_mod_records::check(game, &patches, files)) {
+        Ok(found) => warnings.extend(found),
+        Err(err) => return check_error(path, "profile", format, &err),
     }
     let scripts = match scripts_checked(
         &loaded.profile,

@@ -37,6 +37,7 @@ use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::ActiveSimModes;
 use sim_world::party::PartyState;
 use sim_world::{CampaignIntent, CampaignOverlay, Rules, SharedSections, UniversePartyView};
+use space_api::GeneratedGalaxies;
 
 use crate::campaign::CampaignState;
 use crate::cell_world::CellWorld;
@@ -530,6 +531,20 @@ impl Fold {
         fold_fields! { self, Galaxy, base, cell, out;
             value: selected, current;
             set: available, selectable;
+            generated: generated;
+            [by hand:]
+        }
+    }
+
+    fn generated(
+        &mut self,
+        base: &GeneratedGalaxies,
+        cell: &GeneratedGalaxies,
+        out: &mut GeneratedGalaxies,
+    ) {
+        fold_fields! { self, GeneratedGalaxies, base, cell, out;
+            map: made_by;
+            set: sectors;
             [by hand:]
         }
     }

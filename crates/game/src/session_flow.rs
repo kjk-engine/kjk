@@ -598,6 +598,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             sim_blades: false,
                             plan_delay: std::time::Duration::ZERO,
                             trace: None,
+                            made: None,
                             remember: player,
                             status: &status,
                             profile: context.loaded_profile(),

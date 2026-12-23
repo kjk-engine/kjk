@@ -1807,6 +1807,10 @@ pub struct Snapshot {
     /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
     /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
     pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
+    /// What the crafts of the active cell know of each other through their
+    /// sensors. Saved and replayed on the host; never sent to clients and
+    /// omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
+    pub contacts: sim_world::contacts::Contacts,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1866,7 +1870,8 @@ impl Snapshot {
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
     /// authority-only mod state surface (`authority_components`, `authority_kv`
-    /// including per-mod RNG counters, and `deferred_mod_events`). Never sent
+    /// including per-mod RNG counters, and `deferred_mod_events`) and the
+    /// `contacts` of crafts. Never sent
     /// on the wire or compared against client `Snapshot::hash()`.
     pub fn authority_hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
@@ -1883,6 +1888,11 @@ impl Snapshot {
         let mut ev = Writer::default();
         crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut ev);
         hasher.update(&ev.0);
+        // A game without crafts keeps the hash that it had before there were
+        // contacts.
+        if !self.contacts.is_empty() {
+            hasher.update(&self.contacts.bytes());
+        }
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -2636,6 +2646,7 @@ impl Snapshot {
         out.extend_from_slice(&auth_comp);
         out.extend_from_slice(&auth_kv);
         out.extend_from_slice(&ev.0);
+        out.extend_from_slice(&self.contacts.bytes());
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -2744,6 +2755,7 @@ impl Snapshot {
                 .authority_kv
                 .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true)),
             deferred_mod_events: crate::kv::encode_deferred_events_arc(&self.deferred_mod_events),
+            contacts: self.contacts.bytes(),
             stash: self.stash.clone(),
         }
     }
@@ -2807,6 +2819,7 @@ impl Snapshot {
                 &parts.authority_components,
                 &parts.authority_kv,
                 &parts.deferred_mod_events,
+                &parts.contacts,
             )),
             VERSION,
             &mut { Versions::THIS_BUILD },
@@ -3025,7 +3038,7 @@ impl Snapshot {
         bytes: &[u8],
         rows: Option<Rows>,
         stash: Option<&Stash>,
-        authority_override: Option<(&[u8], &[u8], &[u8])>,
+        authority_override: Option<(&[u8], &[u8], &[u8], &[u8])>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -3362,12 +3375,18 @@ impl Snapshot {
             Vec::new()
         };
         let has_seam6_events = input.since(crate::since::snapshot::M4_WORLD_STREAMING);
-        let (authority_components, authority_kv, deferred_mod_events) = match authority_override {
-            Some((comp_bytes, kv_bytes, ev_bytes)) => (
-                crate::components::decode_sections_blob(comp_bytes)?,
-                crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
-                crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
-            ),
+        let authority_only = match authority_override {
+            Some((comp_bytes, kv_bytes, ev_bytes, contact_bytes)) => {
+                let mut contacts = Reader::new("contacts of crafts", contact_bytes);
+                let lists = sim_world::contacts::Contacts::decode(&mut contacts)?;
+                contacts.finish()?;
+                (
+                    crate::components::decode_sections_blob(comp_bytes)?,
+                    crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
+                    crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
+                    lists,
+                )
+            }
             None => {
                 let auth_comp = if has_cells {
                     crate::components::decode_sections(&mut input)?
@@ -3382,9 +3401,15 @@ impl Snapshot {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                (auth_comp, auth_kv, deferred)
+                let contacts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    sim_world::contacts::Contacts::decode(&mut input)?
+                } else {
+                    Default::default()
+                };
+                (auth_comp, auth_kv, deferred, contacts)
             }
         };
+        let (authority_components, authority_kv, deferred_mod_events, contacts) = authority_only;
         let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
@@ -3472,6 +3497,7 @@ impl Snapshot {
             mod_kv: sim_world::SharedSections::from_vec(mod_kv),
             authority_kv: sim_world::SharedSections::from_vec(authority_kv),
             deferred_mod_events,
+            contacts,
             seats_held,
         })
     }
@@ -4002,6 +4028,8 @@ pub struct Parts {
     pub authority_kv: Arc<[u8]>,
     /// Authority-only deferred mod events (PR 4.3 / 4.5). Never sent to clients.
     pub deferred_mod_events: Arc<[u8]>,
+    /// The sensor contacts of the crafts. Never sent to clients.
+    pub contacts: Arc<[u8]>,
     pub stash: Stash,
 }
 
@@ -4017,6 +4045,7 @@ impl Default for Parts {
             authority_components: crate::components::empty_sections_bytes(),
             authority_kv: crate::kv::empty_kv_bytes(),
             deferred_mod_events: crate::kv::empty_deferred_events_bytes(),
+            contacts: sim_world::contacts::Contacts::default().bytes(),
             stash: Stash::default(),
         }
     }
@@ -4083,6 +4112,7 @@ impl Parts {
         out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(&self.authority_kv);
         out.extend_from_slice(&self.deferred_mod_events);
+        out.extend_from_slice(&self.contacts);
         out.extend_from_slice(self.stash.bytes());
         out
     }

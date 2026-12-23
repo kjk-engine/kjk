@@ -191,6 +191,21 @@ fn run_in(
     steps: &[Vec<(u8, Action)>],
     change: impl FnOnce(crate::Level) -> crate::Level,
 ) -> Result<Ran, String> {
+    let level = change(ground(game, spawn)?);
+    let mut world = SimWorld::new(two_seats(), level).map_err(|error| error.to_string())?;
+    Ok(play(&mut world, 1, steps))
+}
+
+fn two_seats() -> WorldConfig {
+    WorldConfig {
+        seats: 2,
+        guests: crate::Guests::Avatars,
+        ..WorldConfig::one_seat()
+    }
+}
+
+/// The ground of [`run`] with its creature and its scripts.
+fn ground(game: &str, spawn: Ncs) -> Result<crate::Level, String> {
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
     data.game = game.into();
@@ -212,15 +227,11 @@ fn run_in(
             (SITE_SCRIPT, travel()),
         ],
     );
-    let mut world = SimWorld::new(
-        WorldConfig {
-            seats: 2,
-            guests: crate::Guests::Avatars,
-            ..WorldConfig::one_seat()
-        },
-        change(ground.with_module(data).with_scripts(library)),
-    )
-    .map_err(|error| error.to_string())?;
+    Ok(ground.with_module(data).with_scripts(library))
+}
+
+/// Plays `steps` in `world`, the first one as the tick `first`.
+fn play(world: &mut SimWorld, first: u64, steps: &[Vec<(u8, Action)>]) -> Ran {
     let (mut snapshots, mut notices) = (Vec::new(), Vec::new());
     for (at, actions) in steps.iter().enumerate() {
         let mut input = TickInput::default();
@@ -231,15 +242,15 @@ fn run_in(
             input.act(Seat(*seat), action.clone());
         }
         snapshots.push(crate::step(
-            &mut world,
-            at as u64 + 1,
+            world,
+            first + at as u64,
             &input,
             8,
             StepReason::Authority,
         ));
         notices.push(world.take_notices());
     }
-    Ok((snapshots, notices))
+    (snapshots, notices)
 }
 
 /// The steps a script's notice is told at, and to which seats.
@@ -329,6 +340,47 @@ pub fn site_trip(
     let left = (snapshots.iter()).find_map(|snapshot| snapshot.transition.as_ref());
     trip.to = left.map(|to| (to.seat.0, to.module.clone(), to.tag.clone()));
     Ok(trip)
+}
+
+/// A game begins with the star systems `first`, and somebody visits `sectors`. The
+/// game is saved. A newer program that has the star systems `later` loads the bytes
+/// of the save and plays on. The result is what the game then keeps of its generated
+/// galaxies.
+pub fn galaxies_after_a_load(
+    first: std::sync::Arc<space_api::UniverseCatalog>,
+    sectors: impl IntoIterator<Item = (sim_core::InternId, [i32; 3])>,
+    later: std::sync::Arc<space_api::UniverseCatalog>,
+) -> Result<space_api::GeneratedGalaxies, String> {
+    let says = |error: &dyn std::fmt::Display| error.to_string();
+    let level = |universe| -> Result<crate::Level, String> {
+        // Nobody fights, so the level needs no crate of combat.
+        Ok(ground("k1", map())?
+            .with_universe(universe)
+            .with_stage_plugins(Vec::new()))
+    };
+    let steps = vec![Vec::new(); STEPS];
+    let ground = level(first)?;
+    let id = ground.id();
+    let mut world = SimWorld::new(two_seats(), ground).map_err(|error| says(&error))?;
+    play(&mut world, 1, &steps);
+    let mut script = world.script_state().clone();
+    script.galaxy.generated.sectors.extend(sectors);
+    world.set_script_state(script);
+    let (snapshots, _) = play(&mut world, 1 + STEPS as u64, &steps);
+    let save = crate::save::Save {
+        hz: 125,
+        level: id,
+        snapshot: snapshots.last().ok_or("no step was played")?.clone(),
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
+    };
+    let save = crate::save::Save::decode(&save.encode()).map_err(|error| says(&error))?;
+    let mut loaded = save.world(&level(later)?, 2, None)?;
+    play(&mut loaded, save.snapshot.tick + 1, &steps);
+    Ok(loaded.script_state().galaxy.generated.clone())
 }
 
 fn galaxy() -> Checks {

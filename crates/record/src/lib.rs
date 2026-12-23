@@ -22,12 +22,12 @@ mod text;
 pub mod trust;
 
 pub use content::{
-    ContentRecord, ContentRecords, RECORD_SCHEMA, RecordProblem, catalog_of, list_problems,
-    own_records,
+    ContentFiles, ContentRecord, ContentRecords, RECORD_SCHEMA, RecordProblem, catalog_of,
+    list_problems, own_records,
 };
 pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, content_again,
-    mod_record_files, mod_record_files_in, scan_static_conflicts,
+    mod_files_in, mod_record_files, mod_record_files_in, scan_static_conflicts,
 };
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,

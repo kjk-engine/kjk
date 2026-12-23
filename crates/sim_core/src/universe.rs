@@ -443,6 +443,14 @@ impl CellFrame {
         Some(self)
     }
 
+    /// This frame with `parent` as its parent. `way` leads from this frame to the
+    /// parent's. There is none when that is too far away.
+    pub fn child_of(mut self, parent: CellId, way: RigidXform) -> Option<Self> {
+        self.put_origin(turned(way.to.inverse(), way.delta()))?;
+        (self.parent, self.rot) = (Some(parent), way.rotation());
+        Some(self)
+    }
+
     /// Puts the origin at `at`, in micrometres of the parent's frame. The frame
     /// does not change when that is too far away.
     fn put_origin(&mut self, at: Micrometres) -> Option<()> {
@@ -937,6 +945,28 @@ impl Portal {
                 *side = to;
             }
         }
+    }
+
+    /// The portal's box in `cell` stays where it is in the universe, and is in the
+    /// cell `to` from now on. `way` leads from the frame of `cell` to that of
+    /// `to`. There is no answer, and the portal is of no use any longer, when a
+    /// number does not fit.
+    pub fn hand_over(
+        &mut self,
+        (cell, to): (CellId, CellId),
+        way: RigidXform,
+        frames: &BTreeMap<CellId, CellFrame>,
+    ) -> Option<()> {
+        for (side, moved) in [self.spec.cell_a, self.spec.cell_b]
+            .into_iter()
+            .zip(&mut self.moved)
+        {
+            if side == cell {
+                *moved = moved.then(way)?;
+            }
+        }
+        self.go_along(cell, to);
+        self.settle(frames)
     }
 
     /// Puts the two boxes where they belong in `frames`: a box in the hull of a

@@ -110,6 +110,11 @@ pub(super) fn seat_actions(
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
             // A switch of `[sim]` modes is `world::modes`'.
             Action::SetModMode { .. } | Action::CrossLink { .. } => continue,
+            // The seats of vehicles are `world::craft_seats`', and a guest's own
+            // character is `own_character`'s.
+            Action::EnterSeat { .. } | Action::MakeCharacter(_) => continue,
+            // The orders for a squad are `world::craft_pilots`'.
+            Action::OrderWing(_) => continue,
             // A revive is `world::falls`'.
             // Traps' (`world::traps`), which also runs a bash.
             Action::Revive(_)

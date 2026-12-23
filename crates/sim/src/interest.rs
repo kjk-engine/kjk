@@ -31,8 +31,8 @@ const PORTAL_M: f32 = 30.0;
 pub enum Why {
     /// The character that the player plays is there.
     Body,
-    /// The craft that carries the player's character is there, or the cell is the
-    /// inside of that craft.
+    /// The craft that carries the player's character is there or will be there
+    /// soon, or the cell is the inside of that craft.
     Craft,
     /// The player sees it through a window.
     Window,
@@ -196,6 +196,10 @@ impl<'a> Doors<'a> {
         // Who stands up from the seat is inside at once.
         if let Some(inside) = craft.and_then(|craft| self.insides.get(&craft)) {
             set.add(*inside, Why::Craft, eye(frames, *inside, None));
+        }
+        for cell in self.universe.coming_cells(seat) {
+            let there = from.seen_from(frames, cell);
+            set.add(cell, Why::Craft, eye(frames, cell, there));
         }
         for cell in added.windows.get(&seat).into_iter().flatten() {
             set.add(

@@ -460,6 +460,9 @@ pub(in crate::world) fn apply(
             Change::CallVehicle(called) => commands.queue(move |world: &mut World| {
                 crate::world::craft_spawn::call_in(world, &called);
             }),
+            Change::Refit(asked) => commands.queue(move |world: &mut World| {
+                crate::world::craft_spawn::refit(world, &asked);
+            }),
             Change::Halt { who } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     let ps = &mut player.0;

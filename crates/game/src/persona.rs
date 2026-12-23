@@ -6,7 +6,7 @@
 use session::portraits::Portraits;
 use sim::creation::Creation;
 use sim::levels::Choices;
-use sim::{Seat, SimWorld};
+use sim::{Level, Seat, SimWorld};
 use ui::intent::CharacterDesc;
 use vfs::resolver::Resolver;
 
@@ -104,7 +104,7 @@ fn kit(world: &mut SimWorld, portraits: &Portraits, face: bool) -> Vec<String> {
 /// Quick creation of `class`: its recommended scores, and the skills the
 /// game picks for its first level (`Classes::auto`).
 fn quick(
-    world: &SimWorld,
+    level: &Level,
     resolver: &Resolver,
     (class, portrait, name): (u8, &str, &str),
 ) -> Result<CharacterDesc, String> {
@@ -114,7 +114,7 @@ fn quick(
     let row = usize::from(class);
     let abilities = session::classes::recommended(&table, row);
     // A level without classes (the course) takes the persona only.
-    let skills = classes(world)
+    let skills = classes(level)
         .and_then(|classes| {
             let unmade = sim::creation::unmade_of(classes, class, abilities, 0);
             classes.auto(&unmade, &Vec::new(), class, 0)
@@ -177,7 +177,7 @@ pub fn start(
                 ("", Some(default)) => default.texture.as_str(),
                 _ => portrait,
             };
-            quickly = quick(world, resolver, (class, portrait, name))?;
+            quickly = quick(world.level(), resolver, (class, portrait, name))?;
             Some(&quickly)
         }
         Some(Made::Kit) => {
@@ -193,7 +193,7 @@ pub fn start(
             "seat 0 made: {} (class {}, appearance {})",
             made.name, made.class, creation.persona.appearance
         ));
-        if classes(world).is_some() {
+        if classes(world.level()).is_some() {
             world.create(&creation)?;
         } else {
             notes.push("no classes here: the made character's sheet is not applied".into());
@@ -201,6 +201,23 @@ pub fn start(
         }
     }
     Ok(notes)
+}
+
+/// What a guest in `seat` asks the host to make of its character (`kjk join
+/// --made`): quick creation's class, player portrait and name.
+pub fn guest(
+    level: &Level,
+    resolver: &Resolver,
+    seat: Seat,
+    made: (u8, &str, &str),
+) -> Result<Creation, String> {
+    if classes(level).is_none() {
+        return Err("the host's area has no classes, so no character can be made in it".into());
+    }
+    let portraits = Portraits::read(&crate::modules::ResolverSource(resolver))
+        .ok_or("portraits.2da: not read")?;
+    let made = quick(level, resolver, made)?;
+    creation(&portraits, seat, &made).ok_or(format!("portrait {}: not a player's", made.portrait))
 }
 
 /// Seat 0's character of a loaded `world` made again as `made`, wearing
@@ -218,9 +235,9 @@ pub fn remake(
     world.remake(&creation, gear)
 }
 
-/// The classes `world`'s level has, if any.
-fn classes(world: &SimWorld) -> Option<&sim::levels::Classes> {
-    let classes = world.level().scripts()?.classes();
+/// The classes `level` has, if any.
+fn classes(level: &Level) -> Option<&sim::levels::Classes> {
+    let classes = level.scripts()?.classes();
     (!classes.classes.is_empty()).then_some(classes)
 }
 

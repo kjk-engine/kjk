@@ -21,10 +21,11 @@
 //!   console has already printed what the command does.
 
 use script_ncs::vm::ObjectId;
+use sim_core::SimId;
 use vehicle_api::VehicleCatalog;
 
 use super::arena::SeatBody;
-use super::craft_spawn::Called;
+use super::craft_spawn::{Called, Refitted};
 use crate::action::{Action, CheatOrder, Mark};
 use crate::combat::sheet::flags;
 use crate::input::{Seat, TickInput};
@@ -33,11 +34,12 @@ use crate::script::{self, Change, Library, Out, State, View};
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// The largest amounts the console's orders set (the rulebook's
-/// `world.console` section).
+/// `world.console` and `vehicles.console` sections).
 pub mod limits {
     pub const CREDITS_MOST: i32 = rules::world::console::CREDITS_MOST;
     pub const XP_MOST: i32 = rules::world::console::XP_MOST;
     pub const ITEMS_MOST: u16 = rules::world::console::ITEMS_MOST;
+    pub const VEHICLES_MOST: u8 = rules::vehicles::console::MOST_CALLED;
 }
 
 /// Who may cheat.
@@ -234,24 +236,45 @@ fn carry(
             Outcome::Done
         }
         CheatOrder::Kill { who } => kill(view, state, acting, who),
-        CheatOrder::Vehicle { vehicle, pilot } => {
+        CheatOrder::Vehicle(call) => {
             let Some(body) = view.thing(acting) else {
                 return Outcome::Unknown;
             };
             let knows = |pilot| vehicles.pilot(pilot).is_some();
-            if vehicles.vehicle(*vehicle).is_none() || !pilot.is_none_or(knows) {
+            if vehicles.named(call.vehicle).is_none() || !call.pilot.is_none_or(knows) {
                 return Outcome::Unknown;
             }
-            let Some(id) = out.ids.take() else {
+            // Without pilots there is one vehicle.
+            let most = if call.pilot.is_some() {
+                limits::VEHICLES_MOST
+            } else {
+                1
+            };
+            let Some(first) = out.ids.take() else {
                 return Outcome::NoRoom;
             };
-            out.changes.push(Change::CallVehicle(Called {
-                id,
-                vehicle: *vehicle,
-                pilot: *pilot,
+            let others = (1..call.count.min(most)).map_while(|_| out.ids.take());
+            for id in std::iter::once(first).chain(others) {
+                out.changes.push(Change::CallVehicle(Called {
+                    id,
+                    first,
+                    call: *call,
+                    who: SimId(acting.0),
+                    seat,
+                    at: body.position,
+                    yaw: body.yaw,
+                }));
+            }
+            Outcome::Done
+        }
+        CheatOrder::Refit(parts) => {
+            if vehicles.named(*parts).is_none() {
+                return Outcome::Unknown;
+            }
+            out.changes.push(Change::Refit(Refitted {
+                who: SimId(acting.0),
+                parts: *parts,
                 seat,
-                at: body.position,
-                yaw: body.yaw,
             }));
             Outcome::Done
         }

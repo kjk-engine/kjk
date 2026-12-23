@@ -65,10 +65,18 @@ pub mod coop_talk;
 mod craft_around;
 pub(crate) mod craft_docks;
 mod craft_guns;
+mod craft_missiles;
+mod craft_mounts;
 mod craft_pilots;
+mod craft_range;
 pub(crate) mod craft_seats;
+mod craft_sensors;
+mod craft_sky;
 pub(crate) mod craft_spawn;
+mod craft_squads;
 pub(crate) mod craft_stages;
+pub(crate) mod craft_systems;
+mod craft_turrets;
 pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
@@ -321,7 +329,6 @@ use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
-use crate::combat::sheet::SheetSimExt as _;
 pub use sim_world::BODY;
 pub use sim_world::StepReason;
 use sim_world::{
@@ -1110,15 +1117,9 @@ impl SimWorld {
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (mut made, career, unspent) =
-            crate::creation::sheet(&classes, creation, sheet.0.faction)
+        let (made, career, unspent) =
+            crate::creation::player(&classes, creation, sheet.0.faction, tsl)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
-        if tsl {
-            made.flags |= crate::combat::sheet::flags::TSL;
-        }
-        made.flags |= crate::combat::sheet::flags::PLAYER_CHARACTER;
-        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
-        made.force_levels = crate::combat::Sheet::force_levels_of(&career, Some(&classes));
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;

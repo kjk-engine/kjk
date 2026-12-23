@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:formation/arrowhead"
+
+# Every ship is behind the one in front of it and further to the side.
+[fields]
+places = [
+    [-35.0, 35.0, 0.0],
+    [-35.0, -35.0, 0.0],
+    [-70.0, 70.0, 0.0],
+    [-70.0, -70.0, 0.0],
+]
+row_m = 50.0
+attackers = 2
+engage_m = 4000.0

@@ -1,0 +1,381 @@
+//! Checks of the turrets of ships, of the AI gunners who fire them, and of what a ship
+//! does when its pilot is not there.
+
+use record::parse_record_toml;
+use sim::moves::view_angles;
+use sim::probe::{Checks, check};
+use sim::{Command, StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy, buttons};
+use sim_core::math::{scale, sub};
+use sim_core::{InternId, SimId};
+use sim_world::combat::sheet::factions;
+use sim_world::craft::{CraftPilot, CraftShot, Presence};
+use vehicle_api::{aimed, apart};
+
+use crate::guns::{Fight, WHOLE, put, put_as};
+use crate::{
+    BIKE, COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, checked, ground, length, vehicles,
+};
+
+pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
+const REGULAR: &str = "kjk.vehicles:pilot/regular";
+
+/// The seats of the freighter, and the places of its guns in the list of its parts.
+const PILOT: u8 = 0;
+const TOP: u8 = 2;
+const TOP_GUN: u8 = 1;
+const BOTTOM_GUN: u8 = 2;
+
+/// The player in the seat `seat` of a freighter in open space. The freighter is turned
+/// to the left by `yaw` degrees.
+pub(crate) fn aboard(seat: u8, yaw: f32) -> Result<Fight, String> {
+    let mut drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
+    let soles = crate::soles(&drive.character()?);
+    let at = {
+        let vehicle = (drive.catalog().vehicle(InternId::of(FREIGHTER))).ok_or("no freighter")?;
+        let seat = vehicle.seats[usize::from(seat)].record.at;
+        let way = vehicle_api::turned([yaw, 0.0, 0.0]).turn_f32(seat);
+        [
+            soles[0] - way[0],
+            soles[1] - way[1],
+            soles[2] - way[2] + 0.6,
+        ]
+    };
+    drive.craft = put_as(&mut drive, FREIGHTER, at, (yaw, [0.0; 3]), |_| {})?;
+    let mut fight = Fight { drive };
+    fight.drive.enter(seat);
+    fight.drive.seated(seat)?;
+    Ok(fight)
+}
+
+/// A courier that an enemy flies, `at` metres from the player's ship.
+fn enemy(fight: &mut Fight, at: [f32; 3], yaw: f32) -> Result<SimId, String> {
+    let middle = fight.middle()?;
+    let at = std::array::from_fn(|axis| middle[axis] + at[axis]);
+    let pilot = CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1);
+    put(
+        &mut fight.drive,
+        COURIER,
+        at,
+        (yaw, [0.0; 3]),
+        (WHOLE, Some(pilot)),
+    )
+}
+
+/// A player who looks up and to the left by so many degrees.
+fn looking(up: f32, left: f32) -> Command {
+    Command {
+        angles: view_angles(-up, left),
+        ..Command::default()
+    }
+}
+
+/// The shots that were fired in the last tick from the player's ship.
+fn fired(fight: &mut Fight) -> Result<Vec<CraftShot>, String> {
+    let own = fight.drive.craft;
+    let now = fight.drive.snapshot()?;
+    let fresh = |shot: &CraftShot| shot.shooter == own && shot.start_ms == now.time_ms;
+    Ok(now.shots.iter().copied().filter(fresh).collect())
+}
+
+/// Where the turrets of the seat `nth` point, along the axes of the ship.
+fn aim(fight: &mut Fight, nth: u8) -> Result<[f32; 3], String> {
+    let seats = fight.drive.state()?.seats.ok_or("no seats")?;
+    Ok(aimed(seats.0[usize::from(nth)].aim))
+}
+
+/// The turret follows the view as fast as it can turn. The ship points to the left, and
+/// the player looks to the left too, so the turret points to the front in the end.
+fn follows_view() -> Result<String, String> {
+    let mut fight = aboard(TOP, 90.0)?;
+    let behind = looking(10.0, -90.0);
+    fight.drive.run(behind, 2.5);
+    let back = aim(&mut fight, TOP)?;
+    let start = apart(back, [-1.0, 0.0, 0.0]);
+    let front = looking(10.0, 90.0);
+    fight.drive.run(front, 0.5);
+    let turned = apart(back, aim(&mut fight, TOP)?);
+    fight.drive.run(front, 2.0);
+    let end = apart(aim(&mut fight, TOP)?, vehicle_api::facing(10.0, 0.0));
+    // The shots go where the player looks, which is along +Y of the cell.
+    let command = Command {
+        buttons: buttons::ATTACK,
+        ..front
+    };
+    let mut worst = 0.0_f32;
+    let mut count = 0;
+    for _ in 0..TICKS_A_SECOND {
+        fight.drive.step(command, None);
+        for shot in fired(&mut fight)? {
+            let own = fight.drive.body()?.body.vel;
+            let way = sub(shot.vel, own);
+            worst = worst.max(apart(way, vehicle_api::facing(10.0, 90.0)));
+            count += 1;
+        }
+    }
+    check(
+        (start - 10.0).abs() < 0.1
+            && (45.0..=51.0).contains(&turned)
+            && end < 0.02
+            && count >= 5
+            && worst < 0.1,
+        format!(
+            "it turned {turned:.1} degrees in half a second and ended {end:.3} degrees from the view. {count} shots went at most {worst:.3} degrees past it"
+        ),
+    )
+}
+
+/// A turret does not fire at what is outside of its arc. The one on top of the ship
+/// cannot look down through its own hull.
+fn stays_in_arc() -> Result<String, String> {
+    let mut fight = aboard(TOP, 0.0)?;
+    let mut counts = [0; 2];
+    for (count, up) in counts.iter_mut().zip([-40.0, -3.0]) {
+        let command = Command {
+            buttons: buttons::ATTACK,
+            ..looking(up, 30.0)
+        };
+        fight.drive.run(looking(up, 30.0), 1.5);
+        for _ in 0..TICKS_A_SECOND {
+            fight.drive.step(command, None);
+            *count += fired(&mut fight)?.len();
+        }
+    }
+    check(
+        counts[0] == 0 && counts[1] > 0,
+        format!(
+            "{} shots 40 degrees below the horizon, and {} shots 3 degrees below it",
+            counts[0], counts[1]
+        ),
+    )
+}
+
+/// What the crew of the player's ship did to an enemy.
+struct Defended {
+    seconds: f32,
+    /// How many shots each of the turrets fired: the top one and the bottom one.
+    fired: [usize; 2],
+    hits: i32,
+}
+
+/// Runs until `foe` is out of action or `most_s` are over.
+fn defended(
+    fight: &mut Fight,
+    foe: SimId,
+    most_s: f32,
+    command: Command,
+) -> Result<Defended, String> {
+    let whole = fight.hull(foe)?;
+    let mut did = Defended {
+        seconds: 0.0,
+        fired: [0; 2],
+        hits: 0,
+    };
+    while fight.hull(foe)? > 0 && did.seconds < most_s {
+        fight.drive.step(command, None);
+        did.seconds += TICK_MS as f32 / 1_000.0;
+        for shot in fired(fight)? {
+            did.fired[0] += usize::from(shot.gun == TOP_GUN);
+            did.fired[1] += usize::from(shot.gun == BOTTOM_GUN);
+        }
+    }
+    did.hits = (whole - fight.hull(foe)?) / 25;
+    Ok(did)
+}
+
+/// The crew fires both turrets at an enemy who attacks the ship, while the player in
+/// the pilot's seat does nothing.
+fn crew_defends() -> Result<String, String> {
+    let mut fight = aboard(PILOT, 0.0)?;
+    let foe = enemy(&mut fight, [1_500.0, 800.0, 100.0], 210.0)?;
+    let did = defended(&mut fight, foe, 60.0, Command::default())?;
+    let shots: usize = did.fired.iter().sum();
+    let own = fight.systems(fight.drive.craft)?.hull;
+    check(
+        fight.hull(foe)? == 0 && did.fired.iter().all(|shots| *shots > 0) && own > 0,
+        format!(
+            "the enemy was out of action after {:.0} s. {} of {shots} shots hit, {} from the top turret and {} from the bottom one. The ship has {own} points left",
+            did.seconds, did.hits, did.fired[0], did.fired[1]
+        ),
+    )
+}
+
+/// A player in the seat of a turret has it alone. The crew keeps the other one, and the
+/// ship's own pilot flies, because nobody is in the pilot's seat.
+fn player_keeps_turret() -> Result<String, String> {
+    let mut fight = aboard(TOP, 0.0)?;
+    let foe = enemy(&mut fight, [1_500.0, 800.0, -100.0], 210.0)?;
+    let start = fight.middle()?;
+    let did = defended(&mut fight, foe, 20.0, looking(80.0, 0.0))?;
+    let moved = length(sub(fight.middle()?, start));
+    let pilot = fight.drive.state()?.pilot.ok_or("nobody flies the ship")?;
+    let seats = fight.drive.state()?.seats.ok_or("no seats")?;
+    let players: Vec<bool> = (seats.0.iter())
+        .map(|seat| seat.player == Presence::Here)
+        .collect();
+    check(
+        did.fired[0] == 0
+            && did.fired[1] > 0
+            && pilot.stands_in
+            && pilot.party
+            && moved > 100.0
+            && players == [false, false, true, false],
+        format!(
+            "the player's turret fired {} shots, and the other one {}. The ship flew {moved:.0} m by itself",
+            did.fired[0], did.fired[1]
+        ),
+    )
+}
+
+/// The player of the pilot loses the connection. The freighter's own pilot takes over,
+/// goes on with the fight and hands the ship back. A courier has no such pilot and
+/// waits.
+fn takes_over() -> Result<String, String> {
+    let mut fight = aboard(PILOT, 0.0)?;
+    let foe = enemy(&mut fight, [3_000.0, 200.0, 0.0], 180.0)?;
+    fight.drive.run(Command::default(), 1.0);
+    let before = fight.drive.state()?.pilot;
+    let lost = TickInput::default();
+    for _ in 0..3 * TICKS_A_SECOND {
+        fight.drive.tick(&lost);
+    }
+    let away = fight.drive.state()?;
+    let pilot = away.pilot.ok_or("nobody took over")?;
+    let player = away.seats.ok_or("no seats")?.0[usize::from(PILOT)].player;
+    let speed = length(away.body.ok_or("no body")?.body.vel);
+    fight.drive.run(Command::default(), 0.1);
+    let after = fight.drive.state()?.pilot;
+
+    let mut other = Fight::new()?;
+    other.drive.run(crate::ahead(1.0), 2.0);
+    let fast = length(other.drive.body()?.body.vel);
+    for _ in 0..10 * TICKS_A_SECOND {
+        other.drive.tick(&lost);
+    }
+    let slow = length(other.drive.body()?.body.vel);
+    let waits = other.drive.state()?.pilot.is_none() && other.drive.seat()? == Some(PILOT);
+    check(
+        before.is_none()
+            && pilot.stands_in
+            && pilot.target == Some(foe)
+            && player == Presence::Away(3 * TICKS_A_SECOND as u32 * TICK_MS)
+            && speed > 20.0
+            && after.is_none()
+            && fast > 50.0
+            && slow < 1.0
+            && waits,
+        format!(
+            "the freighter's pilot attacked at {speed:.0} m/s and left again. The courier slowed down from {fast:.0} to {slow:.1} m/s"
+        ),
+    )
+}
+
+/// A bike that goes away when its driver loses the connection.
+const SHORT_STAY: &str = r#"
+schema = 1
+
+[[records]]
+record = "kjk.vehicles:vehicle/speeder_bike"
+[records.fields]
+on_disconnect = "despawn"
+despawn_after_s = 3
+"#;
+
+/// A vehicle with the policy `despawn` is removed after its time. The driver stays where
+/// the vehicle was. A driver who comes back earlier keeps it.
+fn goes_away() -> Result<String, String> {
+    let own = [(
+        "probe.stay".to_string(),
+        parse_record_toml(SHORT_STAY, "short_stay.rec.toml")?,
+    )];
+    let catalog = checked(&vehicle_builtin::records()?.with(&own)?)?;
+    let mut drive = Drive::with(BIKE, [0.0, 2.0, 0.9], false, (ground(), catalog))?;
+    drive.enter(0);
+    drive.seated(0)?;
+    let lost = TickInput::default();
+    let wait = |drive: &mut Drive, seconds: f32| {
+        for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
+            drive.tick(&lost);
+        }
+    };
+    wait(&mut drive, 2.5);
+    drive.run(Command::default(), 0.5);
+    wait(&mut drive, 2.5);
+    let stays = drive.seat()? == Some(0);
+    let at = crate::soles(&drive.character()?);
+    wait(&mut drive, 1.0);
+    let craft = drive.craft;
+    let is_gone = drive
+        .universe
+        .craft(craft)
+        .and_then(|craft| craft.body)
+        .is_none();
+    drive.run(crate::ahead(1.0), 1.0);
+    let walked = length(sub(crate::soles(&drive.character()?), at));
+    let player = drive.player;
+    let is_free = (drive.universe.craft(player)).is_none_or(|state| state.attached.is_none());
+    check(
+        stays && is_gone && is_free && walked > 1.0,
+        format!("the bike left after 3 s, and its driver walked on for {walked:.1} m"),
+    )
+}
+
+/// A saved fight with gunners goes on in the same way.
+fn goes_on() -> Result<String, String> {
+    let mut fight = aboard(PILOT, 0.0)?;
+    enemy(&mut fight, [1_200.0, 500.0, 0.0], 200.0)?;
+    fight.wait(3.0);
+    let head = fight.drive.universe.to_head().encode();
+    let level = fight.drive.level.clone();
+    let head = UniverseHead::decode(&head).map_err(|error| error.to_string())?;
+    let mut saved = Universe::from_head(&head, |_| level.clone(), UniverseLoadPolicy::default())
+        .map_err(|error| error.to_string())?
+        .universe;
+    let mut input = TickInput::default();
+    input.insert(PLAYER, Command::default());
+    let mut shots = 0;
+    for _ in 0..6 * TICKS_A_SECOND {
+        let own = fight.drive.step(Command::default(), None);
+        let tick = fight.drive.tick;
+        let step = saved.step(tick, &input, TICK_MS, StepReason::Authority);
+        if step.universe_hash != own.universe_hash {
+            return Err(format!("the loaded game differs in tick {tick}"));
+        }
+        shots += fired(&mut fight)?.len();
+    }
+    check(
+        shots > 20,
+        format!("the same for 750 ticks, in which the ship fired {shots} shots"),
+    )
+}
+
+/// The directions of a turret and their steps fit together.
+fn keeps_directions() -> Result<String, String> {
+    let mut worst = 0.0_f32;
+    for up in [-85.0, -40.0, -5.0, 0.0, 12.5, 60.0, 89.0] {
+        for left in [-179.0, -90.0, -33.0, 0.0, 45.0, 135.0, 180.0] {
+            let way = vehicle_api::facing(up, left);
+            worst = worst.max(apart(way, aimed(vehicle_api::aim_at(scale(way, 3.0)))));
+        }
+    }
+    let from = vehicle_api::facing(0.0, 0.0);
+    let to = vehicle_api::facing(0.0, 180.0);
+    let half = vehicle_api::turned_towards(from, to, 90.0);
+    let off = (apart(from, half) - 90.0).abs();
+    check(
+        worst < 0.01 && off < 0.01,
+        format!("the steps are at most {worst:.4} degrees off, and a turn by 90 degrees {off:.4}"),
+    )
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("the steps of a turret's direction", keeps_directions()),
+        ("a turret follows the player's view", follows_view()),
+        ("a turret stays in its arc", stays_in_arc()),
+        ("the crew fires the turrets", crew_defends()),
+        ("a player has a turret alone", player_keeps_turret()),
+        ("the ship's own pilot takes over", takes_over()),
+        ("a vehicle leaves without its driver", goes_away()),
+        ("a saved fight with gunners goes on", goes_on()),
+    ]
+}

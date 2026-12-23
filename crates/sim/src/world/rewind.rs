@@ -14,6 +14,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use sim_core::{Rebase, RigidXform};
 use sim_world::craft::CraftState;
+use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, NextId, Undo};
 
 use super::history::History;
@@ -104,6 +105,7 @@ resources! {
         leaving: party::Leaving,
         phantoms: super::drivers::Phantoms,
         door_shut: super::shut_in::DoorShut,
+        craft_history: CraftHistory,
     }
 }
 
@@ -115,6 +117,7 @@ impl Rebase for Beside {
         self.casts.rebase(way);
         self.script_casts.0.rebase(way);
         self.shaped_casts.0.rebase(way);
+        self.craft_history.rebase(way);
         for (_, at) in &mut self.launched.0 {
             way.move_metres(at);
         }

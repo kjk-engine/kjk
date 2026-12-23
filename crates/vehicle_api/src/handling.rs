@@ -8,7 +8,11 @@ use sim_world::craft::{CraftBody, CraftStats};
 use sim_world::engine::{EngineBuilder, EngineError};
 
 use crate::VehicleDef;
+use crate::path::PathDef;
 use crate::pilot::{PilotModel, PilotRegistry};
+use crate::sensors::SensorRules;
+use crate::turret::{PolicyRegistry, TurretPolicy};
+use crate::wheels::MAX_WHEELS;
 
 /// A number that a handling model or a pilot model reads from its record.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,7 +86,8 @@ pub struct Touch {
 
 /// What is around a craft. All places are in metres of the craft's frame.
 pub trait Surroundings {
-    /// What a ray from `from` to `to` meets first.
+    /// What a ray from `from` to `to` meets first. The ground of an area can have
+    /// gaps of a few millimetres, and the ray does not fall through them.
     fn ray(&self, from: [f32; 3], to: [f32; 3]) -> Option<Touch>;
 
     /// What a sphere of `radius` metres meets first on its way from `from` to
@@ -97,6 +102,8 @@ pub struct HandlingStep<'a> {
     /// The numbers of the tuning record, in the order of the model's keys.
     pub numbers: &'a [f32],
     pub vehicle: &'a VehicleDef,
+    /// The path that the vehicle follows, if its record names one.
+    pub path: Option<&'a PathDef>,
     /// What the craft can do now, with its parts and its damage.
     pub stats: &'a CraftStats,
     pub medium: Medium,
@@ -109,6 +116,18 @@ impl HandlingStep<'_> {
     pub fn seconds(&self) -> f32 {
         self.msec as f32 / 1_000.0
     }
+}
+
+/// What moves on a vehicle besides its body. Only the view reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Moving {
+    /// How far each wheel is above its place now, in metres.
+    pub wheels: [f32; MAX_WHEELS],
+    /// How far the wheels that steer are turned to the left, in degrees.
+    pub steering_deg: f32,
+    /// Where the legs of a walker are in their walk, from 0 to 1. One round is a
+    /// step with the left foot and then one with the right foot.
+    pub stride: Option<f32>,
 }
 
 /// A way to move, such as hovering or flying in space.
@@ -130,6 +149,12 @@ pub trait HandlingModel: Send + Sync {
         Ok(())
     }
 
+    /// Checks that `vehicle` has what the model needs, such as wheels. The error
+    /// is the field of the vehicle's record and what is wrong with it.
+    fn fits(&self, _vehicle: &VehicleDef) -> Result<(), (&'static str, String)> {
+        Ok(())
+    }
+
     /// What a craft with this tuning can do without any parts and without
     /// damage.
     fn stats(&self, numbers: &[f32], vehicle: &VehicleDef) -> CraftStats;
@@ -139,6 +164,24 @@ pub trait HandlingModel: Send + Sync {
     /// the simulation gets the turn rates and the pushes apart.
     fn side_keys_turn(&self) -> bool {
         false
+    }
+
+    /// Whether the craft flies. The invisible walls around the ground on which
+    /// characters can walk do not stop a craft that does.
+    fn flies(&self) -> bool {
+        false
+    }
+
+    /// How far the middle of a vehicle that rests on level ground is above it, in
+    /// metres. A model that does not hold a vehicle over the ground has none.
+    fn rest_height(&self, _numbers: &[f32], _vehicle: &VehicleDef) -> Option<f32> {
+        None
+    }
+
+    /// What moves on `craft` besides its body now. `numbers` are those of its
+    /// tuning record. Only the view asks for this too.
+    fn moving(&self, _craft: &CraftBody, _numbers: &[f32], _vehicle: &VehicleDef) -> Moving {
+        Moving::default()
     }
 
     /// Moves `craft` for one tick, as [`CraftBody::control`] asks for.
@@ -169,6 +212,10 @@ impl HandlingRegistry {
 pub struct VehicleModels {
     pub handling: HandlingRegistry,
     pub pilots: PilotRegistry,
+    pub policies: PolicyRegistry,
+    /// What the sensors of crafts find. Without one it is
+    /// [`crate::PlainSensors`].
+    pub sensors: Option<Arc<dyn SensorRules>>,
 }
 
 /// What a crate with vehicles adds to an engine.
@@ -178,6 +225,14 @@ pub trait VehicleEngine {
 
     /// Adds a pilot model. Two models cannot have the same name.
     fn pilot_model(&mut self, model: impl PilotModel + 'static) -> Result<(), EngineError>;
+
+    /// Adds a way for AI gunners to pick their targets. Two policies cannot have the
+    /// same name.
+    fn turret_policy(&mut self, policy: impl TurretPolicy + 'static) -> Result<(), EngineError>;
+
+    /// Puts other rules in the place of [`crate::PlainSensors`]. Only one crate
+    /// can do this.
+    fn sensor_rules(&mut self, rules: impl SensorRules + 'static) -> Result<(), EngineError>;
 }
 
 impl VehicleEngine for EngineBuilder {
@@ -192,6 +247,23 @@ impl VehicleEngine for EngineBuilder {
         let (id, models) = (model.id(), &mut self.registry::<VehicleModels>().pilots.0);
         once("pilot model", id, models.contains_key(id))?;
         models.insert(id, Arc::new(model));
+        Ok(())
+    }
+
+    fn turret_policy(&mut self, policy: impl TurretPolicy + 'static) -> Result<(), EngineError> {
+        let (id, policies) = (
+            policy.id(),
+            &mut self.registry::<VehicleModels>().policies.0,
+        );
+        once("turret policy", id, policies.contains_key(id))?;
+        policies.insert(id, Arc::new(policy));
+        Ok(())
+    }
+
+    fn sensor_rules(&mut self, rules: impl SensorRules + 'static) -> Result<(), EngineError> {
+        let own = &mut self.registry::<VehicleModels>().sensors;
+        once("sensor rules", "", own.is_some())?;
+        *own = Some(Arc::new(rules));
         Ok(())
     }
 }

@@ -6,7 +6,8 @@ use bevy_ecs::query::QueryState;
 use bevy_ecs::world::EntityWorldMut;
 use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId, SimId};
 use sim_world::craft::{
-    Attached, CraftBody, CraftPilot, CraftState, CraftStats, CraftSystems, RigidState, Seats,
+    Attached, CraftBody, CraftMissile, CraftPilot, CraftState, CraftStats, CraftSystems,
+    RigidState, Seats,
 };
 
 use super::{Away, Id, Level, NextId, SimWorld};
@@ -40,14 +41,17 @@ impl LevelCraft {
 }
 
 /// The craft components of an entity. An entity with none of them is no row.
-pub(super) type CraftRow = (
-    &'static Id,
-    Option<&'static CraftBody>,
-    Option<&'static Seats>,
-    Option<&'static CraftSystems>,
-    Option<&'static CraftStats>,
-    Option<&'static Attached>,
-    Option<&'static CraftPilot>,
+pub(super) type CraftRow = Row<'static>;
+
+type Row<'a> = (
+    &'a Id,
+    Option<&'a CraftBody>,
+    Option<&'a Seats>,
+    Option<&'a CraftSystems>,
+    Option<&'a CraftStats>,
+    Option<&'a Attached>,
+    Option<&'a CraftPilot>,
+    Option<&'a CraftMissile>,
 );
 
 pub(super) type HasCraft = (
@@ -58,6 +62,7 @@ pub(super) type HasCraft = (
         With<CraftStats>,
         With<Attached>,
         With<CraftPilot>,
+        With<CraftMissile>,
     )>,
     Allow<Away>,
 );
@@ -109,20 +114,22 @@ pub(super) fn listed(
     world: &bevy_ecs::world::World,
 ) -> Vec<(SimId, CraftState)> {
     let mut list: Vec<_> = (rows.iter(world))
-        .map(|(id, body, seats, systems, stats, attached, pilot)| {
-            let state = CraftState {
-                body: body.copied(),
-                seats: seats.cloned(),
-                systems: systems.cloned(),
-                stats: stats.copied(),
-                attached: attached.copied(),
-                pilot: pilot.copied(),
-            };
-            (id.0, state)
-        })
+        .map(|row| (row.0.0, state_of(row)))
         .collect();
     list.sort_unstable_by_key(|(id, _)| *id);
     list
+}
+
+fn state_of((_, body, seats, systems, stats, attached, pilot, missile): Row<'_>) -> CraftState {
+    CraftState {
+        body: body.copied(),
+        seats: seats.cloned(),
+        systems: systems.cloned(),
+        stats: stats.copied(),
+        attached: attached.copied(),
+        pilot: pilot.copied(),
+        missile: missile.copied(),
+    }
 }
 
 /// Gives an entity the craft components of `state`, and takes away those that
@@ -141,6 +148,7 @@ pub(crate) fn put(em: &mut EntityWorldMut<'_>, state: Option<&CraftState>) {
     one(em, state.and_then(|state| state.stats));
     one(em, state.and_then(|state| state.attached));
     one(em, state.and_then(|state| state.pilot));
+    one(em, state.and_then(|state| state.missile));
 }
 
 /// The craft components of the entity `id` in `list`.
@@ -189,15 +197,21 @@ impl SimWorld {
             .craft_rows
             .iter(&self.world)
             .find(|row| row.0.0 == id)?;
-        let (_, body, seats, systems, stats, attached, pilot) = row;
-        Some(CraftState {
-            body: body.copied(),
-            seats: seats.cloned(),
-            systems: systems.cloned(),
-            stats: stats.copied(),
-            attached: attached.copied(),
-            pilot: pilot.copied(),
-        })
+        Some(state_of(row))
+    }
+
+    /// Changes the craft `id` as a check wants it.
+    #[cfg(feature = "probes")]
+    pub fn change_craft(&mut self, id: SimId, change: impl FnOnce(&mut CraftState)) {
+        let Some(mut state) = self.craft(id) else {
+            return;
+        };
+        change(&mut state);
+        let mut all = self.world.query::<(bevy_ecs::prelude::Entity, &Id)>();
+        let own = all.iter(&self.world).find(|(_, own)| own.0 == id);
+        if let Some(entity) = own.map(|(entity, _)| entity) {
+            put(&mut self.world.entity_mut(entity), Some(&state));
+        }
     }
 
     /// The body of the craft `id`.

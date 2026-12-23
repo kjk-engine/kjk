@@ -1,19 +1,35 @@
 //! Checks of the vehicles and the star systems that come with kjk. A real
 //! character gets into a vehicle in a real `Universe` and drives or flies it.
 
+pub mod air;
+pub mod baked;
+pub mod boarding;
 pub mod crew;
 pub mod docks;
+pub mod dunes;
+pub mod editor;
+pub mod fair;
 pub mod guns;
+pub mod missiles;
+pub mod mounts;
 pub mod network;
+pub mod parts;
 pub mod pilots;
+pub mod regions;
+pub mod rolling;
+pub mod sensors;
+pub mod shields;
+pub mod squadron;
+pub mod squads;
 pub mod systems;
+pub mod turrets;
 pub mod voyage;
 
 use std::sync::Arc;
 
-use collision::{BoxWorld, Solid, UNIT};
+use collision::{BoxWorld, CollisionWorld, Solid, UNIT};
 use record::{ContentRecords, parse_record_toml};
-use sim::action::{Action, CheatOrder};
+use sim::action::{Action, Call, CheatOrder};
 use sim::cheats::{Outcome, Rule};
 use sim::combat::Sheath;
 use sim::motion::{Anim, AnimTable};
@@ -29,7 +45,7 @@ use sim_world::craft::{AttachSlot, CraftBody, CraftState, RigidState, vehicle_bu
 use sim_world::input::VehicleAxes;
 use sim_world::motion::MotionState;
 use sim_world::notice::Notice;
-use vehicle_api::{Stop, Trial, VehicleCatalog, trial};
+use vehicle_api::{PathDef, Stop, Trial, VehicleCatalog, trial};
 
 const CELL: CellId = CellId(0);
 const PLAYER: Seat = Seat(0);
@@ -47,7 +63,8 @@ const WALL_THICK_M: f32 = 0.3;
 const BIKE: &str = "kjk.vehicles:vehicle/speeder_bike";
 const COURIER: &str = "kjk.vehicles:vehicle/courier";
 
-/// A mod that puts a part into the bike of kjk.
+/// A mod that puts a part into the bike of kjk. It also has a ship that cannot
+/// fly in air.
 const BOOSTED: &str = r#"
 schema = 1
 
@@ -61,6 +78,18 @@ kind = "booster"
 record = "kjk.vehicles:vehicle/speeder_bike"
 [records.fields.loadout]
 booster = "probe.boost:part/booster"
+
+[[records]]
+record = "probe.boost:vehicle/tug"
+[records.fields]
+name = "Tug"
+mass_kg = 5000
+hull = [{ at = [0.0, 0.0, 0.0], half = [2.0, 1.0, 1.0] }]
+tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [1.0, 0.0, 0.0]
+channels = ["flight"]
 "#;
 
 /// The checked vehicles that come with kjk.
@@ -96,6 +125,8 @@ pub struct Drive {
     player: SimId,
     craft: SimId,
     tick: u64,
+    /// How far behind the host the player sees everybody else, in milliseconds.
+    pub lag_ms: u16,
     /// The hash of the universe after each second, with its tick.
     hashes: Vec<(u64, SnapshotHash)>,
 }
@@ -104,7 +135,17 @@ impl Drive {
     /// `at` is where the vehicle's middle starts, in metres from the player's
     /// soles.
     fn new(vehicle: &str, at: [f64; 3], space: bool) -> Result<Self, String> {
-        let mut drive = Self::on_foot(ground(), vehicles()?, space)?;
+        Self::with(vehicle, at, space, (ground(), vehicles()?))
+    }
+
+    /// [`Self::new`] in another level and with other vehicles.
+    fn with(
+        vehicle: &str,
+        at: [f64; 3],
+        space: bool,
+        (solids, catalog): (impl CollisionWorld + Send + Sync + 'static, VehicleCatalog),
+    ) -> Result<Self, String> {
+        let mut drive = Self::on_foot(solids, catalog, space)?;
         let soles = soles(&drive.character()?);
         let at = std::array::from_fn(|axis| f64::from(soles[axis]) + at[axis]);
         let catalog = Arc::clone(drive.level.vehicles());
@@ -123,7 +164,11 @@ impl Drive {
 
     /// The player alone, in a level of `solids` that has the vehicles of
     /// `catalog`. `craft` names nothing yet.
-    fn on_foot(solids: BoxWorld, catalog: VehicleCatalog, space: bool) -> Result<Self, String> {
+    fn on_foot(
+        solids: impl CollisionWorld + Send + Sync + 'static,
+        catalog: VehicleCatalog,
+        space: bool,
+    ) -> Result<Self, String> {
         let library = sim::probe::library_of([], sim::inventory::Catalog::default());
         let level = Level::new("ground", Arc::new(solids), Arc::new(AnimTable::stand_in()))
             .with_stage_plugins(Vec::new())
@@ -145,6 +190,11 @@ impl Drive {
             frame = frame.of_kind(CellKind::Space);
             (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
         }
+        Self::in_frame(level, frame, seats)
+    }
+
+    /// `seats` players in `level`, whose cell has the frame `frame`.
+    fn in_frame(level: Level, frame: CellFrame, seats: u8) -> Result<Self, String> {
         let config = WorldConfig {
             seats,
             ..WorldConfig::one_seat()
@@ -160,6 +210,7 @@ impl Drive {
             player,
             craft: SimId(u32::MAX),
             tick: 0,
+            lag_ms: 0,
             hashes: Vec::new(),
         })
     }
@@ -170,10 +221,12 @@ impl Drive {
         let allowed = CheatOrder::Policy(Rule::Host);
         self.step(Command::default(), Some(Action::Cheat(allowed)));
         let vehicle = InternId::of(vehicle);
-        let order = CheatOrder::Vehicle {
+        let order = CheatOrder::Vehicle(Call {
             vehicle,
             pilot: None,
-        };
+            count: 1,
+            is_ally: false,
+        });
         self.step(Command::default(), Some(Action::Cheat(order)));
         let cell = self.universe.cell_mut(CELL).ok_or("no cell")?;
         Ok(cell.snapshot().crafts.clone())
@@ -205,6 +258,7 @@ impl Drive {
     pub fn step(&mut self, command: Command, action: Option<Action>) -> UniverseStep {
         let mut input = TickInput::default();
         input.insert(PLAYER, command);
+        input.set_view_lag(PLAYER, self.lag_ms);
         if let Some(action) = action {
             input.act(PLAYER, action);
         }
@@ -285,6 +339,14 @@ impl Drive {
     /// The vehicles that the level knows.
     pub fn catalog(&self) -> &VehicleCatalog {
         self.level.vehicles()
+    }
+
+    /// The path that `vehicle` follows.
+    fn path(&self, vehicle: &str) -> Result<&PathDef, String> {
+        let catalog = self.catalog();
+        (catalog.vehicle(InternId::of(vehicle)))
+            .and_then(|vehicle| catalog.path(vehicle))
+            .ok_or_else(|| format!("`{vehicle}` has no path"))
     }
 
     /// The number of the player's character.
@@ -661,7 +723,8 @@ fn called() -> Result<String, String> {
     });
     for (name, wanted) in [
         ("probe.boost:vehicle/none", Outcome::Unknown),
-        (COURIER, Outcome::WrongPlace),
+        ("probe.boost:vehicle/tug", Outcome::WrongPlace),
+        (COURIER, Outcome::NoRoom),
     ] {
         let count = drive.call(name)?.len();
         let told = drive.notices();
@@ -774,13 +837,18 @@ const SLOW_TICK_MS: u32 = 32;
 const TICK_SHARE: f32 = 0.03;
 
 /// A vehicle handles the same on a server with long ticks. The numbers of a test
-/// drive differ by a few hundredths at most.
+/// drive differ by a few hundredths at most. A way to stop can also be longer by
+/// what the vehicle goes in one long tick, because it cannot stop within a tick.
 fn any_tick(vehicle: &str, medium: Medium) -> Result<String, String> {
-    let catalog = vehicles()?;
+    any_tick_of(&vehicles()?, vehicle, medium)
+}
+
+/// [`any_tick`] for a vehicle of `catalog`.
+fn any_tick_of(catalog: &VehicleCatalog, vehicle: &str, medium: Medium) -> Result<String, String> {
     let def = (catalog.vehicle(InternId::of(vehicle))).ok_or("there is no such vehicle")?;
     let gravity = rules::movement::air::GRAVITY * UNIT;
     let drive = |msec| {
-        let result = trial(&catalog, def, medium, gravity, msec);
+        let result = trial(catalog, def, medium, gravity, msec);
         result.ok_or("the vehicle cannot move there")
     };
     let numbers = |result: &Trial| {
@@ -801,7 +869,11 @@ fn any_tick(vehicle: &str, medium: Medium) -> Result<String, String> {
     };
     let (fast, slow) = (numbers(&drive(TICK_MS)?), numbers(&drive(SLOW_TICK_MS)?));
     let mut worst = (0.0_f32, "", 0.0, 0.0);
+    let one_tick = fast[1].1 * SLOW_TICK_MS as f32 / 1_000.0;
     for ((name, a), (_, b)) in fast.into_iter().zip(slow) {
+        if name.starts_with("way to stop") && (a - b).abs() <= one_tick {
+            continue;
+        }
         let share = (a - b).abs() / a.abs().max(0.001);
         if share > worst.0 {
             worst = (share, name, a, b);

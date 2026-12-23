@@ -89,6 +89,7 @@ crates/sim/src/action.rs TAKE  # a player action's wire tag
 crates/sim/src/action.rs TAKE_ALL  # a player action's wire tag
 crates/sim/src/action.rs TAKE_SOME  # a player action's wire tag
 crates/sim/src/action.rs TRAVEL  # a player action's wire tag
+crates/sim/src/action.rs TRAVEL_TO  # a player action's wire tag
 crates/sim/src/action.rs UNEQUIP  # a player action's wire tag
 crates/sim/src/action.rs UNEQUIP_FROM  # a player action's wire tag
 crates/sim/src/action.rs UNFIT  # a player action's wire tag
@@ -97,6 +98,7 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
+crates/sim/src/world/craft_mounts.rs STANDS_M_S  # a creature slower than this gets no movement command, because the pace would round to nothing
 crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
 crates/sim_world/src/combat/bar.rs DEVICE  # a device slot's wire tag
@@ -1451,6 +1453,8 @@ crates/sim/src/universe_band.rs LETS_GO  # in which of two cells a fight at a po
 crates/sim/src/universe_io.rs CELL_PARTS_FORMAT  # format version for KJKC standalone cell-parts blobs
 crates/sim/src/universe_io.rs UNIVERSE_HEAD_FORMAT  # format version for KJKU multi-cell universe head blobs
 crates/sim/src/universe_io.rs UNIVERSE_REC_FORMAT  # format version for KJRU multi-cell universe recordings
+crates/sim/src/universe_space.rs FIRST_OWN_CELL  # where the numbers of the cells begin that a universe makes by itself
+crates/sim/src/universe_space.rs LOOKS_MS  # how often a universe looks at its cells in open space, to spread the work
 crates/sim/src/universe_stash.rs MAX_CELL_BYTES  # the most bytes that a stored cell may take unpacked
 crates/sim/src/visitors.rs MAX_VISITORS  # the most visitors from other cells that one cell has
 crates/sim/src/visitors.rs MAX_VISITOR_BYTES  # the most bytes that are read as the visitors of one cell
@@ -1486,6 +1490,8 @@ crates/sim_core/src/quat.rs ONE  # the number that stands for 1 in a rotation
 crates/sim_core/src/quat.rs UNIT_SLACK  # a check of decoded bytes, how far a rotation's length may be from 1
 crates/sim/src/world/craft_stages.rs MAX_DEPTH  # how many crafts can hold one another in a chain
 crates/sim/src/action.rs ENTER_SEAT  # a player action's wire tag
+crates/sim/src/action.rs MAKE_CHARACTER  # a player action's wire tag
+crates/sim/src/creation.rs NAME_LETTERS  # the longest name that fits on the screens of the other players
 crates/sim/src/world/craft_seats.rs AT_SEAT_M  # how far from its seat a character is that the universe has just put there
 crates/sim/src/world/craft_seats.rs DROP_M  # how far the ground is looked for under the place where a character leaves a vehicle
 crates/sim_world/src/input.rs BITS  # a wire size: the bits of each steering axis
@@ -1493,11 +1499,13 @@ crates/sim_world/src/input.rs MOST  # a wire size: the largest value of each ste
 crates/sim_world/src/input.rs SHIFT  # a wire layout: where each steering axis starts
 crates/sim/src/world/state.rs SPACE_STAGES  # the names of the stages of space
 crates/sim/src/world/state.rs VEHICLE_STAGES  # the names of the stages of vehicles
+crates/sim/src/world/craft_around.rs RAY_M  # how thick a ray is that looks for the ground, so that it does not fall through the gaps of a walkmesh
 crates/sim/src/world/craft_spawn.rs CHEST_M  # how high the way to a vehicle from the console has to be free
 crates/sim/src/world/craft_spawn.rs GROUND_M  # how far up and down the ground is looked for under a vehicle from the console
 crates/sim/src/world/craft_spawn.rs LIFT_M  # how far over the ground a vehicle from the console appears
 crates/sim/src/world/craft_spawn.rs TURNS_DEG  # the directions in which room for a vehicle from the console is looked for
 crates/sim/src/world/craft_pilots.rs PLAN_TICKS  # how many ticks apart an AI pilot decides, to spread the work
+crates/sim_world/src/contacts.rs MAX_CONTACTS  # how many contacts a snapshot holds for a craft
 crates/sim_world/src/craft.rs ASSIST_OFF  # a bit flag of a control frame
 crates/sim_world/src/craft.rs BOOST  # a bit flag of a control frame
 crates/sim_world/src/craft.rs BRAKE  # a bit flag of a control frame
@@ -1505,13 +1513,16 @@ crates/sim_world/src/craft.rs COUNTERMEASURES  # a bit flag of a control frame
 crates/sim_world/src/craft.rs DOCK  # a bit flag of a control frame
 crates/sim_world/src/craft.rs EJECT  # a bit flag of a control frame
 crates/sim_world/src/craft.rs FIRST  # a bit flag of the buttons that fire the guns of a seat
+crates/sim_world/src/craft.rs GROUPS  # how many of the bits of a trigger are for guns
 crates/sim_world/src/craft.rs JUMP  # a bit flag of a control frame
 crates/sim_world/src/craft.rs LANDING_GEAR  # a bit flag of a control frame
 crates/sim_world/src/craft.rs MAX_CRAFTS  # how many crafts a snapshot of a cell holds
+crates/sim_world/src/craft.rs MAX_MISSILES  # how many guided missiles a cell holds
 crates/sim_world/src/craft.rs MAX_PARTS  # how many parts the saved form of a craft holds
 crates/sim_world/src/craft.rs MAX_SEATS  # how many seats the saved form of a vehicle holds
 crates/sim_world/src/craft.rs MAX_SHOTS  # how many shots of vehicles a snapshot of a cell holds
 crates/sim_world/src/craft.rs MODEL_BYTES  # the size of a handling model's own state
+crates/sim_world/src/craft.rs NEXT  # a bit flag of the buttons of a seat
 crates/sim_world/src/craft.rs NEXT_TARGET  # a bit flag of a control frame
 crates/sim_world/src/craft.rs NUMBERS  # how many numbers a craft's stats are
 crates/sim_world/src/craft.rs POWER  # bit flags of a control frame

@@ -249,8 +249,10 @@ something:
   first, and fires the guns whose button is held.
 - `craft_guns::vehicle_hits` takes points from the hulls and the parts that were
   hit.
-- `craft_stages::vehicle_systems` works out what each craft can do with the parts
-  that it still has. After that, crafts dock and leave their ports.
+- `craft_stages::vehicle_systems` runs the parts of each craft. The crew shares the
+  power, effects start and end, and parts get hot and cool down. The stage then works
+  out what the craft can do with the parts that work. After that, crafts dock and leave
+  their ports.
 - `craft_stages::attach` puts everything that is attached to a craft where the
   craft is now.
 

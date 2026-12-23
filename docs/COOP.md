@@ -9,6 +9,20 @@ ready check: `PARTY.md`; the party's fall: `FALLING.md`.
   companions (`--guests companions`); on the course, the duel floor and
   the ring a player each, and 2 seats unless told (every seat's player
   stands from the start, so a third would stand idle).
+- A guest can bring a character of its own when guests have characters of
+  their own (`--guests avatars`). `kjk join HOST --made CLASS:PORTRAIT[:NAME]`
+  makes one by quick creation, like `kjk play --made`. The guest sends
+  `Action::MakeCharacter`, and the host makes the first level by the rules of
+  a new game (`world/scripts/own_character.rs`). So a guest cannot send a
+  sheet that nobody could make. The character starts with the party's
+  experience and can take the levels for it at once. It wears nothing at
+  first. The host refuses a request from the first seat, from a guest who
+  plays a companion, during a fight, and from a guest whose character was
+  made before. It sends no answer. The guest's game asks every 3 seconds
+  until its seat has become the character, and tells the player after a
+  minute without success (`own_character.rs` in `crates/game`). There is no
+  screen for this yet. The host does not check whether the body in the
+  request exists in its game.
 - Each authority step (`world::drivers::assign`, first) a guest that sent a
   command takes the first party member no one drives (joining order, the
   standing first); none free, it flies a remote droid (below). One that

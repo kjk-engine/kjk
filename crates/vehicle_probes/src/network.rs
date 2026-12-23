@@ -163,7 +163,7 @@ impl Ride {
     /// What the driver does at `tick`. The driver holds the throttle, turns to
     /// one side or the other two or three times in a second, and boosts, brakes
     /// and jumps now and then. A pilot also turns up and down, rolls, slides to the
-    /// sides and fires.
+    /// sides, fires, uses the afterburner and shares the power anew.
     fn drives(&self, tick: u64) -> Command {
         if tick < STARTS_AT {
             return Command::default();
@@ -187,6 +187,13 @@ impl Ride {
             }
         }
         if self.kind == Vehicle::Ship {
+            if random(120, 10) < 0.3 {
+                held |= u64::from(vehicle_buttons::SPECIAL);
+            }
+            if random(40, 11) < 0.15 {
+                let first = (random(40, 12) * 4.0) as usize;
+                held |= u64::from(vehicle_buttons::POWER[first.min(3)]);
+            }
             let axis = |of| random(50, of) * 2.0 - 1.0;
             return Command {
                 forward: 127,

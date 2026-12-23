@@ -98,6 +98,7 @@ mod universe_crossing;
 mod universe_docks;
 pub mod universe_io;
 mod universe_riders;
+mod universe_space;
 pub mod universe_stash;
 mod universe_waits;
 pub mod visitors;
@@ -141,6 +142,7 @@ pub use sim_core::{
     TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform,
     id_space, within,
 };
+pub use sim_world::contacts;
 pub use sim_world::craft;
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
@@ -162,6 +164,7 @@ pub use universe_io::{
     UniverseRecordedTick, UniverseRecording, cell_frame_bytes, portals_bytes, read_cell_frame,
     read_portals,
 };
+pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
 pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
@@ -196,6 +199,7 @@ pub use world::containers;
 #[cfg(feature = "probes")]
 pub use world::coop_items;
 pub use world::coop_talk;
+pub use world::craft_systems::part_rules;
 #[cfg(feature = "probes")]
 pub use world::destroy_probes as destroys;
 #[cfg(feature = "probes")]

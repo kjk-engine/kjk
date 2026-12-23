@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use record::{ModManifest, collect_rec_files, parse_record_file};
+use record::{ContentFiles, ModManifest, collect_rec_files, parse_record_file};
 use serde_json::{Value, json};
 use sim::Medium;
 use vehicle_api::{Stop, Trial, VehicleDef, trial};
+use vfs::Game;
 
 /// The media that the test has a ground for, each with its name.
 const MEDIA: [(Medium, &str); 2] = [(Medium::Air, "ground"), (Medium::Vacuum, "space")];
@@ -19,9 +20,12 @@ pub fn run(
     as_json: bool,
 ) -> Result<String, String> {
     let mut content = Vec::new();
+    let mut named = ContentFiles::new();
     let mut changed = BTreeSet::new();
+    let mut game = Game::Kotor1;
     if let Some(dir) = dir {
         let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
+        game = manifest.game;
         let folder = dir.join("records");
         let files = if folder.is_dir() {
             collect_rec_files(&folder, &folder).map_err(|error| error.to_string())?
@@ -35,9 +39,10 @@ pub fn run(
         }
         patches.retain(|patch| patch.record.is_content());
         changed.extend(patches.iter().map(|patch| patch.record.to_string()));
+        named = crate::cli_mod_records::files(&[(&manifest, dir)])?;
         content.push((manifest.id, patches));
     }
-    let records = crate::cli_mod_records::with(&content)?;
+    let records = crate::cli_mod_records::with(game, &content, named)?;
     let catalog = crate::cli_mod_records::vehicles(&records)?;
 
     let wanted = |def: &&VehicleDef| match vehicle {

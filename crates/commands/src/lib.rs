@@ -118,12 +118,15 @@ pub enum ArgKind {
     /// A script, by resref, checked against the game's list when the game
     /// has given one.
     Script,
-    /// A vehicle, by the id of its record (`kjk.vehicles:vehicle/courier`),
-    /// checked against the game's list when the game has given one. The last
-    /// word of the id is enough when only one vehicle has it (`courier`).
+    /// A vehicle or a set of parts for one, by the id of its record
+    /// (`kjk.vehicles:vehicle/courier`), checked against the game's list when the
+    /// game has given one. The last word of the id is enough when only one record
+    /// has it (`courier`).
     Vehicle,
     /// An AI pilot of vehicles, by the id of its record in the same way.
     Pilot,
+    /// One of these words.
+    OneOf(&'static [&'static str]),
     /// A command's name.
     CommandName,
 }
@@ -315,7 +318,7 @@ pub struct Facts {
     pub items: Option<Vec<String>>,
     /// Every script the game can run, by resref, in lower case.
     pub scripts: Option<Vec<String>>,
-    /// The ids of the records of all vehicles.
+    /// The ids of the records of all vehicles, and of all sets of parts for them.
     pub vehicles: Option<Vec<String>>,
     /// The ids of the records of all AI pilots of vehicles.
     pub pilots: Option<Vec<String>>,
@@ -363,6 +366,8 @@ pub enum Effect {
     /// The records of vehicles read again from the mods' files, and the game
     /// goes on with them.
     ReloadVehicles,
+    /// The player shows which axis of a joystick does what, or asks for it.
+    Joystick(Vec<String>),
 }
 
 /// What `Effect::Start` asks for.
@@ -556,6 +561,12 @@ fn value(
         }
         ArgKind::Word | ArgKind::Text => Ok(Value::Word(word.to_string())),
         ArgKind::CommandName => Ok(Value::Word(lower)),
+        ArgKind::OneOf(words) if words.contains(&lower.as_str()) => Ok(Value::Word(lower)),
+        ArgKind::OneOf(words) => Err(Refusal(format!(
+            "{} is one of these words: {}.",
+            arg.name,
+            words.join(", ")
+        ))),
         ArgKind::Creature => match &facts.creatures {
             Some(known) if !known.contains(&lower) => {
                 Err(Refusal(format!("Unknown creature template \"{word}\".")))

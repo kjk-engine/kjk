@@ -70,10 +70,10 @@ pub struct Firewall {
 /// `sim`, `game`, or `launcher`.
 /// `sim` depends on `vehicle_api`, which names what a vehicle and its handling
 /// are. `vehicle_handling`, `vehicle_ai` and `vehicle_builtin` plug into it from
-/// outside and never depend on `sim`. `space_api` and `space_builtin` do the same
-/// for star systems. `record_types` reads the fields of a record for all of them,
+/// outside and never depend on `sim`. `sim` also depends on `space_api`, which has
+/// the star systems. `space_builtin` and `space_kotor` fill them from outside. `record_types` reads the fields of a record for all of them,
 /// so it depends on no crate of the workspace.
-pub const FIREWALLS: [Firewall; 16] = [
+pub const FIREWALLS: [Firewall; 17] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -141,7 +141,13 @@ pub const FIREWALLS: [Firewall; 16] = [
     },
     Firewall {
         manifest: "crates/vehicle_api/Cargo.toml",
-        allowed: &["collision", "record_types", "sim_core", "sim_world"],
+        allowed: &[
+            "collision",
+            "record_types",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
     },
     Firewall {
         manifest: "crates/vehicle_handling/Cargo.toml",
@@ -180,6 +186,10 @@ pub const FIREWALLS: [Firewall; 16] = [
             "space_api",
             "vehicle_api",
         ],
+    },
+    Firewall {
+        manifest: "crates/space_kotor/Cargo.toml",
+        allowed: &["record", "vfs"],
     },
 ];
 

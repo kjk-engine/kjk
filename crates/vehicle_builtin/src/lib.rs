@@ -11,7 +11,7 @@
 use record::{ContentRecords, RecordProblem, catalog_of, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
 use vehicle_api::records::schemas;
-use vehicle_api::{VehicleCatalog, VehicleEngine, VehicleModels};
+use vehicle_api::{CatalogError, VehicleCatalog, VehicleEngine, VehicleModels, shapes};
 
 /// The owner in the ids of the records of this crate.
 pub const OWNER: &str = "kjk.vehicles";
@@ -21,10 +21,34 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 30] = [
+    (
+        "afterburner.rec.toml",
+        include_str!("../records/afterburner.rec.toml"),
+    ),
+    (
+        "arrowhead.rec.toml",
+        include_str!("../records/arrowhead.rec.toml"),
+    ),
+    (
+        "chaff_launcher.rec.toml",
+        include_str!("../records/chaff_launcher.rec.toml"),
+    ),
+    (
+        "concussion_missile.rec.toml",
+        include_str!("../records/concussion_missile.rec.toml"),
+    ),
     (
         "courier.rec.toml",
         include_str!("../records/courier.rec.toml"),
+    ),
+    (
+        "courier_air.rec.toml",
+        include_str!("../records/courier_air.rec.toml"),
+    ),
+    (
+        "courier_scout.rec.toml",
+        include_str!("../records/courier_scout.rec.toml"),
     ),
     (
         "courier_space.rec.toml",
@@ -35,6 +59,31 @@ const FILES: [(&str, &str); 9] = [
         include_str!("../records/energy.rec.toml"),
     ),
     (
+        "freighter.rec.toml",
+        include_str!("../records/freighter.rec.toml"),
+    ),
+    (
+        "freighter_air.rec.toml",
+        include_str!("../records/freighter_air.rec.toml"),
+    ),
+    (
+        "freighter_space.rec.toml",
+        include_str!("../records/freighter_space.rec.toml"),
+    ),
+    ("ion.rec.toml", include_str!("../records/ion.rec.toml")),
+    (
+        "ion_engine.rec.toml",
+        include_str!("../records/ion_engine.rec.toml"),
+    ),
+    (
+        "light_ion.rec.toml",
+        include_str!("../records/light_ion.rec.toml"),
+    ),
+    (
+        "light_ion_cannon.rec.toml",
+        include_str!("../records/light_ion_cannon.rec.toml"),
+    ),
+    (
         "light_laser.rec.toml",
         include_str!("../records/light_laser.rec.toml"),
     ),
@@ -43,8 +92,36 @@ const FILES: [(&str, &str); 9] = [
         include_str!("../records/light_laser_cannon.rec.toml"),
     ),
     (
+        "light_shield.rec.toml",
+        include_str!("../records/light_shield.rec.toml"),
+    ),
+    (
+        "missile_launcher.rec.toml",
+        include_str!("../records/missile_launcher.rec.toml"),
+    ),
+    (
+        "regular_gunner.rec.toml",
+        include_str!("../records/regular_gunner.rec.toml"),
+    ),
+    (
         "regular_pilot.rec.toml",
         include_str!("../records/regular_pilot.rec.toml"),
+    ),
+    (
+        "seeker.rec.toml",
+        include_str!("../records/seeker.rec.toml"),
+    ),
+    (
+        "sensor_cloak.rec.toml",
+        include_str!("../records/sensor_cloak.rec.toml"),
+    ),
+    (
+        "shield_overcharger.rec.toml",
+        include_str!("../records/shield_overcharger.rec.toml"),
+    ),
+    (
+        "small_reactor.rec.toml",
+        include_str!("../records/small_reactor.rec.toml"),
     ),
     (
         "speeder_bike.rec.toml",
@@ -53,6 +130,10 @@ const FILES: [(&str, &str); 9] = [
     (
         "speeder_hover.rec.toml",
         include_str!("../records/speeder_hover.rec.toml"),
+    ),
+    (
+        "twin_laser_turret.rec.toml",
+        include_str!("../records/twin_laser_turret.rec.toml"),
     ),
     (
         "waystation.rec.toml",
@@ -67,9 +148,14 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
         version: VERSION,
         several_cells: true,
     })?;
+    engine.handling_model(vehicle_handling::Atmosphere)?;
     engine.handling_model(vehicle_handling::Hover)?;
+    engine.handling_model(vehicle_handling::Rail)?;
     engine.handling_model(vehicle_handling::Space)?;
+    engine.handling_model(vehicle_handling::Walker)?;
+    engine.handling_model(vehicle_handling::Wheeled)?;
     engine.pilot_model(vehicle_ai::Fighter)?;
+    engine.turret_policy(vehicle_ai::Threat)?;
     records()
         .and_then(|own| engine.registry::<ContentRecords>().add(own))
         .map_err(|why| EngineError::Wrong {
@@ -78,7 +164,8 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
         })
 }
 
-/// The handling models and the pilot models that this crate adds to an engine.
+/// The handling models, the pilot models and the turret policies that this crate adds to
+/// an engine.
 pub fn models() -> VehicleModels {
     let mut engine = EngineBuilder::new();
     // An empty engine refuses nothing: no model of this crate is there twice.
@@ -99,7 +186,23 @@ pub fn catalog(
     models: &VehicleModels,
 ) -> Result<VehicleCatalog, Vec<RecordProblem>> {
     let kinds = schemas().map(|(kind, _)| kind);
+    let files = (records.files().iter()).map(|(name, bytes)| (name.as_str(), &**bytes));
+    let shapes =
+        shapes(files).map_err(|errors| errors.into_iter().map(broken_file).collect::<Vec<_>>())?;
     catalog_of(records, &kinds, |read| {
-        VehicleCatalog::build(read.iter().map(|(id, json)| (id.as_str(), json)), models)
+        let read = read.iter().map(|(id, json)| (id.as_str(), json));
+        VehicleCatalog::build(read, models, &shapes)
     })
+}
+
+/// The problem with a file of a mod. Its name is one such as
+/// `my_mod:collision/station`.
+fn broken_file(error: CatalogError) -> RecordProblem {
+    let (mod_id, file) = error.record.split_once(':').unwrap_or(("", &error.record));
+    RecordProblem {
+        mod_id: mod_id.into(),
+        file: file.into(),
+        line: None,
+        error,
+    }
 }

@@ -1,0 +1,17 @@
+schema = 1
+record = "kjk.vehicles:part/twin_laser_turret"
+
+[fields]
+name = "Twin laser turret"
+kind = "weapon"
+model = "mgg_turret"
+model_scale = 2.5
+size = 2
+mass_kg = 700
+points = 250
+power_draw = 3
+heat_per_s = 12
+
+[fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 160

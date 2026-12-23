@@ -1,0 +1,45 @@
+# The vehicle. Distances are in metres from the middle of the vehicle. The first
+# number is forward, the second is to the left and the third is up.
+schema = 1
+record = "{{ID}}:vehicle/my_rover"
+
+[fields]
+name = "{{NAME}}"
+# This vehicle has no model, so the game draws the boxes of its hull and its
+# wheels. Add `model` with the name of a model to change that.
+mass_kg = 1400
+# Shots and walls hit these boxes. `half` is half the length, width and height.
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [1.9, 0.8, 0.3] },
+    { at = [-1.35, 0.0, 0.55], half = [0.5, 0.75, 0.3] },
+    { at = [0.95, 0.0, 0.4], half = [0.08, 0.7, 0.2] },
+]
+# The numbers of the handling are in handling.rec.toml.
+tuning = { air = "{{ID}}:handling/my_rover" }
+hull_points = 700
+
+# Each wheel has its own spring. `at` is the middle of the wheel while the rover
+# stands on level ground.
+[fields.wheels]
+front_left = { at = [1.4, 1.0, -0.4], radius_m = 0.5, steers = true }
+front_right = { at = [1.4, -1.0, -0.4], radius_m = 0.5, steers = true }
+rear_left = { at = [-1.4, 1.0, -0.4], radius_m = 0.5 }
+rear_right = { at = [-1.4, -1.0, -0.4], radius_m = 0.5 }
+
+[fields.seats.driver]
+order = 0
+kind = "pilot"
+at = [-0.1, 0.4, 0.35]
+# This seat steers the vehicle.
+channels = ["flight"]
+# Where the character stands after getting out. The first place with room is
+# used.
+exits = [[0.0, 1.9, -0.9], [0.0, -1.9, -0.9]]
+open = true
+
+[fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-0.1, -0.4, 0.35]
+exits = [[0.0, -1.9, -0.9], [0.0, 1.9, -0.9]]
+open = true

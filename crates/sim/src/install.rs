@@ -1064,6 +1064,8 @@ pub(crate) fn assemble(
         mod_kv: before.mod_kv.clone(),
         authority_kv: before.authority_kv.clone(),
         deferred_mod_events: before.deferred_mod_events.clone(),
+        // The sensors look around anew in the area that is entered.
+        contacts: Default::default(),
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))

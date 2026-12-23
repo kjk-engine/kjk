@@ -118,6 +118,7 @@ fn record_cost(base: &EntityPart, now: &EntityPart) -> usize {
         authority_components: sim::components::empty_sections_bytes(),
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
+        contacts: Parts::default().contacts,
         stash: Stash::default(),
     };
     let mut out = Vec::new();

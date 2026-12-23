@@ -20,8 +20,10 @@
 
 use crate::combat::Sheet;
 use crate::combat::sheet::{Rows, races};
+use crate::input::Seat;
 use crate::levels::{Career, Choices, Classes};
 use crate::persona::Persona;
+use crate::wire::{DecodeError, Reader, Writer};
 
 /// Points to buy scores with, and the scores' range.
 pub const POINTS: u8 = rules::progression::creation::POINTS;
@@ -38,6 +40,37 @@ pub struct Creation {
     pub abilities: [u8; 6],
     /// The first level: its class, skill ranks, feats and powers picked.
     pub choices: Choices,
+}
+
+/// The longest name that a guest can give its character, in letters.
+const NAME_LETTERS: usize = 32;
+
+impl Creation {
+    /// Who the character of `seat` is when a guest brings this creation
+    /// (`Action::MakeCharacter`). The name has at most 32 letters and none that
+    /// controls a terminal.
+    pub fn guest(&self, seat: Seat) -> Persona {
+        let letters = (self.persona.name.chars()).filter(|letter| !letter.is_control());
+        Persona {
+            seat,
+            name: letters.take(NAME_LETTERS).collect(),
+            ..self.persona
+        }
+    }
+
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        self.persona.encode(out);
+        out.bytes(&self.abilities);
+        self.choices.encode(out);
+    }
+
+    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        Ok(Self {
+            persona: Persona::decode(input)?,
+            abilities: input.array()?,
+            choices: Choices::decode(input)?,
+        })
+    }
 }
 
 /// What raising a score from `score` costs.
@@ -115,6 +148,25 @@ pub fn sheet(
         return Err(Refused::Scores);
     }
     first_level(classes, creation.abilities, faction, &creation.choices).ok_or(Refused::Level)
+}
+
+/// [`sheet`] with what only a player's character has: the marks of a player and
+/// of the game, and what its classes master.
+pub fn player(
+    classes: &Classes,
+    creation: &Creation,
+    faction: u8,
+    is_tsl: bool,
+) -> Result<(Sheet, Career, u8), Refused> {
+    use crate::combat::sheet::{SheetSimExt as _, flags, mastery};
+    let (mut made, career, unspent) = sheet(classes, creation, faction)?;
+    if is_tsl {
+        made.flags |= flags::TSL;
+    }
+    made.flags |= flags::PLAYER_CHARACTER;
+    made.mastery = mastery::of_classes(&career, true);
+    made.force_levels = Sheet::force_levels_of(&career, Some(classes));
+    Ok((made, career, unspent))
 }
 
 /// The first level of `choices.class` taken by a character of `abilities`

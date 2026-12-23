@@ -25,7 +25,7 @@ pub use discover::{
     steam_libraries,
 };
 pub use provider::ResourceProvider;
-pub use sim_files::{SimEntry, sim_entry};
+pub use sim_files::{BAKED_COLLISION, SimEntry, sim_entry};
 
 /// Whether a lowercased file name is the metadata a file browser leaves in
 /// any folder it shows (Finder's, Explorer's): never a game's data.

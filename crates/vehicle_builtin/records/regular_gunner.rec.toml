@@ -1,0 +1,13 @@
+schema = 1
+record = "kjk.vehicles:gunner/regular"
+
+[fields]
+policy = "threat"
+reaction_ms = 600
+aim_error_deg = 0.7
+fire_angle_deg = 3.0
+range_share = 0.8
+near = 1.0
+attacker = 1.0
+weak = 0.5
+keep = 0.3

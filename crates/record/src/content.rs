@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use record_types::{CatalogError, FieldError};
 use serde_json::{Map, Number, Value};
@@ -19,6 +20,12 @@ use crate::patch::{FieldOp, FieldValue, RecordPatch, parse_record_toml};
 /// The version of the record format that every file of new content starts with
 /// (`schema = 1`).
 pub const RECORD_SCHEMA: i64 = 1;
+
+/// The path of the table or the list that the field at `path` is in. The path of the
+/// first box of a hull is `hull[0]`.
+fn above(path: &str) -> Option<&str> {
+    path.rfind(['.', '[']).map(|end| &path[..end])
+}
 
 /// One record of new content with the changes of every mod in it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,8 +59,8 @@ impl ContentRecord {
             if found.is_some() {
                 return found;
             }
-            match at.rsplit_once('.') {
-                Some((parent, _)) => at = parent,
+            match above(at) {
+                Some(parent) => at = parent,
                 None => return self.origins.values().next(),
             }
         }
@@ -74,7 +81,7 @@ impl ContentRecord {
             if let Some(origin) = self.origins.get(at) {
                 return origin.line;
             }
-            at = at.rsplit_once('.')?.0;
+            at = above(at)?;
         }
     }
 
@@ -143,9 +150,17 @@ impl ContentRecord {
     }
 }
 
-/// The merged records of new content, by their ids.
+/// The files that records of new content name, by those names. The file
+/// `collision/station.kjkcol` of the mod `my_mod` has the name
+/// `my_mod:collision/station`.
+pub type ContentFiles = BTreeMap<String, Arc<[u8]>>;
+
+/// The merged records of new content, by their ids, and the files that they name.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ContentRecords(BTreeMap<RecordId, ContentRecord>);
+pub struct ContentRecords {
+    records: BTreeMap<RecordId, ContentRecord>,
+    files: ContentFiles,
+}
 
 impl ContentRecords {
     /// Puts the changes of the mods in `patches` on top of these records, in
@@ -162,10 +177,10 @@ impl ContentRecords {
 
     fn apply(&mut self, mod_id: &str, patch: &RecordPatch) -> Result<(), String> {
         if patch.deleted {
-            self.0.remove(&patch.record);
+            self.records.remove(&patch.record);
             return Ok(());
         }
-        let record = self.0.entry(patch.record.clone()).or_default();
+        let record = self.records.entry(patch.record.clone()).or_default();
         for (path, op) in &patch.fields {
             let origin = FieldOrigin {
                 mod_id: mod_id.to_string(),
@@ -180,35 +195,47 @@ impl ContentRecords {
     /// Adds the records of another crate. Two crates never have a record with
     /// the same id.
     pub fn add(&mut self, others: Self) -> Result<(), String> {
-        for (id, record) in others.0 {
-            if self.0.contains_key(&id) {
+        for (id, record) in others.records {
+            if self.records.contains_key(&id) {
                 return Err(format!("the engine has a record `{id}` already"));
             }
-            self.0.insert(id, record);
+            self.records.insert(id, record);
         }
+        self.files.extend(others.files);
         Ok(())
     }
 
+    /// Adds files that the records name. A file of the same name is replaced.
+    pub fn with_files(mut self, files: ContentFiles) -> Self {
+        self.files.extend(files);
+        self
+    }
+
+    /// The files that the records can name.
+    pub fn files(&self) -> &ContentFiles {
+        &self.files
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.records.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.records.len()
     }
 
     pub fn get(&self, id: &RecordId) -> Option<&ContentRecord> {
-        self.0.get(id)
+        self.records.get(id)
     }
 
     /// Every record, by rising id.
     pub fn iter(&self) -> impl Iterator<Item = (&RecordId, &ContentRecord)> {
-        self.0.iter()
+        self.records.iter()
     }
 
     /// The records whose id has the kind `kind`, such as `vehicle`.
     pub fn of_kind(&self, kind: &str) -> impl Iterator<Item = (&RecordId, &ContentRecord)> {
-        (self.0.iter()).filter(move |(id, _)| id.content_kind() == Some(kind))
+        (self.records.iter()).filter(move |(id, _)| id.content_kind() == Some(kind))
     }
 }
 

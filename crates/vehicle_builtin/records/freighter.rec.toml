@@ -1,0 +1,121 @@
+schema = 1
+record = "kjk.vehicles:vehicle/freighter"
+
+# A freighter with a pilot, a copilot and two gun turrets. Each turret has a seat. While
+# nobody sits there, a member of the crew without a body fires it. The model is that of
+# the Ebon Hawk, which both games have. It stands on its landing gear.
+[fields]
+name = "Light freighter"
+model = "v_ehawk"
+model_at = [0.0, 0.0, -6.0]
+model_turn_deg = [90.0, 0.0, 0.0]
+mass_kg = 60000
+max_mass_kg = 68000
+hull = [
+    { at = [4.0, 0.0, 0.0], half = [16.5, 9.0, 3.4] },
+    { at = [4.0, 13.5, -0.5], half = [7.5, 4.5, 2.2] },
+    { at = [4.0, -13.5, -0.5], half = [7.5, 4.5, 2.2] },
+    { at = [-6.5, 15.5, -0.5], half = [9.0, 3.5, 2.6] },
+    { at = [-6.5, -15.5, -0.5], half = [9.0, 3.5, 2.6] },
+    { at = [-16.5, 0.0, 0.5], half = [4.5, 2.5, 3.0] },
+    { at = [-6.0, 0.0, -4.5], half = [2.0, 11.0, 1.5] },
+    { at = [10.0, 0.0, -4.5], half = [2.0, 2.0, 1.5] },
+]
+tuning = { air = "kjk.vehicles:handling/freighter_air", vacuum = "kjk.vehicles:handling/freighter_space" }
+hull_points = 4000
+sensors_m = 8000.0
+signature = 1.2
+on_disconnect = "ai"
+autopilot = "kjk.vehicles:pilot/regular"
+
+# The floor inside of the ship is 1 m under its middle.
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [15.0, 0.8, 0.4]
+channels = ["flight", "weapon.0"]
+camera = "chase"
+exits = [[13.0, 0.8, -1.0], [13.0, -0.8, -1.0]]
+
+[fields.seats.copilot]
+order = 1
+kind = "copilot"
+at = [15.0, -0.8, 0.4]
+channels = ["flight", "power", "systems"]
+camera = "chase"
+exits = [[13.0, -0.8, -1.0], [13.0, 0.8, -1.0]]
+
+[fields.seats.gunner_top]
+order = 2
+kind = "gunner"
+at = [1.5, 0.0, 1.5]
+channels = ["turret", "weapon.1"]
+crew = "kjk.vehicles:gunner/regular"
+camera = "turret"
+exits = [[1.5, 1.5, -1.0], [1.5, -1.5, -1.0]]
+
+[fields.seats.gunner_bottom]
+order = 3
+kind = "gunner"
+at = [1.5, 0.0, -1.5]
+channels = ["turret", "weapon.2"]
+crew = "kjk.vehicles:gunner/regular"
+camera = "turret"
+exits = [[1.5, 1.5, -1.0], [1.5, -1.5, -1.0]]
+
+# The airlock on the left side.
+[fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [5.0, 18.0, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[fields.hardpoints.gun_front]
+order = 1
+kinds = ["weapon"]
+size = 2
+at = [20.5, 0.0, -1.0]
+half = [1.0, 0.3, 0.3]
+
+# The turret on the hull can look everywhere but down into its own ship.
+[fields.hardpoints.turret_top]
+order = 2
+kinds = ["weapon"]
+size = 2
+at = [1.5, 0.0, 4.4]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 1
+
+[fields.hardpoints.turret_bottom]
+order = 3
+kinds = ["weapon"]
+size = 2
+at = [1.5, 0.0, -4.4]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 100.0 }
+group = 2
+
+[fields.hardpoints.shield]
+order = 4
+kinds = ["shield"]
+size = 2
+at = [-9.0, 0.0, 0.0]
+half = [1.0, 1.0, 1.0]
+
+[fields.hardpoints.engine]
+order = 5
+kinds = ["engine"]
+size = 3
+at = [-19.0, 0.0, 0.5]
+half = [1.5, 2.0, 1.5]
+required = true
+
+[fields.loadout]
+gun_front = "kjk.vehicles:part/light_laser_cannon"
+turret_top = "kjk.vehicles:part/twin_laser_turret"
+turret_bottom = "kjk.vehicles:part/twin_laser_turret"
+shield = "kjk.vehicles:part/light_shield"
+engine = "kjk.vehicles:part/ion_engine"

@@ -172,6 +172,9 @@ pub struct UniverseHost {
     /// The cells that the server knows.
     described: BTreeSet<CellId>,
     active: BTreeSet<CellId>,
+    /// The active cells that the universe itself makes and stores, each with the
+    /// cell of the game that it is like.
+    living: BTreeMap<CellId, CellId>,
     refused: Vec<Leaving>,
     events: VecDeque<HostEvent>,
 }
@@ -225,6 +228,7 @@ impl UniverseHost {
             needed: BTreeMap::new(),
             described: BTreeSet::new(),
             active: BTreeSet::new(),
+            living: BTreeMap::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
         };
@@ -469,6 +473,7 @@ impl UniverseHost {
         view: UniverseView,
     ) -> BTreeMap<CellId, CellFrame> {
         self.active = moment.snapshots.keys().copied().collect();
+        self.living = view.living;
         if let Some(interest) = &view.interest {
             self.need(server, interest);
         }
@@ -505,7 +510,7 @@ impl UniverseHost {
         }
         for cell in self.needed.keys() {
             if !self.described.contains(cell)
-                && let Some(about) = self.cells.about(*cell)
+                && let Some(about) = self.cells.about(*self.living.get(cell).unwrap_or(cell))
             {
                 self.described.insert(*cell);
                 server.describe_cell(*cell, about);
@@ -584,7 +589,11 @@ impl UniverseHost {
         for cell in server.cells_in_use() {
             used.entry(cell).or_default();
         }
-        for change in self.cells.choose(tick, &used, &self.active) {
+        // The universe itself runs the others.
+        used.retain(|cell, _| !self.living.contains_key(cell));
+        let mut active = self.active.clone();
+        active.retain(|cell| !self.living.contains_key(cell));
+        for change in self.cells.choose(tick, &used, &active) {
             match change {
                 CellChange::Activate(new) => {
                     let NewCell {

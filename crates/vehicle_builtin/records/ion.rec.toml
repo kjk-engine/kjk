@@ -1,0 +1,12 @@
+schema = 1
+record = "kjk.vehicles:damage_type/ion"
+
+# Ion guns are for shields and for the parts of a ship. They hardly scratch the
+# hull, and they do nothing to a person. Row 11 of damagetypes.2da is ion.
+[fields]
+name = "Ion"
+shield_thousandths = 2000
+hull_thousandths = 150
+part_thousandths = 2000
+crew_thousandths = 0
+row = 11

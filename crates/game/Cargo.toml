@@ -34,6 +34,7 @@ vehicle_api.workspace = true
 vehicle_builtin.workspace = true
 space_api.workspace = true
 space_builtin.workspace = true
+space_kotor.workspace = true
 # A character in a vehicle of a real simulation, for the checks of the keys.
 vehicle_probes = { workspace = true, optional = true }
 store.workspace = true

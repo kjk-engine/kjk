@@ -1,0 +1,9 @@
+schema = 1
+record = "kjk.vehicles:part/ion_engine"
+
+[fields]
+name = "Ion engine"
+kind = "engine"
+size = 2
+points = 250
+power_draw = 3

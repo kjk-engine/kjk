@@ -123,7 +123,7 @@ Every `.rec.toml` file must be strictly valid TOML and target canonical record I
 - **2DA Row:** `<game>:2da/<table>/<label>` (case-insensitive; matched via the table's `label` column, or appended at a sequential row if absent)
 - **Global Override GFF:** `<game>:override/<kind>/<resref>` (GFF types such as `uti`, `utc`, `dlg`, `utp`, `utd`, `utm`, `ute`, `uts`, `utt`, `utw`, `jrl`, `gui`, ...)
 - **Module-Scoped GFF:** `<game>:mod/<module>/<kind>/<resref>` (scoped strictly to `<module>`'s resources)
-- **New content:** `<owner>:<kind>/<name>`, such as `my_mod:vehicle/my_speeder`. The owner is the ID of the mod that adds the record, or `kjk.vehicles` and `kjk.space` for the records of kjk. The kinds of vehicles are `vehicle`, `handling` and `part`, and `docs/VEHICLES.md` lists their fields. The kinds of star systems are `galaxy`, `system`, `body`, `station`, `site`, `lane`, `port`, `poi` and `look`, and `docs/STAR-SYSTEMS.md` describes them. A file with such a record starts with `schema = 1`.
+- **New content:** `<owner>:<kind>/<name>`, such as `my_mod:vehicle/my_speeder`. The owner is the ID of the mod that adds the record, or `kjk.vehicles` and `kjk.space` for the records of kjk. The kinds of vehicles are `vehicle`, `handling`, `part`, `shot`, `damage_type`, `pilot`, `path` and `mount`, and `docs/VEHICLES.md` lists their fields. The kinds of star systems are `galaxy`, `system`, `body`, `station`, `site`, `lane`, `port`, `poi` and `look`, and `docs/STAR-SYSTEMS.md` describes them. A file with such a record starts with `schema = 1`.
 
 ### Single-Record vs Batch (`[[records]]`) Syntax
 
@@ -364,8 +364,8 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 11. CLI Reference (`kjk mod`)
 
-- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio|vehicle|planet> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
-  - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`, `vehicle` scaffolds a speeder bike with its own handling, and `planet` scaffolds a planet that the galaxy map offers). Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, or `planet`.
+- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio|vehicle|rover|mount|planet|ship> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
+  - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`, `vehicle` scaffolds a speeder bike with its own handling, `rover` scaffolds a vehicle on four wheels, `mount` lets characters ride banthas, `planet` scaffolds a planet that the galaxy map offers, and `ship` scaffolds a small ship with parts that can be changed). Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, or `ship`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
   - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
@@ -375,7 +375,7 @@ Opening the profile against an actual game install additionally checks install-d
 - `kjk mod drive [<dir>] [--vehicle <name>] [--msec <n>] [--format <text|json> | --json]`
   - Drives every vehicle that the mod adds or changes over flat ground, and flies it through empty space when it has a handling record for a vacuum. It prints the top speed, the time to reach 90% of it, the speed with boost, the way to a stop and the turn rates. No game is needed. Without `<dir>` it drives the vehicles of kjk.
 - `kjk mod schemas <dir>`
-  - Writes one JSON Schema file for each kind of new content into `<dir>`. A text editor that knows TOML schemas can then complete the names of the fields and mark mistakes.
+  - Writes the file `kjk-records.schema.json` into `<dir>`. It has the fields of every kind of new content. An editor that reads JSON schemas for TOML then completes the names of the fields and marks mistakes. The command prints the line that a record file has to start with for this.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
   - Compares two directories semantically across 2DA, GFF, TLK, ERF/MOD, RIM, SSF, and NCS payloads.
   - By default, compares the full union of files in both directories (best when comparing two overlay trees or two full game trees).

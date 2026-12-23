@@ -1,5 +1,6 @@
 //! Where a shot hits a vehicle: the boxes of its hull and of its parts.
 
+use collision::box_tree::{Met, meets_box};
 use sim_core::DetQuat;
 use sim_core::math::{fmax, fmin};
 
@@ -36,15 +37,31 @@ impl HitBox {
         long(self.at) + long(self.half)
     }
 
+    /// A place of the vehicle, seen from the middle of the box and along its axes.
+    fn inside(&self, point: [f32; 3]) -> [f32; 3] {
+        let point = std::array::from_fn(|axis| point[axis] - self.at[axis]);
+        self.into.map_or(point, |into| into.turn_f32(point))
+    }
+
+    /// Where a sphere of `radius` touches the box first.
+    fn met(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<Met> {
+        let met = meets_box(self.half, self.inside(from), self.inside(to), radius)?;
+        let normal = (self.into).map_or(met.normal, |into| into.inverse().turn_f32(met.normal));
+        Some(Met { normal, ..met })
+    }
+
+    /// Whether the box is less than `radius` away from `at`.
+    fn holds(&self, at: [f32; 3], radius: f32) -> bool {
+        let at = self.inside(at);
+        let out: [f32; 3] = std::array::from_fn(|axis| fmax(at[axis].abs() - self.half[axis], 0.0));
+        out.iter().map(|part| part * part).sum::<f32>() < radius * radius
+    }
+
     /// Where a shot of `radius` on its way from `from` to `to` enters the box,
     /// and where it leaves it again, as fractions of the way. The corners of the
     /// box are not rounded, so a thick shot hits them a little early.
     fn crossed(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<[f32; 2]> {
-        let inside = |point: [f32; 3]| {
-            let point = std::array::from_fn(|axis| point[axis] - self.at[axis]);
-            self.into.map_or(point, |into| into.turn_f32(point))
-        };
-        let (from, to) = (inside(from), inside(to));
+        let (from, to) = (self.inside(from), self.inside(to));
         let (mut first, mut last) = (0.0_f32, 1.0_f32);
         for axis in 0..3 {
             let half = self.half[axis] + radius;
@@ -64,15 +81,47 @@ impl HitBox {
 }
 
 impl VehicleDef {
+    /// Whether the vehicle has a baked shape. It can be open inside, as a hangar is.
+    pub fn is_shaped(&self) -> bool {
+        !self.shapes.is_empty()
+    }
+
+    /// Where a sphere of `radius` on its way from `from` to `to` touches the baked
+    /// shape first, or the boxes of the hull when there is none. Both places are in
+    /// metres from the middle of the vehicle, along its axes.
+    pub fn met(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<Met> {
+        let shapes = self
+            .shapes
+            .iter()
+            .map(|shape| shape.sweep(from, to, radius));
+        let boxes = (self.hull.iter())
+            .filter(|_| !self.is_shaped())
+            .map(|hull| hull.met(from, to, radius));
+        (shapes.chain(boxes).flatten()).reduce(|a, b| if b.fraction < a.fraction { b } else { a })
+    }
+
+    /// Whether the baked shape, or the hull without one, is less than `radius` away
+    /// from `at`.
+    pub fn holds(&self, at: [f32; 3], radius: f32) -> bool {
+        if self.is_shaped() {
+            return self.shapes.iter().any(|shape| shape.touches(at, radius));
+        }
+        self.hull.iter().any(|hull| hull.holds(at, radius))
+    }
+
     /// What a shot of `radius` hits on its way from `from` to `to`. Both are in
     /// metres from the middle of the vehicle, along its axes. A part is hit when
     /// the shot reaches its box before the hull stops it, or when the box is no
     /// more than `depth` metres behind that place.
     pub fn struck(&self, from: [f32; 3], to: [f32; 3], radius: f32, depth: f32) -> Option<Struck> {
-        let hull = (self.hull.iter())
-            .filter_map(|hull| hull.crossed(from, to, radius))
-            .map(|[first, _]| first)
-            .reduce(fmin);
+        let hull = if self.is_shaped() {
+            self.met(from, to, radius).map(|met| met.fraction)
+        } else {
+            (self.hull.iter())
+                .filter_map(|hull| hull.crossed(from, to, radius))
+                .map(|[first, _]| first)
+                .reduce(fmin)
+        };
         let way: [f32; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
         let long = way.iter().map(|part| part * part).sum::<f32>().sqrt();
         // Behind the hull the shot goes on for `depth` metres, which can be

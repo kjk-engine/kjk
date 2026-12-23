@@ -3120,6 +3120,8 @@ pub enum Change {
     Face { who: ObjectId, yaw: f32 },
     /// Put a vehicle next to the player who asked for it.
     CallVehicle(crate::world::craft_spawn::Called),
+    /// Give the vehicle that a player's character sits in other parts.
+    Refit(crate::world::craft_spawn::Refitted),
     /// Stop `who` where it stands: what was left of its run is gone, so it
     /// does not slide on (a mine being set, `world::traps`).
     Halt { who: ObjectId },
@@ -5519,6 +5521,7 @@ pub fn run_due_with_rules(
     light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
+    step.state.galaxy.generated.keep(view.universe);
     sites::travel(&mut step);
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
