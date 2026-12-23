@@ -35,7 +35,7 @@ pub fn merged(disk: &str, old: &str, new: &str, record: Option<&str>) -> Result<
     let read = |text: &str| -> Result<DocumentMut, String> {
         text.trim_start_matches('\u{feff}')
             .parse()
-            .map_err(|error| format!("the file is not valid TOML: {error}"))
+            .map_err(|error| format!("The file is not valid TOML: {error}"))
     };
     let (mut document, old, new) = (read(disk)?, read(old)?, read(new)?);
     let mut merge = Merge::default();
@@ -57,7 +57,7 @@ pub fn merged(disk: &str, old: &str, new: &str, record: Option<&str>) -> Result<
         }
     }
     if let Some((lost, _)) = had.iter().find(|(_, count)| **count > 0) {
-        return Err(format!("the change has no place for the comment {lost:?}"));
+        return Err(format!("The change has no place for the comment {lost:?}"));
     }
     if disk.contains("\r\n") {
         text = text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -80,14 +80,14 @@ fn record_mut<'a>(root: &'a mut Table, record: &str) -> Result<&'a mut Table, St
     }
     if root.contains_key("record") {
         return Err(format!(
-            "the file has room for only one record, which is not {record}"
+            "The file has room for only one record, which is not {record}"
         ));
     }
     let list = root
         .entry("records")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
         .as_array_of_tables_mut()
-        .ok_or("the records of the file are not written as [[records]]")?;
+        .ok_or("The file does not write its records as [[records]]")?;
     let found = list.iter().position(is);
     let at = found.unwrap_or(list.len());
     if found.is_none() {
@@ -159,7 +159,7 @@ impl Merge {
     }
 
     fn item(&mut self, kept: &mut Item, before: &Item, after: &Item) -> Result<(), String> {
-        const OTHER: &str = "the file writes it in a way that Studio cannot change";
+        const OTHER: &str = "The file writes this value in a way that kjk Studio cannot change";
         // A file can have one value in the place of a small table, such as the
         // key of a text. Then the whole table takes the place of the value.
         if let (Some(old), Some(new)) = (before.as_table_like(), after.as_table_like())
@@ -215,7 +215,7 @@ impl Merge {
         old: &[&dyn TableLike],
         new: &[&dyn TableLike],
     ) -> Result<(), String> {
-        const NOT: &str = "the file has something else in the list";
+        const NOT: &str = "The file has an entry in this list that kjk Studio cannot change";
         let had: Option<Vec<InlineTable>> = (kept.iter())
             .map(|value| value.as_inline_table().cloned())
             .collect();
@@ -269,7 +269,7 @@ impl Merge {
         make: impl Fn(&dyn TableLike) -> T,
     ) -> Result<(Vec<T>, String), String> {
         if had.len() != old.len() {
-            return Err("the file has a row that Studio does not read".into());
+            return Err("The file has a row that kjk Studio does not read".into());
         }
         let mut had: Vec<Option<T>> = had.into_iter().map(Some).collect();
         let mut waiting = String::new();

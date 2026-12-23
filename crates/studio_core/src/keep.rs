@@ -18,7 +18,8 @@ use level_data::kinds::KindsFile;
 use level_data::map::MapFile;
 
 use crate::journal;
-use crate::project::{ComputedCapabilities, area_is_empty, write_atomic};
+use crate::mod_files::{self, To, inside, subfolder};
+use crate::project::{ComputedCapabilities, area_is_empty};
 use crate::toml_merge::{comments, merged};
 
 /// What Studio knows about a file of the mod.
@@ -43,11 +44,18 @@ struct Files {
     notes: Vec<String>,
     /// What the files of the mod needed when Studio last looked at them.
     needs: ComputedCapabilities,
+    /// Whether Studio wrote a file into `override/`. The mod needs the
+    /// capability for it, also when `mod.toml` could not be written at once.
+    wrote_assets: bool,
 }
 
 /// The files of a mod that Studio read or wrote. Copies of a project share it.
-#[derive(Debug, Clone, Default)]
-pub struct Known(Arc<Mutex<Files>>);
+#[derive(Debug, Clone)]
+pub struct Known {
+    /// The mod's folder.
+    folder: PathBuf,
+    files: Arc<Mutex<Files>>,
+}
 
 /// What Studio knows about the files on the disk is no part of the project's
 /// content.
@@ -58,8 +66,21 @@ impl PartialEq for Known {
 }
 
 impl Known {
+    /// Nothing yet about the mod in `folder`.
+    pub fn of(folder: &Path) -> Known {
+        Known {
+            folder: folder.to_path_buf(),
+            files: Arc::default(),
+        }
+    }
+
+    /// The mod's folder.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     fn files(&self) -> MutexGuard<'_, Files> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn see(&self, path: &Path, seen: Seen) {
@@ -80,7 +101,7 @@ impl Known {
 
     /// Reads the file `path` and remembers what it has.
     pub fn read(&self, path: &Path) -> Result<Vec<u8>, String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = mod_files::read(&self.folder, path)?;
         self.see(path, Seen::Content(bytes.clone()));
         Ok(bytes)
     }
@@ -93,7 +114,7 @@ impl Known {
 
     /// Reads the text file `path`, if the mod has it.
     pub(crate) fn read_if_any(&self, path: &Path) -> Result<Option<String>, String> {
-        match path.exists() {
+        match path.exists() || path.is_symlink() {
             true => self.read_text(path).map(Some),
             false => Ok(None),
         }
@@ -140,6 +161,10 @@ impl Known {
         self.files().needs.clone()
     }
 
+    pub(crate) fn wrote_assets(&self) -> bool {
+        self.files().wrote_assets
+    }
+
     pub(crate) fn set_needs(&self, needs: ComputedCapabilities) {
         self.files().needs = needs;
     }
@@ -164,8 +189,19 @@ impl Known {
     }
 }
 
+/// An error when a save left files alone, with the reasons in `left`.
+pub fn all_saved(left: &[String]) -> Result<(), String> {
+    match left.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "kjk Studio saved the other files. {}",
+            left.join(" ")
+        )),
+    }
+}
+
 /// `path` with its file name in lowercase, because the game does not
-/// distinguish between capital and small letters.
+/// distinguish between uppercase and lowercase letters.
 fn key(path: &Path) -> PathBuf {
     match path.file_name().and_then(|name| name.to_str()) {
         Some(name) => path.with_file_name(name.to_ascii_lowercase()),
@@ -173,30 +209,14 @@ fn key(path: &Path) -> PathBuf {
     }
 }
 
-/// Everything directly in `folder` as the disk names it, by its [`key`].
-fn listing(folder: &Path) -> BTreeMap<PathBuf, Vec<PathBuf>> {
+/// Everything directly in `dir`, a folder of the mod in `folder`, as the disk
+/// names it, by its [`key`].
+fn listing(folder: &Path, dir: &Path) -> BTreeMap<PathBuf, Vec<PathBuf>> {
     let mut found: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
+    for path in mod_files::list(folder, dir) {
         found.entry(key(&path)).or_default().push(path);
     }
     found
-}
-
-/// The folder `name` of the mod in `folder`, with any mix of capital and small
-/// letters in its name.
-pub(crate) fn subfolder(folder: &Path, name: &str) -> PathBuf {
-    let plain = folder.join(name);
-    if plain.is_dir() {
-        return plain;
-    }
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    (entries.map(|entry| entry.path()))
-        .find(|found| {
-            let found_name = found.file_name().and_then(|name| name.to_str());
-            found_name.is_some_and(|found| found.eq_ignore_ascii_case(name)) && found.is_dir()
-        })
-        .unwrap_or(plain)
 }
 
 /// The file `file` of the mod in `folder` as the disk names it.
@@ -204,34 +224,8 @@ pub(crate) fn on_disk(folder: &Path, file: &Path) -> Option<PathBuf> {
     let place = (file.parent()?.iter()).fold(folder.to_path_buf(), |place, name| {
         subfolder(&place, &name.to_string_lossy())
     });
-    let found = listing(&place).remove(&key(&place.join(file.file_name()?)))?;
+    let found = listing(folder, &place).remove(&key(&place.join(file.file_name()?)))?;
     found.into_iter().find(|path| path.is_file())
-}
-
-/// The path of `path` inside `folder`, with `/` between folders.
-fn inside(folder: &Path, path: &Path) -> String {
-    let name = path.strip_prefix(folder).unwrap_or(path);
-    name.display().to_string().replace('\\', "/")
-}
-
-/// An error when `path`, a file or a folder of the mod in `folder`, is a link
-/// or is in a folder that is a link. The mod's own folder can be a link.
-pub fn check_link(folder: &Path, path: &Path) -> Result<(), String> {
-    let mut place = folder.to_path_buf();
-    for part in path
-        .strip_prefix(folder)
-        .into_iter()
-        .flat_map(Path::components)
-    {
-        place.push(part);
-        if place.is_symlink() {
-            return Err(format!(
-                "{} is a link. Studio never replaces a link and never writes through one",
-                inside(folder, &place)
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// A TOML file of a mod that Studio changes.
@@ -336,13 +330,13 @@ impl<'a> Save<'a> {
     }
 
     /// Everything on the disk that has the name of `path`, with any mix of
-    /// capital and small letters.
+    /// uppercase and lowercase letters.
     fn found(&mut self, path: &Path) -> Vec<PathBuf> {
         let Some(folder) = path.parent() else {
             return Vec::new();
         };
         (self.listed.entry(folder.to_path_buf()))
-            .or_insert_with(|| listing(folder))
+            .or_insert_with(|| listing(self.folder, folder))
             .get(&key(path))
             .cloned()
             .unwrap_or_else(Vec::new)
@@ -351,21 +345,21 @@ impl<'a> Save<'a> {
     fn now(&mut self, path: &Path) -> Now {
         let found = self.found(path);
         let place = found.first().map_or(path, PathBuf::as_path);
-        if let Err(why) = check_link(self.folder, place) {
+        if let Err(why) = mod_files::check(self.folder, place, To::Change) {
             return Now::Blocked(why);
         }
         match &found[..] {
             [] => Now::Missing,
-            [one] => match std::fs::read(one) {
+            [one] => match mod_files::read(self.folder, one) {
                 Ok(bytes) => Now::File(one.clone(), bytes),
-                Err(error) => Now::Blocked(format!("Studio cannot read the file: {error}")),
+                Err(error) => Now::Blocked(format!("kjk Studio cannot read the file: {error}")),
             },
             more => {
                 let names: Vec<String> = (more.iter())
                     .map(|path| inside(self.folder, path))
                     .collect();
                 Now::Blocked(format!(
-                    "The names of {} differ only in capital and small letters, and the game reads only one of them",
+                    "The names of {} differ only in uppercase and lowercase letters, and the game reads only one of them",
                     names.join(" and ")
                 ))
             }
@@ -381,7 +375,7 @@ impl<'a> Save<'a> {
         let why = why.trim_end_matches('.');
         self.stay.insert(key(path));
         self.left
-            .push(format!("Studio did not change {name}. {why}."));
+            .push(format!("kjk Studio did not change {name}. {why}."));
     }
 
     fn note(&self, note: String) {
@@ -444,7 +438,7 @@ impl<'a> Save<'a> {
             let Some(had) = had else {
                 return Ok(text.clone().into_bytes());
             };
-            let old = read(had).ok_or("Studio cannot read the file")?;
+            let old = read(had).ok_or("kjk Studio cannot read the file")?;
             let had = std::str::from_utf8(had).unwrap_or("");
             let new = merged(had, &old.text(), &text, value.record().as_deref())?;
             match value.read(&new) {
@@ -477,20 +471,20 @@ impl<'a> Save<'a> {
         {
             if self.known.newly_missing(path, missing) {
                 self.note(format!(
-                    "Another program deleted {name}. Studio did not write the file again, because nothing in it was changed in Studio."
+                    "Another program deleted {name}. kjk Studio did not write the file again, because nothing in it was changed in kjk Studio."
                 ));
             }
             return true;
         }
         let other = |what: &str| {
             Err(format!(
-                "Another program {what} the file while Studio had the project open. Open the project again to see what the file has now"
+                "Another program {what} the file while kjk Studio had the project open. Reopen the project to see what is in the file now"
             ))
         };
         let new = match (now, seen) {
             (Now::Missing, Some(Seen::Content(had))) => make(Some(&had)).inspect(|_| {
                 self.note(format!(
-                    "Another program deleted {name}. Studio wrote the file again, because it was changed in Studio."
+                    "Another program deleted {name}. kjk Studio wrote the file again, because it was changed in kjk Studio."
                 ));
             }),
             (Now::Missing, _) => make(None),
@@ -500,7 +494,7 @@ impl<'a> Save<'a> {
                 self.known.see(path, Seen::Content(disk));
                 return true;
             }
-            (Now::File(..), None) => other("made"),
+            (Now::File(..), None) => other("created"),
             (Now::File(_, disk), Some(Seen::Content(had))) if disk != had => other("changed"),
             (Now::File(_, disk), _) => make(Some(&disk)),
         };
@@ -519,17 +513,15 @@ impl<'a> Save<'a> {
     /// Writes the planned files.
     pub fn write(&mut self) -> Result<(), String> {
         for (path, bytes) in std::mem::take(&mut self.writes) {
-            write_atomic(&path, &bytes)?;
+            mod_files::write(self.folder, &path, &bytes)?;
             self.known.see(&path, Seen::Content(bytes));
+            if path.parent() == Some(&subfolder(self.folder, "override")) {
+                self.known.files().wrote_assets = true;
+            }
             self.wrote.insert(path);
         }
         self.listed.clear();
         Ok(())
-    }
-
-    /// Whether this save wrote a file directly in `folder`.
-    pub fn wrote_into(&self, folder: &Path) -> bool {
-        (self.wrote.iter()).any(|path| path.parent() == Some(folder))
     }
 
     /// Deletes the files that Studio read or wrote and that the project no
@@ -547,8 +539,7 @@ impl<'a> Save<'a> {
         for (path, had) in gone {
             let why = match self.now(&path) {
                 Now::File(found, now) if now == had => {
-                    std::fs::remove_file(&found)
-                        .map_err(|error| format!("{}: {error}", found.display()))?;
+                    mod_files::remove_file(self.folder, &found)?;
                     None
                 }
                 Now::Missing => None,
@@ -558,10 +549,7 @@ impl<'a> Save<'a> {
             match why {
                 None => _ = self.known.files().seen.remove(&path),
                 Some(why) => {
-                    self.leave(
-                        &path,
-                        &format!("The project does not need it any more. {why}"),
-                    );
+                    self.leave(&path, &format!("The project no longer needs it. {why}"));
                 }
             }
         }
@@ -574,16 +562,17 @@ impl<'a> Save<'a> {
     pub fn finish(self) -> Result<Vec<String>, String> {
         let own_names: Vec<PathBuf> = self.known.files().named.values().cloned().collect();
         for path in self.wrote.iter().filter(|path| !own_names.contains(path)) {
-            small_letters(path)?;
+            small_letters(self.folder, path)?;
         }
         Ok(self.left)
     }
 }
 
-/// Gives the file `path` its name in lowercase. A disk that does not
-/// distinguish between capital and small letters needs a second name in
-/// between. The file keeps its name when another file has the new one.
-fn small_letters(path: &Path) -> Result<(), String> {
+/// Gives the file `path` of the mod in `folder` its name in lowercase. A disk
+/// that does not distinguish between uppercase and lowercase letters needs a
+/// second name in between. The file keeps its name when another file has the
+/// new one.
+fn small_letters(folder: &Path, path: &Path) -> Result<(), String> {
     let small = key(path);
     let mut between = small.clone().into_os_string();
     between.push(".casefix");
@@ -592,14 +581,10 @@ fn small_letters(path: &Path) -> Result<(), String> {
     if small == *path || taken(&between) {
         return Ok(());
     }
-    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::rename(path, &between).map_err(|error| failed(path, error))?;
-    let back = || std::fs::rename(&between, path).map_err(|error| failed(path, error));
+    mod_files::rename(folder, path, &between)?;
+    let back = || mod_files::rename(folder, &between, path);
     if taken(&small) {
         return back();
     }
-    std::fs::rename(&between, &small).map_err(|error| {
-        let _ = back();
-        failed(&small, error)
-    })
+    mod_files::rename(folder, &between, &small).inspect_err(|_| _ = back())
 }

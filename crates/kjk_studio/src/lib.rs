@@ -231,8 +231,9 @@ fn check_level_flags(cli: &Cli) -> Result<(), String> {
     .collect();
     let ja_level = (cli.game.as_deref()).is_none_or(|game| game.eq_ignore_ascii_case("ja"));
     if !given.is_empty() && ja_level {
+        let works = if given.len() == 1 { "works" } else { "work" };
         return Err(format!(
-            "{} only work with a KOTOR level, opened as GAME MODULE or as FOLDER",
+            "{} only {works} with a KOTOR level, opened as GAME MODULE or as FOLDER.",
             given.join(", ")
         ));
     }
@@ -906,12 +907,7 @@ fn make(
 /// Saves a project that must be on the disk before Studio goes on. A file that
 /// the save left alone is an error.
 fn save_whole(project: &Project) -> Result<(), String> {
-    let left = project.save()?;
-    if left.is_empty() {
-        Ok(())
-    } else {
-        Err(left.join(" "))
-    }
+    studio_core::keep::all_saved(&project.save()?)
 }
 
 fn make_map(
@@ -1276,7 +1272,7 @@ pub(crate) fn setup_folder(folder: &Path) -> Result<state::EditSetup, String> {
     }
     let game = Game::from_key(&look.game)
         .filter(|game| matches!(game, Game::Kotor1 | Game::Kotor2))
-        .ok_or("kjk Studio opens mods of KOTOR and KOTOR II.")?;
+        .ok_or("kjk Studio only opens mods for KOTOR and KOTOR II.")?;
     if look.module.as_deref() == Some("course") {
         return setup_proving_ground(game, "course", &look.id, folder.to_path_buf());
     }

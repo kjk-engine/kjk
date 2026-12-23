@@ -26,7 +26,7 @@ pub struct Tool {
 pub static TOOLS: [Tool; 8] = [
     Tool {
         name: "studio_select",
-        text: "Selects one thing of the level in kjk Studio. With more, it joins what is selected already.",
+        text: "Selects one thing of the level in kjk Studio. With more, it adds the thing to the current selection.",
         runs: &[],
         target: true,
     },
@@ -65,7 +65,7 @@ pub static TOOLS: [Tool; 8] = [
     },
     Tool {
         name: "studio_undo",
-        text: "Takes back the last undo step in kjk Studio, and answers who made it. The last step can be the player's own.",
+        text: "Undoes the last undo step in kjk Studio, and answers who made it. The last step can be the player's own.",
         runs: &["undo"],
         target: false,
     },
@@ -98,7 +98,10 @@ const ABOUT: [(&str, &str); 16] = [
         "target",
         "The thing: a tag such as MetalBox, or a kind and a number such as placeable 3. studio_query with what objects lists the things.",
     ),
-    ("more", "Whether the thing joins what is selected already."),
+    (
+        "more",
+        "Whether to add the thing to the current selection instead of replacing the selection.",
+    ),
     ("x", "Metres along the X axis."),
     ("y", "Metres along the Y axis."),
     ("z", "Metres up."),
@@ -251,7 +254,11 @@ impl Tool {
                 .map(|row| {
                     let names: Vec<&str> =
                         values_of(row).iter().map(|(name, _, _)| *name).collect();
-                    names.join(", ")
+                    match (names.is_empty(), self.target) {
+                        (true, true) => "target, or no arguments".to_string(),
+                        (true, false) => "no arguments".to_string(),
+                        _ => names.join(", "),
+                    }
                 })
                 .collect();
             return Err(format!(
@@ -508,7 +515,10 @@ impl Query {
     pub fn line(&self, of: Option<&str>) -> Result<String, String> {
         let of = of.map(str::trim).filter(|of| !of.is_empty());
         if self.of.is_empty() && of.is_some() {
-            return Err(format!("The question {} takes no argument of.", self.what));
+            return Err(format!(
+                "The question {} does not take the argument \"of\".",
+                self.what
+            ));
         }
         let Some(row) = table::rows(false).find(|row| row.usage == self.usage) else {
             return Ok(String::new());
@@ -532,10 +542,16 @@ impl Query {
         }
         // The line is this question and no other command, whatever `of` says.
         if row.fit(&words).is_none() || of.is_some_and(|of| !is_one_line(of)) {
-            return Err(format!(
-                "The question {} needs the argument of: {}.",
-                self.what, self.of
-            ));
+            return Err(match of {
+                Some(_) => format!(
+                    "The argument \"of\" does not fit the question {}. It must say {}.",
+                    self.what, self.of
+                ),
+                None => format!(
+                    "The question {} needs the argument \"of\". It must say {}.",
+                    self.what, self.of
+                ),
+            });
         }
         let words: Result<Vec<String>, String> = words.into_iter().map(word).collect();
         Ok(words?.join(" "))

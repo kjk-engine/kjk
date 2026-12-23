@@ -28,6 +28,7 @@ pub mod launch;
 pub mod levels;
 pub mod links;
 pub mod look;
+pub mod mod_files;
 pub mod nav;
 pub mod places;
 pub mod project;

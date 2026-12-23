@@ -70,7 +70,7 @@ impl Workspace for SceneWorkspace {
     }
 
     fn has_unsaved(&self, state: &EditorState) -> bool {
-        state.editor.unsaved() || state.rules_unsaved
+        state.editor.unsaved()
     }
 
     fn uses_viewport(&self) -> bool {

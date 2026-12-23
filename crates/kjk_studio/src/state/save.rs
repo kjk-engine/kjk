@@ -197,8 +197,9 @@ pub(super) fn compile_scripts(state: &mut EditorState) {
         .folder
         .join(".kjk-studio")
         .join("debug");
-    if let Err(why) = studio_core::keep::check_link(&state.editor.project.folder, &debug_folder) {
-        state.say(format!("Studio did not compile the scripts. {why}."));
+    let folder = &state.editor.project.folder;
+    if let Err(why) = mod_files::check(folder, &debug_folder, mod_files::To::Change) {
+        state.say(format!("kjk Studio did not compile the scripts. {why}."));
         return;
     }
     let resolver = state.setup.resolver.clone();
@@ -235,7 +236,6 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
         if own.exists() {
             continue;
         }
-        studio_core::keep::check_link(&folder, &own)?;
         let Some(from) = (state.setup.rooms.iter())
             .filter(|room| room.ja.as_ref().is_some_and(|ja| ja.level == level))
             .find_map(|room| room.ja_from.clone())
@@ -246,12 +246,7 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
         if !source.is_file() {
             continue;
         }
-        if let Some(parent) = own.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
-        std::fs::copy(&source, &own)
-            .map_err(|error| format!("{} to {}: {error}", source.display(), own.display()))?;
+        mod_files::write(&folder, &own, &mod_files::read(&from, &source)?)?;
         state.say(format!(
             "Copied Jedi Academy cuts for {level} into {}.",
             own.display()
@@ -262,12 +257,7 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
 
 /// Writes the scripts. A script that was left alone is an error.
 pub(super) fn write_whole_drafts(state: &mut EditorState) -> Result<(), String> {
-    let left = state.write_drafts()?;
-    if left.is_empty() {
-        Ok(())
-    } else {
-        Err(left.join(" "))
-    }
+    studio_core::keep::all_saved(&state.write_drafts()?)
 }
 
 /// Saves the project (`save_timed`) and keeps how long the save took
@@ -276,15 +266,15 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
     let started = std::time::Instant::now();
     let saved = save_timed(state);
     state.timings.save_ms = started.elapsed().as_secs_f32() * 1000.0;
-    state.saves += 1;
+    state.saves += u64::from(saved.is_ok());
     saved
 }
 
-/// Saves the mod folder (`Editor::save`), writes script drafts to `override/`,
-/// compiles scripts, refreshes the opened `Install` so runtime caches pick up
-/// the saved files (plan section 5.6), and clears the recovery snapshot. When
-/// the save left a file alone, the recovery snapshot stays and the save is an
-/// error, although every other file was written.
+/// Saves the mod folder with the script drafts (`Editor::save_with`), compiles
+/// scripts, refreshes the opened `Install` so runtime caches pick up the saved
+/// files (plan section 5.6), and clears the recovery snapshot. When the save
+/// left a file alone, the recovery snapshot stays, the project stays unsaved and
+/// the save is an error, although every other file was written.
 pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     let warnings: Vec<String> = state
         .editor
@@ -299,9 +289,8 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     forget_bake(state);
     state.look.again();
     copy_cuts(state)?;
-    let mut left = state.editor.save()?;
-    left.extend(state.write_drafts()?);
-    state.rules_unsaved = false;
+    let left = state.editor.save_with(&state.scripts_to_write())?;
+    state.scripts_written();
     if left.is_empty() {
         crate::recover::clear(state);
         state.say(format!(
@@ -313,11 +302,7 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     // Refresh the opened Install after save so runtime caches pick up edits
     // without restarting the process (plan section 5.6).
     open_install_again(state);
-    if left.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("Studio saved the other files. {}", left.join(" ")))
-    }
+    studio_core::keep::all_saved(&left)
 }
 
 /// Opens the game again with the files and the mods that the project has now.

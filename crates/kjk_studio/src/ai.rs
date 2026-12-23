@@ -166,7 +166,7 @@ fn tools() -> Vec<Value> {
     ));
     all.push(tool(
         "studio_shot",
-        "Takes a picture of the level as kjk Studio shows it, and answers with the picture. With window, the picture shows the whole window with its panels.",
+        "Takes a picture of the level as kjk Studio shows it, and answers with the picture. With window, the picture shows the whole window with its panels. The tool does not work while the player's choice for AIs is Off or AI is paused.",
         true,
         json!({
             "window": {
@@ -301,7 +301,7 @@ fn without_project(
                 crate::picker::open_mod(picker, &mut commands, &mut camera_request, folder)
             }
             None => Err(
-                "kjk Studio shows rooms of Jedi Academy. Close it, and open the mod again."
+                "kjk Studio is showing rooms of Jedi Academy. Close it, and open the mod again."
                     .to_string(),
             ),
         };
@@ -370,10 +370,10 @@ fn without_project(
 }
 
 /// What a second start of Studio says when its mod opens.
-const OPENS: &str = "kjk Studio is open already, and it opens the mod.";
+const OPENS: &str = "kjk Studio is already open, and it is opening the mod.";
 
 /// What a second start of Studio without a mod says.
-const IS_OPEN: &str = "kjk Studio is open already.";
+const IS_OPEN: &str = "kjk Studio is already open.";
 
 /// Refuses a folder that a second start of Studio hands over when it has no
 /// `mod.toml`.
@@ -643,7 +643,7 @@ fn begin(desk: &mut Desk, ask: Ask) -> Begun {
         return Begun::Answered;
     };
     if name == "studio_status" {
-        ask.answer(Ok(made(status(desk))));
+        ask.answer(check(name, args).map(|()| made(status(desk))));
         return Begun::Answered;
     }
     match plan(desk, name, args) {
@@ -748,14 +748,14 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
 /// player, and it stands in the Agent log.
 fn hand_over(desk: &mut Desk, log: &mut Log, folder: &Path) -> String {
     if crate::same_folder(&desk.state.editor.project.folder, folder) {
-        return "This mod is open in kjk Studio already.".to_string();
+        return "This mod is already open in kjk Studio.".to_string();
     }
     let opened = is_mod(folder).and_then(|()| {
         let leave = Leave::OpenProject(folder.to_path_buf());
         match crate::file::want(desk.state, &mut desk.ui.file, leave) {
             Wish::Leaves => Ok(()),
-            Wish::Asks => Err("kjk Studio is open, and its project has unsaved changes. Answer the question in its window."),
-            Wish::Waits => Err("kjk Studio is open, and it still asks whether to save the changes. Answer the question in its window, and open this mod again."),
+            Wish::Asks => Err("kjk Studio is already open and has unsaved changes. Answer the question in its window."),
+            Wish::Waits => Err("kjk Studio is still waiting for the answer to its question about unsaved changes. Answer it in the window, and open this mod again."),
         }
         .map_err(str::to_string)
     });
@@ -1007,7 +1007,7 @@ impl Waiting {
             Wait::Job(job) => Some(match desk.state.ended.get(job) {
                 Some(Ok(says)) => Ok(Some(says.clone())),
                 Some(Err(why)) => failed(why),
-                None => failed("The work stopped before it ended."),
+                None => failed("The work stopped before it was finished."),
             }),
             Wait::Picture { file, ticket } => {
                 let ticket = *ticket

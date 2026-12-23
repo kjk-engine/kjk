@@ -7,14 +7,15 @@
 //!
 //! A connection does one of two things. It uses the tools of Studio, or a
 //! second start of Studio hands over the mod that the player opened. Its first
-//! request says which, and the connection stays with that. A program that says
-//! nothing loses its place after [`GREETING`], and [`SECOND_STARTS`] places
-//! stay free for second starts.
+//! request says which. A second start gets one answer, and then its connection
+//! closes. A program that uses the tools loses its place after [`GREETING`],
+//! unless it sent a valid `initialize`. The two kinds of connections have places
+//! of their own ([`PROGRAMS`] and [`SECOND_STARTS`]).
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -37,8 +38,8 @@ pub const PROGRAMS: usize = 16;
 /// How many more places there are, for second starts of Studio alone.
 pub const SECOND_STARTS: usize = 2;
 
-/// How long a program may take for its first request. After that, a program
-/// that uses the tools may stay quiet for hours.
+/// How long a program may take for its `initialize`. After that, it may stay
+/// quiet for hours.
 pub const GREETING: Duration = Duration::from_secs(10);
 
 /// The same for the places of the second starts. A second start sends its
@@ -187,9 +188,43 @@ struct Shared {
     closing: Arc<AtomicBool>,
 }
 
+/// The places of one kind of connection.
+#[derive(Clone)]
+struct Places {
+    taken: Arc<AtomicUsize>,
+    most: usize,
+}
+
+/// One of the [`Places`]. It is free again when this goes away.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Places {
+    fn new(most: usize) -> Places {
+        Places {
+            taken: Arc::default(),
+            most,
+        }
+    }
+
+    /// A free place, if there is one.
+    fn take(&self) -> Option<Place> {
+        let one_more = |taken: usize| (taken < self.most).then_some(taken + 1);
+        (self.taken)
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, one_more)
+            .ok()?;
+        Some(Place(self.taken.clone()))
+    }
+}
+
 fn accept_all(listener: &Listener, shared: &Shared) {
-    // Each connection has a copy of this while it is open.
-    let places = Arc::new(());
+    let programs = Places::new(PROGRAMS);
+    let second_starts = Places::new(SECOND_STARTS);
     let mut id = 0;
     loop {
         let stream = listener.accept();
@@ -200,34 +235,30 @@ fn accept_all(listener: &Listener, shared: &Shared) {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let open = Arc::strong_count(&places) - 1;
-        if open >= PROGRAMS + SECOND_STARTS {
+        // What the connection does is not known yet. It gets a place for a
+        // program first, and moves when it turns out to be a second start.
+        let program = programs.take();
+        let spare = program.is_none();
+        let Some(place) = program.or_else(|| second_starts.take()) else {
             continue;
-        }
+        };
         id += 1;
-        let place = places.clone();
         let mut talk = Talk {
             id,
             shared: shared.clone(),
             client: mcp::client_name(""),
-            spare: open >= PROGRAMS,
-            kind: None,
+            place,
+            second_starts: second_starts.clone(),
+            spare,
+            uses_tools: false,
         };
         let _ = std::thread::Builder::new()
             .name("studio pipe client".into())
             .spawn(move || {
-                let _place = place;
                 let _ = talk.run(stream);
                 lock(&talk.shared.names).remove(&id);
             });
     }
-}
-
-/// What a connection does. Its first request says it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Tools,
-    SecondStart,
 }
 
 /// The talk with one program.
@@ -235,12 +266,18 @@ struct Talk {
     id: u64,
     shared: Shared,
     client: String,
-    /// Whether the connection has one of the places for second starts.
+    place: Place,
+    second_starts: Places,
+    /// Whether the connection got one of the places for second starts when it
+    /// opened.
     spare: bool,
-    kind: Option<Kind>,
+    /// Whether the connection sent a request of a program that uses the tools.
+    uses_tools: bool,
 }
 
 impl Talk {
+    /// Answers the requests of the program until the connection closes. A second
+    /// start of Studio gets one answer.
     fn run(&mut self, stream: Stream) -> io::Result<()> {
         let mut out = stream.try_clone()?;
         let mut reader = Reader::new(stream, self.shared.closing.clone());
@@ -261,48 +298,59 @@ impl Talk {
             if line.trim().is_empty() {
                 continue;
             }
-            let (id, answer) = match serde_json::from_str::<Value>(&line) {
-                Ok(message) => {
-                    // A notification needs no answer.
-                    let Some(id) = message.get("id").cloned() else {
-                        continue;
-                    };
-                    let answer = match self.takes(&message) {
-                        Ok(()) => {
-                            lines.0.get_mut().until = None;
-                            self.request(&message, &mut out)?
-                        }
-                        Err(why) => Err(why),
-                    };
-                    (id, answer)
+            let message = match serde_json::from_str::<Value>(&line) {
+                Ok(message) => message,
+                Err(why) => {
+                    let answer = Err(Fault::not_json(&why));
+                    send(&mut out, &mcp::response(&Value::Null, answer))?;
+                    continue;
                 }
-                Err(why) => (Value::Null, Err(Fault::not_json(&why))),
             };
-            send(&mut out, &mcp::response(&id, answer))?;
+            // A notification needs no answer.
+            let Some(id) = message.get("id") else {
+                continue;
+            };
+            let method = message.get("method").and_then(Value::as_str);
+            let second_start = method == Some(super::OPEN);
+            let answer = match self.takes(second_start) {
+                Ok(()) => self.request(&message, &mut out)?,
+                Err(why) => Err(why),
+            };
+            if method == Some("initialize") && answer.is_ok() {
+                lines.0.get_mut().until = None;
+            }
+            send(&mut out, &mcp::response(id, answer))?;
+            if second_start && !self.uses_tools {
+                return Ok(());
+            }
         }
         Ok(())
     }
 
-    /// Whether this connection takes the request `message`.
-    fn takes(&mut self, message: &Value) -> std::result::Result<(), Fault> {
-        let kind = match message.get("method").and_then(Value::as_str) {
-            Some(super::OPEN) => Kind::SecondStart,
-            _ => Kind::Tools,
-        };
-        if self.spare && kind == Kind::Tools {
-            return Err(Fault::not_here(&format!(
-                "{PROGRAMS} programs use kjk Studio already. Close one of them first."
-            )));
-        }
-        if *self.kind.get_or_insert(kind) == kind {
-            return Ok(());
-        }
-        Err(Fault::not_here(match kind {
-            Kind::SecondStart => {
-                "A program that uses the tools of kjk Studio cannot hand over a mod."
+    /// Whether this connection takes a request of a program that uses the tools,
+    /// or the request of a second start.
+    fn takes(&mut self, second_start: bool) -> std::result::Result<(), Fault> {
+        match (second_start, self.spare, self.uses_tools) {
+            (true, _, true) => Err(Fault::not_here(
+                "A program that uses the tools of kjk Studio cannot hand over a mod.",
+            )),
+            (true, false, false) => {
+                // Without a free place for second starts, the connection stays
+                // where it is until it has its answer.
+                if let Some(place) = self.second_starts.take() {
+                    self.place = place;
+                }
+                Ok(())
             }
-            Kind::Tools => "A second start of kjk Studio cannot use the tools.",
-        }))
+            (true, true, false) => Ok(()),
+            (false, true, _) => Err(Fault::not_here(&format!(
+                "{PROGRAMS} programs are already connected to kjk Studio. Close one of them first."
+            ))),
+            (false, false, _) => {
+                self.uses_tools = true;
+                Ok(())
+            }
+        }
     }
 
     /// Notes the name that the program has in `client`, the `clientInfo` of
@@ -322,17 +370,20 @@ impl Talk {
     ) -> io::Result<std::result::Result<Value, Fault>> {
         let empty = json!({});
         let params = message.get("params").unwrap_or(&empty);
-        if self.kind == Some(Kind::SecondStart) {
-            self.client = SECOND_START.to_string();
-        } else {
+        if self.uses_tools {
             self.met(params.get("clientInfo"));
             self.met(params.pointer(mcp::META_CLIENT_POINTER));
+        } else {
+            self.client = SECOND_START.to_string();
         }
         let text = |name: &str| params.get(name).and_then(Value::as_str);
         let wants = match message.get("method").and_then(Value::as_str) {
             Some("initialize") => {
+                let Some(version) = text("protocolVersion") else {
+                    return Ok(Err(Fault::bad_greeting()));
+                };
                 return Ok(Ok(json!({
-                    "protocolVersion": mcp::version_for(text("protocolVersion")),
+                    "protocolVersion": mcp::version_for(Some(version)),
                     "capabilities": { "tools": {} },
                     "serverInfo": {
                         "name": "kjk-studio",
@@ -387,7 +438,7 @@ impl Talk {
                 Ok(Event::Done(answer)) => return Ok(answer),
                 Ok(Event::Says(message)) => message,
                 Err(RecvTimeoutError::Timeout) => format!(
-                    "kjk Studio works on it ({} seconds so far)",
+                    "kjk Studio is working on it ({} seconds so far)",
                     began.elapsed().as_secs()
                 ),
                 Err(RecvTimeoutError::Disconnected) => return Err(gone()),

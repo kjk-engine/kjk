@@ -483,6 +483,9 @@ pub struct Editor {
     state_id: u64,
     /// `state_id` when the project was last saved or opened.
     saved: u64,
+    /// Whether the last save left a file alone. The project then stays unsaved,
+    /// also when each edit of it is on the disk.
+    incomplete: bool,
 }
 
 impl Editor {
@@ -509,6 +512,7 @@ impl Editor {
             changes: 0,
             state_id: 0,
             saved: 0,
+            incomplete: false,
         }
     }
 
@@ -618,9 +622,9 @@ impl Editor {
         self.last_by() == Some(&*self.actor)
     }
 
-    /// Whether there are changes the folder does not hold yet.
+    /// Whether the mod's folder does not have the whole project yet.
     pub fn unsaved(&self) -> bool {
-        self.state_id != self.saved
+        self.state_id != self.saved || self.incomplete
     }
 
     /// Returns true when the last two undo snapshots share the exact same
@@ -2595,7 +2599,14 @@ impl Editor {
                 Ok(self.selected)
             }
             Edit::MarkQuestOwned(tag) => {
-                if let Some(problem) = crate::journal::tag_problem(&tag) {
+                // The rule is for new tags. A mod that was made in a text
+                // editor can have a quest with another tag, such as one with a
+                // hyphen, and that quest can still be changed.
+                let had = self
+                    .project
+                    .own_quest_tags
+                    .contains(&tag.to_ascii_lowercase());
+                if let Some(problem) = crate::journal::tag_problem(&tag).filter(|_| !had) {
                     return Err(problem);
                 }
                 self.project.mark_quest_owned(&tag);
@@ -2793,11 +2804,32 @@ impl Editor {
     /// edit run (finding 74). Returns why each file that the save left alone
     /// was left alone. The project is saved only when there is none.
     pub fn save(&mut self) -> Result<Vec<String>, String> {
-        let left = self.project.save()?;
+        self.save_with(&BTreeMap::new())
+    }
+
+    /// Saves the project as [`Self::save`] does, and `scripts` with it
+    /// (`Project::save_with`).
+    pub fn save_with(
+        &mut self,
+        scripts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let left = self.project.save_with(scripts)?;
+        self.incomplete = !left.is_empty();
         if left.is_empty() {
             self.saved = self.state_id;
         }
         self.run = None;
+        Ok(left)
+    }
+
+    /// Writes `scripts` alone (`Project::save_scripts`). Only a whole save can
+    /// say that the project is saved again after a file was left alone.
+    pub fn save_scripts(
+        &mut self,
+        scripts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let left = self.project.save_scripts(scripts)?;
+        self.incomplete |= !left.is_empty();
         Ok(left)
     }
 }

@@ -24,7 +24,7 @@ pub enum Effect {
     /// picture counts here too, as `kjk mod preview` does. So an AI takes none
     /// while its access is off or paused.
     View,
-    /// The open project in Studio's memory. Undo takes it back.
+    /// The open project in Studio's memory. The player can undo it.
     Edits,
     /// Files on the disk.
     Writes,
@@ -121,12 +121,12 @@ pub static GROUPS: &[Group] = &[
             edit(
                 "undo",
                 "undid the last change",
-                "Takes back the last undo step, whoever made it.",
+                "Undoes the last undo step, whoever made it.",
             ),
             edit(
                 "redo",
                 "redid the last undone change",
-                "Makes the last undone step again.",
+                "Redoes the last undone step.",
             ),
             writes(
                 "save",
@@ -628,7 +628,7 @@ pub static GROUPS: &[Group] = &[
             writes(
                 "bake",
                 "started a bake",
-                "Saves the project and works out the light of the level. It can take minutes.",
+                "Saves the project and bakes the lightmaps of the level. This can take several minutes.",
             ),
             writes(
                 "bake renew",
@@ -787,8 +787,8 @@ pub static GROUPS: &[Group] = &[
             ),
             edit(
                 "entrance drop <area>",
-                "took back the changes of another level",
-                "Takes back the project's changes of another level.",
+                "removed the changes to another level",
+                "Removes the project's changes to another level.",
             ),
             edit(
                 "entrance add <module> <template> <x:n> <y:n> <z:n> [<tag...>]",
@@ -970,12 +970,12 @@ pub static GROUPS: &[Group] = &[
             edit(
                 "conversation <name> link start <to:i>",
                 "changed a conversation",
-                "Makes the conversation start with a line that is there already.",
+                "Makes the conversation start at an existing line.",
             ),
             edit(
                 "conversation <name> link <side:line|reply> <number:i> <to:i>",
                 "changed a conversation",
-                "Makes a line lead to a reply, or a reply to a line, that is there already.",
+                "Links a line to an existing reply, or a reply to an existing line.",
             ),
             edit(
                 "conversation <name> unlink <link...>",
@@ -1139,7 +1139,7 @@ pub static GROUPS: &[Group] = &[
     ),
     group(
         "Testing",
-        "These commands save the project first. The play commands open the game in a window of its own.",
+        "`play`, `play here`, `walk`, `walk here`, `audit`, `mod version` and `export` save the project first. The commands that start the game open it in its own window.",
         &[
             writes(
                 "play",
@@ -1184,7 +1184,7 @@ pub static GROUPS: &[Group] = &[
             writes(
                 "export [<file...>]",
                 "packed the mod",
-                "Packs the mod into a `.kjkmod` file in Studio's folder `exports`. Only scripts need this command. The game and the mod manager use the mod's folder.",
+                "Packs the mod into a `.kjkmod` file in kjk Studio's folder `exports`. Only automated command-line runs need this command. The game and the mod manager use the mod's folder.",
             ),
             writes(
                 "recover write",
@@ -1201,7 +1201,7 @@ pub static GROUPS: &[Group] = &[
                 Effect::View,
                 "ui file open [<project>]",
                 "opened another project",
-                "Opens another project of My mods, by its name or its folder, or shows the list of the projects.",
+                "Opens another project of My mods, by its name or its folder, or shows the list of projects.",
             ),
             row(
                 Effect::View,
@@ -1224,7 +1224,10 @@ pub static GROUPS: &[Group] = &[
                 "reload",
                 "Reads the files of the project again and draws them.",
             ),
-            player("ui mods", "Opens the launcher on the mods of test play."),
+            player(
+                "ui mods",
+                "Opens the kjk launcher on the mods of test play.",
+            ),
         ],
     ),
     group(
@@ -1353,15 +1356,18 @@ pub static GROUPS: &[Group] = &[
             player("ui link on", "Turns AI access on."),
             player(
                 "recover",
-                "Takes the recovery copy that Studio offers after a crash.",
+                "Restores the recovery copy that kjk Studio offers after a crash.",
             ),
-            player("recover discard", "Throws the recovery copy away."),
+            player("recover discard", "Deletes the recovery copy."),
             player(
                 "keys set <action> <keys...>",
                 "Changes a keyboard shortcut.",
             ),
             player("keys clear <action>", "Removes a keyboard shortcut."),
-            player("keys reset [<action>]", "Sets the keyboard shortcuts back."),
+            player(
+                "keys reset [<action>]",
+                "Resets the keyboard shortcuts to their defaults.",
+            ),
         ],
     ),
     Group {
@@ -1425,7 +1431,7 @@ pub static GROUPS: &[Group] = &[
                 ),
                 view(
                     "debug <what:off|wireframe|bones|dangly|capsules>",
-                    "Shows the wires, the bones, the cloth or the shapes that the cloth touches. `off` stops it.",
+                    "Shows the wireframe, the bones, the cloth or the collision capsules. `off` hides them.",
                 ),
                 view(
                     "debug channel <channel:albedo|normal|roughness|metalness|cavity|coat>",

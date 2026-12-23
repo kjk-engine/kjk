@@ -139,6 +139,13 @@ impl Fault {
         Fault::new(METHOD_NOT_FOUND, format!("kjk has no method {method}."))
     }
 
+    pub(crate) fn bad_greeting() -> Fault {
+        Fault::new(
+            INVALID_PARAMS,
+            "The request initialize needs protocolVersion, the version of MCP that the program speaks.",
+        )
+    }
+
     pub(crate) fn bad_call() -> Fault {
         Fault::new(
             INVALID_PARAMS,
@@ -1014,7 +1021,7 @@ const MODS: Arg = list(
 );
 const TWO_MODS: Arg = list(
     "mods",
-    "The names of the two mods in the profile, as list shows them.",
+    "The names of the two mods in the profile, as list shows them, or their IDs.",
     true,
 );
 const GROUP: Arg = need("group", "The group's name, as list shows it.");
@@ -1148,7 +1155,7 @@ static TOOLS: [Tool; 48] = [
     ),
     read(
         "patch_values",
-        "Lists the fields that two mods of the profile set to different values in their .rec.toml files (the issue M201). Each field in untrusted_metadata.fields has both values in the order of mods, the mod whose value the game uses, and whether the tool patch can choose a value.",
+        "Lists the fields that two mods of the profile set to different values in their .rec.toml files (the issue M201). Each field in untrusted_metadata.fields has both values in the order of mods, the mod whose value the game uses, and whether the tool patch can choose a value. When the profile has a patch for the two mods, taken is the mod whose value the patch uses, and old_value is that value when the mod has another one now.",
         &[TWO_MODS],
         true,
         |server, args, _| {
@@ -1388,7 +1395,7 @@ static TOOLS: [Tool; 48] = [
     ),
     change(
         "patch",
-        "Makes a small mod in My mods with the values that you choose, for two mods that set the same fields to different values. The patch loads after both mods. A later patch of the same two mods keeps the earlier choices. Call patch_values first, and ask the player when the right value is not clear.",
+        "Makes a small mod in My mods with the values that you choose, for two mods that set the same fields to different values. The patch loads after both mods. A later patch of the same two mods keeps the earlier choices. Call patch_values first, show the player both values of each field, and ask which one they want. Never choose for the player.",
         &[
             TWO_MODS,
             list(
@@ -1398,7 +1405,7 @@ static TOOLS: [Tool; 48] = [
             ),
             flag(
                 "again",
-                "Make the patch of the profile again, with the same choices and the values that the two mods have now.",
+                "Make the patch again, with the same choices and the values that the two mods have now. The profile must have a patch for the two mods.",
             ),
         ],
         |args| {

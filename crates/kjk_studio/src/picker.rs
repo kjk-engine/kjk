@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use fmt_odyssey::ResType;
 use kjk_game::scene::FlyControls;
+use mod_manager::issues::game_name;
 use vfs::Game;
 
 use crate::file::Closed;
@@ -414,12 +415,12 @@ fn validate_open(
     if !is_course && !picker.games.iter().any(|(g, _)| *g == game) {
         return Err(format!(
             "{} is not installed on this computer.",
-            game_label(game)
+            game_name(game)
         ));
     }
     if base.is_some() {
         if game == Game::JediAcademy {
-            return Err("Select a KOTOR 1 or KOTOR 2 level as the base for a new map.".to_string());
+            return Err("Select a KOTOR or KOTOR II level as the base for a new map.".to_string());
         }
         if let Some(problem) = studio_core::file_name_problem(module) {
             return Err(problem);
@@ -431,7 +432,7 @@ fn validate_open(
         if has_game_module(picker, game, module) {
             return Err(format!(
                 "{} already has a module named \"{module}\".",
-                game_label(game)
+                game_name(game)
             ));
         }
     }
@@ -445,7 +446,7 @@ fn validate_open(
     {
         return Err(format!(
             "The project \"{project}\" is a mod for {}. Choose another name.",
-            Game::from_key(&found.game).map_or(&*found.game, |game| game_label(game))
+            crate::file::game_title(&found.game)
         ));
     }
     Ok(folder)
@@ -636,14 +637,6 @@ fn project_for(level: &str) -> String {
     level.replace('/', "-")
 }
 
-fn game_label(game: Game) -> &'static str {
-    match game {
-        Game::Kotor1 => "KOTOR 1",
-        Game::Kotor2 => "KOTOR 2",
-        Game::JediAcademy => "Jedi Academy",
-    }
-}
-
 fn window(
     mut contexts: EguiContexts,
     mut picker: ResMut<Picker>,
@@ -731,15 +724,12 @@ fn window(
                         })
                         .and_then(|m| m.name.clone());
                     let what = match (&project.module, level) {
-                        _ if project.nothing => "Nothing to show in Studio".to_string(),
+                        _ if project.nothing => "Nothing to show in kjk Studio".to_string(),
                         (Some(module), Some(level)) => format!("{level}, {module}"),
                         (Some(module), None) => module.clone(),
                         (None, _) => "No level".to_string(),
                     };
-                    let under = format!(
-                        "{}  ·  {what}",
-                        game.map_or(project.game.clone(), |game| game_label(game).to_string()),
-                    );
+                    let under = format!("{}  ·  {what}", crate::file::game_title(&project.game),);
                     if theme::card_row(ui, &project.name, &under).clicked()
                         && let Some(game) = game
                     {
@@ -769,7 +759,7 @@ fn window(
         .show(&mut root, |ui| {
             ui.horizontal(|ui| {
                 for at in 0..picker.games.len() {
-                    let label = game_label(picker.games[at].0);
+                    let label = game_name(picker.games[at].0);
                     if theme::chip(ui, picker.tab == at, label).clicked() {
                         picker.tab = at;
                     }
@@ -784,7 +774,7 @@ fn window(
             });
             ui.add_space(4.0);
             let Some((game, modules)) = picker.games.get(picker.tab) else {
-                ui.label("No supported games found (KOTOR 1, KOTOR 2, or Jedi Academy).");
+                ui.label("No supported games found (KOTOR, KOTOR II or Jedi Academy).");
                 return;
             };
             let game = *game;
@@ -961,11 +951,11 @@ fn new_map_dialog(ctx: &egui::Context, picker: &mut Picker, opening: &mut Option
                 Some((game, module)) => ui.label(format!(
                     "The map starts with no rooms. Its lighting, fog, and audio start as those \
                      of {} {module}.",
-                    game_label(*game)
+                    game_name(*game)
                 )),
                 None => ui.colored_label(
                     theme::WARN,
-                    "Select a KOTOR 1 or KOTOR 2 level first. The map takes its lighting, fog, \
+                    "Select a KOTOR or KOTOR II level first. The map takes its lighting, fog, \
                      and audio from that level.",
                 ),
             };
@@ -987,7 +977,7 @@ fn new_map_dialog(ctx: &egui::Context, picker: &mut Picker, opening: &mut Option
                     base.as_ref()
                         .filter(|(g, _)| has_game_module(picker, *g, name))
                         .map(|(g, _)| {
-                            format!("{} already has a module named \"{name}\".", game_label(*g))
+                            format!("{} already has a module named \"{name}\".", game_name(*g))
                         })
                 })
             };

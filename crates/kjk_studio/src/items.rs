@@ -128,7 +128,7 @@ fn item_of_record(
             for property in state::properties_shown(state, item) {
                 ui.label(property);
             }
-            ui.label(egui::RichText::new(state::by_record("item", &thing.file)).small());
+            ui.label(egui::RichText::new(state::by_record("this item", &thing.file)).small());
         });
 }
 

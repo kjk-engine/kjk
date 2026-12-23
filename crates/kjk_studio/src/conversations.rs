@@ -452,7 +452,7 @@ pub(crate) fn conversation_window(
     // change until Edit a copy copies it.
     let own = state.editor.project.conversations.contains_key(&name);
     let record = (state.setup.record_file(ResType::DLG, &name))
-        .map(|file| state::by_record("conversation", file));
+        .map(|file| state::by_record("this conversation", file));
     // The conversation is read again only after a change of the project.
     let changes = state.editor.changes();
     let dlg = match &ui_state.dialog_read {

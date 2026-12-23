@@ -4,9 +4,11 @@
 //! (`kjk try-script`, which runs one in the module installed headless and
 //! prints its trace) on a thread of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
+
+use studio_core::{Project, mod_files};
 
 /// A script's text as the editor holds it, and as it was last read from or
 /// written to the project's folder.
@@ -63,16 +65,11 @@ pub fn name_problem(name: &str) -> Option<String> {
     None
 }
 
-/// The names of the scripts in the project's folder: each `NAME.nss` and
-/// each `NAME.ncs`, lowercase.
-pub fn project_scripts(folder: &Path) -> std::collections::BTreeSet<String> {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Default::default();
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
+/// The names of the scripts of `project`: each `NAME.nss` and each `NAME.ncs`
+/// in its `override/`, lowercase.
+pub fn project_scripts(project: &Project) -> std::collections::BTreeSet<String> {
+    (mod_files::list(&project.folder, &project.override_dir()).into_iter())
+        .filter_map(|path| {
             let extension = path.extension()?.to_str()?.to_ascii_lowercase();
             (extension == "nss" || extension == "ncs")
                 .then(|| Some(path.file_stem()?.to_str()?.to_ascii_lowercase()))?

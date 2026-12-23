@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bevy_egui::egui;
 use mod_manager::untrusted;
 use serde_json::Value;
-use studio_core::Project;
 use studio_core::places::Place;
+use studio_core::{Project, mod_files};
 
 use crate::state::{EditorState, LeftOut};
 use crate::theme;
@@ -103,7 +103,7 @@ pub(crate) fn follow(state: &mut EditorState) {
             Err(TryRecvError::Disconnected) => Some(vec![Finding::new(
                 FILES,
                 Level::Note,
-                "The check of the mod stopped because of an error in Studio.",
+                "The mod check stopped because of an error in kjk Studio.",
             )]),
         }
     });
@@ -131,7 +131,7 @@ fn look(program: &Path, project: &Project) -> Vec<Finding> {
     }
     if !program.is_file() {
         let title = format!(
-            "The program kjk is not in Studio's folder, so Studio could not check the mod: {}",
+            "The program kjk is not in the folder of kjk Studio, so kjk Studio could not check the mod: {}",
             program.display()
         );
         return vec![Finding::new(FILES, Level::Note, title)];
@@ -233,11 +233,11 @@ fn left_out(left: &LeftOut) -> Finding {
     let without = match (left.files, left.mods) {
         (_, false) => "the scripts, records, textures and models of the project",
         (false, true) => "the mods of test play",
-        (true, true) => "the files of the project and without the mods of test play",
+        (true, true) => "the files of the project and the mods of test play",
     };
     let from = if left.mods { TEST_PLAY } else { "Project" };
     Finding {
-        body: format!("Studio shows the level without {without} until this is corrected."),
+        body: format!("kjk Studio shows the level without {without} until this is fixed."),
         in_profile: left.mods,
         ..Finding::new(from, Level::Error, &left.why)
     }
@@ -300,7 +300,7 @@ pub(crate) fn go_to(state: &mut EditorState, ui: &mut UiState, n: usize) -> Resu
         .and_then(|at| rows.get(at))
         .ok_or_else(|| format!("There is no problem with the number {n}."))?;
     let place = (row.place.clone())
-        .ok_or("Studio does not know where this problem is. Its text says more.")?;
+        .ok_or("kjk Studio does not know where this problem is. Its text says more.")?;
     go(state, ui, place);
     Ok(())
 }
@@ -318,7 +318,9 @@ fn go(state: &mut EditorState, ui: &mut UiState, place: Place) {
             state.pending_commands.push(format!("script edit {name}"));
             ui.viewing = Some(name);
         }
-        Place::File(path, line) => ui.text_file = Some(TextFile::read(path, line)),
+        Place::File(path, line) => {
+            ui.text_file = Some(TextFile::read(&state.editor.project.folder, path, line));
+        }
     }
 }
 
@@ -335,7 +337,7 @@ pub(crate) fn panel(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut
                 ui.strong("Problems");
                 if state.look.runs() {
                     ui.spinner();
-                    ui.weak("kjk checks the mod.");
+                    ui.weak("kjk is checking the mod.");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Close").clicked() {
@@ -424,18 +426,17 @@ pub(crate) struct TextFile {
 }
 
 impl TextFile {
-    fn read(path: PathBuf, line: Option<usize>) -> TextFile {
+    /// The file `path` of the mod in `folder`.
+    fn read(folder: &Path, path: PathBuf, line: Option<usize>) -> TextFile {
         let long = std::fs::metadata(&path).is_ok_and(|file| file.len() > LONGEST);
         let lines = match long {
             true => Err("The file is too long to show here.".to_string()),
-            false => std::fs::read(&path)
-                .map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes);
-                    text.lines()
-                        .map(|line| line.replace('\t', "    "))
-                        .collect()
-                })
-                .map_err(|why| why.to_string()),
+            false => mod_files::read(folder, &path).map(|bytes| {
+                let text = String::from_utf8_lossy(&bytes);
+                text.lines()
+                    .map(|line| line.replace('\t', "    "))
+                    .collect()
+            }),
         };
         TextFile {
             path,
@@ -465,7 +466,7 @@ pub(crate) fn file_window(ctx: &egui::Context, state: &mut EditorState, ui_state
                 {
                     state.say(why);
                 }
-                ui.weak("Change this file in a text editor, and press Check again after it.");
+                ui.weak("Edit this file in a text editor, then click Check again.");
             });
             ui.separator();
             let lines = match &file.lines {
@@ -521,7 +522,7 @@ fn show_in_folder(file: &Path) -> Result<(), String> {
     };
     (mod_manager::studio::on_its_own(&mut show).spawn())
         .map(drop)
-        .map_err(|why| format!("Studio could not open the folder: {why}"))
+        .map_err(|why| format!("kjk Studio could not open the folder: {why}"))
 }
 
 /// The problems in words, for an AI.

@@ -41,6 +41,11 @@ pub(crate) struct Closed {
     pub(crate) folder: PathBuf,
 }
 
+/// The name that the player knows for the game with the key `key`.
+pub(crate) fn game_title(key: &str) -> &str {
+    vfs::Game::from_key(key).map_or(key, |game| mod_manager::issues::game_name(game))
+}
+
 /// The window that says why Studio did not open a mod. It offers the mod's
 /// folder, because the player can change the files there.
 pub(crate) fn closed_dialog(ctx: &egui::Context, closed: &mut Option<Closed>) {
@@ -50,12 +55,12 @@ pub(crate) fn closed_dialog(ctx: &egui::Context, closed: &mut Option<Closed>) {
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::new("mod not open")).show(ctx, |ui| {
         ui.set_width(440.0);
-        ui.heading("This mod is not open in Studio");
+        ui.heading("kjk Studio could not open this mod");
         ui.add_space(4.0);
         ui.label(&mod_folder.why);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if (mod_folder.folder.is_dir()).then(|| ui.button("Open the folder").clicked())
+            if (mod_folder.folder.is_dir()).then(|| ui.button("Open folder").clicked())
                 == Some(true)
             {
                 kjk_game::report::open_folder(&mod_folder.folder);
@@ -180,7 +185,7 @@ fn command_wants(state: &EditorState, file: &mut FileState, leave: Leave) -> Res
     match want(state, file, leave) {
         Wish::Leaves | Wish::Asks => Ok(()),
         Wish::Waits => Err(
-            "kjk Studio still asks whether to save the changes. Answer that question first.".into(),
+            "kjk Studio is still waiting for the answer to its question about unsaved changes. Answer it first.".into(),
         ),
     }
 }
@@ -191,7 +196,9 @@ pub(crate) fn other_level(state: &EditorState, words: &[&str]) -> Result<Leave, 
     match words {
         ["level", module] => to_level(state, module),
         ["new", name] => validate_new_map(state, name),
-        _ => Err("file takes open, level and a level, or new and a name".into()),
+        _ => Err(
+            "Use `ui file open <mod>`, `ui file level <module>` or `ui file new <name>`.".into(),
+        ),
     }
 }
 
@@ -348,11 +355,11 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
                 ui.label("No recent projects");
             }
             for found in others {
-                let level = found.module.as_deref().unwrap_or("");
-                if ui
-                    .button(format!("{}   {} {level}", found.name, found.game))
-                    .clicked()
-                {
+                let mut label = format!("{}   {}", found.name, game_title(&found.game));
+                if let Some(level) = &found.module {
+                    label = format!("{label} {level}");
+                }
+                if ui.button(label).clicked() {
                     want(state, file, Leave::OpenProject(found.folder));
                     ui.close();
                 }
@@ -429,8 +436,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         if ui
             .button("Open folder")
             .on_hover_text(
-                "Show the files of this mod. Other players add the folder, or a zip file of it, \
-                 in the mod manager.",
+                "Open the folder of this mod. Other players can add the folder, or a zip archive \
+                 of it, on the Mods page of the kjk launcher.",
             )
             .clicked()
         {
@@ -440,7 +447,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         ui.separator();
         if ui
             .button("Keyboard shortcuts…")
-            .on_hover_text("View and customize Studio keybindings.")
+            .on_hover_text("View and change the keyboard shortcuts of kjk Studio.")
             .clicked()
         {
             ui_state.keys_window.open = true;
@@ -615,8 +622,10 @@ pub(crate) fn leave(
                     crate::picker::record_recent(&folder);
                     let project = &state.editor.project;
                     let said = format!(
-                        "Opened project \"{}\" ({} {}).",
-                        project.name, project.game, project.module
+                        "Opened project \"{}\" ({}, {}).",
+                        project.name,
+                        game_title(&project.game),
+                        project.module
                     );
                     state.say(said);
                 }

@@ -808,13 +808,15 @@ pub fn exec_check_among(
         } else {
             path
         };
-        if let Err(err) = record::limits::check_files(mod_dir) {
+        if let Err(err) = mod_within_limits(mod_dir) {
             return check_error(path, "mod", format, &err);
         }
         let checked = check_single_mod(path, mod_dir, format, strict, discovery, among);
         in_time(checked, path, "mod", format)
     } else {
-        if let Err(err) = profile_files_checked(path) {
+        let over = profile_over_limits(path);
+        if !over.is_empty() {
+            let err = profile_broken(path, &over).said().expect("a reason");
             return check_error(path, "profile", format, &err);
         }
         let checked = check_profile(path, format, strict, discovery, among.may_build);
@@ -988,27 +990,36 @@ fn patches_of(
     Ok(patches)
 }
 
-/// Checks the files of every mod that is on in the profile `path`
-/// ([`record::limits::check_files`]). A profile that kjk cannot read passes,
-/// because [`check_profile`] says what is wrong with it. So does a mod that is
-/// not there, and a folder that has only files of the game.
-fn profile_files_checked(path: &Path) -> Result<(), String> {
+/// Checks the files of the mod at `root` before anything reads them, and the
+/// links in its `.kjk-studio/` folder ([`record::limits`]).
+fn mod_within_limits(root: &Path) -> Result<(), String> {
+    record::limits::check_files(root)?;
+    record::limits::studio_links_checked(root)
+}
+
+/// The mods that are on in the profile `path` and whose files kjk must not read
+/// ([`mod_within_limits`]), each by its folder or its packed file, with the
+/// reason. A profile that kjk cannot read has none, because [`check_profile`]
+/// says what is wrong with it. A mod that is not there and a folder that has
+/// only files of the game are not in the list either.
+fn profile_over_limits(path: &Path) -> BTreeMap<PathBuf, String> {
     let Ok(profile) = Profile::from_file(path) else {
-        return Ok(());
+        return BTreeMap::new();
     };
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let mods = (profile.layers.iter())
+    (profile.layers.iter())
         .filter(|layer| layer.enabled)
         .filter_map(|layer| Some((layer, resolve_profile_path(base, layer.path.as_deref()?))))
         .filter(|(layer, root)| match layer.kind {
             LayerKind::ModFolder => root.join("mod.toml").is_file(),
             LayerKind::KjkMod => root.is_file(),
             _ => false,
-        });
-    for (layer, root) in mods {
-        record::limits::check_files(&root).map_err(|err| format!("{}: {err}", layer.name))?;
-    }
-    Ok(())
+        })
+        .filter_map(|(_, root)| {
+            let why = mod_within_limits(&root).err()?;
+            Some((root, why))
+        })
+        .collect()
 }
 
 /// The report `checked`, or the answer that the check left files out, when its
@@ -1433,8 +1444,9 @@ fn styles_checked(files: &ModFiles, warnings: &mut Vec<String>) {
 
 /// The files that kjk cannot read of the mods that are on in the profile
 /// `path`. The game stops at the first broken file of a profile, or it leaves a
-/// mod out, so this reads the mods without it.
-fn profile_broken(path: &Path) -> Broken {
+/// mod out, so this reads the mods without it. It does not read the mods in
+/// `over` ([`profile_over_limits`]), and only says what is wrong with them.
+fn profile_broken(path: &Path, over: &BTreeMap<PathBuf, String>) -> Broken {
     let mut broken = Broken::default();
     // The game says what is wrong with the profile itself.
     let Ok(profile) = Profile::from_file(path) else {
@@ -1455,6 +1467,10 @@ fn profile_broken(path: &Path) -> Broken {
         };
         if !there {
             broken.keep::<()>(Err(PausedLayer::missing(&layer.name).message));
+            continue;
+        }
+        if let Some(why) = over.get(&root) {
+            broken.keep::<()>(Err(format!("{}: {why}", layer.name)));
             continue;
         }
         // A folder without a mod.toml has rules too. A TSLPatcher mod has none.
@@ -1500,7 +1516,7 @@ fn check_profile(
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) if loaded.paused.is_empty() => loaded,
         other => {
-            let mut broken = profile_broken(path);
+            let mut broken = profile_broken(path, &BTreeMap::new());
             match other {
                 Ok(loaded) => {
                     for pause in loaded.paused {

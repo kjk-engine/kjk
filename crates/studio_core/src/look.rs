@@ -5,6 +5,7 @@ use std::path::Path;
 use record::shown::Shown;
 use record::{ModManifest, ModSource};
 
+use crate::mod_files;
 use crate::project::{MOD_MANIFEST_FILE, StudioMeta};
 
 /// A mod as Studio's lists name it.
@@ -30,7 +31,7 @@ impl Look {
             record::limits::check_files(folder)?;
         }
         let named = |error: String| format!("{}: {error}", path.display());
-        let text = std::fs::read_to_string(&path).map_err(|error| named(error.to_string()))?;
+        let text = mod_files::read_text(folder, &path)?;
         let manifest = ModManifest::from_toml(&text).map_err(|error| named(error.to_string()))?;
         let meta = StudioMeta::of(folder)?;
         let shown = Shown::of(&ModSource::open(folder)?);
@@ -58,7 +59,7 @@ impl Look {
     pub fn nothing(&self) -> Option<String> {
         (!self.saved && self.shown.is_empty()).then(|| {
             format!(
-                "Studio has nothing to show of the mod \"{}\". Studio shows levels, conversations, \
+                "kjk Studio has nothing to show of the mod \"{}\". It shows levels, conversations, \
                  items and quests. Change the files of this mod in its folder.",
                 self.name
             )

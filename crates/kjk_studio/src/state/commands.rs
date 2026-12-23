@@ -1,6 +1,8 @@
 //! Editor command parsing, CommandBus delegation, and undo/redo entry points.
 
 #[allow(unused_imports)]
+use mod_manager::issues::count;
+
 use super::*;
 use crate::run::Job;
 
@@ -238,9 +240,12 @@ pub(crate) fn add_object(
         let (items, conversations, creatures, scripts) = import.with;
         state.sync_brought_scripts();
         state.say(format!(
-            "Imported \"{template}\" from {} ({items} items, {conversations} conversations, \
-             {creatures} creatures, {scripts} scripts).",
-            import.module
+            "Imported \"{template}\" from {} ({}, {}, {}, {}).",
+            import.module,
+            count(items, "item"),
+            count(conversations, "conversation"),
+            count(creatures, "creature"),
+            count(scripts, "script"),
         ));
     }
     // A door added near a doorway of the layout stands in it.
@@ -307,7 +312,7 @@ pub(super) fn set_typed(
             )
         }
         TypedText::QuestEntry { tag, id, end } => {
-            let mut jrl = journal(state);
+            let mut jrl = journal_to_change(state, &tag)?;
             studio_core::journal::set_entry(&mut jrl, &tag, id, text, end)?;
             set_journal(state, jrl, &tag);
             Ok(())
@@ -1470,10 +1475,12 @@ pub(super) fn command_words(
             if !kept.is_dir() {
                 return Err("the project keeps no bake of this level".into());
             }
-            studio_core::keep::check_link(&project.folder, &kept)?;
-            std::fs::remove_dir_all(&kept)
-                .map_err(|err| format!("removing {}: {err}", kept.display()))?;
-            let _ = std::fs::remove_file(made_from_path(&project.folder, &project.module));
+            let made_from = made_from_path(&project.folder, &project.module);
+            mod_files::check(&project.folder, &made_from, mod_files::To::Change)?;
+            mod_files::remove_dir(&project.folder, &kept)?;
+            if made_from.is_file() {
+                mod_files::remove_file(&project.folder, &made_from)?;
+            }
             forget_bake(state);
             state.setup.bakes.retain(|had| *had != kept);
             if state.bake.as_ref() == Some(&kept) {
@@ -1779,8 +1786,7 @@ pub(super) fn command_words(
             state.say(said.clone());
             state.answer = Some(said);
         }
-        // The project's own quests (`studio_core::journal`): the game's
-        // journal with quests added.
+        // The project's own quests (`studio_core::journal`).
         ["quest", "new", tag, name @ ..] => {
             let mut jrl = journal(state);
             studio_core::journal::add_quest(&mut jrl, tag, &name.join(" "))?;
@@ -1798,12 +1804,12 @@ pub(super) fn command_words(
             set_typed(state, entry, &text.join(" "))?;
         }
         ["quest", "drop", tag] => {
-            let mut jrl = journal(state);
+            let mut jrl = journal_to_change(state, tag)?;
             studio_core::journal::drop_quest(&mut jrl, tag)?;
             set_journal(state, jrl, tag);
         }
         ["quest", "show", tag] => {
-            let (tag, name, entries) = studio_core::journal::quest(&journal(state), tag)
+            let (tag, name, entries) = shown_quest(state, &journal(state), tag)
                 .ok_or(format!("the journal has no quest {tag}"))?;
             state.say(format!("quest {tag}: {name}, {} entries", entries.len()));
             let mut listed = Vec::new();
@@ -1821,7 +1827,7 @@ pub(super) fn command_words(
             let id: u32 = n
                 .parse()
                 .map_err(|_| format!("{n:?} is not an entry's number"))?;
-            let (tag, _, entries) = studio_core::journal::quest(&journal(state), tag)
+            let (tag, _, entries) = shown_quest(state, &journal(state), tag)
                 .ok_or(format!("the journal has no quest {tag}"))?;
             let (_, text, end) = (entries.iter())
                 .find(|(had, _, _)| *had == id)

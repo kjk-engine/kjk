@@ -19,14 +19,17 @@ pub(crate) fn kind_restype(kind: Kind) -> ResType {
 }
 
 /// Returns the project's kept bake directory (`<project>/bakes/<module>`) if it
-/// contains at least one baked lightmap file.
+/// contains at least one baked lightmap file. A bake with a link to a place
+/// outside the mod is not shown, because the game's code reads its files.
 pub(crate) fn kept_bake_dir(folder: &Path, module: &str) -> Option<PathBuf> {
     let dir = studio_core::project::kept_bake_path(folder, module);
-    let lit = std::fs::read_dir(&dir).ok()?.flatten().any(|entry| {
-        let name = entry.file_name();
-        entry.path().is_file() && name.to_str().is_some_and(level_data::is_baked_lightmap)
+    let files = mod_files::list(folder, &dir);
+    let inside = |file: &PathBuf| mod_files::check(folder, file, mod_files::To::Read).is_ok();
+    let lit = files.iter().any(|file| {
+        let name = file.file_name().and_then(|name| name.to_str());
+        file.is_file() && name.is_some_and(level_data::is_baked_lightmap)
     });
-    lit.then_some(dir)
+    (lit && files.iter().all(inside)).then_some(dir)
 }
 
 /// Metadata path storing what a project's kept bake was made from. Kept inside
@@ -1619,10 +1622,13 @@ pub(super) fn bake_facts(state: &EditorState) -> (Option<PathBuf>, bool) {
     let project = &state.editor.project;
     let kept = kept_bake_dir(&project.folder, &project.module);
     let stale = kept.as_ref().is_some_and(|bake| {
-        let marker = std::fs::read_to_string(made_from_path(&project.folder, &project.module))
-            .or_else(|_| std::fs::read_to_string(bake.join(".made-from")))
-            .ok();
-        marker.is_some_and(|from| from.trim() != light_digest(state))
+        let markers = [
+            made_from_path(&project.folder, &project.module),
+            bake.join(".made-from"),
+        ];
+        (markers.iter())
+            .find_map(|marker| mod_files::read_text(&project.folder, marker).ok())
+            .is_some_and(|from| from.trim() != light_digest(state))
     });
     if let Some(seen) = seen.as_deref_mut() {
         *seen = Some((std::time::Instant::now(), changes, kept.clone(), stale));
@@ -1642,9 +1648,7 @@ pub(super) fn forget_bake(state: &EditorState) {
 fn note_made_from(state: &EditorState, from: &str) {
     let project = &state.editor.project;
     let note = made_from_path(&project.folder, &project.module);
-    if studio_core::keep::check_link(&project.folder, &note).is_ok() {
-        let _ = crate::write_atomic(&note, from.as_bytes());
-    }
+    let _ = mod_files::write(&project.folder, &note, from.as_bytes());
 }
 
 /// Copies the bake that is shown into `<project>/bakes/<module>/`, in place

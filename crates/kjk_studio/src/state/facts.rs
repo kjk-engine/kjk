@@ -264,24 +264,22 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
     // The project's own quests, each with its entries.
     let project_quests: Vec<serde_json::Value> = {
         let jrl = journal(state);
-        studio_core::journal::own_quests(&jrl).map_or_else(Vec::new, |own| {
-            studio_core::journal::tags(&own)
-                .iter()
-                .filter_map(|tag| studio_core::journal::quest(&own, tag))
-                .map(|(tag, name, entries)| {
-                    let entries: Vec<serde_json::Value> = (entries.iter())
-                        .map(|(number, text, closes)| {
-                            serde_json::json!({
-                                "number": number,
-                                "text": text,
-                                "closes_the_quest": closes,
-                            })
+        (studio_core::journal::tags(&jrl).iter())
+            .filter(|tag| own_quest(state, tag))
+            .filter_map(|tag| shown_quest(state, &jrl, tag))
+            .map(|(tag, name, entries)| {
+                let entries: Vec<serde_json::Value> = (entries.iter())
+                    .map(|(number, text, closes)| {
+                        serde_json::json!({
+                            "number": number,
+                            "text": text,
+                            "closes_the_quest": closes,
                         })
-                        .collect();
-                    serde_json::json!({"tag": tag, "name": name, "entries": entries})
-                })
-                .collect()
-        })
+                    })
+                    .collect();
+                serde_json::json!({"tag": tag, "name": name, "entries": entries})
+            })
+            .collect()
     };
     serde_json::json!({
             "project": project.name,

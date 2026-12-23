@@ -48,7 +48,8 @@ use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use crate::editor::Target;
 use crate::git::{self, Kind, RESREF_LEN, TAG_LEN};
 use crate::journal;
-use crate::keep::{Known, Quests, Save, Text, check_link, on_disk, subfolder};
+use crate::keep::{Known, Quests, Save, Text, on_disk};
+use crate::mod_files::{self, To, subfolder};
 use crate::template::{self, Template};
 use crate::toml_merge::merged;
 
@@ -311,7 +312,7 @@ impl Project {
             stock: BTreeMap::new(),
             brought: Arc::default(),
             notes: Vec::new(),
-            known: Known::default(),
+            known: Known::of(&folder),
         })
     }
 
@@ -709,11 +710,23 @@ impl Project {
         ))
     }
 
+    /// The file of the script `name` with the ending `extension` in the mod's
+    /// `override/`, as it is now. A name that no script can have is no file
+    /// ([`crate::scripts::file`]).
+    fn script_file(&self, name: &str, extension: &str) -> Option<Vec<u8>> {
+        let file = crate::scripts::file(&self.override_dir(), name, extension)?;
+        mod_files::read(&self.folder, &file).ok()
+    }
+
+    /// The source of the script `name` in the mod's folder, as it is now.
+    pub fn source_now(&self, name: &str) -> Option<Vec<u8>> {
+        self.script_file(name, "nss")
+    }
+
     /// The compiled script `name` of the project, from the mod's folder or
     /// from those that wait for a save.
     pub fn compiled_script(&self, name: &str) -> Option<Vec<u8>> {
-        crate::scripts::file(&self.override_dir(), name, "ncs")
-            .and_then(|file| std::fs::read(file).ok())
+        self.script_file(name, "ncs")
             .or_else(|| self.brought.get(&name.to_ascii_lowercase()).cloned())
     }
 
@@ -979,6 +992,12 @@ impl Project {
     /// 4. `mod.toml` is written last. It declares the capabilities that the
     ///    files on the disk need after the save.
     pub fn save(&self) -> Result<Vec<String>, String> {
+        self.save_with(&BTreeMap::new())
+    }
+
+    /// Saves the project as [`Self::save`] does, and `scripts` with it, each by
+    /// its name and its bytes. `mod.toml` is written once, after the scripts.
+    pub fn save_with(&self, scripts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, String> {
         let problems = self.problems();
         if let Some(first) = problems.first() {
             return Err(first.message.clone());
@@ -1040,6 +1059,7 @@ impl Project {
         }
         save.toml(&studio_dir.join(BAKE_LEVELS_FILE), &self.bake_levels());
         save.toml(&studio_dir.join(STUDIO_PROJECT_FILE), &self.meta());
+        self.plan_scripts(&mut save, scripts)?;
         save.write()?;
         save.keep(&self.folder.join(MOD_MANIFEST_FILE));
         save.remove()?;
@@ -1056,14 +1076,8 @@ impl Project {
     /// the same rules as [`Self::save`]. Returns why each file that this left
     /// alone was left alone. [`Self::script`] then has what was written.
     pub fn save_scripts(&self, scripts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, String> {
-        let folder = self.override_dir();
         let mut save = Save::new(&self.folder, &self.known);
-        for (name, bytes) in scripts {
-            if let Some(problem) = crate::checks::script_problem(name) {
-                return Err(problem);
-            }
-            save.bytes(&folder.join(format!("{name}.nss")), bytes);
-        }
+        self.plan_scripts(&mut save, scripts)?;
         save.write()?;
         // A project that was never saved has no mod.toml yet.
         if self
@@ -1075,6 +1089,21 @@ impl Project {
             save.write()?;
         }
         save.finish()
+    }
+
+    fn plan_scripts(
+        &self,
+        save: &mut Save,
+        scripts: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        let folder = self.override_dir();
+        for (name, bytes) in scripts {
+            if let Some(problem) = crate::checks::script_problem(name) {
+                return Err(problem);
+            }
+            save.bytes(&folder.join(format!("{name}.nss")), bytes);
+        }
+        Ok(())
     }
 
     /// What the script `name` of the project had when Studio last read or wrote
@@ -1134,7 +1163,7 @@ impl Project {
         stock: &dyn Stock,
     ) -> Result<Project, String> {
         let folder = &whole_path(folder)?;
-        let known = Known::default();
+        let known = Known::of(folder);
         let manifest_path = folder.join(MOD_MANIFEST_FILE);
         // The same limits as those of `kjk mod check`, before Studio reads
         // anything.
@@ -1178,7 +1207,7 @@ impl Project {
             Some(home) => home,
             None => found
                 .home
-                .ok_or("The mod has no level that Studio can show.")?,
+                .ok_or("The mod has no level that kjk Studio can show.")?,
         };
         let active_module = target_module
             .or(meta.active_module)
@@ -1334,7 +1363,7 @@ impl Files<'_> {
             match self.stock.module_of(area) {
                 Some(module) => self.look(&mut found, &module),
                 None => found.notes.push(format!(
-                    "Studio does not show override/{area}.git, because it found no level with the area {area}."
+                    "kjk Studio does not show override/{area}.git, because it found no level with the area {area}."
                 )),
             }
         }
@@ -1357,9 +1386,9 @@ impl Files<'_> {
         let before = self.known.contents();
         if let Err(why) = self.add(found, module, None) {
             self.known.skip_after(&before, &why);
-            found
-                .notes
-                .push(format!("Studio does not show the level {module}: {why}"));
+            found.notes.push(format!(
+                "kjk Studio does not show the level {module}: {why}"
+            ));
         }
     }
 
@@ -1435,14 +1464,19 @@ fn cuts_dir(folder: &Path) -> PathBuf {
     subfolder(&subfolder(folder, "ja"), "cuts")
 }
 
+/// `why` with the name of the file `path` before it.
+fn named(path: &Path, why: &str) -> String {
+    format!("{}: {why}", path.display())
+}
+
 /// The files of cuts of the mod in `folder`, in the order of their names. Each
-/// has its text, and the cuts or what is wrong with them.
+/// has its cuts, or what is wrong with it.
 pub fn cut_files(folder: &Path) -> Vec<(PathBuf, Result<CutFile, String>)> {
-    (files_in(&cuts_dir(folder)).into_iter())
+    (files_in(folder, &cuts_dir(folder)).into_iter())
         .filter(|(_, _, ending)| ending == "toml")
         .map(|(path, _, _)| {
-            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string());
-            let cuts = text.and_then(|text| CutFile::parse(&text));
+            let cuts = mod_files::read_text(folder, &path)
+                .and_then(|text| CutFile::parse(&text).map_err(|why| named(&path, &why)));
             (path, cuts)
         })
         .collect()
@@ -1473,10 +1507,9 @@ impl LevelCuts {
     /// The file of the level `level` in the mod in `folder`, and the cuts in it
     /// if the mod has any.
     pub fn open(folder: &Path, level: &str) -> Result<(LevelCuts, Option<CutFile>), String> {
-        let (path, known) = (cut_path(folder, level), Known::default());
-        let named = |why: String| format!("{}: {why}", path.display());
+        let (path, known) = (cut_path(folder, level), Known::of(folder));
         let cuts = match known.read_if_any(&path)? {
-            Some(text) => Some(CutFile::parse(&text).map_err(named)?),
+            Some(text) => Some(CutFile::parse(&text).map_err(|why| named(&path, &why))?),
             None => None,
         };
         known.read_if_any(&folder.join(MOD_MANIFEST_FILE))?;
@@ -1559,13 +1592,12 @@ fn plan_mod_toml(save: &mut Save, about: Option<&About>, computed: &ComputedCapa
     let (folder, known) = (save.folder, save.known);
     let before = known.needs();
     let needs = ComputedCapabilities::of_files(folder);
-    let new_assets = save.wrote_into(&subfolder(folder, "override"));
     let caps = |old: &ComputedCapabilities| {
         let mut caps = match &needs {
             Ok(needs) => needs.or(old, |old, before| old && !before, &before),
             Err(_) => computed.or(old, |old, _| old, &before),
         };
-        caps.assets = old.assets || new_assets;
+        caps.assets = old.assets || known.wrote_assets();
         caps
     };
     let new = |had: &[u8]| changed_mod_toml(had, about, caps);
@@ -1636,21 +1668,34 @@ redistributable = {}
             crate::quoted(engine_api),
             self.redistributable,
         );
-        if !self.authors.is_empty() {
-            out.push_str(&format!(
-                "authors = {}
-",
-                quoted_list(&self.authors)
-            ));
-        }
+        let text = |text: &Option<String>| {
+            let text = text.as_ref().filter(|text| !text.trim().is_empty());
+            text.map(|text| crate::quoted(text))
+        };
+        let authors = (!self.authors.is_empty()).then(|| quoted_list(&self.authors));
+        // The second text shows a maker what to write when the field is missing.
         let described = [
-            ("description", &self.description),
-            ("license", &self.license),
-            ("repository", &self.repository),
+            (
+                "description",
+                text(&self.description),
+                "# What the mod does, in one or two sentences.\n# description = \"\"\n",
+            ),
+            (
+                "authors",
+                authors,
+                "# Your name as other players see it.\n# authors = [\"Your name\"]\n",
+            ),
+            (
+                "license",
+                text(&self.license),
+                "# The short name of the licence that you choose. It says what others may do with\n# the mod. Put the text of the licence into a file with the name LICENSE.\n# license = \"MIT\"\n",
+            ),
+            ("repository", text(&self.repository), ""),
         ];
-        for (key, text) in described {
-            if let Some(text) = text.as_ref().filter(|text| !text.trim().is_empty()) {
-                out.push_str(&format!("{key} = {}\n", crate::quoted(text)));
+        for (key, text, missing) in described {
+            match text {
+                Some(text) => out.push_str(&format!("{key} = {text}\n")),
+                None => out.push_str(missing),
             }
         }
         if !self.requires_mods.is_empty() {
@@ -1938,39 +1983,36 @@ pub fn keep_bake(shown: &Path, folder: &Path, module: &str) -> Result<(PathBuf, 
     if shown == kept {
         return Err("Active bake is already saved in this project.".into());
     }
-    check_link(folder, &kept)?;
+    mod_files::check(folder, &kept, To::Change)?;
     let new = kept_bake_path(&folder.join(STUDIO_DIR), &format!("{module}.new"));
-    let result = copy_bake(shown, &new).and_then(|lightmaps| {
-        remove_dir_if_exists(&kept)?;
-        let into = kept.parent().unwrap_or(folder);
-        std::fs::create_dir_all(into).map_err(|err| format!("{}: {err}", into.display()))?;
-        std::fs::rename(&new, &kept).map_err(|err| format!("{}: {err}", kept.display()))?;
+    let result = copy_bake(shown, folder, &new).and_then(|lightmaps| {
+        mod_files::remove_dir(folder, &kept)?;
+        mod_files::make_dir(folder, kept.parent().unwrap_or(folder))?;
+        mod_files::rename(folder, &new, &kept)?;
         Ok((kept, lightmaps))
     });
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&new);
+        let _ = mod_files::remove_dir(folder, &new);
     }
     result
 }
 
 /// Copies the files of the bake in `from` that the game reads into the new
-/// folder `to`. Returns how many of them are baked lightmaps. A bake with no
-/// lightmap is refused.
-fn copy_bake(from: &Path, to: &Path) -> Result<usize, String> {
-    remove_dir_if_exists(to)?;
-    std::fs::create_dir_all(to).map_err(|err| format!("{}: {err}", to.display()))?;
-    let reading = |err| format!("reading {}: {err}", from.display());
+/// folder `to` of the mod in `folder`. Returns how many of them are baked
+/// lightmaps. A bake with no lightmap is refused, and so is a bake with a link
+/// to a place outside of it.
+fn copy_bake(from: &Path, folder: &Path, to: &Path) -> Result<usize, String> {
+    mod_files::remove_dir(folder, to)?;
+    mod_files::make_dir(folder, to)?;
     let mut lightmaps = 0;
-    for entry in std::fs::read_dir(from).map_err(reading)? {
-        let path = entry.map_err(reading)?.path();
+    for path in mod_files::list(from, from) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
         if !path.is_file() || !level_data::is_bake_file(name) {
             continue;
         }
-        std::fs::copy(&path, to.join(name))
-            .map_err(|err| format!("copying {}: {err}", path.display()))?;
+        mod_files::write(folder, &to.join(name), &mod_files::read(from, &path)?)?;
         lightmaps += usize::from(level_data::is_baked_lightmap(name));
     }
     if lightmaps == 0 {
@@ -1980,59 +2022,14 @@ fn copy_bake(from: &Path, to: &Path) -> Result<usize, String> {
 }
 
 fn has_kept_bakes(folder: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(subfolder(folder, "bakes")) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        if entry.path().is_dir()
-            && let Ok(files) = std::fs::read_dir(entry.path())
-        {
-            for file in files.flatten() {
-                let rel = format!(
-                    "bakes/{}/{}",
-                    entry.file_name().to_string_lossy(),
-                    file.file_name().to_string_lossy()
-                );
-                if matches!(LevelPath::of(&rel), Some(Ok(LevelPath::Bake { .. }))) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Writes `bytes` to `path` via a sibling `.new` temporary file and atomic
-/// rename, creating parent directories if needed. A link is refused, because
-/// the rename would put a file in its place.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-    }
-    let mut temp_name = path
-        .file_name()
-        .map_or_else(std::ffi::OsString::new, |name| name.to_os_string());
-    temp_name.push(".new");
-    let temp = path.with_file_name(temp_name);
-    for link in [path, &temp] {
-        if link.is_symlink() {
-            return Err(format!("{} is a link", link.display()));
-        }
-    }
-    std::fs::write(&temp, bytes).map_err(|err| format!("{}: {err}", temp.display()))?;
-    std::fs::rename(&temp, path).map_err(|err| {
-        let _ = std::fs::remove_file(&temp);
-        format!("{}: {err}", path.display())
-    })
-}
-
-fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
-    match std::fs::remove_dir_all(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("removing {}: {err}", path.display()))
-        }
-        _ => Ok(()),
-    }
+    let bakes = subfolder(folder, "bakes");
+    (mod_files::list(folder, &bakes).into_iter())
+        .flat_map(|bake| mod_files::list(folder, &bake))
+        .any(|file| {
+            let name = file.strip_prefix(&bakes).unwrap_or(&file);
+            let rel = format!("bakes/{}", name.display()).replace('\\', "/");
+            matches!(LevelPath::of(&rel), Some(Ok(LevelPath::Bake { .. })))
+        })
 }
 
 #[derive(Default)]
@@ -2049,14 +2046,14 @@ impl StudioMeta {
     /// for a mod that Studio has not saved yet.
     pub(crate) fn of(folder: &Path) -> Result<Option<StudioMeta>, String> {
         let path = folder.join(STUDIO_DIR).join(STUDIO_PROJECT_FILE);
-        StudioMeta::read_at(&path, &Known::default())
+        StudioMeta::read_at(&path, &Known::of(folder))
     }
 
     fn read_at(path: &Path, known: &Known) -> Result<Option<StudioMeta>, String> {
         (known.read_if_any(path)?)
             .map(|text| StudioMeta::parse(&text))
             .transpose()
-            .map_err(|why| format!("{}: {why}", path.display()))
+            .map_err(|why| named(path, &why))
     }
 
     /// The module of the level that Studio shows first.
@@ -2196,13 +2193,14 @@ impl Text for BakeLevels {
     }
 }
 
-fn find_file_unique_ci(dir: &Path, stem: &str, ext: &str) -> Result<Option<PathBuf>, String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(None);
-    };
+fn find_file_unique_ci(
+    folder: &Path,
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+) -> Result<Option<PathBuf>, String> {
     let mut found: Option<PathBuf> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in mod_files::list(folder, dir) {
         if !path.is_file() {
             continue;
         }
@@ -2233,7 +2231,7 @@ fn read_opt_gff_ci(
     stem: &str,
     ext: &str,
 ) -> Result<Option<Gff>, String> {
-    find_file_unique_ci(dir, stem, ext)?
+    find_file_unique_ci(known.folder(), dir, stem, ext)?
         .map(|path| read_gff(known, &path))
         .transpose()
 }
@@ -2271,7 +2269,7 @@ fn read_opt_level<T: LevelFile>(
     dir: &Path,
     module: &str,
 ) -> Result<Option<T>, String> {
-    let Some(path) = find_file_unique_ci(dir, module, "toml")? else {
+    let Some(path) = find_file_unique_ci(known.folder(), dir, module, "toml")? else {
         return Ok(None);
     };
     let file =
@@ -2287,22 +2285,16 @@ fn read_opt_level<T: LevelFile>(
     Ok(Some(file))
 }
 
-/// The files directly in `dir`, in the order of their names, with the name in
-/// lowercase and split at its last dot.
-fn files_in(dir: &Path) -> Vec<(PathBuf, String, String)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<(PathBuf, String, String)> = (entries.flatten())
-        .filter_map(|entry| {
-            let path = entry.path();
+/// The files directly in `dir`, a folder of the mod in `folder`, in the order of
+/// their names, with the name in lowercase and split at its last dot.
+fn files_in(folder: &Path, dir: &Path) -> Vec<(PathBuf, String, String)> {
+    (mod_files::list(folder, dir).into_iter())
+        .filter_map(|path| {
             let part = |part: Option<&std::ffi::OsStr>| Some(part?.to_str()?.to_ascii_lowercase());
             let (stem, ext) = (part(path.file_stem())?, part(path.extension())?);
             path.is_file().then_some((path, stem, ext))
         })
-        .collect();
-    files.sort();
-    files
+        .collect()
 }
 
 /// Reads the templates in `override/`. The editor knows a template by its name
@@ -2314,7 +2306,7 @@ fn read_templates(
     notes: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Template>, String> {
     let mut out: BTreeMap<String, Template> = BTreeMap::new();
-    let files = files_in(override_dir);
+    let files = files_in(known.folder(), override_dir);
     for &(restype, wanted) in &template::TYPES {
         for (path, stem, _) in files.iter().filter(|(_, _, ext)| ext == wanted) {
             // Studio changes the journal with records only.
@@ -2330,11 +2322,11 @@ fn read_templates(
                 }
                 Some(first) => {
                     let why = format!(
-                        "Studio shows only one kind of template with the name {stem}, which is {stem}.{}",
+                        "kjk Studio shows only one kind of template with the name {stem}, which is {stem}.{}",
                         first.restype
                     );
                     notes.push(format!(
-                        "Studio does not show override/{stem}.{wanted}. {why}."
+                        "kjk Studio does not show override/{stem}.{wanted}. {why}."
                     ));
                     known.skip(path, &why);
                     continue;
@@ -2356,7 +2348,7 @@ fn read_templates(
 
 fn read_conversations(known: &Known, override_dir: &Path) -> Result<BTreeMap<String, Gff>, String> {
     let mut out = BTreeMap::new();
-    for (path, stem, ext) in files_in(override_dir) {
+    for (path, stem, ext) in files_in(known.folder(), override_dir) {
         if ext != "dlg" {
             continue;
         }
@@ -2380,11 +2372,17 @@ fn read_cuts(
 ) -> Result<BTreeMap<String, CutFile>, String> {
     let mut out: BTreeMap<String, CutFile> = BTreeMap::new();
     for (path, cuts) in cut_files(folder) {
-        let cuts = cuts.map_err(|err| format!("{}: {err}", path.display()))?;
+        let cuts = cuts?;
         let stem = cut::file_stem(&cuts.level);
         if out.contains_key(&stem) {
-            let why = format!("Another file of the mod has the cuts of {} too", cuts.level);
-            notes.push(format!("Studio does not show {}. {why}.", path.display()));
+            let why = format!(
+                "Another file in the mod also defines cuts for {}",
+                cuts.level
+            );
+            notes.push(format!(
+                "kjk Studio does not show {}. {why}.",
+                path.display()
+            ));
             known.skip(&path, &why);
             continue;
         }

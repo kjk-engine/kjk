@@ -236,7 +236,7 @@ impl Relay {
             if said.elapsed() >= SAYS_EVERY {
                 said = Instant::now();
                 let seconds = began.elapsed().as_secs();
-                says(format!("kjk Studio starts ({seconds} seconds so far)"));
+                says(format!("kjk Studio is starting ({seconds} seconds so far)"));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -307,7 +307,7 @@ fn program(paths: &Paths) -> Result<PathBuf> {
     found.extend(launcher.and_then(|file| file.get("studio")?.as_str().map(PathBuf::from)));
     (found.into_iter().find(|program| program.is_file())).ok_or_else(|| {
         closed("kjk Studio is closed, and kjk cannot find its program.")
-            .hint("ask the player to install and open kjk Studio with the launcher")
+            .hint("ask the player to install and open kjk Studio with the kjk launcher")
     })
 }
 

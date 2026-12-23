@@ -22,7 +22,7 @@ use fmt_odyssey::ResType;
 use studio_core::editor::{ADDABLE, EDITABLE};
 use studio_core::{
     BoxRole, Change, CollisionBox, Edit, Editor, Fixture, GitEntry as Entry, Kind, Light,
-    LightKind, Prop, Target, agent_link,
+    LightKind, Prop, Target, agent_link, mod_files,
 };
 use vfs::Game;
 use vfs::resolver::{Layer, Location, Rank, Resolver};
@@ -479,10 +479,6 @@ pub struct EditorState {
     pub(crate) from_link: bool,
     /// When this editor's own recovery copy was last written.
     pub(crate) autosave: crate::recover::Autosave,
-    /// Whether the last save did not write the project's own lighting
-    /// rules (`save_own_rules`). The project then counts as not saved
-    /// (`unsaved`), though its other files were written.
-    pub(crate) rules_unsaved: bool,
     /// What the panels ask for in every frame and nothing changes while
     /// the editor is open, each read once: the game's tables by name
     /// (`table`), the area's settings as the install has them
@@ -532,6 +528,9 @@ pub struct EditorState {
     /// while the editor is open, so each is read and parsed once.
     pub(crate) install_templates:
         std::sync::Mutex<BTreeMap<(String, ResType), Option<fmt_odyssey::gff::Gff>>>,
+    /// The quests of the game and of the mods below this one, without the
+    /// project's own (`scripts::game_journal`).
+    game_journal: fmt_odyssey::gff::Gff,
     /// What the game's other levels have that this one does not, looked
     /// for when it is first asked for.
     elsewhere: std::sync::OnceLock<crate::elsewhere::Elsewhere>,
@@ -554,7 +553,7 @@ pub struct EditorState {
     /// How long the editor's work takes, for `live.json` and the big
     /// level benchmark.
     pub(crate) timings: Timings,
-    /// How often the project was saved since the editor opened it.
+    /// How often the whole project was saved since the editor opened it.
     pub(crate) saves: u64,
     /// The kept bake's facts as last found (`bake_facts`): when, for which
     /// count of changes, its folder, and whether it is stale.
@@ -600,6 +599,7 @@ impl EditorState {
         light_view: kjk_game::light_mode::Mode,
     ) -> EditorState {
         let project = setup.project.clone();
+        let game_journal = game_journal(&setup);
         let editor = Editor::new(project);
         let built = editor.changes();
         EditorState {
@@ -663,7 +663,6 @@ impl EditorState {
             recovery: None,
             from_link: false,
             autosave: Default::default(),
-            rules_unsaved: false,
             tables: Default::default(),
             install_are: Default::default(),
             recovery_said: Default::default(),
@@ -681,6 +680,7 @@ impl EditorState {
             refused: None,
             listening: Default::default(),
             install_templates: Default::default(),
+            game_journal,
             elsewhere: Default::default(),
             links: Default::default(),
             names: Default::default(),
@@ -715,6 +715,7 @@ impl EditorState {
         viewer: bool,
     ) -> Result<(EditorState, LoadedScene), String> {
         let mut project = setup.project.clone();
+        let game_journal = game_journal(&setup);
         // Built-in lights and lamps from `data/lights/fittings.toml` are kept
         // strictly read-only in `shipped_lights` (decision D23): adding a mod
         // light saves only that mod light into `areas/<module>.toml`.
@@ -757,7 +758,7 @@ impl EditorState {
         if project.levels.is_empty() && !levels_original.is_empty() {
             project.levels = levels_original.clone();
         }
-        let project_scripts = crate::script_edit::project_scripts(&project.override_dir());
+        let project_scripts = crate::script_edit::project_scripts(&project);
         let recovery = crate::recover::found(&project.id);
         let editor = Editor::new(project);
         let mut state = EditorState {
@@ -821,7 +822,6 @@ impl EditorState {
             recovery,
             from_link: false,
             autosave: Default::default(),
-            rules_unsaved: false,
             tables: Default::default(),
             install_are: Default::default(),
             recovery_said: Default::default(),
@@ -839,6 +839,7 @@ impl EditorState {
             refused: None,
             listening: Default::default(),
             install_templates: Default::default(),
+            game_journal,
             elsewhere: Default::default(),
             links: Default::default(),
             names: Default::default(),
@@ -1003,13 +1004,10 @@ impl EditorState {
 }
 
 impl EditorState {
-    /// Whether anything is not saved: the project's edits, a script
-    /// written in the viewer, or the lighting rules the last save could
-    /// not write (`rules_unsaved`).
+    /// Whether anything is not saved: the project's edits, a file that the
+    /// last save left alone, or a script written in the viewer.
     pub(crate) fn unsaved(&self) -> bool {
-        self.editor.unsaved()
-            || self.drafts.values().any(crate::script_edit::Draft::changed)
-            || self.rules_unsaved
+        self.editor.unsaved() || self.drafts.values().any(crate::script_edit::Draft::changed)
     }
 
     /// The game's table `name` (`NAME.2da`), read the first time it is
@@ -1029,44 +1027,51 @@ impl EditorState {
     }
 
     /// Writes every script changed in the viewer to the project's `override/`
-    /// folder. Returns why each script that it left alone was left alone. It
-    /// also says what the player should know about the save before it.
+    /// folder. Returns why each file that it left alone was left alone.
+    pub(crate) fn write_drafts(&mut self) -> Result<Vec<String>, String> {
+        let scripts = self.scripts_to_write();
+        let left = match scripts.is_empty() {
+            true => Vec::new(),
+            false => self.editor.save_scripts(&scripts)?,
+        };
+        self.scripts_written();
+        Ok(left)
+    }
+
+    /// The scripts that a save writes, each by its name and its bytes. An
+    /// unchanged script is there so that the save can say that its file is
+    /// gone.
+    fn scripts_to_write(&self) -> BTreeMap<String, Vec<u8>> {
+        let project = &self.editor.project;
+        (self.drafts.iter())
+            .filter(|(name, draft)| draft.changed() || project.script(name).is_some())
+            .map(|(name, draft)| (name.clone(), crate::script_edit::bytes_of(&draft.text).0))
+            .collect()
+    }
+
+    /// Notes which scripts the save wrote, and says what the player should know
+    /// about the save.
     ///
     /// The draft's text becomes the text as written, with a `?` for each
     /// character that a script file cannot have.
-    pub(crate) fn write_drafts(&mut self) -> Result<Vec<String>, String> {
+    fn scripts_written(&mut self) {
         let project = &self.editor.project;
-        let mut scripts = BTreeMap::new();
-        let mut replaced = BTreeMap::new();
-        for (name, draft) in &self.drafts {
-            // An unchanged script is there to say that its file is gone.
-            if draft.changed() || project.script(name).is_some() {
-                let (bytes, lost) = crate::script_edit::bytes_of(&draft.text);
-                scripts.insert(name.clone(), bytes);
-                replaced.insert(name.clone(), lost);
-            }
-        }
-        let left = match scripts.is_empty() {
-            true => Vec::new(),
-            false => project.save_scripts(&scripts)?,
-        };
         let mut written = 0;
         let mut lost = Vec::new();
-        for (name, bytes) in scripts {
-            let Some(draft) = self.drafts.get_mut(&name).filter(|draft| draft.changed()) else {
-                continue;
-            };
-            if project.script(&name).as_ref() != Some(&bytes) {
+        for (name, draft) in self.drafts.iter_mut().filter(|(_, draft)| draft.changed()) {
+            let (bytes, replaced) = crate::script_edit::bytes_of(&draft.text);
+            if project.script(name).as_ref() != Some(&bytes) {
                 continue;
             }
             draft.text = crate::script_edit::text_of(bytes);
             draft.saved = draft.text.clone();
-            if replaced[&name] > 0 {
-                lost.push(format!("{} in {name}", replaced[&name]));
+            if replaced > 0 {
+                lost.push(format!("{replaced} in {name}"));
             }
             written += 1;
         }
-        let folder = project.override_dir();
+        // The save also wrote the scripts that came along from other levels.
+        self.project_scripts = crate::script_edit::project_scripts(project);
         for note in project.known.take_notes() {
             self.say(note);
         }
@@ -1076,13 +1081,10 @@ impl EditorState {
                 lost.join(", ")
             ));
         }
-        // The save also wrote the scripts that came along from other levels.
-        self.project_scripts = crate::script_edit::project_scripts(&folder);
         if written > 0 {
             let scripts = if written == 1 { "script" } else { "scripts" };
             self.say(format!("Saved {written} {scripts}."));
         }
-        Ok(left)
     }
 
     /// The script `name` held as a draft: the project's own, read from its

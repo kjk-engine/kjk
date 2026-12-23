@@ -782,7 +782,8 @@ pub(crate) fn ui_command(
         }
         ["problems", on @ ("on" | "off")] => ui.show_problems = *on == "on",
         ["problem", n] => {
-            let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a problem's number"))?;
+            let n =
+                (n.parse::<usize>()).map_err(|_| format!("{n} is not the number of a problem."))?;
             crate::problems::go_to(state, ui, n)?;
         }
         ["view"] => ui.viewing = None,

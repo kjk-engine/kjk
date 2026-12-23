@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bevy_egui::egui;
+use mod_manager::issues::game_name;
 use mod_manager::{Error, Paths, store as mods};
 use studio_core::launch;
 use studio_core::{Project, TestPlayMode};
@@ -109,7 +110,7 @@ fn read_chosen(paths: &Paths, slug: &str) -> Result<Profile, String> {
     let file = paths.profile(slug);
     if slug.contains(['/', '\\']) || !file.is_file() {
         return Err(format!(
-            "The profile {slug} of test play does not exist. Choose another one in the Play menu."
+            "The test-play profile \"{slug}\" does not exist. Choose another profile in the Play menu."
         ));
     }
     launch::read_base_profile(&file)
@@ -238,7 +239,7 @@ pub(crate) fn shown(project: &Project) -> String {
                 _ => "the active profile".to_string(),
             }
         }
-        TestPlayMode::BaseProfile(slug) => format!("the profile {}", name(slug)),
+        TestPlayMode::BaseProfile(slug) => format!("the profile \"{}\"", name(slug)),
         TestPlayMode::CleanInstall => "only the game and this project".to_string(),
         TestPlayMode::WithInstallOverrides => {
             "the game with its override folder and the Workshop".to_string()
@@ -283,7 +284,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
     ui.menu_button("Play", |ui| {
         for (label, command, action) in [
             ("Play", "play", Action::Play),
-            ("Play from here", "play here", Action::PlayHere),
+            ("Play here", "play here", Action::PlayHere),
             ("Walk without fights", "walk", Action::Walk),
         ] {
             let button = egui::Button::new(label).shortcut_text(state.keys.map.say(action));
@@ -305,7 +306,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         ui.separator();
         if ui
             .button("Manage mods")
-            .on_hover_text("Open the kjk Launcher on the mods of this profile.")
+            .on_hover_text("Open the kjk launcher on the mods of this profile.")
             .clicked()
         {
             state.pending_commands.push("ui mods".to_string());
@@ -313,6 +314,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         }
     });
 }
+
+const OF_PROFILE: &str = "Test play uses the mods of this profile.";
 
 /// The choices of the mods of test play. Answers with the word for [`choose`]
 /// when the player picked one.
@@ -347,22 +350,13 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
     );
     for Listed { slug, name } in &profiles.all {
         let on = matches!(mode, TestPlayMode::BaseProfile(chosen) if chosen == slug);
-        choice(
-            name.clone(),
-            on,
-            slug,
-            "Test play uses the mods of this profile.",
-        );
+        choice(name.clone(), on, slug, OF_PROFILE);
     }
     if let TestPlayMode::BaseProfile(slug) = mode
         && profiles.name_of(slug).is_none()
     {
-        let there = manager().is_ok_and(|paths| paths.profile(slug).is_file());
-        let (state, hint) = match there {
-            true => ("damaged", "Studio cannot read this profile."),
-            false => ("deleted", "This profile does not exist now."),
-        };
-        choice(format!("{slug} ({state})"), true, slug, hint);
+        let (label, hint) = unlisted(slug, game);
+        choice(label, true, slug, hint);
     }
     choice(
         "Only the game".to_string(),
@@ -384,6 +378,26 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
     picked
 }
 
+/// The chosen profile `slug`, which is not one of the listed profiles of `game`,
+/// and why.
+fn unlisted(slug: &str, game: Game) -> (String, &'static str) {
+    let paths = manager();
+    let there = (paths.as_ref()).is_ok_and(|paths| paths.profile(slug).is_file());
+    match paths.and_then(|paths| read_chosen(&paths, slug)) {
+        // The list is up to a few seconds old, so the profile can be new.
+        Ok(profile) if profile.game == game => (profile.name, OF_PROFILE),
+        Ok(profile) => (
+            format!("{slug} (for {})", game_name(profile.game)),
+            "This profile is for another game.",
+        ),
+        Err(_) if there => (
+            format!("{slug} (damaged)"),
+            "kjk Studio cannot read this profile.",
+        ),
+        Err(_) => (format!("{slug} (deleted)"), "This profile was deleted."),
+    }
+}
+
 /// The launcher's program: the one that [`LAUNCHER_VAR`] names, or the one that
 /// the launcher wrote into `<kjk>/launcher.json`.
 fn launcher(paths: &Paths) -> Option<PathBuf> {
@@ -402,8 +416,9 @@ fn launcher(paths: &Paths) -> Option<PathBuf> {
 /// one.
 pub(crate) fn manage_mods(project: &Project) -> Result<String, String> {
     let paths = manager()?;
-    let program = launcher(&paths)
-        .ok_or("Studio cannot find the kjk Launcher. Start the launcher once, and try again.")?;
+    let program = launcher(&paths).ok_or(
+        "kjk Studio cannot find the kjk launcher. Start the kjk launcher once, and try again.",
+    )?;
     let slug = match chosen_slug(project, &paths)? {
         Some(slug) => Some(slug),
         None => Game::from_key(&project.game)
@@ -418,5 +433,5 @@ pub(crate) fn manage_mods(project: &Project) -> Result<String, String> {
     mod_manager::studio::on_its_own(&mut start)
         .spawn()
         .map_err(|why| format!("{}: {why}", program.display()))?;
-    Ok("The kjk Launcher opens.".to_string())
+    Ok("Opening the kjk launcher.".to_string())
 }

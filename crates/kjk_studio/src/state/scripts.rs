@@ -277,7 +277,7 @@ pub(super) fn conversation_command(
         ["copy", name] => {
             let name = name.to_ascii_lowercase();
             if let Some(file) = state.setup.record_file(ResType::DLG, &name) {
-                return Err(by_record("conversation", file));
+                return Err(by_record("this conversation", file));
             }
             let bytes = state
                 .setup
@@ -587,8 +587,7 @@ pub(crate) fn script_text(state: &EditorState, name: &str) -> Option<String> {
     if let Some(draft) = state.drafts.get(name) {
         return Some(draft.text.clone());
     }
-    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
-    let bytes = std::fs::read(file).ok()?;
+    let bytes = state.editor.project.source_now(name)?;
     Some(bytes.into_iter().map(char::from).collect())
 }
 
@@ -1533,17 +1532,84 @@ pub(super) fn change_item(
     Ok(())
 }
 
-/// The journal as the project has it: its own, else the game's, else an
-/// empty one.
+/// The quests of the game and of the mods that this mod needs, without the
+/// quests of the project itself. The opened game has the saved quests of the
+/// project too, so they are taken out. A quest of the project can have the tag
+/// of a quest of the game. The game's quest is then put back.
+pub(super) fn game_journal(setup: &EditSetup) -> fmt_odyssey::gff::Gff {
+    use studio_core::journal::{NAME, category_by_tag, drop_quest, empty, upsert_category};
+    let parsed = |bytes: Vec<u8>| fmt_odyssey::gff::Gff::parse(&bytes).ok();
+    let all = setup.resolver.read(NAME, ResType::JRL).and_then(parsed);
+    let mut jrl = all.unwrap_or_else(empty);
+    let own = &setup.project.own_quest_tags;
+    if own.is_empty() {
+        return jrl;
+    }
+    let stock = (setup.resolver.read_base(NAME, ResType::JRL)).and_then(parsed);
+    for tag in own {
+        match stock.as_ref().and_then(|stock| category_by_tag(stock, tag)) {
+            Some(quest) => {
+                upsert_category(&mut jrl, quest.clone());
+            }
+            // An error says that the quest is not there, as it must be.
+            None => {
+                let _ = drop_quest(&mut jrl, tag);
+            }
+        }
+    }
+    jrl
+}
+
+/// The journal as a player sees it with the project: the quests of the game,
+/// and the project's own quests as they are now.
 pub(crate) fn journal(state: &EditorState) -> fmt_odyssey::gff::Gff {
-    state
-        .template_gff(studio_core::journal::NAME, ResType::JRL)
-        .unwrap_or_else(studio_core::journal::empty)
+    let mut jrl = state.game_journal.clone();
+    for quest in state.editor.project.own_quest_categories() {
+        studio_core::journal::upsert_category(&mut jrl, quest);
+    }
+    jrl
+}
+
+/// The quest `tag` of `jrl`, with the lines of the talk table that a quest of
+/// the game names.
+pub(crate) fn shown_quest(
+    state: &EditorState,
+    jrl: &fmt_odyssey::gff::Gff,
+    tag: &str,
+) -> Option<studio_core::journal::Shown> {
+    let talk = |line| crate::choose::talk_text(state, line);
+    studio_core::journal::quest_with(jrl, tag, &talk)
+}
+
+/// Whether the project has the quest `tag` itself.
+pub(crate) fn own_quest(state: &EditorState, tag: &str) -> bool {
+    let own = &state.editor.project.own_quest_tags;
+    own.contains(&tag.to_ascii_lowercase())
+}
+
+/// The journal, for a change of the quest `tag`. A record takes the place of a
+/// whole quest and cannot change one entry of it. A changed quest of the game
+/// would therefore be saved as a copy that hides what other mods change in it,
+/// so only the project's own quests can be changed.
+pub(super) fn journal_to_change(
+    state: &EditorState,
+    tag: &str,
+) -> Result<fmt_odyssey::gff::Gff, String> {
+    let jrl = journal(state);
+    if !own_quest(state, tag) && studio_core::journal::category_by_tag(&jrl, tag).is_some() {
+        return Err(format!(
+            "The quest {tag} belongs to the game or to another mod, so kjk Studio does not \
+             change it. A mod cannot change one part of such a quest. It can only replace the \
+             whole quest, and that would remove the changes that other mods make to it. Make a \
+             new quest instead."
+        ));
+    }
+    Ok(jrl)
 }
 
 /// Says which file of records makes a thing that Studio only shows.
 pub(crate) fn by_record(what: &str, file: &str) -> String {
-    format!("The file {file} of this mod makes the {what}. Change it in that file.")
+    format!("The file {file} defines {what}. Edit that file to change this.")
 }
 
 /// Makes `jrl` the project's journal, in which the quest `tag` was made,

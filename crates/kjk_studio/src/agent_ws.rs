@@ -10,10 +10,10 @@ use crate::ui::UiState;
 
 /// What an AI may do while AI access is on.
 const ALLOWED: [&str; 4] = [
-    "Change the level, the scripts, the conversations, the items and the quests of the open project. Undo takes a change back.",
+    "Change the level, the scripts, the conversations, the items and the quests of the open project. You can undo each change.",
     "Take pictures of the view.",
-    "Save, bake, test, and start the game. When you chose Ask first in the launcher, only you do these.",
-    "Open another mod of My mods or another level, make a new map, and close Studio. When there are unsaved changes, Studio asks you first. When you chose Ask first in the launcher, only you add a level or a map to the project.",
+    "Save, bake, test, and start the game. With Ask first in the kjk launcher, only you can do these.",
+    "Open another mod in My mods or another level, make a new map, and close kjk Studio. When there are unsaved changes, kjk Studio asks you first. With Ask first in the kjk launcher, only you can add a level or a map to the project.",
 ];
 
 /// The files that an AI uses.
@@ -25,8 +25,8 @@ pub(crate) fn access_box(ui: &mut egui::Ui, on: bool) -> Option<bool> {
     let mut wanted = on;
     ui.checkbox(&mut wanted, "AI access")
         .on_hover_text(
-            "While this is on, an AI app such as Claude Code can use this Studio. It is off each \
-             time Studio starts.",
+            "While this is on, an AI app such as Claude Code can use kjk Studio. It is off each \
+             time kjk Studio starts.",
         )
         .changed()
         .then_some(wanted)
@@ -35,18 +35,14 @@ pub(crate) fn access_box(ui: &mut egui::Ui, on: bool) -> Option<bool> {
 /// What the player's choice in the launcher means for AIs.
 fn mode_text(access: Access) -> &'static str {
     match (access.paused, access.mode) {
-        (true, _) => {
-            "AI is paused in the launcher. An AI can read about the project, and it can do nothing else."
-        }
-        (_, Mode::Off) => {
-            "AI access is off in the launcher. An AI can read about the project, and it can do nothing else."
-        }
+        (true, _) => "AI is paused in the kjk launcher. An AI can only read the project.",
+        (_, Mode::Off) => "AI access is off in the kjk launcher. An AI can only read the project.",
         (_, Mode::Ask) => {
-            "You chose Ask first in the launcher. An AI can change the open project, and only you \
-             can save it."
+            "You chose Ask first in the kjk launcher. An AI can change the open project, and only \
+             you can save, bake, test, start the game, or add a level or a map."
         }
         (_, Mode::Allow) => {
-            "You chose Allow in the launcher. An AI can change and save the open project."
+            "You chose Allow in the kjk launcher. An AI can change and save the open project."
         }
     }
 }
@@ -93,7 +89,7 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
             Err(why) => ui.colored_label(theme::ERROR, why),
         };
     } else {
-        ui.label("AI apps cannot use this Studio.");
+        ui.label("AI apps cannot use kjk Studio while AI access is off.");
     }
     if let Some(why) = &ai.no_pipe {
         ui.colored_label(theme::WARN, why);
@@ -109,12 +105,12 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
     ui.add_space(8.0);
     theme::section(ui, "Without an AI app");
     ui.label("You can also paste a description of your selection into any chat with an AI.");
-    if ui.button("Copy the selection as text").clicked() {
+    if ui.button("Copy context").clicked() {
         ui_state.copy_asked = true;
     }
     if let Some(folder) = crate::agent::link_folder() {
         ui.add_space(8.0);
-        ui.label("A program without MCP writes its commands into a file of this folder, such as inbox-1.txt:");
+        ui.label("A program without MCP writes its commands into a file in this folder, such as inbox-1.txt:");
         ui.label(
             egui::RichText::new(folder.display().to_string())
                 .monospace()

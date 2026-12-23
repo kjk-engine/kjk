@@ -74,10 +74,7 @@ pub fn read(
     project: &Project,
     name: &str,
 ) -> ScriptView {
-    // A name that is no script's names no file of the folder
-    // (`studio_core::scripts::file`).
-    let written = studio_core::scripts::file(&project.override_dir(), name, "nss")
-        .and_then(|file| std::fs::read(file).ok());
+    let written = project.source_now(name);
     let layer_of = |restype| {
         resolver
             .find(name, restype)

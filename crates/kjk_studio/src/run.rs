@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use mod_manager::access::{Access, Mode, person_only};
+use mod_manager::issues::count;
 use mod_manager::projects::Project;
+use mod_manager::untrusted::{self, metadata};
 use mod_manager::{Error, ErrorCode, Paths, own, studio};
 use serde_json::Value;
 use studio_core::table::{self, Effect, Known};
@@ -94,9 +96,9 @@ impl Job {
     /// What Studio does, for the progress messages.
     pub(crate) fn doing(self) -> &'static str {
         match self {
-            Job::Bake => "kjk Studio works out the light",
-            Job::Audit => "kjk Studio looks for holes in the walls",
-            Job::Script => "kjk Studio tests the script",
+            Job::Bake => "kjk Studio is baking the lightmaps",
+            Job::Audit => "kjk Studio is running the audit for gaps in the walls",
+            Job::Script => "kjk Studio is testing the script",
         }
     }
 }
@@ -271,9 +273,9 @@ pub(crate) fn own_mod(name: &str) -> Result<PathBuf, Error> {
         Some(project) => Ok(project.folder),
         None => Err(Error::new(
             ErrorCode::ModNotFound,
-            "An AI can open only the mods in My mods, and this folder is none of them.",
+            "An AI can open only mods in My mods, and this folder is not in My mods.",
         )
-        .hint("call mod_list, which lists the mods in My mods")),
+        .hint("call my_mods, which lists the mods in My mods")),
     }
 }
 
@@ -499,9 +501,9 @@ fn reloads(desk: &mut Desk) -> Option<Wait> {
 fn leaves(desk: &mut Desk, leave: Leave) -> Result<Answer, No> {
     let quits = leave == Leave::Quit || (leave == Leave::Picker && desk.headless);
     let says = match leave {
-        _ if quits => "kjk Studio closes",
-        Leave::Picker => "kjk Studio shows the list of the projects",
-        _ => "kjk Studio opens it",
+        _ if quits => "kjk Studio is closing",
+        Leave::Picker => "kjk Studio is opening the list of projects",
+        _ => "kjk Studio is opening it",
     };
     if crate::file::want(desk.state, &mut desk.ui.file, leave) != Wish::Leaves {
         return Err(asks_player().into());
@@ -514,7 +516,7 @@ fn leaves(desk: &mut Desk, leave: Leave) -> Result<Answer, No> {
 }
 
 fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
-    let listed = |count: usize, file: &str| format!("{count} things listed in {file}");
+    let listed = |found: usize, file: &str| format!("{} listed in {file}", count(found, "item"));
     match words {
         ["camera", numbers @ ..] if numbers.len() == 5 => {
             let at: Vec<f32> = (numbers.iter())
@@ -576,11 +578,12 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
         ["floormap", rest @ ..] => {
             let cell = rest.first().map_or(Ok(2.0), |cell| state::number(cell))?;
             let map = state::floor_map(desk.state, cell)?;
-            let count = |name: &str| map[name].as_array().map_or(0, Vec::len);
+            let all =
+                |name: &str, what: &str| count(map[name].as_array().map_or(0, Vec::len), what);
             let says = format!(
-                "{} places of the floor and {} rooms listed in floor.json",
-                count("places"),
-                count("rooms")
+                "{} and {} listed in floor.json",
+                all("places", "floor point"),
+                all("rooms", "room")
             );
             written(desk, "floor.json", map, says)
         }
@@ -671,12 +674,12 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
     }
 }
 
-/// Writes `json` as the file `name` of the link folder, and answers `says`.
+/// Writes `json` as the file `name` of the link folder, and answers `says`. The
+/// file has the names and the texts of the mod in the same place as the answer
+/// of `studio_query`.
 fn written(desk: &Desk, name: &str, json: Value, says: impl Into<String>) -> Result<Answer, No> {
-    let text = serde_json::to_string_pretty(&json).map_err(|error| error.to_string())?;
-    let path = desk.folder.join(name);
-    crate::write_atomic(&path, text.as_bytes())
-        .map_err(|why| format!("{}: {why}", path.display()))?;
+    let file = serde_json::json!({ untrusted::KEY: metadata([("answer", json.clone())]) });
+    crate::agent::write_for_ai(&desk.folder, name, file)?;
     Ok(Answer {
         says: says.into(),
         json: Some(json),

@@ -260,9 +260,7 @@ impl CommandBus {
             }
             Command::Save => {
                 let left = editor.save()?;
-                if !left.is_empty() {
-                    return Err(format!("Studio saved the other files. {}", left.join(" ")));
-                }
+                crate::keep::all_saved(&left)?;
                 "saved project".to_string()
             }
             Command::BeginBatch => {

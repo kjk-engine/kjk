@@ -13,7 +13,8 @@ use record::{ModManifest, validate_mod_id};
 use vfs::Game;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
-use crate::project::{Project, TestPlayMode, write_atomic};
+use crate::mod_files::{self, write_atomic};
+use crate::project::{Project, TestPlayMode};
 
 /// Dedicated save folder for test plays of project `mod_id`:
 /// `<kjk>/studio/test-saves/<mod-id>/` (plan section 5.7).
@@ -92,7 +93,7 @@ pub fn build_test_profile(
     let mut profile = match &project.test_play {
         TestPlayMode::ActiveProfile | TestPlayMode::BaseProfile(_) => {
             let base = base_profile
-                .ok_or("The profile of test play is missing. Choose one in Studio's Play menu.")?;
+                .ok_or("The test-play profile is missing. Choose one in kjk Studio's Play menu.")?;
             if base.game != game {
                 return Err(format!(
                     "Base profile {:?} targets {}, not {}.",
@@ -155,7 +156,7 @@ pub fn build_test_profile(
             .or_else(|| required_mod_paths.get(req_id))
             .ok_or_else(|| {
                 format!(
-                    "The project needs the mod {req_id}, and kjk has no copy of it for this game. Add the mod in the kjk Launcher."
+                    "The project needs the mod {req_id}, and kjk has no copy of it for this game. Add the mod in the kjk launcher."
                 )
             })?;
         added.push(mod_layer(&lower, path));
@@ -226,7 +227,7 @@ pub fn find_required_mods(
 /// The `mod.toml` of the mod in `path`, which is a folder or a packed mod.
 fn manifest_of(path: &Path) -> Option<ModManifest> {
     if path.is_dir() {
-        std::fs::read_to_string(path.join("mod.toml"))
+        mod_files::read_text(path, &path.join("mod.toml"))
             .ok()
             .and_then(|text| ModManifest::from_toml(&text).ok())
     } else if path

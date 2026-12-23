@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use fmt_odyssey::ResType;
 use kjk_game::scene::{FlyCamera, game_to_bevy};
 use mod_manager::studio;
+use mod_manager::untrusted::{self, metadata};
 use serde_json::{Value, json};
 use studio_core::Target;
 use studio_core::agent_link::{self, SET_ASIDE, inboxes, set_aside};
@@ -44,7 +45,7 @@ name such as `inbox-20261223-1.txt`, one command on each line. The first line
 can be `id` and a text, and every answer then repeats that text. kjk Studio
 runs the lines and writes the answers to `live.json`.
 
-`docs/modding-sdk/studio/AGENT.md` in the kjk folder lists every command.
+`kjk mod guide studio-commands` shows the list of all commands.
 ";
 
 /// The file of the link folder that shows what Studio works on.
@@ -174,10 +175,33 @@ pub(crate) fn link_folder() -> Option<PathBuf> {
     ))
 }
 
-/// Writes `value` as the file `name` of the link folder.
-fn write_live(folder: &Path, value: &Value) -> Result<(), String> {
+/// The fields of `live.json` with more than names, in which no text of a mod can
+/// be. The camera and the selection have numbers and kjk's own words, and
+/// `mcp_socket` is a place in kjk's own folder.
+const KEPT: &[&str] = &[
+    "camera",
+    "guide",
+    "last_change_by",
+    "mcp_socket",
+    "selected",
+    "selection",
+];
+
+/// Writes `answer` as the file `name` of the link folder. An AI reads these
+/// files, so each of them goes through the same function as an answer through
+/// the pipe ([`untrusted::for_ai`]).
+pub(crate) fn write_for_ai(folder: &Path, name: &str, answer: Value) -> Result<(), String> {
+    write(folder, name, &for_ai(answer))
+}
+
+fn for_ai(answer: Value) -> Value {
+    untrusted::for_ai(answer, None, KEPT)
+}
+
+fn write(folder: &Path, name: &str, value: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
-    crate::write_atomic(&folder.join(LIVE), text.as_bytes()).map_err(|error| error.to_string())
+    let path = folder.join(name);
+    crate::write_atomic(&path, text.as_bytes()).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// The answers of `log`, as `live.json` has them.
@@ -186,10 +210,13 @@ fn answers(log: &Log) -> Vec<Value> {
         .map(|entry| {
             json!({
                 "n": entry.n,
-                "who": entry.who,
-                "id": entry.id,
-                "command": entry.line,
-                "answer": entry.answer,
+                "ok": entry.ok,
+                untrusted::KEY: metadata([
+                    ("who", json!(entry.who)),
+                    ("id", json!(entry.id)),
+                    ("command", json!(entry.line)),
+                    ("answer", json!(entry.answer)),
+                ]),
             })
         })
         .collect()
@@ -204,7 +231,7 @@ pub(crate) fn write_off(folder: &Path, place: Option<&Path>, log: &Log) {
         "answered": log.count(),
         "answers": answers(log),
     });
-    if let Err(why) = write_live(folder, &live) {
+    if let Err(why) = write_for_ai(folder, LIVE, live) {
         warn!(target: "studio", "live.json of the link folder is not written: {why}");
     }
 }
@@ -754,11 +781,9 @@ impl Link {
             "redraw_ms": state.timings.redraw_ms.round(),
             "save_ms": state.timings.save_ms.round(),
         });
-        let live = serde_json::json!({
+        let mut live = json!({
             "ai_access": true,
             "mcp_socket": place,
-            "project": project.name,
-            "folder": project.folder,
             "game": project.game,
             "module": project.module,
             "area": project.area,
@@ -771,20 +796,11 @@ impl Link {
                 .iter()
                 .map(|target| format!("{target:?}"))
                 .collect::<Vec<_>>(),
-            "select_command": selected.and_then(|target| select_command(state, target)),
-            "details": selected.map(|target| state::describe(state, target)),
             "camera": camera(&desk.stage.cameras),
             "last_change_by": state.editor.last_by(),
-            "messages": state.messages,
-            "script_errors": state.script_errors,
-            "last_try": last_try(state),
             "trying": state.script_try.as_ref().map(|run| run.script.clone()),
             "recovery_found": state.recovery.is_some(),
             "lights_own": state::lights_own(state),
-            "kinds_own": state::kinds_own(state)
-                .iter()
-                .map(|kind| format!("{} on {}s", kind.texture, kind.on.word()))
-                .collect::<Vec<_>>(),
             "levels_own": state::levels_own(state),
             "markers_hidden": state
                 .hidden
@@ -792,28 +808,48 @@ impl Link {
                 .map(|kind| state::kind_name(*kind))
                 .collect::<Vec<_>>(),
             "auditing": state.audit_job.is_some(),
-            "audit": state.audit,
-            "baking": state.bake_job.as_ref().map(|job| serde_json::json!({
-                "label": job.label,
-                "status": job.status,
-            })),
-            "bake_shown": state.bake.as_ref().map(|bake| bake.display().to_string()),
-            "bake_kept": state::bake_kept(state).map(|bake| bake.display().to_string()),
+            "baking": state.bake_job.is_some(),
             "bake_stale": state::bake_stale(state),
             "timings": timings,
             "light_view": format!("{:?}", state.light_view),
             "reload_generation": state.reload_generation,
             "last_reload_ms": (state.last_reload_ms * 100.0).round() / 100.0,
             "last_reload_tier": state.last_reload_tier,
-            "reload_error": state.reload_error,
-            "character": character_json,
-            "pictures": pictures,
             "answered": log.count(),
             "answers": answers(log),
-            "guide": "README.md in this folder (docs/modding-sdk/studio/AGENT.md)",
+            "guide": "Run kjk mod guide studio-commands to see the list of all commands.",
         });
+        let kinds_own: Vec<String> = (state::kinds_own(state).iter())
+            .map(|kind| format!("{} on {}s", kind.texture, kind.on.word()))
+            .collect();
+        let bake_job = (state.bake_job.as_ref())
+            .map(|job| json!({ "label": job.label, "status": job.status }));
+        live[untrusted::KEY] = metadata([
+            ("project", json!(project.name)),
+            ("folder", json!(project.folder)),
+            (
+                "select_command",
+                json!(selected.and_then(|target| select_command(state, target))),
+            ),
+            (
+                "details",
+                json!(selected.map(|target| state::describe(state, target))),
+            ),
+            ("messages", json!(state.messages)),
+            ("script_errors", json!(state.script_errors)),
+            ("last_try", json!(last_try(state))),
+            ("kinds_own", json!(kinds_own)),
+            ("audit", json!(state.audit)),
+            ("bake_job", json!(bake_job)),
+            ("bake_shown", json!(state.bake)),
+            ("bake_kept", json!(state::bake_kept(state))),
+            ("reload_error", json!(state.reload_error)),
+            ("character", json!(character_json)),
+            ("pictures", json!(pictures)),
+        ]);
+        let live = for_ai(live);
         let text = live.to_string();
-        if text != self.written && write_live(&self.folder, &live).is_ok() {
+        if text != self.written && write(&self.folder, LIVE, &live).is_ok() {
             self.written = text;
         }
     }
