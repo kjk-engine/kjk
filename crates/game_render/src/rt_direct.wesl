@@ -205,13 +205,6 @@ fn eval_fitted_entry(base_word: u32, pos: vec3<f32>, surf_n: vec3<f32>, len_word
     return LightEval(col * (falloff * ndotl * cone * scale), toward, dist);
 }
 
-/// How much farther from the surface a sun's ray starts where the sun grazes
-/// it (metres). A dune's normals are smooth and its triangles are flat, so a
-/// triangle that leans a little away from a low sun would shade itself.
-fn grazing_bias(ndotl: f32) -> f32 {
-    return 0.6 * (1.0 - smoothstep(0.05, 0.35, ndotl));
-}
-
 fn trace_vis_jittered(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -543,7 +536,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s1_dir = di_params.header.sun1_dir_on.xyz;
         let ndotl = max(dot(surf_n, s1_dir), 0.0);
         if ndotl > 1e-3 {
-            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05 + grazing_bias(ndotl);
+            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
             let sun_tmin = max(0.04, lin_depth * 0.0015);
             let s1_u1 = pcg_next(&rng);
@@ -561,7 +554,7 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s2_dir = di_params.sun2_dir_on.xyz;
         let ndotl = max(dot(surf_n, s2_dir), 0.0);
         if ndotl > 1e-3 {
-            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05 + grazing_bias(ndotl);
+            let sun_bias = 0.04 + lin_depth * 0.003 + (1.0 - ndotl) * 0.05;
             let sun_origin = world_pos + surf_n * sun_bias;
             let sun_tmin = max(0.04, lin_depth * 0.0015);
             let s2_u1 = pcg_next(&rng);
