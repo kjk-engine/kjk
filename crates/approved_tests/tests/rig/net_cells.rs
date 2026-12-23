@@ -305,6 +305,19 @@ fn a_cell_that_is_late_gets_a_loading_screen() {
     }
 }
 
+/// The cell that is shown stays on the screen while the client waits for a new
+/// keyframe of it, however long that takes.
+#[test]
+fn the_shown_cell_needs_no_loading_screen() {
+    let begun = Instant::now();
+    let mut game = Game::playing(true, 3);
+    game.need(A, true);
+    for now in [begun, begun + 2 * PATIENCE] {
+        assert!(game.frame().1.is_none());
+        assert_eq!(game.screen(now), Screen::Same);
+    }
+}
+
 /// Only so many scenes have entities at a time. The scene for which a character
 /// waits comes first. One without room waits in memory, and the client still
 /// hears that it can enter the cell.

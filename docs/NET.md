@@ -96,7 +96,9 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   each player. It removes a player only when messages wait and the player
   has confirmed nothing for 4 s (`CONTROL_STALL_US`). While messages wait
   for a player, new sounds and explosions are not sent to it. At most 320
-  actions of one player wait for a tick (`MAX_WAITING_ACTIONS`).
+  actions of one player wait for a tick (`MAX_WAITING_ACTIONS`). One
+  `Resume` of that player always has room, because during a break the others
+  wait until it comes.
 - Keyframes a player asks for: the host sends at most one every 2 s
   (`KEYFRAME_EVERY_US`). From the request until that keyframe, a
   confirmation of an older snapshot does not make it a baseline again. A
@@ -605,7 +607,8 @@ field `cell` says which cell it shows.
   portal in the tick of the crossing, on the thread that corrects. A correction
   restores the players, everything that touches the own character, and the 6
   nearest others within 12 m. The rest of the cell does not move in the predicted
-  world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules.
+  world. `kjk net pilot SPACE INTERIOR` measures it with recordings of two modules,
+  once for corrections in one cell and once for those that go through a portal.
 - Not predicted: a portal of the new cell that the host has not named yet, a
   character that a power throws or that is on a link, and the rule that takes a
   fighter at a portal into the cell of its enemy.
