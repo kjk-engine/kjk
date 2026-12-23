@@ -25,7 +25,7 @@ The player picks one of three AI access modes in the launcher's Activity panel.
 
 - **Allow**, the default. Your changes apply at once, and the launcher shows each one with an Undo button.
 - **Ask first.** Each change of a profile that you send waits as a plan for the player's approval. `new`, `preview`, `try` and `pack` write only new files, so they work at once. When you make a new mod, its folder is there at once, and only its place in the profile waits. The folder stays in My mods when the player rejects that plan. `build` fails with `PERSON_ONLY`, because it runs code on the player's computer.
-- **Off.** You may only read. Every change fails with `ACCESS_DISABLED`. You may still use `find`, `check`, `preview` and `try`, because they change nothing of the player's.
+- **Off.** You may only read. Every change fails with `ACCESS_DISABLED`. You may still use `guide`, `find`, `check`, `preview` and `try`, because they change nothing of the player's.
 
 The player can also turn on **Pause AI**. Every change then fails with `AI_PAUSED` until the player turns it off.
 
@@ -85,7 +85,8 @@ Each terminal command is `kjk mod <command> ... --json`. Each MCP tool has the s
 | `history`, `undo`, `redo`, `restore <rev>` | Lists, takes back or applies changes again. Each history line and change message lists the touched profiles in `profiles` and the touched mods in `mods`. |
 | `access [pause]` | Shows the access mode, or pauses AI changes. |
 | `report` | Writes a Markdown report of the profile for a chat. |
-| `find <kind> [<text>] --game k1\|tsl [--module <module>]` | Looks up the names of things in the player's game. The section "Making a mod" below describes this command and the next seven. |
+| `guide [<topic>] [<section>]` | Prints a guide for makers of mods. The section "Making a mod" below describes this command and the next eight. |
+| `find <kind> [<text>] --game k1\|tsl [--module <module>]` | Looks up the names of things in the player's game. |
 | `new <id> --template <template> --game k1\|tsl [--name <name>] [--no-add]` | Makes a new mod in My mods and turns it on in the active profile. |
 | `my-mods` | Lists the mods in My mods with their folders (MCP: `my_mods`). |
 | `check <mod>` | Looks for mistakes in a mod. |
@@ -132,10 +133,10 @@ The commands that make files accept fewer places.
 
 ## Making a mod
 
-You can make a new mod for the player with the tools `find`, `new`, `check`, `preview`, `try`, `build` and `pack`. The mod is a folder with text files, `.png` pictures and models. You change those files with your own file tools. kjk converts them when the game starts, so there is no build step. Only a mod with Rust code needs `build`.
+You can make a new mod for the player with the tools `guide`, `find`, `new`, `check`, `preview`, `try`, `build` and `pack`. The mod is a folder with text files, `.png` pictures and models. You change those files with your own file tools. kjk converts them when the game starts, so there is no build step. Only a mod with Rust code needs `build`.
 
 1. **Make the folder.** Call `new` with an ID, the template that is closest to the player's wish, the game, and the name that players see. The new mod works at once. It is on in the player's active profile, at the end of the load order. The answer has the folder in `path`. In the mode Ask first, kjk makes the folder at once, and only the change of the profile waits for the player.
-2. **Read the mod.** Read `README.md` in that folder first. It explains every file and says what to change. Then read the `.toml` files. Their comments list the values that you can use.
+2. **Read the mod.** Read `README.md` in that folder first. It explains every file and says what to change. Then read the `.toml` files. Their comments list the values that you can use. A command in these files, such as `kjk mod guide records 5`, prints a part of a guide. The section "Guides" below lists them.
 3. **Look up the names.** A file of the mod names things of the game, such as an item, an area or a sound. Look up each name with `find` before you write it. The section "Names from the game" below shows how.
 4. **Change the files.** Write only inside the mod's folder.
 5. **Run `check`.** `status` must be `ok`. Read every line of `warnings` too, because a warning names something that does not work in the game. A line names the file, and the line in it when the file is a text file.
@@ -165,6 +166,26 @@ Call `my_mods` to find a mod from an earlier session. To change a mod of another
 | Something that no file can describe | `code` | `build`, then `try`. It needs Rust. |
 
 One mod can do several of these things. Start with the template of the biggest part. For another part, make a second mod with that template and `no_add`, and write files of the same kind in the first mod. Add the lines that the second mod has under `[capabilities]` in its `mod.toml`, and use the higher `engine_api` of the two. Then delete the folder of the second mod. You may delete it, because you made it.
+
+### Guides
+
+`guide` prints the documents about every kind of file in a mod. You need no website and no source code. Over MCP, `kjk mod guide records 5` is the tool `guide` with `{ "topic": "records", "section": "5" }`.
+
+| Topic | What it explains |
+|---|---|
+| `skill` | This text. |
+| `making-a-mod` | The commands with all of their options, and the templates. |
+| `models` | Models, lightsabers with their blades, and pictures. |
+| `records` | `mod.toml` and every file of a mod without code: changes to tables and files, Force powers, lightsaber styles, texts, scripts and areas. |
+| `rules` | Every number of the rules, with its name in a file, its value and what it does. |
+| `menus` | The colours, the fonts and the layouts of the menus. |
+| `menu-parts` | The sliders, bars and other parts that such a layout can place. |
+| `features` | Settings and keys of a mod, combat modes, saves, co-op, and what does not work in kjk. |
+| `code` | Mods with Rust code. |
+| `hooks` | The functions that such code can have, and their data. |
+| `studio` | kjk Studio, areas, new maps and baked light. |
+
+A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "running speed" }`, or for the name of a part, such as `movement.ground`.
 
 ### Names from the game
 

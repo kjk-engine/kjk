@@ -24,7 +24,9 @@ use crate::mod_manager_m2::{Mcp, serve_with, set_access};
 use crate::mod_manager_m5_models::{mod_toml, png};
 use crate::mod_manager_m5_templates::who;
 
-const MAKING: [&str; 7] = ["find", "new", "check", "preview", "try", "build", "pack"];
+const MAKING: [&str; 8] = [
+    "guide", "find", "new", "check", "preview", "try", "build", "pack",
+];
 
 /// A program that writes down what it is asked. Its `check` takes a while,
 /// and its `build` fails with a panic.
@@ -60,6 +62,7 @@ impl Maker for Told {
 
 fn arguments(tool: &str) -> Value {
     match tool {
+        "guide" => json!({ "topic": "skill", "section": "making a mod" }),
         "find" => json!({ "kind": "items", "text": "blaster", "game": "k1" }),
         "new" => json!({ "id": "ours", "template": "saber", "game": "k1" }),
         "try" => json!({ "mod": "ours", "picks": [2, 1], "give": ["one", "two=2"] }),
@@ -82,7 +85,7 @@ fn the_tools_answer_with_pictures_and_progress() {
         let found = tools.clone().find(|tool| tool["name"] == name);
         found.unwrap_or_else(|| panic!("no tool {name}")).clone()
     };
-    let reading = [true, false, true, true, true, false, false];
+    let reading = [true, true, false, true, true, true, false, false];
     for (name, reads) in MAKING.iter().zip(reading) {
         assert_eq!(tool(name)["annotations"]["readOnlyHint"], reads, "{name}");
     }
@@ -174,6 +177,7 @@ fn an_ai_that_may_only_read_makes_nothing() {
         set_access(&kjk, "allow");
         set_access(&kjk, word);
         for (tool, allowed) in [
+            ("guide", true),
             ("find", true),
             ("new", false),
             ("check", true),

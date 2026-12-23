@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 
 use crate::cli_mod::OutputFormat;
 use crate::mod_find::{self, FindAnswer, FindWish};
+use crate::mod_guide;
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
 use crate::mod_reports;
@@ -555,6 +556,17 @@ fn who(actor: Option<String>) -> Who {
         actor,
         session: None,
     }
+}
+
+/// `kjk mod guide`.
+pub(crate) fn guide(topic: Option<&str>, section: Option<&str>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        ..Flags::default()
+    };
+    finish(&flags, mod_guide::guide(topic, section), |guide| {
+        guide.text.clone()
+    })
 }
 
 /// `kjk mod find`.

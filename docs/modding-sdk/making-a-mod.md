@@ -46,6 +46,38 @@ The profile uses the folder in My mods itself. kjk makes no copy of it, so the g
 
 The game's names of files have at most 16 characters. The names in a new mod start with a short form of the mod's ID, so that two mods do not use the same name by accident. A new item with a model gets a model number that neither the game nor another mod in the profile or in My mods uses. [Models and Pictures](models-and-pictures.md) describes these numbers.
 
+## Guides and names
+
+```sh
+kjk mod guide
+kjk mod guide records 5
+kjk mod guide rules "running speed"
+```
+
+`kjk mod guide` prints this page and the other documents about mods. The program has them in itself, so a maker of a mod needs neither a website nor the source code of kjk. Without a topic, the command lists the guides. A long guide answers with a list of its sections. The second command prints section 5 of the guide `records`. Words of the heading work too. The guide `rules` comes from the rulebook that the game plays by. It takes the name of a part, such as `movement.ground`, or words that a rule must have.
+
+```sh
+kjk mod find items "blaster pistol" --game k1
+kjk mod find modules "upper city" --game k1
+kjk mod find places zelka --game k1 --module tar_m02ac
+```
+
+`kjk mod find` looks up the names of things in the player's own game, with the mods that are on in the active profile. The first command lists the items with the words "blaster" and "pistol". Case does not matter. The second one lists the areas whose name has the words. The third one lists free positions on the ground near the character with the tag `Zelka`, for a new character.
+
+| Kind | What the answer has |
+| --- | --- |
+| `items` | The template, the name, the row of `baseitems.2da`, the model, the icon and the price. |
+| `base-items` | The rows of `baseitems.2da`. |
+| `looks` | The rows of `appearance.2da`. `kjk mod preview <mod> look:47,look:193` draws the looks of rows 47 and 193. |
+| `powers`, `feats` | The rows of `spells.2da` and `feat.2da`. |
+| `sounds`, `music`, `textures`, `models` | The names of the files. |
+| `modules` | The code of each module, the name of its area and the name of the area's file. |
+| `scripts` | The functions and constants of the game's scripts, with the game's own comments. |
+| `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` | What stands in one area, with the tag, the template and the position. `--module` names the area. |
+| `places` | Free positions near a thing in one area, or near its entry. |
+
+An answer has at most 50 entries and says how many more there are. An entry that comes from a mod says so. Something that a script of the game brings into an area later is not in the answer.
+
 ## Checking the mod
 
 ```sh
@@ -167,6 +199,8 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 
 | Tool | Its arguments | What the answer has |
 | --- | --- | --- |
+| `guide` | `topic`, `section` | The guide in `text`. A long guide has its `sections` instead. |
+| `find` | `kind`, `text`, `game`, `module` | The `entries`, how many were `found`, and how many `more` there are. |
 | `new` | `id`, `template`, `game`, `name`, `profile`, `no_add` | The folder in `path`, the files, and the change of the profile in `added`. |
 | `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
 | `check` | `mod` | `status`, the counts of each kind of file, and the errors and warnings. |
@@ -186,6 +220,6 @@ An AI has these limits:
 - It reads mods only in My mods, in the library and in the Downloads folder.
 - It writes only to My mods and the Downloads folder. `pack` writes only files that end in `.kjkmod`, and it replaces only the older package with the same mod ID and version.
 - `build` works only for a mod in My mods, because it runs the Rust code of the mod.
-- When the player turned AI access off or paused it, `new`, `build` and `pack` are refused. `check`, `preview` and `try` still work, because they change nothing of the player's.
+- When the player turned AI access off or paused it, `new`, `build` and `pack` are refused. `guide`, `find`, `check`, `preview` and `try` still work, because they change nothing of the player's.
 
 In a terminal, the same limits apply to `new`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.

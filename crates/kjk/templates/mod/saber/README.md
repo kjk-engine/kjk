@@ -27,7 +27,7 @@ The game finds the model and the icon by the number {{NUMBER}}, which is `ModelV
 - **Double-bladed.** Set `BaseItem = 9` in `records/item.rec.toml`. Rename the model to `w_dblsbr_{{NUMBER3}}.kjkmdl.toml` and the icon to `iw_dblsbr_{{NUMBER3}}.png`. Add a second blade with `start = [0.0, 0.0, -0.145]` and `direction = [0.0, 0.0, -1.0]`.
 - **Short.** Set `BaseItem = 10`. Rename the model to `w_shortsbr_{{NUMBER3}}.kjkmdl.toml` and the icon to `iw_shortsbr_{{NUMBER3}}.png`. Set the length of the main blade to 0.85.
 
-The main blade of a normal lightsaber is 1 metre long. The guide `docs/modding-sdk/models-and-pictures.md` describes blades, models and pictures.
+The main blade of a normal lightsaber is 1 metre long. `kjk mod guide models` describes blades, models and pictures.
 
 ## See the result
 

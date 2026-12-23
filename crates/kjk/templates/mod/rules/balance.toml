@@ -1,6 +1,7 @@
 # Each number of kjk's rules has a name, such as movement.ground.base_speed. A
-# mod changes a number by naming it here. docs/RULEBOOK.md in kjk's source
-# lists every number, what it does and which values it can have.
+# mod changes a number by naming it here. `kjk mod guide rules` prints the
+# numbers with their names, their normal values and what they do. `kjk mod check`
+# names the lowest and the highest value when a number is outside them.
 
 [movement.ground]
 # How fast characters run. 250.0 is the normal speed.

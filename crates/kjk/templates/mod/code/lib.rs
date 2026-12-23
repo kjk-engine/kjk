@@ -3,8 +3,8 @@
 //!
 //! The code runs inside kjk's sandbox. It cannot read files, use the network or
 //! see the clock. It uses no crate, so that the folder has everything that it
-//! needs. `docs/modding-sdk/tier3-spec.md` in kjk's source describes every hook
-//! and the crate `mod_abi`, which has the same types with more helpers.
+//! needs. `kjk mod guide hooks` describes every hook with its data, and the
+//! crate `mod_abi`, which has the same types with more helpers.
 #![no_std]
 
 /// The damage of a lightsaber in percent. 100 changes nothing.

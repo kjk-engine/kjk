@@ -1,6 +1,6 @@
 # How kjk casts the power. The shape "lightning" is the shape of Force Shock
 # (level 1), Force Lightning (level 2) and Force Storm (level 3).
-# docs/modding-sdk/tier1-spec.md lists every shape.
+# `kjk mod guide records 5` lists every shape.
 [[power]]
 row = "{{LABEL}}"
 shape = "lightning"

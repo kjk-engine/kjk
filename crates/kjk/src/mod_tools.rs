@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::cli_mod::OutputFormat;
 use crate::cli_mod_pkg::{self, PackCompression};
 use crate::mod_find::{self, FindKind, FindWish};
+use crate::mod_guide;
 use crate::mod_making::{self, NewWish, Who};
 use crate::mod_pictures;
 use crate::mod_preview::{self, PreviewWish};
@@ -24,6 +25,12 @@ use crate::mod_try::{self, TryWish, Window};
 
 /// The program's side of the tools.
 pub struct Tools;
+
+#[derive(Deserialize)]
+struct GuideArgs {
+    topic: Option<String>,
+    section: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct FindArgs {
@@ -96,6 +103,11 @@ impl Maker for Tools {
             session: Some(call.session.to_string()),
         };
         let answer = match call.making {
+            Making::Guide => {
+                let args: GuideArgs = read(call)?;
+                let guide = mod_guide::guide(args.topic.as_deref(), args.section.as_deref())?;
+                untrusted::json(&guide)
+            }
             Making::Find => {
                 let args: FindArgs = read(call)?;
                 let wish = FindWish {

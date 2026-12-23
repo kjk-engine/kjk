@@ -36,6 +36,19 @@ pub enum OutputFormat {
 
 #[derive(clap::Subcommand)]
 pub enum ModCommand {
+    /// Prints the guides for makers of mods: how to make a mod, models and
+    /// pictures, records, the rules, the menus, code, and the skill for an AI.
+    Guide {
+        /// The guide. Without it, kjk lists the guides.
+        topic: Option<String>,
+        /// The number of a section, or words of its heading. In the guide
+        /// rules it is the name of a part, such as movement.ground, or words
+        /// that a rule must have, such as "running speed".
+        section: Option<String>,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Looks up the names of things in your game, for somebody who makes a mod:
     /// items, looks of characters, Force powers, sounds, models, areas, what
     /// stands in an area, and the functions of scripts.
@@ -375,6 +388,11 @@ pub enum ModCommand {
 pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     let (code, is_json, output) = match cmd {
         ModCommand::Manage(cmd) => return cli_manager::run(cmd, profile),
+        ModCommand::Guide {
+            topic,
+            section,
+            json,
+        } => return cli_manager::guide(topic.as_deref(), section.as_deref(), json),
         ModCommand::Find {
             kind,
             text,

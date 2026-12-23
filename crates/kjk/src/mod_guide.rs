@@ -1,0 +1,408 @@
+//! `kjk mod guide` prints the documents about making mods. The program has
+//! them in itself, because a player has kjk and not its source code. The
+//! numbers of the rules come from the rulebook that the game plays by.
+
+use std::fmt::Write as _;
+
+use mod_manager::{Error, Result};
+use rules::{Entry, Kind};
+use serde::Serialize;
+
+/// The longest document that a guide prints whole, in bytes. A longer one
+/// needs a section.
+const WHOLE: usize = 16 * 1024;
+
+/// The most rules that one search prints.
+const MOST_RULES: usize = 25;
+
+/// Where the text of a guide comes from.
+enum Source {
+    /// A document, and the name of its file.
+    Document(&'static str, &'static str),
+    /// The rulebook.
+    Rules,
+}
+
+struct Topic {
+    name: &'static str,
+    about: &'static str,
+    source: Source,
+}
+
+/// A topic with the document `$file`, a path in kjk's source code.
+macro_rules! document {
+    ($name:literal, $about:literal, $file:literal) => {
+        Topic {
+            name: $name,
+            about: $about,
+            source: Source::Document(include_str!(concat!("../../../", $file)), $file),
+        }
+    };
+}
+
+static TOPICS: [Topic; 11] = [
+    document!(
+        "skill",
+        "The rules and the way of working for an AI that changes or makes mods",
+        "skills/kjk-mods/SKILL.md"
+    ),
+    document!(
+        "making-a-mod",
+        "How to make a mod, check it, draw it, try it and pack it, and what each template makes",
+        "docs/modding-sdk/making-a-mod.md"
+    ),
+    document!(
+        "models",
+        "Models, lightsabers with their blades, and pictures",
+        "docs/modding-sdk/models-and-pictures.md"
+    ),
+    document!(
+        "records",
+        "Every file of a mod without code, such as mod.toml, changes to tables and files, Force powers, lightsaber styles, texts, scripts and areas",
+        "docs/modding-sdk/tier1-spec.md"
+    ),
+    Topic {
+        name: "rules",
+        about: "Every number of the rules that a mod can change, such as the running speed",
+        source: Source::Rules,
+    },
+    document!(
+        "menus",
+        "The colours, the fonts and the layouts of the menus",
+        "docs/UI-LAYOUTS.md"
+    ),
+    document!(
+        "menu-parts",
+        "The sliders, bars and other parts that a layout of a menu can place",
+        "docs/UI-COMPONENTS.md"
+    ),
+    document!(
+        "features",
+        "Settings of a mod, its keys, its combat mode, its data in saves, co-op, and the mods that work with kjk",
+        "docs/MODS.md"
+    ),
+    document!(
+        "code",
+        "WebAssembly that changes how the game works",
+        "docs/modding-sdk/tier3-spec.md"
+    ),
+    document!(
+        "hooks",
+        "The functions of WebAssembly that kjk can call, and their data",
+        "docs/WASM.md"
+    ),
+    document!(
+        "studio",
+        "kjk Studio, areas, new maps and baked light",
+        "docs/modding-sdk/studio/GUIDE.md"
+    ),
+];
+
+/// The names of the topics.
+pub fn topics() -> impl Iterator<Item = &'static str> {
+    TOPICS.iter().map(|topic| topic.name)
+}
+
+/// A part of a guide that somebody can ask for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Section {
+    /// What to ask for. It is a number, or the name of a part of the rules.
+    pub section: String,
+    pub title: String,
+}
+
+/// The answer of `kjk mod guide`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GuideAnswer {
+    /// The topic, unless the answer lists the topics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<&'static str>,
+    /// The text as Markdown.
+    pub text: String,
+    /// The sections of the guide, when the answer has only a part of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<Section>,
+}
+
+/// The guide about `topic`, or the list of the topics. `section` picks a part
+/// of it by the number or the words of its heading. For the rules, it picks a
+/// part of the rulebook, or the rules that have all of its words.
+pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> {
+    let Some(named) = topic else {
+        let list = TOPICS.iter().map(|topic| {
+            let Topic { name, about, .. } = topic;
+            format!("- `kjk mod guide {name}`: {about}.\n")
+        });
+        return Ok(GuideAnswer {
+            topic: None,
+            text: format!(
+                "The guides for makers of mods:\n\n{}",
+                list.collect::<String>()
+            ),
+            sections: Vec::new(),
+        });
+    };
+    let named = named.trim().to_ascii_lowercase();
+    let topic = TOPICS.iter().find(|topic| topic.name == named);
+    let topic = topic.ok_or_else(|| {
+        let names: Vec<&str> = topics().collect();
+        Error::bad(format!("kjk has no guide with the name {named}."))
+            .hint(format!("the guides are {}", names.join(", ")))
+    })?;
+    let section = section.map(str::trim).filter(|section| !section.is_empty());
+    let (text, sections) = match topic.source {
+        Source::Document(text, _) => document(topic.name, without_header(text), section)?,
+        Source::Rules => rulebook(section)?,
+    };
+    Ok(GuideAnswer {
+        topic: Some(topic.name),
+        text,
+        sections,
+    })
+}
+
+/// How to read one section of the guide `topic`.
+fn how(topic: &str, example: &str) -> String {
+    format!(
+        "This guide is long, so kjk prints one section at a time. `kjk mod guide {topic} {example}` prints the section {example}."
+    )
+}
+
+fn no_section(topic: &str, section: &str) -> Error {
+    Error::bad(format!("The guide {topic} has no section {section}."))
+        .hint(format!("kjk mod guide {topic} lists the sections"))
+}
+
+/// The document `text`, or the part of it that `section` names.
+fn document(
+    topic: &str,
+    text: &'static str,
+    section: Option<&str>,
+) -> Result<(String, Vec<Section>)> {
+    let parts = parts(text);
+    let sections = || -> Vec<Section> {
+        let numbered = parts.iter().enumerate().skip(1);
+        numbered
+            .map(|(number, (title, _))| Section {
+                section: number.to_string(),
+                title: title.to_string(),
+            })
+            .collect()
+    };
+    if let Some(section) = section {
+        let wanted = section.to_lowercase();
+        let found = match wanted.parse::<usize>() {
+            Ok(number) => parts.get(number).filter(|_| number > 0),
+            Err(_) => {
+                (parts.iter().skip(1)).find(|(title, _)| title.to_lowercase().contains(&wanted))
+            }
+        };
+        let (_, text) = found.ok_or_else(|| no_section(topic, section))?;
+        return Ok((for_players(text), Vec::new()));
+    }
+    if text.len() <= WHOLE {
+        return Ok((for_players(text), Vec::new()));
+    }
+    let sections = sections();
+    let mut short = for_players(parts[0].1);
+    let _ = write!(short, "\n\n{}\n\n", how(topic, "2"));
+    for Section { section, title } in &sections {
+        let _ = writeln!(short, "- {section}. {title}");
+    }
+    Ok((short, sections))
+}
+
+/// `text` without the lines between `---` at the start of a skill, which are
+/// for AI programs.
+fn without_header(text: &str) -> &str {
+    let header = text.strip_prefix("---\n");
+    let body = header.and_then(|text| text.split_once("\n---\n"));
+    body.map_or(text, |(_, body)| body.trim_start())
+}
+
+/// The part of `text` before its first heading of the second level, and then
+/// each such heading, without a number of its own, with the text below it.
+fn parts(text: &str) -> Vec<(&str, &str)> {
+    let mut starts = vec![("", 0)];
+    let (mut at, mut in_code) = (0, false);
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("```") {
+            in_code = !in_code;
+        }
+        if let Some(title) = line.strip_prefix("## ").filter(|_| !in_code) {
+            let title = title.trim();
+            let bare = title.trim_start_matches(|c: char| c.is_ascii_digit());
+            starts.push((bare.strip_prefix(". ").unwrap_or(title), at));
+        }
+        at += line.len();
+    }
+    let ends = starts.iter().skip(1).map(|(_, start)| *start);
+    let ends: Vec<usize> = ends.chain([text.len()]).collect();
+    let part = |((title, start), end): (&(_, usize), usize)| (*title, &text[*start..end]);
+    starts.iter().zip(ends).map(part).collect()
+}
+
+/// `text` for somebody who has kjk and not its source code. A link to another
+/// guide becomes the command that prints it. Any other link keeps its words.
+fn for_players(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(middle) = rest.find("](") {
+        let target = &rest[middle + 2..];
+        let (Some(open), Some(end)) = (rest[..middle].rfind('['), target.find(')')) else {
+            out.push_str(&rest[..middle + 2]);
+            rest = target;
+            continue;
+        };
+        let (words, target) = (&rest[open + 1..middle], &target[..end]);
+        out.push_str(&rest[..open]);
+        out.push_str(words);
+        if target.starts_with("http") {
+            let _ = write!(out, " ({target})");
+        } else if let Some(topic) = topic_of(target) {
+            let _ = write!(out, " (`kjk mod guide {topic}`)");
+        }
+        rest = &rest[middle + 2 + end + 1..];
+    }
+    out.push_str(rest);
+    for topic in &TOPICS {
+        if let Source::Document(_, file) = topic.source {
+            let command = format!("kjk mod guide {}", topic.name);
+            out = out.replace(file, &command).replace(name_of(file), &command);
+        }
+    }
+    let out = out.replace("docs/RULEBOOK.md", "kjk mod guide rules");
+    in_the_source(out.trim_end())
+}
+
+/// The folders of kjk's source code that the documents name.
+const FOLDERS: [&str; 5] = ["`docs/", "`crates/", "`samples/", "`skills/", "`data/"];
+
+/// `text` with a note after each path of kjk's source code, which a player
+/// does not have.
+fn in_the_source(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = FOLDERS.iter().filter_map(|folder| rest.find(folder)).min() {
+        let Some(end) = rest[at + 1..].find('`') else {
+            break;
+        };
+        let end = at + 1 + end + 1;
+        out.push_str(&rest[..end]);
+        if !rest[end..].starts_with(" in kjk's source code") {
+            out.push_str(" in kjk's source code");
+        }
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+/// The name of the file at the path `file`.
+fn name_of(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
+
+/// The topic whose document the link `target` names.
+fn topic_of(target: &str) -> Option<&'static str> {
+    let file = name_of(target.split('#').next()?);
+    let has = |topic: &&Topic| match topic.source {
+        Source::Document(_, own) => name_of(own) == file,
+        Source::Rules => file == "RULEBOOK.md",
+    };
+    TOPICS.iter().find(has).map(|topic| topic.name)
+}
+
+/// The parts of the rulebook, or the rules that `section` names.
+fn rulebook(section: Option<&str>) -> Result<(String, Vec<Section>)> {
+    let Some(wanted) = section else {
+        // Some parts of the rulebook only explain something.
+        let has_rules = |entry: &&Entry| rules::under(entry.path).any(Entry::is_rule);
+        let parts = rules::BOOK
+            .iter()
+            .filter(|entry| entry.depth <= 1 && !entry.is_rule())
+            .filter(has_rules);
+        let sections: Vec<Section> = parts
+            .map(|entry| Section {
+                section: entry.path.into(),
+                title: entry.title.into(),
+            })
+            .collect();
+        let mut text = String::from(
+            "Each number of kjk's rules has a name, such as `movement.ground.base_speed`. A mod changes a number in a file of its folder `rules/`:\n\n```toml\n[movement.ground]\nbase_speed = 300\n```\n\n`kjk mod check` says when a name is unknown, and it names the lowest and the highest value when a number is outside them.\n\n",
+        );
+        text.push_str("`kjk mod guide rules \"running speed\"` prints the rules that have these words. The name of a part prints every rule in it, such as `kjk mod guide rules movement.ground`. These are the parts:\n\n");
+        for Section { section, title } in &sections {
+            let _ = writeln!(text, "- `{section}`: {title}");
+        }
+        return Ok((text, sections));
+    };
+    let whole = wanted.to_lowercase();
+    let rules = || rules::BOOK.iter().filter(|entry| entry.is_rule());
+    let below = |entry: &&Entry| {
+        let rest = entry.path.strip_prefix(whole.as_str());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut found: Vec<&Entry> = rules().filter(below).collect();
+    let by_words = found.is_empty();
+    if by_words {
+        let words: Vec<&str> = whole.split_whitespace().collect();
+        let fits = |text: &str| words.iter().all(|word| text.contains(word));
+        let how_well = |entry: &Entry| {
+            let name = format!("{} {}", entry.title, entry.path).to_lowercase();
+            let all = format!("{name} {} {}", entry.summary, entry.detail).to_lowercase();
+            [fits(&name), fits(&all)].iter().position(|fits| *fits)
+        };
+        let mut ranked: Vec<(usize, &Entry)> = rules()
+            .filter_map(|entry| Some((how_well(entry)?, entry)))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        found = ranked.into_iter().map(|(_, entry)| entry).collect();
+    }
+    if found.is_empty() {
+        return Err(
+            Error::bad(format!("The rules have nothing with the text {wanted}.")).hint(
+                "kjk mod guide rules lists the parts of the rules, and fewer words find more",
+            ),
+        );
+    }
+    let (mut text, all) = (String::new(), found.len());
+    if by_words {
+        found.truncate(MOST_RULES);
+    }
+    for entry in &found {
+        rule(&mut text, entry);
+    }
+    if found.len() < all {
+        let _ = writeln!(
+            text,
+            "{} more rules have these words. Use more words to see fewer of them.",
+            all - found.len()
+        );
+    }
+    Ok((text.trim_end().to_string(), Vec::new()))
+}
+
+/// One rule, with its name in a file of a mod.
+fn rule(out: &mut String, entry: &Entry) {
+    let _ = writeln!(
+        out,
+        "**{}** is {}. In a mod: `{} = {}`\n",
+        entry.title,
+        entry.value(),
+        entry.path,
+        in_a_file(entry)
+    );
+    for text in [entry.summary, entry.detail] {
+        if !text.is_empty() {
+            let _ = writeln!(out, "{text}\n");
+        }
+    }
+}
+
+/// The value of a rule as a file of a mod writes it.
+fn in_a_file(entry: &Entry) -> String {
+    match entry.kind {
+        Kind::Rule { array: true, .. } => format!("[{}]", entry.values.join(", ")),
+        _ => entry.values.concat(),
+    }
+}

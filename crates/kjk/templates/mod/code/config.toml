@@ -1,4 +1,4 @@
-# The link options every kjk WASM mod needs (`docs/WASM.md`):
+# The link options every kjk WASM mod needs (`kjk mod guide hooks`):
 # - A stack of 32 KiB, so that the memory the host copies before each call
 #   stays small.
 # - The stack pointer and the function table exported, so that the host can

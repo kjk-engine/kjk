@@ -15,7 +15,7 @@ This mod changes an area of {{GAME_NAME}}. A closed footlocker stands here: {{PL
 
 A person who wants to place many things can make a new project in kjk Studio instead. Studio shows the area, and it places models, lights, characters and doors with the mouse.
 
-`docs/modding-sdk/studio/GUIDE.md` describes Studio, new maps and baked light.
+`kjk mod guide studio` describes Studio, new maps and baked light.
 
 ## See the result
 

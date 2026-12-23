@@ -46,6 +46,7 @@ mod lighting_verbs;
 mod loose_args;
 mod mod_checks;
 pub mod mod_find;
+pub mod mod_guide;
 pub mod mod_making;
 mod mod_names;
 pub mod mod_pictures;

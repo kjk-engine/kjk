@@ -385,6 +385,10 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 11. CLI Reference (`kjk mod`)
 
+- `kjk mod guide [<topic>] [<section>] [--json]`
+  - Prints the documents about making mods, which are in the program. Without a topic it lists them. A document of more than 16 KB prints its introduction and the list of its sections. The topic `rules` prints rules from the rulebook, by the name of a part or by words. Exits `2` when there is no such topic, section or rule.
+- `kjk mod find <kind> [<text>] --game <k1|tsl> [--module <module>] [--json]`
+  - Looks up names in the player's install with the mods of the active profile ([Making a Mod](making-a-mod.md) lists the kinds). It prints at most 50 entries. Exits `2` when the game is missing or when a kind that belongs to one area has no `--module`.
 - `kjk mod new <id-or-dir> --template <template> [--game <k1|tsl|ja>] [--id <id>] [--name <name>] [--no-add]` ([Making a Mod](making-a-mod.md) lists the templates)
   - Makes a new mod from a template (`studio` makes an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). A bare mod ID, with no folder in it, makes the mod in My mods (`<kjk>/studio/projects/<id>`) and turns it on at the end of the active profile, unless `--no-add` is there. An argument with a folder in it is a folder path. Exits `2` if the folder already exists and is non-empty, or if `--game ja` is passed with a template other than `rules` and `tier1-rules`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
@@ -415,7 +419,7 @@ When a level loads:
 - Props, panels, lamps, lights, sun and ambient effects are placed from the profile's merged level data.
 - Mod `[[light]]` and `[[lamp]]` entries add to built-in lights from `data/lights/fittings.toml`; `own_lights = true` turns off the built-in lights for that module first. Under Enhanced lighting, a level renders live when no mod ships a bake for it and a mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting, mod lights and lamps stay off.
 - Baked lighting is selected in order: `--bake <folder>`, then the latest mod in load order with `bakes/<module>/`, then the official lighting download.
-- `cargo xtask publish-lights <mod folder>` copies a mod's `lighting/kinds.toml`, `areas/*.toml` lights/lamps, and `.kjk-studio/` room brightness targets into kjk's tracked `data/lights/` files.
+- `cargo xtask publish-lights <mod folder>` copies a mod's `lighting/kinds.toml`, `areas/*.toml` lights/lamps, and `.kjk-studio/` room brightness targets into the files of `data/lights/` in kjk's source code.
 
 | File | What it holds | Capability it needs |
 | --- | --- | --- |

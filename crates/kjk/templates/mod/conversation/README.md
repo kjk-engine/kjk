@@ -18,7 +18,7 @@ kjk compiles the `.nss` files when it loads the mod.
 1. The lines in `records/conversation.rec.toml`.
 2. The character's name and looks in `records/character.rec.toml`.
 3. The place. It is the second record in `records/character.rec.toml`.
-4. The scripts. `docs/modding-sdk/tier1-spec.md` describes scripts in mods.
+4. The scripts. `kjk mod guide records 8` describes scripts in mods.
 
 A script's name has at most 16 characters, without `.nss`.
 

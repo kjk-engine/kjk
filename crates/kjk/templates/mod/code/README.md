@@ -19,7 +19,7 @@ This mod runs code of its own in {{GAME_NAME}}. Its code makes lightsabers deal 
 2. Change `wasm/src/lib.rs`. The number `LIGHTSABER_PERCENT` is a good start.
 3. Run `kjk mod build {{HERE}}`. It builds the code, checks it and replaces `mod.wasm`.
 
-`docs/modding-sdk/tier3-spec.md` in kjk's source lists every function that kjk can call, and what the code is allowed to do. The folder `samples/mods` has larger examples.
+`kjk mod guide code` describes the folder of a mod with code and what the code is allowed to do. `kjk mod guide hooks` describes every function that kjk can call, with its data.
 
 When a number in `rules` or a record can do the job, use the template `rules` or `records` instead. Such mods need no Rust, and they get along better with other mods.
 

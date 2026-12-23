@@ -21,7 +21,7 @@ The game finds the model and the icon by the number {{NUMBER}}, which is `ModelV
 3. The three pictures in `textures`.
 4. The places in `records/place.rec.toml`.
 
-The guide `docs/modding-sdk/models-and-pictures.md` describes models and pictures.
+`kjk mod guide models` describes models and pictures.
 
 ## See the result
 

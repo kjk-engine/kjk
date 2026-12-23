@@ -10,7 +10,7 @@ This mod adds a dark side Force power to {{GAME_NAME}}. The power looks and work
 | `powers/power.toml` | How kjk casts the power. |
 | `text/strings.toml` | The power's name and description. |
 
-A record changes one row of a table or one file of the game, and it names only the fields that change. Other mods can change other fields of the same row. `docs/modding-sdk/tier1-spec.md` describes records for tables, items, characters, conversations and areas.
+A record changes one row of a table or one file of the game, and it names only the fields that change. Other mods can change other fields of the same row. `kjk mod guide records 4` describes records for tables, items, characters, conversations and areas.
 
 ## What to change first
 
