@@ -273,13 +273,18 @@ pub fn upsert_category(jrl: &mut Gff, category: GffStruct) -> bool {
     }
 }
 
+/// The record of `game`'s journal.
+pub fn record_of(game: &str) -> String {
+    format!("{game}:override/jrl/global")
+}
+
 /// Serializes `categories` (the project's own quests and its edits of game
 /// quests) into a valid Tier-1 `records/quests.rec.toml` document for
 /// `game` (`"k1"` or `"tsl"`).
 pub fn write_quests_rec(game: &str, categories: &[GffStruct]) -> String {
     let mut out = format!(
         "record = {}\n\n[fields.Categories]\nadd = [\n",
-        crate::quoted(&format!("{game}:override/jrl/global"))
+        crate::quoted(&record_of(game))
     );
     for category in categories {
         let tag = tag_of(category);

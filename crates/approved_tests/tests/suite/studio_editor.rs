@@ -3683,10 +3683,9 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The program `kjk-studio`, which this builds when nobody built it before.
 #[cfg(feature = "rig")]
-#[test]
-fn studio_rig_cli_import_and_proving_ground_headless() {
-    approved_tests::init_stage_plugins();
+pub(crate) fn studio_bin() -> PathBuf {
     use std::process::Command;
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -3724,7 +3723,16 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         "expected kjk-studio binary at {}",
         studio_bin.display()
     );
+    studio_bin
+}
 
+#[cfg(feature = "rig")]
+#[test]
+fn studio_rig_cli_import_and_proving_ground_headless() {
+    approved_tests::init_stage_plugins();
+    use std::process::Command;
+
+    let studio_bin = studio_bin();
     let root = temp_dir("cli-import-and-proving-ground");
     let kjk_home = root.join("kjk-home");
 

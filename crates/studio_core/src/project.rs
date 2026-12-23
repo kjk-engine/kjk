@@ -40,11 +40,14 @@ use level_data::kinds::{KindsFile, LightKind};
 use level_data::map::MapFile;
 use level_data::merge::{merge_areas, merge_kinds};
 use level_data::{Capability, LevelPath};
-use record::{LEVEL_DATA_ENGINE_API, ModManifest, validate_mod_id};
+use record::shown::Shown;
+use record::{EngineApi, LEVEL_DATA_ENGINE_API, ModManifest, ModSource, validate_mod_id};
 
 use crate::git::{self, Kind, RESREF_LEN, TAG_LEN};
 use crate::journal;
+use crate::keep::{Known, Quests, Save, subfolder};
 use crate::template::{self, Template};
+use crate::toml_merge::merged;
 
 /// Editor-only directory inside a Studio mod folder (decision D17).
 pub const STUDIO_DIR: &str = ".kjk-studio";
@@ -95,6 +98,36 @@ pub struct OtherArea {
     pub git: Gff,
 }
 
+/// What the game itself has of the levels that a mod changes. Studio needs it
+/// for a mod that has no copy of a level's objects.
+pub trait Stock {
+    /// The first area of `module` and the objects in it (its GIT).
+    fn level(&self, module: &str) -> Result<(String, Gff), String>;
+    /// The module that the area `area` belongs to.
+    fn module_of(&self, area: &str) -> Option<String>;
+    /// The module that Studio shows when a mod belongs to no level.
+    fn first(&self) -> String;
+}
+
+/// The [`Stock`] of a computer without the game.
+struct NoGame;
+
+impl Stock for NoGame {
+    fn level(&self, module: &str) -> Result<(String, Gff), String> {
+        Err(format!(
+            "the mod has no copy of the objects in {module}, and the game is not here"
+        ))
+    }
+
+    fn module_of(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn first(&self) -> String {
+        "the first level".to_string()
+    }
+}
+
 /// A parked level of the project while another level is active.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
@@ -123,7 +156,8 @@ pub struct Project {
     pub redistributable: bool,
     /// Required mod ids (`[requires].mods`).
     pub requires_mods: Vec<String>,
-    /// Project root directory (a valid mod folder; may live anywhere, D13).
+    /// Project root directory (a valid mod folder; may live anywhere, D13),
+    /// from the root of the disk ([`whole_path`]).
     pub folder: PathBuf,
     /// `"k1"` or `"tsl"`.
     pub game: String,
@@ -175,6 +209,14 @@ pub struct Project {
     pub parked: BTreeMap<String, Level>,
     /// Test-play profile mode (D8, section 5.13).
     pub test_play: TestPlayMode,
+    /// The game's own GIT of each area that the mod has no copy of, by
+    /// lowercase area resref. A save writes `override/<area>.git` only when
+    /// the project's GIT differs from it.
+    pub stock: BTreeMap<String, Gff>,
+    /// What Studio could not show when it opened the mod, as sentences.
+    pub notes: Vec<String>,
+    /// The files of the mod that Studio read or wrote.
+    pub known: Known,
 }
 
 impl Project {
@@ -207,7 +249,7 @@ impl Project {
             description: None,
             redistributable: true,
             requires_mods: Vec::new(),
-            folder,
+            folder: whole_path(&folder)?,
             game: game.to_ascii_lowercase(),
             module: module.clone(),
             area: area.clone(),
@@ -231,6 +273,9 @@ impl Project {
             home: (module, area),
             parked: BTreeMap::new(),
             test_play: TestPlayMode::CleanInstall,
+            stock: BTreeMap::new(),
+            notes: Vec::new(),
+            known: Known::default(),
         })
     }
 
@@ -597,13 +642,7 @@ impl Project {
         if !old_levels.is_empty() {
             self.parked_levels.insert(old_module.clone(), old_levels);
         }
-        let parked = Level {
-            area: self.area.clone(),
-            git: self.git.clone(),
-            area_file: self.area_file.clone(),
-            are: self.are.clone(),
-            map: self.map.clone(),
-        };
+        let parked = self.active_level();
         self.parked.insert(old_module, parked);
     }
 
@@ -636,7 +675,7 @@ impl Project {
 
     /// Path to the mod's `override/` folder (`<mod>/override`).
     pub fn override_dir(&self) -> PathBuf {
-        self.folder.join("override")
+        subfolder(&self.folder, "override")
     }
 
     /// Path to a script source file (`override/<name>.nss`).
@@ -809,55 +848,65 @@ impl Project {
 
     /// Renders `mod.toml` (`engine_api = "0.4"`) for this project.
     pub fn mod_toml(&self) -> String {
-        let caps = self.computed_capabilities();
-        let mut out = String::new();
-        out.push_str("[mod]\n");
-        out.push_str(&format!("id = {}\n", crate::quoted(&self.id)));
-        out.push_str(&format!("name = {}\n", crate::quoted(&self.name)));
-        out.push_str(&format!("version = {}\n", crate::quoted(&self.version)));
-        out.push_str(&format!("game = {}\n", crate::quoted(&self.game)));
-        out.push_str(&format!(
-            "engine_api = {}\n",
-            crate::quoted(LEVEL_DATA_ENGINE_API)
-        ));
-        out.push_str(&format!("redistributable = {}\n", self.redistributable));
-        if !self.authors.is_empty() {
-            let list: Vec<String> = self.authors.iter().map(|a| crate::quoted(a)).collect();
-            out.push_str(&format!("authors = [{}]\n", list.join(", ")));
+        (self.about()).toml(&self.computed_capabilities(), LEVEL_DATA_ENGINE_API)
+    }
+
+    fn about(&self) -> About {
+        About {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            game: self.game.clone(),
+            redistributable: self.redistributable,
+            authors: self.authors.clone(),
+            description: self.description.clone(),
+            requires_mods: self.requires_mods.clone(),
         }
-        if let Some(desc) = &self.description
-            && !desc.trim().is_empty()
-        {
-            out.push_str(&format!("description = {}\n", crate::quoted(desc)));
+    }
+
+    /// The text `had` of the mod's `mod.toml` with what changed in Studio and
+    /// with the capabilities that the files of `save` need.
+    fn changed_mod_toml(&self, had: &str, save: &Save) -> Result<String, String> {
+        let old = match ModManifest::from_toml(had) {
+            Ok(old) => old,
+            Err(_) if self.known.about().is_none() => return Ok(self.mod_toml()),
+            Err(error) => return Err(format!("The file has a mistake: {error}")),
+        };
+        let old_caps = ComputedCapabilities::of(&old);
+        // A capability stays while the mod has files for it that Studio does
+        // not know.
+        let mut caps = self.computed_capabilities();
+        caps.assets = old_caps.assets || save.writes_into("override");
+        for (cap, had, folders) in [
+            (&mut caps.records, old_caps.records, &["records"][..]),
+            (&mut caps.areas, old_caps.areas, &["areas"]),
+            (&mut caps.maps, old_caps.maps, &["maps"]),
+            (
+                &mut caps.lighting,
+                old_caps.lighting,
+                &["lighting", "bakes"],
+            ),
+            (&mut caps.ja_assets, old_caps.ja_assets, &["ja"]),
+        ] {
+            *cap |= had && folders.iter().any(|folder| save.has_files(folder));
         }
-        if !self.requires_mods.is_empty() {
-            let list: Vec<String> = self
-                .requires_mods
-                .iter()
-                .map(|m| crate::quoted(m))
-                .collect();
-            out.push_str(&format!("\n[requires]\nmods = [{}]\n", list.join(", ")));
-        }
-        out.push_str("\n[capabilities]\n");
-        if caps.records {
-            out.push_str("records = true\n");
-        }
-        if caps.assets {
-            out.push_str("assets = true\n");
-        }
-        if caps.areas {
-            out.push_str("areas = true\n");
-        }
-        if caps.lighting {
-            out.push_str("lighting = true\n");
-        }
-        if caps.maps {
-            out.push_str("maps = true\n");
-        }
-        if caps.ja_assets {
-            out.push_str("ja_assets = true\n");
-        }
-        out
+        let new_levels = caps.areas || caps.lighting || caps.maps || caps.ja_assets;
+        let api = match EngineApi::parse(LEVEL_DATA_ENGINE_API) {
+            Some(needed) if new_levels && old.engine_api_version() < needed => {
+                LEVEL_DATA_ENGINE_API
+            }
+            _ => &old.engine_api,
+        };
+        let about = (self.known.about()).unwrap_or_else(|| About::of(&old));
+        let new = merged(
+            had,
+            &about.toml(&old_caps, &old.engine_api),
+            &self.about().toml(&caps, api),
+            None,
+        )?;
+        ModManifest::from_toml(&new)
+            .map_err(|error| format!("The change has a mistake: {error}"))?;
+        Ok(new)
     }
 
     /// Renders `.kjk-studio/project.toml`.
@@ -923,180 +972,114 @@ impl Project {
         Some(out)
     }
 
-    /// Saves the project to `self.folder` as a valid `engine_api = "0.4"`
-    /// mod folder.
+    /// Saves the project to `self.folder` as a valid mod folder. Returns why
+    /// each file that the save left alone was left alone (see `keep`).
     ///
-    /// Ordering (finding 65):
-    /// 1. Validate `problems()`.
-    /// 2. Write every new/updated data file to a sibling `.new` temp file
-    ///    and atomically rename it into place.
-    /// 3. Write `.kjk-studio/project.toml` and `mod.toml` atomically as the
-    ///    commit step.
-    /// 4. ONLY after all writes succeed, delete obsolete `.git`, `.are`
-    ///    (finding 27), `.dlg`, template (finding 66 exact-case match),
-    ///    `areas/*.toml`, `maps/*.toml`, `lighting/kinds.toml`,
-    ///    `records/quests.rec.toml`, and `ja/cuts/*.toml` files.
-    pub fn save(&self) -> Result<(), String> {
+    /// The order protects the project when the save stops in the middle:
+    /// 1. The problems of the project are looked for before anything is
+    ///    written.
+    /// 2. Every file with data is written to a sibling `.new` file and renamed
+    ///    into place.
+    /// 3. `.kjk-studio/project.toml` and `mod.toml` are written the same way.
+    /// 4. The files that the project no longer has are deleted last.
+    pub fn save(&self) -> Result<Vec<String>, String> {
         let problems = self.problems();
         if let Some(first) = problems.first() {
             return Err(first.message.clone());
         }
 
-        let override_dir = self.folder.join("override");
-        let areas_dir = self.folder.join("areas");
-        let maps_dir = self.folder.join("maps");
-        let lighting_dir = self.folder.join("lighting");
-        let records_dir = self.folder.join("records");
-        let cuts_dir = self.folder.join("ja").join("cuts");
+        let override_dir = self.override_dir();
+        let areas_dir = subfolder(&self.folder, "areas");
+        let maps_dir = subfolder(&self.folder, "maps");
         let studio_dir = self.folder.join(STUDIO_DIR);
+        let mut save = Save::new(&self.folder, &self.known);
 
-        // Stage 1: build the full list of files to write and track every
-        // target filename that must stay alive after the commit.
-        let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-        let mut kept_override: BTreeSet<String> = BTreeSet::new();
-        let mut kept_areas: BTreeSet<String> = BTreeSet::new();
-        let mut kept_maps: BTreeSet<String> = BTreeSet::new();
-        let mut kept_cuts: BTreeSet<String> = BTreeSet::new();
-
-        // Active + parked levels
-        let mut push_level = |module: &str,
-                              area: &str,
-                              git: &Gff,
-                              area_file: &AreaFile,
-                              are: Option<&Gff>,
-                              map: Option<&MapFile>| {
-            let git_name = format!("{area}.git");
-            kept_override.insert(git_name.clone());
-            writes.push((override_dir.join(&git_name), git.write()));
-
-            if let Some(are) = are {
-                let are_name = format!("{area}.are");
-                kept_override.insert(are_name.clone());
-                writes.push((override_dir.join(&are_name), are.write()));
+        let active = self.active_level();
+        let levels = (self.parked.iter()).map(|(module, level)| (module, level));
+        for (module, level) in std::iter::once((&self.module, &active)).chain(levels) {
+            let area = &level.area;
+            if self.stock.get(area) != Some(&level.git) {
+                save.gff(&override_dir.join(format!("{area}.git")), &level.git);
             }
-            if !area_is_empty(area_file) {
-                let mut stamped = area_file.clone();
-                stamped.module = module.to_string();
-                let area_name = format!("{module}.toml");
-                kept_areas.insert(area_name.clone());
-                writes.push((areas_dir.join(&area_name), stamped.write().into_bytes()));
+            if let Some(are) = &level.are {
+                save.gff(&override_dir.join(format!("{area}.are")), are);
             }
-            if let Some(map) = map {
-                let map_name = format!("{module}.toml");
-                kept_maps.insert(map_name.clone());
-                writes.push((maps_dir.join(&map_name), map.write().into_bytes()));
+            let mut area_file = level.area_file.clone();
+            area_file.module = module.clone();
+            save.toml(&areas_dir.join(format!("{module}.toml")), &area_file);
+            if let Some(map) = &level.map {
+                save.toml(&maps_dir.join(format!("{module}.toml")), map);
             }
-        };
-
-        push_level(
-            &self.module,
-            &self.area,
-            &self.git,
-            &self.area_file,
-            self.are.as_ref(),
-            self.map.as_ref(),
-        );
-        for (module, level) in &self.parked {
-            push_level(
-                module,
-                &level.area,
-                &level.git,
-                &level.area_file,
-                level.are.as_ref(),
-                level.map.as_ref(),
-            );
         }
         for (area, other) in &self.others {
-            let git_name = format!("{area}.git");
-            kept_override.insert(git_name.clone());
-            writes.push((override_dir.join(&git_name), other.git.write()));
+            save.gff(&override_dir.join(format!("{area}.git")), &other.git);
         }
 
-        // Templates (never write global.jrl into override/)
+        // Templates. The journal is written as records instead.
         for (name, made) in &self.templates {
             if name == journal::NAME && made.restype == ResType::JRL {
                 continue;
             }
             let file_name = format!("{name}.{}", template::extension(made.restype));
-            kept_override.insert(file_name.clone());
-            writes.push((override_dir.join(&file_name), made.gff.write()));
+            save.gff(&override_dir.join(file_name), &made.gff);
+        }
+        for (name, conversation) in &self.conversations {
+            save.gff(&override_dir.join(format!("{name}.dlg")), conversation);
         }
 
-        // Conversations
-        for (name, dlg) in &self.conversations {
-            let file_name = format!("{name}.dlg");
-            kept_override.insert(file_name.clone());
-            writes.push((override_dir.join(&file_name), dlg.write()));
-        }
-
-        // Quests -> records/quests.rec.toml (finding 68)
-        let own_quests = self.own_quest_categories();
-        let has_quests = !own_quests.is_empty();
-        if has_quests {
-            let rec_text = journal::write_quests_rec(&self.game, &own_quests);
-            writes.push((records_dir.join("quests.rec.toml"), rec_text.into_bytes()));
-        }
-
-        // Light kinds -> lighting/kinds.toml
-        let has_kinds = !self.kinds.is_empty();
-        if has_kinds {
-            let text = (KindsFile {
-                kinds: self.kinds.clone(),
-            })
-            .write();
-            writes.push((lighting_dir.join("kinds.toml"), text.into_bytes()));
-        }
-
-        // Jedi Academy cuts -> ja/cuts/<stem>.toml
+        let quests = Quests {
+            game: self.game.clone(),
+            categories: self.own_quest_categories(),
+        };
+        save.toml(&quests_path(&self.folder), &quests);
+        let kinds = KindsFile {
+            kinds: self.kinds.clone(),
+        };
+        save.toml(&kinds_path(&self.folder), &kinds);
         for (stem, cut_file) in &self.cuts {
-            let file_name = format!("{stem}.toml");
-            kept_cuts.insert(file_name.clone());
-            writes.push((cuts_dir.join(&file_name), cut_file.write().into_bytes()));
+            save.toml(
+                &cuts_dir(&self.folder).join(format!("{stem}.toml")),
+                cut_file,
+            );
         }
-
-        // Bake levels -> .kjk-studio/bake-levels.toml
-        let bake_levels = self.bake_levels_toml();
-        if let Some(ref text) = bake_levels {
-            writes.push((studio_dir.join(BAKE_LEVELS_FILE), text.as_bytes().to_vec()));
+        if let Some(text) = self.bake_levels_toml() {
+            save.whole(&studio_dir.join(BAKE_LEVELS_FILE), text.into_bytes());
         }
+        save.write()?;
 
-        // Stage 2: write and atomically replace all data files first.
-        for (path, bytes) in &writes {
-            write_atomic(path, bytes)?;
-        }
-
-        // Stage 3: commit manifests atomically last.
-        let mod_toml = self.mod_toml();
-        // Verify our generated mod.toml parses cleanly through ModManifest.
-        ModManifest::from_toml(&mod_toml).map_err(|err| {
-            format!("internal error: generated mod.toml failed validation: {err}")
-        })?;
-        write_atomic(
+        save.whole(
             &studio_dir.join(STUDIO_PROJECT_FILE),
-            self.studio_project_toml().as_bytes(),
-        )?;
-        write_atomic(&self.folder.join(MOD_MANIFEST_FILE), mod_toml.as_bytes())?;
+            self.studio_project_toml().into_bytes(),
+        );
+        let manifest = self.folder.join(MOD_MANIFEST_FILE);
+        let text = match std::fs::read_to_string(&manifest) {
+            Ok(had) => self.changed_mod_toml(&had, &save),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(self.mod_toml()),
+            Err(error) => return Err(format!("{}: {error}", manifest.display())),
+        };
+        match text {
+            Ok(text) => save.whole(&manifest, text.into_bytes()),
+            Err(why) => save.leave(&manifest, &why),
+        }
+        save.write()?;
+        self.known.set_about(self.about());
+        save.finish()
+    }
 
-        // Stage 4: clean up obsolete files ONLY after commit succeeded
-        // (findings 27, 65, 66).
-        clean_override(&override_dir, &kept_override)?;
-        clean_toml_dir(&areas_dir, &kept_areas)?;
-        clean_toml_dir(&maps_dir, &kept_maps)?;
-        clean_toml_dir(&cuts_dir, &kept_cuts)?;
-        if !has_quests {
-            remove_if_exists(&records_dir.join("quests.rec.toml"))?;
+    /// The level that is being edited, in the form of the parked ones.
+    fn active_level(&self) -> Level {
+        Level {
+            area: self.area.clone(),
+            git: self.git.clone(),
+            area_file: self.area_file.clone(),
+            are: self.are.clone(),
+            map: self.map.clone(),
         }
-        if !has_kinds {
-            remove_if_exists(&lighting_dir.join("kinds.toml"))?;
-        }
-        if bake_levels.is_none() {
-            remove_if_exists(&studio_dir.join(BAKE_LEVELS_FILE))?;
-        }
-        Ok(())
     }
 
     /// Opens a Studio project from `folder` on its saved active level (or
-    /// home level if no active level is recorded).
+    /// home level if no active level is recorded). The mod must have its own
+    /// copy of the objects of each level, as [`Self::open_with`] says.
     pub fn open(folder: &Path) -> Result<Project, String> {
         Project::open_on(folder, None)
     }
@@ -1104,51 +1087,43 @@ impl Project {
     /// Opens a Studio project from `folder`, optionally selecting `module`
     /// as the active level.
     pub fn open_on(folder: &Path, target_module: Option<&str>) -> Result<Project, String> {
+        Project::open_with(folder, target_module, &NoGame)
+    }
+
+    /// Opens the mod in `folder`, whoever made it. `.kjk-studio/project.toml`
+    /// names the levels of a mod that Studio saved before. Studio finds the
+    /// levels of another mod in its files. Where the mod has no copy of the
+    /// objects of a level, `stock` gives those of the game.
+    ///
+    /// Opening writes nothing.
+    pub fn open_with(
+        folder: &Path,
+        target_module: Option<&str>,
+        stock: &dyn Stock,
+    ) -> Result<Project, String> {
+        let folder = &whole_path(folder)?;
+        let known = Known::default();
         let manifest_path = folder.join(MOD_MANIFEST_FILE);
         let manifest_text = std::fs::read_to_string(&manifest_path)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
         let manifest = ModManifest::from_toml(&manifest_text)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+        check_game(manifest.game.key())?;
 
         let studio_dir = folder.join(STUDIO_DIR);
         let studio_path = studio_dir.join(STUDIO_PROJECT_FILE);
-        let studio_text = std::fs::read_to_string(&studio_path)
-            .map_err(|err| format!("{}: {err}", studio_path.display()))?;
-        let meta = parse_studio_project(&studio_text)
-            .map_err(|err| format!("{}: {err}", studio_path.display()))?;
-
-        let override_dir = folder.join("override");
-        let areas_dir = folder.join("areas");
-        let maps_dir = folder.join("maps");
-        let lighting_path = folder.join("lighting").join("kinds.toml");
-        let quests_path = folder.join(QUESTS_REC_REL);
-        let cuts_dir = folder.join("ja").join("cuts");
+        let meta = StudioMeta::of(folder)?.unwrap_or_else(StudioMeta::default);
 
         // Reject duplicate area resrefs across listed levels and others
         // (finding 26).
-        let mut seen_areas: BTreeSet<String> = BTreeSet::new();
-        for (module, area) in &meta.levels {
-            if let Some(err) = crate::file_name_problem(module) {
-                return Err(err);
+        let mut seen_areas: BTreeSet<&str> = BTreeSet::new();
+        for (module, area) in meta.levels.iter().chain(&meta.others) {
+            for name in [module, area] {
+                if let Some(err) = crate::file_name_problem(name) {
+                    return Err(err);
+                }
             }
-            if let Some(err) = crate::file_name_problem(area) {
-                return Err(err);
-            }
-            if !seen_areas.insert(area.clone()) {
-                return Err(format!(
-                    "Duplicate area resref {area:?} in {}",
-                    studio_path.display()
-                ));
-            }
-        }
-        for (module, area) in &meta.others {
-            if let Some(err) = crate::file_name_problem(module) {
-                return Err(err);
-            }
-            if let Some(err) = crate::file_name_problem(area) {
-                return Err(err);
-            }
-            if !seen_areas.insert(area.clone()) {
+            if !seen_areas.insert(area) {
                 return Err(format!(
                     "Duplicate area resref {area:?} in {}",
                     studio_path.display()
@@ -1156,52 +1131,51 @@ impl Project {
             }
         }
 
+        let files = Files {
+            folder,
+            known: &known,
+            stock,
+        };
+        let target_module = target_module.map(str::to_ascii_lowercase);
+        let mut found = files.levels(&meta, target_module.as_deref())?;
+        let home = match meta.home {
+            Some(home) => home,
+            None => found
+                .home
+                .ok_or("The mod has no level that Studio can show.")?,
+        };
         let active_module = target_module
-            .map(str::to_ascii_lowercase)
             .or(meta.active_module)
-            .unwrap_or_else(|| meta.home.0.clone());
-
-        let mut loaded_levels: BTreeMap<String, Level> = BTreeMap::new();
-        for (module, area) in &meta.levels {
-            let git = read_gff_ci(&override_dir, area, "git")?;
-            let are = read_opt_gff_ci(&override_dir, area, "are")?;
-            let area_file = read_opt_area(&areas_dir, module)?;
-            let map = read_opt_map(&maps_dir, module)?;
-            loaded_levels.insert(
-                module.clone(),
-                Level {
-                    area: area.clone(),
-                    git,
-                    area_file,
-                    are,
-                    map,
-                },
-            );
-        }
-
-        let active = loaded_levels.remove(&active_module).ok_or_else(|| {
+            .unwrap_or_else(|| home.0.clone());
+        let active = found.levels.remove(&active_module).ok_or_else(|| {
             format!(
                 "Project {:?} has no level named {active_module:?}.",
                 manifest.id
             )
         })?;
 
+        let override_dir = subfolder(folder, "override");
         let mut others = BTreeMap::new();
         for (module, area) in meta.others {
-            let git = read_gff_ci(&override_dir, &area, "git")?;
+            let git = read_opt_gff_ci(&known, &override_dir, &area, "git")?.ok_or_else(|| {
+                format!(
+                    "Missing required file {}/{area}.git",
+                    override_dir.display()
+                )
+            })?;
             others.insert(area, OtherArea { module, git });
         }
 
         // Templates and conversations (finding 66: detect case collisions
         // on BOTH templates and .dlg files).
-        let mut templates = read_templates(&override_dir)?;
-        let conversations = read_conversations(&override_dir)?;
+        let mut templates = read_templates(&known, &override_dir, &mut found.notes)?;
+        let conversations = read_conversations(&known, &override_dir)?;
 
         // Quests from records/quests.rec.toml (finding 68).
         let mut own_quest_tags = BTreeSet::new();
+        let quests_path = quests_path(folder);
         if quests_path.exists() {
-            let rec_text = std::fs::read_to_string(&quests_path)
-                .map_err(|err| format!("{}: {err}", quests_path.display()))?;
+            let rec_text = known.read_text(&quests_path)?;
             let cats = journal::read_quests_rec(&rec_text, QUESTS_REC_REL)?;
             let mut jrl = journal::empty();
             for cat in cats {
@@ -1220,25 +1194,25 @@ impl Project {
         }
 
         // Light kinds
-        let kinds = if lighting_path.exists() {
-            let text = std::fs::read_to_string(&lighting_path)
-                .map_err(|err| format!("{}: {err}", lighting_path.display()))?;
-            KindsFile::parse(&text)
-                .map_err(|err| format!("{}: {err}", lighting_path.display()))?
+        let kinds_path = kinds_path(folder);
+        let kinds = if kinds_path.exists() {
+            KindsFile::parse(&known.read_text(&kinds_path)?)
+                .map_err(|err| format!("{}: {err}", kinds_path.display()))?
                 .kinds
         } else {
             Vec::new()
         };
 
         // Jedi Academy cuts
-        let cuts = read_cuts(&cuts_dir)?;
+        let cuts = read_cuts(&known, &cuts_dir(folder))?;
 
         // Bake room levels
-        let mut all_bake_levels = read_bake_levels(&studio_dir.join(BAKE_LEVELS_FILE))?;
+        let mut all_bake_levels = read_bake_levels(&known, &studio_dir.join(BAKE_LEVELS_FILE))?;
         let levels = all_bake_levels
             .remove(&active_module)
             .unwrap_or_else(BTreeMap::new);
 
+        known.opened(About::of(&manifest));
         Ok(Project {
             id: manifest.id,
             name: manifest.name,
@@ -1247,7 +1221,7 @@ impl Project {
             description: manifest.description,
             redistributable: manifest.redistributable,
             requires_mods: manifest.requires_mods,
-            folder: folder.to_path_buf(),
+            folder: folder.clone(),
             game: manifest.game.key().to_string(),
             module: active_module,
             area: active.area,
@@ -1265,10 +1239,249 @@ impl Project {
             others,
             are: active.are,
             conversations,
-            home: meta.home,
-            parked: loaded_levels,
+            home,
+            parked: found.levels,
             test_play: meta.test_play,
+            stock: found.stock,
+            notes: found.notes,
+            known,
         })
+    }
+}
+
+/// The levels of a mod as Studio found them.
+#[derive(Default)]
+struct Found {
+    /// The module and the area of the level that Studio shows first.
+    home: Option<(String, String)>,
+    levels: BTreeMap<String, Level>,
+    stock: BTreeMap<String, Gff>,
+    notes: Vec<String>,
+}
+
+/// The files of the mod that is being opened.
+struct Files<'a> {
+    folder: &'a Path,
+    known: &'a Known,
+    stock: &'a dyn Stock,
+}
+
+impl Files<'_> {
+    /// The levels that `meta` names, and those that the mod has files for. A
+    /// mod without any of them shows the level `wanted`, or else the level that
+    /// its records change.
+    fn levels(&self, meta: &StudioMeta, wanted: Option<&str>) -> Result<Found, String> {
+        let mut found = Found::default();
+        for (module, area) in &meta.levels {
+            self.add(&mut found, module, Some(area))?;
+        }
+        let shown = Shown::of(&ModSource::open(self.folder)?);
+        for module in &shown.levels {
+            self.look(&mut found, module);
+        }
+        for area in &shown.areas {
+            let listed = found.levels.values().any(|level| level.area == *area)
+                || meta.others.iter().any(|(_, other)| other == area);
+            if listed {
+                continue;
+            }
+            match self.stock.module_of(area) {
+                Some(module) => self.look(&mut found, &module),
+                None => found.notes.push(format!(
+                    "Studio does not show override/{area}.git, because it found no level with the area {area}."
+                )),
+            }
+        }
+        if found.levels.is_empty() {
+            let module = (wanted.map(str::to_string))
+                .or(shown.changed)
+                .or(shown.near)
+                .unwrap_or_else(|| self.stock.first());
+            self.add(&mut found, &module, None)?;
+        }
+        Ok(found)
+    }
+
+    /// Adds a level that `meta` does not name. A level that cannot be shown
+    /// does not stop the others.
+    fn look(&self, found: &mut Found, module: &str) {
+        if found.levels.contains_key(module) {
+            return;
+        }
+        if let Err(why) = self.add(found, module, None) {
+            found
+                .notes
+                .push(format!("Studio does not show the level {module}: {why}"));
+        }
+    }
+
+    fn add(&self, found: &mut Found, module: &str, area: Option<&str>) -> Result<(), String> {
+        let override_dir = subfolder(self.folder, "override");
+        let map = read_opt_level(self.known, &subfolder(self.folder, "maps"), module)?;
+        let own = |area: &str| read_opt_gff_ci(self.known, &override_dir, area, "git");
+        // A new map has one area with the name of its module.
+        let mut area = area
+            .map(str::to_string)
+            .or(map.as_ref().map(|_| module.to_string()));
+        let mut git = match &area {
+            Some(area) => own(area)?,
+            None => None,
+        };
+        if git.is_none() {
+            let (of_game, stock) = match &map {
+                Some(_) => (module.to_string(), git::empty()),
+                None => self.stock.level(module).map_err(|why| match &area {
+                    Some(area) => format!(
+                        "Missing required file {}/{area}.git: {why}",
+                        override_dir.display()
+                    ),
+                    None => why,
+                })?,
+            };
+            let area = area.get_or_insert(of_game.to_ascii_lowercase());
+            git = own(area)?;
+            if git.is_none() {
+                found.stock.insert(area.clone(), stock.clone());
+                git = Some(stock);
+            }
+        }
+        let (Some(area), Some(git)) = (area, git) else {
+            return Err(format!("{module}: no area"));
+        };
+        if found.levels.values().any(|level| level.area == area) {
+            return Err(format!("another level of the mod has the area {area} too"));
+        }
+        let level = Level {
+            are: read_opt_gff_ci(self.known, &override_dir, &area, "are")?,
+            area_file: read_opt_level(self.known, &subfolder(self.folder, "areas"), module)?
+                .unwrap_or_else(|| AreaFile {
+                    module: module.to_string(),
+                    ..AreaFile::default()
+                }),
+            area: area.clone(),
+            git,
+            map,
+        };
+        found.home.get_or_insert((module.to_string(), area));
+        found.levels.insert(module.to_string(), level);
+        Ok(())
+    }
+}
+
+/// `folder` from the root of the disk. The profile of a test play names the
+/// project's folder, and the game reads a relative path there from the folder
+/// of the profile.
+fn whole_path(folder: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(folder).map_err(|err| format!("{}: {err}", folder.display()))
+}
+
+fn quests_path(folder: &Path) -> PathBuf {
+    subfolder(folder, "records").join("quests.rec.toml")
+}
+
+fn kinds_path(folder: &Path) -> PathBuf {
+    subfolder(folder, "lighting").join("kinds.toml")
+}
+
+fn cuts_dir(folder: &Path) -> PathBuf {
+    folder.join("ja").join("cuts")
+}
+
+/// What Studio keeps in `mod.toml` besides the capabilities and the engine's
+/// version.
+#[derive(Debug, Clone)]
+pub(crate) struct About {
+    id: String,
+    name: String,
+    version: String,
+    game: String,
+    redistributable: bool,
+    authors: Vec<String>,
+    description: Option<String>,
+    requires_mods: Vec<String>,
+}
+
+impl About {
+    fn of(manifest: &ModManifest) -> About {
+        About {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            game: manifest.game.key().to_string(),
+            redistributable: manifest.redistributable,
+            authors: manifest.authors.clone(),
+            description: manifest.description.clone(),
+            requires_mods: manifest.requires_mods.clone(),
+        }
+    }
+
+    fn toml(&self, caps: &ComputedCapabilities, engine_api: &str) -> String {
+        let quoted_list = |list: &[String]| {
+            let list: Vec<String> = list.iter().map(|text| crate::quoted(text)).collect();
+            format!("[{}]", list.join(", "))
+        };
+        let mut out = format!(
+            "[mod]
+id = {}
+name = {}
+version = {}
+game = {}
+engine_api = {}
+redistributable = {}
+",
+            crate::quoted(&self.id),
+            crate::quoted(&self.name),
+            crate::quoted(&self.version),
+            crate::quoted(&self.game),
+            crate::quoted(engine_api),
+            self.redistributable,
+        );
+        if !self.authors.is_empty() {
+            out.push_str(&format!(
+                "authors = {}
+",
+                quoted_list(&self.authors)
+            ));
+        }
+        if let Some(text) = &self.description
+            && !text.trim().is_empty()
+        {
+            out.push_str(&format!(
+                "description = {}
+",
+                crate::quoted(text)
+            ));
+        }
+        if !self.requires_mods.is_empty() {
+            let mods = quoted_list(&self.requires_mods);
+            out.push_str(&format!(
+                "
+[requires]
+mods = {mods}
+"
+            ));
+        }
+        out.push_str(
+            "
+[capabilities]
+",
+        );
+        for (name, needed) in [
+            ("records", caps.records),
+            ("assets", caps.assets),
+            ("areas", caps.areas),
+            ("lighting", caps.lighting),
+            ("maps", caps.maps),
+            ("ja_assets", caps.ja_assets),
+        ] {
+            if needed {
+                out.push_str(&format!(
+                    "{name} = true
+"
+                ));
+            }
+        }
+        out
     }
 }
 
@@ -1284,6 +1497,19 @@ pub struct ComputedCapabilities {
 }
 
 impl ComputedCapabilities {
+    /// Those that the manifest declares.
+    fn of(manifest: &ModManifest) -> ComputedCapabilities {
+        let declared = &manifest.capabilities;
+        ComputedCapabilities {
+            records: declared.records,
+            assets: declared.assets,
+            areas: declared.areas,
+            lighting: declared.lighting,
+            maps: declared.maps,
+            ja_assets: declared.ja_assets,
+        }
+    }
+
     fn add_level(&mut self, cap: Capability) {
         match cap {
             Capability::Areas => self.areas = true,
@@ -1546,14 +1772,6 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn remove_if_exists(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("{}: {err}", path.display())),
-    }
-}
-
 fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -1563,85 +1781,32 @@ fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Cleans obsolete managed files in `dir` after Stage 3 commit.
-///
-/// On case-sensitive filesystems, a stale mixed-case copy beside the freshly
-/// written lowercase file is removed. On case-insensitive, case-preserving
-/// filesystems (APFS, NTFS), Stage 2 overwrote the existing mixed-case entry
-/// in place without changing its directory name, so it is normalized to
-/// lowercase via a two-step rename instead of being deleted (findings 27, 65,
-/// 66).
-fn clean_dir_entries(
-    dir: &Path,
-    kept: &BTreeSet<String>,
-    is_managed: impl Fn(&Path) -> bool,
-) -> Result<(), String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
-    };
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let mut present: BTreeSet<String> = BTreeSet::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let owned = file_name.to_string();
-        present.insert(owned.clone());
-        files.push((owned, path));
-    }
-    for (file_name, path) in files {
-        if !is_managed(&path) || kept.contains(&file_name) {
-            continue;
-        }
-        let lower = file_name.to_ascii_lowercase();
-        if kept.contains(&lower) && !present.contains(&lower) {
-            let target = dir.join(&lower);
-            let temp = dir.join(format!("{lower}.casefix"));
-            remove_if_exists(&temp)?;
-            std::fs::rename(&path, &temp).map_err(|err| format!("{}: {err}", path.display()))?;
-            std::fs::rename(&temp, &target).map_err(|err| {
-                let _ = std::fs::rename(&temp, &path);
-                format!("{}: {err}", target.display())
-            })?;
-            present.insert(lower);
-        } else {
-            remove_if_exists(&path)?;
-        }
-    }
-    Ok(())
-}
-
-/// Removes obsolete `.git`, `.are`, `.dlg`, and template files from
-/// `override/`, preserving `.nss` scripts and any unrelated mod assets.
-fn clean_override(override_dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
-    clean_dir_entries(override_dir, kept, |path| {
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return false;
-        };
-        let ext_lower = ext.to_ascii_lowercase();
-        matches!(ext_lower.as_str(), "git" | "are" | "dlg")
-            || template::TYPES.iter().any(|&(_, e)| e == ext_lower)
-    })
-}
-
-fn clean_toml_dir(dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
-    clean_dir_entries(dir, kept, |path| {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
-    })
-}
-
-struct StudioMeta {
-    home: (String, String),
+#[derive(Default)]
+pub(crate) struct StudioMeta {
+    home: Option<(String, String)>,
     active_module: Option<String>,
     levels: Vec<(String, String)>,
     others: Vec<(String, String)>,
     test_play: TestPlayMode,
+}
+
+impl StudioMeta {
+    /// What `.kjk-studio/project.toml` of the mod in `folder` says, or `None`
+    /// for a mod that Studio has not saved yet.
+    pub(crate) fn of(folder: &Path) -> Result<Option<StudioMeta>, String> {
+        let path = folder.join(STUDIO_DIR).join(STUDIO_PROJECT_FILE);
+        let named = |err: String| format!("{}: {err}", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(text) => parse_studio_project(&text).map(Some).map_err(named),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(named(err.to_string())),
+        }
+    }
+
+    /// The module of the level that Studio shows first.
+    pub(crate) fn first(self) -> Option<String> {
+        self.active_module.or(self.home.map(|(module, _)| module))
+    }
 }
 
 fn parse_studio_project(text: &str) -> Result<StudioMeta, String> {
@@ -1715,7 +1880,7 @@ fn parse_studio_project(text: &str) -> Result<StudioMeta, String> {
         }
     }
     Ok(StudioMeta {
-        home: (home_module, home_area),
+        home: Some((home_module, home_area)),
         active_module,
         levels,
         others,
@@ -1750,169 +1915,175 @@ fn find_file_unique_ci(dir: &Path, stem: &str, ext: &str) -> Result<Option<PathB
     Ok(found)
 }
 
-fn read_gff_ci(dir: &Path, stem: &str, ext: &str) -> Result<Gff, String> {
-    let path = find_file_unique_ci(dir, stem, ext)?
-        .ok_or_else(|| format!("Missing required file {}/{stem}.{ext}", dir.display()))?;
-    let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+fn read_gff(known: &Known, path: &Path) -> Result<Gff, String> {
+    Gff::parse(&known.read(path)?).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-fn read_opt_gff_ci(dir: &Path, stem: &str, ext: &str) -> Result<Option<Gff>, String> {
-    let Some(path) = find_file_unique_ci(dir, stem, ext)? else {
+fn read_opt_gff_ci(
+    known: &Known,
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+) -> Result<Option<Gff>, String> {
+    find_file_unique_ci(dir, stem, ext)?
+        .map(|path| read_gff(known, &path))
+        .transpose()
+}
+
+/// A file about one level, which names the level's module.
+trait LevelFile: Sized {
+    const KIND: &str;
+    fn parsed(text: &str) -> Result<Self, String>;
+    fn module(&self) -> &str;
+}
+
+impl LevelFile for AreaFile {
+    const KIND: &str = "area";
+    fn parsed(text: &str) -> Result<AreaFile, String> {
+        AreaFile::parse(text)
+    }
+    fn module(&self) -> &str {
+        &self.module
+    }
+}
+
+impl LevelFile for MapFile {
+    const KIND: &str = "map";
+    fn parsed(text: &str) -> Result<MapFile, String> {
+        MapFile::parse(text)
+    }
+    fn module(&self) -> &str {
+        &self.module
+    }
+}
+
+/// Reads the file about the level `module` in `dir`, if there is one.
+fn read_opt_level<T: LevelFile>(
+    known: &Known,
+    dir: &Path,
+    module: &str,
+) -> Result<Option<T>, String> {
+    let Some(path) = find_file_unique_ci(dir, module, "toml")? else {
         return Ok(None);
     };
-    let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    Gff::parse(&bytes)
-        .map(Some)
-        .map_err(|err| format!("{}: {err}", path.display()))
-}
-
-fn read_opt_area(areas_dir: &Path, module: &str) -> Result<AreaFile, String> {
-    let Some(path) = find_file_unique_ci(areas_dir, module, "toml")? else {
-        return Ok(AreaFile {
-            module: module.to_string(),
-            ..AreaFile::default()
-        });
-    };
-    let text =
-        std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    let area = AreaFile::parse(&text).map_err(|err| format!("{}: {err}", path.display()))?;
-    if area.module != module {
+    let file =
+        T::parsed(&known.read_text(&path)?).map_err(|err| format!("{}: {err}", path.display()))?;
+    if file.module() != module {
         return Err(format!(
-            "{}: area file names module {:?}, expected {module:?}",
+            "{}: {} file names module {:?}, expected {module:?}",
             path.display(),
-            area.module
+            T::KIND,
+            file.module()
         ));
     }
-    Ok(area)
+    Ok(Some(file))
 }
 
-fn read_opt_map(maps_dir: &Path, module: &str) -> Result<Option<MapFile>, String> {
-    let Some(path) = find_file_unique_ci(maps_dir, module, "toml")? else {
-        return Ok(None);
+/// The files directly in `dir`, in the order of their names, with the name in
+/// lowercase and split at its last dot.
+fn files_in(dir: &Path) -> Vec<(PathBuf, String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
     };
-    let text =
-        std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-    let map = MapFile::parse(&text).map_err(|err| format!("{}: {err}", path.display()))?;
-    if map.module != module {
-        return Err(format!(
-            "{}: map file names module {:?}, expected {module:?}",
-            path.display(),
-            map.module
-        ));
-    }
-    Ok(Some(map))
+    let mut files: Vec<(PathBuf, String, String)> = (entries.flatten())
+        .filter_map(|entry| {
+            let path = entry.path();
+            let part = |part: Option<&std::ffi::OsStr>| Some(part?.to_str()?.to_ascii_lowercase());
+            let (stem, ext) = (part(path.file_stem())?, part(path.extension())?);
+            path.is_file().then_some((path, stem, ext))
+        })
+        .collect();
+    files.sort();
+    files
 }
 
-fn read_templates(override_dir: &Path) -> Result<BTreeMap<String, Template>, String> {
+/// Reads the templates in `override/`. The editor knows a template by its name
+/// alone. When the mod has two kinds with one name, the editor shows the first
+/// kind, and a note says that it leaves the other file alone.
+fn read_templates(
+    known: &Known,
+    override_dir: &Path,
+    notes: &mut Vec<String>,
+) -> Result<BTreeMap<String, Template>, String> {
+    let mut out: BTreeMap<String, Template> = BTreeMap::new();
+    let files = files_in(override_dir);
+    for &(restype, wanted) in &template::TYPES {
+        for (path, stem, _) in files.iter().filter(|(_, _, ext)| ext == wanted) {
+            // Studio changes the journal with records only.
+            if restype == ResType::JRL {
+                continue;
+            }
+            match out.get(stem) {
+                Some(first) if first.restype == restype => {
+                    return Err(format!(
+                        "Duplicate template {stem:?} (case collision) in {}",
+                        override_dir.display()
+                    ));
+                }
+                Some(first) => {
+                    let why = format!(
+                        "Studio shows only one kind of template with the name {stem}, which is {stem}.{}",
+                        first.restype
+                    );
+                    notes.push(format!(
+                        "Studio does not show override/{stem}.{wanted}. {why}."
+                    ));
+                    known.skip(path, &why);
+                    continue;
+                }
+                None => {}
+            }
+            out.insert(
+                stem.clone(),
+                Template {
+                    restype,
+                    from: stem.clone(),
+                    gff: read_gff(known, path)?,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn read_conversations(known: &Known, override_dir: &Path) -> Result<BTreeMap<String, Gff>, String> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(override_dir) else {
-        return Ok(out);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    for (path, stem, ext) in files_in(override_dir) {
+        if ext != "dlg" {
             continue;
         }
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        let Some(&(restype, _)) = template::TYPES
-            .iter()
-            .find(|&&(_, e)| e.eq_ignore_ascii_case(ext))
-        else {
-            continue;
-        };
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let lower = stem.to_ascii_lowercase();
-        if out.contains_key(&lower) {
+        let gff = read_gff(known, &path)?;
+        if out.insert(stem.clone(), gff).is_some() {
             return Err(format!(
-                "Duplicate template {lower:?} (case collision) in {}",
+                "Duplicate conversation {stem:?} (case collision) in {}",
                 override_dir.display()
             ));
         }
-        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let gff = Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-        out.insert(
-            lower.clone(),
-            Template {
-                restype,
-                from: lower,
-                gff,
-            },
-        );
     }
     Ok(out)
 }
 
-fn read_conversations(override_dir: &Path) -> Result<BTreeMap<String, Gff>, String> {
+fn read_cuts(known: &Known, cuts_dir: &Path) -> Result<BTreeMap<String, CutFile>, String> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(override_dir) else {
-        return Ok(out);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    for (path, _, ext) in files_in(cuts_dir) {
+        if ext != "toml" {
             continue;
         }
-        if !path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("dlg"))
-        {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let lower = stem.to_ascii_lowercase();
-        if out.contains_key(&lower) {
-            return Err(format!(
-                "Duplicate conversation {lower:?} (case collision) in {}",
-                override_dir.display()
-            ));
-        }
-        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let gff = Gff::parse(&bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-        out.insert(lower, gff);
+        let cut_file = CutFile::parse(&known.read_text(&path)?)
+            .map_err(|err| format!("{}: {err}", path.display()))?;
+        out.insert(cut::file_stem(&cut_file.level), cut_file);
     }
     Ok(out)
 }
 
-fn read_cuts(cuts_dir: &Path) -> Result<BTreeMap<String, CutFile>, String> {
-    let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(cuts_dir) else {
-        return Ok(out);
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if !path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
-        {
-            continue;
-        }
-        let text =
-            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        let cut_file = CutFile::parse(&text).map_err(|err| format!("{}: {err}", path.display()))?;
-        let stem = cut::file_stem(&cut_file.level);
-        out.insert(stem, cut_file);
+fn read_bake_levels(
+    known: &Known,
+    path: &Path,
+) -> Result<BTreeMap<String, BTreeMap<String, f32>>, String> {
+    if !path.exists() {
+        return Ok(BTreeMap::new());
     }
-    Ok(out)
-}
-
-fn read_bake_levels(path: &Path) -> Result<BTreeMap<String, BTreeMap<String, f32>>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(err) => return Err(format!("{}: {err}", path.display())),
-    };
+    let text = known.read_text(path)?;
     let doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|err| format!("{}: {err}", path.display()))?;

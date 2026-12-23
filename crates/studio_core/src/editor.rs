@@ -2693,12 +2693,15 @@ impl Editor {
     }
 
     /// Writes the project's folder (`Project::save`) and ends the current
-    /// edit run (finding 74).
-    pub fn save(&mut self) -> Result<(), String> {
-        self.project.save()?;
-        self.saved = self.state_id;
+    /// edit run (finding 74). Returns why each file that the save left alone
+    /// was left alone. The project is saved only when there is none.
+    pub fn save(&mut self) -> Result<Vec<String>, String> {
+        let left = self.project.save()?;
+        if left.is_empty() {
+            self.saved = self.state_id;
+        }
         self.run = None;
-        Ok(())
+        Ok(left)
     }
 }
 

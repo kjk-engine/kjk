@@ -4,9 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use record::ModManifest;
+use record::shown::Shown;
+use record::{ModManifest, ModSource};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
+use vfs::Game;
 
 use crate::library::Entry;
 use crate::{Error, ErrorCode, Paths, Result, query, trials, untrusted};
@@ -16,8 +18,8 @@ use crate::{Error, ErrorCode, Paths, Result, query, trials, untrusted};
 /// the file.
 pub const TEMPLATE_FILE: &str = ".kjk-studio/template.toml";
 
-/// The file with kjk Studio's settings of a mod. Studio opens only a folder
-/// that has it.
+/// The file with kjk Studio's settings of a mod. Studio makes it when it saves
+/// the mod for the first time.
 const STUDIO_FILE: &str = ".kjk-studio/project.toml";
 
 /// One mod in My mods.
@@ -134,7 +136,7 @@ pub struct MyMod {
     pub version: Option<String>,
     /// The template that the mod was made from, such as `saber`.
     pub template: Option<String>,
-    /// Whether kjk Studio can open the mod.
+    /// Whether kjk Studio can open the mod with something of it on the screen.
     pub studio: bool,
     /// The slugs of the profiles that use the mod.
     pub used_by: Vec<String>,
@@ -164,14 +166,15 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                 game: None,
                 version: None,
                 template: template_of(&folder),
-                studio: folder.join(STUDIO_FILE).is_file(),
+                studio: false,
                 used_by: profiles.using(&folder),
                 picture: None,
                 untrusted_metadata: Value::Null,
                 folder,
             };
             match read {
-                Ok(Project { manifest, .. }) => {
+                Ok(Project { manifest, folder }) => {
+                    row.studio = in_studio(&folder, &manifest);
                     row.game = Some(manifest.game.key());
                     row.picture = Some(trials::cover(paths, &manifest.id)).filter(|p| p.is_file());
                     row.untrusted_metadata = untrusted::metadata([
@@ -191,6 +194,14 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
             Some(row)
         })
         .collect()
+}
+
+/// Whether kjk Studio has something to show of the mod in `folder`. Studio
+/// opens a level of Jedi Academy only from a project that it saved before.
+fn in_studio(folder: &Path, manifest: &ModManifest) -> bool {
+    let shown = || Shown::of(&ModSource::Dir(folder.to_path_buf()));
+    folder.join(STUDIO_FILE).is_file()
+        || (manifest.game != Game::JediAcademy && !shown().is_empty())
 }
 
 /// The name of the template that the mod in `folder` was made from.

@@ -106,6 +106,8 @@ pub fn write(
 
     let mut copy = project.clone();
     copy.folder = fresh.clone();
+    // The copy has every level's objects, because it is read without the game.
+    copy.stock.clear();
     if let Err(err) = copy.save() {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(err);

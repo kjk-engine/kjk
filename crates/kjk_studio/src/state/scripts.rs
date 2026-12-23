@@ -276,6 +276,9 @@ pub(super) fn conversation_command(
         }
         ["copy", name] => {
             let name = name.to_ascii_lowercase();
+            if let Some(file) = state.setup.record_file(ResType::DLG, &name) {
+                return Err(by_record("conversation", file));
+            }
             let bytes = state
                 .setup
                 .resolver
@@ -1537,6 +1540,11 @@ pub(crate) fn journal(state: &EditorState) -> fmt_odyssey::gff::Gff {
     state
         .template_gff(studio_core::journal::NAME, ResType::JRL)
         .unwrap_or_else(studio_core::journal::empty)
+}
+
+/// Says which file of records makes a thing that Studio only shows.
+pub(crate) fn by_record(what: &str, file: &str) -> String {
+    format!("The file {file} of this mod makes the {what}. Change it in that file.")
 }
 
 /// Makes `jrl` the project's journal.

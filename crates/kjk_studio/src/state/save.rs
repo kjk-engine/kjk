@@ -261,6 +261,16 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the scripts. A script that was left alone is an error.
+pub(super) fn write_whole_drafts(state: &mut EditorState) -> Result<(), String> {
+    let left = state.write_drafts()?;
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join(" "))
+    }
+}
+
 /// Saves the project (`save_timed`) and keeps how long the save took
 /// (`Timings::save_ms`).
 pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
@@ -272,7 +282,9 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
 
 /// Saves the mod folder (`Editor::save`), writes script drafts to `override/`,
 /// compiles scripts, refreshes the opened `Install` so runtime caches pick up
-/// the saved files (plan section 5.6), and clears the recovery snapshot.
+/// the saved files (plan section 5.6), and clears the recovery snapshot. When
+/// the save left a file alone, the recovery snapshot stays and the save is an
+/// error, although every other file was written.
 pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     let warnings: Vec<String> = state
         .editor
@@ -286,14 +298,16 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     }
     forget_bake(state);
     copy_cuts(state)?;
-    state.editor.save()?;
-    state.write_drafts()?;
+    let mut left = state.editor.save()?;
+    left.extend(state.write_drafts()?);
     state.rules_unsaved = false;
-    crate::recover::clear(state);
-    state.say(format!(
-        "Saved project to {}.",
-        state.editor.project.folder.display()
-    ));
+    if left.is_empty() {
+        crate::recover::clear(state);
+        state.say(format!(
+            "Saved project to {}.",
+            state.editor.project.folder.display()
+        ));
+    }
     compile_scripts(state);
     // Refresh the opened Install after save so runtime caches pick up edits
     // without restarting the process (plan section 5.6).
@@ -305,7 +319,11 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
             state.setup.install = Some(install);
         }
     }
-    Ok(())
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Studio saved the other files. {}", left.join(" ")))
+    }
 }
 
 /// The kinds of fitting the project changed: each that differs from how

@@ -55,6 +55,8 @@ pub(crate) const TURN_DEG: f32 = 15.0;
 pub(crate) const MARKER_RISE: f32 = 0.35;
 /// The size a new collision box starts at, metres: a ledge.
 const NEW_BOX: [f32; 3] = [2.0, 1.0, 0.3];
+/// How far the camera stands from the first thing of a mod, metres.
+const FIRST_VIEW_M: f32 = 3.0;
 /// How far ahead of the camera something is placed when nothing is under
 /// the screen's centre, metres.
 const PLACE_AHEAD_M: f32 = 4.0;
@@ -128,6 +130,25 @@ pub struct EditSetup {
     /// `probes` feature, a build from source): the containment audit and
     /// the bake. A player's build, as a release package holds, has not.
     pub tools: bool,
+    /// What the files of the mod have that Studio can show.
+    pub shown: studio_core::Shown,
+}
+
+impl EditSetup {
+    /// The things of `kind` that a record of the mod makes or changes. Studio
+    /// shows them and does not change them, because the record would change
+    /// them again when the game loads.
+    pub(crate) fn of_records(&self, kind: ResType) -> impl Iterator<Item = &studio_core::Thing> {
+        (self.shown.things.iter())
+            .filter(move |thing| thing.kind == kind && thing.file.starts_with("records/"))
+    }
+
+    /// The file of records that makes or changes `name`.
+    pub(crate) fn record_file(&self, kind: ResType, name: &str) -> Option<&str> {
+        (self.of_records(kind))
+            .find(|thing| thing.name.eq_ignore_ascii_case(name))
+            .map(|thing| thing.file.as_str())
+    }
 }
 
 /// Why the audit and the bake are not there with a player's build of kjk.
@@ -806,7 +827,11 @@ impl EditorState {
                 |tex, on| shipped_kind_for(&game, tex, on),
             );
         }
-        let scene = draw(&mut state)?;
+        let mut scene = draw(&mut state)?;
+        state.first_screen(&mut scene);
+        for note in state.editor.project.notes.clone() {
+            state.say(note);
+        }
         if !state.setup.program.is_file() {
             state.say(format!(
                 "kjk executable not found at {} (required for Play, Walk, and script/conversation \
@@ -826,6 +851,68 @@ impl EditorState {
             state.say(problem);
         }
         Ok((state, scene))
+    }
+
+    /// Puts what the mod has on the screen as Studio opens it. The camera
+    /// starts at the first thing that the mod adds to the level. A mod without
+    /// a level of its own opens the window of its conversation, or of its items
+    /// and quests.
+    fn first_screen(&mut self, scene: &mut LoadedScene) {
+        if let Some(entry) = self.first_place(scene) {
+            scene.entry = Some(entry);
+        }
+        let shown = &self.setup.shown;
+        if self.viewer || !(shown.levels.is_empty() && shown.areas.is_empty()) {
+            return;
+        }
+        let first =
+            |kinds: &[ResType]| (shown.things.iter()).find(|thing| kinds.contains(&thing.kind));
+        if let Some(talk) = first(&[ResType::DLG]) {
+            self.pending_ui
+                .push(vec!["conversation".into(), talk.name.clone()]);
+        }
+        if first(&[ResType::UTI, ResType::JRL]).is_some() {
+            self.pending_ui.push(vec!["adventure".into()]);
+        }
+    }
+
+    /// Where the camera stands, and which way it faces, to see the first thing
+    /// that the mod adds to the level.
+    fn first_place(&self, scene: &LoadedScene) -> Option<([f32; 3], [f32; 2])> {
+        let project = &self.editor.project;
+        if project.map.is_some() {
+            return None;
+        }
+        let level = &project.area_file;
+        let added = (level.props.iter().map(|prop| prop.position))
+            .chain(level.panels.iter().map(|panel| panel.position))
+            .chain(level.lamps.iter().map(|lamp| lamp.at))
+            .chain(level.lights.iter().map(|light| light.at))
+            .chain(level.effects.iter().map(|effect| effect.at))
+            .next();
+        let at = Vec3::from_array(added.or_else(|| self.first_of_records())?);
+        let (entry, _) = scene.entry?;
+        let away = (Vec3::from_array(entry) - at).truncate();
+        let away = if away.length() < 0.1 {
+            Vec2::X
+        } else {
+            away.normalize()
+        };
+        let eye = at + (away * FIRST_VIEW_M).extend(0.0);
+        Some((eye.to_array(), (-away).to_array()))
+    }
+
+    /// Where the first object stands that a record of the mod adds to the
+    /// level.
+    fn first_of_records(&self) -> Option<[f32; 3]> {
+        self.setup.shown.changed.as_ref()?;
+        let bytes = (self.setup.resolver).read(&self.editor.project.area, ResType::GIT)?;
+        let whole = fmt_odyssey::gff::Gff::parse(&bytes).ok()?;
+        let own = self.editor.entries();
+        let count = |kind| own.iter().filter(|entry| entry.kind == kind).count();
+        (studio_core::git::entries(&whole).into_iter())
+            .find(|entry| entry.index >= count(entry.kind))
+            .map(|entry| entry.position)
     }
 
     /// Synchronizes UI draft widgets from `editor.drafts` after undo/redo,
@@ -873,8 +960,9 @@ impl EditorState {
         (self.recovery_said).get_or_init(|| crate::recover::describe(folder))
     }
 
-    /// Writes every script changed in the viewer to the project's `override/` folder.
-    pub(crate) fn write_drafts(&mut self) -> Result<(), String> {
+    /// Writes every script changed in the viewer to the project's `override/`
+    /// folder. Returns why each script that it left alone was left alone.
+    pub(crate) fn write_drafts(&mut self) -> Result<Vec<String>, String> {
         let folder = self.editor.project.override_dir();
         let has_changes = self.drafts.values().any(crate::script_edit::Draft::changed);
         if has_changes {
@@ -883,8 +971,20 @@ impl EditorState {
         }
         let mut written = 0;
         let mut lost = Vec::new();
+        let mut left = Vec::new();
         for (name, draft) in &mut self.drafts {
             if draft.changed() {
+                let now = script_on_disk(&folder, name);
+                if now
+                    .as_ref()
+                    .is_some_and(|now| *now != draft.saved && *now != draft.text)
+                {
+                    left.push(format!(
+                        "Studio did not write the script {name}. Another program changed \
+                         {name}.nss while Studio had the project open."
+                    ));
+                    continue;
+                }
                 let (_, replaced) = crate::script_edit::write(&folder, name, draft)?;
                 if replaced > 0 {
                     lost.push(format!("{replaced} in {name}"));
@@ -903,7 +1003,7 @@ impl EditorState {
             let scripts = if written == 1 { "script" } else { "scripts" };
             self.say(format!("Saved {written} {scripts}."));
         }
-        Ok(())
+        Ok(left)
     }
 
     /// The script `name` held as a draft: the project's own, read from its
@@ -916,9 +1016,7 @@ impl EditorState {
             return Err(problem);
         }
         let text_of = |bytes: Vec<u8>| bytes.into_iter().map(char::from).collect::<String>();
-        let own = studio_core::scripts::file(&self.editor.project.override_dir(), name, "nss")
-            .and_then(|file| std::fs::read(file).ok())
-            .map(text_of);
+        let own = script_on_disk(&self.editor.project.override_dir(), name);
         let draft = match own {
             Some(text) => crate::script_edit::Draft {
                 saved: text.clone(),

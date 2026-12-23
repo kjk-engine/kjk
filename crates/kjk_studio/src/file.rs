@@ -22,12 +22,8 @@ pub(crate) enum Leave {
     Quit,
     /// Returns to the project and level picker.
     Picker,
-    /// Opens another project folder in-process.
-    OpenProject {
-        folder: PathBuf,
-        game: String,
-        module: String,
-    },
+    /// Opens the mod in another folder in-process.
+    OpenProject(PathBuf),
     /// Switches to (or adds) another level inside the current project.
     SwitchLevel { module: String },
     /// Creates a new map in the current project and switches to it.
@@ -38,6 +34,41 @@ pub(crate) enum Leave {
     },
 }
 
+/// A mod that Studio did not open.
+#[derive(Debug, Clone)]
+pub(crate) struct Closed {
+    pub(crate) why: String,
+    pub(crate) folder: PathBuf,
+}
+
+/// The window that says why Studio did not open a mod. It offers the mod's
+/// folder, because the player can change the files there.
+pub(crate) fn closed_dialog(ctx: &egui::Context, closed: &mut Option<Closed>) {
+    let Some(mod_folder) = closed.as_ref() else {
+        return;
+    };
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::new("mod not open")).show(ctx, |ui| {
+        ui.set_width(440.0);
+        ui.heading("This mod is not open in Studio");
+        ui.add_space(4.0);
+        ui.label(&mod_folder.why);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if (mod_folder.folder.is_dir()).then(|| ui.button("Open the folder").clicked())
+                == Some(true)
+            {
+                kjk_game::report::open_folder(&mod_folder.folder);
+                close = true;
+            }
+            close |= ui.button("Close").clicked();
+        });
+    });
+    if close || modal.should_close() {
+        *closed = None;
+    }
+}
+
 /// What the File menu and its dialogs hold.
 #[derive(Default)]
 pub(crate) struct FileState {
@@ -45,6 +76,8 @@ pub(crate) struct FileState {
     pub(crate) asking: Option<Leave>,
     /// Action ready to execute once the frame completes.
     pub(crate) leaving: Option<Leave>,
+    /// A mod that did not open, for the window about it.
+    pub(crate) closed: Option<Closed>,
     /// Name typed for a new map while its dialog is open.
     pub(crate) new_map: Option<String>,
     /// Inline validation error shown inside the New map modal (finding 58).
@@ -134,25 +167,17 @@ pub(crate) fn command(
             Ok(())
         }
         ["file", "open", name] => {
-            let ja = vfs::Game::JediAcademy.key();
-            let named: Vec<crate::picker::Found> = (crate::picker::projects().into_iter())
-                .filter(|found| {
-                    found.name.eq_ignore_ascii_case(name) || found.id.eq_ignore_ascii_case(name)
-                })
-                .collect();
-            (named.iter().find(|found| found.game != ja))
-                .or(named.first())
-                .map(|found| {
-                    want(
-                        state,
-                        file,
-                        Leave::OpenProject {
-                            folder: found.folder.clone(),
-                            game: found.game.clone(),
-                            module: found.module.clone(),
-                        },
-                    )
-                })
+            let named = |found: &crate::picker::Found| {
+                found.name.eq_ignore_ascii_case(name) || found.id.eq_ignore_ascii_case(name)
+            };
+            let folder = match std::path::Path::new(name) {
+                path if path.is_absolute() => Some(path.to_path_buf()),
+                _ => (crate::picker::projects().into_iter())
+                    .find(|found| found.is_mod() && named(found))
+                    .map(|found| found.folder),
+            };
+            folder
+                .map(|folder| want(state, file, Leave::OpenProject(folder)))
                 .ok_or_else(|| format!("Project \"{name}\" not found."))
         }
         ["file", "level", module] => to_level(state, file, module),
@@ -202,25 +227,11 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         }
         if ui
             .button("Open project folder…")
-            .on_hover_text("Open any kjk Studio mod folder on disk.")
+            .on_hover_text("Open the folder of any mod on this computer.")
             .clicked()
         {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                match studio_core::Project::open(&folder) {
-                    Ok(proj) => {
-                        crate::picker::record_recent(&folder);
-                        want(
-                            state,
-                            file,
-                            Leave::OpenProject {
-                                folder,
-                                game: proj.game,
-                                module: proj.module,
-                            },
-                        );
-                    }
-                    Err(why) => state.say(format!("Could not open project folder: {why}")),
-                }
+                want(state, file, Leave::OpenProject(folder));
             }
             ui.close();
         }
@@ -231,7 +242,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
         let recent = file.recent.as_ref().map_or(&[][..], |(_, found)| found);
         let others: Vec<crate::picker::Found> = recent
             .iter()
-            .filter(|found| found.folder != current)
+            .filter(|found| found.is_mod() && found.folder != current)
             .take(10)
             .cloned()
             .collect();
@@ -240,19 +251,12 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
                 ui.label("No recent projects");
             }
             for found in others {
+                let level = found.module.as_deref().unwrap_or("");
                 if ui
-                    .button(format!("{}   {} {}", found.name, found.game, found.module))
+                    .button(format!("{}   {} {level}", found.name, found.game))
                     .clicked()
                 {
-                    want(
-                        state,
-                        file,
-                        Leave::OpenProject {
-                            folder: found.folder.clone(),
-                            game: found.game.clone(),
-                            module: found.module.clone(),
-                        },
-                    );
+                    want(state, file, Leave::OpenProject(found.folder));
                     ui.close();
                 }
             }
@@ -358,6 +362,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
 /// The unsaved-changes prompt and New map modal (finding 58: both handle
 /// `modal.should_close()`, and New map displays validation errors inline).
 pub(crate) fn dialogs(ctx: &egui::Context, state: &mut EditorState, file: &mut FileState) {
+    closed_dialog(ctx, &mut file.closed);
     if file.asking.is_some() {
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
@@ -492,18 +497,12 @@ pub(crate) fn leave(
             } else {
                 ui_state.show_picker_overlay = true;
                 ui_state.picker_overlay_recents = Some(crate::picker::load_recent_projects());
-                ui_state.picker_overlay_error = None;
                 state.say("Opened project picker.");
             }
         }
-        Leave::OpenProject {
-            folder,
-            game,
-            module,
-        } => {
+        Leave::OpenProject(folder) => {
             crate::child::stop_all();
-            let folder_str = folder.to_string_lossy().into_owned();
-            match crate::setup(&game, &module, Some(&folder_str), None).and_then(EditorState::new) {
+            match crate::setup_folder(&folder).and_then(EditorState::new) {
                 Ok((new_state, scene)) => {
                     crate::recover::clear(&mut state);
                     apply_switch(
@@ -515,12 +514,17 @@ pub(crate) fn leave(
                         scene,
                     );
                     crate::picker::record_recent(&folder);
-                    let name = state.editor.project.name.clone();
-                    state.say(format!("Opened project \"{name}\" ({game} {module})."));
+                    let project = &state.editor.project;
+                    let said = format!(
+                        "Opened project \"{}\" ({} {}).",
+                        project.name, project.game, project.module
+                    );
+                    state.say(said);
                 }
                 Err(why) => {
                     crate::child::reset_stopped();
                     state.say(format!("Failed to open project: {why}"));
+                    ui_state.file.closed = Some(Closed { why, folder });
                 }
             }
         }
@@ -588,14 +592,7 @@ fn apply_switch(
     *state = new_state;
     *ui_state = UiState::default();
     ui_state.link = keep_link;
-    if let Some((position, direction)) = scene.entry {
-        camera_request.0 = Some(console::CameraPose {
-            position: [position[0], position[1], position[2] + 1.6],
-            yaw: direction[1].atan2(direction[0]).to_degrees(),
-            pitch: -5.0,
-            fov: None,
-        });
-    }
+    crate::picker::look_from_entry(camera_request, &scene);
     set_primary_scene_commands(commands, Box::new(scene));
 }
 

@@ -1876,8 +1876,12 @@ pub(super) fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
 
 /// The text of the project's script `name` as its `override/` folder holds it.
 pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
-    let bytes = std::fs::read(file).ok()?;
+    script_on_disk(&state.editor.project.override_dir(), name)
+}
+
+/// The text of the script `name` in `folder`.
+pub(crate) fn script_on_disk(folder: &std::path::Path, name: &str) -> Option<String> {
+    let bytes = std::fs::read(studio_core::scripts::file(folder, name, "nss")?).ok()?;
     Some(bytes.into_iter().map(char::from).collect())
 }
 

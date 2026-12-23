@@ -22,9 +22,13 @@ pub(crate) fn conversations_menu(
         .config(config)
         .ui(ui, |ui| {
             let names: Vec<String> = state.editor.project.conversations.keys().cloned().collect();
-            if names.is_empty() {
+            if names.is_empty() && state.setup.of_records(ResType::DLG).next().is_none() {
                 ui.label("No project conversations yet.");
             }
+            let of_records = (state.setup.of_records(ResType::DLG))
+                .map(|thing| thing.name.clone())
+                .filter(|name| !names.contains(name));
+            let names: Vec<String> = names.iter().cloned().chain(of_records).collect();
             for name in names {
                 if ui.button(&name).clicked() {
                     state.pending_ui.push(vec!["conversation".into(), name]);
@@ -447,6 +451,8 @@ pub(crate) fn conversation_window(
     // the game has is shown as it is, to be read, and the project does not
     // change until Edit a copy copies it.
     let own = state.editor.project.conversations.contains_key(&name);
+    let record = (state.setup.record_file(ResType::DLG, &name))
+        .map(|file| state::by_record("conversation", file));
     // The conversation is read again only after a change of the project.
     let changes = state.editor.changes();
     let dlg = match &ui_state.dialog_read {
@@ -506,7 +512,10 @@ pub(crate) fn conversation_window(
         .resizable(true)
         .open(&mut open)
         .show(ctx, |ui| {
-            if !own {
+            if let (false, Some(record)) = (own, &record) {
+                ui.label(record);
+                ui.separator();
+            } else if !own {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         "Read-only base game conversation.",

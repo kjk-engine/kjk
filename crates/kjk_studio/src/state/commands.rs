@@ -1636,9 +1636,9 @@ pub(super) fn command_words(
             state.draft_of(&name)?;
             state.pending_ui.push(vec!["view".into(), name]);
         }
-        ["script", "write"] => state.write_drafts()?,
+        ["script", "write"] => write_whole_drafts(state)?,
         ["script", "compile"] => {
-            state.write_drafts()?;
+            write_whole_drafts(state)?;
             compile_scripts(state);
         }
         // Finding 57: accept multi-word object tags containing spaces.

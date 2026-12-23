@@ -16,6 +16,7 @@ mod patch;
 pub mod pkg;
 mod powers;
 mod scripts;
+pub mod shown;
 mod solver;
 mod styles;
 mod text;

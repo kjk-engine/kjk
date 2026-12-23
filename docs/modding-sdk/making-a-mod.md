@@ -205,6 +205,12 @@ kjk mod try my-quest --script my_quest_pay --on my_quest
 
 The first command runs the conversation twice. The first time it prints each line, each offered reply, each journal entry and what the conversation's scripts called. The second time it takes pictures of the same conversation in the game. The second command runs one script and takes no pictures.
 
+## Opening the mod in kjk Studio
+
+kjk Studio shows levels, conversations, items and quests. `kjk-studio <folder>` opens the mod in that folder, also when Studio did not make it. The templates `area`, `conversation`, `quest`, `item`, `saber` and `armor` have something that Studio shows. The answer of the tool `my_mods` has `studio` for each mod. It is `true` when Studio can show something of the mod.
+
+Studio keeps the comments and fields that it does not know. [The guide of kjk Studio](studio/GUIDE.md) describes this under "Opening a Mod That Was Made Elsewhere".
+
 ## Packing the mod
 
 ```sh
@@ -224,7 +230,7 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | `guide` | `topic`, `section` | The guide in `text`. A long guide has its `sections` instead. |
 | `find` | `kind`, `text`, `game`, `module` | The `entries`, how many were `found`, and how many `more` there are. |
 | `new` | `id`, `template`, `kind`, `game`, `name`, `profile`, `no_add`, `expect_rev`, `dry_run` | The folder in `path`, the files, and the change of the profile in `added`. |
-| `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
+| `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. `studio` says whether kjk Studio can show something of the mod. |
 | `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, and the errors and warnings. |
 | `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the place of the hand, the blades, the end of the barrel and the textures of each thing. |
 | `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |

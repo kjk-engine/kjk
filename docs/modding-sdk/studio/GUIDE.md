@@ -22,6 +22,31 @@ Start `kjk-studio` with no arguments to open the project picker.
 - **Jedi Academy** appears as a third tab when Jedi Academy is installed. Selecting a Jedi Academy level opens the room cutter so you can cut rooms for use in KOTOR maps.
 - **Import old project** converts a legacy `kjk-editor` 0.20.x project or legacy export into a kjk Studio mod folder. See [IMPORT.md](IMPORT.md).
 
+### Opening a Mod That Was Made Elsewhere
+
+Studio opens every mod in My mods, also one that `kjk mod new`, an AI or a person made without Studio. Choose it in the picker or in **File > Open project**, or name its folder on the command line:
+
+```sh
+kjk-studio ~/.kjk/studio/projects/kylo-saber
+```
+
+Studio shows what the mod changes:
+
+- A mod with a level opens on that level. The view starts 3 meters from the first thing that the mod adds there.
+- A mod with a conversation opens the conversation window.
+- A mod with items or quests opens the **Items & quests** window.
+- A mod with rules or music alone has nothing that Studio can show. Studio says so and offers to open its folder.
+
+Opening a mod writes nothing into its folder. Studio makes `.kjk-studio/project.toml` when you save for the first time.
+
+Studio keeps the parts of a file that it does not know. Comments, unknown fields and the order of the entries stay as they were when Studio saves. Three rules protect the rest of the mod:
+
+- When Studio cannot keep something in a file, it does not write that file. A message names the file and the reason.
+- When another program changed a file while the project was open, Studio leaves that file alone and names it.
+- When a file of the mod is damaged, Studio does not open the mod. The message names the file.
+
+A conversation, an item or a quest that a file in `records/` makes is shown read-only, with the name of that file. Change it in the file.
+
 You can also open or switch projects and levels inside the same running window without restarting Studio. Studio supports `--headless`, `--cmds`, and `--size` for scripted and automated runs (see `docs/RUN.md`).
 
 ## Workspaces

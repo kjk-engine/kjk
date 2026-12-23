@@ -36,6 +36,8 @@ mod mod_manager_m5_tools;
 mod mod_manager_m5_try;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_small;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_studio;
 mod mod_ui_surfaces_radial_wheel;
 mod optional_ja;
 mod perf_job_areas;

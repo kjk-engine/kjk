@@ -225,8 +225,6 @@ pub struct UiState {
     pub(crate) link: Option<crate::agent::Link>,
     /// Whether the in-process project picker overlay is open (`file::Leave::Picker`).
     pub(crate) show_picker_overlay: bool,
-    /// Inline error shown in the project picker overlay when an invalid folder is chosen.
-    pub(crate) picker_overlay_error: Option<String>,
     /// Recent projects loaded once when `picker_overlay` opens (finding 60).
     pub(crate) picker_overlay_recents: Option<Vec<crate::picker::Found>>,
     /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
@@ -355,7 +353,6 @@ impl Default for UiState {
                 .then(|| crate::agent::Link::open(false))
                 .and_then(Result::ok),
             show_picker_overlay: false,
-            picker_overlay_error: None,
             picker_overlay_recents: None,
             problems_cache: None,
             labels_cache: None,
@@ -861,6 +858,7 @@ fn panels(
         ui.keys_window.catching()
             || ui.file.asking.is_some()
             || ui.file.new_map.is_some()
+            || ui.file.closed.is_some()
             || ui.show_picker_overlay
     };
     let elsewhere = taken(ui);

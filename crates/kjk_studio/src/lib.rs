@@ -19,6 +19,7 @@ mod conversations;
 mod details;
 mod elsewhere;
 mod file;
+mod game_levels;
 mod gizmos;
 mod items;
 mod ja_rooms;
@@ -61,6 +62,8 @@ use studio_core::Project;
 use vfs::Game;
 use vfs::resolver::{Resolver, TextureQuality};
 
+use crate::game_levels::{Course, GameLevels};
+
 /// The program's display name in window titles and bars.
 pub(crate) const NAME: &str = "kjk Studio";
 /// The window title while editing a level or Jedi Academy rooms.
@@ -73,8 +76,9 @@ const STUDIO_WINDOW: &str = "kjk Studio";
 #[command(name = "kjk-studio")]
 struct Cli {
     /// `k1`, `tsl`, `ja`, or `import` (to convert an old `kjk-editor` 0.20.x
-    /// project or `override/kjk-*` export into a mod folder). Omit to open the
-    /// project and level picker.
+    /// project or `override/kjk-*` export into a mod folder). The folder of a
+    /// mod alone opens that mod. Omit to open the project and level picker.
+    #[arg(value_name = "GAME|FOLDER")]
     game: Option<String>,
     /// Module name (e.g. `ebo_m12aa`, or `course` for the install-free proving
     /// ground); for `ja`, a level such as `t1_sour`; for `import`, the source
@@ -198,14 +202,10 @@ fn check_level_flags(cli: &Cli) -> Result<(), String> {
     .into_iter()
     .filter_map(|(given, flag)| given.then_some(flag))
     .collect();
-    let kotor_level = cli.module.is_some()
-        && cli
-            .game
-            .as_deref()
-            .is_some_and(|game| !game.eq_ignore_ascii_case("ja"));
-    if !given.is_empty() && !kotor_level {
+    let ja_level = (cli.game.as_deref()).is_none_or(|game| game.eq_ignore_ascii_case("ja"));
+    if !given.is_empty() && ja_level {
         return Err(format!(
-            "{} only work with a KOTOR level, opened as GAME MODULE",
+            "{} only work with a KOTOR level, opened as GAME MODULE or as FOLDER",
             given.join(", ")
         ));
     }
@@ -304,37 +304,39 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     }
     let size = cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE);
     let script = cli.cmds.clone().unwrap_or_else(String::new);
-    let (game, module) = match (&cli.game, &cli.module) {
-        (Some(game), Some(module)) => (game.clone(), module.clone()),
-        (None, None) => {
-            let headless = cli.headless;
-            return run_game(runtime::RunOptions {
-                commands,
-                script,
-                headless,
-                size,
-                games: Box::new(|| serde_json::Value::Null),
-                scene: runtime::Scene::Loaded(Box::default()),
-                plugins: Some(Box::new(move |app| picker::install(app, headless))),
-                asks_before_closing: true,
-                sound: false,
-                tool_window: Some(NAME),
-                profile: None,
-                active_profiles: Vec::new(),
-                bake: None,
-                combat_modes: sim::CombatModeRegistry::new(),
-            });
-        }
-        _ => {
-            eprintln!(
-                "kjk-studio: specify both GAME and MODULE, `import FOLDER`, or neither to open \
-                 the picker"
-            );
-            return ExitCode::from(2);
-        }
+    let headless = cli.headless;
+    let pick = |closed: Option<file::Closed>, commands, script| {
+        run_game(runtime::RunOptions {
+            commands,
+            script,
+            headless,
+            size,
+            games: Box::new(|| serde_json::Value::Null),
+            scene: runtime::Scene::Loaded(Box::default()),
+            plugins: Some(Box::new(move |app| picker::install(app, headless, closed))),
+            asks_before_closing: true,
+            sound: false,
+            tool_window: Some(NAME),
+            profile: None,
+            active_profiles: Vec::new(),
+            bake: None,
+            combat_modes: sim::CombatModeRegistry::new(),
+        })
     };
-    if game.eq_ignore_ascii_case("ja") {
-        let (rooms, scene) = match ja_rooms::Rooms::open(&module, cli.project.as_deref()) {
+    let (Some(game), module) = (&cli.game, &cli.module) else {
+        return pick(None, commands, script);
+    };
+    if module.is_none() && Game::from_key(game).is_some() {
+        eprintln!(
+            "kjk-studio: specify both GAME and MODULE, the FOLDER of a mod, `import FOLDER`, or \
+             nothing to open the picker"
+        );
+        return ExitCode::from(2);
+    }
+    if let Some(module) = module
+        && game.eq_ignore_ascii_case("ja")
+    {
+        let (rooms, scene) = match ja_rooms::Rooms::open(module, cli.project.as_deref()) {
             Ok(opened) => opened,
             Err(error) => {
                 eprintln!("kjk-studio: {error}");
@@ -358,22 +360,31 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             combat_modes: sim::CombatModeRegistry::new(),
         });
     }
-    let new_map = cli
-        .new_map
-        .as_deref()
-        .map(|base| (base, cli.title.as_deref().unwrap_or(module.as_str())));
-    let setup = match setup(&game, &module, cli.project.as_deref(), new_map) {
-        Ok(setup) => setup,
-        Err(error) => {
-            eprintln!("kjk-studio: {error}");
-            return ExitCode::FAILURE;
+    let setup = match module {
+        Some(module) => {
+            let new_map = (cli.new_map.as_deref())
+                .map(|base| (base, cli.title.as_deref().unwrap_or(module.as_str())));
+            setup(game, module, cli.project.as_deref(), new_map)
         }
+        None => setup_folder(Path::new(game)),
     };
-    picker::record_recent(&setup.project.folder);
-    let (mut state, scene) = match state::EditorState::new_viewing(setup, cli.viewer) {
+    let drawn = setup.and_then(|setup| {
+        picker::record_recent(&setup.project.folder);
+        state::EditorState::new_viewing(setup, cli.viewer)
+    });
+    let (mut state, scene) = match drawn {
         Ok(drawn) => drawn,
         Err(error) => {
-            eprintln!("kjk-studio: failed to render area: {error}");
+            eprintln!("kjk-studio: {error}");
+            // The player opened a mod from the launcher or from its folder,
+            // and sees no terminal.
+            if module.is_none() && !headless && cli.shot.is_none() {
+                let closed = file::Closed {
+                    why: error,
+                    folder: PathBuf::from(game),
+                };
+                return pick(Some(closed), commands, script);
+            }
             return ExitCode::FAILURE;
         }
     };
@@ -411,7 +422,6 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     } else {
         Vec::new()
     };
-    let headless = cli.headless;
     run_game(runtime::RunOptions {
         commands,
         script,
@@ -626,6 +636,7 @@ fn run_character(cli: &Cli) -> ExitCode {
         bakes: Vec::new(),
         program,
         tools,
+        shown: studio_core::Shown::default(),
     };
     let mut state = state::EditorState::new_character(setup, cli.viewer, light_view);
     if let Some(path) = &cli.shot {
@@ -829,8 +840,12 @@ fn project_exists(folder: &Path) -> bool {
         .is_file()
 }
 
-fn install_area(game: Game, module: &str) -> Result<(String, fmt_odyssey::gff::Gff), String> {
-    let discovery = kjk_game::discover();
+/// The first area of `module` in the game itself, and the objects in it.
+fn install_area(
+    discovery: &vfs::Discovery,
+    game: Game,
+    module: &str,
+) -> Result<(String, fmt_odyssey::gff::Gff), String> {
     let install = discovery
         .get(game)
         .ok_or_else(|| format!("{} is not installed", game.key()))?;
@@ -853,11 +868,28 @@ fn install_area(game: Game, module: &str) -> Result<(String, fmt_odyssey::gff::G
     Ok((area.resref.clone(), git))
 }
 
-fn make(id: &str, folder: &Path, game: Game, module: &str) -> Result<Project, String> {
-    let (area, git) = install_area(game, module)?;
+fn make(
+    discovery: &vfs::Discovery,
+    id: &str,
+    folder: &Path,
+    game: Game,
+    module: &str,
+) -> Result<Project, String> {
+    let (area, git) = install_area(discovery, game, module)?;
     let project = Project::new(id, id, folder.to_path_buf(), game.key(), module, &area, git)?;
-    project.save()?;
+    save_whole(&project)?;
     Ok(project)
+}
+
+/// Saves a project that must be on the disk before Studio goes on. A file that
+/// the save left alone is an error.
+fn save_whole(project: &Project) -> Result<(), String> {
+    let left = project.save()?;
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join(" "))
+    }
 }
 
 fn make_map(
@@ -922,7 +954,7 @@ fn make_map(
             Some(are),
         )?,
     };
-    project.save()?;
+    save_whole(&project)?;
     Ok(project)
 }
 
@@ -1120,7 +1152,7 @@ fn setup_proving_ground(
     folder: PathBuf,
 ) -> Result<state::EditSetup, String> {
     let project = if project_exists(&folder) {
-        let mut found = Project::open_on(&folder, Some(module))?;
+        let mut found = Project::open_with(&folder, Some(module), &Course)?;
         if found.game != game.key() {
             return Err(format!(
                 "project {id} edits {}, not {}",
@@ -1132,7 +1164,7 @@ fn setup_proving_ground(
             found.switch_to(module, || {
                 Ok((module.to_string(), studio_core::git::empty()))
             })?;
-            found.save()?;
+            save_whole(&found)?;
         }
         found
     } else {
@@ -1145,12 +1177,13 @@ fn setup_proving_ground(
             module,
             studio_core::git::empty(),
         )?;
-        proj.save()?;
+        save_whole(&proj)?;
         proj
     };
     let program = kjk_program()?;
     let tools = has_tools(&program);
     Ok(state::EditSetup {
+        shown: shown_of(&project),
         project,
         game,
         resolver: Resolver {
@@ -1219,8 +1252,13 @@ pub(crate) fn setup(
         return setup_proving_ground(game, &module, &id, folder);
     }
 
+    let stock = GameLevels::new(&discovery, game);
     if project_exists(&folder) {
-        let mut found = Project::open(&folder)?;
+        // A mod without a level of its own opens on any level without a change
+        // to its files.
+        let any_level = new_map.is_none() && !studio_core::Look::of(&folder)?.has_level();
+        let wanted = any_level.then_some(module.as_str());
+        let mut found = Project::open_with(&folder, wanted, &stock)?;
         if found.game != game.key() {
             return Err(format!(
                 "project {name} edits {}, not {}",
@@ -1233,8 +1271,8 @@ pub(crate) fn setup(
                 make_map(&id, &folder, game, &module, new_map, Some(found))?;
                 eprintln!("added the new map {module} to project {name}");
             } else {
-                found.switch_to(&module, || install_area(game, &module))?;
-                found.save()?;
+                found.switch_to(&module, || install_area(&discovery, game, &module))?;
+                save_whole(&found)?;
                 eprintln!("added the level {module} to project {name}");
             }
         }
@@ -1242,20 +1280,54 @@ pub(crate) fn setup(
         make_map(&id, &folder, game, &module, new_map, None)?;
         eprintln!("made the new map {module} in {}", folder.display());
     } else {
-        make(&id, &folder, game, &module)?;
+        make(&discovery, &id, &folder, game, &module)?;
         eprintln!("made project {name} in {}", folder.display());
     }
 
-    let mut project = Project::open_on(&folder, Some(&module))?;
+    let project = Project::open_with(&folder, Some(&module), &stock)?;
+    gather(&discovery, game, project)
+}
+
+/// Opens the mod in `folder`, whoever made it, on the level that it was last
+/// open on, or else on the level that its files change. It writes nothing into
+/// the folder.
+pub(crate) fn setup_folder(folder: &Path) -> Result<state::EditSetup, String> {
+    let look = studio_core::Look::of(folder)?;
+    if let Some(why) = look.nothing() {
+        return Err(why);
+    }
+    let game = Game::from_key(&look.game)
+        .filter(|game| matches!(game, Game::Kotor1 | Game::Kotor2))
+        .ok_or("kjk Studio opens mods of KOTOR and KOTOR II.")?;
+    if look.module.as_deref() == Some("course") {
+        return setup_proving_ground(game, "course", &look.id, folder.to_path_buf());
+    }
+    let discovery = kjk_game::discover();
+    let project = Project::open_with(folder, None, &GameLevels::new(&discovery, game))?;
+    gather(&discovery, game, project)
+}
+
+/// What Studio can show of the mod of `project`.
+fn shown_of(project: &Project) -> studio_core::Shown {
+    studio_core::Look::of(&project.folder)
+        .map_or_else(|_| studio_core::Shown::default(), |look| look.shown)
+}
+
+/// Everything that `EditorState::new` needs of the game for `project`.
+fn gather(
+    discovery: &vfs::Discovery,
+    game: Game,
+    mut project: Project,
+) -> Result<state::EditSetup, String> {
     // Open the install through the project's profile (no globals, section 5.6).
-    let (install, _) = open_project_install(&discovery, game, &project)?;
+    let (install, _) = open_project_install(discovery, game, &project)?;
 
     // Populate read-only lower-mod entries from layers below the project
     // (finding 50, decision D19) by reading merged LevelData from lower layers
     // when the profile has required mods or a base profile.
-    load_lower_mod_layers(&discovery, game, &mut project);
+    load_lower_mod_layers(discovery, game, &mut project);
 
-    let resolver = install.resolver(Some(&module))?;
+    let resolver = install.resolver(Some(&project.module))?;
     let sorted = |restype| {
         let mut names = resolver.names(restype);
         names.sort();
@@ -1300,14 +1372,14 @@ pub(crate) fn setup(
     let stores = sorted(ResType::UTM);
     let encounters = sorted(ResType::UTE);
     let mut rooms = room_library(&resolver);
-    rooms.extend(ja_cut_library(&folder));
+    rooms.extend(ja_cut_library(&project.folder));
     let light_data = light_data();
     let program = kjk_program()?;
     let tools = has_tools(&program);
     let bakes =
         light_kinds_of(&program).map_or_else(Vec::new, |folder| bakes_of(&folder, &project.area));
 
-    let ja = kjk_game::viewer_ja::stack(&discovery).ok();
+    let ja = kjk_game::viewer_ja::stack(discovery).ok();
     let (models, effects, ja_skies) = match &ja {
         Some(stack) => {
             let files = kjk_game::viewer_ja::Files::base(stack);
@@ -1330,6 +1402,7 @@ pub(crate) fn setup(
     };
 
     Ok(state::EditSetup {
+        shown: shown_of(&project),
         project,
         game,
         resolver,

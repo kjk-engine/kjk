@@ -20,7 +20,14 @@ pub(crate) fn adventure_quests(
         .filter_map(|tag| studio_core::journal::quest(&journal, tag))
         .filter(|(_, name, _)| !name.is_empty())
         .collect();
-    if quests.is_empty() {
+    let other_files = (state.setup.of_records(fmt_odyssey::ResType::JRL))
+        .filter(|thing| thing.file != studio_core::project::QUESTS_REC_REL);
+    let mut elsewhere = false;
+    for thing in other_files {
+        elsewhere = true;
+        ui.label(state::by_record("changes to the journal", &thing.file));
+    }
+    if quests.is_empty() && !elsewhere {
         ui.label("No custom quests yet.");
     }
     for (tag, name, entries) in quests {
