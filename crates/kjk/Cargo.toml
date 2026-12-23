@@ -103,6 +103,7 @@ probes = [
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",
     "commands/probes",
+    "console/probes",
     "dep:original_hook",
     "dep:sha2",
     "dep:ui_probes",

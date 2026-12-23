@@ -1,38 +1,45 @@
 //! A trace of the scene camera, frame by frame, for finding snaps and
 //! jitters by hand. With `KJK_CAMERA_CSV` set to a path, every frame
-//! writes the frame's seconds, the camera's place (units), its forward
-//! direction and its vertical field of view (degrees) to that file. Without
-//! it, nothing is written.
+//! writes a row `t,dt,x,y,z,fx,fy,fz,fov` to that file: the game's seconds
+//! and the frame's, the camera's place (units), its forward direction and
+//! its vertical field of view (degrees). Without it, nothing runs.
 
 use std::io::Write as _;
 
 use bevy::prelude::*;
 
-/// The open trace file, if `KJK_CAMERA_CSV` names one.
-#[derive(Default)]
-pub(crate) struct Trace {
-    opened: bool,
-    file: Option<std::io::BufWriter<std::fs::File>>,
+/// The open trace file.
+#[derive(Resource)]
+struct Trace(std::io::BufWriter<std::fs::File>);
+
+/// Adds the trace when `KJK_CAMERA_CSV` names a file that can be created.
+pub(crate) fn add(app: &mut App) {
+    let Some(path) = std::env::var_os("KJK_CAMERA_CSV") else {
+        return;
+    };
+    let mut file = match std::fs::File::create(&path) {
+        Ok(file) => std::io::BufWriter::new(file),
+        Err(error) => {
+            warn!(
+                "KJK_CAMERA_CSV: cannot create {}: {error}",
+                std::path::Path::new(&path).display()
+            );
+            return;
+        }
+    };
+    let _ = writeln!(file, "t,dt,x,y,z,fx,fy,fz,fov");
+    app.insert_resource(Trace(file)).add_systems(
+        PostUpdate,
+        write.after(bevy::transform::TransformSystems::Propagate),
+    );
 }
 
 /// Writes this frame's scene camera to the trace.
-pub(crate) fn write(
-    mut trace: Local<Trace>,
+fn write(
+    mut trace: ResMut<Trace>,
     time: Res<Time>,
     cameras: Query<(&GlobalTransform, &Projection), crate::scene_view::SceneCamera>,
 ) {
-    if !trace.opened {
-        trace.opened = true;
-        trace.file = std::env::var_os("KJK_CAMERA_CSV")
-            .and_then(|path| std::fs::File::create(path).ok())
-            .map(std::io::BufWriter::new);
-        if let Some(file) = &mut trace.file {
-            let _ = writeln!(file, "t,dt,x,y,z,fx,fy,fz,fov");
-        }
-    }
-    let Some(file) = &mut trace.file else {
-        return;
-    };
     let Some((place, projection)) = cameras.iter().next() else {
         return;
     };
@@ -42,6 +49,7 @@ pub(crate) fn write(
         Projection::Perspective(perspective) => perspective.fov.to_degrees(),
         _ => 0.0,
     };
+    let file = &mut trace.0;
     let _ = writeln!(
         file,
         "{:.4},{:.4},{:.3},{:.3},{:.3},{:.5},{:.5},{:.5},{:.3}",

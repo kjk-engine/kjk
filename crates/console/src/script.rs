@@ -470,7 +470,7 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
             }
             ("film", _) => return Err(error("film takes a duration like 3s, then a name")),
             ("roll", [name, fps]) => {
-                let usage = "a film that rolls while the script goes on is roll NAME FPSfps, with FPS from 16 to 120, like roll hud 60fps";
+                let usage = "usage: roll NAME FPSfps (16 to 120, like roll hud 60fps)";
                 let name = file_stem(name)
                     .ok_or_else(|| error("names use letters, digits, '-' and '_'"))?;
                 let fps = fps
@@ -756,47 +756,3 @@ fn file_stem(name: &str) -> Option<String> {
 /// 64 ms. A frame longer than that would leave the game behind the film's
 /// clock, so a frame must be at most 1/16 of a second.
 const FILM_FPS_LEAST: u32 = 16;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_roll_is_cut_before_the_script_ends() {
-        let ok = parse("roll hud 60fps; wait 30f; cut; quit").expect("a cut roll");
-        assert!(matches!(ok[0], Command::Roll { fps: 60, .. }));
-        assert!(matches!(ok[2], Command::Cut));
-        for (script, reason) in [
-            (
-                "roll hud 60fps; wait 30f",
-                "a roll needs a cut before the script ends",
-            ),
-            ("roll hud 60fps; quit", "cut the roll first"),
-            (
-                "roll a 60fps; roll b 60fps; cut",
-                "a roll is rolling already: cut it first",
-            ),
-            ("cut", "no roll is rolling"),
-            (
-                "roll a 60fps; film 2s b 30fps; cut",
-                "cut the roll before another film",
-            ),
-            (
-                "roll a 60fps; film 2s b; cut",
-                "cut the roll before another film",
-            ),
-        ] {
-            let error = parse(script).expect_err(script);
-            assert_eq!(error.reason, reason, "{script}");
-        }
-        assert!(parse("roll hud 8fps; cut").is_err(), "below the least rate");
-        // A clip and a recording count the game's time, which the roll moves
-        // on steadily, and leave its clock alone.
-        for script in [
-            "roll a 60fps; clip c 1; cut",
-            "roll a 60fps; record r 0 1; cut",
-        ] {
-            assert!(parse(script).is_ok(), "{script}");
-        }
-    }
-}

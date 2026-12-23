@@ -12,6 +12,8 @@
 mod gpu_times;
 mod path;
 mod picture;
+#[cfg(feature = "probes")]
+pub mod probes;
 mod rain;
 mod script;
 mod video;
@@ -717,7 +719,7 @@ fn run_queue(
                 });
                 return;
             }
-            Command::Roll { name, fps } => {
+            Command::Roll { .. } => {
                 if queue.rolling.is_some() {
                     fail(
                         &mut exit,
@@ -726,21 +728,6 @@ fn run_queue(
                     );
                     return;
                 }
-                *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-                    1.0 / f64::from(*fps),
-                ));
-                // A camera path or a rain ramp already playing plays on: the
-                // roll leaves their clock alone, and one started after it
-                // starts its own (`Command::Path`, `Command::Rain`).
-                queue.rolling = Some(Rolling {
-                    name: name.clone(),
-                    fps: *fps,
-                    stepped: Stepped {
-                        recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
-                        shot: 0,
-                        progress: (0, Instant::now()),
-                    },
-                });
             }
             Command::Cut => {
                 let Some(rolling) = queue.rolling.take() else {
@@ -1116,7 +1103,38 @@ fn run_queue(
                 false
             }
         }
-        Command::Roll { .. } => true,
+        // As a film, the roll starts once no pipeline has waited for
+        // `SETTLED_FRAMES` frames, so its first frames miss nothing that
+        // was still compiling.
+        Command::Roll { name, fps } if settled >= SETTLED_FRAMES => {
+            *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+                1.0 / f64::from(*fps),
+            ));
+            // A camera path or a rain ramp already playing plays on: the
+            // roll leaves their clock alone, and one started after it
+            // starts its own (`Command::Path`, `Command::Rain`).
+            queue.rolling = Some(Rolling {
+                name: name.clone(),
+                fps: *fps,
+                stepped: Stepped {
+                    recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
+                    shot: 0,
+                    progress: (0, Instant::now()),
+                },
+            });
+            true
+        }
+        Command::Roll { .. } => {
+            if active.since.elapsed() > PIPELINE_LIMIT {
+                let command = active.command.clone();
+                fail(
+                    &mut exit,
+                    &command,
+                    &format!("{waiting} render pipelines still compiling after 60 s"),
+                );
+            }
+            false
+        }
         Command::Cut => {
             let Some(rolled) = active.rolled.as_mut() else {
                 return;

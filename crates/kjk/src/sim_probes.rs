@@ -230,6 +230,7 @@ const GROUPS: &[Group] = &[
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),
     ("commands", commands::probes::probes),
+    ("script rolls", console::probes::probes),
     #[cfg(feature = "combat-action")]
     ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),

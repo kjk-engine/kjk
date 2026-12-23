@@ -64,13 +64,13 @@ pub static SPECS: &[Spec] = &[
             Arg::new("NAME", ArgKind::Word),
             Arg::new("FPS", ArgKind::Word),
         ],
-        "Film every frame to NAME.rgb while the script goes on, the game's time moving exactly 1/FPS of a second a frame (FPS like 60fps, from 16 to 120), until \"cut\". One roll at a time, with no \"film\" inside it.",
+        "Record every rendered frame to NAME.rgb while the next script commands run. Game time moves 1/FPS of a second for each frame (16fps to 120fps). End it with \"cut\". Only one roll can run at a time, with no \"film\" inside it.",
         "roll hud 60fps",
     ),
     verb(
         "cut",
         &[],
-        "End the roll: the game's time runs with the clock again, and the command finishes once every frame is written.",
+        "End the roll. Game time follows real time again. The command finishes when all frames and NAME.txt are written.",
         "cut",
     ),
     verb(
