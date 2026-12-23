@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use vfs::Game;
 
 use crate::library::Entry;
-use crate::{Error, ErrorCode, Paths, Result, query, trials, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, patch, query, trials, untrusted};
 
 /// The file in a new mod's folder that names its template. kjk Studio's
 /// folder is not a part of the mod, so that the game and a package never have
@@ -55,17 +55,24 @@ impl Project {
         Ok(Some(Project { folder, manifest }))
     }
 
-    /// The mod in My mods whose folder or ID is `name`.
+    /// The mod in My mods whose folder or ID is `name`. Each version of a
+    /// patch that kjk made has a folder of its own, and the ID of the patch
+    /// means the newest version.
     pub fn find(paths: &Paths, name: &str) -> Result<Option<Project>> {
         if !crate::bus::bare_name(Path::new(name)) {
             return Ok(None);
         }
-        if let Some(project) = Project::at(paths, &paths.projects.join(name))? {
-            return Ok(Some(project));
+        let has_id = |project: &Project| project.manifest.id == name;
+        let found = Project::at(paths, &paths.projects.join(name))?
+            .or_else(|| all(paths).into_iter().find(has_id));
+        let is_patch = |project: &Project| project.folder.join(patch::PATCH_FILE).is_file();
+        if !(found.as_ref()).is_some_and(|project| has_id(project) && is_patch(project)) {
+            return Ok(found);
         }
-        Ok(all(paths)
-            .into_iter()
-            .find(|project| project.manifest.id == name))
+        Ok((all(paths).into_iter())
+            .filter(|project| has_id(project) && is_patch(project))
+            .max_by_key(|project| patch::version(&project.manifest))
+            .or(found))
     }
 
     /// The mod as an entry of the library, so that a profile takes both in

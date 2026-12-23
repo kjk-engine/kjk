@@ -364,11 +364,11 @@ The warning `M201` says that two mods set the same field of a `.rec.toml` file t
 
 1. Run `patch <mod> <mod>` (MCP: `patch_values` with `{ "mods": ["prices", "balance"] }`). `untrusted_metadata.fields` lists the fields. Each entry has the name in `field`, both values in `values` in the order of `mods`, the mod whose value the game uses now in `used`, and the choice of an earlier patch in `taken`. When `can_choose` is false, `why_not` says why kjk cannot choose a value for that field.
 2. Show the player both values of each field, and ask which one they want. Never choose for the player.
-3. Run `patch <mod> <mod> --take <field>=<mod>`, with one `--take` for each choice. Over MCP, `patch` takes `{ "mods": ["prices", "balance"], "take": ["k1:2da/baseitems/vibroblade/cost=prices"] }`. The name of a record, such as `k1:2da/baseitems/vibroblade`, chooses all of its fields.
+3. Run `patch <mod> <mod> --take <field>=<mod>`, with one `--take` for each choice. Over MCP, `patch` takes `{ "mods": ["prices", "balance"], "take": ["k1:2da/baseitems/vibroblade/cost=prices"] }`. The name of a record, such as `k1:2da/baseitems/vibroblade`, chooses all of its fields. When a field is a table, each value in it is a field of its own, such as `k1:override/uti/g_w_vbroswrd01/Stats.Str`.
 
-The new mod is in My mods and loads after both mods. `undo` takes it out of the profile again. A later `patch` of the same two mods keeps the earlier choices and takes the place of the older patch. A field that the player did not choose stays in `M201`.
+The new mod is in My mods and loads after both mods. `undo` takes it out of the profile again. A later `patch` of the same two mods keeps the earlier choices and takes the place of the older patch. The ID of the patch stays the same, and its version number goes up. A field that the player did not choose stays in `M201`.
 
-The warning `M210` says that one of the two mods changed after the patch was made. `patch <mod> <mod> --again` makes the patch again with the same choices and the new values.
+The warning `M210` says that one of the two mods changed after the patch was made. Its first fix is either `patch <mod> <mod> --again`, which makes the patch again with the same choices and the new values, or `remove <patch>`, when the patch has nothing left to choose.
 
 `patch` works with `.rec.toml` files. It does not work with two copies of a whole `.2da` file or of another file of the game. Use `prefer` or `move` for those.
 

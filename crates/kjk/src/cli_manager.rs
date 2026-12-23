@@ -767,7 +767,8 @@ fn finish<T: Serialize>(
 }
 
 /// Prints the answer as [`finish`] does. For an AI, `for_ai` makes the JSON of
-/// the answer.
+/// the answer. Text for a terminal can name a mod or a file of a mod, so each
+/// line of it is cleaned.
 fn finish_for<T: Serialize>(
     flags: &Flags,
     answer: mod_manager::Result<T>,
@@ -779,7 +780,7 @@ fn finish_for<T: Serialize>(
             if flags.json {
                 outln!("{}", ok_json(for_ai.unwrap_or(untrusted::json)(&answer)));
             } else {
-                outln!("{}", text(&answer));
+                outln!("{}", untrusted::clean_lines(&text(&answer)));
             }
             ExitCode::SUCCESS
         }
@@ -788,9 +789,9 @@ fn finish_for<T: Serialize>(
                 let json = for_ai.map_or(error_json as fn(&Error) -> Value, |_| ai_error_json);
                 outln!("{}", json(&error));
             } else {
-                eprintln!("{error}");
+                eprintln!("{}", untrusted::clean_lines(&error.to_string()));
                 if let Some(hint) = &error.hint {
-                    eprintln!("Try: {hint}");
+                    eprintln!("Try: {}", untrusted::clean(hint));
                 }
             }
             ExitCode::from(2)
@@ -924,54 +925,6 @@ fn reply_text(reply: &Reply) -> String {
     if reply.applies_on_next_start {
         lines.push("kjk is running. The change applies when kjk starts next.".to_string());
     }
-    lines.join("\n")
-}
-
-/// The fields that two mods set to different values as text.
-fn patch_text(view: &PatchView) -> String {
-    let [one, other] = &view.mods;
-    if view.count == 0 {
-        return format!("{one} and {other} set no field to different values.");
-    }
-    let mut lines = vec![format!(
-        "{one} and {other} set {} to different values.",
-        counted(view.count, "field")
-    )];
-    let fields = view.untrusted_metadata["fields"].as_array();
-    for field in fields.into_iter().flatten() {
-        let text = |value: &Value| match value {
-            Value::Null => "empty".to_string(),
-            value => value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_string),
-        };
-        lines.push(text(&field["field"]));
-        for (mod_, value) in [(one, &field["values"][0]), (other, &field["values"][1])] {
-            let used = if field["used"] == json!(mod_) {
-                " (the game uses it)"
-            } else {
-                ""
-            };
-            lines.push(format!("    {mod_}: {}{used}", text(value)));
-        }
-        if let Some(from) = field["taken"].as_str() {
-            lines.push(format!("    The patch has the value of {from}."));
-        }
-        if let Some(why) = field["why_not"].as_str() {
-            lines.push(format!("    {why}"));
-        }
-    }
-    if view.count > patch::FIELDS_SHOWN {
-        lines.push(format!(
-            "The list has only the first {} fields.",
-            patch::FIELDS_SHOWN
-        ));
-    }
-    lines.push(format!(
-        "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
-        text::quote(one),
-        text::quote(other)
-    ));
     lines.join("\n")
 }
 
@@ -1184,7 +1137,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
             if take.is_empty() && !again {
                 let answer =
                     service().and_then(|s| patch::view(&s, &target(&flags, profile)?, &mods));
-                return finish(&flags, answer, patch_text);
+                return finish(&flags, answer, PatchView::text);
             }
             built(&flags, text::patch(mods, &take, again))
         }

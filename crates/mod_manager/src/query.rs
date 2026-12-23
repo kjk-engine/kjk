@@ -73,6 +73,7 @@ pub fn status(paths: &Paths) -> Result<Status> {
 /// in `untrusted_metadata`, because their names come from the mod.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModRow {
+    #[serde(serialize_with = "untrusted::shown")]
     pub name: String,
     pub kind: &'static str,
     pub enabled: bool,
@@ -132,6 +133,7 @@ pub struct Listing {
 pub struct Group {
     pub name: String,
     /// The layer names of the group's mods.
+    #[serde(serialize_with = "untrusted::all_shown")]
     pub mods: Vec<String>,
 }
 
@@ -328,7 +330,7 @@ impl Serialize for FileSearchMatch {
     fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = out.serialize_map(Some(3))?;
-        map.serialize_entry("mod", &self.layer)?;
+        map.serialize_entry("mod", &untrusted::clean(&self.layer))?;
         map.serialize_entry("file_count", &self.file_count)?;
         map.serialize_entry(
             untrusted::KEY,
@@ -629,7 +631,7 @@ pub fn report(service: &Service, target: &Target) -> Result<String> {
         out.push_str(&format!(
             "{}. {} ({}){}{}\n",
             n + 1,
-            row.name,
+            untrusted::clean(&row.name),
             row.kind,
             if row.enabled { "" } else { ", off" },
             row.library

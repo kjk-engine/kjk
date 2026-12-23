@@ -2022,19 +2022,28 @@ impl<'a> Work<'a> {
         let made = patch::make(self.paths, &profile, mods, take, again)?;
         let path = self.paths.relative_to_profiles(&made.folder);
         let changed = self.edit(|profile| {
-            if let Ok(index) = find_layer(profile, &made.id) {
-                profile.layers[index].path = Some(path);
-                profile.layers[index].enabled = true;
+            let name = &made.layer;
+            let place = |profile: &Profile, name: &str| {
+                (profile.layers.iter()).position(|layer| layer.name == name)
+            };
+            let there = place(profile, name);
+            if let Some(index) = there {
+                let layer = &mut profile.layers[index];
+                layer.kind = LayerKind::ModFolder;
+                layer.path = Some(path);
+                layer.enabled = true;
             } else {
                 profile.layers.push(ProfileLayer {
-                    name: made.id.clone(),
+                    name: name.clone(),
                     kind: LayerKind::ModFolder,
                     path: Some(path),
                     namespace: None,
                     enabled: true,
                     hidden_files: Vec::new(),
                 });
-                move_layer(profile, &made.id, &Place::After(made.after.clone()))?;
+            }
+            if there.is_none() || there < place(profile, &made.after) {
+                move_layer(profile, name, &Place::After(made.after.clone()))?;
             }
             for old in &made.replaces {
                 remove_layer(profile, find_layer(profile, old)?);
@@ -2044,10 +2053,10 @@ impl<'a> Work<'a> {
         self.patches.extend(made.new);
         Ok(json!({
             "changed": changed,
-            "mod": made.id,
+            "mod": untrusted::clean(&made.layer),
             "my_mods": true,
             "values": made.values,
-            "replaces": made.replaces,
+            "replaces": made.replaces.iter().map(|old| untrusted::clean(old)).collect::<Vec<_>>(),
         }))
     }
 
@@ -2134,18 +2143,19 @@ pub(crate) fn uses_dir(profile: &Profile, base: &Path, dir: &Path) -> bool {
 }
 
 /// The index of the layer `name`: its exact name, or else its name in any
-/// case.
+/// case. A name with control characters is also found as kjk shows it, without
+/// them, when no other layer has the same name then.
 pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
-    profile
-        .layers
-        .iter()
-        .position(|layer| layer.name == name)
-        .or_else(|| {
-            profile
-                .layers
-                .iter()
-                .position(|layer| layer.name.eq_ignore_ascii_case(name))
-        })
+    let place =
+        |fits: &dyn Fn(&str) -> bool| (profile.layers.iter()).position(|layer| fits(&layer.name));
+    let shown = |each: &str| crate::untrusted::clean(each).eq_ignore_ascii_case(name);
+    let as_shown = || {
+        let found = profile.layers.iter().filter(|layer| shown(&layer.name));
+        (found.count() == 1).then(|| place(&shown))?
+    };
+    place(&|each| each == name)
+        .or_else(|| place(&|each| each.eq_ignore_ascii_case(name)))
+        .or_else(as_shown)
         .ok_or_else(|| {
             Error::new(
                 ErrorCode::ModNotFound,

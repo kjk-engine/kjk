@@ -39,6 +39,7 @@ mod mod_manager_m6_agent;
 mod mod_manager_m6_commands;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_files;
+mod mod_manager_m6_issues;
 mod mod_manager_m6_look;
 mod mod_manager_m6_patch;
 mod mod_manager_m6_pipe;

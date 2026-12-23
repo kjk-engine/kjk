@@ -55,8 +55,10 @@ pub const PREFER_LIMIT: usize = 16;
 ///
 /// In JSON, the title, the body, the files, the path and the error go in
 /// `untrusted_metadata`, because the text names mods, an error quotes a
-/// mod's tool and a file name comes from a mod's archive (plan section 9.5). The code, the mods and the fixes are kjk's
-/// own: mod names are slugs, and each fix is a command that kjk wrote.
+/// mod's tool and a file name comes from a mod's archive (plan section 9.5).
+/// The code, the mods and the fixes are kjk's own: mod names are slugs, and
+/// each fix is a command that kjk wrote. A profile that somebody wrote by hand
+/// can have any name for a mod, so the names are cleaned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     /// The stable code, such as `M202`.
@@ -86,13 +88,15 @@ pub struct Issue {
 
 impl Serialize for Issue {
     fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        use crate::untrusted::clean;
         use serde::ser::SerializeMap;
         let mut map = out.serialize_map(None)?;
         map.serialize_entry("code", self.code)?;
         map.serialize_entry("severity", &self.severity)?;
-        map.serialize_entry("mods", &self.mods)?;
+        let mods: Vec<String> = (self.mods.iter()).map(|name| clean(name)).collect();
+        map.serialize_entry("mods", &mods)?;
         if let Some(paused) = &self.paused {
-            map.serialize_entry("paused", paused)?;
+            map.serialize_entry("paused", &clean(paused))?;
         }
         if !self.files.is_empty() {
             map.serialize_entry("file_count", &self.files.len())?;
@@ -101,12 +105,8 @@ impl Serialize for Issue {
         // cleaned too.
         let fixes: Vec<Fix> = (self.fixes.iter())
             .map(|fix| Fix {
-                label: crate::untrusted::clean(&fix.label),
-                commands: fix
-                    .commands
-                    .iter()
-                    .map(|cmd| crate::untrusted::clean(cmd))
-                    .collect(),
+                label: clean(&fix.label),
+                commands: fix.commands.iter().map(|cmd| clean(cmd)).collect(),
                 choose: fix.choose,
             })
             .collect();
@@ -540,13 +540,86 @@ fn jedi_academy_of(
         .then(|| profile.jedi_academy(paths.games.now().jedi_academy))
 }
 
-/// The name that a profile has for a mod's ID, for the mods `entries`.
-fn names_of(entries: &[(String, record::ModEntry)]) -> impl Fn(&str) -> String + use<> {
-    let layers: BTreeMap<String, String> = entries
+/// The name that `profile` has for a mod's ID, for the mods `entries`. When
+/// two of them have the same ID, it is the name of the one in `solved`, which
+/// the game loads.
+fn names_of(
+    profile: &Profile,
+    entries: &[record::ModEntry],
+    solved: &record::SolvedOrder,
+) -> impl Fn(&str) -> String + use<> {
+    let all = entries
         .iter()
-        .map(|(layer, entry)| (entry.manifest.id.clone(), layer.clone()))
+        .map(|each| (&each.manifest.id, each.profile_index));
+    let loads = (solved.mods.iter()).map(|each| (&each.manifest.id, each.profile_index));
+    let layers: BTreeMap<String, String> = all
+        .chain(loads)
+        .filter_map(|(id, index)| Some((id.clone(), profile.layers[index?].name.clone())))
         .collect();
     move |id| layers.get(id).cloned().unwrap_or_else(|| id.to_string())
+}
+
+/// Whether `later` loads after `earlier` when the player moves `earlier` after
+/// `later`. The rules of the mods can keep `earlier` first.
+fn move_changes_order(
+    entries: &[record::ModEntry],
+    game: Game,
+    interfaces: &record::EngineInterfaces,
+    [earlier, later]: [Option<usize>; 2],
+) -> bool {
+    let place = |index| entries.iter().position(|each| each.profile_index == index);
+    let (Some(from), Some(to)) = (place(earlier), place(later)) else {
+        return false;
+    };
+    let mut moved = entries.to_vec();
+    let entry = moved.remove(from);
+    moved.insert(if from < to { to } else { to + 1 }, entry);
+    let layers: Vec<Option<usize>> = moved.iter().map(|each| each.profile_index).collect();
+    for (place, each) in moved.iter_mut().enumerate() {
+        each.profile_index = Some(place);
+    }
+    let (solved, _) = record::solve_order_pausing(&moved, Some(game), interfaces);
+    let place = |layer| {
+        (solved.mods.iter()).position(|each| layers[each.profile_index.expect("set")] == layer)
+    };
+    place(earlier) > place(later)
+}
+
+/// The layer of `profile` that is off and has the mod `id`, when the mod in
+/// the layer `waiting` loads after the player turns it on.
+fn off_mod<'a>(
+    profile: &'a Profile,
+    base_dir: &Path,
+    interfaces: &record::EngineInterfaces,
+    id: &str,
+    waiting: Option<usize>,
+) -> Option<&'a ProfileLayer> {
+    // The mods of the profile with the layer `index` on, and with every other
+    // layer off when `alone` says so.
+    let mods_with = |index: usize, alone: bool| -> Vec<record::ModEntry> {
+        let mut with = profile.clone();
+        for (each, layer) in with.layers.iter_mut().enumerate() {
+            layer.enabled = each == index || (layer.enabled && !alone);
+        }
+        let found = read_mods(&with, base_dir).entries;
+        found.into_iter().map(|(_, entry)| entry).collect()
+    };
+    let has_mod = |index: usize| {
+        let found = mods_with(index, true);
+        found.iter().any(|entry| entry.manifest.id == id)
+    };
+    let helps = |index: usize| {
+        let entries = mods_with(index, false);
+        let (_, pauses) = record::solve_order_pausing(&entries, Some(profile.game), interfaces);
+        !pauses.iter().any(|pause| {
+            let same = matches!(&pause.error, record::SolveError::MissingDependency { requires, .. } if requires == id);
+            same && (pause.entry).is_some_and(|entry| entries[entry].profile_index == waiting)
+        })
+    };
+    (profile.layers.iter().enumerate())
+        .filter(|(_, layer)| !layer.enabled)
+        .find(|(index, _)| has_mod(*index) && helps(*index))
+        .map(|(_, layer)| layer)
 }
 
 /// The mods that the game loads with `profile`, in their order.
@@ -554,11 +627,11 @@ pub(crate) fn loaded(profile: &Profile, paths: &Paths) -> Mods {
     let ReadMods {
         entries, sources, ..
     } = read_mods(profile, &paths.profiles());
-    let named = names_of(&entries);
     let entries: Vec<record::ModEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
     let jedi_academy = jedi_academy_of(&entries, profile, paths).unwrap_or(JediAcademy::On);
     let interfaces = record::EngineInterfaces::new(profile.game, jedi_academy);
     let (solved, _) = record::solve_order_pausing(&entries, Some(profile.game), &interfaces);
+    let named = names_of(profile, &entries, &solved);
     Mods::of(&solved.mods, &sources, &named)
 }
 
@@ -572,10 +645,10 @@ pub struct Offline {
 
 /// The issues that kjk finds from the profile and the mods' files alone,
 /// without opening a game install: missing layers (`M109`), the solver's
-/// problems (`M101` to `M106`, and `M108`), record conflicts (`M201`),
-/// client-only mods (`M206`) and patches that no longer fit (`M210`). It leaves
-/// out the warnings that the player ignored. kjk looks for Jedi Academy only
-/// when a mod needs it.
+/// problems (`M101` to `M106`, and `M108`), record files that kjk cannot read
+/// (`M109`), record conflicts (`M201`), client-only mods (`M206`) and patches
+/// that no longer fit (`M210`). It leaves out the warnings that the player
+/// ignored. kjk looks for Jedi Academy only when a mod needs it.
 pub fn offline(profile: &Profile, paths: &Paths) -> Vec<Issue> {
     read_offline(profile, paths).issues
 }
@@ -587,62 +660,80 @@ pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
         entries,
         sources,
     } = read_mods(profile, &paths.profiles());
-    let named = names_of(&entries);
-    let mod_entries: Vec<record::ModEntry> =
-        entries.iter().map(|(_, entry)| entry.clone()).collect();
-    let jedi_academy = jedi_academy_of(&mod_entries, profile, paths);
+    let entries: Vec<record::ModEntry> = entries.into_iter().map(|(_, entry)| entry).collect();
+    let jedi_academy = jedi_academy_of(&entries, profile, paths);
     let interfaces =
         record::EngineInterfaces::new(profile.game, jedi_academy.unwrap_or(JediAcademy::On));
-    let (solved, pauses) =
-        record::solve_order_pausing(&mod_entries, Some(profile.game), &interfaces);
+    let (solved, pauses) = record::solve_order_pausing(&entries, Some(profile.game), &interfaces);
+    let named = names_of(profile, &entries, &solved);
     for pause in pauses {
-        issues.push(solve_issue(&pause, &mod_entries, &named, profile));
-    }
-    if let Ok((_, _, conflicts)) = record::scan_static_conflicts(profile.game, &solved.mods) {
-        let mods = Mods::of(&solved.mods, &sources, &named);
-        // One warning for each pair of mods, with every value and file that
-        // both change. A patch settles the values that it has.
-        let mut pairs: BTreeMap<(String, String), Changed> = BTreeMap::new();
-        for conflict in conflicts {
-            let (earlier, later) = (conflict.previous_mod, conflict.winner_mod);
-            if !mods.differ(&earlier, &later, &conflict.record, &conflict.field) {
-                continue;
+        let missing = match &pause.error {
+            record::SolveError::MissingDependency { requires, .. } => {
+                let waiting = pause.entry.and_then(|entry| entries[entry].profile_index);
+                off_mod(profile, &paths.profiles(), &interfaces, requires, waiting)
             }
-            let changed = pairs.entry((earlier, later)).or_default();
-            changed
-                .values
-                .insert((conflict.record.to_string(), conflict.field.clone()));
-            changed.files.insert(conflict.winner_file.clone());
+            _ => None,
+        };
+        issues.push(solve_issue(&pause, &entries, &named, profile, missing));
+    }
+    let scan = record::scan_records(profile.game, &solved.mods, &sources);
+    let mut broken: BTreeMap<String, Vec<record::BrokenRecords>> = BTreeMap::new();
+    for each in scan.broken {
+        broken.entry(named(&each.mod_id)).or_default().push(each);
+    }
+    issues.extend(broken.into_iter().map(broken_records));
+    let mods = Mods::of(&solved.mods, &sources, &named);
+    // One warning for each pair of mods, with every value and file that both
+    // change. A patch settles the values that it has.
+    let mut pairs: BTreeMap<(String, String), Changed> = BTreeMap::new();
+    for conflict in scan.conflicts {
+        let (earlier, later) = (conflict.previous_mod, conflict.winner_mod);
+        if !mods.differ(&earlier, &later, &conflict.record, &conflict.field) {
+            continue;
         }
-        for ((earlier, later), changed) in pairs {
-            let can_patch = mods.can_patch(&earlier, &later);
-            let (earlier, later) = (named(&earlier), named(&later));
-            let mut issue = Issue::new(
-                "M201",
-                format!(
-                    "{later} changes {} that {earlier} also changes.",
-                    count(changed.values.len(), "value")
-                ),
-                vec![earlier.clone(), later.clone()],
-            )
-            .with_body(format!(
-                "The game uses the values of {later}, because it loads later."
-            ))
-            .fix(
+        let changed = pairs.entry((earlier, later)).or_default();
+        changed
+            .values
+            .insert((conflict.record.to_string(), conflict.field.clone()));
+        changed.files.insert(conflict.winner_file.clone());
+    }
+    let layer_of = |id: &str| {
+        let found = solved.mods.iter().find(|each| each.manifest.id == id)?;
+        found.profile_index
+    };
+    for ((earlier, later), changed) in pairs {
+        let can_patch = mods.can_patch(&earlier, &later);
+        let layers = [&earlier, &later].map(|id| layer_of(id));
+        let can_move = move_changes_order(&entries, profile.game, &interfaces, layers);
+        let (earlier, later) = (named(&earlier), named(&later));
+        let mut issue = Issue::new(
+            "M201",
+            format!(
+                "{later} changes {} that {earlier} also changes.",
+                count(changed.values.len(), "value")
+            ),
+            vec![earlier.clone(), later.clone()],
+        );
+        let mut body = format!("The game uses the values of {later}, because it loads later.");
+        if can_move {
+            issue = issue.fix(
                 format!("Use the values of {earlier}"),
                 &[format!("move {} after {}", quote(&earlier), quote(&later))],
             );
-            if can_patch {
-                issue = issue.choice(
-                    "Choose the value of each field",
-                    format!("patch {} {}", quote(&earlier), quote(&later)),
-                );
-            }
-            issue.files = changed.files.into_iter().collect();
-            issues.push(issue);
+        } else {
+            body.push_str(" The rules of the mods keep them in this order.");
         }
-        issues.extend(mods.unfitting());
+        issue = issue.with_body(body);
+        if can_patch {
+            issue = issue.choice(
+                "Choose the value of each field",
+                format!("patch {} {}", quote(&earlier), quote(&later)),
+            );
+        }
+        issue.files = changed.files.into_iter().collect();
+        issues.push(issue);
     }
+    issues.extend(mods.unfitting());
     let sim: BTreeSet<usize> =
         record::sim_mod_indices_with_stock(&solved.mods, None, None, &sources)
             .into_iter()
@@ -679,21 +770,60 @@ struct Changed {
     files: BTreeSet<String>,
 }
 
+/// The problem that kjk cannot read the record files `files` of the mod
+/// `layer` (`M109`). kjk does not pause the mod, because the game does not.
+fn broken_records((layer, files): (String, Vec<record::BrokenRecords>)) -> Issue {
+    let n = files.len();
+    let mut issue = Issue::new(
+        "M109",
+        format!("kjk cannot read {} of {layer}.", count(n, "record file")),
+        vec![layer.clone()],
+    )
+    .with_body(format!(
+        "The game cannot load this profile while {} of {layer} {} broken. Correct {}, or turn off the mod.",
+        one_or_many(n, "a record file", "record files"),
+        one_or_many(n, "is", "are"),
+        one_or_many(n, "the file", "the files"),
+    ))
+    .fix(
+        format!("Turn off {layer}"),
+        &[format!("disable {}", quote(&layer))],
+    );
+    let errors: Vec<&str> = files.iter().map(|each| each.why.as_str()).collect();
+    issue.error = Some(errors.join("\n"));
+    issue.files = files.into_iter().map(|each| each.file).collect();
+    issue
+}
+
+/// The issue of a mod that the solver left out. `missing` is the mod that it
+/// needs, when the profile has that mod and it is off.
 fn solve_issue(
     pause: &record::SolvePause,
     entries: &[record::ModEntry],
     named: &dyn Fn(&str) -> String,
     profile: &Profile,
+    missing: Option<&ProfileLayer>,
 ) -> Issue {
     use record::SolveError as E;
     let error = &pause.error;
+    // Two mods can have the same ID, so the name of the paused mod comes from
+    // its place in the profile.
+    let paused = pause.entry.map(|entry| {
+        let entry = &entries[entry];
+        (entry.profile_index).map_or_else(
+            || named(&entry.manifest.id),
+            |index| profile.layers[index].name.clone(),
+        )
+    });
     let mods: Vec<String> = match error {
         E::WrongGame { mod_id, .. }
         | E::MissingDependency { mod_id, .. }
         | E::MissingInterface { mod_id, .. }
         | E::EngineInterface { mod_id, .. }
-        | E::NeedsJediAcademy { mod_id, .. }
-        | E::DuplicateMod(mod_id) => vec![named(mod_id)],
+        | E::NeedsJediAcademy { mod_id, .. } => vec![named(mod_id)],
+        E::DuplicateMod(mod_id) => {
+            vec![paused.clone().unwrap_or_else(|| named(mod_id))]
+        }
         E::Conflict { mod_a, mod_b }
         | E::DuplicateProvider { mod_a, mod_b, .. }
         | E::SameStage {
@@ -708,7 +838,6 @@ fn solve_issue(
         } => vec![named(provider), named(overrider)],
         E::Cycle(cycle) => cycle.iter().map(|id| named(id)).collect(),
     };
-    let paused = pause.entry.map(|entry| named(&entries[entry].manifest.id));
     let title = solve_reason(error, named);
     let then = solve_advice(error, named);
     let mut issue = Issue::new(error.code(), title, mods);
@@ -716,13 +845,7 @@ fn solve_issue(
         Some(layer) => issue.pausing(layer, &then),
         None => issue.with_body(then),
     };
-    // A missing mod can be turned on only when the profile has it.
-    if let E::MissingDependency { requires, .. } = error
-        && let Some(layer) = profile
-            .layers
-            .iter()
-            .find(|layer| !layer.enabled && layer.name.eq_ignore_ascii_case(requires))
-    {
+    if let Some(layer) = missing {
         issue = issue.fix(
             format!("Turn on {}", layer.name),
             &[format!("enable {}", quote(&layer.name))],
@@ -1083,7 +1206,13 @@ pub fn shadow_report(
             Some(LayerKind::ModFolder | LayerKind::TslPatch)
         )
     };
+    // It hides a whole file, and not a file in an archive.
+    let can_hide = |layer: &str, location: &vfs::resolver::Location| {
+        hides(layer) && location.kjkm.is_none() && location.offset == 0
+    };
     let mut found = Vec::new();
+    // The files that `prefer` cannot make win, each with its mod.
+    let mut stuck: BTreeSet<(String, String)> = BTreeSet::new();
     for ((resref, restype), resolved) in resolver.all() {
         if mod_layer_of(resolved.layer).is_none() {
             continue;
@@ -1099,10 +1228,15 @@ pub fn shadow_report(
         let Some((winner, used)) = copies.next() else {
             continue;
         };
+        let mut hidden = can_hide(winner, used);
         for (loser, location) in copies {
             if loser == winner {
                 continue;
             }
+            if !hidden {
+                stuck.insert((loser.to_string(), file.clone()));
+            }
+            hidden &= can_hide(loser, location);
             let differs =
                 location.size != used.size || cache.digest(location) != cache.digest(used);
             if !differs {
@@ -1123,7 +1257,16 @@ pub fn shadow_report(
             });
         }
     }
-    replacement_warnings(found, hides)
+    let mut warnings = replacement_warnings(found, hides);
+    for issue in &mut warnings {
+        let loser = &issue.mods[0];
+        let is_stuck = |file: &String| stuck.contains(&(loser.clone(), file.clone()));
+        if issue.files.iter().any(is_stuck) {
+            let prefers = |command: &String| command.starts_with("prefer ");
+            (issue.fixes).retain(|fix| !fix.commands.iter().any(prefers));
+        }
+    }
+    warnings
 }
 
 /// One file that a later mod replaces in an earlier mod, as the shadow

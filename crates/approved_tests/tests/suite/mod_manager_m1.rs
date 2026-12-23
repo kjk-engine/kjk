@@ -1689,7 +1689,7 @@ pub(crate) mod game_profiles {
     }
 
     /// The full check of a kjk folder on the synthetic install.
-    struct Report<'a>(&'a Kjk, &'a vfs::Discovery);
+    pub(crate) struct Report<'a>(pub &'a Kjk, pub &'a vfs::Discovery);
 
     impl Checks for Report<'_> {
         fn install_issues(
@@ -1749,7 +1749,7 @@ pub(crate) mod game_profiles {
     }
 
     /// A 2DA with the one column `label` and a row for each of `labels`.
-    fn two_da(labels: &[&str]) -> Vec<u8> {
+    pub(crate) fn two_da(labels: &[&str]) -> Vec<u8> {
         fmt_odyssey::twoda::TwoDa {
             columns: vec![b"label".to_vec()],
             row_labels: (0..labels.len())

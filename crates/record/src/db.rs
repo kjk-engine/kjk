@@ -11,12 +11,14 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
 use fmt_odyssey::twoda::TwoDa;
 use serde::Serialize;
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::resolver::{Layer, Location, Rank, ResKey, Resolver};
 use vfs::{DirIndex, Game};
 
 use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
-    FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
+    FieldOp, FieldValue, RecordPatch, is_gff, parse_record_toml, validate_gff_label,
+    validate_patch_offline,
 };
 use crate::pkg::{ModSource, ModSources};
 use crate::scripts::compile_mod_scripts_in;
@@ -262,6 +264,22 @@ impl ProvenanceTracker {
             field_lower.to_string(),
             item_key.to_string(),
         ));
+    }
+
+    /// Remembers that the mod `mod_id` changes the fields of `patch`.
+    fn record_fields(&mut self, patch: &RecordPatch, mod_id: &str) {
+        let is_gff = is_gff(&patch.record);
+        for (field, op) in patch.smallest_fields() {
+            let only_adds = matches!(&op, FieldOp::ListMut { remove, .. } if remove.is_empty());
+            self.record_field(
+                &patch.record,
+                &field.to_ascii_lowercase(),
+                mod_id,
+                &patch.source_file,
+                is_gff,
+                is_gff && only_adds,
+            );
+        }
     }
 
     fn record_field(
@@ -540,16 +558,9 @@ impl RecordDB {
                 deleted_records.remove(&patch.record);
                 tracker.record_revive_if_deleted(&patch.record, mod_id, &patch.source_file);
 
+                tracker.record_fields(patch, mod_id);
                 for (col_name, op) in &patch.fields {
                     let col_lower = col_name.to_ascii_lowercase();
-                    tracker.record_field(
-                        &patch.record,
-                        &col_lower,
-                        mod_id,
-                        &patch.source_file,
-                        false,
-                        false,
-                    );
                     let col_idx = find_or_insert_twoda_col(&mut state.table, &col_lower);
                     match op {
                         FieldOp::Clear => {
@@ -675,18 +686,9 @@ impl RecordDB {
                     .and_then(|opt| opt.take())
                     .expect("loaded GFF above");
 
-                for (field_key, op) in &patch.fields {
+                tracker.record_fields(patch, mod_id);
+                for (field_key, op) in patch.in_order() {
                     let field_lower = field_key.to_ascii_lowercase();
-                    let is_add_only_list =
-                        matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
-                    tracker.record_field(
-                        &patch.record,
-                        &field_lower,
-                        mod_id,
-                        &patch.source_file,
-                        true,
-                        is_add_only_list,
-                    );
                     let touched = apply_gff_op(
                         &mut gff.root,
                         field_key,
@@ -1112,60 +1114,106 @@ fn collect_rec_files_inner(
     Ok(())
 }
 
-/// Scans `records/*.rec.toml` across `solved_mods` without requiring a game
-/// install, validating patches offline and reporting static field-level
-/// override conflicts. Returns `(rec_file_count, patch_count, conflicts)`.
+/// A record file of a mod, and its patches or what is wrong with it.
+pub(crate) type RecordFile = (String, Result<Vec<RecordPatch>, String>);
+
+/// Every record file of the mod `source`, in path order. `named` is the name
+/// of a file in the patches and in the errors, from its path inside the mod.
+pub(crate) fn record_files(
+    source: &ModSource,
+    named: impl Fn(&str) -> String,
+) -> Result<Vec<RecordFile>, String> {
+    let read = |rel: &String| {
+        let text = source.read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
+        let patches = parse_record_toml(&text, &named(rel))?;
+        patches.iter().try_for_each(validate_patch_offline)?;
+        Ok(patches)
+    };
+    let names = source.names("records", ".rec.toml", true)?;
+    Ok(names.iter().map(|rel| (named(rel), read(rel))).collect())
+}
+
+/// What [`scan_records`] found.
+#[derive(Clone, Debug, Default)]
+pub struct RecordScan {
+    pub files: usize,
+    pub patches: usize,
+    /// The fields that a mod changes after another mod.
+    pub conflicts: Vec<ConflictDiagnostic>,
+    /// The record files that the game cannot use.
+    pub broken: Vec<BrokenRecords>,
+}
+
+/// A record file that the game cannot use.
+#[derive(Clone, Debug)]
+pub struct BrokenRecords {
+    pub mod_id: String,
+    /// The mod's ID and the path of the file inside the mod, or the ID alone
+    /// when kjk cannot list the files.
+    pub file: String,
+    pub why: String,
+}
+
+/// Reads the record files of `solved_mods` without a game install, and finds
+/// the fields that a mod changes after another mod. A file that the game
+/// cannot use does not keep the others from being compared.
+pub fn scan_records(game: Game, solved_mods: &[SolvedMod], sources: &ModSources) -> RecordScan {
+    let mut scan = RecordScan::default();
+    let mut tracker = ProvenanceTracker::default();
+    for each in solved_mods {
+        let id = &each.manifest.id;
+        let files = (sources.get(&each.root))
+            .and_then(|source| record_files(&source, |rel| format!("{id}/{rel}")))
+            .unwrap_or_else(|why| vec![(id.clone(), Err(why))]);
+        for (file, patches) in files {
+            scan.files += 1;
+            let of_game = patches.and_then(|patches| {
+                let other = patches.iter().find(|patch| patch.record.game() != game);
+                match other {
+                    None => Ok(patches),
+                    Some(patch) => Err(RecordError::WrongGame {
+                        mod_id: id.clone(),
+                        record: Box::new(patch.record.clone()),
+                        expected: game,
+                    }
+                    .to_string()),
+                }
+            });
+            let patches = match of_game {
+                Ok(patches) => patches,
+                Err(why) => {
+                    let mod_id = id.clone();
+                    scan.broken.push(BrokenRecords { mod_id, file, why });
+                    continue;
+                }
+            };
+            for patch in patches {
+                scan.patches += 1;
+                if patch.deleted {
+                    tracker.record_delete(&patch.record, id, &patch.source_file);
+                    continue;
+                }
+                tracker.record_revive_if_deleted(&patch.record, id, &patch.source_file);
+                tracker.record_fields(&patch, id);
+            }
+        }
+    }
+    scan.conflicts = tracker.conflicts;
+    scan
+}
+
+/// [`scan_records`], as the number of files, the number of patches and the
+/// conflicts. The error names every file that the game cannot use.
 pub fn scan_static_conflicts(
     expected_game: Game,
     solved_mods: &[SolvedMod],
 ) -> Result<(usize, usize, Vec<ConflictDiagnostic>), String> {
-    let mut file_count = 0usize;
-    let mut patch_count = 0usize;
-    let mut tracker = ProvenanceTracker::default();
-
-    for m in solved_mods {
-        for (rel, text) in mod_record_files(&m.root)? {
-            file_count += 1;
-            let display = format!("{}/{rel}", m.manifest.id);
-            let patches = parse_record_toml(&text, &display)?;
-            for patch in patches {
-                patch_count += 1;
-                if patch.record.game() != expected_game {
-                    return Err(RecordError::WrongGame {
-                        mod_id: m.manifest.id.clone(),
-                        record: Box::new(patch.record.clone()),
-                        expected: expected_game,
-                    }
-                    .to_string());
-                }
-                validate_patch_offline(&patch)?;
-                if patch.deleted {
-                    tracker.record_delete(&patch.record, &m.manifest.id, &patch.source_file);
-                    continue;
-                }
-                tracker.record_revive_if_deleted(&patch.record, &m.manifest.id, &patch.source_file);
-                let is_gff = matches!(
-                    patch.record,
-                    RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
-                );
-                for (field_key, op) in &patch.fields {
-                    let field_lower = field_key.to_ascii_lowercase();
-                    let is_add_only_list = is_gff
-                        && matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
-                    tracker.record_field(
-                        &patch.record,
-                        &field_lower,
-                        &m.manifest.id,
-                        &patch.source_file,
-                        is_gff,
-                        is_add_only_list,
-                    );
-                }
-            }
-        }
+    let scan = scan_records(expected_game, solved_mods, &ModSources::default());
+    if scan.broken.is_empty() {
+        return Ok((scan.files, scan.patches, scan.conflicts));
     }
-
-    Ok((file_count, patch_count, tracker.conflicts))
+    let reasons: Vec<String> = scan.broken.into_iter().map(|broken| broken.why).collect();
+    Err(reasons.join("\n"))
 }
 
 /// Reads a raw 2DA below synthetic `Rank::Rulebook` / `Rank::Rows` layers.
@@ -1644,6 +1692,13 @@ fn navigate_struct<'a>(
 }
 
 fn set_struct_field(target: &mut GffStruct, label: &str, val: &FieldValue) -> Result<(), String> {
+    if label == "__struct_id" {
+        let FieldValue::Int(id) = val else {
+            return Err("`__struct_id` must be an integer".to_string());
+        };
+        target.id = u32::try_from(*id).map_err(|_| format!("invalid `__struct_id`: {id}"))?;
+        return Ok(());
+    }
     validate_gff_label(label, label)?;
     if let Some(existing) = target
         .fields
@@ -1822,13 +1877,6 @@ fn table_to_struct(map: &BTreeMap<String, FieldValue>) -> Result<GffStruct, Stri
         fields: Vec::new(),
     };
     for (k, v) in map {
-        if k == "__struct_id" {
-            let FieldValue::Int(id) = v else {
-                return Err("`__struct_id` must be an integer".to_string());
-            };
-            s.id = u32::try_from(*id).map_err(|_| format!("invalid `__struct_id`: {id}"))?;
-            continue;
-        }
         set_struct_field(&mut s, k, v)?;
     }
     Ok(s)

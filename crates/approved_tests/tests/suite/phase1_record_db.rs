@@ -1112,6 +1112,47 @@ fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// One record can set a whole field and a part of it. The game applies the
+/// whole field first, whatever the capitals of the names are, so the part
+/// always counts.
+#[test]
+fn a_whole_field_applies_before_its_parts() {
+    approved_tests::init_stage_plugins();
+    let root = make_temp_root("whole-first");
+    let index = build_synthetic_install(&root.join("install"));
+    let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High).unwrap();
+    for fields in [
+        "sub = { Leaf = 1, Other = 2, __struct_id = 7 }\n\"Sub.Leaf\" = 3",
+        "Sub = { Leaf = 1, Other = 2 }\n\"sub.leaf\" = 3\n\"sub.__struct_id\" = 7",
+    ] {
+        let text = format!("record = \"k1:override/uti/global_sword\"\n[fields]\n{fields}\n");
+        let patches = parse_record_toml(&text, "a.rec.toml").unwrap();
+        let mods = [("mod_a".to_string(), patches)];
+        let db = RecordDB::build_from_patches(Game::Kotor1, &index, &base, &[], &mods).unwrap();
+        assert!(db.conflicts().is_empty(), "{:?}", db.conflicts());
+        let layer = db.global_layer().unwrap();
+        let bytes = base.with_layer(layer).read("global_sword", ResType::UTI);
+        let sword = Gff::parse(&bytes.unwrap()).unwrap();
+        let sub = (sword.root.fields.iter())
+            .find(|field| field.label.eq_ignore_ascii_case(b"sub"))
+            .expect("the field");
+        let GffValue::Struct(sub) = &sub.value else {
+            panic!("{sub:?}");
+        };
+        assert_eq!(
+            (
+                sub.id,
+                sub.uint("Leaf"),
+                sub.uint("Other"),
+                sub.fields.len()
+            ),
+            (7, Some(3), Some(2), 2),
+            "{fields}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn override_gff_refuses_module_only_and_module_gff_propagates_typo_error() {
     approved_tests::init_stage_plugins();

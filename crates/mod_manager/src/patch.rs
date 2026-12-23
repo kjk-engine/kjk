@@ -6,6 +6,10 @@
 //! field whose value it has, and what both mods had. So kjk knows which
 //! conflicts the patch settles, and it can say when one of the mods has
 //! another value now (`M210`).
+//!
+//! A patch that kjk makes again keeps its ID, because another patch can need
+//! it, and its version goes up. Each version has a folder of its own, so that
+//! `undo` finds the older one.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -15,12 +19,12 @@ use record::differ::{
     Difference, FieldChange, ModChanges, NoChoice, agree, differences, field_name, op_toml,
     records_toml,
 };
-use record::{FieldOp, FieldValue, ModSource, RecordId};
+use record::{FieldOp, FieldValue, ModManifest, ModSource, RecordId};
 use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use vfs::Game;
-use vfs::profile::{Profile, ProfileLayer};
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::bus::{Service, Target, find_layer};
 use crate::issues::{self, Issue, count};
@@ -129,12 +133,12 @@ fn written(change: &FieldChange) -> String {
     (change.op.as_ref()).map_or_else(String::new, |op| op_toml(op).to_string())
 }
 
-/// `change` as an answer shows it. A field without a value is `null`.
+/// `change` as an answer shows it. A field without a value is `null`, and a
+/// text without letters is `""`, with the two quotes.
 fn shown(change: &FieldChange) -> Value {
     match &change.op {
         None | Some(FieldOp::Clear) => Value::Null,
-        Some(FieldOp::Set(FieldValue::Str(text))) if text.is_empty() => Value::Null,
-        Some(FieldOp::Set(FieldValue::Str(text))) => json!(text),
+        Some(FieldOp::Set(FieldValue::Str(text))) if !text.is_empty() => json!(text),
         Some(op) => json!(op_toml(op).to_string()),
     }
 }
@@ -142,18 +146,35 @@ fn shown(change: &FieldChange) -> Value {
 /// One mod that the game loads.
 struct Loaded {
     layer: String,
-    id: String,
-    redistributable: bool,
+    manifest: ModManifest,
     source: ModSource,
     patch: Option<PatchFile>,
-    changes: OnceCell<ModChanges>,
+    /// What [`ModChanges::readable`] says.
+    changes: OnceCell<(ModChanges, Vec<String>)>,
 }
 
 impl Loaded {
+    fn id(&self) -> &str {
+        &self.manifest.id
+    }
+
+    /// The name of the mod in the profile, for a text.
+    fn name(&self) -> String {
+        untrusted::clean(&self.layer)
+    }
+
+    fn records(&self) -> &(ModChanges, Vec<String>) {
+        (self.changes).get_or_init(|| ModChanges::readable(&self.source))
+    }
+
     /// The fields that the mod's records change.
     fn changes(&self) -> &ModChanges {
-        self.changes
-            .get_or_init(|| ModChanges::of(&self.source).unwrap_or_else(|_| ModChanges::default()))
+        &self.records().0
+    }
+
+    /// What is wrong with the record files that kjk cannot read.
+    fn broken(&self) -> &[String] {
+        &self.records().1
     }
 }
 
@@ -172,8 +193,7 @@ impl Mods {
             let source = sources.get(&each.root).ok()?;
             Some(Loaded {
                 layer: named(&each.manifest.id),
-                id: each.manifest.id.clone(),
-                redistributable: each.manifest.redistributable,
+                manifest: each.manifest.clone(),
                 patch: PatchFile::of(&source),
                 source,
                 changes: OnceCell::new(),
@@ -183,7 +203,17 @@ impl Mods {
     }
 
     fn by_id(&self, id: &str) -> Option<&Loaded> {
-        self.0.iter().find(|each| each.id == id)
+        self.0.iter().find(|each| each.id() == id)
+    }
+
+    /// Whether a mod that the game loads needs the mod `id`.
+    fn needs(&self, id: &str) -> bool {
+        (self.0.iter()).any(|each| {
+            each.manifest
+                .requires_mods
+                .iter()
+                .any(|needed| needed == id)
+        })
     }
 
     /// The patches of the mods `one` and `other`, by ID.
@@ -210,7 +240,8 @@ impl Mods {
         let name = field_name(record, field);
         let takes = |patch: &PatchFile| patch.takes(&name).is_some();
         let own = [(one, other), (other, one)].into_iter().any(|(each, its)| {
-            (its.patch.as_ref()).is_some_and(|patch| patch.mods.contains(&each.id) && takes(patch))
+            (its.patch.as_ref())
+                .is_some_and(|patch| patch.mods.iter().any(|id| id == each.id()) && takes(patch))
         });
         let settled = own || (self.patches(earlier, later)).any(|(_, patch)| takes(patch));
         !settled && !agree(one.changes(), other.changes(), record, field)
@@ -219,40 +250,50 @@ impl Mods {
     /// Whether a patch can choose a value of the mods `one` and `other`.
     pub(crate) fn can_patch(&self, one: &str, other: &str) -> bool {
         match (self.by_id(one), self.by_id(other)) {
-            (Some(one), Some(other)) => (differences(one.changes(), other.changes()).iter())
-                .any(|difference| difference.no_choice.is_none()),
+            (Some(one), Some(other)) => {
+                one.broken().is_empty()
+                    && other.broken().is_empty()
+                    && (differences(one.changes(), other.changes()).iter())
+                        .any(|difference| difference.no_choice.is_none())
+            }
             _ => false,
         }
     }
 
-    /// The names of the fields of the patch `patch` for which one of its mods
-    /// has another value now. A patch with a missing mod has none, because
-    /// kjk pauses it.
-    fn outdated<'a>(&self, patch: &'a PatchFile) -> Vec<&'a str> {
-        let [Some(one), Some(other)] = patch.mods.each_ref().map(|id| self.by_id(id)) else {
-            return Vec::new();
-        };
-        let now: BTreeMap<String, [String; 2]> = differences(one.changes(), other.changes())
-            .into_iter()
-            .map(|each| (each.name(), each.sets.each_ref().map(written)))
-            .collect();
-        (patch.taken.iter())
-            .filter(|taken| now.get(&taken.name) != Some(&taken.values))
-            .map(|taken| taken.name.as_str())
-            .collect()
-    }
-
-    /// The warnings about patches that no longer fit their mods (`M210`).
+    /// The warnings about patches that no longer fit their mods (`M210`). A
+    /// patch with a missing mod has none, because kjk pauses it. Neither has a
+    /// patch of a mod with a record file that kjk cannot read.
     pub(crate) fn unfitting(&self) -> Vec<Issue> {
         (self.0.iter())
             .filter_map(|each| {
                 let patch = each.patch.as_ref()?;
-                let changed = self.outdated(patch).len();
-                let mods = patch.mods.each_ref().map(|id| {
-                    self.by_id(id)
-                        .map_or_else(|| id.clone(), |found| found.layer.clone())
-                });
-                (changed > 0).then(|| unfitting(&each.layer, &mods, changed))
+                let [one, other] = patch.mods.each_ref().map(|id| self.by_id(id));
+                let mods = [one?, other?];
+                if mods.iter().any(|each| !each.broken().is_empty()) {
+                    return None;
+                }
+                let now: BTreeMap<String, Difference> =
+                    (differences(mods[0].changes(), mods[1].changes()).into_iter())
+                        .map(|difference| (difference.name(), difference))
+                        .collect();
+                let fits = |taken: &&Taken| {
+                    let now = now.get(&taken.name);
+                    now.is_some_and(|now| now.sets.each_ref().map(written) == taken.values)
+                };
+                let changed = patch.taken.len() - patch.taken.iter().filter(fits).count();
+                let choice = |taken: &Taken| {
+                    (now.get(&taken.name)).is_some_and(|now| now.no_choice.is_none())
+                };
+                let needed = self.needs(each.id());
+                let last = self.patches(mods[0].id(), mods[1].id()).last();
+                let use_ = if last.is_some_and(|(last, _)| last.id() != each.id()) {
+                    Use::Replaced { needed }
+                } else if needed || patch.taken.iter().any(choice) {
+                    Use::Again
+                } else {
+                    Use::Nothing
+                };
+                (changed > 0).then(|| unfitting(each, mods, changed, use_))
             })
             .collect()
     }
@@ -260,29 +301,33 @@ impl Mods {
     /// The mod `name` of `profile`, which the game must load.
     fn loaded(&self, profile: &Profile, name: &str) -> Result<&Loaded> {
         let layer = &profile.layers[find_layer(profile, name)?];
+        let name = untrusted::clean(&layer.name);
         if layer.kind.is_foundation() {
             return Err(Error::bad(format!(
-                "{} is part of the game, and a patch is for two mods.",
-                layer.name
+                "{name} is part of the game, and a patch is for two mods."
             )));
         }
         if let Some(found) = self.0.iter().find(|each| each.layer == layer.name) {
-            return Ok(found);
+            if found.broken().is_empty() {
+                return Ok(found);
+            }
+            return Err(Error::bad(format!(
+                "kjk cannot read every record file of {name}, so it cannot make a patch with the mod."
+            ))
+            .quoting(found.broken().join(" ")));
         }
         Err(if layer.enabled {
             Error::bad(format!(
-                "The game loads no records of {}. The mod has no mod.toml, or kjk pauses the mod, or kjk cannot read its mod.toml. A patch works only with the .rec.toml files of mods that the game loads.",
-                layer.name
+                "The game loads no records of {name}. The mod has no mod.toml, or kjk pauses the mod, or kjk cannot read its mod.toml. A patch works only with the .rec.toml files of mods that the game loads."
             ))
             .hints("kjk mod issues", call_hint("issues", &[]))
         } else {
             Error::bad(format!(
-                "{} is off, and a patch is for two mods that the game loads.",
-                layer.name
+                "{name} is off, and a patch is for two mods that the game loads."
             ))
             .hints(
-                format!("kjk mod enable {}", quote(&layer.name)),
-                call_hint("enable", &[("name", json!(layer.name))]),
+                format!("kjk mod enable {}", quote(&name)),
+                call_hint("enable", &[("name", json!(name))]),
             )
         })
     }
@@ -291,11 +336,11 @@ impl Mods {
     fn pair(&self, profile: &Profile, names: &[String; 2]) -> Result<Pair<'_>> {
         let [one, other] = names.each_ref().map(|name| self.loaded(profile, name));
         let mut mods = [one?, other?];
-        if mods[0].id == mods[1].id {
+        if mods[0].id() == mods[1].id() {
             return Err(Error::bad("A patch needs two different mods."));
         }
-        let place = |id: &str| self.0.iter().position(|each| each.id == id);
-        mods.sort_by_key(|each| place(&each.id));
+        let place = |id: &str| self.0.iter().position(|each| each.id() == id);
+        mods.sort_by_key(|each| place(each.id()));
         let differences = differences(mods[0].changes(), mods[1].changes());
         Ok(Pair {
             all: self,
@@ -304,41 +349,65 @@ impl Mods {
         })
     }
 
-    /// The name of the last mod that changes the field of `difference`. The
-    /// game uses its value.
-    fn last_with(&self, difference: &Difference) -> Option<&str> {
-        let names = difference
-            .sets
-            .each_ref()
-            .map(|set| set.name.to_ascii_lowercase());
+    /// The name of the last mod that changes the field of `difference` or
+    /// removes its record. The game uses what that mod does.
+    fn last_with(&self, difference: &Difference) -> Option<String> {
         (self.0.iter().rev())
-            .find(|each| {
-                (names.iter()).any(|name| each.changes().get(&difference.record, name).is_some())
-            })
-            .map(|each| each.layer.as_str())
+            .find(|each| (each.changes()).touches(&difference.record, &difference.field))
+            .map(Loaded::name)
     }
 }
 
+/// What a patch that no longer fits its mods is good for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// kjk can make it again, because a value is left to choose or another mod
+    /// needs the patch.
+    Again,
+    /// Nothing, because no value is left to choose.
+    Nothing,
+    /// The profile has a later patch of the same two mods. `needed` says
+    /// whether another mod needs this one all the same.
+    Replaced { needed: bool },
+}
+
 /// The warning that the patch `patch` no longer fits `mods`, because they have
-/// `changed` other values now.
-fn unfitting(patch: &str, mods: &[String; 2], changed: usize) -> Issue {
-    let [one, other] = mods;
-    let words = [one, other].map(|name| quote(name));
-    Issue::new(
-        "M210",
-        format!("{patch} no longer fits {one} and {other}."),
-        vec![patch.to_string(), one.clone(), other.clone()],
-    )
-    .with_body(format!(
+/// `changed` other values now. Its first fix must work, and it must not pause
+/// another mod.
+fn unfitting(patch: &Loaded, mods: [&Loaded; 2], changed: usize, use_: Use) -> Issue {
+    let [one, other] = mods.map(Loaded::name);
+    let mut body = format!(
         "{one} or {other} changed after kjk made the patch, and {} of the patch no longer {} them. The game still uses the values of the patch.",
         count(changed, "value"),
         if changed == 1 { "matches" } else { "match" },
-    ))
-    .fix(
-        "Make the patch again with the same choices",
-        &[format!("patch {} {} --again", words[0], words[1])],
+    );
+    body.push_str(match use_ {
+        Use::Again => "",
+        Use::Nothing => {
+            " The two mods leave no value of the patch to choose, so the patch is not needed."
+        }
+        Use::Replaced { .. } => " The profile has a later patch of the two mods.",
+    });
+    let layers = [patch, mods[0], mods[1]].map(|each| each.layer.clone());
+    let mut issue = Issue::new(
+        "M210",
+        format!("{} no longer fits {one} and {other}.", patch.name()),
+        layers.to_vec(),
     )
-    .fix("Remove the patch", &[format!("remove {}", quote(patch))])
+    .with_body(body);
+    if use_ == Use::Again {
+        issue = issue.fix(
+            "Make the patch again with the same choices",
+            &[format!("patch {} {} --again", quote(&one), quote(&other))],
+        );
+    }
+    if use_ == (Use::Replaced { needed: true }) {
+        return issue;
+    }
+    issue.fix(
+        "Remove the patch",
+        &[format!("remove {}", quote(&patch.name()))],
+    )
 }
 
 /// Two mods and the fields that they set to different values.
@@ -365,19 +434,81 @@ pub struct PatchView {
     pub untrusted_metadata: Value,
 }
 
+impl PatchView {
+    /// The fields as text for a terminal.
+    pub fn text(&self) -> String {
+        let [one, other] = self.mods.each_ref().map(String::as_str);
+        if self.count == 0 {
+            return format!("{one} and {other} set no field to different values.");
+        }
+        let mut lines = vec![format!(
+            "{one} and {other} set {} to different values.",
+            count(self.count, "field")
+        )];
+        let fields = self.untrusted_metadata["fields"].as_array();
+        for field in fields.into_iter().flatten() {
+            // A name such as `(row)` means the whole record, which one of the
+            // two mods removes.
+            let whole = (field["name"].as_str()).is_some_and(|name| name.starts_with('('));
+            let value = |value: &Value| match value {
+                Value::Null if whole => "removes the record".to_string(),
+                Value::Null => "cleared".to_string(),
+                _ if whole => "changes the record".to_string(),
+                value => (value.as_str()).map_or_else(|| value.to_string(), str::to_string),
+            };
+            let used = field["used"].as_str();
+            lines.push(field["field"].as_str().unwrap_or("").to_string());
+            for (name, set) in [one, other].into_iter().zip([0, 1]) {
+                let wins = match used == Some(name) {
+                    true => " (the game uses it)",
+                    false => "",
+                };
+                lines.push(format!(
+                    "    {name}: {}{wins}",
+                    value(&field["values"][set])
+                ));
+            }
+            if let Some(from) = field["taken"].as_str() {
+                lines.push(format!("    The patch has the value of {from}."));
+            }
+            let known = [Some(one), Some(other), self.patch.as_deref()];
+            if let Some(third) = used.filter(|_| !known.contains(&used)) {
+                lines.push(format!(
+                    "    {third} also changes it and loads later, so the game uses what {third} does."
+                ));
+            }
+            if let Some(why) = field["why_not"].as_str() {
+                lines.push(format!("    {why}"));
+            }
+        }
+        if self.count > FIELDS_SHOWN {
+            lines.push(format!(
+                "The list has only the first {FIELDS_SHOWN} fields."
+            ));
+        }
+        lines.push(format!(
+            "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
+            quote(one),
+            quote(other)
+        ));
+        lines.join("\n")
+    }
+}
+
 impl Pair<'_> {
     fn ids(&self) -> [String; 2] {
-        self.mods.map(|each| each.id.clone())
+        self.mods.map(|each| each.id().to_string())
     }
 
-    fn layers(&self) -> [String; 2] {
-        self.mods.map(|each| each.layer.clone())
+    /// The names of the two mods in the profile, for a text.
+    fn names(&self) -> [String; 2] {
+        self.mods.map(Loaded::name)
     }
 
     /// The newest patch of the two mods.
     fn patch(&self) -> Option<(&Loaded, &PatchFile)> {
         let [one, other] = self.mods;
-        self.all.patches(&one.id, &other.id).last()
+        self.all.patches(one.id(), other.id()).last()
     }
 
     /// The fields as an answer shows them. `values` and `files` have what each
@@ -388,7 +519,7 @@ impl Pair<'_> {
             let name = each.name();
             let taken = patch.and_then(|(_, patch)| {
                 let from = &patch.mods[patch.takes(&name)?.from];
-                Some(self.all.by_id(from)?.layer.as_str())
+                Some(self.all.by_id(from)?.name())
             });
             json!({
                 "field": name,
@@ -410,21 +541,20 @@ impl Pair<'_> {
 
     /// The two mods as the command `patch` names them.
     fn command(&self) -> String {
-        let [one, other] = self.layers();
+        let [one, other] = self.names();
         format!("kjk mod patch {} {}", quote(&one), quote(&other))
     }
 
     fn values_hint(&self) -> [String; 2] {
-        let [one, other] = self.layers();
+        let [one, other] = self.names();
         [
             self.command(),
             call_hint("patch_values", &[("mods", json!([one, other]))]),
         ]
     }
 
-    /// The places in `differences` that `name` names: a field, every field of
-    /// a record, or the end of a field's name when only one field has it.
-    fn named(&self, name: &str) -> Result<Vec<usize>> {
+    /// The places in `differences` that `name` names, and in which way.
+    fn named(&self, name: &str) -> Result<(Named, Vec<usize>)> {
         let names: Vec<String> = self.differences.iter().map(Difference::name).collect();
         let places = |fits: &dyn Fn(&str) -> bool| -> Vec<usize> {
             (names.iter().enumerate())
@@ -443,14 +573,16 @@ impl Pair<'_> {
             (each.strip_suffix(&wanted)).is_some_and(|rest| rest.ends_with('/'))
         };
         let [cli, mcp] = self.values_hint();
-        for fits in [&whole as &dyn Fn(&str) -> bool, &inside] {
+        type Fits<'a> = &'a dyn Fn(&str) -> bool;
+        let ways: [(Named, Fits); 2] = [(Named::Field, &whole), (Named::Record, &inside)];
+        for (way, fits) in ways {
             let found = places(fits);
             if !found.is_empty() {
-                return Ok(found);
+                return Ok((way, found));
             }
         }
         match places(&end).as_slice() {
-            [one] => Ok(vec![*one]),
+            [one] => Ok((Named::End, vec![*one])),
             [] => Err(Error::bad(format!(
                 "The two mods set no field {} to different values.",
                 quote(&untrusted::clean(name))
@@ -475,7 +607,7 @@ impl Pair<'_> {
                     .takes(&each.name())
                     .filter(|_| each.no_choice.is_none());
                 let from = taken.and_then(|taken| {
-                    (self.mods.iter()).position(|each| each.id == patch.mods[taken.from])
+                    (self.mods.iter()).position(|each| each.id() == patch.mods[taken.from])
                 });
                 chosen.extend(from.map(|from| (place, from)));
             }
@@ -483,9 +615,13 @@ impl Pair<'_> {
         let mut wishes = Vec::new();
         for (name, from) in take {
             let from = (self.mods.iter())
-                .position(|each| each.layer.eq_ignore_ascii_case(from))
+                .position(|each| {
+                    [&each.layer, &each.name()]
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(from))
+                })
                 .ok_or_else(|| {
-                    let [one, other] = self.layers();
+                    let [one, other] = self.names();
                     Error::bad(format!(
                         "A patch of {one} and {other} cannot take a value of {}.",
                         quote(&untrusted::clean(from))
@@ -494,9 +630,9 @@ impl Pair<'_> {
             wishes.push((self.named(name)?, from));
         }
         // The choice for one field counts more than the one for its record.
-        wishes.sort_by_key(|(places, _)| std::cmp::Reverse(places.len()));
-        for (places, from) in wishes {
-            let one = places.len() == 1;
+        wishes.sort_by_key(|((way, _), _)| *way);
+        for ((way, places), from) in wishes {
+            let one = way != Named::Record || places.len() == 1;
             for place in places {
                 match self.differences[place].no_choice {
                     None => {
@@ -510,8 +646,9 @@ impl Pair<'_> {
         Ok(chosen)
     }
 
-    /// The files of the patch `id` with the values that `chosen` names.
-    fn files(&self, id: &str, game: Game, chosen: &BTreeMap<usize, usize>) -> Files {
+    /// The files of the version `nth` of the patch `id` with the values that
+    /// `chosen` names.
+    fn files(&self, id: &str, nth: u64, game: Game, chosen: &BTreeMap<usize, usize>) -> Files {
         let taken = |(place, from): (&usize, &usize)| {
             let each = &self.differences[*place];
             Taken {
@@ -529,56 +666,64 @@ impl Pair<'_> {
             let set = &each.sets[*from];
             Some((&each.record, set.name.as_str(), set.op.as_ref()?))
         }));
+        let mut files = vec![
+            ("mod.toml", self.manifest(id, nth, game, chosen.is_empty())),
+            (PATCH_FILE, patch.toml()),
+        ];
+        if !chosen.is_empty() {
+            files.push((RECORDS_FILE, records));
+        }
+        Files(files)
+    }
+
+    /// The `mod.toml` of the version `nth` of the patch `id`. `empty` says that
+    /// the patch has no value.
+    fn manifest(&self, id: &str, nth: u64, game: Game, empty: bool) -> String {
+        let [one, other] = self.names();
+        let description = match empty {
+            false => format!(
+                "{one} and {other} set the same fields to different values. This mod has the values that you chose."
+            ),
+            true => format!(
+                "{one} and {other} leave no value to choose. This mod changes nothing, and it is here because another mod needs it."
+            ),
+        };
         // The values are the work of the two mods, so the patch may go to
         // other players only when both mods may.
-        let redistributable = self.mods.iter().all(|each| each.redistributable);
-        Files(vec![
-            (
-                "mod.toml",
-                manifest(id, game, &patch.mods, &self.layers(), redistributable),
-            ),
-            (PATCH_FILE, patch.toml()),
-            (RECORDS_FILE, records),
-        ])
+        let redistributable = (self.mods.iter()).all(|each| each.manifest.redistributable);
+        let mut about = Table::new();
+        about.insert("id", value(id));
+        about.insert("name", value(format!("Patch for {one} and {other}")));
+        about.insert("version", value(format!("{nth}.0.0")));
+        about.insert("game", value(game.key()));
+        about.insert("engine_api", value(record::SUPPORTED_ENGINE_API));
+        about.insert("description", value(description));
+        about.insert("redistributable", value(redistributable));
+        let of = |key: &str| {
+            let mut table = Table::new();
+            table.insert(key, list(&self.ids()));
+            Item::Table(table)
+        };
+        let mut capabilities = Table::new();
+        capabilities.insert("records", value(!empty));
+        let mut doc = DocumentMut::new();
+        doc.insert("mod", Item::Table(about));
+        doc.insert("requires", of("mods"));
+        doc.insert("order", of("after"));
+        doc.insert("capabilities", Item::Table(capabilities));
+        doc.to_string()
     }
 }
 
-/// The `mod.toml` of the patch `id` for `mods`, which the profile calls
-/// `layers`.
-fn manifest(
-    id: &str,
-    game: Game,
-    mods: &[String; 2],
-    layers: &[String; 2],
-    redistributable: bool,
-) -> String {
-    let [one, other] = layers;
-    let mut about = Table::new();
-    about.insert("id", value(id));
-    about.insert("name", value(format!("Patch for {one} and {other}")));
-    about.insert("version", value("1.0.0"));
-    about.insert("game", value(game.key()));
-    about.insert("engine_api", value(record::SUPPORTED_ENGINE_API));
-    about.insert(
-        "description",
-        value(format!(
-            "{one} and {other} set the same fields to different values. This mod has the values that you chose."
-        )),
-    );
-    about.insert("redistributable", value(redistributable));
-    let of = |key: &str| {
-        let mut table = Table::new();
-        table.insert(key, list(mods));
-        Item::Table(table)
-    };
-    let mut capabilities = Table::new();
-    capabilities.insert("records", value(true));
-    let mut doc = DocumentMut::new();
-    doc.insert("mod", Item::Table(about));
-    doc.insert("requires", of("mods"));
-    doc.insert("order", of("after"));
-    doc.insert("capabilities", Item::Table(capabilities));
-    doc.to_string()
+/// In which way a player or an AI names a field. The later one counts more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    /// The name of its record, which names each of its fields.
+    Record,
+    /// The end of its name, which no other field has.
+    End,
+    /// Its whole name.
+    Field,
 }
 
 /// The files of a patch, each with its path in the mod.
@@ -594,11 +739,15 @@ impl Files {
         written.map_err(|error| Error::io(folder.display(), error))
     }
 
-    /// Whether the folder `folder` has exactly these texts.
+    /// Whether the folder `folder` has exactly these texts and no other file.
+    /// A hidden file, such as `.DS_Store`, is no part of a mod.
     fn are_in(&self, folder: &Path) -> bool {
-        (self.0.iter()).all(|(file, text)| {
+        let same = (self.0.iter()).all(|(file, text)| {
             std::fs::read_to_string(folder.join(file)).is_ok_and(|there| there == *text)
-        })
+        });
+        let shown = |file: &&String| !file.split('/').any(|part| part.starts_with('.'));
+        same && (ModSource::Dir(folder.to_path_buf()).list_subdir("", ""))
+            .is_ok_and(|files| files.iter().filter(shown).count() == self.0.len())
     }
 }
 
@@ -658,13 +807,13 @@ impl Drop for NewPatch {
 
 /// What `patch` does to a profile.
 pub(crate) struct Made {
-    /// The ID of the patch.
-    pub id: String,
+    /// The name of the patch in the profile. A new patch has its ID as name.
+    pub layer: String,
     /// The folder of the patch in My mods.
     pub folder: PathBuf,
-    /// The mod after which the patch loads.
+    /// The later one of the two mods. The patch loads after it.
     pub after: String,
-    /// The older patches of the two mods, which leave the profile.
+    /// The other patches of the two mods, which leave the profile.
     pub replaces: Vec<String>,
     /// How many values the patch has.
     pub values: usize,
@@ -672,14 +821,69 @@ pub(crate) struct Made {
     pub new: Option<NewPatch>,
 }
 
-/// The name of a patch of the mods `ids`, for the attempt `nth`, which starts
-/// at 1.
-fn patch_id(ids: &[String; 2], nth: usize) -> String {
-    let base = crate::slug::slug(&format!("patch-{}-{}", ids[0], ids[1]), "patch");
+/// `base` for the first of something, and else `base` with the number `nth`.
+fn numbered(base: &str, nth: u64) -> String {
     match nth {
-        1 => base,
-        nth => crate::slug::with_suffix(&base, &nth.to_string()),
+        1 => base.to_string(),
+        nth => crate::slug::with_suffix(base, &nth.to_string()),
     }
+}
+
+/// The number of the version of a patch: 2 for `2.0.0`.
+pub(crate) fn version(manifest: &ModManifest) -> u64 {
+    let first = manifest.version.split('.').next();
+    (first.and_then(|number| number.parse().ok())).unwrap_or(1)
+}
+
+/// The patch of two mods that a profile has already.
+struct There {
+    /// Its name in the profile.
+    layer: String,
+    manifest: ModManifest,
+    folder: PathBuf,
+}
+
+/// The patch of the mods `ids` in `profile`: the one that the game loads, or
+/// else the last one that is off or paused.
+fn there(paths: &Paths, profile: &Profile, ids: &[String; 2], on: Option<&str>) -> Option<There> {
+    let read = |layer: &ProfileLayer| {
+        let folder = crate::paths::clean(&paths.profiles().join(layer.path.as_ref()?));
+        let source = ModSource::open(&folder).ok()?;
+        let patch = PatchFile::of(&source)?;
+        patch.is_for(&ids[0], &ids[1]).then_some(())?;
+        Some(There {
+            layer: layer.name.clone(),
+            manifest: source.manifest().ok()?,
+            folder,
+        })
+    };
+    let mods = |layer: &&ProfileLayer| {
+        matches!(layer.kind, LayerKind::ModFolder | LayerKind::KjkMod)
+            && on.is_none_or(|name| layer.name == name)
+    };
+    profile.layers.iter().rev().filter(mods).find_map(read)
+}
+
+/// An ID for the first patch of the mods `ids`, which no other mod has.
+fn free_id(paths: &Paths, profile: &Profile, ids: &[String; 2]) -> String {
+    let base = crate::slug::slug(&format!("patch-{}-{}", ids[0], ids[1]), "patch");
+    let library = crate::library::entries(paths).unwrap_or_else(|_| Vec::new());
+    let taken = |id: &String| {
+        // Another profile can have a patch of the same two mods.
+        let other_mod = |folder: PathBuf| {
+            let patch = PatchFile::of(&ModSource::Dir(folder.clone()));
+            folder.exists() && !patch.is_some_and(|patch| patch.is_for(&ids[0], &ids[1]))
+        };
+        find_layer(profile, id).is_ok()
+            || library
+                .iter()
+                .any(|entry| entry.id.eq_ignore_ascii_case(id))
+            || other_mod(paths.projects.join(id))
+    };
+    (1..)
+        .map(|nth| numbered(&base, nth))
+        .find(|id| !taken(id))
+        .unwrap_or(base)
 }
 
 /// Makes the patch of the mods `mods` of `profile` with the values `take` and
@@ -704,8 +908,8 @@ pub(crate) fn make(
             format!("{mcp}, then call the tool patch with \"take\""),
         ));
     }
-    let [one, other] = pair.layers();
-    let older = pair.patch();
+    let [one, other] = pair.names();
+    let older = pair.patch().map(|(patch, _)| patch);
     if again && older.is_none() {
         return Err(Error::bad(format!(
             "The profile has no patch of {one} and {other} that kjk could make again."
@@ -713,38 +917,53 @@ pub(crate) fn make(
         .hints(cli, mcp));
     }
     let chosen = pair.choices(take)?;
-    if chosen.is_empty() {
+    // A patch that another mod needs stays in the profile without a value.
+    let needed = |patch: &Loaded| again && loaded.needs(patch.id());
+    if chosen.is_empty() && !older.is_some_and(needed) {
         let error = Error::bad(format!(
             "{one} and {other} have the same values now for every field of the patch, so the patch is not needed."
         ));
-        let Some((patch, _)) = older else {
+        let Some(patch) = older else {
             return Err(error);
         };
         return Err(error.hints(
-            format!("kjk mod remove {}", quote(&patch.layer)),
-            call_hint("remove", &[("name", json!(patch.layer))]),
+            format!("kjk mod remove {}", quote(&patch.name())),
+            call_hint("remove", &[("name", json!(patch.name()))]),
         ));
     }
     let ids = pair.ids();
-    let replaces: Vec<&str> = (loaded.patches(&ids[0], &ids[1]))
-        .map(|(patch, _)| patch.layer.as_str())
-        .collect();
-    let taken = |id: &str| {
-        profile.layers.iter().any(|layer| layer.name == id)
-            || crate::library::entries(paths)
-                .is_ok_and(|entries| entries.iter().any(|entry| entry.id == id))
+    let own = there(
+        paths,
+        profile,
+        &ids,
+        older.map(|patch| patch.layer.as_str()),
+    );
+    let id = match &own {
+        Some(own) => own.manifest.id.clone(),
+        None => free_id(paths, profile, &ids),
     };
-    let mut nth = 1;
-    let (id, folder, files) = loop {
-        let id = patch_id(&ids, nth);
-        let folder = paths.projects.join(&id);
-        let files = pair.files(&id, profile.game, &chosen);
-        // The same patch can be there already, for example after an undo.
-        let same = files.are_in(&folder);
-        if same || (!folder.exists() && !taken(&id)) {
-            break (id, folder, (!same).then_some(files));
+    let files = |nth| pair.files(&id, nth, profile.game, &chosen);
+    let current = own.as_ref().map_or(0, |own| version(&own.manifest));
+    let unchanged = (own.as_ref()).filter(|own| files(current).are_in(&own.folder));
+    let (folder, files) = match unchanged {
+        Some(own) => (own.folder.clone(), None),
+        None => {
+            let name = crate::slug::slug(&id, "patch");
+            let mut nth = current + 1;
+            loop {
+                let folder = paths.projects.join(numbered(&name, nth));
+                let files = files(nth);
+                // The same version can be there already, for example after an
+                // undo.
+                if files.are_in(&folder) {
+                    break (folder, None);
+                }
+                if folder.symlink_metadata().is_err() {
+                    break (folder, Some(files));
+                }
+                nth += 1;
+            }
         }
-        nth += 1;
     };
     let new = files
         .map(|files| -> Result<NewPatch> {
@@ -757,27 +976,24 @@ pub(crate) fn make(
             Ok(new)
         })
         .transpose()?;
-    // A new patch goes to the place of the older one, when that is after both
-    // mods.
-    let place = |name: &str| profile.layers.iter().position(|layer| layer.name == name);
-    let later = if place(&one) > place(&other) {
-        &one
+    let place = |mod_: &&Loaded| (profile.layers.iter()).position(|layer| layer.name == mod_.layer);
+    let [first, second] = pair.mods;
+    let after = if place(&first) > place(&second) {
+        first
     } else {
-        &other
+        second
     };
-    let after = (replaces.iter().copied())
-        .filter(|name| place(name) > place(later))
-        .max_by_key(|name| place(name))
-        .unwrap_or(later);
+    let layer = own.map_or(id, |own| own.layer);
+    let replaces = (loaded.patches(&ids[0], &ids[1]))
+        .filter(|(patch, _)| patch.layer != layer && !loaded.needs(patch.id()))
+        .map(|(patch, _)| patch.layer.clone())
+        .collect();
     Ok(Made {
-        after: after.to_string(),
-        replaces: (replaces.iter())
-            .filter(|name| **name != id)
-            .map(|name| name.to_string())
-            .collect(),
-        values: chosen.len(),
-        id,
+        layer,
         folder,
+        after: after.layer.clone(),
+        replaces,
+        values: chosen.len(),
         new,
     })
 }
@@ -793,8 +1009,8 @@ pub fn view(service: &Service, target: &Target, mods: &[String]) -> Result<Patch
     Ok(PatchView {
         ok: true,
         profile: slug,
-        mods: pair.layers(),
-        patch: pair.patch().map(|(patch, _)| patch.layer.clone()),
+        mods: pair.names(),
+        patch: pair.patch().map(|(patch, _)| patch.name()),
         count: pair.differences.len(),
         untrusted_metadata: untrusted::metadata([("fields", pair.fields())]),
     })
@@ -827,10 +1043,8 @@ pub fn unfitting_in_profiles(paths: &Paths, folder: &Path) -> Vec<String> {
             let layer = profile.layers.iter().find(uses)?;
             let found = issues::loaded(&profile, paths).unfitting();
             let issue = (found.iter()).find(|issue| issue.mods.first() == Some(&layer.name))?;
-            Some(format!(
-                "In the profile {slug}, {} {}",
-                issue.title, issue.body
-            ))
+            let said = format!("In the profile {slug}, {} {}", issue.title, issue.body);
+            Some(untrusted::clean(&said))
         })
         .collect()
 }

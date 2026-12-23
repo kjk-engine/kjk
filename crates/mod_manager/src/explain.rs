@@ -40,12 +40,14 @@ pub struct Explanation {
     pub profile: String,
     pub code: &'static str,
     pub severity: Severity,
+    #[serde(serialize_with = "untrusted::all_shown")]
     pub mods: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     /// The issue's mods in the load order, top first.
     pub layers: Vec<LayerFact>,
     /// Plain sentences that kjk writes from the facts.
+    #[serde(serialize_with = "untrusted::all_shown")]
     pub facts: Vec<String>,
     /// The issue's title and files, each copy of the files, and the
     /// patchers' edits of them.
@@ -55,6 +57,7 @@ pub struct Explanation {
 /// One mod of the issue.
 #[derive(Clone, Debug, Serialize)]
 pub struct LayerFact {
+    #[serde(serialize_with = "untrusted::shown")]
     pub name: String,
     /// The mod's place in the profile's list, counted from 1 at the top.
     /// Mods lower in the list load later.
@@ -145,7 +148,7 @@ pub fn explain(
         code: issue.code,
         severity: issue.severity,
         mods: issue.mods.clone(),
-        paused: issue.paused.clone(),
+        paused: issue.paused.as_deref().map(untrusted::clean),
         layers,
         facts,
         untrusted_metadata: untrusted::metadata([
@@ -163,10 +166,13 @@ pub fn explain(
 }
 
 /// The first issue of `found` with the code `code` that names every mod of
-/// `mods`.
+/// `mods`, by its name or by the name as kjk shows it.
 fn find<'a>(found: &'a [Issue], code: &str, mods: &[String]) -> Option<&'a Issue> {
+    let names = |issue: &Issue, name: &String| {
+        (issue.mods.iter()).any(|each| each == name || untrusted::clean(each) == *name)
+    };
     found.iter().find(|issue| {
-        issue.code.eq_ignore_ascii_case(code) && mods.iter().all(|name| issue.mods.contains(name))
+        issue.code.eq_ignore_ascii_case(code) && mods.iter().all(|name| names(issue, name))
     })
 }
 

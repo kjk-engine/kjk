@@ -246,11 +246,21 @@ pub fn keep(name: String, word: &str, other: String) -> Result<ModCommand> {
 }
 
 /// The `patch` command for the two mods `mods`. Each word of `take` is
-/// `<field>=<mod>`.
+/// `<field>=<mod>`. The name of a mod can contain `=`.
 pub fn patch(mods: Vec<String>, take: &[String], again: bool) -> Result<ModCommand> {
     let take = (take.iter())
         .map(|word| {
-            let (field, from) = (word.rsplit_once('='))
+            // The longest name counts, because one name can be the end of the
+            // other one.
+            let by_name = (mods.iter())
+                .filter_map(|name| {
+                    let at = word.len().checked_sub(name.len())?;
+                    let (field, from) = (word.get(..at)?, word.get(at..)?);
+                    from.eq_ignore_ascii_case(name).then_some(())?;
+                    Some((field.strip_suffix('=')?, from))
+                })
+                .max_by_key(|(_, from)| from.len());
+            let (field, from) = (by_name.or_else(|| word.rsplit_once('=')))
                 .filter(|(field, from)| !field.is_empty() && !from.is_empty())
                 .ok_or_else(|| {
                     Error::bad(format!(

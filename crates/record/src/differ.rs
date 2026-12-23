@@ -4,13 +4,13 @@
 //! after another mod. This compares what both mods set, and it writes the
 //! records of a patch with the values that the player chose.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::db::{ProvenanceTracker, mod_record_files_in, scalar_to_twoda_bytes};
+use crate::db::{ProvenanceTracker, record_files, scalar_to_twoda_bytes};
 use crate::id::RecordId;
-use crate::patch::{FieldOp, FieldValue, parse_record_toml};
+use crate::patch::{FieldOp, FieldValue, RecordPatch, is_gff};
 use crate::pkg::ModSource;
 
 /// What a mod does with one field of a record.
@@ -24,40 +24,62 @@ pub struct FieldChange {
     pub file: String,
 }
 
-/// Every field that the records of one mod change.
+/// Every field that the records of one mod change, by its name in small
+/// letters. A table in a GFF file is there as its parts, such as `stats.str`.
 #[derive(Clone, Debug, Default)]
 pub struct ModChanges(BTreeMap<RecordId, BTreeMap<String, FieldChange>>);
 
 impl ModChanges {
     /// Reads the record files of a mod. The last value of a field counts.
     pub fn of(source: &ModSource) -> Result<ModChanges, String> {
+        let (changes, broken) = ModChanges::readable(source);
+        match broken.into_iter().next() {
+            None => Ok(changes),
+            Some(why) => Err(why),
+        }
+    }
+
+    /// Reads the record files of a mod as [`Self::of`] does. The changes are
+    /// those of the files that kjk can read, and the list says what is wrong
+    /// with each of the others.
+    pub fn readable(source: &ModSource) -> (ModChanges, Vec<String>) {
         let mut changes = ModChanges::default();
-        for (file, text) in mod_record_files_in(source)? {
-            for patch in parse_record_toml(&text, &file)? {
-                let fields = changes.0.entry(patch.record.clone()).or_default();
-                let removed = ProvenanceTracker::delete_key(&patch.record);
-                if patch.deleted {
-                    fields.clear();
-                    let change = FieldChange {
-                        name: removed.to_string(),
-                        op: None,
-                        file: file.clone(),
-                    };
-                    fields.insert(removed.to_string(), change);
-                    continue;
-                }
-                fields.remove(removed);
-                for (name, op) in patch.fields {
-                    let change = FieldChange {
-                        name: name.clone(),
-                        op: Some(op),
-                        file: file.clone(),
-                    };
-                    fields.insert(name.to_ascii_lowercase(), change);
-                }
+        let mut broken = Vec::new();
+        let files = record_files(source, str::to_string).unwrap_or_else(|why| {
+            broken.push(why);
+            Vec::new()
+        });
+        for (file, patches) in files {
+            match patches {
+                Ok(patches) => (patches.into_iter()).for_each(|patch| changes.add(patch, &file)),
+                Err(why) => broken.push(why),
             }
         }
-        Ok(changes)
+        (changes, broken)
+    }
+
+    fn add(&mut self, patch: RecordPatch, file: &str) {
+        let fields = self.0.entry(patch.record.clone()).or_default();
+        let removed = ProvenanceTracker::delete_key(&patch.record);
+        let change = |name: &str, op| FieldChange {
+            name: name.to_string(),
+            op,
+            file: file.to_string(),
+        };
+        if patch.deleted {
+            fields.clear();
+            fields.insert(removed.to_string(), change(removed, None));
+            return;
+        }
+        fields.remove(removed);
+        for (name, op) in patch.smallest_fields() {
+            let field = name.to_ascii_lowercase();
+            // A new value of a whole field takes its parts away.
+            if is_gff(&patch.record) {
+                fields.retain(|part, _| !is_part(&field, part));
+            }
+            fields.insert(field, change(&name, Some(op)));
+        }
     }
 
     /// What the mod does with the field `field` of `record`. The name of the
@@ -70,6 +92,27 @@ impl ModChanges {
     fn removal(&self, record: &RecordId) -> Option<&FieldChange> {
         self.get(record, ProvenanceTracker::delete_key(record))
     }
+
+    /// The change of the mod that decides what the game has in the field
+    /// `field` of `record`: the change of the field itself, or else the one of
+    /// the nearest field that it is a part of.
+    fn deciding(&self, record: &RecordId, field: &str) -> Option<&FieldChange> {
+        let own = self.get(record, field);
+        if own.is_some() || !is_gff(record) {
+            return own;
+        }
+        let (whole, _) = field.rsplit_once('.')?;
+        self.deciding(record, whole)
+    }
+
+    /// Whether the mod changes the field `field` of `record`, removes the
+    /// record, or changes a record that another mod removes.
+    pub fn touches(&self, record: &RecordId, field: &str) -> bool {
+        let any = || self.0.get(record).is_some_and(|fields| !fields.is_empty());
+        self.deciding(record, field).is_some()
+            || self.removal(record).is_some()
+            || (field == ProvenanceTracker::delete_key(record) && any())
+    }
 }
 
 /// Why a patch cannot choose between two values.
@@ -80,6 +123,9 @@ pub enum NoChoice {
     /// One of the mods adds or removes entries of a list, and the game
     /// applies both changes.
     List,
+    /// One of the mods sets a field that has a part in the other mod to a
+    /// value without parts.
+    Kind,
 }
 
 impl NoChoice {
@@ -90,6 +136,9 @@ impl NoChoice {
             }
             NoChoice::List => {
                 "The two mods change the entries of a list, and a patch cannot choose between such changes."
+            }
+            NoChoice::Kind => {
+                "One of the two mods sets the whole field to one value, and the other mod sets only a part of it. A patch cannot choose between them."
             }
         }
     }
@@ -134,20 +183,11 @@ fn same(record: &RecordId, one: &FieldOp, other: &FieldOp) -> bool {
     };
     let only_adds =
         |op: &FieldOp| matches!(op, FieldOp::ListMut { remove, .. } if remove.is_empty());
-    match record {
-        RecordId::TwoDa { .. } if cell(one).is_some() => cell(one) == cell(other),
-        _ if changes_list(one) => is_gff(record) && only_adds(one) && only_adds(other),
-        _ => one == other,
-    }
-}
-
-/// Whether the fields of `record` can have parts, such as `Stats` with
-/// `Stats.Str`.
-fn is_gff(record: &RecordId) -> bool {
-    matches!(
-        record,
-        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
-    )
+    one == other
+        || match record {
+            RecordId::TwoDa { .. } => cell(one).is_some() && cell(one) == cell(other),
+            _ => is_gff(record) && only_adds(one) && only_adds(other),
+        }
 }
 
 /// Whether `part` is a part of the field `whole`.
@@ -155,57 +195,78 @@ fn is_part(whole: &str, part: &str) -> bool {
     (part.strip_prefix(whole)).is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// What two mods do with one field.
+enum Both {
+    Same,
+    Differ(Box<Difference>),
+}
+
+/// What the mods `one` and `other` do with the field `field` of `record`, or
+/// `None` when one of them does not change it. A mod that clears a whole field
+/// clears each part of it too.
+fn compare(one: &ModChanges, other: &ModChanges, record: &RecordId, field: &str) -> Option<Both> {
+    let mut sets = [
+        one.deciding(record, field)?.clone(),
+        other.deciding(record, field)?.clone(),
+    ];
+    let ops = [sets[0].op.as_ref()?, sets[1].op.as_ref()?];
+    let whole = |set: &FieldChange| !set.name.eq_ignore_ascii_case(field);
+    let no_choice = if (sets.iter()).any(|set| whole(set) && set.op != Some(FieldOp::Clear)) {
+        Some(NoChoice::Kind)
+    } else {
+        ops.into_iter().any(changes_list).then_some(NoChoice::List)
+    };
+    if no_choice != Some(NoChoice::Kind) && same(record, ops[0], ops[1]) {
+        return Some(Both::Same);
+    }
+    // The patch sets only the part, with the name that a mod writes for it.
+    let name = sets.iter().find(|set| !whole(set))?.name.clone();
+    for set in &mut sets {
+        if whole(set) {
+            set.name.clone_from(&name);
+        }
+    }
+    Some(Both::Differ(Box::new(Difference {
+        record: record.clone(),
+        field: field.to_string(),
+        sets,
+        no_choice,
+    })))
+}
+
 /// The fields that both mods set and that do not get the same value from
-/// both, by record and field. When one mod sets a whole field and the other a
-/// part of it, the part is the field.
+/// both, by record and field. Each is the smallest field that a mod sets, so
+/// `Stats = { Str = 18 }` and `"Stats.Str" = 20` differ in `stats.str`.
 pub fn differences(one: &ModChanges, other: &ModChanges) -> Vec<Difference> {
     let mut found = Vec::new();
     for (record, fields) in &one.0 {
         let Some(others) = other.0.get(record) else {
             continue;
         };
-        let mut add = |field: &str, sets: [&FieldChange; 2], no_choice| {
-            found.push(Difference {
-                record: record.clone(),
-                field: field.to_string(),
-                sets: sets.map(Clone::clone),
-                no_choice,
-            });
-        };
-        match [one.removal(record), other.removal(record)] {
-            [Some(_), Some(_)] => continue,
-            [None, None] => {}
-            [removed, others_removal] => {
-                let any = |fields: &BTreeMap<String, FieldChange>| fields.values().next().cloned();
-                let first = removed.cloned().or_else(|| any(fields));
-                let second = others_removal.cloned().or_else(|| any(others));
-                if let (Some(first), Some(second)) = (first, second) {
-                    let field = ProvenanceTracker::delete_key(record);
-                    add(field, [&first, &second], Some(NoChoice::Removed));
-                }
-                continue;
+        let removals = [one.removal(record), other.removal(record)];
+        if removals.iter().any(Option::is_some) {
+            let any = |fields: &BTreeMap<String, FieldChange>| fields.values().next().cloned();
+            let first = removals[0].cloned().or_else(|| any(fields));
+            let second = removals[1].cloned().or_else(|| any(others));
+            if let ([Some(_), None] | [None, Some(_)], Some(first), Some(second)) =
+                (removals, first, second)
+            {
+                found.push(Difference {
+                    record: record.clone(),
+                    field: ProvenanceTracker::delete_key(record).to_string(),
+                    sets: [first, second],
+                    no_choice: Some(NoChoice::Removed),
+                });
             }
+            continue;
         }
-        for (field, set) in fields {
-            let near = (others.iter()).filter(|(near, _)| {
-                *near == field || is_gff(record) && (is_part(field, near) || is_part(near, field))
-            });
-            for (near, others_set) in near {
-                let (Some(op), Some(others_op)) = (&set.op, &others_set.op) else {
-                    continue;
-                };
-                if near == field && same(record, op, others_op) {
-                    continue;
-                }
-                let list = changes_list(op) || changes_list(others_op);
-                let longer = if near.len() > field.len() {
-                    near
-                } else {
-                    field
-                };
-                add(longer, [set, others_set], list.then_some(NoChoice::List));
+        let names: BTreeSet<&String> = fields.keys().chain(others.keys()).collect();
+        found.extend(names.into_iter().filter_map(|field| {
+            match compare(one, other, record, field)? {
+                Both::Same => None,
+                Both::Differ(difference) => Some(*difference),
             }
-        }
+        }));
     }
     found
 }
@@ -213,11 +274,7 @@ pub fn differences(one: &ModChanges, other: &ModChanges) -> Vec<Difference> {
 /// Whether both mods set the field `field` of `record` to the same value. The
 /// name of the field is in small letters.
 pub fn agree(one: &ModChanges, other: &ModChanges, record: &RecordId, field: &str) -> bool {
-    let ops = [one, other].map(|changes| changes.get(record, field)?.op.as_ref());
-    match ops {
-        [Some(one), Some(other)] => same(record, one, other),
-        _ => false,
-    }
+    matches!(compare(one, other, record, field), Some(Both::Same))
 }
 
 fn value_toml(value: &FieldValue) -> Value {
