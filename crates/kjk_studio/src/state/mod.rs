@@ -943,7 +943,8 @@ impl EditorState {
         self.drafts
             .retain(|name, draft| self.editor.drafts.contains_key(name) || !draft.changed());
         for (name, source) in &self.editor.drafts {
-            let saved = script_text_on_disk(self, name).unwrap_or_else(String::new);
+            let saved = self.editor.project.script(name);
+            let saved = saved.map_or_else(String::new, crate::script_edit::text_of);
             self.drafts.insert(
                 name.clone(),
                 crate::script_edit::Draft {
@@ -982,36 +983,46 @@ impl EditorState {
     }
 
     /// Writes every script changed in the viewer to the project's `override/`
-    /// folder. Returns why each script that it left alone was left alone.
+    /// folder. Returns why each script that it left alone was left alone. It
+    /// also says what the player should know about the save before it.
+    ///
+    /// The draft's text becomes the text as written, with a `?` for each
+    /// character that a script file cannot have.
     pub(crate) fn write_drafts(&mut self) -> Result<Vec<String>, String> {
-        let folder = self.editor.project.override_dir();
-        let has_changes = self.drafts.values().any(crate::script_edit::Draft::changed);
-        if has_changes {
-            std::fs::create_dir_all(&folder)
-                .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let project = &self.editor.project;
+        let mut scripts = BTreeMap::new();
+        let mut replaced = BTreeMap::new();
+        for (name, draft) in &self.drafts {
+            // An unchanged script is there to say that its file is gone.
+            if draft.changed() || project.script(name).is_some() {
+                let (bytes, lost) = crate::script_edit::bytes_of(&draft.text);
+                scripts.insert(name.clone(), bytes);
+                replaced.insert(name.clone(), lost);
+            }
         }
+        let left = match scripts.is_empty() {
+            true => Vec::new(),
+            false => project.save_scripts(&scripts)?,
+        };
         let mut written = 0;
         let mut lost = Vec::new();
-        let mut left = Vec::new();
-        for (name, draft) in &mut self.drafts {
-            if draft.changed() {
-                let now = script_on_disk(&folder, name);
-                if now
-                    .as_ref()
-                    .is_some_and(|now| *now != draft.saved && *now != draft.text)
-                {
-                    left.push(format!(
-                        "Studio did not write the script {name}. Another program changed \
-                         {name}.nss while Studio had the project open."
-                    ));
-                    continue;
-                }
-                let (_, replaced) = crate::script_edit::write(&folder, name, draft)?;
-                if replaced > 0 {
-                    lost.push(format!("{replaced} in {name}"));
-                }
-                written += 1;
+        for (name, bytes) in scripts {
+            let Some(draft) = self.drafts.get_mut(&name).filter(|draft| draft.changed()) else {
+                continue;
+            };
+            if project.script(&name).as_ref() != Some(&bytes) {
+                continue;
             }
+            draft.text = crate::script_edit::text_of(bytes);
+            draft.saved = draft.text.clone();
+            if replaced[&name] > 0 {
+                lost.push(format!("{} in {name}", replaced[&name]));
+            }
+            written += 1;
+        }
+        let folder = project.override_dir();
+        for note in project.known.take_notes() {
+            self.say(note);
         }
         if !lost.is_empty() {
             self.say(format!(
@@ -1036,8 +1047,8 @@ impl EditorState {
         if let Some(problem) = crate::script_edit::name_problem(name) {
             return Err(problem);
         }
-        let text_of = |bytes: Vec<u8>| bytes.into_iter().map(char::from).collect::<String>();
-        let own = script_on_disk(&self.editor.project.override_dir(), name);
+        let text_of = crate::script_edit::text_of;
+        let own = self.editor.project.read_script(name).map(text_of);
         let draft = match own {
             Some(text) => crate::script_edit::Draft {
                 saved: text.clone(),

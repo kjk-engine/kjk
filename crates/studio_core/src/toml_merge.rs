@@ -10,9 +10,15 @@ use std::collections::BTreeMap;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-/// The fields that name a row of a list, such as a prop, a light kind, a quest
-/// and an entry of a quest.
-const NAMES: [&[&str]; 4] = [&["name"], &["texture", "on"], &["Tag"], &["ID"]];
+/// The fields that name a row of a list, such as a prop, a light kind, a quest,
+/// an entry of a quest and a level of a project.
+const NAMES: [&[&str]; 5] = [
+    &["name"],
+    &["texture", "on"],
+    &["Tag"],
+    &["ID"],
+    &["module", "area"],
+];
 
 /// The file `disk` with the differences between `old` and `new` in it. `old`
 /// is what Studio writes for the content of `disk`, and `new` is what it
@@ -23,6 +29,9 @@ const NAMES: [&[&str]; 4] = [&["name"], &["texture", "on"], &["Tag"], &["ID"]];
 ///
 /// The error says what the changed file could not keep.
 pub fn merged(disk: &str, old: &str, new: &str, record: Option<&str>) -> Result<String, String> {
+    if old == new {
+        return Ok(disk.to_string());
+    }
     let read = |text: &str| -> Result<DocumentMut, String> {
         text.trim_start_matches('\u{feff}')
             .parse()
@@ -122,11 +131,19 @@ impl Merge {
                 (_, Some(after)) => _ = disk.insert(key, unplaced(after)),
                 (before, None) => {
                     // The comments before the rows of a list stay in the file.
-                    if let Some(Item::ArrayOfTables(kept)) = disk.get_mut(key)
-                        && let Some(old) = before.and_then(rows)
-                    {
-                        self.tables(kept, &old, &[])
-                            .map_err(|why| format!("{key}: {why}"))?;
+                    let named = |why: String| format!("{key}: {why}");
+                    match (disk.get_mut(key), before.and_then(rows)) {
+                        (Some(Item::ArrayOfTables(kept)), Some(old)) => {
+                            self.tables(kept, &old, &[]).map_err(named)?;
+                        }
+                        (Some(Item::Value(Value::Array(kept))), Some(old)) => {
+                            self.list(kept, &old, &[]).map_err(named)?;
+                            let inside = kept.trailing().as_str().unwrap_or("");
+                            if !comments(inside).is_empty() {
+                                continue;
+                            }
+                        }
+                        _ => {}
                     }
                     let before = (disk.key(key))
                         .and_then(|key| key.leaf_decor().prefix()?.as_str())
@@ -143,8 +160,11 @@ impl Merge {
 
     fn item(&mut self, kept: &mut Item, before: &Item, after: &Item) -> Result<(), String> {
         const OTHER: &str = "the file writes it in a way that Studio cannot change";
-        if let (Some(old), Some(new)) = (before.as_table_like(), after.as_table_like()) {
-            let kept = kept.as_table_like_mut().ok_or(OTHER)?;
+        // A file can have one value in the place of a small table, such as the
+        // key of a text. Then the whole table takes the place of the value.
+        if let (Some(old), Some(new)) = (before.as_table_like(), after.as_table_like())
+            && let Some(kept) = kept.as_table_like_mut()
+        {
             return self.table(kept, old, new);
         }
         if let (Some(old), Some(new)) = (rows(before), rows(after)) {
@@ -177,7 +197,8 @@ impl Merge {
                 .iter()
                 .skip_while(|pair| pair.is_some())
                 .all(Option::is_none);
-        let made = self.rows(had, &pairs, old, new, |table| table, new_table)?;
+        let (made, after) = self.rows(had, &pairs, old, new, |table| table, new_table)?;
+        self.after.push_str(&after);
         for mut table in made {
             if !in_place {
                 table.set_position(None);
@@ -205,7 +226,7 @@ impl Merge {
             Some(before[before.rfind('\n')?..].to_string())
         };
         let line = had.first().and_then(space);
-        let made = self.rows(
+        let (made, after) = self.rows(
             had,
             &pairs(old, new),
             old,
@@ -223,11 +244,21 @@ impl Merge {
         for table in made {
             kept.push_formatted(Value::InlineTable(table));
         }
+        if !after.is_empty() {
+            let trailing = kept.trailing().as_str().unwrap_or("");
+            // The closing bracket keeps its own line.
+            let after = match trailing.trim_start_matches([' ', '\t']).starts_with('\n') {
+                true => after.trim_end(),
+                false => &after,
+            };
+            kept.set_trailing(format!("{after}{trailing}"));
+        }
         Ok(())
     }
 
     /// The rows `had`, which `old` describes, as `new` has them. A comment
-    /// before a removed row goes to the row after it.
+    /// before a removed row goes to the row after it. Returns the comments that
+    /// have no row after them too.
     fn rows<T: Row>(
         &mut self,
         had: Vec<T>,
@@ -236,7 +267,7 @@ impl Merge {
         new: &[&dyn TableLike],
         like: impl Fn(&mut T) -> &mut dyn TableLike,
         make: impl Fn(&dyn TableLike) -> T,
-    ) -> Result<Vec<T>, String> {
+    ) -> Result<(Vec<T>, String), String> {
         if had.len() != old.len() {
             return Err("the file has a row that Studio does not read".into());
         }
@@ -257,8 +288,7 @@ impl Merge {
                 self.gone.extend(comments(&removed.shown()));
             }
         }
-        self.after.push_str(&waiting);
-        (pairs.iter().zip(new))
+        let made: Result<Vec<T>, String> = (pairs.iter().zip(new))
             .map(|(pair, new)| match pair {
                 Some(at) => {
                     let mut row = had[*at].take().expect("a row has one place");
@@ -267,7 +297,8 @@ impl Merge {
                 }
                 None => Ok(make(*new)),
             })
-            .collect()
+            .collect();
+        Ok((made?, waiting))
     }
 }
 
@@ -313,40 +344,64 @@ row!(InlineTable);
 
 /// For each row of `new` the row of `old` that it was before the change.
 fn pairs(old: &[&dyn TableLike], new: &[&dyn TableLike]) -> Vec<Option<usize>> {
-    type Same = fn(&dyn TableLike, &dyn TableLike) -> bool;
-    let rules: [Same; 3] = [
-        |old, new| name(old).is_some() && name(old) == name(new),
-        |old, new| row_text(old) == row_text(new),
-        |old, new| name(old).is_none() && name(new).is_none(),
+    type Same = fn((usize, &dyn TableLike), (usize, &dyn TableLike)) -> bool;
+    let rules: [Same; 5] = [
+        |(_, old), (_, new)| name(old).is_some() && name(old) == name(new),
+        |(_, old), (_, new)| row_text(old, &[]) == row_text(new, &[]),
+        |(_, old), (_, new)| name(old).is_none() && name(new).is_none(),
+        // A row with a new name.
+        |(_, old), (_, new)| match (names(old), names(new)) {
+            (Some(keys), Some(same)) => keys == same && row_text(old, keys) == row_text(new, keys),
+            _ => false,
+        },
+        // A quest or an entry with a new name and with other changes. Studio
+        // adds a new one at the end, so it does not take the place of another.
+        |(was, old), (at, new)| {
+            let keys = names(old);
+            was == at && keys == names(new) && matches!(keys, Some(["Tag"] | ["ID"]))
+        },
     ];
     let mut pairs = vec![None; new.len()];
     for same in rules {
         for at in 0..new.len() {
             if pairs[at].is_none() {
-                pairs[at] = (0..old.len())
-                    .find(|was| !pairs.contains(&Some(*was)) && same(old[*was], new[at]));
+                pairs[at] = (0..old.len()).find(|was| {
+                    !pairs.contains(&Some(*was)) && same((*was, old[*was]), (at, new[at]))
+                });
             }
         }
     }
     pairs
 }
 
+/// The fields that name `row`.
+fn names(row: &dyn TableLike) -> Option<&'static [&'static str]> {
+    (NAMES.into_iter()).find(|keys| keys.iter().all(|key| row.contains_key(key)))
+}
+
 fn name(row: &dyn TableLike) -> Option<String> {
-    NAMES.iter().find_map(|keys| {
-        let parts: Option<Vec<String>> = keys.iter().map(|key| row.get(key).map(text)).collect();
-        parts.map(|parts| parts.join(" "))
-    })
+    let parts: Vec<String> = (names(row)?.iter().filter_map(|key| row.get(key)))
+        .map(text)
+        .collect();
+    Some(parts.join(" "))
 }
 
+/// `item` as text, with everything in it. A `[table]` on its own prints only
+/// its values, without the tables in it.
 fn text(item: &Item) -> String {
-    item.to_string().trim().to_string()
+    let whole = item.clone().into_value();
+    whole.map_or_else(
+        |_| String::new(),
+        |value| value.to_string().trim().to_string(),
+    )
 }
 
-fn row_text(row: &dyn TableLike) -> String {
-    let fields = row
-        .iter()
-        .map(|(key, item)| format!("{key} = {}\n", text(item)));
-    fields.collect()
+/// The fields of `row` besides those of `without`.
+fn row_text(row: &dyn TableLike, without: &[&str]) -> String {
+    (row.iter())
+        .filter(|(key, _)| !without.contains(key))
+        .map(|(key, item)| format!("{key} = {}\n", text(item)))
+        .collect()
 }
 
 /// The rows of a list of tables, which is empty, `[[…]]` or `[{…}, {…}]`.
@@ -456,5 +511,11 @@ fn after_string(text: &str) -> &str {
         }
         rest = letters.as_str();
     }
-    rest.strip_prefix(quote).unwrap_or("")
+    let after = rest.strip_prefix(quote).unwrap_or("");
+    // A string between three quotes can end with one or two quotes of its own.
+    let own = match quote.len() {
+        3 => after.len() - after.trim_start_matches(&quote[..1]).len(),
+        _ => 0,
+    };
+    &after[own.min(2)..]
 }

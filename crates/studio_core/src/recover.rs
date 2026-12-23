@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use level_data::area::Fixture;
 use level_data::kinds::{KindKey, LightKind};
 
+use crate::keep::Known;
 use crate::project::{Project, write_atomic};
 
 /// File inside a recovery copy recording the active module name.
@@ -106,6 +107,8 @@ pub fn write(
 
     let mut copy = project.clone();
     copy.folder = fresh.clone();
+    // What the open project knows about its files is not about the copy.
+    copy.known = Known::default();
     // The copy has every level's objects, because it is read without the game.
     copy.stock.clear();
     if let Err(err) = copy.save() {

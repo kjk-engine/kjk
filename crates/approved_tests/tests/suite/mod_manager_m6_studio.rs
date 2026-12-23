@@ -20,7 +20,7 @@ use crate::mod_manager_m5_templates::plain;
 use crate::studio_editor::studio_bin;
 
 /// A game whose levels have no objects.
-struct EmptyLevels;
+pub(crate) struct EmptyLevels;
 
 impl Stock for EmptyLevels {
     fn level(&self, module: &str) -> Result<(String, Gff), String> {
@@ -41,7 +41,7 @@ pub(crate) fn open(folder: &Path) -> Result<Project, String> {
 }
 
 /// Every file of `folder` with what it has.
-fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(next) = folders.pop() {
@@ -60,7 +60,10 @@ fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// The files that are not the same in `before` and `after`.
-fn changed(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+pub(crate) fn changed(
+    before: &BTreeMap<String, Vec<u8>>,
+    after: &BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
     let mut names: Vec<&String> = before.keys().chain(after.keys()).collect();
     names.sort();
     names.dedup();
@@ -139,7 +142,7 @@ fn studio_opens_a_mod_of_every_template_and_a_save_keeps_its_files() {
     }
 }
 
-const MANIFEST: &str = r#"# The mod of a person who writes TOML by hand.
+pub(crate) const MANIFEST: &str = r#"# The mod of a person who writes TOML by hand.
 [mod]
 id = "by-hand" # never change this
 name = "By hand"
@@ -161,7 +164,7 @@ assets = true
 areas = true
 "#;
 
-const AREA: &str = r#"schema_version = 1
+pub(crate) const AREA: &str = r#"schema_version = 1
 module = "taris"
 
 # The wall at the door.
@@ -197,7 +200,7 @@ const RECORDS: &str = "# Numbers from the wiki.\nrecord = \"k1:override/uti/g_w_
                        [fields]\nCost = 12\n";
 
 /// A mod that a person made without Studio.
-fn by_hand(temp: &Temp) -> std::path::PathBuf {
+pub(crate) fn by_hand(temp: &Temp) -> std::path::PathBuf {
     let folder = temp.0.join("by-hand");
     write_files(
         &folder,
@@ -216,7 +219,7 @@ fn by_hand(temp: &Temp) -> std::path::PathBuf {
     folder
 }
 
-fn wall(name: &str) -> CollisionBox {
+pub(crate) fn wall(name: &str) -> CollisionBox {
     CollisionBox {
         name: name.to_string(),
         centre: [7.0, 7.0, 0.0],
@@ -226,7 +229,7 @@ fn wall(name: &str) -> CollisionBox {
     }
 }
 
-fn window(editor: &mut Editor, commands: Vec<Command>) {
+pub(crate) fn window(editor: &mut Editor, commands: Vec<Command>) {
     let mut bus = CommandBus::new(false);
     for command in commands {
         bus.dispatch(editor, CommandSource::Window, command)
@@ -235,7 +238,7 @@ fn window(editor: &mut Editor, commands: Vec<Command>) {
 }
 
 /// `text` with each change of `changes`, whose old text it has once.
-fn with(text: &str, changes: &[(&str, &str)]) -> String {
+pub(crate) fn with(text: &str, changes: &[(&str, &str)]) -> String {
     changes.iter().fold(text.to_string(), |text, (old, new)| {
         assert_eq!(text.matches(old).count(), 1, "{old}");
         text.replace(old, new)
@@ -458,6 +461,13 @@ fn only_the_difference_goes_into_a_toml_file() {
             "list = [{ ID = 1, x = 0.1 }, { ID = 2, x = 3 }]\n",
             Ok("list = [\n  { ID = 1, x = 0.10 }, # first\n  { ID = 2, x = 3 },\n]\n"),
         ),
+        // A table in a table, and one value in the place of a table.
+        (
+            "[a.b]\nx = 1 # one\ny = \"@k\" # key\n",
+            "[a.b]\nx = 1\ny = { s = \"@k\" }\n",
+            "[a.b]\nx = 2\ny = { t = \"T\" }\n",
+            Ok("[a.b]\nx = 2 # one\ny = { t = \"T\" } # key\n"),
+        ),
         // A comment inside a removed row goes with it, and one before it stays.
         (
             "# about all\n[[p]]\nname = \"a\" # why\n[[p.q]]\nx = 1 # one\n",
@@ -470,6 +480,33 @@ fn only_the_difference_goes_into_a_toml_file() {
             "list = [1]\n",
             "list = [1, 2]\n",
             Err("# about both"),
+        ),
+        // The same for a list between brackets.
+        (
+            "list = [\n  # about both\n  { name = \"a\" },\n]\n",
+            "list = [{ name = \"a\" }]\n",
+            "",
+            Ok("list = [\n  # about both\n]\n"),
+        ),
+        // A row with a new name keeps the rest of what it has.
+        (
+            "[[p]]\nname = \"a\" # why\nown = 1\nx = 2\n",
+            "[[p]]\nname = \"a\"\nx = 2\n",
+            "[[p]]\nname = \"b\"\nx = 2\n",
+            Ok("[[p]]\nname = \"b\" # why\nown = 1\nx = 2\n"),
+        ),
+        (
+            "q = [\n  { Tag = \"a\", own = 1, x = 2 }, # why\n]\n",
+            "q = [{ Tag = \"a\", x = 2 }]\n",
+            "q = [{ Tag = \"b\", x = 3 }]\n",
+            Ok("q = [\n  { Tag = \"b\", own = 1, x = 3 }, # why\n]\n"),
+        ),
+        // A text between three quotes that ends with a quote of its own.
+        (
+            "[[p]]\na = \"\"\"say \"no\"\"\"\" # why\n",
+            "[[p]]\na = \"say \\\"no\\\"\"\n",
+            "",
+            Ok(""),
         ),
         ("a = [\n", "a = 1\n", "a = 2\n", Err("not valid TOML")),
         ("a.b = 1\n", "a = 1\n", "a = 2\n", Err("a: ")),

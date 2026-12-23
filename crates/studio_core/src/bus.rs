@@ -299,7 +299,10 @@ impl CommandBus {
                 "redid edit".to_string()
             }
             Command::Save => {
-                editor.save()?;
+                let left = editor.save()?;
+                if !left.is_empty() {
+                    return Err(format!("Studio saved the other files. {}", left.join(" ")));
+                }
                 "saved project".to_string()
             }
             Command::BeginBatch => {

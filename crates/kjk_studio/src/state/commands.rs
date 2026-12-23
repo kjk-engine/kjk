@@ -789,7 +789,10 @@ pub(super) fn command_words(
             let previous =
                 std::mem::replace(&mut state.editor.project.version, version.to_string());
             if let Err(err) = command(state, &["save"], cameras) {
-                state.editor.project.version = previous;
+                // Another file can be the reason that the save failed.
+                if state.editor.project.saved_version().as_deref() != Some(version) {
+                    state.editor.project.version = previous;
+                }
                 return Err(err);
             }
         }
@@ -1483,6 +1486,7 @@ pub(super) fn command_words(
             if !kept.is_dir() {
                 return Err("the project keeps no bake of this level".into());
             }
+            studio_core::keep::check_link(&project.folder, &kept)?;
             std::fs::remove_dir_all(&kept)
                 .map_err(|err| format!("removing {}: {err}", kept.display()))?;
             let _ = std::fs::remove_file(made_from_path(&project.folder, &project.module));

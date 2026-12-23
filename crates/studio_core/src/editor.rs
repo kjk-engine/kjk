@@ -12,12 +12,13 @@ use level_data::area::{
     AreaFile, BoxRole, CollisionBox, EVERY, Effect, EntryKind, LEAST_SUN_RADIUS, Lamp, Light,
     NavLink, Panel, Prop, SCALES, SMALLEST_SIDE, Source, Sun, TILES,
 };
+use level_data::cut::CutFile;
 use level_data::kinds::LightKind;
 use level_data::map::{MapFile, MapRoom, RoomSource};
 
 use crate::area::{effect_path, sun_placed, sun_seen_from};
 use crate::git::{self, Entry, Kind};
-use crate::project::{OtherArea, Project};
+use crate::project::{Level, OtherArea, Project};
 use crate::template::Template;
 
 /// What an edit acts on.
@@ -249,8 +250,34 @@ struct State {
     are: Option<Arc<Gff>>,
     conversations: BTreeMap<String, Arc<Gff>>,
     drafts: BTreeMap<String, Arc<String>>,
+    rest: Arc<Rest>,
     selected: Option<Target>,
     also: (Option<Target>, Vec<Target>),
+}
+
+/// What a project has besides the edited level, and what only a recovery
+/// changes in one undo step.
+#[derive(Debug, Clone)]
+struct Rest {
+    parked: BTreeMap<String, Level>,
+    parked_levels: BTreeMap<String, BTreeMap<String, f32>>,
+    cuts: BTreeMap<String, CutFile>,
+}
+
+impl Rest {
+    fn of(project: &Project) -> Rest {
+        Rest {
+            parked: project.parked.clone(),
+            parked_levels: project.parked_levels.clone(),
+            cuts: project.cuts.clone(),
+        }
+    }
+
+    fn put_into(self, project: &mut Project) {
+        project.parked = self.parked;
+        project.parked_levels = self.parked_levels;
+        project.cuts = self.cuts;
+    }
 }
 
 /// Tracks which fields or map keys of `Editor::project` / `Editor::drafts`
@@ -274,6 +301,7 @@ struct Dirty {
     conversations_keys: BTreeSet<String>,
     drafts_all: bool,
     drafts_keys: BTreeSet<String>,
+    rest: bool,
 }
 
 impl Dirty {
@@ -289,6 +317,7 @@ impl Dirty {
         self.others_all = true;
         self.conversations_all = true;
         self.drafts_all = true;
+        self.rest = true;
     }
 
     fn mark_target(&mut self, target: Target) {
@@ -371,6 +400,7 @@ struct SnapshotCache {
     are: Option<Arc<Gff>>,
     conversations: BTreeMap<String, Arc<Gff>>,
     drafts: BTreeMap<String, Arc<String>>,
+    rest: Arc<Rest>,
 }
 
 impl SnapshotCache {
@@ -402,6 +432,7 @@ impl SnapshotCache {
                 .iter()
                 .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
                 .collect(),
+            rest: Arc::new(Rest::of(project)),
         }
     }
 }
@@ -697,6 +728,9 @@ impl Editor {
             dirty.drafts_all,
             &dirty.drafts_keys,
         );
+        if dirty.rest {
+            self.cache.rest = Arc::new(Rest::of(&self.project));
+        }
     }
 
     fn state(&mut self) -> State {
@@ -715,6 +749,7 @@ impl Editor {
             are: self.cache.are.clone(),
             conversations: self.cache.conversations.clone(),
             drafts: self.cache.drafts.clone(),
+            rest: Arc::clone(&self.cache.rest),
             selected: self.selected,
             also: self.also.clone(),
         }
@@ -1013,6 +1048,9 @@ impl Editor {
             dirty.drafts_all,
             &dirty.drafts_keys,
         );
+        if dirty.rest || !Arc::ptr_eq(&self.cache.rest, &state.rest) {
+            (*state.rest).clone().put_into(&mut self.project);
+        }
         self.selected = state.selected;
         self.also = state.also.clone();
         // Refresh cache pointers directly from the restored snapshot so
@@ -1024,6 +1062,7 @@ impl Editor {
         self.cache.map = state.map.clone();
         self.cache.kinds = Arc::clone(&state.kinds);
         self.cache.levels = Arc::clone(&state.levels);
+        self.cache.rest = Arc::clone(&state.rest);
         self.cache.others = state.others.clone();
         self.cache.are = state.are.clone();
         self.cache.conversations = state.conversations.clone();
@@ -2606,15 +2645,18 @@ impl Editor {
         Ok(())
     }
 
-    /// Replaces the edited level's content AND script drafts in one undoable
-    /// step (finding 48: recovered drafts participate in undo/redo).
+    /// Replaces the content of every level AND script drafts in one undoable
+    /// step (finding 48: recovered drafts participate in undo/redo). The data
+    /// of `mod.toml` stays, because Studio has no unsaved changes of it.
     pub fn replace_content(
         &mut self,
         other: Project,
         lighting: Option<(Vec<LightKind>, BTreeMap<String, f32>)>,
         drafts: Option<BTreeMap<String, String>>,
     ) {
+        self.dirty.rest = true;
         let before = self.state();
+        Rest::of(&other).put_into(&mut self.project);
         if let Some((kinds, levels)) = lighting {
             self.project.kinds = kinds;
             self.project.levels = levels;

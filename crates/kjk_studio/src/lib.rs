@@ -1063,16 +1063,8 @@ fn ja_cut_library(project_folder: &Path) -> Vec<state::LibraryRoom> {
         }
     }
     for (folder, ja_from) in folders {
-        let cuts_dir = folder.join("ja").join("cuts");
-        for entry in std::fs::read_dir(&cuts_dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(cut) = level_data::cut::CutFile::parse(&text) else {
+        for (_, cut) in studio_core::project::cut_files(&folder) {
+            let Ok(cut) = cut else {
                 continue;
             };
             for room_name in &cut.rooms {

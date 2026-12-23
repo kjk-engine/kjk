@@ -701,33 +701,39 @@ fn studio_file_names() {
     assert!(project.save().is_err());
     assert!(!project.folder.exists());
 
-    // Mixed-case existing files on APFS/NTFS must survive save() and normalize to lowercase
-    let (case_root, mut case_proj) = sample_project("mixed_case_save", "k1", "ebo_m12aa", "m12aa");
-    let ov_dir = case_proj.folder.join("override");
-    let areas_dir = case_proj.folder.join("areas");
-    std::fs::create_dir_all(&ov_dir).expect("mkdir override");
-    std::fs::create_dir_all(&areas_dir).expect("mkdir areas");
-    std::fs::write(ov_dir.join("MyNpc.utc"), sample_utc("OLD_NPC").write())
-        .expect("write MyNpc.utc");
-    std::fs::write(ov_dir.join("M12AA.git"), git::empty().write()).expect("write M12AA.git");
-    std::fs::write(areas_dir.join("EBO_M12AA.toml"), "module = \"ebo_m12aa\"\n")
-        .expect("write EBO_M12AA.toml");
-    case_proj.templates.insert(
-        "mynpc".into(),
-        Template {
-            restype: ResType::UTC,
-            from: "mynpc".into(),
-            gff: sample_utc("NEW_NPC"),
-        },
-    );
-    case_proj.area_file.boxes.push(CollisionBox {
-        name: "test-mod.box-1".into(),
+    // Mixed-case existing files on APFS/NTFS must survive save() and normalize
+    // to lowercase when Studio changed them.
+    let (case_root, mut made) = sample_project("mixed_case_save", "k1", "ebo_m12aa", "m12aa");
+    let npc = |tag: &str| Template {
+        restype: ResType::UTC,
+        from: "mynpc".into(),
+        gff: sample_utc(tag),
+    };
+    let solid = |name: &str| CollisionBox {
+        name: name.into(),
         centre: [0.0; 3],
         size: [1.0; 3],
         yaw: 0.0,
         role: BoxRole::Solid,
-    });
-    case_proj.save().expect("save preserves mixed-case files");
+    };
+    made.templates.insert("mynpc".into(), npc("OLD_NPC"));
+    made.area_file.boxes.push(solid("test-mod.box-1"));
+    made.save().expect("save the mod");
+    let ov_dir = made.folder.join("override");
+    let areas_dir = made.folder.join("areas");
+    for (dir, small, mixed) in [
+        (&ov_dir, "mynpc.utc", "MyNpc.utc"),
+        (&ov_dir, "m12aa.git", "M12AA.git"),
+        (&areas_dir, "ebo_m12aa.toml", "EBO_M12AA.toml"),
+    ] {
+        std::fs::rename(dir.join(small), dir.join(mixed)).expect("rename to mixed case");
+    }
+    let mut case_proj = Project::open(&made.folder).expect("open the mixed-case mod");
+    case_proj.templates.insert("mynpc".into(), npc("NEW_NPC"));
+    case_proj.area_file.boxes.push(solid("test-mod.box-2"));
+    git::add(&mut case_proj.git, Kind::Waypoint, "wp_new", [0.0; 3], 0.0);
+    let left = case_proj.save().expect("save preserves mixed-case files");
+    assert_eq!(left, Vec::<String>::new());
     let ov_names: Vec<String> = std::fs::read_dir(&ov_dir)
         .expect("read override")
         .flatten()
@@ -757,7 +763,7 @@ fn studio_file_names() {
     let reopened = Project::open(&case_proj.folder).expect("reopen mixed-case project");
     let npc = reopened.templates.get("mynpc").expect("mynpc reopened");
     assert_eq!(npc.gff.root.bytes("Tag"), Some(b"NEW_NPC".as_slice()));
-    assert_eq!(reopened.area_file.boxes.len(), 1);
+    assert_eq!(reopened.area_file.boxes.len(), 2);
 
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(case_root);
@@ -3398,13 +3404,14 @@ fn studio_command_bus_parity_and_batch_undo() {
         "paste must reject out-of-range boxes (finding 70)"
     );
 
-    // Finding 66: mixed-case stale template cleaned up on save so reopen never collides
+    // A file that another program made keeps its name and its content, also when
+    // Studio has a template with that name in lowercase.
     ed_win.save().expect("save");
-    let ov_dir = ed_win.project.folder.join("override");
-    std::fs::write(ov_dir.join("Big_Item.uti"), sample_utp("ITEM").write()).expect("mixed-case");
-    ed_win.save().expect("re-save cleans mixed-case file");
-    let reopened = Project::open(&ed_win.project.folder).expect("reopen after mixed-case cleanup");
-    assert!(reopened.templates.contains_key("big_item"));
+    let theirs = ed_win.project.folder.join("override").join("Big_Item.uti");
+    let bytes = sample_utp("ITEM").write();
+    std::fs::write(&theirs, &bytes).expect("mixed-case");
+    assert_eq!(ed_win.save(), Ok(Vec::new()));
+    assert_eq!(std::fs::read(&theirs).ok(), Some(bytes));
 
     let _ = std::fs::remove_dir_all(root);
 }

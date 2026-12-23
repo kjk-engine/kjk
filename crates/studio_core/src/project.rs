@@ -42,11 +42,12 @@ use level_data::merge::{merge_areas, merge_kinds};
 use level_data::{Capability, LevelPath};
 use record::shown::Shown;
 use record::{EngineApi, LEVEL_DATA_ENGINE_API, ModManifest, ModSource, validate_mod_id};
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 
 use crate::editor::Target;
 use crate::git::{self, Kind, RESREF_LEN, TAG_LEN};
 use crate::journal;
-use crate::keep::{Known, Quests, Save, subfolder};
+use crate::keep::{Known, Quests, Save, Text, check_link, subfolder};
 use crate::template::{self, Template};
 use crate::toml_merge::merged;
 
@@ -887,79 +888,17 @@ impl Project {
         }
     }
 
-    /// The text `had` of the mod's `mod.toml` with what changed in Studio and
-    /// with the capabilities that the files of `save` need.
-    fn changed_mod_toml(&self, had: &str, save: &Save) -> Result<String, String> {
-        let old = match ModManifest::from_toml(had) {
-            Ok(old) => old,
-            Err(_) if self.known.about().is_none() => return Ok(self.mod_toml()),
-            Err(error) => return Err(format!("The file has a mistake: {error}")),
-        };
-        let old_caps = ComputedCapabilities::of(&old);
-        // A capability stays while the mod has files for it that Studio does
-        // not know.
-        let mut caps = self.computed_capabilities();
-        caps.assets = old_caps.assets || save.writes_into("override");
-        for (cap, had, folders) in [
-            (&mut caps.records, old_caps.records, &["records"][..]),
-            (&mut caps.areas, old_caps.areas, &["areas"]),
-            (&mut caps.maps, old_caps.maps, &["maps"]),
-            (
-                &mut caps.lighting,
-                old_caps.lighting,
-                &["lighting", "bakes"],
-            ),
-            (&mut caps.ja_assets, old_caps.ja_assets, &["ja"]),
-        ] {
-            *cap |= had && folders.iter().any(|folder| save.has_files(folder));
+    /// What `.kjk-studio/project.toml` says of this project.
+    fn meta(&self) -> StudioMeta {
+        StudioMeta {
+            home: Some(self.home.clone()),
+            active_module: Some(self.module.clone()),
+            levels: self.level_list(),
+            others: (self.others.iter())
+                .map(|(area, other)| (other.module.clone(), area.clone()))
+                .collect(),
+            test_play: self.test_play.clone(),
         }
-        let new_levels = caps.areas || caps.lighting || caps.maps || caps.ja_assets;
-        let api = match EngineApi::parse(LEVEL_DATA_ENGINE_API) {
-            Some(needed) if new_levels && old.engine_api_version() < needed => {
-                LEVEL_DATA_ENGINE_API
-            }
-            _ => &old.engine_api,
-        };
-        let about = (self.known.about()).unwrap_or_else(|| About::of(&old));
-        let new = merged(
-            had,
-            &about.toml(&old_caps, &old.engine_api),
-            &self.about().toml(&caps, api),
-            None,
-        )?;
-        ModManifest::from_toml(&new)
-            .map_err(|error| format!("The change has a mistake: {error}"))?;
-        Ok(new)
-    }
-
-    /// Renders `.kjk-studio/project.toml`.
-    fn studio_project_toml(&self) -> String {
-        let mut out = String::new();
-        out.push_str("schema_version = 1\n");
-        out.push_str(&format!("home_module = {}\n", crate::quoted(&self.home.0)));
-        out.push_str(&format!("home_area = {}\n", crate::quoted(&self.home.1)));
-        out.push_str(&format!(
-            "active_module = {}\n",
-            crate::quoted(&self.module)
-        ));
-        for (key, value) in self.test_play.fields() {
-            out.push_str(&format!("{key} = {}\n", crate::quoted(value)));
-        }
-        for (module, area) in self.level_list() {
-            out.push_str(&format!(
-                "\n[[level]]\nmodule = {}\narea = {}\n",
-                crate::quoted(&module),
-                crate::quoted(&area)
-            ));
-        }
-        for (area, other) in &self.others {
-            out.push_str(&format!(
-                "\n[[other]]\nmodule = {}\narea = {}\n",
-                crate::quoted(&other.module),
-                crate::quoted(area)
-            ));
-        }
-        out
     }
 
     /// Chooses the mods that test play has beside the project. A project with a
@@ -967,46 +906,31 @@ impl Project {
     /// Studio never saved keeps it from the first save on.
     pub fn set_test_play(&mut self, mode: TestPlayMode) -> Result<(), String> {
         let path = self.folder.join(STUDIO_DIR).join(STUDIO_PROJECT_FILE);
-        if path.is_file() {
-            let named = |why: String| format!("{}: {why}", path.display());
-            let text = self.known.read_text(&path)?;
-            let mut doc: toml_edit::DocumentMut =
-                text.parse().map_err(|why| named(format!("{why}")))?;
-            for key in TEST_PLAY_KEYS {
-                doc.remove(key);
+        if let Some(had) = self.known.content(&path) {
+            let mut meta = StudioMeta::parse(&String::from_utf8_lossy(&had))?;
+            meta.test_play = mode.clone();
+            let mut save = Save::new(&self.folder, &self.known);
+            save.toml(&path, &meta);
+            save.write()?;
+            let left = save.finish()?;
+            if !left.is_empty() {
+                return Err(left.join(" "));
             }
-            for (key, value) in mode.fields() {
-                doc[key] = toml_edit::value(value);
-            }
-            write_atomic(&path, doc.to_string().as_bytes())?;
-            self.known.read(&path)?;
         }
         self.test_play = mode;
         Ok(())
     }
 
-    /// Renders `.kjk-studio/bake-levels.toml`.
-    fn bake_levels_toml(&self) -> Option<String> {
-        let mut all: BTreeMap<&str, &BTreeMap<String, f32>> = BTreeMap::new();
-        if !self.levels.is_empty() {
-            all.insert(&self.module, &self.levels);
-        }
-        for (module, rooms) in &self.parked_levels {
-            if !rooms.is_empty() {
-                all.insert(module, rooms);
-            }
-        }
-        if all.is_empty() {
-            return None;
-        }
-        let mut out = String::from("schema_version = 1\n");
-        for (module, rooms) in all {
-            out.push_str(&format!("\n[levels.{}]\n", crate::quoted(module)));
-            for (room, level) in rooms {
-                out.push_str(&format!("{} = {level:?}\n", crate::quoted(room)));
-            }
-        }
-        Some(out)
+    /// The room brightness targets of every level
+    /// (`.kjk-studio/bake-levels.toml`).
+    fn bake_levels(&self) -> BakeLevels {
+        let own = std::iter::once((&self.module, &self.levels));
+        BakeLevels(
+            (self.parked_levels.iter().chain(own))
+                .filter(|(_, rooms)| !rooms.is_empty())
+                .map(|(module, rooms)| (module.clone(), rooms.clone()))
+                .collect(),
+        )
     }
 
     /// Saves the project to `self.folder` as a valid mod folder. Returns why
@@ -1016,9 +940,10 @@ impl Project {
     /// 1. The problems of the project are looked for before anything is
     ///    written.
     /// 2. Every file with data is written to a sibling `.new` file and renamed
-    ///    into place.
-    /// 3. `.kjk-studio/project.toml` and `mod.toml` are written the same way.
-    /// 4. The files that the project no longer has are deleted last.
+    ///    into place, and `.kjk-studio/project.toml` is written the same way.
+    /// 3. The files that the project no longer has are deleted.
+    /// 4. `mod.toml` is written last. It declares the capabilities that the
+    ///    files on the disk need after the save.
     pub fn save(&self) -> Result<Vec<String>, String> {
         let problems = self.problems();
         if let Some(first) = problems.first() {
@@ -1073,33 +998,67 @@ impl Project {
         };
         save.toml(&kinds_path(&self.folder), &kinds);
         for (stem, cut_file) in &self.cuts {
-            save.toml(
-                &cuts_dir(&self.folder).join(format!("{stem}.toml")),
-                cut_file,
-            );
+            let path = cuts_dir(&self.folder).join(format!("{stem}.toml"));
+            save.toml(&self.known.named(&path), cut_file);
         }
-        if let Some(text) = self.bake_levels_toml() {
-            save.whole(&studio_dir.join(BAKE_LEVELS_FILE), text.into_bytes());
-        }
+        save.toml(&studio_dir.join(BAKE_LEVELS_FILE), &self.bake_levels());
+        save.toml(&studio_dir.join(STUDIO_PROJECT_FILE), &self.meta());
         save.write()?;
-
-        save.whole(
-            &studio_dir.join(STUDIO_PROJECT_FILE),
-            self.studio_project_toml().into_bytes(),
+        save.keep(&self.folder.join(MOD_MANIFEST_FILE));
+        save.remove()?;
+        plan_mod_toml(
+            &mut save,
+            Some(&self.about()),
+            &self.computed_capabilities(),
         );
-        let manifest = self.folder.join(MOD_MANIFEST_FILE);
-        let text = match std::fs::read_to_string(&manifest) {
-            Ok(had) => self.changed_mod_toml(&had, &save),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(self.mod_toml()),
-            Err(error) => return Err(format!("{}: {error}", manifest.display())),
-        };
-        match text {
-            Ok(text) => save.whole(&manifest, text.into_bytes()),
-            Err(why) => save.leave(&manifest, &why),
+        save.write()?;
+        save.finish()
+    }
+
+    /// Writes `scripts` into `override/`, each by its name and its bytes, by
+    /// the same rules as [`Self::save`]. Returns why each file that this left
+    /// alone was left alone. [`Self::script`] then has what was written.
+    pub fn save_scripts(&self, scripts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, String> {
+        let folder = self.override_dir();
+        let mut save = Save::new(&self.folder, &self.known);
+        for (name, bytes) in scripts {
+            if let Some(problem) = crate::checks::script_problem(name) {
+                return Err(problem);
+            }
+            save.bytes(&folder.join(format!("{name}.nss")), bytes);
         }
         save.write()?;
-        self.known.set_about(self.about());
+        // A project that was never saved has no mod.toml yet.
+        if self
+            .known
+            .content(&self.folder.join(MOD_MANIFEST_FILE))
+            .is_some()
+        {
+            plan_mod_toml(&mut save, None, &self.computed_capabilities());
+            save.write()?;
+        }
         save.finish()
+    }
+
+    /// What the script `name` of the project had when Studio last read or wrote
+    /// it. Studio reads it now when it did not read it before.
+    pub fn script(&self, name: &str) -> Option<Vec<u8>> {
+        let path = self.override_dir().join(format!("{name}.nss"));
+        (self.known.content(&path)).or_else(|| self.read_script(name))
+    }
+
+    /// Reads the script `name` of the project.
+    pub fn read_script(&self, name: &str) -> Option<Vec<u8>> {
+        let sources = crate::scripts::sources(&self.override_dir());
+        let (_, path) = sources.into_iter().find(|(found, _)| found == name)?;
+        self.known.read(&path).ok()
+    }
+
+    /// The version in the `mod.toml` that Studio last read or wrote.
+    pub fn saved_version(&self) -> Option<String> {
+        let had = self.known.content(&self.folder.join(MOD_MANIFEST_FILE))?;
+        let manifest = ModManifest::from_toml(std::str::from_utf8(&had).ok()?);
+        Some(manifest.ok()?.version)
     }
 
     /// The level that is being edited, in the form of the parked ones.
@@ -1140,15 +1099,14 @@ impl Project {
         let folder = &whole_path(folder)?;
         let known = Known::default();
         let manifest_path = folder.join(MOD_MANIFEST_FILE);
-        let manifest_text = std::fs::read_to_string(&manifest_path)
-            .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+        let manifest_text = known.read_text(&manifest_path)?;
         let manifest = ModManifest::from_toml(&manifest_text)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
         check_game(manifest.game.key())?;
 
         let studio_dir = folder.join(STUDIO_DIR);
         let studio_path = studio_dir.join(STUDIO_PROJECT_FILE);
-        let meta = StudioMeta::of(folder)?.unwrap_or_else(StudioMeta::default);
+        let meta = StudioMeta::read_at(&studio_path, &known)?.unwrap_or_else(StudioMeta::default);
 
         // Reject duplicate area resrefs across listed levels and others
         // (finding 26).
@@ -1209,9 +1167,7 @@ impl Project {
 
         // Quests from records/quests.rec.toml (finding 68).
         let mut own_quest_tags = BTreeSet::new();
-        let quests_path = quests_path(folder);
-        if quests_path.exists() {
-            let rec_text = known.read_text(&quests_path)?;
+        if let Some(rec_text) = known.read_if_any(&quests_path(folder))? {
             let cats = journal::read_quests_rec(&rec_text, QUESTS_REC_REL)?;
             let mut jrl = journal::empty();
             for cat in cats {
@@ -1231,24 +1187,33 @@ impl Project {
 
         // Light kinds
         let kinds_path = kinds_path(folder);
-        let kinds = if kinds_path.exists() {
-            KindsFile::parse(&known.read_text(&kinds_path)?)
-                .map_err(|err| format!("{}: {err}", kinds_path.display()))?
-                .kinds
-        } else {
-            Vec::new()
+        let kinds = match known.read_if_any(&kinds_path)? {
+            Some(text) => {
+                (KindsFile::parse(&text))
+                    .map_err(|err| format!("{}: {err}", kinds_path.display()))?
+                    .kinds
+            }
+            None => Vec::new(),
         };
 
         // Jedi Academy cuts
-        let cuts = read_cuts(&known, &cuts_dir(folder))?;
+        let cuts = read_cuts(&known, folder, &mut found.notes)?;
 
         // Bake room levels
-        let mut all_bake_levels = read_bake_levels(&known, &studio_dir.join(BAKE_LEVELS_FILE))?;
-        let levels = all_bake_levels
-            .remove(&active_module)
-            .unwrap_or_else(BTreeMap::new);
+        let bake_levels_path = studio_dir.join(BAKE_LEVELS_FILE);
+        let mut all_bake_levels = match known.read_if_any(&bake_levels_path)? {
+            Some(text) => {
+                BakeLevels::parse(&text)
+                    .map_err(|err| format!("{}: {err}", bake_levels_path.display()))?
+                    .0
+            }
+            None => BTreeMap::new(),
+        };
+        let levels = (all_bake_levels.remove(&active_module)).unwrap_or_else(BTreeMap::new);
 
-        known.opened(About::of(&manifest));
+        if let Ok(needs) = ComputedCapabilities::of_files(folder) {
+            known.set_needs(needs);
+        }
         Ok(Project {
             id: manifest.id,
             name: manifest.name,
@@ -1422,7 +1387,155 @@ fn kinds_path(folder: &Path) -> PathBuf {
 }
 
 fn cuts_dir(folder: &Path) -> PathBuf {
-    folder.join("ja").join("cuts")
+    subfolder(&subfolder(folder, "ja"), "cuts")
+}
+
+/// The files of cuts of the mod in `folder`, in the order of their names. Each
+/// has its text, and the cuts or what is wrong with them.
+pub fn cut_files(folder: &Path) -> Vec<(PathBuf, Result<CutFile, String>)> {
+    (files_in(&cuts_dir(folder)).into_iter())
+        .filter(|(_, _, ending)| ending == "toml")
+        .map(|(path, _, _)| {
+            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string());
+            let cuts = text.and_then(|text| CutFile::parse(&text));
+            (path, cuts)
+        })
+        .collect()
+}
+
+/// The file with the cuts of the Jedi Academy level `level` in the mod in
+/// `folder`, whatever its name is, or else the name for a new one.
+pub fn cut_path(folder: &Path, level: &str) -> PathBuf {
+    let stem = cut::file_stem(level);
+    let of_level = |cuts: &CutFile| cut::file_stem(&cuts.level) == stem;
+    (cut_files(folder).into_iter())
+        .find(|(_, cuts)| cuts.as_ref().is_ok_and(of_level))
+        .map_or_else(
+            || cuts_dir(folder).join(format!("{stem}.toml")),
+            |(path, _)| path,
+        )
+}
+
+/// The file with the cuts of one Jedi Academy level, for a window that shows
+/// nothing else of the mod.
+pub struct LevelCuts {
+    folder: PathBuf,
+    path: PathBuf,
+    known: Known,
+}
+
+impl LevelCuts {
+    /// The file of the level `level` in the mod in `folder`, and the cuts in it
+    /// if the mod has any.
+    pub fn open(folder: &Path, level: &str) -> Result<(LevelCuts, Option<CutFile>), String> {
+        let (path, known) = (cut_path(folder, level), Known::default());
+        let named = |why: String| format!("{}: {why}", path.display());
+        let cuts = match known.read_if_any(&path)? {
+            Some(text) => Some(CutFile::parse(&text).map_err(named)?),
+            None => None,
+        };
+        known.read_if_any(&folder.join(MOD_MANIFEST_FILE))?;
+        if let Ok(needs) = ComputedCapabilities::of_files(folder) {
+            known.set_needs(needs);
+        }
+        let folder = folder.to_path_buf();
+        Ok((
+            LevelCuts {
+                folder,
+                path,
+                known,
+            },
+            cuts,
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes `cuts` by the same rules as [`Project::save`].
+    pub fn save(&self, cuts: &CutFile) -> Result<(), String> {
+        let mut save = Save::new(&self.folder, &self.known);
+        save.toml(&self.path, cuts);
+        save.write()?;
+        if self
+            .known
+            .content(&self.folder.join(MOD_MANIFEST_FILE))
+            .is_some()
+        {
+            let needs = ComputedCapabilities {
+                ja_assets: true,
+                ..ComputedCapabilities::default()
+            };
+            plan_mod_toml(&mut save, None, &needs);
+            save.write()?;
+        }
+        let left = save.finish()?;
+        match left.is_empty() {
+            true => Ok(()),
+            false => Err(left.join(" ")),
+        }
+    }
+}
+
+/// The text `had` of a `mod.toml` with `about` and with the capabilities that
+/// `caps` makes of the old ones.
+fn changed_mod_toml(
+    had: &[u8],
+    about: Option<&About>,
+    caps: impl Fn(&ComputedCapabilities) -> ComputedCapabilities,
+) -> Result<Vec<u8>, String> {
+    let had = std::str::from_utf8(had).map_err(|_| "The file is not valid UTF-8")?;
+    let old =
+        ModManifest::from_toml(had).map_err(|error| format!("The file has a mistake: {error}"))?;
+    let old_caps = ComputedCapabilities::of(&old);
+    let caps = caps(&old_caps);
+    let new_levels = caps.areas || caps.lighting || caps.maps || caps.ja_assets;
+    let api = match EngineApi::parse(LEVEL_DATA_ENGINE_API) {
+        Some(needed) if new_levels && old.engine_api_version() < needed => LEVEL_DATA_ENGINE_API,
+        _ => &old.engine_api,
+    };
+    let old_about = About::of(&old);
+    let new = merged(
+        had,
+        &old_about.toml(&old_caps, &old.engine_api),
+        &about.unwrap_or(&old_about).toml(&caps, api),
+        None,
+    )?;
+    ModManifest::from_toml(&new).map_err(|error| format!("The change has a mistake: {error}"))?;
+    Ok(new.into_bytes())
+}
+
+/// Plans `mod.toml` with the capabilities that the files on the disk need, and
+/// with `about` when Studio can have changed it. `save` has written the other
+/// files. `computed` is what the mod needs as far as Studio knows. A save uses
+/// it for a new mod, and when a damaged file does not say what it needs.
+fn plan_mod_toml(save: &mut Save, about: Option<&About>, computed: &ComputedCapabilities) {
+    let (folder, known) = (save.folder, save.known);
+    let before = known.needs();
+    let needs = ComputedCapabilities::of_files(folder);
+    let new_assets = save.wrote_into(&subfolder(folder, "override"));
+    let caps = |old: &ComputedCapabilities| {
+        let mut caps = match &needs {
+            Ok(needs) => needs.or(old, |old, before| old && !before, &before),
+            Err(_) => computed.or(old, |old, _| old, &before),
+        };
+        caps.assets = old.assets || new_assets;
+        caps
+    };
+    let new = |had: &[u8]| changed_mod_toml(had, about, caps);
+    let written = save.file(
+        &folder.join(MOD_MANIFEST_FILE),
+        |had| new(had).is_ok_and(|new| new == had),
+        |had| match (had, about) {
+            (Some(had), _) => new(had),
+            (None, Some(about)) => Ok(about.toml(computed, LEVEL_DATA_ENGINE_API).into_bytes()),
+            (None, None) => Err("The mod has no mod.toml".into()),
+        },
+    );
+    if let (true, Ok(needs)) = (written, needs) {
+        known.set_needs(needs);
+    }
 }
 
 /// What Studio keeps in `mod.toml` besides the capabilities and the engine's
@@ -1545,6 +1658,51 @@ impl ComputedCapabilities {
             lighting: declared.lighting,
             maps: declared.maps,
             ja_assets: declared.ja_assets,
+        }
+    }
+
+    /// Those that the files of the mod in `folder` need. An error when a level
+    /// file is damaged, because only its content says what it needs.
+    fn of_files(folder: &Path) -> Result<ComputedCapabilities, String> {
+        let source = ModSource::open(folder)?;
+        let mut needs = ComputedCapabilities::default();
+        for name in ["records", "areas", "maps", "lighting", "bakes", "ja"] {
+            let found = subfolder(folder, name);
+            let Some(name) = found.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            for rel in source.list_subdir(name, "")? {
+                needs.records |= rel.to_ascii_lowercase().ends_with(".rec.toml");
+                let Some(Ok(path)) = LevelPath::of(&rel) else {
+                    continue;
+                };
+                let bytes = match path.is_read() {
+                    true => source.read_file(&rel, MAX_ENTRY_UNCOMPRESSED as u64)?,
+                    false => Vec::new(),
+                };
+                for cap in level_data::LevelFile::read(&path, &bytes)?.capabilities(&path) {
+                    needs.add_level(cap);
+                }
+            }
+        }
+        Ok(needs)
+    }
+
+    /// These capabilities, and each of `old` that `stays` with what `before`
+    /// has of it. The capability for `override/` is that of `self`.
+    fn or(
+        &self,
+        old: &ComputedCapabilities,
+        stays: impl Fn(bool, bool) -> bool,
+        before: &ComputedCapabilities,
+    ) -> ComputedCapabilities {
+        ComputedCapabilities {
+            records: self.records || stays(old.records, before.records),
+            assets: self.assets,
+            areas: self.areas || stays(old.areas, before.areas),
+            lighting: self.lighting || stays(old.lighting, before.lighting),
+            maps: self.maps || stays(old.maps, before.maps),
+            ja_assets: self.ja_assets || stays(old.ja_assets, before.ja_assets),
         }
     }
 
@@ -1714,7 +1872,7 @@ fn check_git_entries(owner: &str, git: &Gff, out: &mut Vec<Problem>) {
 /// The folder of the bake that the project in `folder` keeps of `module`:
 /// `bakes/<module>/`.
 pub fn kept_bake_path(folder: &Path, module: &str) -> PathBuf {
-    folder.join("bakes").join(module.to_ascii_lowercase())
+    subfolder(&subfolder(folder, "bakes"), &module.to_ascii_lowercase())
 }
 
 /// Copies the bake in `shown` into the project in `folder`, in place of the
@@ -1730,6 +1888,7 @@ pub fn keep_bake(shown: &Path, folder: &Path, module: &str) -> Result<(PathBuf, 
     if shown == kept {
         return Err("Active bake is already saved in this project.".into());
     }
+    check_link(folder, &kept)?;
     let new = kept_bake_path(&folder.join(STUDIO_DIR), &format!("{module}.new"));
     let result = copy_bake(shown, &new).and_then(|lightmaps| {
         remove_dir_if_exists(&kept)?;
@@ -1771,8 +1930,7 @@ fn copy_bake(from: &Path, to: &Path) -> Result<usize, String> {
 }
 
 fn has_kept_bakes(folder: &Path) -> bool {
-    let bakes = folder.join("bakes");
-    let Ok(entries) = std::fs::read_dir(bakes) else {
+    let Ok(entries) = std::fs::read_dir(subfolder(folder, "bakes")) else {
         return false;
     };
     for entry in entries.flatten() {
@@ -1795,7 +1953,8 @@ fn has_kept_bakes(folder: &Path) -> bool {
 }
 
 /// Writes `bytes` to `path` via a sibling `.new` temporary file and atomic
-/// rename, creating parent directories if needed.
+/// rename, creating parent directories if needed. A link is refused, because
+/// the rename would put a file in its place.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
@@ -1805,6 +1964,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_or_else(std::ffi::OsString::new, |name| name.to_os_string());
     temp_name.push(".new");
     let temp = path.with_file_name(temp_name);
+    for link in [path, &temp] {
+        if link.is_symlink() {
+            return Err(format!("{} is a link", link.display()));
+        }
+    }
     std::fs::write(&temp, bytes).map_err(|err| format!("{}: {err}", temp.display()))?;
     std::fs::rename(&temp, path).map_err(|err| {
         let _ = std::fs::remove_file(&temp);
@@ -1835,12 +1999,14 @@ impl StudioMeta {
     /// for a mod that Studio has not saved yet.
     pub(crate) fn of(folder: &Path) -> Result<Option<StudioMeta>, String> {
         let path = folder.join(STUDIO_DIR).join(STUDIO_PROJECT_FILE);
-        let named = |err: String| format!("{}: {err}", path.display());
-        match std::fs::read_to_string(&path) {
-            Ok(text) => parse_studio_project(&text).map(Some).map_err(named),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(named(err.to_string())),
-        }
+        StudioMeta::read_at(&path, &Known::default())
+    }
+
+    fn read_at(path: &Path, known: &Known) -> Result<Option<StudioMeta>, String> {
+        (known.read_if_any(path)?)
+            .map(|text| StudioMeta::parse(&text))
+            .transpose()
+            .map_err(|why| format!("{}: {why}", path.display()))
     }
 
     /// The module of the level that Studio shows first.
@@ -1849,84 +2015,135 @@ impl StudioMeta {
     }
 }
 
-fn parse_studio_project(text: &str) -> Result<StudioMeta, String> {
-    let doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("{err}"))?;
-    let home_module = doc
-        .get("home_module")
-        .and_then(toml_edit::Item::as_str)
-        .ok_or("missing `home_module`")?
-        .to_ascii_lowercase();
-    let home_area = doc
-        .get("home_area")
-        .and_then(toml_edit::Item::as_str)
-        .ok_or("missing `home_area`")?
-        .to_ascii_lowercase();
-    let active_module = doc
-        .get("active_module")
-        .and_then(toml_edit::Item::as_str)
-        .map(str::to_ascii_lowercase);
-    let test_play = match doc.get("test_play").and_then(toml_edit::Item::as_str) {
-        None => TestPlayMode::ActiveProfile,
-        Some("clean") => TestPlayMode::CleanInstall,
-        Some("base_profile") => {
-            let profile = doc
-                .get("base_profile")
-                .and_then(toml_edit::Item::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or("`test_play = \"base_profile\"` requires non-empty `base_profile`")?;
-            TestPlayMode::BaseProfile(profile.to_string())
+/// The rows `[[kind]]` of `.kjk-studio/project.toml`, each a module and an area.
+fn module_rows(doc: &toml_edit::DocumentMut, kind: &str) -> Result<Vec<(String, String)>, String> {
+    let rows = doc.get(kind).and_then(toml_edit::Item::as_array_of_tables);
+    (rows.into_iter().flatten())
+        .map(|row| {
+            let field = |key: &str| {
+                let value = row.get(key).and_then(toml_edit::Item::as_str);
+                let value = value.ok_or_else(|| format!("[[{kind}]] missing `{key}`"))?;
+                Ok::<_, String>(value.to_ascii_lowercase())
+            };
+            Ok((field("module")?, field("area")?))
+        })
+        .collect()
+}
+
+impl StudioMeta {
+    fn parse(text: &str) -> Result<StudioMeta, String> {
+        let doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("{err}"))?;
+        let word = |key: &str| doc.get(key).and_then(toml_edit::Item::as_str);
+        let lower = |key: &str| word(key).map(str::to_ascii_lowercase);
+        let home = (
+            lower("home_module").ok_or("missing `home_module`")?,
+            lower("home_area").ok_or("missing `home_area`")?,
+        );
+        let test_play = match word("test_play") {
+            None => TestPlayMode::ActiveProfile,
+            Some("clean") => TestPlayMode::CleanInstall,
+            Some("base_profile") => {
+                let profile = word("base_profile")
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or("`test_play = \"base_profile\"` requires non-empty `base_profile`")?;
+                TestPlayMode::BaseProfile(profile.to_string())
+            }
+            Some("with_install_overrides") => TestPlayMode::WithInstallOverrides,
+            Some(other) => return Err(format!("unknown `test_play` mode {other:?}")),
+        };
+        let mut levels = module_rows(&doc, "level")?;
+        if levels.is_empty() {
+            levels.push(home.clone());
         }
-        Some("with_install_overrides") => TestPlayMode::WithInstallOverrides,
-        Some(other) => return Err(format!("unknown `test_play` mode {other:?}")),
-    };
-    let mut levels = Vec::new();
-    if let Some(arr) = doc
-        .get("level")
-        .and_then(toml_edit::Item::as_array_of_tables)
-    {
-        for tbl in arr.iter() {
-            let module = tbl
-                .get("module")
-                .and_then(toml_edit::Item::as_str)
-                .ok_or("[[level]] missing `module`")?
-                .to_ascii_lowercase();
-            let area = tbl
-                .get("area")
-                .and_then(toml_edit::Item::as_str)
-                .ok_or("[[level]] missing `area`")?
-                .to_ascii_lowercase();
-            levels.push((module, area));
+        Ok(StudioMeta {
+            home: Some(home),
+            active_module: lower("active_module"),
+            levels,
+            others: module_rows(&doc, "other")?,
+            test_play,
+        })
+    }
+}
+
+impl Text for StudioMeta {
+    fn read(&self, text: &str) -> Result<StudioMeta, String> {
+        StudioMeta::parse(text)
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::from("schema_version = 1\n");
+        let home = self.home.as_ref();
+        let fields = [
+            ("home_module", home.map(|(module, _)| module.as_str())),
+            ("home_area", home.map(|(_, area)| area.as_str())),
+            ("active_module", self.active_module.as_deref()),
+        ];
+        let known = fields
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)));
+        for (key, value) in known.chain(self.test_play.fields()) {
+            out.push_str(&format!("{key} = {}\n", crate::quoted(value)));
         }
-    }
-    if levels.is_empty() {
-        levels.push((home_module.clone(), home_area.clone()));
-    }
-    let mut others = Vec::new();
-    if let Some(arr) = doc
-        .get("other")
-        .and_then(toml_edit::Item::as_array_of_tables)
-    {
-        for tbl in arr.iter() {
-            let module = tbl
-                .get("module")
-                .and_then(toml_edit::Item::as_str)
-                .ok_or("[[other]] missing `module`")?
-                .to_ascii_lowercase();
-            let area = tbl
-                .get("area")
-                .and_then(toml_edit::Item::as_str)
-                .ok_or("[[other]] missing `area`")?
-                .to_ascii_lowercase();
-            others.push((module, area));
+        for (kind, rows) in [("level", &self.levels), ("other", &self.others)] {
+            for (module, area) in rows {
+                out.push_str(&format!(
+                    "\n[[{kind}]]\nmodule = {}\narea = {}\n",
+                    crate::quoted(module),
+                    crate::quoted(area)
+                ));
+            }
         }
+        out
     }
-    Ok(StudioMeta {
-        home: Some((home_module, home_area)),
-        active_module,
-        levels,
-        others,
-        test_play,
-    })
+}
+
+/// The room brightness targets of the levels, by module and room
+/// (`.kjk-studio/bake-levels.toml`).
+struct BakeLevels(BTreeMap<String, BTreeMap<String, f32>>);
+
+impl BakeLevels {
+    fn parse(text: &str) -> Result<BakeLevels, String> {
+        let doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("{err}"))?;
+        let mut out = BTreeMap::new();
+        let levels = doc.get("levels").and_then(toml_edit::Item::as_table);
+        for (module, item) in levels.into_iter().flat_map(|levels| levels.iter()) {
+            let rows =
+                (item.as_table()).ok_or_else(|| format!("levels.{module} must be a table"))?;
+            let mut rooms = BTreeMap::new();
+            for (room, value) in rows.iter() {
+                let number = value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|v| v as f64))
+                    .map(|v| v as f32)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("levels.{module}.{room} must be a finite number"))?;
+                rooms.insert(room.to_ascii_lowercase(), number);
+            }
+            out.insert(module.to_ascii_lowercase(), rooms);
+        }
+        Ok(BakeLevels(out))
+    }
+}
+
+impl Text for BakeLevels {
+    fn read(&self, text: &str) -> Result<BakeLevels, String> {
+        BakeLevels::parse(text)
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::from("schema_version = 1\n");
+        for (module, rooms) in &self.0 {
+            out.push_str(&format!("\n[levels.{}]\n", crate::quoted(module)));
+            for (room, level) in rooms {
+                out.push_str(&format!("{} = {level:?}\n", crate::quoted(room)));
+            }
+        }
+        out
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 fn find_file_unique_ci(dir: &Path, stem: &str, ext: &str) -> Result<Option<PathBuf>, String> {
@@ -2104,54 +2321,29 @@ fn read_conversations(known: &Known, override_dir: &Path) -> Result<BTreeMap<Str
     Ok(out)
 }
 
-fn read_cuts(known: &Known, cuts_dir: &Path) -> Result<BTreeMap<String, CutFile>, String> {
-    let mut out = BTreeMap::new();
-    for (path, _, ext) in files_in(cuts_dir) {
-        if ext != "toml" {
+/// Reads the cuts of the mod in `folder`, by the name that Studio gives a file
+/// for their level. A file with another name keeps it.
+fn read_cuts(
+    known: &Known,
+    folder: &Path,
+    notes: &mut Vec<String>,
+) -> Result<BTreeMap<String, CutFile>, String> {
+    let mut out: BTreeMap<String, CutFile> = BTreeMap::new();
+    for (path, cuts) in cut_files(folder) {
+        let cuts = cuts.map_err(|err| format!("{}: {err}", path.display()))?;
+        let stem = cut::file_stem(&cuts.level);
+        if out.contains_key(&stem) {
+            let why = format!("Another file of the mod has the cuts of {} too", cuts.level);
+            notes.push(format!("Studio does not show {}. {why}.", path.display()));
+            known.skip(&path, &why);
             continue;
         }
-        let cut_file = CutFile::parse(&known.read_text(&path)?)
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        out.insert(cut::file_stem(&cut_file.level), cut_file);
-    }
-    Ok(out)
-}
-
-fn read_bake_levels(
-    known: &Known,
-    path: &Path,
-) -> Result<BTreeMap<String, BTreeMap<String, f32>>, String> {
-    if !path.exists() {
-        return Ok(BTreeMap::new());
-    }
-    let text = known.read_text(path)?;
-    let doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|err| format!("{}: {err}", path.display()))?;
-    let mut out = BTreeMap::new();
-    let Some(levels) = doc.get("levels").and_then(toml_edit::Item::as_table) else {
-        return Ok(out);
-    };
-    for (module, item) in levels.iter() {
-        let rooms_tbl = item
-            .as_table()
-            .ok_or_else(|| format!("{}: levels.{module} must be a table", path.display()))?;
-        let mut rooms = BTreeMap::new();
-        for (room, val) in rooms_tbl.iter() {
-            let number = val
-                .as_float()
-                .or_else(|| val.as_integer().map(|v| v as f64))
-                .map(|v| v as f32)
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| {
-                    format!(
-                        "{}: levels.{module}.{room} must be a finite number",
-                        path.display()
-                    )
-                })?;
-            rooms.insert(room.to_ascii_lowercase(), number);
+        known.read(&path)?;
+        let usual = cuts_dir(folder).join(format!("{stem}.toml"));
+        if path != usual {
+            known.name(&usual, &path);
         }
-        out.insert(module.to_ascii_lowercase(), rooms);
+        out.insert(stem, cuts);
     }
     Ok(out)
 }

@@ -197,6 +197,10 @@ pub(super) fn compile_scripts(state: &mut EditorState) {
         .folder
         .join(".kjk-studio")
         .join("debug");
+    if let Err(why) = studio_core::keep::check_link(&state.editor.project.folder, &debug_folder) {
+        state.say(format!("Studio did not compile the scripts. {why}."));
+        return;
+    }
     let resolver = state.setup.resolver.clone();
     let install = |name: &str| resolver.read(name, ResType::NSS);
     let compiled =
@@ -227,18 +231,18 @@ pub(super) fn copy_cuts(state: &mut EditorState) -> Result<(), String> {
         })
         .collect();
     for level in levels {
-        let stem = level_data::cut::file_stem(&level);
-        let own = folder.join("ja").join("cuts").join(format!("{stem}.toml"));
+        let own = studio_core::project::cut_path(&folder, &level);
         if own.exists() {
             continue;
         }
+        studio_core::keep::check_link(&folder, &own)?;
         let Some(from) = (state.setup.rooms.iter())
             .filter(|room| room.ja.as_ref().is_some_and(|ja| ja.level == level))
             .find_map(|room| room.ja_from.clone())
         else {
             continue;
         };
-        let source = from.join("ja").join("cuts").join(format!("{stem}.toml"));
+        let source = studio_core::project::cut_path(&from, &level);
         if !source.is_file() {
             continue;
         }

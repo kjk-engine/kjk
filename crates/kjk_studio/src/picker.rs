@@ -173,20 +173,9 @@ fn ja_cut_projects(folder: &Path) -> Vec<Found> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let project_dir = entry.path();
-        let cuts_dir = project_dir.join("ja").join("cuts");
-        if !cuts_dir.is_dir() {
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        for cut_entry in std::fs::read_dir(&cuts_dir).into_iter().flatten().flatten() {
-            let cut_path = cut_entry.path();
-            if cut_path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&cut_path) else {
-                continue;
-            };
-            let Ok(cut) = level_data::cut::CutFile::parse(&text) else {
+        for (cut_path, cut) in studio_core::project::cut_files(&project_dir) {
+            let Ok(cut) = cut else {
                 continue;
             };
             let changed = std::fs::metadata(&cut_path).and_then(|m| m.modified()).ok();

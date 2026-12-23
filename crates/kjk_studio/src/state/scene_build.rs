@@ -922,10 +922,7 @@ pub(crate) fn redraw(
             Ok(bake) => {
                 // What the bake was made from, for telling a stale one.
                 if let Some(from) = state.bake_from.take() {
-                    let _ = crate::write_atomic(
-                        &made_from_path(&state.editor.project.folder, &state.editor.project.module),
-                        from.as_bytes(),
-                    );
+                    note_made_from(&state, &from);
                 }
                 forget_bake(&state);
                 state.setup.bakes.retain(|had| *had != bake);
@@ -1641,6 +1638,15 @@ pub(super) fn forget_bake(state: &EditorState) {
     }
 }
 
+/// Notes what the bake of the edited level was made from.
+fn note_made_from(state: &EditorState, from: &str) {
+    let project = &state.editor.project;
+    let note = made_from_path(&project.folder, &project.module);
+    if studio_core::keep::check_link(&project.folder, &note).is_ok() {
+        let _ = crate::write_atomic(&note, from.as_bytes());
+    }
+}
+
 /// Copies the bake that is shown into `<project>/bakes/<module>/`, in place
 /// of the bake kept there before (`studio_core::project::keep_bake`).
 pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
@@ -1648,10 +1654,7 @@ pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
         .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
     let (kept, count) = studio_core::project::keep_bake(&shown, &project.folder, &project.module)?;
-    let _ = crate::write_atomic(
-        &made_from_path(&project.folder, &project.module),
-        light_digest(state).as_bytes(),
-    );
+    note_made_from(state, &light_digest(state));
     forget_bake(state);
     state.setup.bakes.retain(|had| *had != kept);
     state.setup.bakes.insert(0, kept.clone());
@@ -1878,17 +1881,6 @@ pub(super) fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
     }
     state.apply_many(edits);
     Ok(())
-}
-
-/// The text of the project's script `name` as its `override/` folder holds it.
-pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    script_on_disk(&state.editor.project.override_dir(), name)
-}
-
-/// The text of the script `name` in `folder`.
-pub(crate) fn script_on_disk(folder: &std::path::Path, name: &str) -> Option<String> {
-    let bytes = std::fs::read(studio_core::scripts::file(folder, name, "nss")?).ok()?;
-    Some(bytes.into_iter().map(char::from).collect())
 }
 
 /// Where a new thing goes: the level under the screen's centre, else a
