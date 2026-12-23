@@ -1726,6 +1726,10 @@ static MAKING_TOOLS: [Tool; 9] = [
                 "module",
                 "The module for the conversation or the script, such as tar_m02aa. Without another option, the pictures show the area of this module.",
             ),
+            flag(
+                "menus",
+                "Show the main menu, the screen while the player plays, and the equipment, inventory, character, journal and options screens. It takes no other option of what to try.",
+            ),
             IN_PROFILE,
             flag(
                 "window",

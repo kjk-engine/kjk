@@ -209,6 +209,10 @@ pub enum ModCommand {
         /// Without another option, the pictures show the area of this module.
         #[arg(long)]
         module: Option<String>,
+        /// Show the main menu, the screen while the player plays, and the
+        /// equipment, inventory, character, journal and options screens.
+        #[arg(long, conflicts_with_all = ["give", "power", "talk", "script", "module"])]
+        menus: bool,
         /// Use the other mods of the active profile too. A mod that needs
         /// other mods needs this.
         #[arg(long)]
@@ -469,6 +473,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             script,
             on,
             module,
+            menus,
             in_profile,
             window,
             out,
@@ -486,6 +491,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                     script,
                     on,
                     module,
+                    menus,
                 },
                 in_profile,
                 window: match window {

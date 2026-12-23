@@ -1107,6 +1107,19 @@ fn unclaimed(mut intents: ResMut<UiIntents>) {
     }
 }
 
+/// The list of the abilities page.
+const ABILITIES: &str = "LB_ABILITY";
+
+/// The place of the Force power of row `row` of `spells.2da` in the list of
+/// the abilities page. `None` when that list is not open or lacks the power.
+fn place_of_power(ui: &mut Ui, row: &str) -> Option<usize> {
+    let power = crate::character::power(ui.assets.as_mut()?, row.parse().ok()?);
+    let list = ui.stack.state_of(ABILITIES, &ui.vm)?.list?;
+    // The list is in the order of the rows. A power of a mod therefore comes
+    // after one of the game with the same name and icon.
+    (list.rows.iter()).rposition(|shown| shown.text == power.name && shown.icon == power.icon)
+}
+
 /// The console's `ui` verbs: `open <screen>`, `show <layout>`, `press
 /// <TAG>`, `double <LIST> <row>` (a double click on the row, from 0), `nav up|down|left|right|activate|primary|second`, `raw <KEY>`, `type <text>`, `back`, `close`,
 /// `security [spike]` (`lock_view`), `use TAG open|close|talk|use`,
@@ -1127,7 +1140,8 @@ fn unclaimed(mut intents: ResMut<UiIntents>) {
 /// takes `powerwheel hold`, `powerwheel point X Y`, `powerwheel step N` and
 /// `powerwheel up` (`wheel_view`). Photo mode takes `photo on`, `photo off`,
 /// `photo speed …`, `photo hide`, `photo step` and `photo fly …`
-/// (`photo_mode`).
+/// (`photo_mode`). `power ROW` chooses the Force power of that `spells.2da`
+/// row in the abilities page's list.
 #[allow(clippy::type_complexity)]
 fn requests(
     mut ui: ResMut<Ui>,
@@ -1224,6 +1238,12 @@ fn requests(
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
+            },
+            ["power", row] => match place_of_power(ui, row) {
+                Some(place) => ui.stack.click_row(ABILITIES, place),
+                None => {
+                    warn!(target: "console", "ui power: the list of Force powers is not open, or it has no power of the row {row}");
+                }
             },
             ["close"] => ui.stack.pop(),
             ["key" | "wheel" | "look" | "stick", ..] => {

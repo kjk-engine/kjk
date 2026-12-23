@@ -54,7 +54,7 @@ const MOST_REPLIES: usize = 4;
 const MOST_THINGS: usize = 4;
 
 /// What to try. Without a wish, kjk tries the first thing that the mod adds.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrialWish {
     /// Items for the player, as TEMPLATE or TEMPLATE=COUNT. The player wears
@@ -76,6 +76,8 @@ pub struct TrialWish {
     pub on: Option<String>,
     /// The module in which the trial takes place.
     pub module: Option<String>,
+    /// Whether to show the main menu and the other screens.
+    pub menus: bool,
 }
 
 /// What the child process does, as its parent writes it.
@@ -233,6 +235,17 @@ impl Trial<'_> {
     /// of an area, or a file for the menus. Any other mod is tried in a fight.
     fn subject(&mut self) -> Result<Subject, String> {
         let wish = self.wish;
+        if wish.menus {
+            if *wish
+                != (TrialWish {
+                    menus: true,
+                    ..TrialWish::default()
+                })
+            {
+                return Err("The menus are tried alone. Leave out the item, the power, the script, the module and the character to talk to.".into());
+            }
+            return Ok(Subject::Menus);
+        }
         if let Some(script) = &wish.script {
             if wish.talk.is_some() || wish.power.is_some() || !wish.give.is_empty() {
                 return Err("A script is tried alone. Leave out the item, the power and the character to talk to.".into());
@@ -259,6 +272,7 @@ impl Trial<'_> {
         let mut powers = self.new_powers().into_iter();
         let mut talkers = self.talkers().into_iter();
         let modules = self.modules();
+        let menus = self.changes_menus();
         let first = if let Some(item) = items.next() {
             Subject::Item(item.template)
         } else if let Some(power) = powers.next() {
@@ -267,7 +281,7 @@ impl Trial<'_> {
             Subject::Talk { tag, module }
         } else if let Some(module) = modules.first() {
             Subject::Area(module.clone())
-        } else if self.changes_menus() {
+        } else if menus {
             Subject::Menus
         } else {
             Subject::Fight
@@ -278,6 +292,7 @@ impl Trial<'_> {
             .chain(talkers.map(|(tag, _)| format!("--talk {tag}")))
             .chain(modules.iter().map(|module| format!("--module {module}")))
             .filter(|_| !matches!(first, Subject::Area(_)))
+            .chain((menus && !matches!(first, Subject::Menus)).then(|| "--menus".into()))
             .collect::<Vec<_>>();
         if !others.is_empty() {
             self.plan.notes.push(format!(
@@ -562,7 +577,11 @@ impl Trial<'_> {
         }
         script
             .run("ui open abilities; wait 10f; ui press BTN_POWERS; wait 10f")
-            .shot("powers", "The list of the character's Force powers");
+            .run(format!("ui power {row}; wait 10f"))
+            .shot(
+                "powers",
+                "The Force power in the list, with its icon, its name and its description",
+            );
         self.game_run(args, script);
         Ok(())
     }

@@ -42,7 +42,7 @@ const PITCH: f32 = -10.0;
 const FILLS: f32 = 0.88;
 
 /// The grey behind the things.
-const BACKGROUND: [f32; 3] = [0.29, 0.30, 0.32];
+pub const BACKGROUND: [f32; 3] = [0.29, 0.30, 0.32];
 
 /// The empty height between two things in the scene, in metres, so that no
 /// camera sees two of them.

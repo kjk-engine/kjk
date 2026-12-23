@@ -6,13 +6,14 @@ use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
+use image::{DynamicImage, RgbImage};
 use mod_manager::fsio::write_atomic;
 use mod_manager::making::{Image, PICTURE_BYTES};
 use mod_manager::projects::Project;
 use mod_manager::{Error, Result, Service, trials};
 
 use crate::mod_making::Found;
-use crate::mod_scene::Picture;
+use crate::mod_scene::{self, Picture};
 
 /// The most pictures in one answer.
 pub const MOST: usize = 16;
@@ -27,11 +28,30 @@ const COVER: u32 = 480;
 
 const QUALITY: u8 = 82;
 
+/// `picture` without its see-through parts. The grey of the previews shows
+/// through them. A JPEG has no see-through parts, and without this they would
+/// have the colours that the file has there, which nobody sees in the game.
+fn over_grey(picture: DynamicImage) -> DynamicImage {
+    if !picture.color().has_alpha() {
+        return picture;
+    }
+    let seen = picture.to_rgba8();
+    let mut laid = RgbImage::new(seen.width(), seen.height());
+    for (under, over) in laid.pixels_mut().zip(seen.pixels()) {
+        let part = f32::from(over[3]) / 255.0;
+        under.0 = std::array::from_fn(|at| {
+            let grey = mod_scene::BACKGROUND[at] * 255.0;
+            (grey + (f32::from(over[at]) - grey) * part).round() as u8
+        });
+    }
+    laid.into()
+}
+
 /// The picture in the file `path` as a JPEG, at most `side` pixels wide and
 /// high.
 fn jpeg(path: &Path, side: u32) -> Result<Vec<u8>> {
     let failed = |why: image::ImageError| Error::io(path.display(), std::io::Error::other(why));
-    let mut picture = image::open(path).map_err(failed)?;
+    let mut picture = over_grey(image::open(path).map_err(failed)?);
     if picture.width().max(picture.height()) > side {
         picture = picture.resize(side, side, FilterType::Triangle);
     }

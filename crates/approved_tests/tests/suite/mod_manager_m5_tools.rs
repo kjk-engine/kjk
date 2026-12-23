@@ -10,7 +10,7 @@ use image::GenericImageView as _;
 use kjk::mod_making::{Found, NewWish, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
-use kjk::mod_scene::{Picture, Shown};
+use kjk::mod_scene::{BACKGROUND, Picture, Shown};
 use kjk::mod_templates::{ModTemplate, WeaponKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
@@ -466,6 +466,26 @@ fn the_pictures_of_an_answer_are_small() {
         assert_eq!(made.len(), count);
         assert!(made.iter().all(|image| size(image) == want), "{want:?}");
         assert!(made.iter().map(|one| one.bytes.len()).sum::<usize>() <= PICTURE_BYTES);
+    }
+    // A see-through part has the grey of the previews behind it, and not the
+    // colour that the file has there.
+    let colour = |alpha: u8| {
+        let made = mod_pictures::for_answer(&pictures("see.png", &png(40, 40, alpha), 1));
+        let image = made.expect("a picture").remove(0);
+        let read = image::load_from_memory(&image.bytes).expect("a picture");
+        read.to_rgb8().get_pixel(20, 20).0
+    };
+    let grey = BACKGROUND.map(|part| (part * 255.0).round() as u8);
+    let solid = colour(255);
+    let half = std::array::from_fn(|at| solid[at] / 2 + grey[at] / 2);
+    for (alpha, want) in [(0, grey), (128, half)] {
+        let got = colour(alpha);
+        let near = |at: usize| got[at].abs_diff(want[at]) <= 6;
+        assert!((0..3).all(near), "{alpha}: {got:?}, not {want:?}");
+        assert!(
+            (0..3).any(|at| solid[at].abs_diff(want[at]) > 20),
+            "{solid:?}"
+        );
     }
     let many = pictures("many.png", &png(10, 10, 255), mod_pictures::MOST + 5);
     let many = mod_pictures::for_answer(&many).expect("small pictures");

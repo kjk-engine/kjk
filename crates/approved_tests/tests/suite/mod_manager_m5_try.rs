@@ -158,7 +158,7 @@ fn a_trial_shows_what_the_mod_adds() {
         Vec<Vec<&'a str>>,
     );
     let arena = ("--stage", "arena:001ebo");
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         (
             &whole,
             nothing.clone(),
@@ -203,6 +203,18 @@ fn a_trial_shows_what_the_mod_adds() {
         (
             &menus,
             nothing.clone(),
+            "main menu",
+            &[("--game", "tsl")],
+            vec![vec!["main-menu"], menu_screens.to_vec()],
+            vec![vec!["main-menu"], menu_screens.to_vec()],
+        ),
+        // A mod with an item shows the menus only on request.
+        (
+            &whole,
+            TrialWish {
+                menus: true,
+                ..TrialWish::default()
+            },
             "main menu",
             &[("--game", "tsl")],
             vec![vec!["main-menu"], menu_screens.to_vec()],
@@ -285,6 +297,10 @@ fn a_trial_shows_what_the_mod_adds() {
     // what the pictures cannot show.
     let more = notes(&whole, &nothing);
     assert!(more.contains("--give my_robe, --power my_power."), "{more}");
+    let mut colours = whole.clone();
+    colours.insert("ui/tokens.json".into(), b"{}".to_vec());
+    let more = notes(&colours, &nothing);
+    assert!(more.contains("--power my_power, --menus."), "{more}");
     assert_eq!(notes(&whole, &give(&["my_saber"])), "");
     for (files, words) in [
         (&music, "has no music"),
@@ -297,6 +313,15 @@ fn a_trial_shows_what_the_mod_adds() {
     }
     let note = notes(&whole, &power("my_power"));
     assert!(note.contains("only with Jedi Academy"), "{note}");
+
+    // The last picture shows the power's own row in the list, with its icon,
+    // its name and its description.
+    let cast = planned(&action, &whole, false, &power("my_power")).expect("a plan");
+    let commands = option(&cast.runs[0].args, "--cmds").expect("commands");
+    let (_, list) = commands
+        .split_once("ui press BTN_POWERS;")
+        .expect("the list");
+    assert!(list.contains("ui power 1; "), "{commands}");
 
     // The line about a picture has no sentence of the mod. The name is among
     // the things that the mod says.
@@ -377,6 +402,13 @@ fn a_trial_says_what_it_does_not_find() {
                 wish.power = Some("cure".into());
             }),
             "A script is tried alone",
+        ),
+        (
+            wish(&|wish| {
+                wish.menus = true;
+                wish.give = vec!["my_saber".into()];
+            }),
+            "The menus are tried alone",
         ),
         (
             wish(&|wish| {
