@@ -272,7 +272,7 @@ textures/<short>_grip.png
 textures/<short>_metal.png
 ```
 
-**Change the hilt.** The file in `models/` describes the hilt with simple shapes and lists the blades. All numbers are in metres. X points to the right, Y points forward and Z points up, along the hilt. The hand holds the hilt at `[0.0, 0.0, 0.0]`, and the main blade points up.
+**Change the hilt.** The file in `models/` describes the hilt with simple shapes and lists the blades. All numbers are in metres. X points to the right, Y points forward and Z points up, along the hilt. The hand holds the hilt at `[0.0, 0.0, 0.0]`, and the main blade points up. The main blade of a curved hilt can lean by up to 45 degrees, for example with `direction = [0.0, 0.3, 0.95]`. The game draws it from its `start` along its `direction`.
 
 - Every blade has a `[[blades]]` table. `start` is the place where the blade leaves the hilt, `direction` is where it points, and `length` is its length. Leave `length` of the main blade at 1.0. The game decides how long the main blade is, and it treats a lightsaber with a `length` below 0.94 as a short lightsaber.
 - For the crossguard, remove the `#` signs in front of the blades `left` and `right` and in front of the shape `crossguard`. The side blades point along the Y axis. Start each side blade a little inside the end of the crossguard's tube, so that no gap shows.

@@ -65,8 +65,16 @@ fn the_game_finds_every_blade_of_a_hilt() {
     let left: Blade = ([0.0, 0.055, 0.1], [0.0, 1.0, 0.0], 0.18);
     let right: Blade = ([0.0, -0.055, 0.1], [0.0, -1.0, 0.0], 0.18);
     let lower: Blade = ([0.0, 0.0, -0.11], [0.0, 0.0, -1.0], 1.0);
-    let hilts: [Hilt; 3] = [
+    // A blade that leans 19 degrees back, as on a curved hilt.
+    let tilted: Blade = ([0.0, -0.018, 0.13], [0.0, -0.325_57, 0.945_52], 1.0);
+    let tilted_down: Blade = ([0.01, 0.0, -0.12], [0.5, 0.0, -0.866_03], 0.9);
+    let hilts: [Hilt; 5] = [
         ("a lightsaber", &[(main, None)]),
+        ("a curved one", &[(tilted, None)]),
+        (
+            "a double-bladed one with tilted blades",
+            &[(tilted, None), (tilted_down, None)],
+        ),
         (
             "a crossguard",
             &[(main, None), (left, Some(0)), (right, Some(0))],
@@ -75,11 +83,12 @@ fn the_game_finds_every_blade_of_a_hilt() {
     ];
     for game in [GameTarget::Kotor1, GameTarget::Kotor2] {
         for (what, want) in hilts {
-            let extra = want.iter().skip(1).enumerate();
-            let extra = extra.map(|(n, ((start, dir, length), _))| {
+            let blades = want.iter().enumerate();
+            let blades = blades.map(|(n, ((start, dir, length), _))| {
                 blade(&format!("blade_{n}"), *start, *dir, *length)
             });
-            let sidecar = HILT.to_string() + &extra.collect::<String>();
+            let grip = HILT.split_once("[[blades]]").expect("a blade").0;
+            let sidecar = grip.to_string() + &blades.collect::<String>();
             let packed = model_of("w_lghtsbr_143", ModelFiles::Shapes(&sidecar), game)
                 .expect("converts the hilt")
                 .expect("a whole model");

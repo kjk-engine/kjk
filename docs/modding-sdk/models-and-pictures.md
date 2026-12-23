@@ -83,11 +83,38 @@ texture = "w_lsabrered01"
 ```
 
 - `start` is the place where the blade leaves the hilt. When it is inside the hilt, the game moves the start of the blade to the hilt's opening.
-- `direction` is where the blade points. It points up, `[0.0, 0.0, 1.0]`, when you leave it out.
+- `direction` is where the blade points. It points up, `[0.0, 0.0, 1.0]`, when you leave it out. Only the direction of the arrow counts, so its length can be any number except 0.
 - `length` is between 0.05 and 10 metres. The game does not use every length as it is. The section "How long a blade is" below explains this.
-- `texture` is the name of a blade picture of the game. kjk takes the blade's colour from it. Every blade of one hilt has the same texture, because the game draws them in one colour. The games have `w_lsabreblue01`, `w_lsabrered01`, `w_lsabregren01`, `w_lsabreyelo01`, `w_lsabrepurp01`, `w_lsabregold01` and `w_lsabreturq01`. KOTOR II also has `w_lsabredgrn01` and `w_lsabresilv01`.
+- `texture` is the name of a blade picture of the game. kjk takes the blade's colour from it. Every blade of one hilt has the same texture, because the game draws them in one colour. The section "The colours of blades" below lists the pictures.
 
-A hilt stands upright in its own file. The hand holds it at the origin, and the main blade points up. A blade that points more than 45 degrees away from the hilt is a side blade, such as the two of a crossguard. A model has at most 16 blades. A hilt without any blade is an error.
+A hilt stands upright in its own file. The hand holds it at the origin. A model has at most 16 blades. A hilt without any blade is an error.
+
+### Main blades and side blades
+
+A blade that points at most 45 degrees away from the Z axis is a main blade. Every other blade is a side blade, such as the two short ones of a crossguard.
+
+- A hilt has at least one main blade. Without a main blade, the game does not light the hilt.
+- A hilt has at most one main blade above the hand and one below it. A double-bladed lightsaber has both.
+- A main blade above the hand points up, and one below the hand points down.
+- A main blade can lean, for example with `direction = [0.0, 0.3, 0.95]` at the end of a curved hilt. The game draws it from its `start` along its `direction`. The hand turns the hilt so that the blade still points where the character strikes.
+
+`kjk mod check` says which blade breaks one of these rules, and what to write instead.
+
+### The colours of blades
+
+| Colour | Picture | Games |
+| --- | --- | --- |
+| Blue | `w_lsabreblue01` | KOTOR and KOTOR II |
+| Red | `w_lsabrered01` | KOTOR and KOTOR II |
+| Green | `w_lsabregren01` | KOTOR and KOTOR II |
+| Yellow | `w_lsabreyelo01` | KOTOR and KOTOR II |
+| Purple | `w_lsabrepurp01` | KOTOR and KOTOR II |
+| Orange | `w_lsabregold01` | KOTOR and KOTOR II |
+| Cyan | `w_lsabreturq01` | KOTOR and KOTOR II |
+| Dark green | `w_lsabredgrn01` | KOTOR II only |
+| Silver | `w_lsabresilv01` | KOTOR II only |
+
+The orange blade of KOTOR II is `w_lsabregold01`, although its name says gold. No picture has the word orange in its name.
 
 These hilts are made for kjk. The original games need more data for a blade than kjk writes.
 

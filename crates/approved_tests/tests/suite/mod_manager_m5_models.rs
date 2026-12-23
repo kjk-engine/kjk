@@ -452,11 +452,37 @@ fn a_mistake_in_a_sidecar_names_the_line() {
             "at is missing",
         ),
     ];
+    // Where the game would not draw a blade as the file says.
+    let pointed = |blades: &[([f32; 3], [f32; 3])]| -> String {
+        (blades.iter())
+            .map(|(start, direction)| {
+                format!("[[blades]]\nstart = {start:?}\ndirection = {direction:?}\nlength = 1\ntexture = \"a\"\n")
+            })
+            .collect()
+    };
+    let (up, aside) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let forked = pointed(&[
+        ([0.0, 0.03, 0.1], up),
+        ([0.0, -0.03, 0.1], [0.0, -0.3, 1.0]),
+    ]);
+    let sideways = pointed(&[([0.0, 0.0, 0.1], aside)]);
+    let through = pointed(&[([0.0, 0.0, 0.1], up), ([0.0, 0.0, -0.8], up)]);
     let too_many = blade.repeat(17);
     let points = "[[points]]\nname = \"a\"\nat = [0, 0, 0]\n".repeat(65);
     let more = [
         (too_many.as_str(), None, "kjk reads at most 16"),
         (points.as_str(), None, "kjk reads at most 64"),
+        (
+            forked.as_str(),
+            Some(8),
+            "number 2 and number 1 are both main blades above the hand",
+        ),
+        (sideways.as_str(), Some(3), "no blade of the hilt is a main"),
+        (
+            through.as_str(),
+            Some(8),
+            "number 2 points through the hand",
+        ),
     ];
     for (text, line, words) in with_glb.into_iter().chain(more) {
         let refusal = model(ModelFiles::Glb(&glb, Some(text))).expect_err(text);
@@ -1093,7 +1119,8 @@ fn every_computer_converts_to_the_same_bytes() {
     glb.root.nodes[2].translation = Some([0.123, 4.567, -8.9]);
     glb.root.nodes[2].scale = Some([1.1, 0.7, 1.3]);
     let glb = glb.to_bytes().expect("writes the .glb");
-    let sidecar = "[[blades]]\nstart = [0.01, 0.02, 0.1]\ndirection = [0.3, 1.0, 0.2]\nlength = 0.31\ntexture = \"w_lsabrered01\"\n[[meshes]]\nnode = \"seat\"\ntangentspace = true\n\
+    let sidecar = "[[blades]]\nstart = [0.0, 0.0, 0.1]\nlength = 1.1\ntexture = \"w_lsabrered01\"\n\
+                   [[blades]]\nstart = [0.01, 0.02, 0.1]\ndirection = [0.3, 1.0, 0.2]\nlength = 0.31\ntexture = \"w_lsabrered01\"\n[[meshes]]\nnode = \"seat\"\ntangentspace = true\n\
                    [[meshes]]\nnode = \"leg_left\"\nkind = \"dangly\"\ndangly_curved_rim = { min_comp_verts = 1 }\n";
     let mut hash = blake3::Hasher::new();
     for game in [GameTarget::Kotor1, GameTarget::Kotor2] {
@@ -1113,7 +1140,7 @@ fn every_computer_converts_to_the_same_bytes() {
     assert_eq!(mod_source::VERSION, 3);
     assert_eq!(
         hash.finalize().to_hex().as_str(),
-        "ae4f750a098ba6da5aa8c221c52ea361fac0bccade8436d762e02bb3922a29dc"
+        "eaadf0b5b51a3477a586ca2b25e35ebf45002569bca27620c273375839dbe183"
     );
 }
 
