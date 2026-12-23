@@ -178,18 +178,19 @@ fn a_room_places_one_model_twice() {
 fn placements_follow_the_rules_of_room_files() {
     let ir = room("room_b");
     let place = |light: &str| format!("hide = [1]\n[[place]]\nmodel = \"ship\"\nat = [0, 0, 0]\nlight = \"{light}\"\n");
-    let own = Folder::new("own");
-    own.put("shared/ship.glb", ship(4.0));
-    own.put("rooms/room_b.toml", place("room_lm1"));
-    let drawn = unbaked_meshes(&own.area_data(), &ir, true).expect("the room's own file applies without a bake");
+    let own = |name: &str, text: String| {
+        let folder = Folder::new(name);
+        folder.put("shared/ship.glb", ship(4.0));
+        folder.put("rooms/room_b.toml", text);
+        unbaked_meshes(&folder.area_data(), &ir, true)
+    };
+    let drawn = own("own", place("room_lm1")).expect("the room's own file applies without a bake");
     assert_eq!(drawn.len(), 4);
-    own.put("rooms/room_b.toml", place("ship_a"));
     assert!(
-        unbaked_meshes(&own.area_data(), &ir, true).is_none(),
+        own("own-new-light", place("ship_a")).is_none(),
         "a light picture that only a bake can make keeps the room as KOTOR's without one"
     );
-    own.put("rooms/room_b.toml", format!("solid = true\n{}", place("ship_a")));
-    let solid = unbaked_meshes(&own.area_data(), &ir, true).expect("a solid file applies everywhere");
+    let solid = own("own-solid", format!("solid = true\n{}", place("ship_a"))).expect("a solid file applies everywhere");
     assert_eq!(solid[2].lightmap, None, "with no light picture");
     let part = Folder::new("part");
     part.put("shared/ship.glb", ship(4.0));
@@ -201,19 +202,27 @@ fn placements_follow_the_rules_of_room_files() {
 #[test]
 fn a_file_that_cannot_be_placed_leaves_the_room_as_it_is() {
     let ir = room("room_c");
-    let folder = Folder::new("missing");
-    folder.put("rooms/room_c/ships.toml", TWO);
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "no shared file, so the old ship is drawn");
-    folder.put("shared/ship.glb", b"not a model");
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "a broken shared file");
-    folder.put("shared/ship.glb", ship(4.0));
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_some(), "the file is read once it is there");
-    folder.put("rooms/room_c/ships.toml", TWO.replace("turn", "trun"));
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "an unknown key");
-    folder.put("rooms/room_c/ships.toml", TWO.replace("glass =", "door ="));
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "an opacity for a mesh the model does not have");
-    folder.put("rooms/room_c/ships.toml", TWO.replace("0.25, 0.5]", "0.75, 0.5]"));
-    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "a rectangle outside the light picture");
+    let drawn = |name: &str, model: Option<Vec<u8>>, text: String| {
+        let folder = Folder::new(name);
+        if let Some(model) = model {
+            folder.put("shared/ship.glb", model);
+        }
+        folder.put("rooms/room_c/ships.toml", text);
+        draw_meshes(&folder.area_data(), &ir, true).is_some()
+    };
+    let two = || TWO.to_string();
+    assert!(drawn("whole", Some(ship(4.0)), two()));
+    assert!(!drawn("missing", None, two()), "no shared file, so the old ship is drawn");
+    assert!(!drawn("broken", Some(b"not a model".to_vec()), two()), "a broken shared file");
+    assert!(!drawn("key", Some(ship(4.0)), TWO.replace("turn", "trun")), "an unknown key");
+    assert!(
+        !drawn("alpha", Some(ship(4.0)), TWO.replace("glass =", "door =")),
+        "an opacity for a mesh the model does not have"
+    );
+    assert!(
+        !drawn("rect", Some(ship(4.0)), TWO.replace("0.25, 0.5]", "0.75, 0.5]")),
+        "a rectangle outside the light picture"
+    );
 }
 
 #[test]
