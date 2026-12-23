@@ -304,6 +304,9 @@ struct Module {
 /// the loads' threads).
 type Modules = Arc<Mutex<BTreeMap<String, Arc<Module>>>>;
 
+/// A model that is being read.
+type ReadProp = Task<Result<Prop, String>>;
+
 /// A made creature read and readied off the frame: its models (their
 /// indices, the view's and the hooks', count among themselves), how the
 /// views animate it, its weapons and their blades, its textures.
@@ -331,7 +334,7 @@ struct Prop {
 struct PropLoading {
     template: String,
     yaw: f32,
-    task: Task<Result<Prop, String>>,
+    task: ReadProp,
 }
 
 struct PropDrawn {
@@ -362,11 +365,11 @@ pub struct InScene {
     props: BTreeMap<u32, PropDrawn>,
     /// Detected traps' models, by object index: loading (with their model's
     /// name and tint), and those the scene has.
-    mines_loading: BTreeMap<u32, (String, Task<Result<Prop, String>>)>,
+    mines_loading: BTreeMap<u32, (String, ReadProp)>,
     mines: BTreeMap<u32, PropDrawn>,
     /// Items lying on the floor, by item id, each with its place: loading
     /// (with their template), and those the scene has.
-    floor_loading: BTreeMap<u32, (String, Lying, Task<Result<Prop, String>>)>,
+    floor_loading: BTreeMap<u32, (String, Lying, ReadProp)>,
     floor: BTreeMap<u32, (Lying, PropDrawn)>,
     /// Disguises, by character: the guise each wears in the presented
     /// snapshot, the bodies loading (with their guise), and those the scene
@@ -613,7 +616,7 @@ impl Made {
         &self,
         (index, template, at, yaw): (u32, &str, [f32; 3], f32),
         level: &sim::Level,
-    ) -> Task<Result<Prop, String>> {
+    ) -> ReadProp {
         let installer = self.setup.installer.clone();
         let modules = self.here.modules.clone();
         let names = self.names(level);
@@ -674,11 +677,7 @@ impl Made {
     /// (game space, metres) and posed as its `detect` clip ends, on the
     /// task pool, from the first of the scene's module and those before it
     /// that has it.
-    fn load_mine(
-        &self,
-        (model, at): (&str, [f32; 3]),
-        level: &sim::Level,
-    ) -> Task<Result<Prop, String>> {
+    fn load_mine(&self, (model, at): (&str, [f32; 3]), level: &sim::Level) -> ReadProp {
         let installer = self.setup.installer.clone();
         let modules = self.here.modules.clone();
         let names = self.names(level);
@@ -714,11 +713,7 @@ impl Made {
     /// first of the scene's module and those before it that has its
     /// template: its model (`floor_model`) turned as its base item lies
     /// (`item::ground_turn`), then to its facing.
-    fn load_floor_item(
-        &self,
-        (template, lying): (&str, Lying),
-        level: &sim::Level,
-    ) -> Task<Result<Prop, String>> {
+    fn load_floor_item(&self, (template, lying): (&str, Lying), level: &sim::Level) -> ReadProp {
         let installer = self.setup.installer.clone();
         let modules = self.here.modules.clone();
         let names = self.names(level);

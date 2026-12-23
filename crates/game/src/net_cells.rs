@@ -231,7 +231,7 @@ impl Cell {
         if let (Some(scene), Scene::Spawned(Spawned { seated, .. })) = (scene, lost) {
             self.scene = Scene::Loaded(DressedScene {
                 scene,
-                bodies: seated.bodies.unwrap_or_default(),
+                bodies: seated.bodies.unwrap_or(Vec::new()),
                 wears: seated.wears,
             });
         }

@@ -2624,10 +2624,14 @@ enum Short {
     Left,
 }
 
-/// Six rooms with 300 placeables each.
+/// Six rooms with 300 placeables each. They count as rooms with a floor, so rays
+/// can meet them.
 fn furnished_scene(name: &str) -> Box<LoadedScene> {
     let (texture, fog) = (format!("{name}_tex"), [0.1, 0.2, 0.3]);
-    let scene = make_synthetic_scene(name, &texture, [90, 90, 90, 255], 6, 300, fog);
+    let mut scene = make_synthetic_scene(name, &texture, [90, 90, 90, 255], 6, 300, fog);
+    for room in &mut scene.rooms {
+        room.floor_error = Some("a test has no walkmesh".into());
+    }
     Box::new(scene)
 }
 

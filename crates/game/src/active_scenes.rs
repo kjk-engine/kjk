@@ -744,7 +744,7 @@ impl ActiveScenes {
             cell,
             slot: cell.slot(),
             root: entry.root,
-            static_handles: static_handles.unwrap_or_default(),
+            static_handles: static_handles.unwrap_or(Vec::new()),
             immediate,
         });
         self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
