@@ -12,6 +12,7 @@ mod ids;
 mod loading;
 mod origins;
 mod places;
+mod pushes;
 mod scripts;
 mod stops;
 mod threads;
@@ -186,6 +187,9 @@ const FUNCTIONS: &str = "\
 #define ENGINE_STRUCTURE_1 event
 #define ENGINE_STRUCTURE_2 location
 #define ENGINE_STRUCTURE_3 talent
+int SHAPE_SPHERE = 4;
+int OBJECT_TYPE_CREATURE = 1;
+int DURATION_TYPE_TEMPORARY = 1;
 // 0
 object GetArea(object oTarget);
 // 1
@@ -222,6 +226,16 @@ void SetGlobalLocation(string sIdentifier, location lValue);
 location GetLocation(object oObject);
 // 17
 void GiveGoldToCreature(object oCreature, int nGP);
+// 18
+object GetFirstObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 19
+object GetNextObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 20
+effect EffectForcePushed();
+// 21
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 22
+int GetIsObjectValid(object oObject);
 ";
 
 /// A script library with `scripts`, each by its name and with what its `main`
