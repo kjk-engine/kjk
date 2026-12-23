@@ -24,7 +24,7 @@ use std::sync::Arc;
 use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use kjk_game::scene::{ActiveScenes, CellRenderState, RenderCell, TeardownPolicy};
+use kjk_game::scene::{ActiveScenes, RenderCell, TeardownPolicy};
 use kjk_game::sim_host::SceneSwap;
 use kjk_game::video_memory::{self, Pressure};
 use kjk_game::vram_pool::{
@@ -734,7 +734,7 @@ fn hidden_cell_probe() -> Result<String, String> {
         let scene = Box::new(kjk_game::viewer::LoadedScene::default());
         active.mount_hidden(cell, None, scene, [0, 0, 0]);
         if let Some(entry) = active.entry_mut(cell) {
-            entry.state = CellRenderState::ResidentHidden;
+            entry.state = kjk_game::scene::CellRenderState::ResidentHidden;
         }
         ledger.touch_slot(cell.slot(), false);
         let freed = free_unseen(
