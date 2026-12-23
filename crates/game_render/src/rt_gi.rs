@@ -69,7 +69,7 @@ const PROBES_PER_WG: u32 = 2;
 /// Shared ray distance (m) for both cascades so C0 and C1 agree on sky vs geometry hits.
 const MAX_RAY_DIST: f32 = 40.0;
 /// Sun occlusion ray reach (m), matching `rt_direct.wesl`'s `SUN_REACH`.
-const SUN_REACH: f32 = 42.0;
+const SUN_REACH: f32 = 600.0;
 /// Per-cascade Chebyshev moment distance clamps (~1.5x cell diagonal) to keep variance sharp.
 const NEAR_MOMENT_CAP: f32 = 5.65;
 const FAR_MOMENT_CAP: f32 = 18.0;

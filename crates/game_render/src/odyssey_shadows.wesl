@@ -6,7 +6,7 @@ import kjk::odyssey_bindings::{
     boxes, lights, shadows, tile_atlas, tile_sampler
 };
 import kjk::odyssey_helpers::{max3};
-@if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{RAY_REACH, ray_visibility};
+@if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{RAY_REACH, SUN_RAY_REACH, ray_visibility};
 import kjk::odyssey_light_list::{NO_OWNER, fight_point};
 import kjk::odyssey_casters::{
     BOXES, BOX_REACH, CASTERS, NEAR_BOXES, NEAR_BOX_SLOTS, NEAR_CASTERS, Near, SHADOW_EASE,
@@ -48,7 +48,7 @@ fn baked_sun_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<
     }
 @if(RAY_QUERIES) {
     if shadows.rays != 0u {
-        return ray_visibility(position, normal, direction, RAY_REACH, SUN_RAY_SOURCE, near, 0u, false, 2u);
+        return ray_visibility(position, normal, direction, SUN_RAY_REACH, SUN_RAY_SOURCE, near, 0u, false, 2u);
     }
 }
     return cone_visibility(position, direction, 100.0, SUN_SOURCE, near, 0u, false);
@@ -516,7 +516,7 @@ fn light_visibility_samples(index: u32, light: GpuLight, position: vec3<f32>, no
     }
 @if(RAY_QUERIES) {
     if shadows.rays != 0u {
-        return ray_visibility(position, normal, to_light / distance, select(distance, RAY_REACH, sun), select(source, SUN_RAY_SOURCE, sun), near, 1u << index, fight, ray_samples);
+        return ray_visibility(position, normal, to_light / distance, select(distance, SUN_RAY_REACH, sun), select(source, SUN_RAY_SOURCE, sun), near, 1u << index, fight, ray_samples);
     }
 }
     return cone_visibility(position, to_light / distance, distance, source, near, 1u << index, fight);

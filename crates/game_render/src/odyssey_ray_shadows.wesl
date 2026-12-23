@@ -78,6 +78,8 @@ var<private> ray_pixel: vec2<f32>;
 // A sun's ray ends this far from the fragment (metres). No caster whose
 // shadow falls on a fragment stands farther from it than that.
 const RAY_REACH: f32 = 40.0;
+// The same for a sun (`SUN_REACH` in `rt_direct.wesl`).
+const SUN_RAY_REACH: f32 = 600.0;
 // A ray starts this far from the fragment (metres).
 const RAY_START: f32 = 0.002;
 // A fight's light's ray starts this far off the surface along its normal,
