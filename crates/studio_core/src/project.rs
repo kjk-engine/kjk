@@ -1109,6 +1109,12 @@ impl Project {
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
         let manifest = ModManifest::from_toml(&manifest_text)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+        if manifest.other_game.is_some() {
+            return Err(format!(
+                "{}: this mod is for both games, and kjk Studio can only edit a mod for one game",
+                manifest_path.display()
+            ));
+        }
 
         let studio_dir = folder.join(STUDIO_DIR);
         let studio_path = studio_dir.join(STUDIO_PROJECT_FILE);

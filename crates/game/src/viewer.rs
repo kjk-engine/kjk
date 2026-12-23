@@ -1279,6 +1279,20 @@ static LOADED_DOWNLOAD_FOLDERS: std::sync::Mutex<BTreeMap<usize, Option<Arc<Bake
 /// Indexes one `BakeSource` (folder on disk or packed `.kjkmod` archive prefix)
 /// without writing any file to disk.
 fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFolder>> {
+    let folder = read_bake_source(source)?;
+    let label = folder.source.label();
+    match &folder.stamp {
+        None => warn!(
+            "the bake in {label} has no {}, so the game cannot check that it was made from the game's files, and shows it as it is",
+            crate::bake_fingerprint::FILE
+        ),
+        Some(Err(why)) => warn!("{why}, so the game shows none of the bake in {label}"),
+        Some(Ok(_)) => {}
+    }
+    Some(folder)
+}
+
+fn read_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFolder>> {
     if let Some(dir) = source.dir_path()
         && !dir.is_dir()
     {
@@ -1307,14 +1321,6 @@ fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
         crate::bake_fingerprint::parse(&text)
             .ok_or_else(|| format!("{label}/{} does not read", crate::bake_fingerprint::FILE))
     });
-    match &stamp {
-        None => warn!(
-            "the bake in {label} has no {}, so the game cannot check that it was made from the game's files, and shows it as it is",
-            crate::bake_fingerprint::FILE
-        ),
-        Some(Err(why)) => warn!("{why}, so the game shows none of the bake in {label}"),
-        Some(Ok(_)) => {}
-    }
     let stored = source
         .read_text(crate::stored_fill::STORED_FILE)
         .map_or_else(BTreeSet::new, |text| {
@@ -2447,9 +2453,11 @@ pub fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
 /// back the stored lightmaps it replaced along with any dead-`.klm` lightmap
 /// names that fell back to stored floor, by name in lower case.
 /// `room_lightmaps` names, in lower case, the lightmaps that the area's
-/// room meshes draw.
+/// room meshes draw. Under a bake, a picture that a mod holds on its own in
+/// `rooms/light/` (`shared_model`) comes before the folder's.
 fn baked_lightmaps(
     used: &[Used],
+    area_data: &crate::area_data::AreaData,
     room_lightmaps: &BTreeSet<String>,
     textures: &mut BTreeMap<String, TextureIr>,
 ) -> (BTreeMap<String, TextureIr>, BTreeSet<String>) {
@@ -2458,15 +2466,25 @@ fn baked_lightmaps(
     if used.is_empty() {
         return (stored, dead_klms);
     }
+    let own: Vec<Used> = (area_data.room_lights().iter())
+        .filter_map(|source| read_bake_source(crate::level_data::BakeSource::room_lights(source)))
+        .map(|folder| Used { folder, using: FolderUse::Lightmaps, fit: None })
+        .collect();
+    let holder = |name: &str| {
+        let key = name.to_ascii_lowercase();
+        let own_holds =
+            room_lightmaps.contains(&key) && own.iter().any(|own| own.folder.lightmaps.contains_key(&key));
+        if own_holds { own.as_slice() } else { used }
+    };
     let entries: Vec<(String, TextureIr)> = textures
         .iter()
         .filter(|(name, _)| {
-            lightmap_source(used, room_lightmaps, &name.to_ascii_lowercase()).is_some()
+            lightmap_source(holder(name), room_lightmaps, &name.to_ascii_lowercase()).is_some()
         })
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
-        let (baked, dir_ref, dead) = detail_baked_with_fill(used, room_lightmaps, name, tex)?;
+        let (baked, dir_ref, dead) = detail_baked_with_fill(holder(name), room_lightmaps, name, tex)?;
         let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
         let dir = dir_ref.and_then(|(source, file)| {
             let dir_ir = load_dir_lightmap(source, file)?;
@@ -3670,7 +3688,7 @@ pub fn module_hanging_inputs(
     let bake_candidates =
         candidate_bakes_for(&ir.name, &area.resref, level_data, None, true, false);
     let used = resolve_used_bakes(&resolver, area, bake_candidates);
-    let _ = baked_lightmaps(&used, &lm_names, &mut lightmaps);
+    let _ = baked_lightmaps(&used, &area_data, &lm_names, &mut lightmaps);
 
     let floor_tex = area_data
         .ground()
@@ -5296,7 +5314,7 @@ pub fn module_scene_with(
             .or_insert_with(|| new_lightmap_picture(&new));
         lm_names.insert(new.name);
     }
-    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
+    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &area_data, &lm_names, &mut textures);
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
             tex.facts.clamp = true;

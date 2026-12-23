@@ -1319,7 +1319,12 @@ pub struct ModManifest {
     /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
     /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
     pub redistributable: bool,
+    /// The game it is for. In a profile, `solve_order` makes it the
+    /// profile's game when the mod is for both.
     pub game: Game,
+    /// The second game of a mod that is for both KOTOR games
+    /// (`game = ["k1", "tsl"]`).
+    pub other_game: Option<Game>,
     pub tier: u8,
     pub engine_api: String,
     pub authors: Vec<String>,
@@ -1528,9 +1533,7 @@ impl ModManifest {
                 .as_bool()
                 .ok_or_else(|| "mod.toml `[mod].redistributable` must be a boolean".to_string())?,
         };
-        let game_raw = required_str(mod_tbl, "game", "[mod]")?;
-        let game = Game::from_key(&game_raw)
-            .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?;
+        let (game, other_game) = games(mod_tbl)?;
 
         let tier = match mod_tbl.get("tier") {
             None => SUPPORTED_TIER,
@@ -1924,6 +1927,7 @@ impl ModManifest {
             schema_version,
             redistributable,
             game,
+            other_game,
             tier,
             engine_api,
             authors,
@@ -2990,6 +2994,25 @@ fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {
         out.push(validate_mod_id(&item)?);
     }
     Ok(out)
+}
+
+/// The game or the two games of `[mod].game`: one key, or a list of both
+/// KOTOR games.
+fn games(mod_tbl: &dyn TableLike) -> Result<(Game, Option<Game>), String> {
+    let known = |raw: &str| {
+        Game::from_key(raw).ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {raw:?}"))
+    };
+    let Some(list) = mod_tbl.get("game").and_then(|item| item.as_array()) else {
+        return Ok((known(&required_str(mod_tbl, "game", "[mod]")?)?, None));
+    };
+    let list = (list.iter())
+        .map(|value| known(value.as_str().unwrap_or("").trim()))
+        .collect::<Result<Vec<Game>, String>>()?;
+    match list[..] {
+        [game] => Ok((game, None)),
+        [game, other] if game != other && !list.contains(&Game::JediAcademy) => Ok((game, Some(other))),
+        _ => Err("mod.toml `[mod].game` may list only \"k1\" and \"tsl\", each once".into()),
+    }
 }
 
 fn required_str(tbl: &dyn TableLike, key: &str, section: &str) -> Result<String, String> {
