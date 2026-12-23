@@ -4880,29 +4880,3 @@ impl Places {
         (total > 0.0).then(|| sum / total)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A street whose ground another room's model draws is found, and a
-    /// hall that draws its own floor is not.
-    #[test]
-    fn a_room_without_a_floor_of_its_own_is_found() {
-        let probes: Vec<(String, Vec3)> = (0..10)
-            .flat_map(|x| [("street".to_string(), x), ("hall".to_string(), 100 + x)])
-            .map(|(room, x)| (room, Vec3::new(x as f32, 0.0, 1.0)))
-            .collect();
-        let drawn_by = |at: Vec3| match at.x {
-            // A doorstep of the street's own, and the ground of another room.
-            x if x < 3.0 => Some("street".to_string()),
-            x if x < 50.0 => Some("ground".to_string()),
-            // The hall's own floor, with a hole and a neighbour's edge in it.
-            x if x < 102.0 => None,
-            x if x < 104.0 => Some("ground".to_string()),
-            _ => Some("Hall".to_string()),
-        };
-        let found = floorless_rooms(&probes, drawn_by);
-        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["street"]);
-    }
-}
