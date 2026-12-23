@@ -13,7 +13,7 @@ use mod_manager::{Error, Paths, store as mods};
 use studio_core::launch;
 use studio_core::{Project, TestPlayMode};
 use vfs::Game;
-use vfs::profile::Profile;
+use vfs::profile::{LayerKind, Profile};
 
 use crate::state::EditorState;
 use crate::ui::UiState;
@@ -45,6 +45,8 @@ pub(crate) struct Profiles {
     /// The slug of the profile that the player plays with.
     pub(crate) active: Option<String>,
     pub(crate) all: Vec<Listed>,
+    /// Why test play cannot start with the mods that the player chose.
+    pub(crate) problem: Option<String>,
 }
 
 impl Profiles {
@@ -61,6 +63,7 @@ impl Profiles {
         Ok(Profiles {
             active: active(paths, game)?,
             all,
+            problem: None,
         })
     }
 
@@ -149,18 +152,27 @@ pub(crate) fn write_play_profile(project: &Project) -> Result<PathBuf, String> {
     launch::write_temp_profile(&path, &profile_of(project)?)
 }
 
-/// The profile of test play.
-fn profile_of(project: &Project) -> Result<Profile, String> {
+/// The profile of test play. An error is a sentence for the player, which says
+/// what is wrong with the mods that test play uses.
+pub(crate) fn profile_of(project: &Project) -> Result<Profile, String> {
     let mut roots = Vec::new();
     if let Some(kjk) = store::kjk_folder(var) {
         roots.extend([kjk.join("mods"), kjk.join("profiles")]);
     }
     roots.extend(studio_core::projects_folder(var));
-    let mut required = launch::find_required_mods(&project.requires_mods, &roots);
+    let game = Game::from_key(&project.game).ok_or("The project has no game.")?;
+    let mut required = launch::find_required_mods(&project.requires_mods, game, &roots);
     if required.len() < project.requires_mods.len()
         && let Ok(paths) = crate::run::paths()
         && let Ok(mut entries) = mod_manager::library::entries(&paths)
     {
+        entries.retain(|entry| {
+            entry.game.as_deref() == Some(game.key())
+                && matches!(
+                    LayerKind::parse(&entry.layer_kind),
+                    Ok(LayerKind::ModFolder | LayerKind::KjkMod)
+                )
+        });
         // The newest version comes first, and the first one counts.
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.added));
         for entry in entries {
@@ -175,9 +187,10 @@ fn profile_of(project: &Project) -> Result<Profile, String> {
 /// The issues that the mods of test play have with `project`, as
 /// `kjk mod issues --json` tells them. `full` runs that command for a profile.
 ///
-/// When the player's profile has the project, the issues are the ones that the
-/// launcher shows for it. Otherwise kjk looks at the profile as test play makes
-/// it, with the project in it.
+/// When the player's profile has the project's folder, the issues are the ones
+/// that the launcher shows for it. Otherwise kjk looks at the profile as test
+/// play makes it, with the project in it. The player's profile can have another
+/// copy of the mod, and test play does not use that copy.
 pub(crate) fn issues(
     project: &Project,
     full: impl Fn(&str) -> Result<serde_json::Value, String>,
@@ -188,7 +201,7 @@ pub(crate) fn issues(
         mods.is_some_and(|mods| mods.iter().any(|name| name == layer))
     };
     if let Some(slug) = chosen_slug(project, &paths)?
-        && let Some(layer) = launch::layer_of(&read_chosen(&paths, &slug)?, &project.id)
+        && let Some(layer) = launch::layer_of(&read_chosen(&paths, &slug)?, &project.folder)
     {
         let mut answer = full(&slug)?;
         let serde_json::Value::Array(found) = answer["items"].take() else {
@@ -201,9 +214,12 @@ pub(crate) fn issues(
             .filter(|issue| about(issue, &layer))
             .collect());
     }
-    let found = mod_manager::issues::offline(&profile_of(project)?, &paths);
+    let profile = profile_of(project)?;
+    let layer = launch::layer_of(&profile, &project.folder);
+    let layer = layer.as_deref().unwrap_or(&project.id);
+    let found = mod_manager::issues::offline(&profile, &paths);
     (found.iter().map(serde_json::to_value))
-        .filter(|issue| !issue.as_ref().is_ok_and(|issue| !about(issue, &project.id)))
+        .filter(|issue| !issue.as_ref().is_ok_and(|issue| !about(issue, layer)))
         .collect::<Result<_, _>>()
         .map_err(|why| why.to_string())
 }
@@ -230,17 +246,29 @@ pub(crate) fn shown(project: &Project) -> String {
     }
 }
 
-/// Chooses the mods of test play by a word: `active`, `game`, or the slug of a
-/// profile. Answers with a sentence.
+/// The words of [`choose`] for the choices that are no profile by its name.
+const ACTIVE: &str = "--active";
+const GAME: &str = "--game";
+
+/// Chooses the mods of test play by a word: [`ACTIVE`], [`GAME`], or the slug of
+/// a profile. `active` and `game` mean the same as the first two when the
+/// player has no profile of the project's game with that name. Answers with a
+/// sentence.
 pub(crate) fn choose(project: &mut Project, word: &str) -> Result<String, String> {
+    let paths = manager()?;
+    let profile = read_chosen(&paths, word);
+    let of_other_game = (profile.as_ref()).is_ok_and(|found| found.game.key() != project.game);
+    let there = paths.profile(word).is_file() && !of_other_game;
     let mode = match word {
-        "active" => TestPlayMode::ActiveProfile,
-        "game" => TestPlayMode::CleanInstall,
+        ACTIVE => TestPlayMode::ActiveProfile,
+        GAME => TestPlayMode::CleanInstall,
+        "active" if !there => TestPlayMode::ActiveProfile,
+        "game" if !there => TestPlayMode::CleanInstall,
+        slug if of_other_game => {
+            return Err(format!("The profile {slug} is for another game."));
+        }
         slug => {
-            let profile = read_chosen(&manager()?, slug)?;
-            if profile.game.key() != project.game {
-                return Err(format!("The profile {slug} is for another game."));
-            }
+            profile?;
             TestPlayMode::BaseProfile(slug.to_string())
         }
     };
@@ -294,7 +322,8 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
     if old {
         let found =
             manager().and_then(|paths| Profiles::read(&paths, game).map_err(|why| why.full()));
-        let found = found.unwrap_or_else(|_| Profiles::default());
+        let mut found = found.unwrap_or_else(|_| Profiles::default());
+        found.problem = profile_of(project).err();
         ui_state.profiles = Some((Instant::now(), found));
     }
     let (_, profiles) = ui_state.profiles.as_ref()?;
@@ -313,7 +342,7 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
             |name| format!("Active profile ({name})"),
         ),
         *mode == TestPlayMode::ActiveProfile,
-        "active",
+        ACTIVE,
         "Test play uses the mods that you play with.",
     );
     for Listed { slug, name } in &profiles.all {
@@ -328,17 +357,17 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
     if let TestPlayMode::BaseProfile(slug) = mode
         && profiles.name_of(slug).is_none()
     {
-        choice(
-            format!("{slug} (deleted)"),
-            true,
-            slug,
-            "This profile does not exist now.",
-        );
+        let there = manager().is_ok_and(|paths| paths.profile(slug).is_file());
+        let (state, hint) = match there {
+            true => ("damaged", "Studio cannot read this profile."),
+            false => ("deleted", "This profile does not exist now."),
+        };
+        choice(format!("{slug} ({state})"), true, slug, hint);
     }
     choice(
         "Only the game".to_string(),
         *mode == TestPlayMode::CleanInstall,
-        "game",
+        GAME,
         "Test play uses the game, this project and the mods that the project needs.",
     );
     if *mode == TestPlayMode::WithInstallOverrides {
@@ -348,6 +377,9 @@ fn list(ui: &mut egui::Ui, project: &Project, ui_state: &mut UiState) -> Option<
             "",
             "Test play also uses the game's override folder and the Workshop.",
         );
+    }
+    if let Some(problem) = &profiles.problem {
+        ui.colored_label(crate::theme::ERROR, problem);
     }
     picked
 }

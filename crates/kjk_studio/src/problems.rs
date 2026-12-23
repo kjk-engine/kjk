@@ -17,7 +17,7 @@ use serde_json::Value;
 use studio_core::Project;
 use studio_core::places::Place;
 
-use crate::state::EditorState;
+use crate::state::{EditorState, LeftOut};
 use crate::theme;
 use crate::ui::{UiState, ViewTab};
 use crate::workspace::WorkspaceId;
@@ -196,9 +196,11 @@ fn in_files(program: &Path, folder: &Path) -> Vec<Finding> {
     .collect()
 }
 
+/// The name of the problems of the mods of test play.
+const TEST_PLAY: &str = "Test play";
+
 /// The issues that the profile of test play has with the project.
 fn in_profile(program: &Path, project: &Project) -> Vec<Finding> {
-    let from = "Test play";
     let full = |slug: &str| {
         let mut issues = Command::new(program);
         issues.args(["mod", "issues", "--json", "--profile", slug]);
@@ -215,11 +217,29 @@ fn in_profile(program: &Path, project: &Project) -> Vec<Finding> {
                 Finding {
                     body: text("body"),
                     in_profile: true,
-                    ..Finding::new(from, level, text("title"))
+                    ..Finding::new(TEST_PLAY, level, text("title"))
                 }
             })
             .collect(),
-        Err(why) => vec![Finding::new(from, Level::Error, why)],
+        Err(why) => vec![Finding {
+            in_profile: true,
+            ..Finding::new(TEST_PLAY, Level::Error, why)
+        }],
+    }
+}
+
+/// What Studio shows the level without, and why.
+fn left_out(left: &LeftOut) -> Finding {
+    let without = match (left.files, left.mods) {
+        (_, false) => "the scripts, records, textures and models of the project",
+        (false, true) => "the mods of test play",
+        (true, true) => "the files of the project and without the mods of test play",
+    };
+    let from = if left.mods { TEST_PLAY } else { "Project" };
+    Finding {
+        body: format!("Studio shows the level without {without} until this is corrected."),
+        in_profile: left.mods,
+        ..Finding::new(from, Level::Error, &left.why)
     }
 }
 
@@ -246,17 +266,13 @@ pub(crate) fn rows(state: &EditorState, kept: &mut Option<Rows>) -> Arc<[Row]> {
         },
         finding: Finding::new("Project", Level::Error, problem.message),
     });
-    let left_out = state.setup.left_out.iter().map(|why| Row {
-        place: Place::of(project, why),
-        finding: Finding {
-            body: "Studio shows the level without the scripts, records, textures and models of \
-                   the project until this is corrected."
-                .to_string(),
-            ..Finding::new("Project", Level::Error, why)
-        },
+    let left_out = state.setup.left_out.iter().map(|left| Row {
+        place: Place::of(project, &left.why),
+        finding: left_out(left),
     });
-    // `kjk mod check` finds the same mistake.
-    let again = |finding: &&Finding| state.setup.left_out.as_ref() != Some(&finding.title);
+    // The check of the files and of the profile finds the same mistake.
+    let why = state.setup.left_out.as_ref().map(|left| &left.why);
+    let again = |finding: &&Finding| why != Some(&finding.title);
     let looked = (state.look.found.iter().filter(again)).map(|finding| Row {
         place: Place::of(project, &finding.title),
         finding: finding.clone(),

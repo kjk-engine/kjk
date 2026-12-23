@@ -311,21 +311,29 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
     compile_scripts(state);
     // Refresh the opened Install after save so runtime caches pick up edits
     // without restarting the process (plan section 5.6).
-    if !state.setup.proving_ground {
-        let discovery = vfs::discover(|var| std::env::var(var).ok());
-        if let Ok(install) =
-            crate::open_project_install(&discovery, state.setup.game, &state.editor.project)
-        {
-            state.setup.install = Some(install);
-            if state.setup.left_out.take().is_some() {
-                state.say("kjk can load the project's files now. Open the project again to see its textures and models.");
-            }
-        }
-    }
+    open_install_again(state);
     if left.is_empty() {
         Ok(())
     } else {
         Err(format!("Studio saved the other files. {}", left.join(" ")))
+    }
+}
+
+/// Opens the game again with the files and the mods that the project has now.
+/// The old one stays when that does not work.
+pub(super) fn open_install_again(state: &mut EditorState) {
+    if state.setup.proving_ground {
+        return;
+    }
+    let discovery = vfs::discover(|var| std::env::var(var).ok());
+    if let Ok(install) =
+        crate::open_project_install(&discovery, state.setup.game, &state.editor.project)
+    {
+        state.setup.install = Some(install);
+        if state.setup.left_out.take().is_some() {
+            state.look.again();
+            state.say("kjk can load the project and its mods now. Open the project again to see their textures and models.");
+        }
     }
 }
 

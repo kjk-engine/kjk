@@ -4,6 +4,7 @@
 
 use studio_core::editor::Target;
 use studio_core::places::Place;
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::mod_manager_m1::{Temp, write_files};
 use crate::mod_manager_m5_models::mod_toml;
@@ -133,45 +134,150 @@ fn studio_shows_what_kjk_says_about_the_mod() {
         program.runs("issues"),
         ["mod issues --json --profile default-tsl"]
     );
+
+    // A profile can have another copy of the mod. Test play uses the files of
+    // the project, so what kjk says about the copy does not count.
+    let copy = kjk.temp.0.join("copy/demo");
+    let toml = mod_toml("demo", vfs::Game::Kotor2);
+    write_files(&copy, &[("mod.toml", toml.as_bytes())]);
+    let mut profile = Profile::stock("copy", vfs::Game::Kotor2);
+    profile.layers.push(ProfileLayer {
+        name: "demo".to_string(),
+        kind: LayerKind::ModFolder,
+        path: Some(copy),
+        namespace: None,
+        enabled: true,
+        hidden_files: Vec::new(),
+    });
+    let file = kjk.paths().root.join("profiles/copy.toml");
+    std::fs::write(file, profile.to_toml()).expect("writes the profile");
+    run(&["play profile copy"]);
+    says(&[]);
+    assert_eq!(program.runs("issues").len(), 1);
 }
 
-/// A script with a mistake does not keep the mod closed. Studio shows the level
-/// without the mod's own files, and the panel names the script.
 #[cfg(unix)]
-#[test]
-fn a_script_with_a_mistake_does_not_keep_the_mod_closed() {
-    use crate::mod_manager_m1::kjk;
-    use crate::mod_manager_m6_agent::{Program, call};
-    use crate::mod_manager_m6_pipe::CLAUDE;
-    use serde_json::json;
+mod with_a_game {
+    use serde_json::{Value, json};
 
-    let kjk = kjk("m6-mistake");
-    crate::mod_manager_m5_find::game(&kjk);
-    let folder = kjk.paths().projects.join("my-mod");
-    let area = AREA.replace("\"first\"", "\"syn_m01aa\"");
-    let toml =
-        mod_toml("my-mod", vfs::Game::Kotor1).replace("\"0.1\"", "\"0.4\"") + "areas = true\n";
-    write_files(
-        &folder,
-        &[
-            ("mod.toml", toml.as_bytes()),
-            ("areas/syn_m01aa.toml", area.as_bytes()),
-            ("override/k_open.nss", b"void main()\n{\n    int n = 0\n}\n"),
-        ],
-    );
-    let program = Program::new(&kjk);
-    program.answers("check", "{ \"ok\": true }");
-    let game = kjk.temp.0.join("game");
-    let mut studio = program.start(
-        &kjk,
-        &[folder.to_str().expect("a path")],
-        &[(vfs::Game::Kotor1.env_var(), &game)],
-    );
-    let mut claude = studio.connect(CLAUDE);
-    let status = call(&mut claude, "studio_status", json!({}));
-    assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
-    let problems = &status["untrusted_metadata"]["problems"];
-    let named = problems[0].as_str().expect("a problem");
-    assert!(named.contains("k_open.nss line 4"), "{named}");
-    assert!(named.contains("until this is corrected"), "{named}");
+    use super::*;
+    use crate::mod_manager_m1::{Kjk, kjk};
+    use crate::mod_manager_m6_agent::{Program, Studio, call};
+    use crate::mod_manager_m6_pipe::{CLAUDE, within};
+
+    /// Opens a mod for a level of a made-up game in Studio. `needs` goes into
+    /// its `mod.toml`, and `file` is one more file of the mod.
+    fn open_mod(kjk: &Kjk, needs: &str, file: (&str, &str)) -> Studio {
+        crate::mod_manager_m5_find::game(kjk);
+        let folder = kjk.paths().projects.join("my-mod");
+        let area = AREA.replace("\"first\"", "\"syn_m01aa\"");
+        let toml = mod_toml("my-mod", vfs::Game::Kotor1).replace("\"0.1\"", "\"0.4\"")
+            + "areas = true\n"
+            + needs;
+        write_files(
+            &folder,
+            &[
+                ("mod.toml", toml.as_bytes()),
+                ("areas/syn_m01aa.toml", area.as_bytes()),
+                (file.0, file.1.as_bytes()),
+            ],
+        );
+        let program = Program::new(kjk);
+        program.answers("check", "{ \"ok\": true }");
+        let game = kjk.temp.0.join("game");
+        program.start(
+            kjk,
+            &[folder.to_str().expect("a path")],
+            &[(vfs::Game::Kotor1.env_var(), &game)],
+        )
+    }
+
+    /// The problems in the answer of `studio_status`.
+    fn problems(status: &Value) -> Vec<&str> {
+        let problems = &status["untrusted_metadata"]["problems"];
+        let all = problems.as_array().expect("the problems");
+        (all.iter())
+            .map(|each| each.as_str().expect("a problem"))
+            .collect()
+    }
+
+    /// The one problem in the answer of `studio_status`.
+    fn one_problem(status: &Value) -> &str {
+        let all = problems(status);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0]
+    }
+
+    /// A script with a mistake does not keep the mod closed. Studio shows the
+    /// level without the mod's own files, and the panel names the script.
+    #[test]
+    fn a_script_with_a_mistake_does_not_keep_the_mod_closed() {
+        let kjk = kjk("m6-mistake");
+        let script = ("override/k_open.nss", "void main()\n{\n    int n = 0\n}\n");
+        let mut studio = open_mod(&kjk, "", script);
+        let mut claude = studio.connect(CLAUDE);
+        let status = call(&mut claude, "studio_status", json!({}));
+        assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
+        let named = problems(&status)[0];
+        assert!(named.contains("k_open.nss line 4"), "{named}");
+        assert!(named.contains("until this is corrected"), "{named}");
+    }
+
+    /// The profile that the player chose for test play can be deleted or
+    /// damaged later, and a mod that the project needs can be missing. Studio
+    /// opens the project all the same, and the panel says what is wrong.
+    #[test]
+    fn a_missing_profile_or_mod_does_not_keep_the_mod_closed() {
+        let chosen = |name: &str| {
+            format!(
+                "home_module = \"syn_m01aa\"\nhome_area = \"syn_area\"\n\
+                 test_play = \"base_profile\"\nbase_profile = \"{name}\"\n"
+            )
+        };
+        let (gone, broken) = (chosen("gone"), chosen("broken"));
+        let project = ".kjk-studio/project.toml";
+        for (name, needs, file, says) in [
+            (
+                "gone",
+                "",
+                (project, gone.as_str()),
+                "The profile gone of test play does not exist.",
+            ),
+            ("broken", "", (project, broken.as_str()), "broken.toml"),
+            (
+                "needs",
+                "\n[requires]\nmods = [\"not-here\"]\n",
+                ("override/readme.txt", ""),
+                "The project needs the mod not-here",
+            ),
+        ] {
+            let kjk = kjk(&format!("m6-missing-{name}"));
+            let broken = kjk.paths().root.join("profiles/broken.toml");
+            std::fs::write(broken, "= broken").expect("writes a damaged profile");
+            let mut studio = open_mod(&kjk, needs, file);
+            let mut claude = studio.connect(CLAUDE);
+            let mut status = || call(&mut claude, "studio_status", json!({}));
+            let first = status();
+            assert_eq!(first["project"]["level"], "syn_m01aa", "{first}");
+            let problem = one_problem(&first);
+            assert!(problem.starts_with("Test play: "), "{problem}");
+            assert!(problem.contains(says), "{problem}");
+            assert!(
+                problem.contains("without the mods of test play"),
+                "{problem}"
+            );
+            if !needs.is_empty() {
+                continue;
+            }
+            // Another choice corrects it.
+            let lines = json!({ "lines": ["play profile --game"] });
+            let answer = call(&mut claude, "studio_run", lines);
+            assert_eq!(answer["ok"], true, "{answer}");
+            within(60, "panel without problems", || {
+                let status = call(&mut claude, "studio_status", json!({}));
+                let problems = &status["untrusted_metadata"]["problems"];
+                (*problems == json!([])).then_some(())
+            });
+        }
+    }
 }

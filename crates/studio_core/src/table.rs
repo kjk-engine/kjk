@@ -1159,7 +1159,7 @@ pub static GROUPS: &[Group] = &[
             writes(
                 "play profile <profile>",
                 "changed the mods of test play",
-                "Picks the mods of test play: `active` for the profile that the player plays with, `game` for the game alone, or the name of another profile, such as `default-k1`.",
+                "Picks the mods of test play: `--active` for the profile that the player plays with, `--game` for the game alone, or the name of another profile, such as `default-k1`. The words `active` and `game` mean the same when no profile has that name.",
             ),
             writes(
                 "walk",

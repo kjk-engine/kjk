@@ -472,7 +472,7 @@ These commands save the project first. The play commands open the game in a wind
 - `play` (disk): Starts the game at the entry of the level.
 - `play here` (disk): Starts the game where the camera is.
 - `play lighting <lighting>` (disk): Picks the lighting of test play: `options`, `classic`, `enhanced` or `baked`.
-- `play profile <profile>` (disk): Picks the mods of test play: `active` for the profile that the player plays with, `game` for the game alone, or the name of another profile, such as `default-k1`.
+- `play profile <profile>` (disk): Picks the mods of test play: `--active` for the profile that the player plays with, `--game` for the game alone, or the name of another profile, such as `default-k1`. The words `active` and `game` mean the same when no profile has that name.
 - `walk` (disk): Starts a walk through the level without fights.
 - `walk here` (disk): Starts the walk where the camera is.
 - `audit` (disk): Checks whether a character can leave the level through its walls.

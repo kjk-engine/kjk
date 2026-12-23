@@ -120,9 +120,8 @@ pub struct EditSetup {
     /// `KJK_LIGHT_DATA` names, else the kjk checkout this program was built in.
     /// `None` when neither is found.
     pub light_data: Option<PathBuf>,
-    /// Why the game was opened without the project's own files, when kjk could
-    /// not load them.
-    pub left_out: Option<String>,
+    /// What the game was opened without, when kjk could not load all of it.
+    pub left_out: Option<LeftOut>,
     /// The bakes of the fitted lights found for this area (`kjk
     /// detail-bake`): each folder of baked lightmaps, for the Baked view.
     pub bakes: Vec<PathBuf>,
@@ -158,6 +157,16 @@ impl EditSetup {
 pub(crate) const NO_TOOLS: &str = "Unavailable: adjacent kjk binary lacks editor tools \
                                    (bake/audit). Use the SDK package or build from \
                                    source.";
+
+/// What Studio opened the game without, because kjk could not load it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub why: String,
+    /// The scripts, records, textures and models of the project.
+    pub files: bool,
+    /// The mods of the chosen profile, and the mods that the project needs.
+    pub mods: bool,
+}
 
 /// Reference to a room cut out of a Jedi Academy level (`ja/cuts/`).
 #[derive(Debug, Clone, PartialEq, Eq)]

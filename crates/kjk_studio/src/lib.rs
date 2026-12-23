@@ -1290,6 +1290,36 @@ fn shown_of(project: &Project) -> studio_core::Shown {
         .map_or_else(|_| studio_core::Shown::default(), |look| look.shown)
 }
 
+/// Opens the game without what keeps `project` closed, for the reason `why`.
+/// The files of the project can have a mistake. A mod that the project needs,
+/// or the profile that the player chose for test play, can be missing or
+/// damaged.
+fn open_without(
+    discovery: &vfs::Discovery,
+    game: Game,
+    project: &Project,
+    why: String,
+) -> Result<(Arc<Install>, state::LeftOut), String> {
+    let mut alone = project.clone();
+    alone.test_play = studio_core::TestPlayMode::CleanInstall;
+    alone.requires_mods.clear();
+    let lower = |project: &Project| test_play::write_lower_profile(project);
+    let work = |project: &Project| test_play::write_work_profile(project);
+    type Write<'a> = &'a dyn Fn(&Project) -> Result<PathBuf, String>;
+    let tries: [(Write, &Project, bool, bool); 3] = [
+        (&lower, project, true, false),
+        (&work, &alone, false, true),
+        (&lower, &alone, true, true),
+    ];
+    for (write, of, files, mods) in tries {
+        let opened = write(of).and_then(|profile| open_profile(discovery, game, &profile));
+        if let Ok(install) = opened {
+            return Ok((install, state::LeftOut { why, files, mods }));
+        }
+    }
+    Err(why)
+}
+
 /// Everything that `EditorState::new` needs of the game for `project`.
 fn gather(
     discovery: &vfs::Discovery,
@@ -1297,15 +1327,12 @@ fn gather(
     mut project: Project,
 ) -> Result<state::EditSetup, String> {
     // Open the install through the project's profile (no globals, section 5.6).
-    // A script or a record with a mistake must not keep the project closed, so
-    // Studio then opens the game without the project's files.
+    // A mistake in a file, or a mod or a profile that is missing, must not keep
+    // the project closed. Studio then opens the game without it.
     let (install, left_out) = match open_project_install(discovery, game, &project) {
         Ok(install) => (install, None),
-        Err(why) => {
-            let lower = test_play::write_lower_profile(&project)?;
-            let without = open_profile(discovery, game, &lower).map_err(|_| why.clone())?;
-            (without, Some(why))
-        }
+        Err(why) => open_without(discovery, game, &project, why)
+            .map(|(install, left_out)| (install, Some(left_out)))?,
     };
 
     // Populate read-only lower-mod entries from layers below the project

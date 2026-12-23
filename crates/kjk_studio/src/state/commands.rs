@@ -1979,6 +1979,10 @@ pub(super) fn command_words(
             let said = crate::test_play::choose(&mut state.editor.project, name)?;
             state.look.again();
             state.say(said);
+            // The old choice can be the reason that Studio left mods out.
+            if state.setup.left_out.is_some() {
+                open_install_again(state);
+            }
         }
         // The audit takes a while, so it runs on a thread of its own and
         // `redraw` shows its result when it ends.
