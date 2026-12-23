@@ -34,6 +34,7 @@ use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::parted_spawn::SpawnJobs;
 use crate::quad_list::{QuadList, Quads};
 use kjk_game::asset_shelf::Shelf;
+use kjk_game::left_scenes::{ForNow, Left};
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
@@ -3235,7 +3236,7 @@ impl<'t> Spawner<'t> {
 
 fn retire_blades(
     mut retired: ResMut<RetiredBlades>,
-    blades: Query<(Entity, &Blade)>,
+    blades: Query<(Entity, &Blade), Without<DormantCell>>,
     mut lives: ResMut<LiveBlades>,
     mut commands: Commands,
 ) {
@@ -4466,6 +4467,12 @@ pub(crate) struct ActivateAreaState<'w, 's> {
         kjk_game::lifecycle_view::SceneCamera,
     >,
     facts: Option<ResMut<'w, DumpFacts>>,
+    /// The blades are no children of their cell's root.
+    blades: Query<'w, 's, (Entity, &'static CellMember), With<Blade>>,
+    lives: Option<ResMut<'w, LiveBlades>>,
+    /// How many live blades each scene that the player left has.
+    left_lives: Local<'s, Left<usize>>,
+    for_now: Query<'w, 's, (Entity, &'static ChildOf), With<ForNow>>,
 }
 
 /// Phase 2 of multi-cell mounting (`B4`): runs ONLY when `ActiveScenes` marks
@@ -4501,6 +4508,29 @@ pub(crate) fn activate_area(
         return;
     }
     let primary_cell = scenes.primary_cell();
+    let is_hidden = |cell: RenderCell| {
+        let entry = scenes.entry(cell);
+        entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
+    };
+    // The scene that was left is hidden at once, also while the one that comes
+    // in has no entities yet. The models that views showed in it for a moment go
+    // (`left_scenes`).
+    let mut hidden_roots = BTreeSet::new();
+    for (root, _) in (cell_roots.iter()).filter(|(_, root)| is_hidden(root.0)) {
+        hidden_roots.insert(root);
+        commands
+            .entity(root)
+            .try_remove::<SceneRoot>()
+            .try_insert((Visibility::Hidden, DormantCell));
+    }
+    for (blade, _) in (state.blades.iter()).filter(|(_, member)| is_hidden(member.0)) {
+        commands.entity(blade).try_insert(Visibility::Hidden);
+    }
+    for (model, parent) in &state.for_now {
+        if hidden_roots.contains(&parent.parent()) {
+            commands.entity(model).try_despawn();
+        }
+    }
     // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
     // do NOT bump `PrimarySceneRev` until activation actually runs.
     if let Some(p) = primary_cell
@@ -4515,30 +4545,20 @@ pub(crate) fn activate_area(
         primary_rev.0 = rev_now;
     }
 
-    // Update `SceneRoot`, `DormantCell`, and root `Visibility` across all mounted cells.
-    for (root_entity, cell_root) in &cell_roots {
-        if Some(cell_root.0) == primary_cell {
-            commands
-                .entity(root_entity)
-                .try_insert((SceneRoot, Visibility::Inherited))
-                .try_remove::<DormantCell>();
-        } else if scenes
-            .entry(cell_root.0)
-            .is_some_and(|e| e.state == CellRenderState::ResidentHidden)
-        {
-            commands
-                .entity(root_entity)
-                .try_remove::<SceneRoot>()
-                .try_insert((Visibility::Hidden, DormantCell));
-        }
+    // The scene that comes in is shown.
+    for (root, _) in (cell_roots.iter()).filter(|(_, root)| Some(root.0) == primary_cell) {
+        commands
+            .entity(root)
+            .try_insert((SceneRoot, Visibility::Inherited))
+            .try_remove::<DormantCell>();
+    }
+    for (blade, _) in (state.blades.iter()).filter(|(_, member)| Some(member.0) == primary_cell) {
+        commands.entity(blade).try_insert(Visibility::Inherited);
     }
     for (entity, member) in &cell_members {
         if Some(member.0) == primary_cell {
             commands.entity(entity).try_remove::<DormantCell>();
-        } else if scenes
-            .entry(member.0)
-            .is_some_and(|e| e.state == CellRenderState::ResidentHidden)
-        {
+        } else if is_hidden(member.0) {
             commands.entity(entity).try_insert(DormantCell);
         }
     }
@@ -4728,7 +4748,12 @@ pub(crate) fn activate_area(
             }
         }
 
-        commands.insert_resource(LiveBlades(vec![LiveBlade::default(); area.blades_count]));
+        // Every blade is out until a view lights it. A scene that the player
+        // comes back to also has the blades that the views added to it.
+        let mut blades = (state.lives.as_ref()).map_or(0, |lives| lives.0.len());
+        state.left_lives.follow(&mut blades, Some(&*scenes), true);
+        let lives = LiveBlades(vec![LiveBlade::default(); blades.max(area.blades_count)]);
+        commands.insert_resource(lives);
         let mut shifted_lights = area.lights.clone();
         if cell_offset_bevy != Vec3::ZERO {
             for light in &mut shifted_lights {

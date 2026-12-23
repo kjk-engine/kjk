@@ -92,6 +92,7 @@ use vfs::Game;
 use vfs::resolver::Resolver;
 
 use crate::area_data::AreaData;
+use crate::left_scenes::Left;
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{ActiveScenes, LiveBlades, SceneRoot};
@@ -347,20 +348,13 @@ struct Loading {
     task: Task<Result<Ready, String>>,
 }
 
-#[derive(Resource)]
-pub struct Made {
-    setup: Setup,
-    /// The scene swap the drawn creatures belong to.
-    generation: u32,
-    /// The modules the session has been in, the latest last: a companion
-    /// carried on from one whose own template it is (a module's creatures
-    /// are in its archives only) is read from there.
-    visited: Vec<String>,
+/// What is made in play for one scene.
+#[derive(Default)]
+pub struct InScene {
     modules: Modules,
     /// By object index: those loading, those the scene has.
     loading: BTreeMap<u32, Loading>,
     drawn: BTreeMap<u32, Drawn>,
-    present: Vec<(u32, (&'static EntityState, &'static str))>,
     /// Made placeables, by object index: loading (with their template and
     /// initial bearing), and those the scene has.
     props_loading: BTreeMap<u32, PropLoading>,
@@ -377,9 +371,28 @@ pub struct Made {
     /// snapshot, the bodies loading (with their guise), and those the scene
     /// has by character and guise (`None`: not drawn; not tried again).
     worn: BTreeMap<SimId, Guise>,
-    wearing: Vec<SimId>,
     guises_loading: BTreeMap<SimId, (Guise, Task<Result<Ready, String>>)>,
     guises: BTreeMap<(SimId, Guise), Option<Guised>>,
+    /// For `play_view`, since its last frame.
+    pub arrived: Vec<Arrival>,
+    pub left: Vec<Departure>,
+}
+
+#[derive(Resource)]
+pub struct Made {
+    setup: Setup,
+    /// The scene swap the drawn creatures belong to.
+    generation: u32,
+    /// The modules the session has been in, the latest last: a companion
+    /// carried on from one whose own template it is (a module's creatures
+    /// are in its archives only) is read from there.
+    visited: Vec<String>,
+    /// For the scene that is shown.
+    pub here: InScene,
+    /// For the hidden scenes that the player left.
+    elsewhere: Left<InScene>,
+    present: Vec<(u32, (&'static EntityState, &'static str))>,
+    wearing: Vec<SimId>,
     /// The mods' files for the scene's area. The loads prepare the
     /// replacements that they hold (`viewer::drawn_textures`).
     area_data: Arc<AreaData>,
@@ -392,9 +405,6 @@ pub struct Made {
     pub hologram_filter: Option<Handle<Image>>,
     hologram_loading: Option<Task<Option<TextureIr>>>,
     hologram_tried: bool,
-    /// For `play_view`, since its last frame.
-    pub arrived: Vec<Arrival>,
-    pub left: Vec<Departure>,
     loads: usize,
     /// Milliseconds, the last load's: reading it (off the frame) and
     /// spawning it (in one).
@@ -415,28 +425,16 @@ impl Made {
             setup,
             generation: 0,
             visited: Vec::new(),
-            modules: Modules::default(),
-            loading: BTreeMap::new(),
+            here: InScene::default(),
+            elsewhere: Left::default(),
             present: Vec::new(),
-            drawn: BTreeMap::new(),
-            props_loading: BTreeMap::new(),
-            props: BTreeMap::new(),
-            mines_loading: BTreeMap::new(),
-            mines: BTreeMap::new(),
-            floor_loading: BTreeMap::new(),
-            floor: BTreeMap::new(),
-            worn: BTreeMap::new(),
             wearing: Vec::new(),
-            guises_loading: BTreeMap::new(),
-            guises: BTreeMap::new(),
             area_data: Arc::default(),
             stealth_field: None,
             stealth_loading: None,
             hologram_filter: None,
             hologram_loading: None,
             hologram_tried: false,
-            arrived: Vec::new(),
-            left: Vec::new(),
             loads: 0,
             last_ms: 0.0,
             last_spawn_ms: 0.0,
@@ -446,20 +444,20 @@ impl Made {
 
     /// Made placeable `index`'s model root, once it is spawned.
     pub fn prop_root(&self, index: u32) -> Option<Entity> {
-        Some(self.props.get(&index)?.models.as_ref()?.0)
+        Some(self.here.props.get(&index)?.models.as_ref()?.0)
     }
 
     /// Whether creature `index` is one made in play (loading or drawn):
     /// its leaving is this module's own.
     pub fn makes(&self, index: u32) -> bool {
-        self.loading.contains_key(&index) || self.drawn.contains_key(&index)
+        self.here.loading.contains_key(&index) || self.here.drawn.contains_key(&index)
     }
 
     /// The body character `id` is drawn in while it wears a disguise, once
     /// the scene has it: how the views animate it (its models the scene's).
     pub fn disguise(&self, id: SimId) -> Option<&CreatureView> {
-        let guise = self.worn.get(&id)?.clone();
-        Some(&self.guises.get(&(id, guise))?.as_ref()?.view)
+        let guise = self.here.worn.get(&id)?.clone();
+        Some(&self.here.guises.get(&(id, guise))?.as_ref()?.view)
     }
 
     /// Starts reading creature `index` (`entity`, made from `template`) on
@@ -548,7 +546,7 @@ impl Made {
         + 'static,
     ) -> Task<Result<Ready, String>> {
         let installer = self.setup.installer.clone();
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let sabers = self.setup.sabers.clone();
         let blade_textures = self.setup.blade_textures.clone();
         let names = self.names(level);
@@ -616,7 +614,7 @@ impl Made {
         level: &sim::Level,
     ) -> Task<Result<Prop, String>> {
         let installer = self.setup.installer.clone();
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let names = self.names(level);
         let template = template.to_string();
         let bag = level
@@ -681,7 +679,7 @@ impl Made {
         level: &sim::Level,
     ) -> Task<Result<Prop, String>> {
         let installer = self.setup.installer.clone();
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let names = self.names(level);
         let model = model.to_string();
         let area_data = Arc::clone(&self.area_data);
@@ -721,7 +719,7 @@ impl Made {
         level: &sim::Level,
     ) -> Task<Result<Prop, String>> {
         let installer = self.setup.installer.clone();
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let names = self.names(level);
         let template = template.to_string();
         let area_data = Arc::clone(&self.area_data);
@@ -767,7 +765,7 @@ impl Made {
         let Some(installer) = self.setup.installer.clone() else {
             return;
         };
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let names = self.names(level);
         self.stealth_loading = Some(AsyncComputeTaskPool::get().spawn(async move {
             let module = module_with(&installer, &modules, &names, |_, _| Ok(true)).ok()?;
@@ -786,7 +784,7 @@ impl Made {
             return;
         };
         self.hologram_tried = true;
-        let modules = self.modules.clone();
+        let modules = self.here.modules.clone();
         let names = self.names(level);
         self.hologram_loading = Some(AsyncComputeTaskPool::get().spawn(async move {
             let module = module_with(&installer, &modules, &names, |_, _| Ok(true)).ok()?;
@@ -876,7 +874,7 @@ impl Made {
     /// Placeable `index` is gone: its models leave `scene` and are
     /// despawned.
     fn depart_prop(&mut self, index: u32, scene: &mut LoadedScene, commands: &mut Commands) {
-        leave(self.props.remove(&index), scene, commands);
+        leave(self.here.props.remove(&index), scene, commands);
     }
 
     /// Creature `index` (`entity`), read (`ready`), into `scene` and
@@ -891,7 +889,7 @@ impl Made {
         self.notes.append(&mut ready.notes);
         let (view, arms, body, models) = spawned(ready, (scene, root), (lives, models, commands));
         scene.creature_views.push(view);
-        self.arrived.push(Arrival {
+        self.here.arrived.push(Arrival {
             index,
             id: entity.id,
             arms,
@@ -903,7 +901,7 @@ impl Made {
     /// meshes freed; their places stay, as other models are named by index)
     /// and `play_view` despawns it.
     fn depart(&mut self, index: u32, scene: &mut LoadedScene) {
-        let Some(drawn) = self.drawn.remove(&index) else {
+        let Some(drawn) = self.here.drawn.remove(&index) else {
             return;
         };
         scene.creature_views.retain(|view| view.object != index);
@@ -912,7 +910,7 @@ impl Made {
                 placed.ir.meshes = Vec::new();
                 placed.clip = None;
             }
-            self.left.push(Departure {
+            self.here.left.push(Departure {
                 index,
                 id: drawn.id,
                 root,
@@ -1005,27 +1003,13 @@ fn track_with(
     (hold, mut forecast, loading): (Hold, Option<ResMut<Forecast>>, bool),
 ) {
     let made = &mut *made;
+    let mut is_new = false;
     if swap.generation != made.generation {
         made.generation = swap.generation;
-        if swap.scene {
-            // Their models went with the old scene, and what was read for
-            // them; loads under way are dropped.
-            made.drawn.clear();
-            made.loading.clear();
-            made.props.clear();
-            made.props_loading.clear();
-            made.mines.clear();
-            made.mines_loading.clear();
-            made.floor.clear();
-            made.floor_loading.clear();
-            made.worn.clear();
-            made.guises.clear();
-            made.guises_loading.clear();
-            made.modules = Modules::default();
-            made.arrived.clear();
-            made.left.clear();
-        }
+        is_new = swap.scene;
     }
+    made.elsewhere
+        .follow(&mut made.here, scenes.as_deref(), is_new);
     let snapshot = presented.0.current();
     let level = &swap.level;
     if made.visited.last().is_none_or(|name| name != level.name()) {
@@ -1061,6 +1045,7 @@ fn track_with(
     };
     made.area_data = Arc::clone(&scene.area_data);
     let gone: Vec<u32> = made
+        .here
         .drawn
         .iter()
         .filter(|(index, shown)| {
@@ -1072,14 +1057,14 @@ fn track_with(
     for index in gone {
         made.depart(index, scene);
     }
-    made.loading.retain(|index, loading| {
+    made.here.loading.retain(|index, loading| {
         present_at(index)
             .is_some_and(|(_, template)| template.eq_ignore_ascii_case(&loading.template))
     });
     for &(index, (entity, template)) in &present {
-        if let Some(drawn) = made.drawn.get_mut(&index) {
+        if let Some(drawn) = made.here.drawn.get_mut(&index) {
             drawn.id = entity.id;
-        } else if !made.loading.contains_key(&index) {
+        } else if !made.here.loading.contains_key(&index) {
             let task = made.load((index, entity, template), level);
             let loading = Loading {
                 template: template.to_string(),
@@ -1087,19 +1072,21 @@ fn track_with(
                 since: Instant::now(),
                 task,
             };
-            made.loading.insert(index, loading);
+            made.here.loading.insert(index, loading);
         }
     }
     // Those read spawn once the scene has its root.
     let root = roots.iter().next();
     let done: Vec<(u32, Entity)> = made
+        .here
         .loading
         .iter()
         .filter(|(_, loading)| loading.task.is_finished())
         .filter_map(|(&index, _)| Some((index, root?)))
         .collect();
     for (index, root) in done {
-        let (Some(loading), Some(&(entity, _))) = (made.loading.remove(&index), present_at(&index))
+        let (Some(loading), Some(&(entity, _))) =
+            (made.here.loading.remove(&index), present_at(&index))
         else {
             continue;
         };
@@ -1134,7 +1121,7 @@ fn track_with(
             loading.since.elapsed().as_secs_f64() * 1000.0,
             made.last_spawn_ms
         );
-        made.drawn.insert(
+        made.here.drawn.insert(
             index,
             Drawn {
                 template: loading.template,
@@ -1221,37 +1208,37 @@ fn track_with(
     facts.0.insert(
         "made".into(),
         serde_json::json!({
-            "drawn": made.drawn.iter().map(|(index, drawn)| serde_json::json!({
+            "drawn": made.here.drawn.iter().map(|(index, drawn)| serde_json::json!({
                 "index": index,
                 "template": drawn.template,
                 "id": drawn.id.0,
                 "models": drawn.models.as_ref().map(|(_, models)| models.len()),
             })).collect::<Vec<_>>(),
-            "loading": made.loading.keys().collect::<Vec<_>>(),
-            "props": made.props.iter().map(|(index, drawn)| serde_json::json!({
+            "loading": made.here.loading.keys().collect::<Vec<_>>(),
+            "props": made.here.props.iter().map(|(index, drawn)| serde_json::json!({
                 "index": index,
                 "template": drawn.template,
                 "drawn": drawn.models.is_some(),
             })).collect::<Vec<_>>(),
-            "floor": made.floor.iter().map(|(id, drawn)| serde_json::json!({
+            "floor": made.here.floor.iter().map(|(id, drawn)| serde_json::json!({
                 "item": id,
                 "template": drawn.template,
                 "drawn": drawn.models.is_some(),
             })).collect::<Vec<_>>(),
-            "disguises": made.worn.iter().map(|(id, guise)| serde_json::json!({
+            "disguises": made.here.worn.iter().map(|(id, guise)| serde_json::json!({
                 "id": id.0,
                 "appearance": guise.appearance,
                 "armour": guise.armour,
                 "head": guise.head,
                 "headgear": guise.headgear,
                 "drawn": made.disguise(*id).is_some(),
-                "loading": made.guises_loading.contains_key(id),
+                "loading": made.here.guises_loading.contains_key(id),
             })).collect::<Vec<_>>(),
             "loads": made.loads,
             "last_load_ms": made.last_ms,
             "last_spawn_ms": made.last_spawn_ms,
             "visited": made.visited,
-            "modules": read(&made.modules),
+            "modules": read(&made.here.modules),
             "notes": made.notes,
         }),
     );
@@ -1372,7 +1359,7 @@ fn foresee(
     // A creature of the scene being loaded would wait for the read, which
     // holds the module's creature load while it places the creature
     // (`Made::read`).
-    if !loading && !(forecast.in_play && made.loading.is_empty()) {
+    if !loading && !(forecast.in_play && made.here.loading.is_empty()) {
         return;
     }
     let Some(template) = forecast.templates.get(forecast.read).cloned() else {
@@ -1554,7 +1541,7 @@ fn track_disguises(
         // already left `snapshot.goods`, so skip re-evaluating `guise` and
         // keep any already-loaded guise until they finish fading out.
         if snapshot.get(entity.id).is_none() {
-            if made.worn.contains_key(&entity.id) {
+            if made.here.worn.contains_key(&entity.id) {
                 made.wearing.push(entity.id);
             }
             continue;
@@ -1563,24 +1550,24 @@ fn track_disguises(
             continue;
         };
         made.wearing.push(entity.id);
-        if !made
-            .worn
+        if !(made.here.worn)
             .get(&entity.id)
             .is_some_and(|guise| worn.is(guise))
         {
-            made.worn.insert(entity.id, worn.guise());
+            made.here.worn.insert(entity.id, worn.guise());
         }
     }
     let wearing = &made.wearing;
-    made.worn.retain(|id, _| wearing.contains(id));
+    made.here.worn.retain(|id, _| wearing.contains(id));
     let gone: Vec<(SimId, Guise)> = made
+        .here
         .guises
         .keys()
         .filter(|(id, _)| snapshot.drawn(*id).is_none())
         .cloned()
         .collect();
     for key in gone {
-        if let Some(Some(guised)) = made.guises.remove(&key) {
+        if let Some(Some(guised)) = made.here.guises.remove(&key) {
             for placed in &mut scene.models[guised.models] {
                 placed.ir.meshes = Vec::new();
                 placed.clip = None;
@@ -1588,24 +1575,27 @@ fn track_disguises(
             commands.entity(guised.root).despawn();
         }
     }
-    let worn = &made.worn;
-    made.guises_loading
+    let worn = &made.here.worn;
+    made.here
+        .guises_loading
         .retain(|id, (guise, _)| worn.get(id) == Some(guise));
-    for (&id, guise) in &made.worn {
-        if !made.guises.contains_key(&(id, guise.clone())) && !made.guises_loading.contains_key(&id)
+    for (&id, guise) in &made.here.worn {
+        if !made.here.guises.contains_key(&(id, guise.clone()))
+            && !made.here.guises_loading.contains_key(&id)
         {
             let task = made.load_guise(guise.clone(), level);
-            made.guises_loading.insert(id, (guise.clone(), task));
+            made.here.guises_loading.insert(id, (guise.clone(), task));
         }
     }
     let done: Vec<SimId> = made
+        .here
         .guises_loading
         .iter()
         .filter(|(_, (_, task))| task.is_finished())
         .map(|(&id, _)| id)
         .collect();
     for id in done {
-        let Some((guise, task)) = made.guises_loading.remove(&id) else {
+        let Some((guise, task)) = made.here.guises_loading.remove(&id) else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
@@ -1634,7 +1624,7 @@ fn track_disguises(
             "disguise of #{} (appearance {}, wearing {:?}): {drawn}",
             id.0, guise.appearance, guise.armour,
         );
-        made.guises.insert((id, guise), guised);
+        made.here.guises.insert((id, guise), guised);
     }
 }
 
@@ -1738,6 +1728,7 @@ fn track_props(
             .is_some_and(|(_, spawned)| spawned.template.eq_ignore_ascii_case(template))
     };
     let gone: Vec<u32> = made
+        .here
         .props
         .iter()
         .filter(|(index, drawn)| !same(index, &drawn.template))
@@ -1746,10 +1737,11 @@ fn track_props(
     for index in gone {
         made.depart_prop(index, scene, commands);
     }
-    made.props_loading
+    made.here
+        .props_loading
         .retain(|index, loading| same(index, &loading.template));
     for (&index, &(entity, spawned)) in &present {
-        if let Some(drawn) = made.props.get_mut(&index) {
+        if let Some(drawn) = made.here.props.get_mut(&index) {
             if (drawn.yaw - spawned.yaw).abs() > 1e-3 {
                 drawn.yaw = spawned.yaw;
                 let facing = spawned.yaw.to_radians();
@@ -1762,12 +1754,12 @@ fn track_props(
                     }
                 }
             }
-        } else if !made.props_loading.contains_key(&index) {
+        } else if !made.here.props_loading.contains_key(&index) {
             let task = made.load_prop(
                 (index, &spawned.template, entity.position, spawned.yaw),
                 level,
             );
-            made.props_loading.insert(
+            made.here.props_loading.insert(
                 index,
                 PropLoading {
                     template: spawned.template.clone(),
@@ -1778,6 +1770,7 @@ fn track_props(
         }
     }
     let done: Vec<u32> = made
+        .here
         .props_loading
         .iter()
         .filter(|(_, loading)| loading.task.is_finished())
@@ -1788,7 +1781,7 @@ fn track_props(
             template,
             mut yaw,
             task,
-        }) = made.props_loading.remove(&index)
+        }) = made.here.props_loading.remove(&index)
         else {
             continue;
         };
@@ -1820,7 +1813,7 @@ fn track_props(
                 "not drawn"
             }
         );
-        made.props.insert(
+        made.here.props.insert(
             index,
             PropDrawn {
                 template,
@@ -1920,30 +1913,33 @@ fn track_mines(
             .is_some_and(|(wanted, ..)| wanted.eq_ignore_ascii_case(model))
     };
     let gone: Vec<u32> = made
+        .here
         .mines
         .iter()
         .filter(|(index, drawn)| !same(index, &drawn.template))
         .map(|(&index, _)| index)
         .collect();
     for index in gone {
-        leave(made.mines.remove(&index), scene, commands);
+        leave(made.here.mines.remove(&index), scene, commands);
     }
-    made.mines_loading
+    made.here
+        .mines_loading
         .retain(|index, (model, ..)| same(index, model));
     for (&index, (model, at)) in &present {
-        if !made.mines.contains_key(&index) && !made.mines_loading.contains_key(&index) {
+        if !made.here.mines.contains_key(&index) && !made.here.mines_loading.contains_key(&index) {
             let task = made.load_mine((model, *at), level);
-            made.mines_loading.insert(index, (model.clone(), task));
+            made.here.mines_loading.insert(index, (model.clone(), task));
         }
     }
     let done: Vec<u32> = made
+        .here
         .mines_loading
         .iter()
         .filter(|(_, (.., task))| task.is_finished())
         .map(|(&index, _)| index)
         .collect();
     for index in done {
-        let Some((model, task)) = made.mines_loading.remove(&index) else {
+        let Some((model, task)) = made.here.mines_loading.remove(&index) else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
@@ -1968,7 +1964,7 @@ fn track_mines(
                 "not drawn"
             }
         );
-        made.mines.insert(
+        made.here.mines.insert(
             index,
             PropDrawn {
                 template: model,
@@ -2054,30 +2050,35 @@ fn track_floor(
             .is_some_and(|(wanted, _)| wanted.eq_ignore_ascii_case(template))
     };
     let gone: Vec<u32> = made
+        .here
         .floor
         .iter()
         .filter(|(id, drawn)| !same(id, &drawn.template))
         .map(|(&id, _)| id)
         .collect();
     for id in gone {
-        leave(made.floor.remove(&id), scene, commands);
+        leave(made.here.floor.remove(&id), scene, commands);
     }
-    made.floor_loading
+    made.here
+        .floor_loading
         .retain(|id, (template, _)| same(id, template));
     for (&id, &(template, lying)) in &present {
-        if !made.floor.contains_key(&id) && !made.floor_loading.contains_key(&id) {
+        if !made.here.floor.contains_key(&id) && !made.here.floor_loading.contains_key(&id) {
             let task = made.load_floor_item((template, lying), level);
-            made.floor_loading.insert(id, (template.to_string(), task));
+            made.here
+                .floor_loading
+                .insert(id, (template.to_string(), task));
         }
     }
     let done: Vec<u32> = made
+        .here
         .floor_loading
         .iter()
         .filter(|(_, (_, task))| task.is_finished())
         .map(|(&id, _)| id)
         .collect();
     for id in done {
-        let Some((template, task)) = made.floor_loading.remove(&id) else {
+        let Some((template, task)) = made.here.floor_loading.remove(&id) else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
@@ -2098,7 +2099,7 @@ fn track_floor(
                 "not drawn"
             }
         );
-        made.floor.insert(
+        made.here.floor.insert(
             id,
             PropDrawn {
                 template,

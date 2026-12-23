@@ -575,7 +575,14 @@ impl ActiveScenes {
         if let Some(old_cell) = old {
             if demote_old_to_hidden {
                 if let Some(old_entry) = self.entries.get_mut(&old_cell) {
-                    old_entry.state = CellRenderState::ResidentHidden;
+                    // One that was left before its entities were there gets them
+                    // hidden.
+                    old_entry.state = match old_entry.state {
+                        CellRenderState::PendingSpawn { .. } => {
+                            CellRenderState::PendingSpawn { hidden: true }
+                        }
+                        _ => CellRenderState::ResidentHidden,
+                    };
                 }
             } else {
                 self.enqueue_removal(old_cell, immediate_old_teardown);

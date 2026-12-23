@@ -8,10 +8,11 @@
 //! scene in and starts every view over, as a module change does. It needs no
 //! loading screen when the scene is already spawned.
 //!
-//! **The scene that was left** is taken down. The views put the creatures and
-//! the clothes that they made into the scene that they draw, and cannot take
-//! them out again. A cell that stays in the set is loaded once more, so that the
-//! player can go back.
+//! **The scene that was left** stays, hidden, with the creatures and the clothes
+//! that the views put into it (`left_scenes`). A player who turns round, or whom
+//! the host puts back, sees it again at once. When there is no room for it, it
+//! is taken down, and the cell is loaded once more. A cell for which a character
+//! waits takes the place of a hidden scene that nobody waits for.
 //!
 //! **A client that is not ready.** The host keeps a portal closed until the
 //! player's client has the cell behind it. When a character waits there for
@@ -36,6 +37,7 @@ use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, ModuleLoader};
 use crate::hardware_budget::HardwareBudget;
 use crate::lifecycle::LoadingScreen;
+use crate::made::Forecast;
 use crate::net_join::{Joined, log_built};
 use crate::play::Wear;
 use crate::sim_host::{Lifecycle, Loading, SceneSwap};
@@ -50,8 +52,10 @@ pub const PATIENCE: Duration = Duration::from_secs(4);
 pub const CANNOT_LOAD: &str = "this version of the game cannot load the host's place";
 
 /// The scene of a cell that is not shown.
+#[derive(Default)]
 enum Scene {
     /// It is not here, or the run draws nothing.
+    #[default]
     None,
     /// It is loaded, and has no entities.
     Loaded(DressedScene),
@@ -61,8 +65,17 @@ enum Scene {
 
 struct Spawned {
     render: RenderCell,
-    bodies: Vec<usize>,
-    wears: Vec<Wear>,
+    seated: Seated,
+}
+
+/// The players in the scene of a cell.
+#[derive(Default)]
+pub struct Seated {
+    /// Their bodies among the models of the scene. None once the scene was
+    /// shown, because the views know them from then on.
+    pub bodies: Option<Vec<usize>>,
+    /// What each of them wears there.
+    pub wears: Vec<Wear>,
 }
 
 struct Cell {
@@ -169,9 +182,10 @@ pub struct Entered {
     pub level: Level,
     pub resolver: Option<Arc<Resolver>>,
     pub made: Vec<String>,
-    /// The players' bodies in the scene, and what they wear. None in a run that
-    /// draws nothing.
-    pub bodies: Option<(Vec<usize>, Vec<Wear>)>,
+    /// The players in the scene. None in a run that draws nothing.
+    pub seated: Option<Seated>,
+    /// The cell that was shown before.
+    pub left: Option<CellId>,
     /// The entities of the scene were there before, so the picture is whole at
     /// once.
     pub was_spawned: bool,
@@ -370,6 +384,12 @@ impl NetCells {
             for render in self.gone.drain(..) {
                 scenes.evict_cell(render, false);
             }
+            // The game takes hidden scenes down when video memory runs short.
+            for had in self.cells.values_mut() {
+                if matches!(&had.scene, Scene::Spawned(own) if !scenes.contains(own.render)) {
+                    had.scene = Scene::None;
+                }
+            }
         }
         self.adopt_first(home, here);
         self.load();
@@ -458,18 +478,36 @@ impl NetCells {
             if !urgent && pressure() != Pressure::Normal {
                 return;
             }
-            for (cell, had) in &mut self.cells {
-                if had.urgent != urgent || !matches!(had.scene, Scene::Loaded(_)) {
-                    continue;
-                }
-                if !scenes.can_admit_hidden(self.most_scenes).unwrap_or(false) {
+            let waits = |(cell, had): (&CellId, &Cell)| {
+                let waits = had.urgent == urgent && matches!(had.scene, Scene::Loaded(_));
+                waits.then_some(*cell)
+            };
+            let waiting: Vec<CellId> = self.cells.iter().filter_map(waits).collect();
+            for cell in waiting {
+                let has_room = scenes.can_admit_hidden(self.most_scenes).unwrap_or(false);
+                if !has_room && !(urgent && self.make_room(scenes)) {
                     return;
                 }
-                if let Scene::Loaded(scene) = std::mem::replace(&mut had.scene, Scene::None) {
-                    had.scene = Scene::Spawned(spawn(scenes, *cell, scene));
+                if let Some(had) = self.cells.get_mut(&cell)
+                    && let Scene::Loaded(scene) = std::mem::take(&mut had.scene)
+                {
+                    had.scene = Scene::Spawned(spawn(scenes, cell, scene));
                 }
             }
         }
+    }
+
+    /// Takes down a hidden scene that no character waits for. Returns whether
+    /// there was one.
+    fn make_room(&mut self, scenes: &mut ActiveScenes) -> bool {
+        let mut idle = (self.cells.values_mut()).filter(|had| !had.urgent);
+        let Some(had) = idle.find(|had| matches!(had.scene, Scene::Spawned(_))) else {
+            return false;
+        };
+        if let Scene::Spawned(spawned) = std::mem::take(&mut had.scene) {
+            scenes.evict_cell(spawned.render, false);
+        }
+        true
     }
 
     /// What the client does not know yet of the cells in its set.
@@ -496,22 +534,26 @@ impl NetCells {
     fn enter(&mut self, home: CellId, scenes: Option<&mut ActiveScenes>) -> Option<Entered> {
         let had = (self.cells.get_mut(&home)).filter(|cell| cell.is_here(self.draws))?;
         let level = had.level.clone()?.ok()?;
-        let (mut bodies, mut was_spawned) = (None, true);
+        let (resolver, made) = (had.resolver.clone(), had.made.clone());
+        let left = self.shown.filter(|left| self.cells.contains_key(left));
+        let (mut seated, mut was_spawned) = (None, true);
         if let Some(scenes) = scenes.filter(|_| self.draws) {
+            let had = self.cells.get_mut(&home)?;
             was_spawned = had.has_entities(scenes);
-            let spawned = match std::mem::replace(&mut had.scene, Scene::None) {
+            let spawned = match std::mem::take(&mut had.scene) {
                 Scene::None => return None,
                 Scene::Loaded(scene) => spawn(scenes, home, scene),
                 Scene::Spawned(spawned) => spawned,
             };
-            scenes.promote_primary(spawned.render, Some(home), false, false);
-            bodies = Some((spawned.bodies, spawned.wears));
+            self.show(spawned.render, (home, left), scenes);
+            seated = Some(spawned.seated);
         }
         let entered = Entered {
             level,
-            resolver: had.resolver.clone(),
-            made: had.made.clone(),
-            bodies,
+            resolver,
+            made,
+            seated,
+            left,
             was_spawned,
         };
         self.shown = Some(home);
@@ -519,6 +561,45 @@ impl NetCells {
         self.counts.entered += 1;
         self.counts.were_spawned += u32::from(was_spawned);
         Some(entered)
+    }
+
+    /// Shows the scene `render` of `home`. The scene of the cell `left` stays,
+    /// hidden, when there is room for it.
+    fn show(
+        &mut self,
+        render: RenderCell,
+        (home, left): (CellId, Option<CellId>),
+        scenes: &mut ActiveScenes,
+    ) {
+        // The new scene is counted already.
+        let has_room = |scenes: &ActiveScenes| scenes.resident_count() <= self.most_scenes;
+        let left = left.filter(|left| !self.cells[left].has_left);
+        let stays = left.is_some() && (has_room(scenes) || self.make_room(scenes));
+        let old = scenes.promote_primary(render, Some(home), stays, false);
+        if let Some((left, render)) = left.zip(old).filter(|_| stays)
+            && let Some(had) = self.cells.get_mut(&left)
+        {
+            let seated = Seated::default();
+            had.scene = Scene::Spawned(Spawned { render, seated });
+        }
+    }
+
+    /// The run used these with the scene of `left` while that cell was shown. It
+    /// needs them when the character comes back.
+    fn put_back(
+        &mut self,
+        left: CellId,
+        resolver: Option<Arc<Resolver>>,
+        made: Vec<String>,
+        wears: Vec<Wear>,
+    ) {
+        let Some(had) = self.cells.get_mut(&left) else {
+            return;
+        };
+        (had.resolver, had.made) = (resolver, made);
+        if let Scene::Spawned(spawned) = &mut had.scene {
+            spawned.seated.wears = wears;
+        }
     }
 
     /// What the loading screen does at `now`. It comes up when a character
@@ -565,8 +646,10 @@ fn spawn(scenes: &mut ActiveScenes, cell: CellId, dressed: DressedScene) -> Spaw
     }
     Spawned {
         render,
-        bodies: dressed.bodies,
-        wears: dressed.wears,
+        seated: Seated {
+            bodies: Some(dressed.bodies),
+            wears: dressed.wears,
+        },
     }
 }
 
@@ -588,6 +671,7 @@ pub(crate) fn follow(
     mut swap: ResMut<SceneSwap>,
     mut loading: ResMut<Loading>,
     mut scenes: Option<ResMut<ActiveScenes>>,
+    forecast: Option<ResMut<Forecast>>,
     mut commands: Commands,
 ) {
     if joined.cells.is_idle() {
@@ -640,27 +724,36 @@ pub(crate) fn follow(
         loading.progress = 1.0;
         loading.committed = Some(Instant::now());
     }
-    commands.insert_resource(crate::made::Forecast::new(
-        entered.level.name(),
-        entered.made,
-    ));
+    let next = Forecast::new(entered.level.name(), entered.made);
+    let made = match forecast {
+        Some(mut now) => std::mem::replace(&mut *now, next).templates,
+        None => {
+            commands.insert_resource(next);
+            Vec::new()
+        }
+    };
     joined.level = entered.level.clone();
     joined.generation += 1;
-    let (bodies, wears) = entered.bodies.unzip();
+    let scene = entered.seated.is_some();
+    let Seated { bodies, wears } = entered.seated.unwrap_or_default();
     // A player who changed clothes after the scene was made is dressed again
     // (`wardrobe`).
     let body = joined.lifecycle.as_ref().and_then(|own| own.body.as_ref());
-    if let (Some(body), Some(wears)) = (body, wears) {
+    let wore = body.filter(|_| scene).map(|body| {
         let mut dressed = body.dressed.lock().unwrap_or_else(PoisonError::into_inner);
-        dressed.wears = wears;
-    }
-    *swap = SceneSwap {
+        std::mem::replace(&mut dressed.wears, wears)
+    });
+    let now = SceneSwap {
         generation: joined.generation,
         session_generation: joined.session_generation,
         cell_rev: swap.cell_rev,
-        scene: bodies.is_some(),
+        scene,
         body: bodies,
         level: entered.level,
         resolver: entered.resolver,
     };
+    let was = std::mem::replace(&mut *swap, now);
+    if let Some(left) = entered.left {
+        (joined.cells).put_back(left, was.resolver, made, wore.unwrap_or_default());
+    }
 }

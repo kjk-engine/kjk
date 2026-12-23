@@ -3945,6 +3945,15 @@ impl Bodies {
     }
 }
 
+/// The characters' things of a scene that the player left (`left_scenes`):
+/// their weapons, the seats' bodies, and the seats' rigs, which fit those
+/// bodies.
+#[derive(Default)]
+pub struct InScene {
+    holdings: Holdings,
+    seats: Option<(Bodies, Vec<Arc<BodyRig>>)>,
+}
+
 /// The sim's blades in hand of the characters posed, each with its hand:
 /// what their gripping hands reach for (`Cast::draw`).
 pub type Reaching = BTreeMap<SimId, Vec<(Blade, Hand)>>;
@@ -4217,25 +4226,37 @@ impl Cast {
         })
     }
 
-    /// A new world: every character starts over, the players on their
-    /// bodies there (`bodies`, each seat's). In the same scene (`kept`) each
-    /// takes the weapons it held when it is drawn again
-    /// (`Holdings::reset`). Blades' indices returned to retire.
     /// Seat `seat`'s body model, in the scene's models.
     pub fn body_of(&self, seat: Seat) -> Option<usize> {
         self.bodies.of(seat)
     }
 
-    pub fn reset(
-        &mut self,
-        bodies: Option<&[usize]>,
-        kept: bool,
-        commands: &mut Commands,
-    ) -> Vec<usize> {
-        if let Some(bodies) = bodies {
+    /// The characters' things of the scene that is left, after
+    /// [`Cast::reset`].
+    pub fn leave(&mut self) -> InScene {
+        InScene {
+            holdings: std::mem::take(&mut self.holdings),
+            seats: Some((self.bodies.clone(), self.player_rigs.clone())),
+        }
+    }
+
+    /// Another scene is shown, with the characters' things `scene`. A scene
+    /// that was not shown before has the seats' bodies `bodies`.
+    pub fn enter(&mut self, scene: InScene, bodies: Option<&[usize]>) {
+        self.holdings = scene.holdings;
+        if let Some((bodies, rigs)) = scene.seats {
+            (self.bodies, self.player_rigs) = (bodies, rigs);
+        } else if let Some(bodies) = bodies {
             self.bodies.at = bodies.to_vec();
             self.bodies.dressed.clear();
         }
+    }
+
+    /// A new world: every character starts over. While the scene that they
+    /// were drawn in stays (`kept`), each takes the weapons it held when it is
+    /// drawn in it again (`Holdings::reset`). Blades' indices returned to
+    /// retire.
+    pub fn reset(&mut self, kept: bool, commands: &mut Commands) -> Vec<usize> {
         // Another world's floors are found anew.
         for member in self.members.values_mut().flatten() {
             member.floor = None;

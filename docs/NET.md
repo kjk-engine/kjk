@@ -633,8 +633,11 @@ session in the classic form does not run this code.
   (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
   room is loaded, and is spawned at the crossing behind the loading screen.
 - A crossing puts the other scene in and starts the views over, as a module change
-  does. The scene that was left is taken down, because the views put their own
-  models into it. When its cell stays in the set, it is loaded once more.
+  does. The scene that was left stays, hidden, with the creatures, clothes and
+  weapons that the views put into it (`game::left_scenes`). A player who turns
+  round sees it again without a loading screen. When there is no room for it, it is
+  taken down, and its cell is loaded once more. A cell for which a character waits
+  takes the place of a hidden scene that nobody waits for.
 - What is drawn: only the cell with the player's own character. The level and the
   creatures behind a doorway are not drawn yet, and the sounds and explosions of
   other cells are not played.

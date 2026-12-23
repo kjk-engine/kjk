@@ -32,6 +32,7 @@ use sim::combat::sheet::Sheet;
 use sim::{Instances, Kind, SimId};
 
 use crate::area_data::AreaData;
+use crate::left_scenes::Left;
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
 use crate::scene::{LiveBlades, PrimaryScene, SceneRoot};
@@ -185,21 +186,30 @@ struct Underway {
     task: Task<Result<Ready, String>>,
 }
 
+/// The weapons of one scene.
+#[derive(Default)]
+struct InScene {
+    /// What each character holds when it differs from what it was
+    /// composed with.
+    holds: BTreeMap<Owner, Holding>,
+    /// What each character was last seen wanting to hold.
+    seen: BTreeMap<Owner, Holding>,
+    /// Characters being armed.
+    loading: BTreeMap<Owner, Underway>,
+}
+
 #[derive(Resource)]
 pub struct Armory {
     setup: Setup,
     /// Models read so far, by name (shared with the threads).
     cache: Arc<Mutex<BTreeMap<String, Option<ModelIr>>>>,
     generation: u32,
-    /// What each character holds when it differs from what it was
-    /// composed with.
-    holds: BTreeMap<Owner, Holding>,
+    /// For the scene that is shown.
+    here: InScene,
+    /// For the hidden scenes that the player left.
+    elsewhere: Left<InScene>,
     /// What a load failed to give each character, in this module.
     failed: BTreeMap<Owner, Holding>,
-    /// What each character was last seen wanting to hold, in this scene.
-    seen: BTreeMap<Owner, Holding>,
-    /// Characters being armed.
-    loading: BTreeMap<Owner, Underway>,
     armed: usize,
     /// Characters armed again with a draw, and at which tick.
     drawn: Recent<(Owner, u64)>,
@@ -239,10 +249,9 @@ impl Armory {
             setup,
             cache: Arc::default(),
             generation: 0,
-            holds: BTreeMap::new(),
+            here: InScene::default(),
+            elsewhere: Left::default(),
             failed: BTreeMap::new(),
-            seen: BTreeMap::new(),
-            loading: BTreeMap::new(),
             armed: 0,
             drawn: Recent::default(),
             last_ms: 0.0,
@@ -251,9 +260,7 @@ impl Armory {
     }
 
     fn held(&self, owner: Owner, composed: impl FnOnce() -> Holding) -> Cow<'_, Holding> {
-        self.holds
-            .get(&owner)
-            .map_or_else(|| Cow::Owned(composed()), Cow::Borrowed)
+        (self.here.holds.get(&owner)).map_or_else(|| Cow::Owned(composed()), Cow::Borrowed)
     }
 
     /// Follows the scene into module `name`: its resources are read from
@@ -358,15 +365,13 @@ fn arm_with(
 ) {
     let armory = &mut *armory;
     // A new scene holds the composed weapons again; loads under way are
-    // dropped with it. In the same scene the seats hold what they held.
-    if swap.generation != armory.generation {
-        armory.generation = swap.generation;
-        if swap.scene {
-            armory.holds.clear();
-            armory.loading.clear();
-            armory.seen.clear();
-        }
-    }
+    // dropped with it. In the same scene the seats hold what they held, and in
+    // one that the player left and came back to as well.
+    let is_new = swap.generation != armory.generation && swap.scene;
+    armory.generation = swap.generation;
+    armory
+        .elsewhere
+        .follow(&mut armory.here, primary.scenes(), is_new);
     armory.enter(swap.level.resources());
     let current = presented.0.current();
     let objects = Instances::in_snapshot(&swap.level, current);
@@ -386,21 +391,25 @@ fn arm_with(
         // The exe plays the new wield's draw as a slot's weapon changes
         // (its equip handler; players' characters draw as JA's do).
         let changed = matches!(owner, Owner::Creature(_))
-            && match armory.seen.get(&owner) {
+            && match armory.here.seen.get(&owner) {
                 Some(was) if *was == wanted => false,
-                _ => armory.seen.insert(owner, wanted.clone()).is_some(),
+                _ => armory.here.seen.insert(owner, wanted.clone()).is_some(),
             };
         let held = armory.held(owner, || match owner {
             Owner::Seat(_) => holding(&armory.setup.composed, &[None, None]),
             Owner::Creature(index) => objects.get(index).map_or([None, None], composed_creature),
         });
-        let underway = armory.loading.get(&owner).map(|underway| &underway.holding);
+        let underway = armory
+            .here
+            .loading
+            .get(&owner)
+            .map(|underway| &underway.holding);
         if wanted == *underway.unwrap_or(&*held) {
             continue;
         }
         if wanted == *held {
             // Back to what it holds before the other load came in.
-            armory.loading.remove(&owner);
+            armory.here.loading.remove(&owner);
             continue;
         }
         if armory.failed.get(&owner) == Some(&wanted) {
@@ -410,10 +419,11 @@ fn arm_with(
         if let Some(task) = armory.load(*sheet, worn, area_data) {
             let draws = changed
                 || armory
+                    .here
                     .loading
                     .get(&owner)
                     .is_some_and(|underway| underway.draws);
-            armory.loading.insert(
+            armory.here.loading.insert(
                 owner,
                 Underway {
                     id: entity.id,
@@ -432,6 +442,7 @@ fn arm_with(
         return;
     };
     let done: Vec<Owner> = armory
+        .here
         .loading
         .iter_mut()
         .filter_map(|(owner, underway)| underway.task.is_finished().then_some(*owner))
@@ -443,7 +454,7 @@ fn arm_with(
             sheet,
             draws,
             task,
-        }) = armory.loading.remove(&owner)
+        }) = armory.here.loading.remove(&owner)
         else {
             continue;
         };
@@ -457,7 +468,7 @@ fn arm_with(
             }
             None => continue,
         };
-        armory.holds.insert(owner, holding);
+        armory.here.holds.insert(owner, holding);
         // Each weapon takes the number of the body it is hung on
         // (`light_probes::Unowned`), so it is lit as the hand that holds it.
         let batch = Batch {
@@ -517,9 +528,10 @@ fn arm_with(
     let mut fact = serde_json::json!({
             "armed": armory.armed,
             "drawn": armory.drawn.kept.iter().map(|(owner, ms)| format!("{owner:?} at tick {ms}")).collect::<Vec<_>>(),
-            "loading": armory.loading.len(),
+            "loading": armory.here.loading.len(),
             "last_load_ms": armory.last_ms,
             "holds": armory
+                .here
                 .holds
                 .iter()
                 .map(|(owner, holding)| (format!("{owner:?}"), holding))
