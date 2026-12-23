@@ -4,18 +4,22 @@
 //! Enhanced lighting. Classic lighting and an area without the file look as
 //! before.
 //!
-//! The land is worked out while the area loads (`land`) and is then a mesh
-//! of plain triangles with one small shader (`far_land.wesl`).
+//! The land is worked out while the area loads (`land`). It is then a mesh of
+//! few triangles that keep its outline, a picture of its slopes and colours,
+//! and one small shader (`far_land.wesl`).
 //! `KJK_DISTANCE=off` hides it, for a benchmark. The perf server can change
 //! that while kjk runs.
 
 use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat,
+};
 use bevy::shader::ShaderRef;
 use distance::area::Area;
 use distance::ground::Ground;
@@ -71,7 +75,7 @@ impl Plugin for DistancePlugin {
 
 /// The land's meshes, made while the area loads.
 struct AreaLand {
-    pieces: Vec<land::Piece>,
+    parts: Vec<Part>,
     /// The height of its plain.
     plain: f32,
     sand: Vec4,
@@ -84,6 +88,53 @@ struct AreaLand {
     beds: [Vec4; distance_file::MOST_BEDS],
     /// The file's haze, when the area keeps its own fog.
     haze: Option<distance_file::Haze>,
+}
+
+/// Meshes that are drawn with the same pictures.
+struct Part {
+    pieces: Vec<land::Piece>,
+    /// The colours, and how the light falls or how the ground slopes.
+    pictures: Option<[Image; 2]>,
+    polar: Polar,
+}
+
+/// Where the land's pictures have a place (`land::Picture`). All 0 for what
+/// has none, or texture coordinates of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+struct Polar {
+    /// xy the middle (game space), z the number of rings, w of columns.
+    middle: Vec4,
+    /// x the radius where each band of rings starts, y its first ring, z the
+    /// logarithm of how much wider each ring is than the last.
+    bands: [Vec4; 4],
+}
+
+/// The most triangles that a far view should have, all the way round and in
+/// one view. A pixel of the far land is worth no more.
+const MOST_TRIANGLES: usize = 40_000;
+const MOST_IN_VIEW: usize = 20_000;
+
+/// The most triangles that one view of the game's camera holds (a wide
+/// screen, with the camera's widest angle), and all of them.
+fn count(parts: &[Part], middle: Vec2) -> (usize, usize) {
+    const WAYS: usize = 72;
+    const VIEW: usize = 22;
+    let mut round = [0_usize; WAYS];
+    for piece in parts.iter().flat_map(|part| &part.pieces) {
+        for corners in piece.indices.as_chunks::<3>().0 {
+            let at = corners
+                .iter()
+                .map(|i| piece.positions[*i as usize])
+                .sum::<Vec3>()
+                / 3.0;
+            let way = (at.truncate() - middle)
+                .to_angle()
+                .rem_euclid(std::f32::consts::TAU);
+            round[(way / std::f32::consts::TAU * WAYS as f32) as usize % WAYS] += 1;
+        }
+    }
+    let view = |from: usize| (from..from + VIEW).map(|way| round[way % WAYS]).sum();
+    ((0..WAYS).map(view).max().unwrap_or(0), round.iter().sum())
 }
 
 fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
@@ -111,13 +162,17 @@ fn make(
     let area = Area {
         game: String::new(),
         module: scene.area_data.area().to_string(),
-        entry: scene
-            .rooms
-            .iter()
-            .flat_map(|room| &room.floor)
-            .flatten()
-            .next()
-            .map_or(Vec3::ZERO, |corner| Vec3::from_array(*corner)),
+        // Without an entry, the first corner of the floor. It may belong to a
+        // scrap of floor that joins nothing.
+        entry: (scene.entry.map(|(at, _)| at))
+            .or_else(|| {
+                (scene.rooms.iter())
+                    .flat_map(|room| &room.floor)
+                    .flatten()
+                    .next()
+                    .copied()
+            })
+            .map_or(Vec3::ZERO, Vec3::from_array),
         entry_bearing: 0.0,
         rooms: distance::area::rooms(&scene.rooms, &scene.models, &scene.area_data, &|_| None)?,
     };
@@ -133,7 +188,8 @@ fn make(
     let more: Vec<[Vec3; 3]> = built
         .iter()
         .filter(|(ground, _)| *ground)
-        .flat_map(|(_, piece)| {
+        .flat_map(|(_, part)| &part.pieces)
+        .flat_map(|piece| {
             let corner = |i: &u32| piece.positions[*i as usize];
             (piece.indices.as_chunks::<3>().0.iter())
                 .map(move |corners| corners.each_ref().map(corner))
@@ -141,7 +197,24 @@ fn make(
         .collect();
     let shaped = land::shape(&area, &ground, file, wind, &more).ok_or("the file has no land")?;
     let shaper = land::Shaper::new(land, &ground, file);
-    let mut pieces = shaped.pieces;
+    let strays = shaped.strays_px;
+    let picture = shaped.picture;
+    let mut parts = vec![Part {
+        pieces: shaped.pieces,
+        polar: Polar {
+            middle: Vec4::new(
+                picture.middle.x,
+                picture.middle.y,
+                picture.high as f32,
+                picture.wide as f32,
+            ),
+            bands: picture
+                .bands
+                .map(|[from, ring, grows]| Vec4::new(from, ring, grows, 0.0)),
+        },
+        pictures: Some(pictures_of(&picture)),
+    }];
+    let mut marks: Vec<land::Piece> = Vec::new();
     for mark in &file.landmarks {
         let path = folder.join(&mark.model);
         let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -155,46 +228,51 @@ fn make(
         );
         let mut piece = land::Piece::default();
         for mesh in &meshes {
-            let first = piece.positions.len() as u32;
-            let turned = |n: &[f32; 3]| {
-                frame
-                    .transform_vector3(Vec3::from_array(*n))
-                    .normalize_or(Vec3::Z)
-            };
-            (piece.positions).extend(
-                mesh.positions
-                    .iter()
-                    .map(|p| frame.transform_point3(Vec3::from_array(*p))),
-            );
-            piece.normals.extend(mesh.normals.iter().map(turned));
-            piece.indices.extend(mesh.indices.iter().map(|i| i + first));
+            let placed: Vec<Vec3> = (mesh.positions.iter())
+                .map(|p| frame.transform_point3(Vec3::from_array(*p)))
+                .collect();
             let [r, g, b] = *mark.parts.get(&mesh.material).unwrap_or(&mark.colour);
             let colour = [r, g, b, f32::from(u8::from(mark.layers))];
-            piece.colours.resize(piece.positions.len(), colour);
-        }
-        if piece.normals.len() != piece.positions.len() {
-            return Err(format!(
-                "{}: a landmark's model needs normals",
-                path.display()
-            ));
+            for corners in land::lighter(&placed, &mesh.indices, mark.distance_m) {
+                let first = piece.positions.len() as u32;
+                let face = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+                piece.positions.extend(corners);
+                piece.normals.extend([face.normalize_or(Vec3::Z); 3]);
+                piece.colours.extend([colour; 3]);
+                piece.indices.extend([first, first + 1, first + 2]);
+            }
         }
         piece.haze = Some(mark.haze);
-        pieces.push(piece);
+        marks.push(piece);
     }
-    let of_built: usize = built.iter().map(|(_, piece)| piece.indices.len() / 3).sum();
-    pieces.extend(built.into_iter().map(|(_, piece)| piece));
-    let triangles: usize = pieces.iter().map(|piece| piece.indices.len() / 3).sum();
+    parts.push(Part {
+        pieces: marks,
+        pictures: None,
+        polar: Polar::default(),
+    });
+    let of_land = count(&parts, ground.middle());
+    parts.extend(built.into_iter().map(|(_, part)| part));
+    let (in_view, all) = count(&parts, ground.middle());
     info!(
-        "far land: {triangles} triangles, {of_built} of them built, and {} landmarks in {} ms",
+        "far land: {all} triangles, at most {in_view} in one view. The land and its {} landmarks \
+         have {} of them, at most {} in one view. The outline strays by {strays:.1} pixels. {} ms",
         file.landmarks.len(),
+        of_land.1,
+        of_land.0,
         started.elapsed().as_millis()
     );
+    if all > MOST_TRIANGLES || in_view > MOST_IN_VIEW {
+        warn!(
+            "far land: too many triangles. A far view should have at most {MOST_TRIANGLES}, and \
+             {MOST_IN_VIEW} in one view. Lower `triangles` in its [land], or its models"
+        );
+    }
     let wind = (scene.look.as_deref())
         .and_then(|look| look.table.get("weather"))
         .and_then(|weather| kjk_game::look_file::vec2(weather.as_table()?, "wind"))
         .map_or(Vec2::from_array(land.ripples.wind), Vec2::from_array);
     Ok(AreaLand {
-        pieces,
+        parts,
         sand: Vec4::new(
             land.ripples.length_m[0].max(0.5),
             land.ripples.length_m[1].max(0.5),
@@ -215,50 +293,108 @@ fn make(
     })
 }
 
+/// The land's two pictures for the shader.
+fn pictures_of(picture: &land::Picture) -> [Image; 2] {
+    let make = |data: Vec<u8>, format: TextureFormat| {
+        let size = Extent3d {
+            width: picture.wide,
+            height: picture.high,
+            depth_or_array_layers: 1,
+        };
+        let usage = RenderAssetUsages::RENDER_WORLD;
+        let mut image = Image::new(size, TextureDimension::D2, data, format, usage);
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            ..ImageSamplerDescriptor::linear()
+        });
+        image
+    };
+    let half = |v: f32| half::f16::from_f32(v).to_le_bytes();
+    let slopes = (picture.normals.iter())
+        .flat_map(|n| [n.x, n.y, n.z, 0.0])
+        .flat_map(half)
+        .collect();
+    [
+        make(
+            picture.colours.as_flattened().to_vec(),
+            TextureFormat::Rgba8Unorm,
+        ),
+        make(slopes, TextureFormat::Rgba16Float),
+    ]
+}
+
+/// A picture of what is built, with its smaller copies. Its numbers are
+/// stored levels, and the shader decodes them.
+fn read_picture(path: &std::path::Path) -> Result<Image, String> {
+    let wrong = |why: String| format!("{}: {why}", path.display());
+    let bytes = std::fs::read(path).map_err(|error| wrong(error.to_string()))?;
+    let mut level = image::load_from_memory(&bytes)
+        .map_err(|error| wrong(error.to_string()))?
+        .to_rgba8();
+    let (width, height) = level.dimensions();
+    let levels = width.min(height).max(1).ilog2().clamp(1, 7);
+    let mut data = level.as_raw().clone();
+    for _ in 1..levels {
+        let (wide, high) = (level.width() / 2, level.height() / 2);
+        level = image::imageops::resize(&level, wide, high, image::imageops::FilterType::Triangle);
+        data.extend_from_slice(level.as_raw());
+    }
+    let size = Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new_uninit(
+        size,
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        anisotropy_clamp: 4,
+        ..ImageSamplerDescriptor::linear()
+    });
+    Ok(image)
+}
+
 /// The far buildings and the ground of `file`, one piece for each mesh, and
 /// whether it is ground.
-fn built(folder: &std::path::Path, file: &Distance) -> Result<Vec<(bool, land::Piece)>, String> {
-    let mut pieces = Vec::new();
+fn built(folder: &std::path::Path, file: &Distance) -> Result<Vec<(bool, Part)>, String> {
+    let mut parts = Vec::new();
     for built in &file.built {
         let path = folder.join(&built.model);
         let wrong = |why: String| format!("{}: {why}", path.display());
         let bytes = std::fs::read(&path).map_err(|error| wrong(error.to_string()))?;
-        let meshes = kjk_game::model_glb::read_glb(&bytes).map_err(wrong)?;
-        let seen = kjk_game::model_glb::read_fours(&bytes, "_KJK_SEEN").map_err(wrong)?;
-        let mut last: Option<String> = None;
-        for (mesh, seen) in meshes.iter().zip(seen) {
+        let mut pieces = Vec::new();
+        for mesh in kjk_game::model_glb::read_glb(&bytes).map_err(wrong)? {
             let corners = mesh.positions.len();
-            if mesh.normals.len() != corners {
-                return Err(wrong("a far building needs normals".into()));
+            if mesh.normals.len() != corners || mesh.uv1.len() != corners {
+                return Err(wrong("it needs normals and texture coordinates".into()));
             }
-            // The materials of one mesh are drawn together.
-            if last.as_ref() != Some(&mesh.name) {
-                last = Some(mesh.name.clone());
-                let haze = Some(built.haze);
-                pieces.push((built.ground, land::Piece { haze, ..default() }));
-            }
-            let Some((_, piece)) = pieces.last_mut() else {
-                continue;
-            };
-            let first = piece.positions.len() as u32;
-            let [r, g, b] = *(built.parts.get(&mesh.material))
-                .ok_or_else(|| wrong(format!("no colour for the material {}", mesh.material)))?;
-            (piece.positions).extend(mesh.positions.iter().copied().map(Vec3::from_array));
-            (piece.normals).extend(mesh.normals.iter().copied().map(Vec3::from_array));
-            piece.indices.extend(mesh.indices.iter().map(|i| i + first));
-            piece
-                .colours
-                .extend(std::iter::repeat_n([r, g, b, 0.0], corners));
-            if seen.len() == corners {
-                piece
-                    .seen
-                    .extend(seen.iter().map(|[a, b, sky, _]| [*a, *b, *sky]));
-            } else {
-                piece.seen.extend(std::iter::repeat_n([1.0; 3], corners));
-            }
+            pieces.push(land::Piece {
+                positions: mesh.positions.into_iter().map(Vec3::from_array).collect(),
+                normals: mesh.normals.into_iter().map(Vec3::from_array).collect(),
+                colours: vec![[1.0, 1.0, 1.0, 0.0]; corners],
+                indices: mesh.indices,
+                haze: Some(built.haze),
+                uvs: mesh.uv1,
+            });
         }
+        let picture = read_picture(&folder.join(&built.picture))?;
+        let light = read_picture(&folder.join(&built.light))?;
+        parts.push((
+            built.ground,
+            Part {
+                pieces,
+                pictures: Some([picture, light]),
+                polar: Polar::default(),
+            },
+        ));
     }
-    Ok(pieces)
+    Ok(parts)
 }
 
 /// The numbers of the land's shader (`Land` in `far_land.wesl`).
@@ -279,6 +415,7 @@ struct LandParams {
     air: Vec4,
     more_air: Vec4,
     beds: [Vec4; distance_file::MOST_BEDS],
+    polar: Polar,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -288,6 +425,11 @@ struct LandMaterial {
     #[texture(1)]
     #[sampler(2)]
     sky: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    picture: Option<Handle<Image>>,
+    #[texture(5)]
+    light: Option<Handle<Image>>,
 }
 
 impl Material for LandMaterial {
@@ -316,15 +458,11 @@ struct FarLand;
 fn mesh_of(piece: &land::Piece) -> Mesh {
     let mut mesh = plain_mesh_of(piece);
     if let Some(haze) = piece.haze {
-        // What is built has 1 and more in the second number: 1 and how much
-        // of the sky a corner sees.
-        let sky = |i: usize| piece.seen.get(i).map_or(0.0, |seen| 1.0 + seen[2]);
-        let every: Vec<_> = (0..piece.positions.len()).map(|i| [haze, sky(i)]).collect();
+        let every = vec![[haze, 0.0]; piece.positions.len()];
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, every);
     }
-    if !piece.seen.is_empty() {
-        let suns: Vec<_> = piece.seen.iter().map(|[a, b, _]| [*a, *b]).collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, suns);
+    if !piece.uvs.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, piece.uvs.clone());
     }
     mesh
 }
@@ -351,6 +489,7 @@ fn spawn(
     old: Query<Entity, With<FarLand>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LandMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     mut spawned: Local<Option<bool>>,
 ) {
     let Some(scene) = scene else { return };
@@ -366,24 +505,37 @@ fn spawn(
     else {
         return;
     };
-    let material = materials.add(LandMaterial {
-        params: LandParams::default(),
-        sky: SKY_TABLE,
-    });
-    for piece in &land.pieces {
-        let part = commands
-            .spawn((
-                FarLand,
-                Mesh3d(meshes.add(mesh_of(piece))),
-                MeshMaterial3d(material.clone()),
-                Transform::IDENTITY,
-                Visibility::Inherited,
-                NotShadowCaster,
-                NotShadowReceiver,
-                Name::new("far land"),
-            ))
-            .id();
-        commands.entity(root).add_child(part);
+    for part in &land.parts {
+        let [picture, light] = match &part.pictures {
+            Some(pictures) => pictures
+                .each_ref()
+                .map(|picture| Some(images.add(picture.clone()))),
+            None => [None, None],
+        };
+        let material = materials.add(LandMaterial {
+            params: LandParams {
+                polar: part.polar,
+                ..default()
+            },
+            sky: SKY_TABLE,
+            picture,
+            light,
+        });
+        for piece in &part.pieces {
+            let drawn = commands
+                .spawn((
+                    FarLand,
+                    Mesh3d(meshes.add(mesh_of(piece))),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    Name::new("far land"),
+                ))
+                .id();
+            commands.entity(root).add_child(drawn);
+        }
     }
 }
 
@@ -471,6 +623,7 @@ fn follow(
             Vec4::new(shimmer.mirage.clamp(0.0, 1.0), drift.speed, 0.0, 0.0)
         }),
         beds: land.beds,
+        polar: Polar::default(),
     };
     for (material, mut visibility) in &mut lands {
         visibility.set_if_neq(if off {
@@ -478,6 +631,13 @@ fn follow(
         } else {
             Visibility::Inherited
         });
+        let Some(polar) = materials
+            .get(&material.0)
+            .map(|material| material.params.polar)
+        else {
+            continue;
+        };
+        let params = LandParams { polar, ..params };
         if (materials.get(&material.0)).is_some_and(|material| material.params != params)
             && let Some(mut material) = materials.get_mut(&material.0)
         {

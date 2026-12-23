@@ -2,30 +2,40 @@
 //! while the area loads. All places are in game space.
 //!
 //! The land is one grid of rings around the area's middle. Its rings lie
-//! farther apart the farther away they are, so a triangle covers about the
-//! same part of the screen everywhere. It starts under the area's own ground,
-//! takes that ground's height where it ends, and turns into the shapes of the
-//! file from there.
+//! farther apart the farther away they are. It starts under the area's own
+//! ground, takes that ground's height where it ends, and turns into the shapes
+//! of the file from there.
+//!
+//! The grid has about a million triangles and is not drawn. Its slopes and
+//! colours go into a picture (`Picture`), which the shader reads. The mesh
+//! keeps only the triangles that its outline on the screen needs, and none
+//! where no player can look (`Rings::outlined`).
 
 use bevy::math::{Vec2, Vec3};
 use distance::area::Area;
-use distance::ground::{Grid, Ground, Kind};
+use distance::ground::{Grid, Ground, JUMP_EYE_M, Kind};
 use kjk_game::distance_file::{Distance, Land, Shape, ShapeKind, Shared};
 
-/// The columns of the grid all the way round, and the pieces it is cut
-/// into, so that those behind the camera are not drawn.
-const COLUMNS: usize = 960;
+/// The columns of the grid all the way round, and the pieces its triangles
+/// are cut into, so that those behind the camera are not drawn.
+const COLUMNS: usize = 1920;
 const PIECES: usize = 16;
-/// Where the land's outer belt begins, which has twice the columns, as the
-/// cliffs of the rock need them.
-const BELT_FROM_M: f32 = 1900.0;
 /// How much wider each ring is than the one inside it, by how far away it is.
 const RINGS_GROW: [(f32, f32); 4] = [
     (450.0, 1.018),
-    (BELT_FROM_M, 1.011),
+    (1900.0, 1.011),
     (4200.0, 1.0055),
     (f32::MAX, 1.020),
 ];
+/// The columns that the simplified strip goes on past a whole turn, so that no
+/// gap opens where its ends meet.
+const LAPPED: usize = 8;
+/// One pixel of a screen 1080 high through the game's camera, in radians.
+pub const PIXEL: f32 = 0.00118;
+/// How much a place may move toward the eye or away from it when triangles go,
+/// against a move across the view. The outline does not show it, but the
+/// picture of a cliff would slip.
+const DEPTH_COUNTS: f32 = 0.35;
 /// The metres between two places that the land takes a height from.
 const ANCHOR_STEP_M: f32 = 3.0;
 /// The land lies under the lowest ground within so many metres, because its
@@ -39,14 +49,32 @@ pub struct Piece {
     /// Stored levels, and how much of the place is rock.
     pub colours: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
-    /// How much of the haze it takes, for a landmark.
+    /// How much of the haze it takes, for a landmark and for what is built.
     pub haze: Option<f32>,
-    /// How much of each sun and of the sky a corner sees, for what is built.
-    pub seen: Vec<[f32; 3]>,
+    /// The place in its pictures, for what is built.
+    pub uvs: Vec<[f32; 2]>,
+}
+
+/// The land's slopes and colours, one row for each ring and one column for
+/// each way round.
+pub struct Picture {
+    pub wide: u32,
+    pub high: u32,
+    /// Stored levels, and how much of the place is rock.
+    pub colours: Vec<[u8; 4]>,
+    /// The way its surface faces (game space).
+    pub normals: Vec<Vec3>,
+    pub middle: Vec2,
+    /// Where the rings start to grow at another rate: the radius, the ring,
+    /// and the logarithm of the rate.
+    pub bands: [[f32; 3]; 4],
 }
 
 pub struct Shaped {
     pub pieces: Vec<Piece>,
+    pub picture: Picture,
+    /// How far the outline strays at most, in pixels.
+    pub strays_px: f32,
 }
 
 /// A place where the land has a given height.
@@ -93,20 +121,43 @@ pub fn shape(
         .fold(f32::MAX, f32::min);
     let first = (first - overlap * 1.5).max(20.0);
     let mut radii = vec![first];
+    let mut bands: Vec<[f32; 3]> = Vec::new();
     while let Some(last) = radii.last().copied().filter(|last| *last < land.reach_m) {
-        let grows = RINGS_GROW
-            .iter()
-            .find(|(to, _)| last < *to)
-            .map_or(1.02, |(_, grows)| *grows);
-        radii.push(last * (1.0 + (grows - 1.0) / land.fine));
+        let grows =
+            (RINGS_GROW.iter().find(|(to, _)| last < *to)).map_or(1.02, |(_, grows)| *grows);
+        if bands.last().is_none_or(|band| band[2] != grows.ln()) {
+            bands.push([last, (radii.len() - 1) as f32, grows.ln()]);
+        }
+        radii.push(last * grows);
     }
-    let split = (radii.iter().position(|r| *r >= BELT_FROM_M)).unwrap_or(radii.len() - 1);
-    let place = |p: Vec2| one(&shaper, &under, &anchors, file, p);
-    // A whole number of columns for each piece, and an even one.
-    let columns = ((COLUMNS as f32 * land.fine) as usize / (PIECES * 2)).max(1) * PIECES * 2;
-    let mut pieces = belt(&radii[..=split], columns, middle, false, &place);
-    pieces.extend(belt(&radii[split..], columns * 2, middle, true, &place));
-    Some(Shaped { pieces })
+    let last = *bands.last()?;
+    bands.resize(4, [f32::MAX, last[1], last[2]]);
+    let hidden = |p: Vec2| {
+        let way = p - middle;
+        (land.hidden.iter()).any(|part| {
+            way.length() < part.to_m && into_arc(part.arc, way.to_angle().to_degrees()) > 0.0
+        })
+    };
+    let place = |p: Vec2| {
+        if hidden(p) {
+            return (p.extend(land.base_m), [0.0; 4], false);
+        }
+        one(&shaper, &under, &anchors, file, p)
+    };
+    let rings = Rings::new(&radii, middle, &place);
+    let eyes = eyes(ground);
+    let seen = rings.seen(&eyes, &drawn);
+    let near = eyes
+        .iter()
+        .map(|eye| eye.truncate().distance(middle))
+        .fold(0.0, f32::max);
+    let high = eyes.iter().map(|eye| eye.z).sum::<f32>() / eyes.len().max(1) as f32;
+    let (pieces, strays) = rings.outlined(&seen, (near, high), land.triangles);
+    Some(Shaped {
+        pieces,
+        picture: rings.picture([bands[0], bands[1], bands[2], bands[3]]),
+        strays_px: strays / PIXEL,
+    })
 }
 
 /// `drawn` with the triangles of `more` laid in where it has nothing.
@@ -137,99 +188,298 @@ fn joined(drawn: Grid, more: &[[Vec3; 3]]) -> Grid {
 /// A place's height and colour, and whether it is part of the land.
 type Place = (Vec3, [f32; 4], bool);
 
-/// The rings `radii` of the land, cut into pieces. With `joins`, the first
-/// ring belongs to a belt with half the columns, whose edges it follows.
-fn belt(
-    radii: &[f32],
-    columns: usize,
-    middle: Vec2,
-    joins: bool,
-    place: &(impl Fn(Vec2) -> Place + Sync),
-) -> Vec<Piece> {
-    let rings = radii.len();
-    let at = |ring: usize, column: usize| {
-        let turn = column as f32 / columns as f32 * std::f32::consts::TAU;
-        middle + Vec2::from_angle(turn) * radii[ring]
-    };
-    let mut places: Vec<Place> = vec![(Vec3::ZERO, [0.0; 4], false); rings * columns];
-    let threads = (std::thread::available_parallelism())
-        .map_or(4, |n| n.get())
-        .min(8);
-    // Short runs of rings, as those with rock take longest.
-    let next = std::sync::Mutex::new(places.chunks_mut(columns * 4).enumerate());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
-                    for (i, there) in part.iter_mut().enumerate() {
-                        let i = n * columns * 4 + i;
-                        *there = place(at(i / columns, i % columns));
-                    }
-                }
-            });
+/// The camera's places at the top of the highest Force Jump, spread over the
+/// area.
+fn eyes(ground: &Ground) -> Vec<Vec3> {
+    const MOST: usize = 40;
+    let all = &ground.stands;
+    let mut eyes: Vec<Vec3> = Vec::new();
+    let mut gaps = vec![f32::MAX; all.len()];
+    let mut next = 0;
+    while eyes.len() < MOST.min(all.len()) {
+        let eye = all[next];
+        eyes.push(eye + Vec3::Z * (JUMP_EYE_M + 1.0));
+        for (gap, at) in gaps.iter_mut().zip(all) {
+            *gap = gap.min(at.distance(eye));
         }
-    });
-    if joins {
-        for column in (1..columns).step_by(2) {
-            let (a, b) = (places[column - 1], places[(column + 1) % columns]);
-            places[column].0 = a.0.midpoint(b.0);
+        next = (gaps.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))).map_or(0, |(i, _)| i);
+    }
+    eyes
+}
+
+/// The land in full: a place for each column of each ring.
+struct Rings<'a> {
+    radii: &'a [f32],
+    middle: Vec2,
+    places: Vec<Place>,
+}
+
+impl Rings<'_> {
+    fn new<'a>(
+        radii: &'a [f32],
+        middle: Vec2,
+        place: &(impl Fn(Vec2) -> Place + Sync),
+    ) -> Rings<'a> {
+        let mut places: Vec<Place> = vec![(Vec3::ZERO, [0.0; 4], false); radii.len() * COLUMNS];
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(8);
+        // Short runs of rings, as those with rock take longest.
+        let next = std::sync::Mutex::new(places.chunks_mut(COLUMNS * 4).enumerate());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some((n, part)) = next.lock().ok().and_then(|mut next| next.next()) {
+                        for (i, there) in part.iter_mut().enumerate() {
+                            let i = n * COLUMNS * 4 + i;
+                            let turn =
+                                (i % COLUMNS) as f32 / COLUMNS as f32 * std::f32::consts::TAU;
+                            *there = place(middle + Vec2::from_angle(turn) * radii[i / COLUMNS]);
+                        }
+                    }
+                });
+            }
+        });
+        Rings {
+            radii,
+            middle,
+            places,
         }
     }
-    let get = |ring: usize, column: usize| places[ring * columns + column % columns].0;
-    let normal = |ring: usize, column: usize| {
-        let along = get(ring, column + 1) - get(ring, column + columns - 1);
-        let out = get((ring + 1).min(rings - 1), column) - get(ring.saturating_sub(1), column);
+
+    fn get(&self, ring: usize, column: usize) -> &Place {
+        &self.places[ring.min(self.radii.len() - 1) * COLUMNS + column % COLUMNS]
+    }
+
+    fn normal(&self, ring: usize, column: usize) -> Vec3 {
+        let along = self.get(ring, column + 1).0 - self.get(ring, column + COLUMNS - 1).0;
+        let out = self.get(ring + 1, column).0 - self.get(ring.saturating_sub(1), column).0;
         let up = out.cross(along).normalize_or(Vec3::Z);
         if up.z < 0.0 { -up } else { up }
-    };
-    // A hollow sees less of the sky than a crest does.
-    let open = |ring: usize, column: usize| {
-        let beside = (columns / 240).max(1);
-        let here = get(ring, column);
+    }
+
+    /// The light that is left in a hollow, which sees less of the sky than a
+    /// crest does.
+    fn open(&self, ring: usize, column: usize) -> f32 {
+        const BESIDE: usize = COLUMNS / 240;
+        let here = self.get(ring, column).0;
         let all = [
-            get((ring + 4).min(rings - 1), column),
-            get(ring.saturating_sub(4), column),
-            get(ring, column + beside),
-            get(ring, column + columns - beside),
+            self.get(ring + 4, column).0,
+            self.get(ring.saturating_sub(4), column).0,
+            self.get(ring, column + BESIDE).0,
+            self.get(ring, column + COLUMNS - BESIDE).0,
         ];
         let away = all.iter().map(|b| b.distance(here)).sum::<f32>() / 4.0;
         let above = all.iter().map(|b| b.z - here.z).sum::<f32>() / 4.0;
         1.0 - (above / away.max(1.0) * 1.6).clamp(-0.06, 0.34)
-    };
-    let wide = columns / PIECES;
-    (0..PIECES)
-        .map(|piece| {
-            let mut made = Piece::default();
-            for ring in 0..rings {
-                for column in 0..=wide {
-                    let column = piece * wide + column;
-                    let (at, [r, g, b, rock], _) = places[ring * columns + column % columns];
-                    let open = open(ring, column);
-                    made.positions.push(at);
-                    made.normals.push(normal(ring, column));
-                    made.colours.push([r * open, g * open, b * open, rock]);
+    }
+
+    fn picture(&self, bands: [[f32; 3]; 4]) -> Picture {
+        let mut colours = Vec::with_capacity(self.places.len());
+        let mut normals = Vec::with_capacity(self.places.len());
+        for ring in 0..self.radii.len() {
+            for column in 0..COLUMNS {
+                let [r, g, b, rock] = self.get(ring, column).1;
+                let open = self.open(ring, column);
+                colours.push(
+                    [r * open, g * open, b * open, rock]
+                        .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+                );
+                normals.push(self.normal(ring, column));
+            }
+        }
+        Picture {
+            wide: COLUMNS as u32,
+            high: self.radii.len() as u32,
+            colours,
+            normals,
+            middle: self.middle,
+            bands,
+        }
+    }
+
+    /// Which places some eye sees over the land and the area's own ground,
+    /// with those beside them.
+    fn seen(&self, eyes: &[Vec3], drawn: &Grid) -> Vec<bool> {
+        const WAYS: usize = 1440;
+        // A place counts as seen while it lies this little under the line
+        // of sight (radians).
+        const UNDER: f32 = 0.003;
+        let rings = self.radii.len();
+        let marks: Vec<Vec<bool>> = std::thread::scope(|scope| {
+            let share = eyes.len().div_ceil(8).max(1);
+            let all: Vec<_> = (eyes.chunks(share))
+                .map(|eyes| {
+                    scope.spawn(move || {
+                        let mut seen = vec![false; rings * COLUMNS];
+                        for eye in eyes {
+                            for way in 0..WAYS {
+                                self.look(*eye, way as f32 / WAYS as f32, UNDER, drawn, &mut seen);
+                            }
+                        }
+                        seen
+                    })
+                })
+                .collect();
+            all.into_iter()
+                .filter_map(|part| part.join().ok())
+                .collect()
+        });
+        let any = |ring: usize, column: usize| {
+            marks
+                .iter()
+                .any(|marks| marks[ring * COLUMNS + column % COLUMNS])
+        };
+        let seen: Vec<bool> = (0..rings * COLUMNS)
+            .map(|i| any(i / COLUMNS, i % COLUMNS))
+            .collect();
+        (0..rings * COLUMNS)
+            .map(|i| {
+                let (ring, column) = (i / COLUMNS, i % COLUMNS);
+                (ring.saturating_sub(2)..(ring + 3).min(rings)).any(|ring| {
+                    (COLUMNS - 3..COLUMNS + 4)
+                        .any(|beside| seen[ring * COLUMNS + (column + beside) % COLUMNS])
+                })
+            })
+            .collect()
+    }
+
+    /// Marks what `eye` sees one way, from its feet to the land's end.
+    fn look(&self, eye: Vec3, turn: f32, under: f32, drawn: &Grid, seen: &mut [bool]) {
+        let way = Vec2::from_angle(turn * std::f32::consts::TAU);
+        let (mut away, mut top) = (4.0_f32, f32::MIN);
+        let mut ring = 0;
+        loop {
+            let at = eye.truncate() + way * away;
+            let from_middle = at - self.middle;
+            let radius = from_middle.length();
+            if radius > self.radii[self.radii.len() - 1] {
+                return;
+            }
+            while ring + 1 < self.radii.len() && self.radii[ring + 1] <= radius {
+                ring += 1;
+            }
+            while ring > 0 && self.radii[ring] > radius {
+                ring -= 1;
+            }
+            let turned = from_middle.to_angle().rem_euclid(std::f32::consts::TAU);
+            let column = (turned / std::f32::consts::TAU * COLUMNS as f32) as usize % COLUMNS;
+            let i = ring * COLUMNS + column;
+            let there = self.places[i];
+            let height =
+                (drawn.at(at)).or((there.2 && radius >= self.radii[0]).then_some(there.0.z));
+            if let Some(height) = height {
+                let slope = (height - eye.z) / away;
+                if slope >= top - under {
+                    seen[i] = true;
+                }
+                top = top.max(slope);
+            }
+            away += (away * 0.006).max(2.0);
+        }
+    }
+
+    /// The land as few triangles that keep its outline from where a player can
+    /// be: `near` is how far the eyes stand from the middle, and how high.
+    /// Also how far the outline strays, in radians.
+    fn outlined(&self, seen: &[bool], (near, high): (f32, f32), most: usize) -> (Vec<Piece>, f32) {
+        let rings = self.radii.len();
+        let wide = COLUMNS + LAPPED + 1;
+        // The strip as an eye in the middle sees it: how far round, how far
+        // away, and how high over the horizon. An error is then an angle.
+        let mut spread: Vec<[f32; 3]> = Vec::with_capacity(rings * wide);
+        for (ring, radius) in self.radii.iter().enumerate() {
+            let away = (radius - 0.7 * near).max(60.0);
+            for column in 0..wide {
+                let z = self.get(ring, column).0.z;
+                spread.push([
+                    column as f32 / COLUMNS as f32 * std::f32::consts::TAU,
+                    radius.ln() * DEPTH_COUNTS,
+                    (z - high) / away,
+                ]);
+            }
+        }
+        let mut indices: Vec<u32> = Vec::new();
+        for ring in 0..rings - 1 {
+            for column in 0..wide - 1 {
+                let corners = [
+                    (ring, column),
+                    (ring + 1, column),
+                    (ring + 1, column + 1),
+                    (ring, column + 1),
+                ];
+                let there = corners.iter().all(|(r, c)| self.get(*r, *c).2);
+                if there && corners.iter().any(|(r, c)| seen[r * COLUMNS + c % COLUMNS]) {
+                    let [a, b, c, d] = corners.map(|(r, c)| (r * wide + c) as u32);
+                    indices.extend([a, b, c, a, c, d]);
                 }
             }
-            let part = |(ring, column): (usize, usize)| {
-                places[ring * columns + (piece * wide + column) % columns].2
-            };
-            for ring in 0..rings - 1 {
-                for column in 0..wide {
-                    let corners = [
-                        (ring, column),
-                        (ring + 1, column),
-                        (ring + 1, column + 1),
-                        (ring, column + 1),
-                    ];
-                    if corners.iter().all(|corner| part(*corner)) {
-                        let i = |(r, c): (usize, usize)| (r * (wide + 1) + c) as u32;
-                        let [a, b, c, d] = corners.map(i);
-                        made.indices.extend([a, b, c, a, c, d]);
-                    }
-                }
+        }
+        bevy::log::debug!(
+            "far land: {} places, {} of them land and {} seen, {} triangles in full",
+            self.places.len(),
+            self.places.iter().filter(|place| place.2).count(),
+            seen.iter().filter(|seen| **seen).count(),
+            indices.len() / 3
+        );
+        let options = meshopt::SimplifyOptions::ErrorAbsolute;
+        let mut strays = 0.0;
+        let lean = meshopt::simplify_decoder(
+            &indices,
+            &spread,
+            3,
+            0.7 * PIXEL,
+            options,
+            Some(&mut strays),
+        );
+        let lean = if lean.len() > most * 3 {
+            meshopt::simplify_decoder(&indices, &spread, most * 3, 1.0, options, Some(&mut strays))
+        } else {
+            lean
+        };
+        let mut pieces: Vec<Piece> = (0..PIECES).map(|_| Piece::default()).collect();
+        let mut of: Vec<std::collections::HashMap<u32, u32>> = vec![Default::default(); PIECES];
+        for corners in lean.as_chunks::<3>().0 {
+            let column = corners.iter().map(|i| *i as usize % wide).sum::<usize>() / 3 % COLUMNS;
+            let n = column * PIECES / COLUMNS;
+            for corner in corners {
+                let piece = &mut pieces[n];
+                let i = *of[n].entry(*corner).or_insert_with(|| {
+                    let (ring, column) = (*corner as usize / wide, *corner as usize % wide);
+                    let (at, colour, _) = *self.get(ring, column);
+                    piece.positions.push(at);
+                    piece.normals.push(self.normal(ring, column));
+                    piece.colours.push(colour);
+                    piece.positions.len() as u32 - 1
+                });
+                piece.indices.push(i);
             }
-            made
+        }
+        pieces.retain(|piece| !piece.indices.is_empty());
+        (pieces, strays)
+    }
+}
+
+/// A landmark's triangles, without those that show less than half a pixel
+/// from `away` metres. Its faces stay flat, so that rock looks cut.
+pub fn lighter(positions: &[Vec3], indices: &[u32], away: f32) -> Vec<[Vec3; 3]> {
+    let mut places: Vec<[f32; 3]> = Vec::new();
+    let mut of = std::collections::HashMap::new();
+    let joined: Vec<u32> = (indices.iter())
+        .map(|i| {
+            let at = positions[*i as usize];
+            let key = (at * 50.0).round().as_ivec3();
+            *of.entry(key).or_insert_with(|| {
+                places.push(at.to_array());
+                places.len() as u32 - 1
+            })
         })
+        .collect();
+    let options = meshopt::SimplifyOptions::ErrorAbsolute | meshopt::SimplifyOptions::Prune;
+    let lean = meshopt::simplify_decoder(&joined, &places, 3, 0.5 * PIXEL * away, options, None);
+    let corner = |i: u32| Vec3::from_array(places[i as usize]);
+    (lean.as_chunks::<3>().0.iter())
+        .map(|corners| corners.map(corner))
         .collect()
 }
 

@@ -56,6 +56,16 @@ struct Land {
     // rgb the beds of rock from the lowest up (stored levels), w the height
     // of each one's upper end over the plain.
     beds: array<vec4<f32>, 6>,
+    // Where the land's pictures have a place (`Polar` in `lib.rs`).
+    polar: Polar,
+}
+
+struct Polar {
+    // xy the middle (game space), z the number of rings, w of columns.
+    middle: vec4<f32>,
+    // x the radius where a band of rings starts, y its first ring, z the
+    // logarithm of how much wider each ring is than the last.
+    bands: array<vec4<f32>, 4>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> land: Land;
@@ -146,6 +156,26 @@ fn vertex(packed: Vertex) -> VertexOutput {
 @if(!PREPASS_PIPELINE) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var sky_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var sky_sampler: sampler;
+// The land has its colours and its slopes in these two, and what is built its
+// colours and how the light falls on it (`distance_file::Built`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var picture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var picture_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var light_picture: texture_2d<f32>;
+
+// Where the land's pictures have the place `at` (Bevy space).
+fn on_land(at: vec3<f32>) -> vec2<f32> {
+    let way = vec2<f32>(at.x - land.polar.middle.x, -at.z - land.polar.middle.y);
+    let radius = max(length(way), 1.0);
+    var band = land.polar.bands[0];
+    for (var n = 1u; n < 4u; n++) {
+        if radius >= land.polar.bands[n].x {
+            band = land.polar.bands[n];
+        }
+    }
+    let ring = band.y + log(radius / band.x) / band.z;
+    let turn = atan2(way.y, way.x) / 6.2831853;
+    return vec2<f32>(turn + 0.5 / land.polar.middle.w, (ring + 0.5) / land.polar.middle.z);
+}
 
 fn hash(p: vec2<f32>) -> f32 {
     var h = (bitcast<u32>(i32(p.x)) * 0x9e3779b1u) ^ (bitcast<u32>(i32(p.y)) * 0x85ebca77u);
@@ -208,21 +238,31 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let from_eye = at - view.world_position;
     let distance = length(from_eye);
     var normal = normalize(in.world_normal);
+    var painted = in.color;
+    if land.polar.middle.w > 0.5 {
+        let uv = on_land(at);
+        painted = textureSampleLevel(picture, picture_sampler, uv, 0.0);
+        let slope = textureSampleLevel(light_picture, picture_sampler, uv, 0.0).xyz;
+        normal = normalize(vec3<f32>(slope.x, slope.z, -slope.y));
+    }
     // The size of a pixel on the ground, longer where the view grazes it.
     let grazing = max(dot(normal, -from_eye / distance), 0.25);
     let pixel = distance * 0.0012 / sqrt(grazing);
-    let stone = in.color.a;
+    var stone = painted.a;
     var takes = 1.0;
-    // How much of each sun and of the sky a place sees, and 1 for what is
-    // built (`distance_file::Built`).
-    var suns = vec2<f32>(1.0);
-    var open = 1.0;
+    // What is built has its light worked out (`distance_file::Built`): how
+    // much of each sun reaches a place, how far it faces up, and how much of
+    // the sky it sees.
     var built = 0.0;
+    var falls = vec3<f32>(0.0);
+    var open = 1.0;
 @if(VERTEX_UVS_A)
     takes = in.uv.x;
 @if(VERTEX_UVS_B) {
-    suns = in.uv_b;
-    open = clamp(in.uv.y - 1.0, 0.0, 1.0);
+    painted = textureSample(picture, picture_sampler, in.uv_b);
+    falls = textureSample(light_picture, picture_sampler, in.uv_b).rgb;
+    open = painted.a;
+    stone = 0.0;
     built = 1.0;
 }
     let sand = (1.0 - stone) * (1.0 - built);
@@ -241,7 +281,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let fine = (noise(vec2<f32>(run / 95.0, across / 9.0)) - 0.5) * smoothstep(9.0, 3.0, pixel);
     let wide = (noise(vec2<f32>(run / 420.0, across / 62.0)) - 0.5) * smoothstep(60.0, 20.0, pixel);
     let streaks = 1.0 + land.plain.w * sand * (1.2 * fine + 1.8 * wide);
-    var own = in.color.rgb;
+    var own = painted.rgb;
     var shade = 1.0;
     if stone > 0.01 {
         let dot_m = distance * 0.0012;
@@ -277,11 +317,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         shade = 1.0 + (0.34 * ran + 0.30 * patchy) * (1.0 - 0.6 * normal.y);
     }
     let albedo = decode_22(own) * streaks * shade;
-    var light = land.sun1.rgb * max(dot(normal, land.way1.xyz), 0.0) * suns.x
-        + land.sun2.rgb * max(dot(normal, land.way2.xyz), 0.0) * suns.y;
+    let suns = mix(max(vec2<f32>(dot(normal, land.way1.xyz), dot(normal, land.way2.xyz)), vec2<f32>(0.0)), falls.xy, built);
+    var light = land.sun1.rgb * suns.x + land.sun2.rgb * suns.y;
     // The soft light of the sky from above, and the sand's own light from
     // below on a steep face.
-    let up = 0.5 + 0.5 * normal.y;
+    let up = mix(0.5 + 0.5 * normal.y, falls.z, built);
     let flat_light = land.sun1.rgb * max(land.way1.y, 0.0) + land.sun2.rgb * max(land.way2.y, 0.0);
     light += (land.soft.rgb * up + flat_light * land.ground.rgb * (1.0 - up)) * open;
     let colour = albedo * light;

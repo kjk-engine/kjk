@@ -4081,6 +4081,9 @@ dependencies = [
  "distance",
  "game",
  "game_render",
+ "half",
+ "image",
+ "meshopt",
  "vfs",
 ]
 

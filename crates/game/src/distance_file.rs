@@ -59,12 +59,26 @@ pub struct Land {
     pub ripples: Ripples,
     #[serde(default)]
     pub layers: Layers,
-    /// The triangles across the land and out from it, as a share of the usual
-    /// number each way. An area whose land is seldom seen needs fewer.
-    #[serde(default = "whole")]
-    pub fine: f32,
+    /// The most triangles that the land has, all the way round. They follow
+    /// its outline on the screen, and its slopes and colours are in a picture.
+    #[serde(default = "land_triangles")]
+    pub triangles: usize,
+    /// Parts of the land that no place in the area sees, which are not made.
+    #[serde(default)]
+    pub hidden: Vec<Hidden>,
     /// The area whose land this is, when that is another one next to it.
     pub shared: Option<Shared>,
+}
+
+/// A part of the land behind something that always covers it, such as a town.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hidden {
+    /// In degrees counterclockwise from east, from the middle of this area's
+    /// playable ground.
+    pub arc: [f32; 2],
+    /// How far out from there it goes.
+    pub to_m: f32,
 }
 
 /// The land of a neighbouring area, seen from this one. The shapes and the
@@ -202,6 +216,10 @@ fn whole() -> f32 {
     1.0
 }
 
+fn land_triangles() -> usize {
+    23_000
+}
+
 fn yes() -> bool {
     true
 }
@@ -213,12 +231,17 @@ fn yes() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Built {
     pub name: String,
-    /// A `.glb` in the file's folder. Its corners may have `_KJK_SEEN`: how
-    /// much of the first sun, of the second sun and of the sky each one sees,
-    /// from 0 to 1. The fourth number is not read.
+    /// A `.glb` in the file's folder, with texture coordinates for the two
+    /// pictures.
     pub model: String,
-    /// The colours of the model's materials by name.
-    pub parts: std::collections::BTreeMap<String, [f32; 3]>,
+    /// A `.png` in the file's folder: the colour (stored levels), and in the
+    /// alpha how much of the sky each place sees.
+    pub picture: String,
+    /// A `.png` in the file's folder that says how the light falls: how much
+    /// of the first sun (red) and of the second sun (green) reaches the
+    /// place, with the angle of its surface and the shadows on it, and how
+    /// far the surface faces up (blue, 0 is straight down).
+    pub light: String,
     /// How much of the haze it takes. Over 1 it gets pale sooner than the
     /// land.
     #[serde(default = "whole")]
@@ -332,8 +355,8 @@ impl Distance {
         {
             return Err("reach_m must be from 500 to 20000".into());
         }
-        if (file.land.iter()).any(|land| !(0.1..=1.0).contains(&land.fine)) {
-            return Err("fine must be from 0.1 to 1".into());
+        if (file.land.iter()).any(|land| land.triangles < 500) {
+            return Err("triangles must be at least 500".into());
         }
         if let Some(haze) = &file.haze
             && !((0.0..1.0).contains(&haze.low_most) && haze.low_m > 1.0 && haze.thin_m > 1.0)

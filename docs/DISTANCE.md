@@ -66,10 +66,16 @@ In kjk Studio, Distance > Far haze opens a window with these numbers and the haz
 
 An area with walls round it, such as Anchorhead, can show far buildings and the land of the area next to it. Four parts of the file do that. All are off without their lines.
 
-- `[[built]]` draws a model of far buildings or far ground, in the area's own metres and at its own place. `parts` has the colour of each of the model's materials. `haze` is how much of the haze it takes, and more than 1 makes it paler than the land. With `ground = true` the land joins the model's edge. The suns come from the sky file, as for the land. The model's corners can say how much of each sun and of the sky they see (`_KJK_SEEN`), because nothing beyond the area casts a shadow in the game.
+- `[[built]]` draws a model of far buildings or far ground, in the area's own metres and at its own place. The model is a shell of few triangles, and all its detail is in two pictures. `picture` has the colour, and in its alpha how much of the sky each place sees. `light` says how the light falls: how much of the first sun and of the second sun reaches the place, with the angle of its surface and the shadows on it, and how far the surface faces up. The colour and the strength of the suns still come from the sky file. When a sun moves, `light` has to be made again. `haze` is how much of the haze the model takes, and more than 1 makes it paler than the land. With `ground = true` the land joins the model's edge.
 - `[land.shared]` takes the land of the neighbour. Copy the neighbour's `[land]` and its landmarks. `from` is a place in the neighbour, `to` is the same place in this area, and `turn` says how far the neighbour is turned. The cliffs and the landmarks then stand where a player finds them in the neighbour. `base_m` and the wind of `[land.ripples]` have to be this area's own.
-- `fine` in `[land]` draws the land with fewer triangles. 0.5 is half as many each way.
+- `[[land.hidden]]` leaves out a part of the land that no player can see, such as the plain behind a town. `arc` has its two bearings, and `to_m` says how far out it goes.
 - `area = false` in `[haze]` leaves the area's own surfaces with their fog, and only the far view takes the haze.
+
+## Triangles
+
+A far view has at most 40,000 triangles, and at most 20,000 in one view: 10,000 for the land with its landmarks, and 10,000 for far buildings. At 1080p the far land is a strip of about 1,920 by 200 pixels, so more triangles show nothing. While an area loads, the log says how many triangles its far view has, and warns above the limit. `kjk distance check` prints the same line.
+
+`triangles` in `[land]` is the most that the land has, all the way round (23,000 without it). The land is worked out in full, with about a million triangles. Its slopes and colours go into a picture that the shader reads. The mesh keeps only the triangles that its outline on the screen needs, and none where no player can look, even from the top of the highest Force Jump. The log says by how many pixels the outline strays. A landmark loses what shows less than half a pixel at its distance.
 
 ## The code
 
