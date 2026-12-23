@@ -17,7 +17,8 @@ fn main() {
         left_out.extend(["combat_rtwp", "combat_rtwp_types", "game_rtwp_hud"]);
     }
     stamp::git_sha("launcher", &left_out);
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    #[cfg(windows)]
+    {
         println!("cargo:rerun-if-changed=kjk.ico");
         embed_resource::compile("kjk.rc", embed_resource::NONE)
             .manifest_optional()

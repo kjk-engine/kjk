@@ -200,7 +200,10 @@ that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
 (`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
-crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+crate's `ico` and `bmp` formats. `embed-resource`, which builds that icon into
+`kjk.exe`, is a dependency on Windows only. It turns on features of `memchr` and
+`toml_datetime` that the tests build without, so on Windows the tests still
+compile the game a second time. The plain `cargo test --release -p
 approved_tests` does not build the game at all.
 
 There are two ways to make the first build in a new worktree fast. Use one
