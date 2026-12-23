@@ -210,6 +210,7 @@ pub mod model_fx;
 pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
+pub mod moving_parts;
 mod movie_view;
 pub mod net_feel;
 mod net_graph;

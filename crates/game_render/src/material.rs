@@ -286,6 +286,7 @@ const DANGLY_SHADER: Handle<Shader> = crate::shaders::DANGLY.handle();
 const FALL_BODY_SHADER: Handle<Shader> = crate::shaders::FALL_BODY.handle();
 const CLOTH_SHADER: Handle<Shader> = crate::shaders::CLOTH.handle();
 const CLOTH_WIND_SHADER: Handle<Shader> = crate::shaders::CLOTH_WIND.handle();
+const MOVING_PART_SHADER: Handle<Shader> = crate::shaders::MOVING_PART.handle();
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = crate::shaders::NOWHERE.handle();
@@ -482,6 +483,7 @@ impl Plugin for OdysseyMaterialPlugin {
         crate::shaders::CLOTH.load(app);
         crate::shaders::GUSTS.load(app);
         crate::shaders::CLOTH_WIND.load(app);
+        crate::shaders::MOVING_PART.load(app);
         crate::shaders::NOWHERE.load(app);
         crate::shaders::NOWHERE_FRAGMENT.load(app);
         let _ = app
@@ -4330,6 +4332,8 @@ fn swayed(
         descriptor.vertex.shader = CLOTH_SHADER;
     } else if kjk_game::cloth_wind::attributes(descriptor, layout)? {
         descriptor.vertex.shader = CLOTH_WIND_SHADER;
+    } else if kjk_game::moving_parts::attributes(descriptor, layout)? {
+        descriptor.vertex.shader = MOVING_PART_SHADER;
     } else {
         return Ok(false);
     }
@@ -4785,6 +4789,11 @@ impl Material for OdysseyMaterial {
             }
             if key.built {
                 fragment.shader_defs.push("BUILT_SURFACE".into());
+                // The close-ups of a part that moves lie on it as it rests.
+                if descriptor.vertex.shader == MOVING_PART_SHADER {
+                    fragment.shader_defs.push("MOVING_BUILT".into());
+                    descriptor.vertex.shader_defs.push("MOVING_BUILT".into());
+                }
             }
             if key.fall != 0 {
                 fragment.shader_defs.push("FALL_SHEET".into());
