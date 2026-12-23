@@ -84,12 +84,30 @@ pub struct Shown {
     /// The size in metres along X, Y and Z, without the blades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f32; 3]>,
+    /// The places of a model, in its own space.
+    #[serde(flatten)]
+    pub places: Option<Places>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blades: Vec<Blade>,
     /// The textures on the models.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub textures: Vec<TextureUse>,
     pub pictures: Vec<Picture>,
+}
+
+/// Where the parts of a model are, in metres in the space of the model.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Places {
+    /// The lowest X, Y and Z of the model, without the blades.
+    pub from: [f32; 3],
+    /// The highest X, Y and Z.
+    pub to: [f32; 3],
+    /// Where a character's hand holds a weapon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<[f32; 3]>,
+    /// Where a shot leaves a blaster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muzzle: Option<[f32; 3]>,
 }
 
 /// How many degrees round from the front a camera stands, so that it sees the
@@ -540,8 +558,9 @@ impl Stage<'_> {
             clip,
             ..viewer::Placed::at(ir, [0.0; 3])
         });
+        let has_muzzle = weapons::GunShape::has_muzzle(&self.loaded.models[first].ir);
         let mut blades = Vec::new();
-        weapons::arm(
+        let [held, _] = weapons::arm(
             &mut self.loaded.models,
             &mut blades,
             [Some(first), None],
@@ -555,6 +574,17 @@ impl Stage<'_> {
         }
         let (low, high) = self.raise(first);
         let origin = Vec3::from_array(self.loaded.models[first].offset);
+        // The game holds a double-bladed lightsaber between its blades, and
+        // every other weapon at the origin of its model.
+        let held = held.filter(|_| model.starts_with("w_"));
+        let places = Places {
+            from: (low - origin).to_array(),
+            to: (high - origin).to_array(),
+            hand: held.as_ref().map(|held| held.middle().to_array()),
+            muzzle: (held.as_ref().and_then(|held| held.gun.as_ref()))
+                .filter(|_| has_muzzle)
+                .map(|gun| gun.muzzle.to_array()),
+        };
         let pictures = if blades.is_empty() {
             let whole = View {
                 name: String::new(),
@@ -599,6 +629,7 @@ impl Stage<'_> {
             kind: "model".into(),
             model: Some(model.into()),
             size: Some((high - low).to_array()),
+            places: Some(places),
             blades: (blades.iter())
                 .map(|blade| Blade {
                     origin: blade.origin,

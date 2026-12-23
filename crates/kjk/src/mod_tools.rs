@@ -19,7 +19,7 @@ use crate::mod_pictures;
 use crate::mod_preview::{self, PreviewWish};
 use crate::mod_reports::{self, CHECK_TEXT};
 use crate::mod_scene::Picture;
-use crate::mod_templates::ModTemplate;
+use crate::mod_templates::{ModTemplate, WeaponKind};
 use crate::mod_trial::TrialWish;
 use crate::mod_try::{self, TryWish, Window};
 
@@ -45,6 +45,7 @@ struct FindArgs {
 struct NewArgs {
     id: PathBuf,
     template: String,
+    kind: Option<String>,
     game: String,
     name: Option<String>,
     profile: Option<String>,
@@ -120,9 +121,12 @@ impl Maker for Tools {
             }
             Making::New => {
                 let args: NewArgs = read(call)?;
+                let kind = args.kind.as_deref();
+                let kind = kind.map(|kind| WeaponKind::from_str(kind, false));
                 let wish = NewWish {
                     dir: args.id,
                     template: ModTemplate::from_str(&args.template, false).map_err(Error::bad)?,
+                    kind: kind.transpose().map_err(Error::bad)?,
                     game: args.game,
                     id: None,
                     name: args.name,

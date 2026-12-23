@@ -37,6 +37,7 @@ fn mod_with_code(folder: &Path, ran: &Path) {
     let new = NewMod {
         dir: folder,
         template: ModTemplate::Code,
+        kind: None,
         game: "tsl",
         id: None,
         name: None,

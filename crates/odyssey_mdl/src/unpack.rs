@@ -453,6 +453,7 @@ pub fn unpack_model(
         nodes: sidecar_nodes,
         meshes: sidecar_meshes,
         blades: Vec::new(),
+        points: Vec::new(),
         shapes: Vec::new(),
         animations: sidecar_anims,
         textures: Vec::new(),

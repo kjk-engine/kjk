@@ -157,7 +157,23 @@ pub struct Armed {
     pub stow: Option<HiltStowShape>,
 }
 
+/// Where the hand holds a weapon whose blades leave it at `ends`, in its
+/// model's space. A double-bladed hilt is held at its middle, where JA's is
+/// (its model's origin, where KOTOR holds it, is at one end). Every other
+/// weapon is held at its origin.
+fn middle(ends: &[BladeEnd]) -> Vec3 {
+    match ends {
+        [(first, _), (second, _), ..] => (*first + *second) / 2.0,
+        _ => Vec3::ZERO,
+    }
+}
+
 impl Held {
+    /// Where the hand holds it, in its model's space.
+    pub fn middle(&self) -> Vec3 {
+        middle(&self.ends)
+    }
+
     /// The weapon as spawned, `models` being the scene's by index.
     pub fn armed(&self, models: &[Option<(Entity, Vec<Entity>)>]) -> Option<Armed> {
         let (root, nodes) = models.get(self.model)?.as_ref()?;
@@ -434,11 +450,21 @@ fn seat(
 }
 
 impl GunShape {
-    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
-        let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
+    /// Where the model itself says that its shots leave it.
+    fn hook(model: &ModelIr) -> Option<Vec3> {
+        ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
-        });
+        })
+    }
+
+    /// Whether the model itself says where its shots leave it.
+    pub fn has_muzzle(model: &ModelIr) -> bool {
+        GunShape::hook(model).is_some()
+    }
+
+    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
+        let hooked = GunShape::hook(model);
         // Its triangles in its own space.
         let triangles: Vec<[Vec3; 3]> = model
             .meshes
@@ -875,6 +901,11 @@ pub struct Sabers {
     pub hilts: BTreeMap<String, Arc<JaHilt>>,
 }
 
+/// How far (metres) from the hand each blade of JA's `dual_1` starts. The
+/// blades of a double-bladed lightsaber reach as far from the hand as JA's do
+/// (`arm`), so `Sabers::stand_in` needs this number.
+const STAFF_BLADE_START: f32 = 0.292;
+
 /// The settings that draw a KOTOR lightsaber with a JA hilt:
 /// `saber.hilt.<key> = <.sab name>` (`Sabers::hilts` has the keys).
 pub const HILT_SETTING: &str = "saber.hilt.";
@@ -986,20 +1017,21 @@ impl Sabers {
     /// own files, any other from a mod folder's too (Movie Duels').
     /// The sabers of a session without Jedi Academy
     /// (`session::odyssey_anim::JaAssets::StandIn`), matching JA's `single_1`
-    /// (40 units) and `dual_1` (two 32-unit blades), each with a radius of 3
-    /// along the hilt's axis. No JA hilt replaces a KOTOR hilt.
+    /// (40 units) and `dual_1` (two 32-unit blades that start
+    /// `STAFF_BLADE_START` from the hand), each with a radius of 3 along the
+    /// hilt's axis. No JA hilt replaces a KOTOR hilt.
     pub fn stand_in() -> Sabers {
-        let blade = |up: f32| ([0.0; 3], [0.0, 0.0, up]);
+        let blade = |start: f32, up: f32| ([0.0, 0.0, start * up], [0.0, 0.0, up]);
         Sabers {
             single: JaSaber {
                 lengths: vec![40.0],
                 radius: 3.0,
-                ends: vec![blade(1.0)],
+                ends: vec![blade(0.0, 1.0)],
             },
             staff: JaSaber {
                 lengths: vec![32.0, 32.0],
                 radius: 3.0,
-                ends: vec![blade(1.0), blade(-1.0)],
+                ends: [1.0, -1.0].map(|up| blade(STAFF_BLADE_START, up)).into(),
             },
             hilts: BTreeMap::new(),
         }
@@ -2613,12 +2645,7 @@ impl Wielded {
                 unhung[slot] = Some(armed);
                 return None;
             };
-            // A double-bladed hilt is held at its middle, where JA's is (its
-            // model's origin, where KOTOR holds it, is at one end).
-            let middle = match armed.ends.as_slice() {
-                [(first, _), (second, _), ..] => (*first + *second) / 2.0,
-                _ => Vec3::ZERO,
-            };
+            let middle = middle(&armed.ends);
             let local = local * Transform::from_translation(-middle);
             hang(commands, armed.root, hand, Some(local));
             // Not in hand, it is carried on its side (`Stow`).

@@ -84,14 +84,63 @@ texture = "w_lsabrered01"
 
 - `start` is the place where the blade leaves the hilt. When it is inside the hilt, the game moves the start of the blade to the hilt's opening.
 - `direction` is where the blade points. It points up, `[0.0, 0.0, 1.0]`, when you leave it out.
-- `length` is between 0.05 and 10 metres.
+- `length` is between 0.05 and 10 metres. The game does not use every length as it is. The section "How long a blade is" below explains this.
 - `texture` is the name of a blade picture of the game. kjk takes the blade's colour from it. Every blade of one hilt has the same texture, because the game draws them in one colour. The games have `w_lsabreblue01`, `w_lsabrered01`, `w_lsabregren01`, `w_lsabreyelo01`, `w_lsabrepurp01`, `w_lsabregold01` and `w_lsabreturq01`. KOTOR II also has `w_lsabredgrn01` and `w_lsabresilv01`.
 
 A hilt stands upright in its own file. The hand holds it at the origin, and the main blade points up. A blade that points more than 45 degrees away from the hilt is a side blade, such as the two of a crossguard. A model has at most 16 blades. A hilt without any blade is an error.
 
-Make the main blade of a normal lightsaber 1 metre long. The game treats a hilt whose main blade is shorter than about 0.94 metres as a short lightsaber.
-
 These hilts are made for kjk. The original games need more data for a blade than kjk writes.
+
+### How long a blade is
+
+The game decides how long the main blade is. `kjk mod preview` draws the same length as a fight in the game, and its answer has that number.
+
+| Lightsaber | Length of the main blade in the game |
+| --- | --- |
+| The model has one main blade, and `length` is 0.94 or more | 1.02 metres |
+| The model has one main blade, and `length` is less than 0.94 | 0.85 metres. The game treats this lightsaber as a short one. |
+| Double-bladed | Each blade ends 1.1 metres from the middle between the two starts. A blade that starts 0.29 metres from the middle is therefore 0.81 metres long. `length` changes nothing. |
+
+A side blade keeps its proportion to the main blade. For example, a side blade with `length = 0.2` beside a main blade with `length = 1.0` is 0.20 metres long in the game.
+
+### Where the hand is
+
+The hand holds a single and a short lightsaber at the origin of the model, and it covers the hilt from 0.05 metres below the origin to 0.05 metres above it. It holds a double-bladed lightsaber in the middle between the starts of the two blades, and it covers the hilt from that middle to 0.09 metres above it. Let the two blades of a double-bladed lightsaber start at the same distance from the origin. The hand is then at the origin there too.
+
+The game's own hilts have these sizes in metres. They are the same in both games.
+
+| Kind | Name | Length of the hilt | Ends of the hilt | Where a blade starts |
+| --- | --- | --- | --- | --- |
+| Single | `w_lghtsbr_` | 0.33 | 0.20 below the hand and 0.13 above it | 0.12 to 0.14 above the hand |
+| Short | `w_shortsbr_` | 0.33 | 0.10 to 0.16 below the hand and 0.18 to 0.23 above it | 0.10 to 0.16 above the hand |
+| Double-bladed | `w_dblsbr_` | 0.59 | 0.30 below the hand and 0.30 above it | 0.22 below the hand and 0.22 above it |
+
+`kjk mod new my-saber --template saber --kind single` makes a mod with a hilt of these sizes. The other kinds are `double` and `short`.
+
+## A blaster and other weapons
+
+A weapon's hand is at the origin of its model. A sword points up, along Z. A blaster points forward, along Y, and its barrel is above the hand.
+
+A blaster needs one more thing in its sidecar. The point `bullethook` is the end of the barrel, where the shots start:
+
+```toml
+# models/w_blstrpstl_201.kjkmdl.toml, beside a .glb or with [[shapes]]
+[[points]]
+name = "bullethook"
+at = [0.0, 0.32, 0.08]
+```
+
+A point has a name and a place, and it is not visible. Without `bullethook`, the shots start at the height of the hand and not at the barrel, and `kjk mod check` warns about it.
+
+The game's own blasters have these sizes in metres. They are the same in both games.
+
+| Blaster | Name | From the back to the front (Y) | From the bottom to the top (Z) | `bullethook` |
+| --- | --- | --- | --- | --- |
+| Blaster pistol | `w_blstrpstl_` | -0.07 to 0.30 | -0.07 to 0.15 | `[0.0, 0.32, 0.08]` |
+| Heavy blaster | `w_hvyblstr_` | -0.11 to 0.37 | -0.07 to 0.12 | `[0.0, 0.36, 0.08]` |
+| Blaster rifle | `w_blstrrfl_` | -0.12 to 0.58 | -0.10 to 0.16 | `[0.0, 0.56, 0.09]` |
+
+`kjk mod new my-blaster --template item --kind pistol` makes a mod with a blaster pistol of these sizes. `kjk mod preview` answers with `from` and `to`, the two corners of a model, with `hand`, the place where the hand holds it, and with `muzzle`, the end of a blaster's barrel.
 
 ## Model numbers
 
@@ -107,7 +156,7 @@ Export the model as glTF Binary (`.glb`). kjk takes each mesh, its material's na
 
 A model that does not move needs no sidecar. A model with bones or animations needs one, and so does a hilt. When it is missing, the error names the file and shows its first lines.
 
-A sidecar can have these tables besides `[[blades]]` and `[[shapes]]`:
+A sidecar can have these tables besides `[[blades]]`, `[[points]]` and `[[shapes]]`:
 
 - `[model]` has `classification` (`effect`, `tile`, `character`, `door`, `lightsaber`, `placeable`, `flyer` or `other`) and `supermodel`, the model of the game whose animations it uses.
 - `[[meshes]]` changes one mesh. `node` is the mesh's name. `bitmap` is its texture. `self_illum = [1.0, 1.0, 1.0]` makes it glow. `alpha`, `shininess`, `render` and `shadow` are the other common keys.
@@ -140,5 +189,6 @@ kjk refuses a file that is larger than these limits, so that a damaged file cann
 | Memory for all conversions that run at the same time | 1 GB |
 | Materials on one mesh | 64 |
 | Blades of a hilt | 16 |
+| Points in a model | 64 |
 | Shapes in a sidecar | 512 |
 | Models and pictures in a mod | 4,096 |

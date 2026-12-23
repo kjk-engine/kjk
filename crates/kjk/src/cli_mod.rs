@@ -24,7 +24,7 @@ use vfs::{DirIndex, Game};
 use crate::cli_manager;
 use crate::mod_find::{FindKind, FindWish};
 use crate::mod_reports::{self, CHECK_TEXT, WORK_TEXT};
-use crate::mod_templates::{self, NewMod};
+use crate::mod_templates::{self, NewMod, WeaponKind};
 
 pub use crate::mod_templates::ModTemplate;
 
@@ -87,6 +87,9 @@ pub enum ModCommand {
         /// What the mod is about.
         #[arg(long, value_enum)]
         template: ModTemplate,
+        /// Which weapon the templates item and saber make.
+        #[arg(long, value_enum)]
+        kind: Option<WeaponKind>,
         /// Target game key (`k1`, `tsl`, or `ja`).
         #[arg(long, default_value = "k1")]
         game: String,
@@ -412,6 +415,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         ModCommand::New {
             dir,
             template,
+            kind,
             game,
             id,
             name,
@@ -424,6 +428,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let wish = crate::mod_making::NewWish {
                 dir,
                 template,
+                kind,
                 game,
                 id,
                 name,
@@ -655,6 +660,7 @@ pub fn exec_new(
     let new = NewMod {
         dir,
         template,
+        kind: None,
         game,
         id,
         name,

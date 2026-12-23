@@ -136,15 +136,22 @@ pub(crate) fn table<const N: usize>(columns: [&str; N], rows: &[[&str; N]]) -> V
     .write()
 }
 
-/// The game's table of item kinds, with lightsabers in row 1. The made-up
-/// installs of these tests have no tables.
+/// The game's table of item kinds, with lightsabers in row 1 and blasters in
+/// row 3. The made-up installs of these tests have no tables.
 fn base_items() -> Vec<u8> {
     table(
-        ["itemclass", "itemtype", "bodyvar", "equipableslots"],
+        [
+            "itemclass",
+            "itemtype",
+            "bodyvar",
+            "equipableslots",
+            "rangedweapon",
+        ],
         &[
-            ["w_lngswrd", "2", "", "0x00030"],
-            [HILTS, "39", "", "0x00030"],
-            ["a_jedirobe", "36", "I", "0x00002"],
+            ["w_lngswrd", "2", "", "0x00030", ""],
+            [HILTS, "39", "", "0x00030", ""],
+            ["a_jedirobe", "36", "I", "0x00002", ""],
+            ["w_blstrpstl", "43", "", "0x00030", "1"],
         ],
     )
 }
@@ -407,6 +414,25 @@ record = "tsl:2da/spells/MY_POWER"
 iconresref = "my_icon"
 "#;
 
+const BLASTER_ITEM: &str = r#"[[records]]
+record = "tsl:override/uti/my_blaster"
+[records.fields]
+BaseItem = 3
+ModelVariation = 143
+"#;
+
+/// The model of a blaster with a picture of the game.
+const BLASTER: &str = r#"[[points]]
+name = "bullethook"
+at = [0.0, 0.32, 0.08]
+
+[[shapes]]
+kind = "box"
+center = [0.0, 0.1, 0.08]
+size = [0.03, 0.4, 0.05]
+texture = "w_lsabrered01"
+"#;
+
 const TALK: &str = r#"[[records]]
 record = "tsl:override/utc/my_friend"
 [records.fields]
@@ -451,6 +477,17 @@ pub(crate) fn whole_mod() -> BTreeMap<String, Vec<u8>> {
     files.map(|(rel, bytes)| (rel.to_string(), bytes)).into()
 }
 
+/// The mod of [`whole_mod`] with a blaster besides the lightsaber.
+pub(crate) fn mod_with_a_blaster() -> BTreeMap<String, Vec<u8>> {
+    let files = [
+        ("models/w_blstrpstl_143.kjkmdl.toml", BLASTER.into()),
+        ("textures/iw_blstrpstl_143.png", png(8, 8, 255)),
+        ("records/blaster.rec.toml", BLASTER_ITEM.into()),
+    ];
+    let files = files.map(|(rel, bytes)| (rel.to_string(), bytes));
+    whole_mod().into_iter().chain(files).collect()
+}
+
 /// Writes the files of a mod, such as [`whole_mod`], to `dir`.
 pub(crate) fn write_mod(dir: &Path, files: &BTreeMap<String, Vec<u8>>) {
     let files: Vec<(&str, &[u8])> = (files.iter())
@@ -470,10 +507,11 @@ fn a_mistake_in_the_content_is_found_with_its_line() {
         write_mod(&temp.0, files);
         warnings(&temp.0, &discovery, None)
     };
-    let (found, strict) = check(&whole_mod());
+    let (found, strict) = check(&mod_with_a_blaster());
     assert!(found.is_empty() && strict, "{found:?}");
 
     let hilt = "models/w_lghtsbr_143.kjkmdl.toml";
+    let blaster = "models/w_blstrpstl_143.kjkmdl.toml";
     let (items, talk) = ("records/items.rec.toml", "records/talk.rec.toml");
     let blades = HILT.split_once("[[blades]]").expect("a blade").1;
     let blades = format!("[[blades]]{blades}");
@@ -481,6 +519,13 @@ fn a_mistake_in_the_content_is_found_with_its_line() {
     // the mod's ID, and what else it says. Without words the file is removed.
     let cases = [
         (hilt, blades.as_str(), "", hilt.to_string(), "has no blade"),
+        (
+            blaster,
+            "bullethook",
+            "barrel",
+            blaster.to_string(),
+            "[[points]]",
+        ),
         (
             hilt,
             "my_metal",
@@ -595,7 +640,7 @@ fn a_mistake_in_the_content_is_found_with_its_line() {
         ),
     ];
     for (file, old, new, start, words) in cases {
-        let mut files = whole_mod();
+        let mut files = mod_with_a_blaster();
         if old.is_empty() {
             files.remove(file).expect(file);
         } else {

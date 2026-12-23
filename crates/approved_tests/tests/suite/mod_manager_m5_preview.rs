@@ -6,21 +6,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 use kjk::mod_making::{Found, find_mod, out_folder, trial_profile};
 use kjk::mod_preview::{MOST_TURNS, PreviewWish, preview, scene_of};
-use kjk::mod_scene::{self, Job, Preview, Shown, camera};
+use kjk::mod_scene::{self, Job, Places, Preview, Shown, camera};
+use kjk::mod_templates::{self, ModTemplate, WeaponKind};
+use kjk::model_numbers::Taken;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
+use kjk_game::weapons::Sabers;
 use mod_manager::access::{self, Change, Mode};
 use mod_manager::trials::{self, Earlier, RunFolder};
 use mod_manager::{Caller, ErrorCode};
 use vfs::profile::{LayerKind, Profile};
+use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
-use crate::mod_manager_m5_content::{small_game, table, whole_mod, write_mod};
+use crate::mod_manager_m5_content::{mod_with_a_blaster, small_game, table, whole_mod, write_mod};
 use crate::mod_manager_m5_models::png;
-use crate::mod_manager_m5_templates::who;
+use crate::mod_manager_m5_templates::{plain, who};
+
+/// One unit of Jedi Academy in metres.
+const METRES: f32 = 0.0254;
 
 /// Where a point is in the picture of a camera: -1 to 1 from the left to the
 /// right, and from the bottom to the top. `None` is behind the camera.
@@ -140,10 +147,20 @@ fn drawn(
 ) -> Result<Drawn, String> {
     let test = game.0.file_name().and_then(|name| name.to_str());
     let test = test.expect("the name of the test's folder");
-    let discovery = small_game(game);
+    drawn_in(&small_game(game), test, &|dir| write_mod(dir, files), name)
+}
+
+/// A preview of the mod that `write` writes into a folder, in the games of
+/// `discovery`.
+fn drawn_in(
+    discovery: &Discovery,
+    test: &str,
+    write: &dyn Fn(&Path),
+    name: Option<&str>,
+) -> Result<Drawn, String> {
     let own = Temp::new(&format!("{test}-pictures"));
     let kjk = kjk(&format!("{test}-kjk"));
-    write_mod(&kjk.paths().projects.join("ours"), files);
+    write(&kjk.paths().projects.join("ours"));
     let found = find(&kjk, "ours", Caller::Person).expect("finds the mod");
     let profile = trial_profile(&kjk.service, &found, false, &own.0).expect("writes a profile");
     let profile = LoadedProfile::from_file(&profile).expect("loads the profile");
@@ -152,7 +169,7 @@ fn drawn(
         name: name.map(str::to_string),
         turn: 2,
     };
-    let (scene, script, preview) = scene_of(&job, &profile, &discovery, &own.0)?;
+    let (scene, script, preview) = scene_of(&job, &profile, discovery, &own.0)?;
     Ok(Drawn {
         own,
         scene,
@@ -304,6 +321,172 @@ fn a_preview_shows_the_thing_with_a_name() {
             "{name}"
         );
         assert!(!shown.pictures.is_empty(), "{name}");
+    }
+}
+
+/// A preview says where a model starts and ends, where the hand holds it, and
+/// where a blaster's shots start. The numbers are in metres and in the space
+/// of the model.
+#[test]
+fn a_preview_says_where_the_hand_and_the_barrel_are() {
+    let game = Temp::new("preview-places");
+    // The hilt of a double-bladed lightsaber that reaches further down than
+    // up. The blades start at its ends.
+    let mut double = mod_with_a_blaster();
+    let hilt = double.remove("models/w_lghtsbr_143.kjkmdl.toml");
+    let hilt = String::from_utf8(hilt.expect("the hilt")).expect("a text");
+    let hilt = hilt.replace("from = [0.0, 0.0, -0.12]", "from = [0.0, 0.0, -0.2]");
+    let below = "\n[[blades]]\nstart = [0.0, 0.0, -0.19]\ndirection = [0.0, 0.0, -1.0]\nlength = 1.0\ntexture = \"w_lsabrered01\"\n";
+    let model = "w_dblsbr_143";
+    double.insert(
+        format!("models/{model}.kjkmdl.toml"),
+        (hilt + below).into_bytes(),
+    );
+    type Point = [f32; 3];
+    type Case<'a> = (&'a str, [Point; 2], Option<Point>, Option<Point>);
+    let origin = Some([0.0; 3]);
+    let grip = [[-0.018, -0.018, -0.12], [0.018, 0.018, 0.12]];
+    let cases: [Case; 4] = [
+        (
+            "my_blaster",
+            [[-0.015, -0.1, 0.055], [0.015, 0.3, 0.105]],
+            origin,
+            Some([0.0, 0.32, 0.08]),
+        ),
+        (
+            model,
+            [[-0.018, -0.018, -0.2], [0.018, 0.018, 0.12]],
+            Some([0.0, 0.0, -0.04]),
+            None,
+        ),
+        ("my_saber", grip, origin, None),
+        ("my_icon", grip, None, None),
+    ];
+    for (name, [from, to], hand, muzzle) in cases {
+        let files = if name == model {
+            &double
+        } else {
+            &mod_with_a_blaster()
+        };
+        let drawn = drawn(&game, files, Some(name)).expect("makes the scene");
+        let Some(places) = &drawn.preview.shown[0].places else {
+            assert!(hand.is_none(), "{name} has no places");
+            continue;
+        };
+        let near = |found: Point, wanted: Point| {
+            Vec3::from_array(found).distance(Vec3::from_array(wanted)) < 0.005
+        };
+        let same = |found: Option<Point>, wanted: Option<Point>| match (found, wanted) {
+            (Some(found), Some(wanted)) => near(found, wanted),
+            (found, wanted) => found == wanted,
+        };
+        assert!(
+            near(places.from, from)
+                && near(places.to, to)
+                && same(places.hand, hand)
+                && same(places.muzzle, muzzle),
+            "{name}: {places:?}"
+        );
+    }
+}
+
+/// The numbers in a cell of a table in a README, such as `-0.07 to 0.30`.
+fn numbers(cell: &str) -> Vec<f32> {
+    cell.split(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.'))
+        .filter_map(|word| word.parse().ok())
+        .collect()
+}
+
+/// Every weapon that `kjk mod new` makes is as large as the game's own of its
+/// kind, and the hand holds both at the same place. The sizes in the README
+/// are the sizes of the game's models. The models are read from the games on
+/// this computer.
+#[test]
+fn a_new_weapon_is_as_large_as_the_games_own() {
+    let here = kjk_game::discover();
+    let weapons = || {
+        ModTemplate::every()
+            .into_iter()
+            .filter_map(|(template, kind)| Some((template, kind?)))
+    };
+    for game in [Game::Kotor1, Game::Kotor2] {
+        if here.get(game).is_none() {
+            continue;
+        }
+        for (template, kind) in weapons() {
+            let what = format!("{} in {}", kind.as_str(), game.key());
+            let write = |dir: &Path| {
+                let new = plain(dir, (template, Some(kind)), game);
+                mod_templates::make(&new, &|_, _| Taken::default()).expect(&what);
+            };
+            let temp = Temp::new("weapon-readme");
+            write(&temp.0.join("ours"));
+            let readme = fs::read_to_string(temp.0.join("ours/README.md")).expect("the README");
+            let models = temp.0.join("ours/models");
+            let model = fs::read_dir(models)
+                .expect("the models")
+                .next()
+                .expect("a model");
+            let model = model
+                .expect("a model")
+                .file_name()
+                .into_string()
+                .expect("a name");
+            let class = model.rsplit_once('_').expect("a number").0;
+            let names = format!("{model},{class}_001").replace(".kjkmdl.toml", "");
+            let drawn = drawn_in(&here, "weapon-sizes", &write, Some(&names)).expect(&what);
+            let places = drawn
+                .preview
+                .shown
+                .iter()
+                .map(|shown| shown.places.as_ref());
+            let [Some(own), Some(theirs)] = places.collect::<Vec<_>>()[..] else {
+                panic!("{what}: {:?}", drawn.preview.shown);
+            };
+            // How far each end of the model is from the hand.
+            let ends = |places: &Places| {
+                let [_, y, z] = places.hand.expect("a hand");
+                let ([_, back, low], [_, front, high]) = (places.from, places.to);
+                Vec4::new(back - y, front - y, low - z, high - z)
+            };
+            let apart = (ends(own) - ends(theirs)).abs().max_element();
+            assert!(apart < 0.06, "{what}: {own:?} and {theirs:?}");
+            assert_eq!(own.muzzle.is_some(), kind == WeaponKind::Pistol, "{what}");
+            if let Some((own, theirs)) = own.muzzle.zip(theirs.muzzle) {
+                let apart = Vec3::from_array(own).distance(Vec3::from_array(theirs));
+                assert!(apart < 0.01, "{what}: {own:?} and {theirs:?}");
+            }
+
+            // The row of the kind in the README. A cell has one number for a
+            // size, or the smallest and the largest.
+            let start = match kind {
+                WeaponKind::Sword => continue,
+                WeaponKind::Pistol => "| Blaster pistol |",
+                WeaponKind::Single => "| Single |",
+                WeaponKind::Short => "| Short |",
+                WeaponKind::Double => "| Double-bladed |",
+            };
+            let row = readme.lines().find(|line| line.starts_with(start));
+            let cells: Vec<Vec<f32>> = row.expect(&what).split('|').map(numbers).collect();
+            let [back, front, low, high] = ends(theirs).to_array();
+            let sizes: Vec<(&[f32], f32)> = if kind == WeaponKind::Pistol {
+                let muzzle = theirs.muzzle.expect("a muzzle");
+                let ends = cells[4].iter().chain(&cells[5]).chain(&cells[6]);
+                let sizes = [back, front, low, high].into_iter().chain(muzzle);
+                ends.map(std::slice::from_ref).zip(sizes).collect()
+            } else {
+                let (below, above) = cells[3].split_at(cells[3].len() / 2);
+                vec![(&cells[2], high - low), (below, -low), (above, high)]
+            };
+            assert!(sizes.len() >= 3, "{what}: {cells:?}");
+            for (cell, size) in sizes {
+                let [Some(least), Some(most)] = [cell.first(), cell.last()] else {
+                    panic!("{what}: {cells:?}");
+                };
+                let right = (least - 0.011..most + 0.011).contains(&size);
+                assert!(right, "{what}: the README says {cell:?} for {size}");
+            }
+        }
     }
 }
 
@@ -687,4 +870,31 @@ fn a_second_process_that_hangs_is_stopped() {
     assert!(opened("echo {} > plan.json; exec sleep 5").is_none());
     let closed = opened("echo {} > plan.json").expect("the game closed");
     assert_eq!(closed.failure, None);
+}
+
+/// A game without Jedi Academy has numbers of its own for the blades, and a
+/// preview uses them too. The blades reach as far from the hand as with Jedi
+/// Academy, within 5 millimetres. That is true when this computer has Jedi
+/// Academy.
+#[test]
+fn blades_are_as_long_without_jedi_academy() {
+    let discovery = kjk_game::discover();
+    let Ok(stack) = kjk_game::viewer_ja::stack(&discovery) else {
+        return;
+    };
+    let ja = Sabers::load(&kjk_game::viewer_ja::Files::base(&stack)).expect("the sabers");
+    let own = Sabers::stand_in();
+    // How far the blades of a double-bladed lightsaber reach, and how long
+    // the blade of the others is.
+    let reaches = |sabers: &Sabers| -> Vec<f32> {
+        let staff = sabers.staff.ends.iter().zip(&sabers.staff.lengths);
+        let staff = staff.map(|((start, _), length)| start[2].abs() + length * METRES);
+        let single = sabers.single.lengths.iter().map(|length| length * METRES);
+        single.chain(staff).collect()
+    };
+    let (own, ja) = (reaches(&own), reaches(&ja));
+    assert_eq!((own.len(), ja.len()), (3, 3));
+    for (own, ja) in own.iter().zip(&ja) {
+        assert!((own - ja).abs() < 0.005, "{own} and {ja}");
+    }
 }

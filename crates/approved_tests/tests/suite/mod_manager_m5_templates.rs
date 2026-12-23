@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use kjk::mod_making::{NewAnswer, NewWish, Who, new_mod};
-use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE};
+use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, WeaponKind};
 use kjk::model_numbers::Taken;
 use mod_manager::access::{self, Change};
 use mod_manager::{Caller, ErrorCode, ModCommand, query};
@@ -19,15 +19,34 @@ use crate::mod_manager_m5_content::warnings;
 /// A name with signs that a TOML file must write in another way.
 const NAME: &str = r#"Revan "Reborn" \ 2"#;
 
-fn make(dir: &Path, template: ModTemplate, game: Game, taken: &Taken) -> NewlyMade {
-    let new = NewMod {
+/// A template, and which of its weapons to make.
+pub(crate) type Kind = (ModTemplate, Option<WeaponKind>);
+
+/// What a message and a folder call a new mod.
+fn called((template, kind): Kind, game: Game) -> String {
+    let kind = kind.map_or("usual", WeaponKind::as_str);
+    format!("{}-{kind}-{}", template.as_str(), game.key())
+}
+
+/// A new mod in `dir` that kjk names itself.
+pub(crate) fn plain(dir: &Path, (template, kind): Kind, game: Game) -> NewMod<'_> {
+    NewMod {
         dir,
         template,
+        kind,
         game: game.key(),
         id: None,
+        name: None,
+        author: "You",
+        in_my_mods: false,
+    }
+}
+
+fn make(dir: &Path, kind: Kind, game: Game, taken: &Taken) -> NewlyMade {
+    let new = NewMod {
         name: Some(NAME),
         author: "Test \"AI\"",
-        in_my_mods: false,
+        ..plain(dir, kind, game)
     };
     mod_templates::make(&new, &|_, _| taken.clone()).expect("makes the mod")
 }
@@ -39,29 +58,19 @@ fn make(dir: &Path, template: ModTemplate, game: Game, taken: &Taken) -> NewlyMa
 fn a_new_mod_of_every_template_passes_the_check() {
     let temp = Temp::new("templates");
     let here = kjk_game::discover();
-    for template in ModTemplate::all() {
+    for (template, kind) in ModTemplate::every() {
         for game in [Game::Kotor1, Game::Kotor2, Game::JediAcademy] {
-            let what = format!("{} for {}", template.as_str(), game.key());
-            let dir = temp.0.join(format!("{}-{}", game.key(), template.as_str()));
+            let what = called((template, kind), game);
+            let dir = temp.0.join(&what);
             if !template.supports(game) {
-                let refused = mod_templates::make(
-                    &NewMod {
-                        dir: &dir,
-                        template: *template,
-                        game: game.key(),
-                        id: None,
-                        name: None,
-                        author: "You",
-                        in_my_mods: false,
-                    },
-                    &|_, _| Taken::default(),
-                );
+                let new = plain(&dir, (template, kind), game);
+                let refused = mod_templates::make(&new, &|_, _| Taken::default());
                 let why = refused.expect_err(&what);
                 assert!(why.contains("not supported for Jedi Academy"), "{why}");
                 assert!(!dir.exists(), "{what}");
                 continue;
             }
-            let made = make(&dir, *template, game, &Taken::default());
+            let made = make(&dir, (template, kind), game, &Taken::default());
             assert!(made.files.contains(&"README.md".to_string()), "{what}");
             for file in &made.files {
                 let bytes = fs::read(dir.join(file)).expect("a file of the mod");
@@ -80,6 +89,82 @@ fn a_new_mod_of_every_template_passes_the_check() {
             let (found, strict) = warnings(&dir, &here, None);
             assert!(strict && found.is_empty(), "{what}: {found:?}");
         }
+    }
+}
+
+/// Only the templates `item` and `saber` have kinds. A wrong kind is refused
+/// before kjk writes anything, and the message has the kinds of the template.
+#[test]
+fn a_template_refuses_the_kind_of_another() {
+    let temp = Temp::new("wrong-kinds");
+    let every = ModTemplate::every();
+    let has_kinds = |template| {
+        every
+            .iter()
+            .any(|(one, kind)| *one == template && kind.is_some())
+    };
+    for template in ModTemplate::all() {
+        for kind in WeaponKind::all() {
+            let (one, game) = ((*template, Some(*kind)), Game::Kotor2);
+            let what = called(one, game);
+            let dir = temp.0.join(&what);
+            let made = mod_templates::make(&plain(&dir, one, game), &|_, _| Taken::default());
+            if every.contains(&one) {
+                assert_eq!(made.expect(&what).kind, Some(kind.as_str()), "{what}");
+                continue;
+            }
+            let why = made.err().expect(&what);
+            let words = if has_kinds(*template) {
+                "Its kinds are"
+            } else {
+                "has no kinds"
+            };
+            assert!(why.contains(words), "{what}: {why}");
+            assert!(!dir.exists(), "{what}");
+        }
+    }
+}
+
+/// The first block of code of the kind `kind` in the Markdown `text`.
+fn block<'a>(text: &'a str, kind: &str) -> &'a str {
+    let (_, after) = (text.split_once(&format!("```{kind}\n"))).expect("a block of code");
+    after.split_once("```").expect("the end of the block").0
+}
+
+/// The README of a new Force power has an example with two effects. The mod
+/// passes a strict `kjk mod check` after the four changes that the README
+/// names. The check compiles the script.
+#[test]
+fn the_example_with_two_effects_passes_the_check() {
+    let temp = Temp::new("two-effects");
+    let here = kjk_game::discover();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        let dir = temp.0.join(game.key());
+        let new = (ModTemplate::Records, None);
+        let made = make(&dir, new, game, &Taken::default());
+        let base = made.id.replace('-', "_");
+        let read = |file: &str| fs::read_to_string(dir.join(file)).expect("a file of the mod");
+        let change = |file: &str, from: &str, to: &str| {
+            let text = read(file);
+            assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
+            fs::write(dir.join(file), text.replace(from, to)).expect("writes the file");
+        };
+        let readme = read("README.md");
+        let script = dir.join(format!("override/{base}_hit.nss"));
+        assert!(readme.contains(&format!("`override/{base}_hit.nss`")));
+        fs::create_dir_all(dir.join("override")).expect("makes the folder");
+        fs::write(&script, block(&readme, "nss")).expect("writes the script");
+        let fields = "[records.fields]\n";
+        let named = format!("{fields}{}", block(&readme, "toml"));
+        change("records/power.rec.toml", fields, &named);
+        change("powers/power.toml", "\"lightning\"\n", "\"push\"\n");
+        change(
+            "mod.toml",
+            "[capabilities]\n",
+            "[capabilities]\nassets = true\n",
+        );
+        let (found, strict) = warnings(&dir, &here, None);
+        assert!(strict && found.is_empty(), "{game:?}: {found:?}");
     }
 }
 
@@ -105,11 +190,11 @@ fn a_readme_says_what_is_true_for_its_game() {
             .map(|install| install.base().expect("the game's files"));
         let names: Option<BTreeSet<&str>> =
             resolver.map(|files| files.all().into_keys().map(|(name, _)| &name[..]).collect());
-        let templates = ModTemplate::all().iter();
-        for template in templates.filter(|template| template.supports(game)) {
-            let what = format!("{} for {}", template.as_str(), game.key());
-            let dir = temp.0.join(format!("{}-{}", game.key(), template.as_str()));
-            let made = make(&dir, *template, game, &Taken::default());
+        let every = ModTemplate::every().into_iter();
+        for new in every.filter(|(template, _)| template.supports(game)) {
+            let what = called(new, game);
+            let dir = temp.0.join(&what);
+            let made = make(&dir, new, game, &Taken::default());
             let readme = fs::read_to_string(dir.join("README.md")).expect("a README");
             let tries = readme.contains("kjk mod try .");
             assert!(!tries || game != Game::JediAcademy, "{what}");
@@ -148,11 +233,11 @@ fn the_names_in_a_new_mod_are_short_and_free() {
         "a--b",
         "x.y",
     ];
-    let templates = ModTemplate::all().iter();
-    for template in templates.filter(|template| template.supports(game)) {
+    for new in ModTemplate::every() {
         for id in ids {
-            let dir = temp.0.join(template.as_str()).join(id);
-            let made = make(&dir, *template, game, &taken);
+            let what = called(new, game);
+            let dir = temp.0.join(&what).join(id);
+            let made = make(&dir, new, game, &taken);
             let game_files = made.files.iter().filter(|file| {
                 let folder = file.split_once('/').map(|(folder, _)| folder);
                 folder.is_some_and(|folder| {
@@ -162,11 +247,7 @@ fn the_names_in_a_new_mod_are_short_and_free() {
             for file in game_files {
                 let name = file.rsplit_once('/').map_or(&file[..], |(_, name)| name);
                 let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
-                assert!(
-                    (1..=16).contains(&stem.len()),
-                    "{} {id}: {file}",
-                    template.as_str()
-                );
+                assert!((1..=16).contains(&stem.len()), "{what} {id}: {file}");
                 assert_ne!(stem, "quest", "{file}");
             }
             if let Some(item) = &made.item {
@@ -181,6 +262,7 @@ fn wish(dir: impl Into<std::path::PathBuf>) -> NewWish {
     NewWish {
         dir: dir.into(),
         template: ModTemplate::Rules,
+        kind: None,
         game: "tsl".into(),
         id: None,
         name: None,

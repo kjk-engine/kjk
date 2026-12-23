@@ -1589,6 +1589,9 @@ pub const TEMPLATES: [&str; 13] = [
     "code",
 ];
 
+/// The kinds of weapons of `new`, by their names in `kjk mod new --kind`.
+pub const WEAPON_KINDS: [&str; 5] = ["sword", "pistol", "single", "double", "short"];
+
 /// The tools that make mods.
 static MAKING_TOOLS: [Tool; 9] = [
     make(
@@ -1634,13 +1637,18 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::New,
         "new",
-        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path, and the README.md in that folder explains every file. Change those files with your own file tools. The templates are: saber (a lightsaber, which can become a crossguard or a double-bladed one), item (a sword with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in kjk's rules, such as the running speed), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
+        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path, and the README.md in that folder explains every file. Change those files with your own file tools. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in kjk's rules, such as the running speed), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
         &[
             need(
                 "id",
                 "The new mod's ID, such as kylo-saber, with small letters, digits and the signs . _ -. It is also the name of the mod's folder. The absolute path of a new folder in the Downloads folder works too, and that mod gets into no profile.",
             ),
             pick("template", "What the mod is about.", &TEMPLATES),
+            maybe_pick(
+                "kind",
+                "Which weapon the template makes. item makes a sword, which is the default, or a blaster pistol. saber makes a lightsaber with a single long blade, which is the default, a double-bladed one, or a short one. The other templates have no kinds.",
+                &WEAPON_KINDS,
+            ),
             pick("game", "The game of the mod.", &["k1", "tsl"]),
             maybe("name", "The name that players see. The default is the ID."),
             maybe(

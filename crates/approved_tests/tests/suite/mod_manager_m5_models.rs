@@ -436,9 +436,28 @@ fn a_mistake_in_a_sidecar_names_the_line() {
             None,
             "Take out the [[shapes]] or the .glb",
         ),
+        (
+            "[[points]]\nat = [0, 0, 0]\n",
+            Some(1),
+            "name must have 1 to 31",
+        ),
+        (
+            "[[points]]\nname = \"gun hook\"\nat = [0, 0, 0]\n",
+            Some(1),
+            "name must have 1 to 31",
+        ),
+        (
+            "[[points]]\nname = \"bullethook\"\n",
+            Some(1),
+            "at is missing",
+        ),
     ];
     let too_many = blade.repeat(17);
-    let more = [(too_many.as_str(), None, "kjk reads at most 16")];
+    let points = "[[points]]\nname = \"a\"\nat = [0, 0, 0]\n".repeat(65);
+    let more = [
+        (too_many.as_str(), None, "kjk reads at most 16"),
+        (points.as_str(), None, "kjk reads at most 64"),
+    ];
     for (text, line, words) in with_glb.into_iter().chain(more) {
         let refusal = model(ModelFiles::Glb(&glb, Some(text))).expect_err(text);
         assert!(refusal.in_side_file, "{text}: {refusal:?}");

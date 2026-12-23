@@ -12,7 +12,7 @@ use fmt_odyssey::gff::Gff;
 use kjk_game::installs::{self, Install};
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::{self, ResolverSource};
-use kjk_game::weapons::kotor_blades;
+use kjk_game::weapons::{GunShape, kotor_blades};
 use mod_assets::{Failure, Source, Sources};
 use odyssey_mdl::mod_source;
 use record::{ModManifest, RecordId, RecordPatch};
@@ -367,7 +367,7 @@ pub fn content_checked(
     let mut found = Vec::new();
     // The items that use each model of the mod.
     let mut used: BTreeMap<String, &ItemUse> = BTreeMap::new();
-    let mut hilts = BTreeSet::new();
+    let (mut hilts, mut blasters) = (BTreeSet::new(), BTreeSet::new());
     for item in &items {
         let Some(look) = ItemLook::of(&source, &item.template, &mut tables) else {
             if tables.get(&source, "baseitems").is_some() {
@@ -385,12 +385,21 @@ pub fn content_checked(
         if creature::lightsaber(&source, &item.template, &mut tables) == Some(true) {
             hilts.insert(look.model.clone());
         }
+        if look.shoots {
+            blasters.insert(look.model.clone());
+        }
         found.extend(item_checked(checked, resolver, item, &look));
         used.insert(look.model, item);
     }
     for (name, file) in &models {
-        let hilt = hilts.contains(name) || mod_source::is_hilt(name);
-        found.extend(model_checked(checked, resolver, name, file, hilt));
+        let kind = if hilts.contains(name) || mod_source::is_hilt(name) {
+            ModelKind::Hilt
+        } else if blasters.contains(name) {
+            ModelKind::Blaster
+        } else {
+            ModelKind::Other
+        };
+        found.extend(model_checked(checked, resolver, name, file, kind));
     }
     let numbered: Vec<&String> = models
         .keys()
@@ -426,6 +435,8 @@ pub(crate) struct ItemLook {
     pub(crate) slots: u32,
     /// Whether only creatures have the item, such as claws.
     pub(crate) of_creature: bool,
+    /// Whether it is a weapon that shoots.
+    shoots: bool,
     /// Whether only droids can use the item.
     pub(crate) for_droids: bool,
     /// The picture in the inventory, unless only creatures have the item.
@@ -462,6 +473,7 @@ impl ItemLook {
             on_head: slots & item::HEAD_SLOT != 0,
             slots,
             of_creature,
+            shoots: kinds.int(kind, "rangedweapon").is_some_and(|it| it != 0),
             for_droids: kinds.int(kind, "droidorhuman") == Some(2),
             icon: (!of_creature).then_some(icon),
             bodies: (bodies.into_iter().flatten())
@@ -551,15 +563,24 @@ fn item_checked(
     found
 }
 
+/// What a model of a mod is.
+#[derive(Clone, Copy, PartialEq)]
+enum ModelKind {
+    Hilt,
+    Blaster,
+    Other,
+}
+
 /// The mistakes in the mod's model `name`, which comes from `file`: a file
 /// that the game cannot read, a texture that neither the mod nor the game
-/// has, and a lightsaber's hilt without a blade.
+/// has, a lightsaber's hilt without a blade, and a blaster without the end of
+/// its barrel.
 fn model_checked(
     checked: &Checked,
     resolver: &Resolver,
     name: &str,
     file: &str,
-    hilt: bool,
+    kind: ModelKind,
 ) -> Vec<Failure> {
     let failure = |why| Failure {
         file: file.to_string(),
@@ -592,10 +613,18 @@ fn model_checked(
             ),
         });
     }
-    if hilt && kotor_blades(model).is_none() {
-        let mut lack = failure(format!(
+    let has_muzzle = GunShape::has_muzzle(&model);
+    let lacks = match kind {
+        ModelKind::Hilt if kotor_blades(model).is_none() => Some(format!(
             "the hilt {name} has no blade, so nothing lights up when a character draws it. Add a [[blades]] table to {sidecar}, which says where the blade starts and how long it is"
-        ));
+        )),
+        ModelKind::Blaster if !has_muzzle => Some(format!(
+            "the blaster {name} does not say where its barrel ends, so its shots start at the height of the hand. Add a [[points]] table to {sidecar} with the name \"bullethook\" and the place of the barrel's end"
+        )),
+        _ => None,
+    };
+    if let Some(why) = lacks {
+        let mut lack = failure(why);
         if checked.dir.join(&sidecar).is_file() {
             lack.file = sidecar;
         }

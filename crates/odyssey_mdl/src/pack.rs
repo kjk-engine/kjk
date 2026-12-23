@@ -30,7 +30,7 @@ use crate::mesh_ops::{
     compute_tangent_basis, compute_vertex_normals, deduplicate_mesh, optimize_vertex_cache,
     partition_skin_mesh,
 };
-use crate::sidecar::{BladeMeta, FULL_LIGHT, LightMeta, MeshKind, MeshMeta, Sidecar};
+use crate::sidecar::{BladeMeta, FULL_LIGHT, LightMeta, MeshKind, MeshMeta, PointMeta, Sidecar};
 use crate::tex::{TexCompileOptions, compile_image_to_tpc, load_txi_text};
 use crate::{read_mdl_mdx, write_mdl_mdx_atomic};
 
@@ -216,6 +216,7 @@ pub fn pack_in_memory(
         options.preserve_skeleton,
     )?;
     push_blades(&mut draft_nodes, &sidecar.blades)?;
+    push_points(&mut draft_nodes, &sidecar.points)?;
     limits::at_most("nodes", draft_nodes.len(), limits::MAX_NODES)?;
     let draft_parents: Vec<Option<usize>> = draft_nodes.iter().map(|node| node.parent).collect();
     limits::check_depth(&draft_parents, |at| format!("{:?}", draft_nodes[at].name))?;
@@ -655,37 +656,61 @@ const BLADE_HALF_WIDTH: f32 = 0.01;
 /// runs along its node's own +Z axis, and its mesh is a box as long as the
 /// blade.
 fn push_blades(draft: &mut Vec<DraftNode>, blades: &[BladeMeta]) -> Result<(), String> {
-    let mut number = draft.iter().map(|node| node.number).max().unwrap_or(0);
     for blade in blades {
-        if draft
-            .iter()
-            .any(|node| node.name.eq_ignore_ascii_case(&blade.name))
-        {
-            return Err(format!(
-                "the blade {:?} has the name of another part of the model. Name it differently",
-                blade.name
-            ));
-        }
-        number = number.saturating_add(1);
         let mut mesh = build_mdl_mesh(&PreparedMesh::default(), None, &blade.texture, "", None);
         mesh.saber = true;
         mesh.shadow = false;
         let half = BLADE_HALF_WIDTH;
         mesh.bounds = [-half, -half, 0.0, half, half, blade.length];
-        draft.push(DraftNode {
-            name: blade.name.clone(),
-            parent: Some(0),
-            number,
-            animated: true,
+        let node = DraftNode {
             flags: BLADE_FLAGS,
-            position: blade.start,
             orientation: rotation_from_z(blade.direction),
-            controllers: Vec::new(),
-            light: None,
             mesh: Some(mesh),
-        });
+            ..named_node(draft, "blade", &blade.name, blade.start)?
+        };
+        draft.push(node);
     }
     Ok(())
+}
+
+/// Adds a node for each point under the model's root.
+fn push_points(draft: &mut Vec<DraftNode>, points: &[PointMeta]) -> Result<(), String> {
+    for point in points {
+        let node = named_node(draft, "point", &point.name, point.at)?;
+        draft.push(node);
+    }
+    Ok(())
+}
+
+/// A node under the root of `draft` for the `what` with the name `name` at the
+/// place `position`. The name must be new.
+fn named_node(
+    draft: &[DraftNode],
+    what: &str,
+    name: &str,
+    position: [f32; 3],
+) -> Result<DraftNode, String> {
+    if draft
+        .iter()
+        .any(|node| node.name.eq_ignore_ascii_case(name))
+    {
+        return Err(format!(
+            "the {what} {name:?} has the name of another part of the model. Name it differently"
+        ));
+    }
+    let last = draft.iter().map(|node| node.number).max().unwrap_or(0);
+    Ok(DraftNode {
+        name: name.to_string(),
+        parent: Some(0),
+        number: last.saturating_add(1),
+        animated: true,
+        flags: FLAG_HEADER,
+        position,
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        mesh: None,
+    })
 }
 
 struct PendingSkin {

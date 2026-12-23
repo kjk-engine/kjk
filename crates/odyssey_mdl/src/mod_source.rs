@@ -450,9 +450,9 @@ fn tidy_names(glb: &mut GlbDocument, sidecar: &mut Sidecar) {
     let mut taken = HashSet::new();
     if !whole_tree {
         taken.insert(model.clone());
-        for blade in &sidecar.blades {
-            taken.insert(blade.name.to_ascii_lowercase());
-        }
+        let blades = sidecar.blades.iter().map(|blade| &blade.name);
+        let points = sidecar.points.iter().map(|point| &point.name);
+        taken.extend(blades.chain(points).map(|name| name.to_ascii_lowercase()));
     }
     let root = lone_root(glb).filter(|&at| glb.root.nodes[at].mesh.is_none());
     let mut renamed: HashMap<String, String> = HashMap::new();

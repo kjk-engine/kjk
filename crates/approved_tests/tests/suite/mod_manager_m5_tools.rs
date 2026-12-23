@@ -11,7 +11,7 @@ use kjk::mod_making::{Found, NewWish, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
 use kjk::mod_scene::{Picture, Shown};
-use kjk::mod_templates::ModTemplate;
+use kjk::mod_templates::{ModTemplate, WeaponKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
 use mod_manager::{Caller, Error, Service, mcp, projects, serve, trials};
@@ -201,7 +201,7 @@ fn an_ai_that_may_only_read_makes_nothing() {
 }
 
 /// The tool `new` knows every template of `kjk mod new` except the older
-/// ones, and it describes each.
+/// ones, and it describes each. It knows every kind of weapon too.
 #[test]
 fn an_ai_can_use_every_template() {
     let old = ["tier1-rules", "tier1-records", "tier1-hybrid", "studio"];
@@ -211,6 +211,10 @@ fn an_ai_can_use_every_template() {
     own.sort_unstable();
     offered.sort_unstable();
     assert_eq!(offered, own);
+    let kinds: Vec<&str> = (WeaponKind::all().iter())
+        .map(|kind| kind.as_str())
+        .collect();
+    assert_eq!(mcp::WEAPON_KINDS.to_vec(), kinds);
     let kjk = kjk("tools-templates");
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
     let tools = mcp.modern("tools/list", json!({}))["result"]["tools"].clone();
@@ -487,6 +491,7 @@ fn the_launcher_lists_my_mods() {
     let wish = |id: &str, add| NewWish {
         dir: id.into(),
         template: ModTemplate::Rules,
+        kind: None,
         game: "tsl".into(),
         id: None,
         name: Some(format!("The mod {id}")),

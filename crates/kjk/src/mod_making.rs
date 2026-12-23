@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use vfs::profile::{LayerKind, Profile};
 
 use crate::cli_mod::{Among, OutputFormat};
-use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade};
+use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade, WeaponKind};
 use crate::model_numbers::Taken;
 
 /// Who runs a command.
@@ -68,6 +68,8 @@ pub struct NewWish {
     /// The mod's ID, for a mod in My mods, or a folder.
     pub dir: PathBuf,
     pub template: ModTemplate,
+    /// Which weapon the templates `item` and `saber` make.
+    pub kind: Option<WeaponKind>,
     pub game: String,
     pub id: Option<String>,
     pub name: Option<String>,
@@ -117,6 +119,7 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
         &NewMod {
             dir: &dir,
             template: wish.template,
+            kind: wish.kind,
             game: &wish.game,
             id: wish.id.as_deref(),
             name: wish.name.as_deref(),

@@ -57,6 +57,7 @@ pub struct Sidecar {
     pub nodes: Vec<NodeMeta>,
     pub meshes: Vec<MeshMeta>,
     pub blades: Vec<BladeMeta>,
+    pub points: Vec<PointMeta>,
     /// The shapes of a model that has no `.glb` (a mod's sidecar only).
     pub shapes: Vec<ShapeMeta>,
     pub animations: Vec<AnimMeta>,
@@ -80,6 +81,18 @@ pub struct BladeMeta {
     pub texture: String,
 }
 
+/// A place on a model that the game finds by its name (`[[points]]`). A shot
+/// leaves a blaster at the point `bullethook`.
+#[derive(Debug, Clone)]
+pub struct PointMeta {
+    /// The name of the point's node in the model.
+    pub name: String,
+    /// Where it is, in metres.
+    pub at: [f32; 3],
+}
+
+/// The most points one model may have.
+pub const MAX_POINTS: usize = 64;
 /// The most blades one hilt may have.
 pub const MAX_BLADES: usize = 16;
 /// The shortest and the longest blade, in metres.
@@ -385,6 +398,13 @@ impl Sidecar {
             let _ = writeln!(s, "texture = {}", quote(&blade.texture));
         }
 
+        for point in &self.points {
+            let _ = writeln!(s);
+            let _ = writeln!(s, "[[points]]");
+            let _ = writeln!(s, "name = {}", quote(&point.name));
+            let _ = writeln!(s, "at = {}", fmt_arr(point.at));
+        }
+
         for node in &self.nodes {
             let _ = writeln!(s);
             let _ = writeln!(s, "[[nodes]]");
@@ -542,6 +562,7 @@ impl Sidecar {
             nodes: Vec::new(),
             meshes: Vec::new(),
             blades: Vec::new(),
+            points: Vec::new(),
             shapes: Vec::new(),
             animations: Vec::new(),
             textures: Vec::new(),
@@ -584,6 +605,7 @@ impl Sidecar {
             nodes: tables(doc, "nodes", MAX_NODES, |tbl, _| parse_node_table(tbl))?,
             meshes: tables(doc, "meshes", MAX_NODES, |tbl, _| parse_mesh_table(tbl))?,
             blades: tables(doc, "blades", MAX_BLADES, parse_blade_table)?,
+            points: tables(doc, "points", MAX_POINTS, |tbl, _| parse_point_table(tbl))?,
             shapes: tables(doc, "shapes", MAX_SHAPES, parse_shape_table)?,
             animations: tables(doc, "animations", MAX_NODES, |tbl, _| parse_anim_table(tbl))?,
             textures: tables(doc, "textures", MAX_NODES, |tbl, _| {
@@ -653,6 +675,7 @@ const KEYS: &[(&str, &[&str])] = &[
         "blades",
         &["name", "start", "direction", "length", "texture"],
     ),
+    ("points", &["name", "at"]),
     (
         "shapes",
         &[
@@ -870,6 +893,19 @@ fn parse_blade_table(tbl: &Table, number: usize) -> Result<BladeMeta, String> {
         length,
         texture: texture.trim().to_ascii_lowercase(),
     })
+}
+
+fn parse_point_table(tbl: &Table) -> Result<PointMeta, String> {
+    let name = opt_str(tbl, "name").unwrap_or_default();
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if name.is_empty() || name.len() > 31 || !name.chars().all(plain) {
+        return Err(
+            "name must have 1 to 31 letters, digits or underscores, such as \"bullethook\"".into(),
+        );
+    }
+    let at = opt_f32_arr(tbl, "at")?
+        .ok_or("at is missing. It is a place in metres, such as [0.0, 0.25, 0.06]")?;
+    Ok(PointMeta { name, at })
 }
 
 fn parse_mesh_table(tbl: &Table) -> Result<MeshMeta, String> {

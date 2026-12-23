@@ -1,0 +1,89 @@
+# The hilt of the double-bladed lightsaber and its two blades. All numbers are
+# in metres. X points to the right, Y points forward and Z points up, along the
+# hilt.
+#
+# The game holds a double-bladed lightsaber in the middle between the starts of
+# its two blades. That is [0.0, 0.0, 0.0] in this file. The hand closes around
+# the part from there to 0.09 above it. Keep the part from -0.05 to 0.1 free of
+# large shapes. The game's own double-bladed hilts are 0.59 long and 0.05
+# thick. Their blades start 0.22 from the middle, inside the ends of the hilt.
+#
+# To use a hilt from a modelling program, put {{CLASS}}_{{NUMBER3}}.glb into
+# this folder and delete every [[shapes]] table. Keep the [[blades]] tables.
+
+# The two blades. The start of each blade is inside its end of the hilt. Every
+# blade of one hilt has the same texture, and the texture decides the colour:
+# w_lsabrered01, w_lsabreblue01, w_lsabregren01, w_lsabreyelo01,
+# w_lsabrepurp01, w_lsabregold01 or w_lsabreturq01. The game decides how long
+# the blades are, so leave each "length" at 1.0.
+[[blades]]
+name = "upper"
+start = [0.0, 0.0, 0.285]
+direction = [0.0, 0.0, 1.0]
+length = 1.0
+texture = "w_lsabrered01"
+
+[[blades]]
+name = "lower"
+start = [0.0, 0.0, -0.285]
+direction = [0.0, 0.0, -1.0]
+length = 1.0
+texture = "w_lsabrered01"
+
+[[shapes]]
+name = "body"
+kind = "cylinder"
+from = [0.0, 0.0, -0.24]
+to = [0.0, 0.0, 0.24]
+radius = 0.018
+repeat = [1.0, 8.0]
+texture = "{{BASE}}_grip"
+
+# Each end has the same three shapes, once above the middle and once below it.
+[[shapes]]
+name = "upper_emitter"
+kind = "cylinder"
+from = [0.0, 0.0, 0.225]
+to = [0.0, 0.0, 0.295]
+radius = 0.021
+end_radius = 0.023
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "upper_ring"
+kind = "cylinder"
+from = [0.0, 0.0, 0.125]
+to = [0.0, 0.0, 0.145]
+radius = 0.021
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "upper_button"
+kind = "box"
+center = [0.0, 0.019, 0.17]
+size = [0.01, 0.008, 0.02]
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "lower_emitter"
+kind = "cylinder"
+from = [0.0, 0.0, -0.225]
+to = [0.0, 0.0, -0.295]
+radius = 0.021
+end_radius = 0.023
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "lower_ring"
+kind = "cylinder"
+from = [0.0, 0.0, -0.145]
+to = [0.0, 0.0, -0.125]
+radius = 0.021
+texture = "{{BASE}}_metal"
+
+[[shapes]]
+name = "lower_button"
+kind = "box"
+center = [0.0, 0.019, -0.17]
+size = [0.01, 0.008, 0.02]
+texture = "{{BASE}}_metal"

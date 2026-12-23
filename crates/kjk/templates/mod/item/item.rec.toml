@@ -8,12 +8,13 @@ record = "{{GAME}}:override/uti/{{BASE}}"
 TemplateResRef = "{{BASE}}"
 Tag = "{{BASE}}"
 LocalizedName = { text = {{NAME_TOML}} }
-DescIdentified = { text = "A sword that was made with kjk. Write its story here." }
+DescIdentified = { text = "A {{WEAPON}} that was made with kjk. Write its story here." }
 Description = { text = "" }
 
-# The kind of item is a row of baseitems.2da. Row 2 is a long sword. Its models
-# are named w_lngswrd_<number>, and its icons are named iw_lngswrd_<number>.
-BaseItem = 2
+# The kind of item is a row of baseitems.2da, which `kjk mod find base-items`
+# lists. Row {{BASE_ITEM}} is a {{WEAPON}}. Its models are named {{CLASS}}_<number>,
+# and its icons are named i{{CLASS}}_<number>.
+BaseItem = {{BASE_ITEM}}
 ModelVariation = {{NUMBER}}
 
 # The price in credits is Cost. AddCost is the part of it that comes from the

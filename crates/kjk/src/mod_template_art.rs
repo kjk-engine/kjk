@@ -162,6 +162,35 @@ pub fn saber_icon() -> Vec<u8> {
     ])
 }
 
+pub fn double_saber_icon() -> Vec<u8> {
+    icon(&[
+        diagonal(8.0, 56.0, [3.4, 3.4], RUBBER),
+        diagonal(6.0, 14.0, [4.2, 3.8], STEEL),
+        diagonal(21.0, 23.0, [4.0, 4.0], STEEL),
+        diagonal(41.0, 43.0, [4.0, 4.0], STEEL),
+        diagonal(50.0, 58.0, [3.8, 4.2], STEEL),
+    ])
+}
+
+/// A blaster whose barrel points to the left.
+pub fn pistol_icon() -> Vec<u8> {
+    let stroke = |from, to, radius: f32, colour| Stroke {
+        from,
+        to,
+        radius: [radius; 2],
+        colour,
+    };
+    icon(&[
+        stroke([47.0, 30.0], [52.0, 48.0], 4.5, RUBBER),
+        stroke([40.0, 34.0], [40.0, 38.0], 1.2, STEEL),
+        stroke([36.0, 40.0], [48.0, 40.0], 1.2, STEEL),
+        stroke([6.0, 25.0], [30.0, 25.0], 2.6, STEEL),
+        stroke([6.0, 25.0], [9.0, 25.0], 3.4, RUBBER),
+        stroke([28.0, 27.0], [52.0, 27.0], 6.0, STEEL),
+        stroke([34.0, 17.0], [48.0, 17.0], 2.4, RUBBER),
+    ])
+}
+
 pub fn robe_icon() -> Vec<u8> {
     let sleeve = |to: [f32; 2], from: [f32; 2]| Stroke {
         from,

@@ -15,7 +15,9 @@ Description = { text = "" }
 #   8 is a lightsaber. Its models are named w_lghtsbr_<number>.
 #   9 is a double-bladed lightsaber. Its models are named w_dblsbr_<number>.
 #   10 is a short lightsaber. Its models are named w_shortsbr_<number>.
-BaseItem = 8
+# Each kind needs a hilt of its own. `kjk mod new` makes them with the options
+# --kind single, --kind double and --kind short.
+BaseItem = {{BASE_ITEM}}
 ModelVariation = {{NUMBER}}
 
 # The price in credits is Cost. AddCost is the part of it that comes from the

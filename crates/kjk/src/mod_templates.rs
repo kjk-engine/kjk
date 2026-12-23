@@ -61,6 +61,76 @@ pub enum ModTemplate {
     Studio,
 }
 
+/// Which weapon the templates `item` and `saber` make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum WeaponKind {
+    /// `item` makes a sword. This is its usual kind
+    Sword,
+    /// `item` makes a blaster pistol
+    Pistol,
+    /// `saber` makes a lightsaber with one long blade. This is its usual kind
+    Single,
+    /// `saber` makes a double-bladed lightsaber
+    Double,
+    /// `saber` makes a short lightsaber
+    Short,
+}
+
+/// A weapon that a template makes.
+struct Weapon {
+    template: ModTemplate,
+    kind: WeaponKind,
+    /// What a text calls it.
+    name: &'static str,
+    /// Its row of `baseitems.2da`.
+    base_item: u16,
+    /// The first part of the names of its models.
+    class: &'static str,
+    model: &'static str,
+    icon: fn() -> Vec<u8>,
+}
+
+macro_rules! weapon {
+    ($template:ident, $kind:ident, $name:literal, $base_item:literal, $class:literal, $model:literal, $icon:ident) => {
+        Weapon {
+            template: ModTemplate::$template,
+            kind: WeaponKind::$kind,
+            name: $name,
+            base_item: $base_item,
+            class: $class,
+            model: include_str!(concat!("../templates/mod/", $model)),
+            icon: art::$icon,
+        }
+    };
+}
+
+/// The weapons of the templates. The first one of a template is its usual
+/// kind.
+#[rustfmt::skip]
+static WEAPONS: [Weapon; 5] = [
+    weapon!(Item, Sword, "sword", 2, "w_lngswrd", "item/model.kjkmdl.toml", sword_icon),
+    weapon!(Item, Pistol, "blaster pistol", 12, "w_blstrpstl", "item/pistol.kjkmdl.toml", pistol_icon),
+    weapon!(Saber, Single, "lightsaber", 8, "w_lghtsbr", "saber/model.kjkmdl.toml", saber_icon),
+    weapon!(Saber, Double, "double-bladed lightsaber", 9, "w_dblsbr", "saber/double.kjkmdl.toml", double_saber_icon),
+    weapon!(Saber, Short, "short lightsaber", 10, "w_shortsbr", "saber/model.kjkmdl.toml", saber_icon),
+];
+
+impl WeaponKind {
+    pub fn all() -> &'static [WeaponKind] {
+        <WeaponKind as clap::ValueEnum>::value_variants()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WeaponKind::Sword => "sword",
+            WeaponKind::Pistol => "pistol",
+            WeaponKind::Single => "single",
+            WeaponKind::Double => "double",
+            WeaponKind::Short => "short",
+        }
+    }
+}
+
 /// What a file of a template has in it.
 enum Content {
     /// A text with places to fill in, such as `{{NAME}}`.
@@ -109,7 +179,7 @@ impl Number {
 struct Spec {
     /// What the mod does, for `mod.toml`. It is empty for the older templates,
     /// which have a `mod.toml` of their own.
-    description: &'static str,
+    description: String,
     /// The lines of `mod.toml` from `[capabilities]` on.
     capabilities: &'static str,
     number: Option<Number>,
@@ -120,6 +190,21 @@ macro_rules! text {
     ($path:literal) => {
         Text(include_str!(concat!("../templates/mod/", $path)))
     };
+}
+
+/// The files of a mod with the weapon `weapon`.
+fn weapon_files(weapon: &Weapon, item: &'static str, readme: &'static str) -> Vec<File> {
+    let mut files = item_files(item, readme);
+    files.extend([
+        (
+            "models/{{CLASS}}_{{NUMBER3}}.kjkmdl.toml",
+            Text(weapon.model),
+        ),
+        ("textures/i{{CLASS}}_{{NUMBER3}}.png", Made(weapon.icon)),
+        ("textures/{{BASE}}_metal.png", Made(art::metal)),
+        ("textures/{{BASE}}_grip.png", Made(art::grip)),
+    ]);
+    files
 }
 
 /// The files of a mod with an item: the item, and where a player finds it.
@@ -182,58 +267,66 @@ impl ModTemplate {
         )
     }
 
-    fn spec(self) -> Spec {
+    /// Every mod that `kjk mod new` can make: each template, and each kind of
+    /// a template with weapons.
+    pub fn every() -> Vec<(ModTemplate, Option<WeaponKind>)> {
+        let plain = |template: &ModTemplate| (*template, None);
+        let kinds = |weapon: &Weapon| (weapon.template, Some(weapon.kind));
+        let all = ModTemplate::all().iter().map(plain);
+        all.chain(WEAPONS.iter().map(kinds)).collect()
+    }
+
+    /// The weapon of the kind `kind` that the template makes, or its usual
+    /// one. Most templates make no weapon.
+    fn weapon(self, kind: Option<WeaponKind>) -> Result<Option<&'static Weapon>, String> {
+        let mut own = WEAPONS.iter().filter(|one| one.template == self);
+        let Some(wanted) = kind else {
+            return Ok(own.next());
+        };
+        let names: Vec<&str> = own.clone().map(|one| one.kind.as_str()).collect();
+        let found = own.find(|one| one.kind == wanted);
+        found.map(Some).ok_or_else(|| {
+            let (template, wanted) = (self.as_str(), wanted.as_str());
+            match names.as_slice() {
+                [] => format!(
+                    "the template {template} has no kinds, so it cannot make the kind {wanted}"
+                ),
+                _ => format!(
+                    "the template {template} has no kind {wanted}. Its kinds are {}",
+                    names.join(", ")
+                ),
+            }
+        })
+    }
+
+    fn spec(self, weapon: Option<&'static Weapon>) -> Spec {
         const ITEM: &str = "records = true\nassets = true";
-        let spec = |description, capabilities, number, files| Spec {
-            description,
+        let spec = |description: &str, capabilities, number, files| Spec {
+            description: description.into(),
             capabilities,
             number,
             files,
         };
+        if let Some(weapon) = weapon {
+            let (item, readme) = match self {
+                ModTemplate::Saber => (
+                    include_str!("../templates/mod/saber/item.rec.toml"),
+                    include_str!("../templates/mod/saber/README.md"),
+                ),
+                _ => (
+                    include_str!("../templates/mod/item/item.rec.toml"),
+                    include_str!("../templates/mod/item/README.md"),
+                ),
+            };
+            let adds = format!("Adds a {}.", weapon.name);
+            let number = Some(Number::Model(weapon.class));
+            return spec(&adds, ITEM, number, weapon_files(weapon, item, readme));
+        }
         // An older template, which has its own `mod.toml`.
         let old = |files| spec("", "", None, files);
         match self {
-            ModTemplate::Item => {
-                let mut files = item_files(
-                    include_str!("../templates/mod/item/item.rec.toml"),
-                    include_str!("../templates/mod/item/README.md"),
-                );
-                files.extend([
-                    (
-                        "models/w_lngswrd_{{NUMBER3}}.kjkmdl.toml",
-                        text!("item/model.kjkmdl.toml"),
-                    ),
-                    ("textures/iw_lngswrd_{{NUMBER3}}.png", Made(art::sword_icon)),
-                    ("textures/{{BASE}}_metal.png", Made(art::metal)),
-                    ("textures/{{BASE}}_grip.png", Made(art::grip)),
-                ]);
-                spec(
-                    "Adds a sword.",
-                    ITEM,
-                    Some(Number::Model("w_lngswrd")),
-                    files,
-                )
-            }
-            ModTemplate::Saber => {
-                let mut files = item_files(
-                    include_str!("../templates/mod/saber/item.rec.toml"),
-                    include_str!("../templates/mod/saber/README.md"),
-                );
-                files.extend([
-                    (
-                        "models/w_lghtsbr_{{NUMBER3}}.kjkmdl.toml",
-                        text!("saber/model.kjkmdl.toml"),
-                    ),
-                    ("textures/iw_lghtsbr_{{NUMBER3}}.png", Made(art::saber_icon)),
-                    ("textures/{{BASE}}_metal.png", Made(art::metal)),
-                    ("textures/{{BASE}}_grip.png", Made(art::grip)),
-                ]);
-                spec(
-                    "Adds a lightsaber.",
-                    ITEM,
-                    Some(Number::Model("w_lghtsbr")),
-                    files,
-                )
+            ModTemplate::Item | ModTemplate::Saber => {
+                unreachable!("a template with weapons makes one of them")
             }
             ModTemplate::Armor => {
                 let mut files = item_files(
@@ -422,6 +515,8 @@ pub struct NewMod<'a> {
     /// The mod's folder. It must be new or empty.
     pub dir: &'a Path,
     pub template: ModTemplate,
+    /// Which weapon the templates `item` and `saber` make.
+    pub kind: Option<WeaponKind>,
     /// `k1`, `tsl` or `ja`.
     pub game: &'a str,
     /// The mod's ID. Without one, kjk makes it from the folder's name.
@@ -442,6 +537,9 @@ pub struct NewlyMade {
     pub name: String,
     pub game: &'static str,
     pub template: &'static str,
+    /// The kind of the weapon that the mod adds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
     pub path: PathBuf,
     pub files: Vec<String>,
     /// The template of the item that the mod adds.
@@ -478,6 +576,7 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
             template.as_str()
         ));
     }
+    let weapon = template.weapon(new.kind)?;
     let folder = dir.file_name().and_then(|name| name.to_str());
     let id = new
         .id
@@ -502,6 +601,7 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
     };
     let scaffold = scaffold(&Wish {
         template,
+        weapon,
         id: &id,
         name,
         game,
@@ -529,6 +629,7 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
         id,
         game: game.key(),
         template: template.as_str(),
+        kind: weapon.map(|weapon| weapon.kind.as_str()),
         path: dir.to_path_buf(),
         files: scaffold.files.into_iter().map(|(rel, _)| rel).collect(),
         item: scaffold.item,
@@ -569,6 +670,7 @@ fn id_from(folder: &str) -> String {
 /// A mod whose ID and game are known to be good.
 struct Wish<'a> {
     template: ModTemplate,
+    weapon: Option<&'static Weapon>,
     id: &'a str,
     name: &'a str,
     game: Game,
@@ -626,7 +728,7 @@ fn place(game: Game) -> Place {
 
 /// Makes the files of the mod that `wish` describes.
 fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
-    let spec = wish.template.spec();
+    let spec = wish.template.spec(wish.weapon);
     let number = match spec.number {
         None => None,
         Some(kind) => {
@@ -665,6 +767,7 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
 /// What goes into the places of a template.
 struct Fill {
     game: Game,
+    kind: Option<WeaponKind>,
     short: String,
     values: Vec<(&'static str, String)>,
 }
@@ -689,7 +792,7 @@ impl Fill {
             ("NAME", wish.name.to_string()),
             ("NAME_TOML", quoted(wish.name)),
             ("AUTHOR", wish.author.to_string()),
-            ("DESCRIPTION", spec.description.to_string()),
+            ("DESCRIPTION", spec.description.clone()),
             ("CAPABILITIES", spec.capabilities.to_string()),
             ("ENGINE_API", api.to_string()),
             ("GAME", game.key().to_string()),
@@ -718,8 +821,14 @@ impl Fill {
             values.push(("NUMBER", number.to_string()));
             values.push(("NUMBER3", format!("{number:03}")));
         }
+        if let Some(weapon) = wish.weapon {
+            values.push(("WEAPON", weapon.name.to_string()));
+            values.push(("CLASS", weapon.class.to_string()));
+            values.push(("BASE_ITEM", weapon.base_item.to_string()));
+        }
         Fill {
             game,
+            kind: wish.weapon.map(|weapon| weapon.kind),
             short,
             values,
         }
@@ -741,17 +850,23 @@ impl Fill {
     }
 
     /// One line with its places filled in, or `None` for a line that starts
-    /// with the mark of another game.
+    /// with the mark of another game or of another kind of weapon.
     fn line(&self, line: &str, toml: bool) -> Option<String> {
+        let kind = |kind| self.kind == Some(kind);
         let marks = [
-            ("{{K1}}", Game::Kotor1),
-            ("{{TSL}}", Game::Kotor2),
-            ("{{JA}}", Game::JediAcademy),
+            ("{{K1}}", self.game == Game::Kotor1),
+            ("{{TSL}}", self.game == Game::Kotor2),
+            ("{{JA}}", self.game == Game::JediAcademy),
+            ("{{SWORD}}", kind(WeaponKind::Sword)),
+            ("{{PISTOL}}", kind(WeaponKind::Pistol)),
+            ("{{SINGLE}}", kind(WeaponKind::Single)),
+            ("{{DOUBLE}}", kind(WeaponKind::Double)),
+            ("{{SHORT}}", kind(WeaponKind::Short)),
         ];
         let mut rest = line;
-        for (mark, game) in marks {
+        for (mark, wanted) in marks {
             if let Some(after) = line.strip_prefix(mark) {
-                if game != self.game {
+                if !wanted {
                     return None;
                 }
                 rest = after;
