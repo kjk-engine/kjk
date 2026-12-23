@@ -1,10 +1,18 @@
 //! Sandbox-specific level preparation and in-game tools.
+
 use crate::lifecycle::{Installer, LevelPreparation, Prepared};
 use crate::modules::ResolverSource;
+use crate::sim_host::SceneSwap;
+use crate::ui_view::{Ui, UiIntents};
 use crate::viewer::{self, LoadedScene};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use session::Request;
+use sim::action::{Action, ArenaOrder};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
+use ui::intent::Intent;
+use ui::screens::sandbox_spawn::{AbilityChoice, Npc, WeaponChoice};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
@@ -18,7 +26,6 @@ pub(crate) const DEFAULT_MODULE: &str = "sta_m45ad";
 /// it turns from facing the way the player faces (degrees).
 const TERMINAL_AHEAD: f32 = -2.5;
 const TERMINAL_LEFT: f32 = 3.0;
-const TERMINAL_TURN: f32 = 0.0;
 
 /// Where the Sandbox terminal stands and the way it faces, for an
 /// arrival at `at` facing `yaw` (`Stage::with_sandbox_stations`).
@@ -33,7 +40,7 @@ pub(crate) fn terminal(at: [f32; 3], yaw: f32, tsl: bool) -> ([f32; 3], f32) {
         y + sin * TERMINAL_AHEAD + cos * TERMINAL_LEFT,
         z,
     ];
-    (place, yaw + TERMINAL_TURN)
+    (place, yaw)
 }
 
 /// Resolve the two virtual props against the mechanics game's native art.
@@ -63,7 +70,7 @@ pub(crate) fn holding_tool(snapshot: &sim::Snapshot, actor: sim::SimId) -> bool 
         .any(|slot| snapshot.worn(actor.0, slot) == Some(sim::inventory::TOOL_BLASTER))
 }
 
-fn pistol_template(tsl: bool) -> &'static str {
+pub(crate) fn pistol_template(tsl: bool) -> &'static str {
     if tsl {
         "w_blaste_01"
     } else {
@@ -123,14 +130,13 @@ fn with_tool(library: sim::script::Library, tsl: bool) -> sim::script::Library {
     library
 }
 
-type Creatures = Arc<BTreeMap<String, Arc<sim::module::ObjectData>>>;
+pub(crate) type Creatures = Arc<BTreeMap<String, Arc<sim::module::ObjectData>>>;
 
 pub(crate) struct Preparation {
     discovery: Discovery,
     profile: Option<crate::profile::LoadedProfile>,
     other: OnceLock<Installer>,
     rules: OnceLock<sim::Level>,
-    creatures: OnceLock<Creatures>,
 }
 
 impl Preparation {
@@ -146,7 +152,6 @@ impl Preparation {
             profile: profile.cloned(),
             other: OnceLock::new(),
             rules: OnceLock::new(),
-            creatures: OnceLock::new(),
         }
     }
 
@@ -164,7 +169,7 @@ impl Preparation {
         let _ = self.other.set(other);
         self.other
             .get()
-            .ok_or_else(|| "Sandbox destination installer unavailable".into())
+            .ok_or_else(|| "The game files for this Sandbox area are not available.".into())
     }
 
     /// Reuse a uniquely owned script library. The complete native library,
@@ -173,7 +178,7 @@ impl Preparation {
         let scripts = level
             .scripts()
             .cloned()
-            .ok_or("Sandbox's native rules library is missing")?;
+            .ok_or("The Sandbox rules library is missing.")?;
         let level = level.without_scripts();
         let library =
             Arc::unwrap_or_clone(scripts).with_shared_creatures(self.creatures(installer));
@@ -193,16 +198,19 @@ impl Preparation {
                 .rules
                 .set(self.populate(installer, prepared.plan.level)?);
         }
-        let rules = self.rules.get().ok_or("Sandbox rules unavailable")?;
-        let native = rules.module().ok_or("Sandbox mode has no module data")?;
+        let rules = self
+            .rules
+            .get()
+            .ok_or("The Sandbox rules are not available.")?;
+        let native = rules.module().ok_or("Sandbox mode has no area data.")?;
         let mut map = level
             .module()
-            .ok_or("Sandbox destination has no module data")?
+            .ok_or("This Sandbox area has no data.")?
             .as_ref()
             .clone();
         let library = rules
             .scripts()
-            .ok_or("Sandbox mode has no rules library")?
+            .ok_or("Sandbox mode has no rules library.")?
             .clone();
         map.game = installer.key().into();
         map.repute = native.repute.clone();
@@ -222,7 +230,7 @@ impl Preparation {
     }
 
     fn creatures(&self, installer: &Installer) -> Creatures {
-        Arc::clone(self.creatures.get_or_init(|| {
+        Arc::clone(installer.install().sandbox_creatures.get_or_init(|| {
             let mut shared = match installer.base_resolver() {
                 Ok(resolver) => session::sandbox_creatures(
                     &ResolverSource(resolver),
@@ -263,7 +271,7 @@ impl LevelPreparation for Preparation {
     ) -> Result<Prepared, String> {
         let destination =
             ui::sandbox::destination_for_module(&request.module, request.arrival.as_deref())
-                .ok_or("That module is outside the Sandbox catalog.")?;
+                .ok_or("That area is not available in Sandbox.")?;
         let foreign = destination.game != installer.game;
         let source = if foreign {
             self.foreign(installer, destination.game)?
@@ -289,14 +297,6 @@ impl LevelPreparation for Preparation {
         Ok(prepared)
     }
 }
-
-use crate::sim_host::SceneSwap;
-use crate::ui_view::{Ui, UiIntents};
-use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use sim::action::{Action, ArenaOrder};
-use ui::intent::Intent;
-use ui::screens::sandbox_spawn::{AbilityChoice, Npc, WeaponChoice};
 
 pub(crate) struct SandboxPlugin;
 impl Plugin for SandboxPlugin {
@@ -381,7 +381,6 @@ fn build_catalogue(
     assets: &mut ui::assets::GuiAssets,
 ) -> Catalogue {
     use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
-    use ui::screens::sandbox_spawn::{Category, Npc};
     let mut entries = Vec::new();
     for (template, facts) in library.creatures() {
         let Some(sheet) = facts.sheet else { continue };
@@ -414,23 +413,6 @@ fn build_catalogue(
         ]
         .iter()
         .any(|word| identity.contains(word));
-        let category = if sheet.flags & sim::combat::sheet::flags::DROID != 0 {
-            Category::Droids
-        } else if facts.classes.iter().any(|(class, _)| {
-            library
-                .classes()
-                .classes
-                .get(usize::from(*class))
-                .is_some_and(|class| class.force_die > 0)
-        }) {
-            Category::ForceUsers
-        } else if facts.strike.is_some() {
-            Category::Creatures
-        } else if sheet.flags & sim::combat::sheet::flags::PLOT != 0 {
-            Category::Named
-        } else {
-            Category::Other
-        };
         let mut weapons = Vec::new();
         for item in facts
             .inventory
@@ -441,7 +423,7 @@ fn build_catalogue(
                 .item(&item.template)
                 .map(|art| String::from_utf8_lossy(&art.name).into_owned())
                 .unwrap_or_else(|| fmt_odyssey::resref_of(&item.template).to_string());
-            if !weapons.contains(&weapon) {
+            if !weapon.ends_with(": Null") && !weapons.contains(&weapon) {
                 weapons.push(weapon);
             }
         }
@@ -457,7 +439,6 @@ fn build_catalogue(
             .map(|weapon| weapon.base_item)
             .collect::<Vec<_>>();
         loadout.sort_unstable();
-        let faction = sheet.faction;
         // The sheet describes equipped combat properties independently of
         // the template resrefs that supply the model and texture.
         // Drops and module-local item resrefs do not determine a combat variant.
@@ -466,7 +447,6 @@ fn build_catalogue(
             facts.classes, facts.hit_points, facts.multiplier_set, facts.strike
         );
         entries.push(Npc {
-            faction,
             loadout: loadout
                 .iter()
                 .map(u16::to_string)
@@ -484,7 +464,6 @@ fn build_catalogue(
             } else {
                 weapons.join(" / ")
             },
-            category,
             portrait: facts.body.map(|body| ui::vm::SceneView::Dressed {
                 appearance: body.appearance,
                 armour,
@@ -569,16 +548,32 @@ fn build_catalogue(
     }
 }
 
+pub(crate) fn tool_label(operation: &sim::sandbox::Operation) -> &'static str {
+    use sim::sandbox::Operation;
+    match operation {
+        Operation::Spawn(_) => "Spawn NPC",
+        Operation::Customize(_) => "Customize NPC",
+        Operation::Delete => "Remove NPC",
+    }
+}
+
 fn spawn_order(
-    ui: Res<Ui>,
+    mut flight: Option<ResMut<crate::pad::Noclip>>,
+    mut ui: ResMut<Ui>,
     session: Option<Res<crate::save_view::SandboxSession>>,
     mut intents: ResMut<UiIntents>,
     outgoing: Option<ResMut<crate::loot::Outgoing>>,
 ) {
     let mut outgoing = outgoing;
     let sandbox = session.is_some();
-    let allowed = sandbox && ui.stack.has("sandbox_spawn");
+    let allowed = sandbox && ui.stack.live_overlay();
     intents.0.retain(|intent| {
+        if matches!(intent, Intent::SandboxToggleFlight) {
+            if allowed && let Some(flight) = flight.as_mut() {
+                flight.toggle = true;
+            }
+            return false;
+        }
         if matches!(intent, Intent::SandboxToggleGod) {
             if sandbox && let Some(outgoing) = outgoing.as_mut() {
                 outgoing.0.push(Action::Arena(ArenaOrder::God));
@@ -662,6 +657,12 @@ fn spawn_order(
             },
             _ => return true,
         };
+        if allowed && let ArenaOrder::SandboxNpcSettings { ai, target_player } = &order {
+            ui.vm.sandbox_settings = Some((*ai, *target_player));
+        }
+        if allowed && let ArenaOrder::SandboxTool(tool) = &order {
+            ui.vm.sandbox_tool_mode = Some(tool_label(&tool.operation));
+        }
         if allowed && let Some(outgoing) = outgoing.as_mut() {
             outgoing.0.push(Action::Arena(order));
         }

@@ -66,6 +66,7 @@ pub struct WeaponChoice {
     pub template: String,
     pub name: String,
     pub icon: String,
+    /// One-handed weapons carry their melee or ranged pairing group.
     pub dual: Option<bool>,
     pub off: bool,
     pub colours: Vec<(String, String)>,
@@ -88,20 +89,9 @@ const FACTION: &str = "BTN_NPC_FACTION";
 const AI: &str = "BTN_NPC_AI";
 const TARGET: &str = "BTN_NPC_TARGET";
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Category {
-    Named,
-    ForceUsers,
-    Droids,
-    Creatures,
-    Other,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Npc {
     pub template: String,
-    /// Native faction row, independent of the player's chosen spawn allegiance.
-    pub faction: u8,
     pub loadout: String,
     pub combat_key: String,
     pub level: u8,
@@ -110,7 +100,6 @@ pub struct Npc {
     pub feats: Vec<u16>,
     pub name: String,
     pub weapons: String,
-    pub category: Category,
     pub portrait: Option<SceneView>,
 }
 
@@ -133,8 +122,6 @@ pub struct Preferences {
     variant: Option<String>,
     appearance: Option<String>,
     hostile: bool,
-    ai: bool,
-    target: bool,
     customize: bool,
     hp: u16,
     fp: u16,
@@ -180,6 +167,21 @@ pub struct Menu {
     dual: bool,
     confirm_clear: bool,
     focus_next: Option<&'static str>,
+}
+
+fn letter_for(tag: &str) -> Option<&'static str> {
+    let tag = tag.strip_prefix("BTN_LETTER_")?;
+    let column = match tag.as_bytes().first()? {
+        b'A' => 0,
+        b'N' => 13,
+        _ => return None,
+    };
+    let row = tag
+        .get(1..)?
+        .parse::<usize>()
+        .ok()
+        .filter(|row| *row < 13)?;
+    ALPHABET.get(column + row..column + row + 1)
 }
 
 impl Menu {
@@ -256,12 +258,12 @@ impl Menu {
             groups: groups.into_iter().map(|(_, group)| group).collect(),
             letters,
             hostile: true,
-            ai: true,
-            target: true,
+            ai: vm.sandbox_settings.unwrap_or((true, true)).0,
+            target: vm.sandbox_settings.unwrap_or((true, true)).1,
             recalled: false,
             customize: false,
-            hp: 100,
-            fp: 0,
+            hp: 0,
+            fp: u16::MAX,
             feats: Vec::new(),
             powers: Vec::new(),
             power_mode: false,
@@ -460,6 +462,15 @@ impl Screen for Menu {
         self.focus_next.take().map(str::to_string)
     }
 
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        if self.confirm_clear {
+            self.confirm_clear = false;
+            self.focus_next = Some(CLEAR);
+        } else {
+            out.push(Intent::Close);
+        }
+    }
+
     fn first_focus(&self) -> Option<&str> {
         Some(if self.confirm_clear { NO } else { NPC })
     }
@@ -498,7 +509,7 @@ impl Screen for Menu {
         }
         let ordinary = || {
             let npc = self.npc(vm);
-            if let Some(letter) = tag.strip_prefix("BTN_LETTER_") {
+            if let Some(letter) = letter_for(tag) {
                 if self.customize {
                     return hidden();
                 }
@@ -510,7 +521,8 @@ impl Screen for Menu {
             // Shared actions and the roster are explicit. All editor controls
             // belong to Customize by default, including newly added ones.
             let visible = match tag {
-                ROSTER_TAB | CUSTOM_TAB | COPY | AI | TARGET | CLEAR => true,
+                ROSTER_TAB | CUSTOM_TAB | COPY | AI | TARGET | CLEAR | "BTN_SB_GOD"
+                | "BTN_SB_FLY" | "BTN_SB_MAP" => true,
                 NPC | VARIANT | VAR_PREV | VAR_NEXT | APPEARANCE | LOOK_PREV | LOOK_NEXT
                 | SPAWN | PREVIEW | GLOW | FACTION | LEVEL_HEALTH | FORCE_FEATS
                 | "LBL_PLANETNAME" => !self.customize,
@@ -520,6 +532,17 @@ impl Screen for Menu {
                 return hidden();
             }
             match tag {
+                "BTN_SB_GOD" => text(if vm.sandbox_god == Some(true) {
+                    words::GOD_ON
+                } else {
+                    words::GOD_OFF
+                }),
+                "BTN_SB_FLY" => text(if vm.sandbox_noclip {
+                    "Noclip: On"
+                } else {
+                    "Noclip: Off"
+                }),
+                "BTN_SB_MAP" => text(words::CHANGE_MAP),
                 ROSTER_TAB | CUSTOM_TAB => ControlState {
                     selected: self.customize == (tag == CUSTOM_TAB),
                     ..text(if tag == CUSTOM_TAB {
@@ -609,6 +632,12 @@ impl Screen for Menu {
                     self.appearance + 1,
                     self.group().map_or(0, |group| group.appearances.len()),
                 )),
+                VAR_PREV | VAR_NEXT if self.group().is_none_or(|g| g.variants.len() < 2) => {
+                    hidden()
+                }
+                LOOK_PREV | LOOK_NEXT if self.group().is_none_or(|g| g.appearances.len() < 2) => {
+                    hidden()
+                }
                 VAR_PREV | VAR_NEXT | LOOK_PREV | LOOK_NEXT => ControlState {
                     text: Some(crate::strings::bytes(
                         if matches!(tag, VAR_PREV | LOOK_PREV) {
@@ -617,13 +646,7 @@ impl Screen for Menu {
                             ">"
                         },
                     )),
-                    ..enabled(self.group().is_some_and(|group| {
-                        if matches!(tag, VAR_PREV | VAR_NEXT) {
-                            group.variants.len() > 1
-                        } else {
-                            group.appearances.len() > 1
-                        }
-                    }))
+                    ..ControlState::default()
                 },
                 GLOW => ControlState {
                     fill: Some(
@@ -737,6 +760,22 @@ impl Screen for Menu {
         }
     }
 
+    fn primary(&self, list: &str) -> Option<&'static str> {
+        (list == NPC && !self.customize && !self.confirm_clear).then_some(SPAWN)
+    }
+
+    fn activates_primary(&self, list: &str) -> bool {
+        self.primary(list).is_some()
+    }
+
+    fn tabs(&self) -> Vec<&'static str> {
+        if self.confirm_clear {
+            Vec::new()
+        } else {
+            vec![ROSTER_TAB, CUSTOM_TAB]
+        }
+    }
+
     fn row(&mut self, list: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
         self.select(list, index, vm);
     }
@@ -762,19 +801,39 @@ impl Screen for Menu {
             }
             return;
         }
-        if let Some(letter) = tag.strip_prefix("BTN_LETTER_") {
+        if let Some(letter) = letter_for(tag) {
             if let Some(first) = self.letter_row(letter) {
+                self.select(NPC, first, vm);
                 out.push(Intent::ScrollTo(NPC, first));
             }
             return;
         }
         match tag {
+            "BTN_SB_GOD" => out.push(Intent::SandboxToggleGod),
+            "BTN_SB_FLY" => out.push(Intent::SandboxToggleFlight),
+            "BTN_SB_MAP" => {
+                if let Some(game) = vm.sandbox_game {
+                    out.push(Intent::OpenFor("sandbox_travel", game.key().into()));
+                }
+            }
             ROSTER_TAB => self.customize = false,
             CUSTOM_TAB => self.customize = true,
-            HP_DOWN => self.hp = self.hp.saturating_sub(10).max(10),
+            HP_DOWN => self.hp = self.hp.saturating_sub(10),
             HP_UP => self.hp = self.hp.saturating_add(10),
-            FP_DOWN => self.fp = self.fp.saturating_sub(10),
-            FP_UP => self.fp = self.fp.saturating_add(10),
+            FP_DOWN => {
+                self.fp = if self.fp == 0 {
+                    u16::MAX
+                } else {
+                    self.fp.saturating_sub(10).min(1000)
+                }
+            }
+            FP_UP => {
+                self.fp = if self.fp == u16::MAX {
+                    0
+                } else {
+                    self.fp.saturating_add(10)
+                }
+            }
             ABILITY_MODE => {
                 self.power_mode = !self.power_mode;
                 self.feat_choice = 0;
@@ -901,8 +960,7 @@ impl Screen for Menu {
         self.restore_selection = true;
         self.dirty = false;
         self.hostile = saved.hostile;
-        self.ai = saved.ai;
-        self.target = saved.target;
+
         self.customize = saved.customize;
         self.hp = saved.hp;
         self.fp = saved.fp;
@@ -928,8 +986,6 @@ impl Screen for Menu {
                     .and_then(|g| g.appearances.get(self.appearance)),
             ),
             hostile: self.hostile,
-            ai: self.ai,
-            target: self.target,
             customize: self.customize,
             hp: self.hp,
             fp: self.fp,
@@ -952,10 +1008,6 @@ impl Screen for Menu {
     }
 
     fn shape(&self, gui: &mut Gui) {
-        let row_style = gui
-            .find(NPC)
-            .and_then(|list| list.proto.as_deref())
-            .cloned();
         for panel in &mut gui.controls {
             if panel.tag == GLOW {
                 panel.border = None;
@@ -977,31 +1029,7 @@ impl Screen for Menu {
                 } else if panel.tag == NPC {
                     row.own.text_size = Some(0.86);
                 }
-                rounded(row);
-            } else {
-                if panel.tag.starts_with("BTN_")
-                    && panel.tag != FACTION
-                    && let Some(row) = &row_style
-                {
-                    panel.border.clone_from(&row.border);
-                    panel.hilight.clone_from(&row.hilight);
-                    panel.text.clone_from(&row.text);
-                }
-                rounded(panel);
             }
         }
-        gui.border = None;
-    }
-}
-
-fn rounded(control: &mut Control) {
-    for frame in [&mut control.border, &mut control.hilight]
-        .into_iter()
-        .flatten()
-    {
-        frame.corner.clear();
-        frame.edge.clear();
-        frame.fill.clear();
-        frame.rounded_panel = true;
     }
 }

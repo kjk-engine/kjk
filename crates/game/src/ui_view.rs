@@ -1655,6 +1655,7 @@ fn step(
         }
         _ => key_map.binding(action).map(|binding| binding.name()),
     };
+    ui.vm.sandbox_game = ui.sandbox_scope;
     ui.vm.sandbox_picker_hint = ui.sandbox_scope.and_then(|_| hint(picker));
     ui.vm.sandbox_god_hint = ui.sandbox_scope.and_then(|_| hint(god));
     let (picker_pressed, god_pressed) =
@@ -1788,7 +1789,7 @@ fn step(
             menu_key.write(MenuKeyPressed);
         }
     }
-    ui.stack.veil_world = presented.is_some() && !ui.stack.has("sandbox_spawn");
+    ui.stack.veil_world = presented.is_some() && !ui.stack.live_overlay();
     // The screens that the setting leaves out. The list is compared in
     // place and rebuilt only when it differs.
     let shut = || shut_screens(screens.as_deref());
@@ -1896,8 +1897,6 @@ fn step(
                         "name": npc.name,
                         "template": fmt_odyssey::resref_of(&npc.template),
                         "source_module": fmt_odyssey::module_of(&npc.template),
-                        "category": format!("{:?}", npc.category),
-                        "faction": npc.faction,
                         "loadout": npc.loadout,
                         "combat": npc.combat_key,
                         "appearance": npc.portrait,
@@ -1912,10 +1911,7 @@ fn step(
     let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
-    let spawn_overlay = ui
-        .stack
-        .top()
-        .is_some_and(|screen| screen.0 == "sandbox_spawn");
+    let spawn_overlay = ui.stack.live_overlay();
     let free = spawn_overlay
         || cursors.iter().next().is_some_and(|cursor| cursor.visible)
         || scripted_free;
@@ -2087,9 +2083,10 @@ fn step(
                 ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
                 ui::hud_layer::Click::Solo => solo.0 = true,
                 ui::hud_layer::Click::SandboxSpawn => {
-                    ui.stack.open("sandbox_spawn", &ui.vm);
+                    if !ui.stack.is_open() {
+                        ui.stack.open("sandbox_spawn", &ui.vm);
+                    }
                 }
-                ui::hud_layer::Click::SandboxGod => intents.0.push(Intent::SandboxToggleGod),
                 // Opened above (`hud_click`).
                 ui::hud_layer::Click::Map
                 | ui::hud_layer::Click::Hud(
@@ -2147,10 +2144,7 @@ fn step(
     // In a window the summary waiting for its OK frees the pointer and
     // holds the player as a screen does, and so does the console.
     open.is_open = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
-    open.live_overlay = ui
-        .stack
-        .top()
-        .is_some_and(|screen| screen.0 == "sandbox_spawn");
+    open.live_overlay = ui.stack.live_overlay();
     states.0.retain(|key, _| !key.starts_with("ui_"));
     for screen in ui.stack.screens() {
         states.0.insert(format!("ui_{}", screen.0), true);

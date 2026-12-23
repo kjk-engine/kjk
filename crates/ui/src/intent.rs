@@ -63,12 +63,15 @@ pub enum SessionIntent {
     Restore { save: String },
     /// Start Sandbox on the Star Forge with a preset character.
     SandboxQuickStart,
+    /// Start a Sandbox using a newly created character.
     SandboxNew {
         game: vfs::Game,
         destination: &'static str,
         character: CharacterDesc,
     },
+    /// Import a saved character or resume a complete Sandbox save.
     SandboxSaved {
+        resume: bool,
         game: vfs::Game,
         destination: &'static str,
         id: String,
@@ -391,6 +394,7 @@ pub enum Intent {
     Remember(crate::screen::Remembered),
     /// Retain the Sandbox picker selections in the current session.
     RememberSandbox(crate::screens::sandbox_spawn::Preferences),
+    /// Scroll a list to the requested row.
     ScrollTo(&'static str, usize),
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
@@ -427,6 +431,8 @@ pub enum Intent {
     SandboxClearNpcs,
     /// Toggle invulnerability for the local player.
     SandboxToggleGod,
+    /// Toggle flight in the current Sandbox session.
+    SandboxToggleFlight,
     /// Apply the current AI controls to all spawned actors and the tool.
     SandboxNpcSettings {
         ai: bool,
@@ -466,6 +472,7 @@ pub enum Intent {
     BookmarkSave(String, bool),
     /// Give the save with this id (the first) this name (the second).
     RenameSave(String, String),
+    /// Delete a manual Sandbox save in its own game folder.
     DeleteSandboxCharacter {
         game: vfs::Game,
         id: String,

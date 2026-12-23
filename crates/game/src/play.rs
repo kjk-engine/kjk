@@ -886,10 +886,17 @@ pub fn load_for(
             .snapshot
             .place
             .as_ref()
-            .ok_or("Sandbox save has no destination")?;
-        let game = vfs::Game::from_key(&place.game).ok_or("Sandbox save has no campaign")?;
-        let destination = ui::sandbox::destination_for_module(module, None)
-            .ok_or("The saved module is outside the Sandbox catalog.")?;
+            .ok_or("The Sandbox save does not say which area to load.")?;
+        let game = vfs::Game::from_key(&place.game)
+            .ok_or("The Sandbox save does not say which KOTOR game it is for.")?;
+        let destination = ui::sandbox::destination_for_module(
+            module,
+            save.script
+                .sandbox
+                .as_ref()
+                .and_then(|s| s.arrival.as_deref()),
+        )
+        .ok_or("The saved area is not available in Sandbox.")?;
         Some(format!(
             "{}{}/{}",
             crate::stage::SANDBOX_PREFIX,
@@ -1132,7 +1139,8 @@ pub fn load_for(
             }
             if world.level().arena_rules().is_some()
                 && !blaster
-                && crate::stage::sandbox_destination(stage_name).is_none()
+                && (crate::stage::sandbox_destination(stage_name).is_none()
+                    || (options.made.is_none() && options.save.is_none()))
             {
                 world.wear_new_items(sim::Seat(0), &crate::arena::sabers(&options.sheet))?;
             }
@@ -1161,7 +1169,12 @@ pub fn load_for(
                 let xp = library.classes().max_level_xp();
                 let mut state = world.script_state().clone();
                 state.set_xp(sim::inventory::PARTY, xp);
-                let mut sandbox = sim::sandbox::State::default();
+                let mut sandbox = sim::sandbox::State {
+                    arrival: crate::stage::sandbox_destination(stage_name)
+                        .and_then(|(_, destination)| destination.arrival)
+                        .map(str::to_owned),
+                    ..Default::default()
+                };
                 if let Some(crate::persona::Made::Saved(save)) = options.made
                     && let Some(source) = save.snapshot.own(sim::Seat(0))
                     && let Some(target) = world.snapshot().own(sim::Seat(0))
@@ -1183,6 +1196,16 @@ pub fn load_for(
                 if options.made.is_some()
                     && library.items().get(sim::inventory::TOOL_BLASTER).is_some()
                 {
+                    if matches!(options.made, Some(crate::persona::Made::Desc(_)))
+                        && let Some((game, _)) = crate::stage::sandbox_destination(stage_name)
+                    {
+                        let pistol = crate::sandbox::pistol_template(game == vfs::Game::Kotor2);
+                        world.wear_new_item(
+                            sim::Seat(0),
+                            pistol,
+                            sim::inventory::slots::RIGHT_WEAPON_2,
+                        )?;
+                    }
                     world.wear_new_item(
                         sim::Seat(0),
                         sim::inventory::TOOL_BLASTER,

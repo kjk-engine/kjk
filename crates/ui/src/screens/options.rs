@@ -2868,6 +2868,27 @@ impl Screen for Page {
     }
 
     fn shape(&self, gui: &mut fmt_odyssey::gui::Gui) {
+        // Close the unused auto-pause row before copying the Sound row for Interface.
+        if self.spec.name == "options"
+            && let Some(old) = gui.find("BTN_AUTOPAUSE")
+        {
+            let gap = old.extent;
+            let pitch = gui
+                .controls
+                .iter()
+                .filter(|c| {
+                    c.extent.left == gap.left && c.extent.top > gap.top && c.tag != "BTN_BACK"
+                })
+                .map(|c| c.extent.top - gap.top)
+                .min();
+            if let Some(pitch) = pitch {
+                for c in &mut gui.controls {
+                    if c.extent.left == gap.left && c.extent.top > gap.top && c.tag != "BTN_BACK" {
+                        c.extent.top -= pitch;
+                    }
+                }
+            }
+        }
         for (_, reshape) in RESHAPED.iter().filter(|(page, _)| *page == self.spec.name) {
             match reshape {
                 Reshape::Stack(at, tags) => {

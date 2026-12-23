@@ -188,6 +188,7 @@ enum SandboxPage {
     Jedi,
     Alignment,
     Levels,
+    ConfirmReset,
 }
 
 impl SandboxComputer {
@@ -206,7 +207,6 @@ impl SandboxComputer {
                 words::ALIGNMENT,
                 words::LEVELS,
                 words::LOG_OUT,
-                words::CHANGE_MAP,
             ],
             SandboxPage::Jedi => {
                 return vm
@@ -218,6 +218,7 @@ impl SandboxComputer {
                     .collect();
             }
             SandboxPage::Alignment => &["-10", "-1", "+1", "+10", words::BACK],
+            SandboxPage::ConfirmReset => &[words::NO, words::YES],
             SandboxPage::Levels => &[words::UNDO, words::RESET, words::BACK],
         };
         labels.iter().map(|label| strings::bytes(label)).collect()
@@ -230,7 +231,6 @@ impl SandboxComputer {
             (Main, 1) => self.page = Alignment,
             (Main, 2) => self.page = Levels,
             (Main, 3) => out.push(Intent::Close),
-            (Main, 4) => out.push(Intent::OpenFor("sandbox_travel", self.game.key().into())),
             (Jedi, index) => {
                 let choices = &vm.sandbox_terminal.choices;
                 if index > choices.len() {
@@ -243,7 +243,14 @@ impl SandboxComputer {
                 ten: matches!(index, 0 | 3),
                 decrease: index < 2,
             }),
-            (Levels, 0..=1) => out.push(Intent::SandboxRewind { all: index == 1 }),
+            (Levels, 0) => out.push(Intent::SandboxRewind { all: false }),
+            (Levels, 1) => self.page = ConfirmReset,
+            (ConfirmReset, 0..=1) => {
+                if index == 1 {
+                    out.push(Intent::SandboxRewind { all: true });
+                }
+                self.page = Levels;
+            }
             (Levels, 2) | (Alignment, 4) => self.page = Main,
             _ => {}
         }
@@ -256,6 +263,7 @@ impl SandboxComputer {
             SandboxPage::Main => strings::bytes(words::COMPUTER),
             SandboxPage::Jedi => words::class_status(self.game, terminal),
             SandboxPage::Alignment => words::alignment(terminal.alignment),
+            SandboxPage::ConfirmReset => strings::bytes(words::RESET_QUESTION),
             SandboxPage::Levels => words::level(terminal.level),
         };
         ComputerView {
@@ -317,6 +325,7 @@ impl Screen for SandboxComputer {
     fn back(&mut self, out: &mut Vec<Intent>) {
         match self.page {
             SandboxPage::Main => out.push(Intent::Close),
+            SandboxPage::ConfirmReset => self.page = SandboxPage::Levels,
             _ => self.page = SandboxPage::Main,
         }
     }

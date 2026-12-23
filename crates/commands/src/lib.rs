@@ -293,6 +293,8 @@ pub struct Facts {
     pub lobby: bool,
     /// The level has arena rules.
     pub arena: bool,
+    /// Persistent Sandbox, where the terminal owns level changes.
+    pub sandbox: bool,
     /// The module's name.
     pub module: Option<String>,
     /// Where the player's body stands (game space, metres).
@@ -626,7 +628,7 @@ pub(crate) fn place_refused(place: Place, facts: &Facts) -> Option<Refusal> {
         }
         Place::Game | Place::Arena if !facts.loaded => Some(Refusal::new("Load a game first.")),
         Place::Arena if !facts.arena => Some(Refusal::new(
-            "Only available in Sandbox and on combat test maps.",
+            "This command is available only in Sandbox and combat test areas.",
         )),
         Place::Game | Place::Arena => None,
     }

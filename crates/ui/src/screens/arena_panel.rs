@@ -110,7 +110,7 @@ pub fn draw(
 }
 
 /// The Sandbox button's bounds in the placed HUD, shared by drawing and clicks.
-pub fn god_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
+pub fn sandbox_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
     let map = &hud.find(UNDER)?.extent;
     Some([
         (map.left + map.width) as f32 + GAP,
@@ -120,36 +120,60 @@ pub fn god_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
     ])
 }
 
-/// The spawn control shares the god button's size and baseline.
-pub fn spawn_button_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
-    let [x, y, w, h] = god_button_rect(hud)?;
-    Some([x + w + GAP, y, w, h])
+/// Stack the status below the button to leave the target bar clear.
+pub fn status_rect(hud: &fmt_odyssey::gui::Gui) -> Option<[f32; 4]> {
+    let [x, y, w, h] = sandbox_button_rect(hud)?;
+    Some([x, y + h, w, h])
 }
 
-/// Draw the two Sandbox commands with their active bindings.
-pub fn draw_god_button(
+/// Draw the Sandbox menu binding and active toggles.
+pub fn draw_sandbox_button(
     painter: &mut Painter,
     hud: &fmt_odyssey::gui::Gui,
     god: bool,
     hint: Option<&str>,
-    god_hint: Option<&str>,
+    flying: bool,
+    tool: Option<&str>,
 ) -> Option<DrawList> {
-    let rect = god_button_rect(hud)?;
-    let spawn = spawn_button_rect(hud)?;
+    let rect = sandbox_button_rect(hud)?;
+    let status_area = status_rect(hud)?;
     let (wide, tall) = hud.frame();
     let mut out = DrawList {
         size: (wide as f32, tall as f32),
         ..DrawList::default()
     };
-    let status = if god {
-        crate::strings::sandbox::GOD_ON
-    } else {
-        crate::strings::sandbox::GOD_OFF
+    let status: &[u8] = match (god, flying) {
+        (true, true) => b"God Mode + Noclip",
+        (true, false) => b"God Mode",
+        (false, true) => b"Noclip",
+        _ => b"",
     };
-    for (rect, key, label, active) in [
-        (rect, god_hint, status, god),
-        (spawn, hint, crate::strings::sandbox::SPAWN_MENU, false),
-    ] {
+    if !status.is_empty() {
+        let [r, g, b] = painter.palette.hilight;
+        painter.text(
+            FONT,
+            status,
+            status_area,
+            align::CENTRE | align::MIDDLE,
+            [r, g, b, 1.0],
+            &mut out,
+        );
+    }
+    let key = hint;
+    if let Some(mode) = tool {
+        let [x, y, w, h] = status_area;
+        let [r, g, b] = painter.palette.hilight;
+        painter.text(
+            FONT,
+            mode.as_bytes(),
+            [x, if status.is_empty() { y } else { y + h }, w, h],
+            align::CENTRE | align::MIDDLE,
+            [r, g, b, 1.0],
+            &mut out,
+        );
+    }
+    let label = crate::strings::sandbox::SPAWN_MENU;
+    {
         let [x, y, width, height] = rect;
         let [r, g, b] = painter.palette.panel;
         out.quads.push(Quad::solid(
@@ -167,11 +191,7 @@ pub fn draw_god_button(
             ..crate::tokens::border::rim().border()
         };
         painter.border(&border, rect, [base[0], base[1], base[2], 1.0], &mut out);
-        let [r, g, b] = if active {
-            painter.palette.hilight
-        } else {
-            base
-        };
+        let [r, g, b] = base;
         let mut text = key
             .map(|key| crate::strings::bytes(&format!("{key} - ")))
             .unwrap_or_else(Vec::new);

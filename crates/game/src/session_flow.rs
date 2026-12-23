@@ -738,7 +738,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 );
                 let label = ui::sandbox::destination_by_id(destination)
                     .map_or(destination, |entry| entry.label);
-                status(format!("Loading {label} Sandbox"));
+                status(format!("Loading {label} in Sandbox"));
                 solo_options(&stage, &context).and_then(|options| {
                     let options = play::Options {
                         made: Some(crate::persona::Made::Desc(&character)),
@@ -748,6 +748,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 })
             }
             SessionIntent::SandboxSaved {
+                resume,
                 game,
                 destination,
                 id,
@@ -758,17 +759,30 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                     crate::stage::SANDBOX_PREFIX,
                     game.key()
                 );
-                status("Loading saved character into Sandbox".into());
-                crate::save_view::sandbox_character(game, &id, from_sandbox).and_then(|character| {
-                    let options = play::Options {
-                        made: Some(crate::persona::Made::Saved(&character)),
-                        ..solo_options(&stage, &context)?
-                    };
-                    play::load(&discovery, &options)
-                })
+                status("Loading the saved character".into());
+                crate::save_view::sandbox_character(game, &id, from_sandbox).and_then(
+                    |(character, meta)| {
+                        if let Some(desc) = meta.character {
+                            let _ = sender.send(Progress::Made(desc));
+                        }
+                        if resume && from_sandbox {
+                            let _ = sender.send(Progress::Played(meta.played));
+                            let options = play::Options {
+                                save: Some(&character),
+                                ..solo_options(&stage, &context)?
+                            };
+                            return play::load(&discovery, &options);
+                        }
+                        let options = play::Options {
+                            made: Some(crate::persona::Made::Saved(&character)),
+                            ..solo_options(&stage, &context)?
+                        };
+                        play::load(&discovery, &options)
+                    },
+                )
             }
             SessionIntent::SandboxQuickStart => {
-                status("Loading the combat sandbox".into());
+                status("Loading Sandbox".into());
                 let game = context.game_of_module(&discovery, crate::sandbox::QUICK_START);
                 solo_options(crate::sandbox::QUICK_START, game, &context).and_then(|options| {
                     let options = play::Options {
@@ -823,6 +837,9 @@ fn sandbox_modules(
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 warn!("Sandbox module scan ended without a result");
+                ui.vm.sandbox_k1_modules = Some(Default::default());
+                ui.vm.sandbox_tsl_modules = Some(Default::default());
+                ui.vm.feedback.push("Could not load Sandbox areas.".into());
                 *pending = None;
             }
         }
@@ -1087,6 +1104,9 @@ fn start(
                     save: None,
                     character: Some(made),
                     ..
+                }
+                | SessionIntent::SandboxNew {
+                    character: made, ..
                 } = &mut session
                     && made.id.is_none()
                 {
@@ -1108,7 +1128,10 @@ fn start(
                 }
                 info!(target: "session", ?session, "starting");
                 flow.pending_played = match &session {
-                    SessionIntent::Join { .. } | SessionIntent::SandboxQuickStart => Some(None),
+                    SessionIntent::Join { .. } => Some(None),
+                    SessionIntent::SandboxNew { .. }
+                    | SessionIntent::SandboxSaved { .. }
+                    | SessionIntent::SandboxQuickStart => Some(Some(0)),
                     _ => None,
                 };
                 if !matches!(session, SessionIntent::Warp { .. })
@@ -1119,6 +1142,7 @@ fn start(
                 flow.from_save = matches!(
                     session,
                     SessionIntent::Restore { .. }
+                        | SessionIntent::SandboxSaved { resume: true, .. }
                         | SessionIntent::Solo { save: Some(_), .. }
                         | SessionIntent::Host { save: Some(_), .. }
                 );

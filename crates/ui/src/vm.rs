@@ -2006,9 +2006,9 @@ pub struct ViewModel {
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]
     pub campaigns: Vec<vfs::Game>,
-    /// KotOR II modules available in the active installation, when indexed.
     /// Installed KotOR I modules, collected when the Sandbox picker is opened.
     pub sandbox_k1_modules: Option<std::collections::BTreeSet<String>>,
+    /// Installed KOTOR 2 modules available to the Sandbox picker.
     pub sandbox_tsl_modules: Option<std::collections::BTreeSet<String>>,
     /// In play, what a save made now would be (its name the area's, no id
     /// or time yet); none where this player cannot save (a guest).
@@ -2101,6 +2101,17 @@ pub struct ViewModel {
     pub arena_panel: Option<ArenaPanelView>,
     /// The current God Mode state, while the Sandbox HUD button is available.
     pub sandbox_god: Option<bool>,
+    /// Whether the Sandbox player is flying.
+    #[serde(default)]
+    pub sandbox_noclip: bool,
+    /// Current Tool Blaster action when drawn.
+    #[serde(skip)]
+    pub sandbox_tool_mode: Option<&'static str>,
+    #[serde(skip)]
+    pub sandbox_settings: Option<(bool, bool)>,
+    /// Ruleset of the active Sandbox session.
+    #[serde(skip)]
+    pub sandbox_game: Option<vfs::Game>,
     /// Current binding hint for the Sandbox NPC picker.
     pub sandbox_picker_hint: Option<String>,
     /// Active device binding for Sandbox God Mode.

@@ -60,8 +60,6 @@ pub struct Border {
     pub edge: String,
     pub fill: String,
     pub fill_style: i32,
-    /// Draw a rounded solid panel using the frame tint instead of texture assets.
-    pub rounded_panel: bool,
     /// The corner's and edge's thickness in pixels.
     pub dimension: i32,
     pub inner_offset: i32,
@@ -346,7 +344,6 @@ fn border(record: &GffStruct) -> Border {
         edge: fields.name("EDGE"),
         fill: fields.name("FILL"),
         fill_style: fields.int("FILLSTYLE").unwrap_or(0),
-        rounded_panel: false,
         dimension: fields.int("DIMENSION").unwrap_or(0),
         inner_offset: fields.int("INNEROFFSET").unwrap_or(0),
         inner_offset_y: fields.int("INNEROFFSETY"),

@@ -139,12 +139,12 @@ pub(crate) fn read_for(
     let root = folder_for(scope).ok_or("no folder for saves here")?;
     let (save, meta) = saves::read(&root, id)?;
     if save.script.sandbox.is_some() != scope.is_some() {
-        return Err("The save belongs to a different session mode.".into());
+        return Err("This save is for a different game mode.".into());
     }
     if let Some(game) = scope
         && game_of(&root, id, &meta) != game
     {
-        return Err("The Sandbox save belongs to a different KotOR game.".into());
+        return Err("This Sandbox save is for a different KOTOR game.".into());
     }
     Ok((save, meta))
 }
@@ -531,17 +531,17 @@ pub(crate) fn sandbox_character(
     game: vfs::Game,
     id: &str,
     from_sandbox: bool,
-) -> Result<sim::Save, String> {
+) -> Result<(sim::Save, saves::Meta), String> {
     if !manual_slot(id) {
-        return Err("Choose a manually saved slot.".into());
+        return Err("Select a manual save.".into());
     }
-    let root = root_folder().ok_or("no folder for saves here")?;
-    let root = scoped_folder(root, from_sandbox.then_some(game));
-    let (save, meta) = saves::read(&root, id)?;
+    let scope = from_sandbox.then_some(game);
+    let (save, meta) = read_for(id, scope)?;
+    let root = folder_for(scope).ok_or("no folder for saves here")?;
     if game_of(&root, id, &meta) != game {
-        return Err("That character belongs to a different KotOR game.".to_string());
+        return Err("This character is from a different KOTOR game.".into());
     }
-    Ok(save)
+    Ok((save, meta))
 }
 
 type CharacterCache = std::collections::BTreeMap<
@@ -563,30 +563,25 @@ fn scan_sandbox_characters(cache: &mut CharacterCache) -> Vec<ui::screens::Saved
                 continue;
             }
             let game = game_of(&root, &id, &meta);
-            let saved = saves::read_story(&root, &id)
-                .and_then(|story| {
-                    story
-                        .party
-                        .into_iter()
-                        .find(|character| character.seat == Some(0))
-                })
-                .or_else(|| {
-                    let path = root.join(&id).join("save.kjkv");
-                    let modified = path.metadata().and_then(|data| data.modified()).ok();
-                    if let Some(time) = modified
-                        && let Some((prior, character)) = cache.get(&path)
-                        && *prior == time
-                    {
-                        return character.clone();
-                    }
-                    let character = saves::read(&root, &id)
-                        .ok()
-                        .and_then(|(save, _)| saves::Story::saved_player(&save));
-                    if let Some(time) = modified {
-                        cache.insert(path, (time, character.clone()));
-                    }
-                    character
-                });
+            // A readable story summary alone cannot start a Sandbox character.
+            // Validate the binary in the background and cache by modification time.
+            let path = root.join(&id).join("save.kjkv");
+            let modified = path.metadata().and_then(|data| data.modified()).ok();
+            let saved = if let Some(time) = modified
+                && let Some((prior, character)) = cache.get(&path)
+                && *prior == time
+            {
+                character.clone()
+            } else {
+                let character = saves::read(&root, &id)
+                    .ok()
+                    .filter(|(save, _)| save.script.sandbox.is_some() == scope.is_some())
+                    .and_then(|(save, _)| saves::Story::saved_player(&save));
+                if let Some(time) = modified {
+                    cache.insert(path, (time, character.clone()));
+                }
+                character
+            };
             let name = saved
                 .as_ref()
                 .map(|character| character.name.as_str())
@@ -600,8 +595,9 @@ fn scan_sandbox_characters(cache: &mut CharacterCache) -> Vec<ui::screens::Saved
             characters.push((
                 meta.saved,
                 ui::screens::SavedCharacter {
+                    compatible: saved.is_some(),
                     game,
-                    label: format!("{name} ({source} * {})", meta.name),
+                    label: format!("{name} ({source}, {})", meta.name),
                     portrait_row: saved.as_ref().map(|character| {
                         let step = crate::alignment_look::aligned(
                             game == vfs::Game::Kotor2,
@@ -646,13 +642,22 @@ fn show_sandbox_characters(mut ui: ResMut<Ui>, mut scan: Local<CharacterScan>) {
         });
     }
     scan.open = open;
-    if let Some(pending) = scan.pending.as_mut()
-        && let Ok(characters) = pending
+    if let Some(pending) = scan.pending.as_mut() {
+        let mut characters = match pending
             .get_mut()
             .expect("character scan receiver")
             .try_recv()
-    {
-        let mut characters = characters;
+        {
+            Ok(characters) => characters,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                scan.pending = None;
+                ui.vm
+                    .feedback
+                    .push("Could not load saved characters.".into());
+                return;
+            }
+        };
         if let Some(assets) = ui.assets.as_mut() {
             let game = assets.game;
             for save in characters.iter_mut().filter(|save| save.game == game) {

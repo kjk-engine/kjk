@@ -564,7 +564,7 @@ impl Stage {
         let mut stage = match name {
             name if name == crate::sandbox::QUICK_START || name.starts_with(SANDBOX_PREFIX) => {
                 let (game, destination) = sandbox_destination(name)
-                    .ok_or_else(|| format!("Unknown Sandbox destination: {name}"))?;
+                    .ok_or_else(|| format!("Unknown Sandbox area \"{name}\"."))?;
                 let installer =
                     Installer::open_with_profile(discovery, game, anims, true, profile)?
                         .with_bake_folder(bake.map(std::path::Path::to_path_buf))
@@ -676,7 +676,7 @@ impl Stage {
         arrival: Option<&str>,
         seats: u8,
     ) -> Result<sim::Level, String> {
-        let module = level.module().ok_or("Sandbox has no module")?;
+        let module = level.module().ok_or("This Sandbox area has no data.")?;
         let (spot, _) = module.entry_for(arrival);
         let stage = Stage {
             name: module.name.clone(),
@@ -701,7 +701,7 @@ impl Stage {
         let mut module = self
             .level
             .module()
-            .ok_or("Sandbox has no module")?
+            .ok_or("This Sandbox area has no data.")?
             .as_ref()
             .clone();
         module.module_scripts.clear();
@@ -803,7 +803,7 @@ impl Stage {
         let template = sim::arena::TERMINAL_TEMPLATE;
         let source = crate::modules::ResolverSource(installer.base_resolver()?);
         let facts = session::placeable_facts(&source, template)
-            .ok_or(format!("the install has no {template}"))?;
+            .ok_or("The Sandbox Terminal file is missing.")?;
         // Use Sandbox-owned names to keep snapshot resolution from
         // choosing a same-named placeable from the destination's archives.
         let facts = sim::module::ObjectData {
@@ -838,16 +838,21 @@ impl Stage {
             yaw,
             facts: Arc::new(facts),
         };
-        let workbench = {
+        let workbench = (|| {
             let (module, template) = if tsl {
                 (TSL_BENCH_MODULE, TSL_BENCH_TEMPLATE)
             } else {
                 (BENCH_SOURCE_MODULE, BENCH_SOURCE_TEMPLATE)
             };
-            let bench_resolver = installer.resolver(module)?;
+            let bench_resolver = installer
+                .resolver(module)
+                .inspect_err(|error| bevy::log::warn!(%error, "Sandbox workbench unavailable"))
+                .ok()?;
             let bench_source = crate::modules::ResolverSource(&bench_resolver);
-            let bench = session::placeable_facts(&bench_source, template)
-                .ok_or("Sandbox workbench template is missing")?;
+            let Some(bench) = session::placeable_facts(&bench_source, template) else {
+                bevy::log::warn!("The Upgrade Workbench file is missing.");
+                return None;
+            };
             let facing = self.yaw;
             let (sin, cos) = sim::math::sin_cos_deg(facing);
             let [x, y, z] = self.spawn;
@@ -881,7 +886,7 @@ impl Stage {
                 yaw,
                 facts: Arc::new(facts),
             })
-        };
+        })();
         let rules = sim::arena::Rules {
             terminal: Some(terminal),
             workbench,

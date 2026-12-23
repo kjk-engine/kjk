@@ -120,8 +120,8 @@ pub(crate) struct Start {
     /// module such as `end_m01aa`, `arena` (the grey-box arena), or
     /// `arena@MODULE`, the arena's Jedi and keys on a real area (lit
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
-    /// `sandbox`, the same in the Star Forge's partly lit hall (the main
-    /// menu options' Debug), with a terminal that edits the character, or
+    /// `sandbox` for the KOTOR 1 Star Forge quick start,
+    /// `sandbox@GAME/AREA` for a selected Sandbox area, or
     /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
@@ -389,6 +389,12 @@ pub(crate) fn run(
         by_hand,
     } = start;
     let stage = stage.unwrap_or_else(|| "course".to_string());
+    if arrive.is_some()
+        && (stage == kjk_game::sandbox::QUICK_START || stage.starts_with("sandbox@"))
+    {
+        eprintln!("Sandbox uses the selected area's entry point. Omit --arrive.");
+        return ExitCode::from(2);
+    }
     if let Some(rules) = saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
     }

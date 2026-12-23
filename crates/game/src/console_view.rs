@@ -1179,6 +1179,7 @@ fn run_lines(
         targeted.as_deref().and_then(|targeted| targeted.object),
         assets,
     );
+    facts.sandbox = sandbox_scope.is_some();
     facts.lobby = lobby;
     facts.menu = swap.is_none() && own.is_none() && !lobby && !starting;
     facts.mods = added;

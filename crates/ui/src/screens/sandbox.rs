@@ -18,6 +18,8 @@ const DELETE: &str = "BTN_DELETE";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedCharacter {
+    /// The binary save decoded and contained the player.
+    pub compatible: bool,
     pub game: vfs::Game,
     pub id: String,
     pub label: String,
@@ -39,7 +41,7 @@ impl Default for Page {
     fn default() -> Self {
         let map = MAPS
             .iter()
-            .position(|(name, _)| *name == "Tatooine")
+            .position(|(_, entries)| entries.iter().any(|entry| entry.id == "tat_m18aa"))
             .unwrap_or(0);
         let module = MAPS[map]
             .1
@@ -68,6 +70,10 @@ impl Page {
             travel: false,
             ..Self::travel(game)
         }
+    }
+
+    fn quick_start(&self, vm: &ViewModel) -> bool {
+        self.game == vfs::Game::Kotor1 && self.character.is_some() && self.selected(vm).is_none()
     }
 
     fn available(destination: &Destination, vm: &ViewModel) -> bool {
@@ -114,7 +120,7 @@ impl Page {
         if game == vfs::Game::Kotor2 {
             page.map = MAPS
                 .iter()
-                .position(|(name, _)| *name == "Peragus")
+                .position(|(_, entries)| entries.iter().any(|entry| entry.id == "101per"))
                 .unwrap_or(0);
             page.module = 0;
         }
@@ -230,11 +236,19 @@ impl Screen for Page {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
-            "LBL_PANELNAME" => text(if self.character.is_some() {
-                words::PICK_A_CHARACTER
-            } else {
-                words::SANDBOX_DESTINATION
-            }),
+            "LBL_PANELNAME" => {
+                let title = if self.character.is_some() {
+                    words::PICK_A_CHARACTER
+                } else {
+                    words::SANDBOX_DESTINATION
+                };
+                let game = if self.game == vfs::Game::Kotor2 {
+                    crate::strings::KOTOR_2
+                } else {
+                    crate::strings::KOTOR_1
+                };
+                text(format!("{title} ({game})"))
+            }
             MAP_LIST => list(
                 self.visible_maps(vm).map(|(_, name)| name),
                 self.visible_maps(vm).position(|(map, _)| map == self.map),
@@ -246,7 +260,11 @@ impl Screen for Page {
                         ..Row::default()
                     })
                     .chain(self.saved_characters(vm).map(|save| Row {
-                        text: crate::strings::bytes(&save.label),
+                        text: if save.compatible {
+                            crate::strings::bytes(&save.label)
+                        } else {
+                            crate::strings::bytes(&format!("{} (incompatible save)", save.label))
+                        },
                         badge: save.portrait.clone(),
                         ..Row::default()
                     }))
@@ -280,7 +298,7 @@ impl Screen for Page {
                 crate::screens::tab::enabled(false)
             }
             CONTINUE => ControlState {
-                disabled: self.character.is_none() && self.destination(vm).is_none(),
+                disabled: self.selected(vm).is_some_and(|(_, save)| !save.compatible),
                 ..text(if self.character.is_some() {
                     if self.selected(vm).is_none() {
                         words::CREATE_CHARACTER
@@ -294,6 +312,15 @@ impl Screen for Page {
                 })
             },
             "LBL_BAR4" if self.character.is_some() => hidden(),
+            "BTN_RESUME" if self.quick_start(vm) => text(words::QUICK_START),
+            "BTN_RESUME"
+                if self
+                    .selected(vm)
+                    .is_some_and(|(_, save)| save.from_sandbox && save.compatible) =>
+            {
+                text(words::RESUME)
+            }
+            "BTN_RESUME" => hidden(),
             DELETE if self.selected(vm).is_some_and(|(_, save)| save.from_sandbox) => {
                 text(words::DELETE)
             }
@@ -307,11 +334,18 @@ impl Screen for Page {
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match tag {
-            CONTINUE => match self.character {
+            "BTN_RESUME" if self.quick_start(vm) => out.push(Intent::Session(
+                crate::intent::SessionIntent::SandboxQuickStart,
+            )),
+            "BTN_RESUME" if !self.selected(vm).is_some_and(|(_, save)| save.from_sandbox) => {}
+            CONTINUE | "BTN_RESUME"
+                if self.selected(vm).is_some_and(|(_, save)| !save.compatible) => {}
+            CONTINUE | "BTN_RESUME" => match self.character {
                 Some(destination) if self.selected(vm).is_some() => {
                     if let Some((_, save)) = self.selected(vm) {
                         out.push(Intent::Session(
                             crate::intent::SessionIntent::SandboxSaved {
+                                resume: tag == "BTN_RESUME",
                                 game: self.game,
                                 destination: destination.id,
                                 id: save.id.clone(),
@@ -423,6 +457,9 @@ impl Screen for Page {
                 right,
             })
         };
+        let maps_height = gui
+            .find(CONTINUE)
+            .map_or(0, |control| control.extent.height);
         if self.character.is_none() {
             let heading = title.extent.height.max(1);
             let mut map_label = title.clone();
@@ -447,11 +484,20 @@ impl Screen for Page {
                 }
             }
             gui.controls.extend([maps, map_label, module_label]);
+        } else if let Some(mut resume) = gui.find(CONTINUE).cloned() {
+            resume.id = maps_id;
+            resume.tag = "BTN_RESUME".into();
+            resume.extent.left = maps.extent.left;
+            resume.extent.top = maps.extent.top + maps.extent.height - resume.extent.height;
+            resume.extent.width = maps.extent.width + picker_width;
+            resume.moveto = moves(list_id, next, back, delete);
+            gui.controls.push(resume);
         }
         for control in &mut gui.controls {
             match control.tag.as_str() {
                 MODULES => {
                     if self.character.is_some() {
+                        control.extent.height -= maps_height;
                         control.extent.width += picker_width;
                         if let Some(row) = control.proto.as_mut() {
                             row.extent.width += picker_width;
@@ -481,7 +527,16 @@ impl Screen for Page {
                     } else {
                         back
                     };
-                    control.moveto = moves(list_id, -1, back, right);
+                    control.moveto = moves(
+                        if self.character.is_some() {
+                            maps_id
+                        } else {
+                            list_id
+                        },
+                        -1,
+                        back,
+                        right,
+                    );
                 }
                 BACK => control.moveto = moves(list_id, -1, next, next),
                 DELETE if self.character.is_some() => {

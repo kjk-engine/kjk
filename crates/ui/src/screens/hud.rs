@@ -1459,6 +1459,7 @@ pub fn dot_at(middle: [f32; 2], tall: f32, radius: f32, pixel: f32, tint: [f32; 
 /// its gap is the spread the next shot may stray by (`gap_px`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Family {
+    /// A fixed center ring for the Sandbox Tool Blaster.
     Tool,
     /// A dot and four bars: pistols and rifles.
     Cross,

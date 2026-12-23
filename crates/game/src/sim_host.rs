@@ -1769,6 +1769,25 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                 .module()
                 .and_then(|module| vfs::Game::from_key(&module.game))
         });
+        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
+            ui.vm.sandbox_tool_mode = world
+                .script_state()
+                .sandbox
+                .as_ref()
+                .and_then(|state| state.tools.get(&0))
+                .map(|tool| crate::sandbox::tool_label(&tool.operation));
+            ui.vm.sandbox_settings = world
+                .script_state()
+                .sandbox
+                .as_ref()
+                .and_then(|s| {
+                    s.actors
+                        .values()
+                        .next()
+                        .or_else(|| s.tools.values().next().map(|tool| &tool.settings))
+                })
+                .map(|settings| (settings.ai, settings.target_player));
+        }
         if let Some(game) = sandbox_scope {
             app.insert_resource(crate::save_view::SandboxSession(game));
         }
@@ -1850,7 +1869,6 @@ pub(crate) struct PlayerInput<'w, 's> {
     actions: Option<Res<'w, Actions>>,
     keys: Option<Res<'w, ButtonInput<KeyCode>>>,
     key_map: Option<Res<'w, crate::settings::KeyMap>>,
-    pads: crate::pad::Pads<'w, 's>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
     headless: Res<'w, Headless>,
     windows: Query<'w, 's, &'static CursorOptions, With<PrimaryWindow>>,
@@ -1974,18 +1992,6 @@ impl PlayerInput<'_, '_> {
                 held(Action::Forward) - held(Action::Backward),
             )
             .clamp_length_max(1.0);
-            let dead = self
-                .pad_feel
-                .as_deref()
-                .copied()
-                .unwrap_or_else(crate::pad::PadFeel::default)
-                .dead;
-            for (_, _, sticks) in self.pads.iter() {
-                let stick = crate::pad::rest(sticks.left, dead);
-                if stick.length_squared() > actions.stick.length_squared() {
-                    actions.stick = stick;
-                }
-            }
             return Read {
                 actions: Some(actions),
                 turn: None,
@@ -2454,8 +2460,6 @@ pub fn player_command(
         command.buttons &= !buttons::WALKING;
         if actions.flight_speed == 2 {
             command.holds |= sim::holds::NOCLIP_FAST;
-        } else if actions.flight_speed == 1 {
-            command.buttons |= buttons::WALKING;
         }
     }
     command
@@ -3549,7 +3553,14 @@ fn reload_start(
         .map(|(lifecycle, place)| {
             lifecycle
                 .installer
-                .request(&place.module, None, authority.last.seats())
+                .request(
+                    &place.module,
+                    save.script
+                        .sandbox
+                        .as_ref()
+                        .and_then(|s| s.arrival.as_deref()),
+                    authority.last.seats(),
+                )
                 .with_players(place.players)
         });
     let request = request.ok_or(
@@ -4130,6 +4141,14 @@ fn advance(
                 if was_reload {
                     // The world goes on lost; the box stays for another Load.
                 } else if job.commanded {
+                    if authority.sandbox_scope.is_some()
+                        && let Some(ui) = ui.as_deref_mut()
+                    {
+                        crate::save_view::refuse_on_screen(
+                            ui,
+                            format!("Could not change area. {error}"),
+                        );
+                    }
                     request.failed = Some(error);
                 } else if job.expect.is_some() {
                     // The replay cannot go on as recorded.
@@ -4615,9 +4634,7 @@ fn advance(
             (Source::Live { .. }, Driver::Player(_), Some(mut command)) => {
                 command.aim = camera_aim.offset;
                 command.holds |= camera_aim.holds;
-                let picker = ui
-                    .as_deref()
-                    .is_some_and(|ui| ui.stack.has("sandbox_spawn"));
+                let picker = ui.as_deref().is_some_and(|ui| ui.stack.live_overlay());
                 // Only a pointer-driven menu needs the frozen presentation ray.
                 // Live shots already have the unfiltered look command.
                 if authority.sandbox_scope.is_some()

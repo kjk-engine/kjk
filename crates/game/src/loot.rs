@@ -915,7 +915,7 @@ const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
         (Outcome::Protected, "That character cannot be killed."),
         (
             Outcome::ArenaOnly,
-            "Only available in Sandbox and on combat test maps.",
+            "This command is available only in Sandbox and combat test areas.",
         ),
     ]
 };

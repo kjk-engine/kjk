@@ -414,6 +414,7 @@ type Shown<'w> = (
 /// arena's level; the line says whether the player's body is in god mode
 /// now. Leaves the panel cleared when not on an arena level.
 fn keys(
+    flight: Option<Res<crate::pad::Noclip>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (swap, presented, own): Shown,
     mut chosen: ResMut<Chosen>,
@@ -456,10 +457,10 @@ fn keys(
                     outgoing.0.push(Action::Arena(order));
                 }
             };
-            if keys.just_pressed(KeyCode::F3) {
+            if !sandbox && keys.just_pressed(KeyCode::F3) {
                 order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
             }
-            if keys.just_pressed(KeyCode::F4) {
+            if !sandbox && keys.just_pressed(KeyCode::F4) {
                 chosen.foe = (chosen.foe + 1) % ROSTER.len();
             }
             if !sandbox && keys.just_pressed(KeyCode::F6) {
@@ -467,7 +468,7 @@ fn keys(
             }
             // Require Shift+F7 so bare F7 remains free for SwitchCombatMode.
             let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-            if shift && keys.just_pressed(KeyCode::F7) {
+            if !sandbox && shift && keys.just_pressed(KeyCode::F7) {
                 order(ArenaOrder::Clear);
             }
             if !sandbox
@@ -492,6 +493,7 @@ fn keys(
     let Some(ui) = ui.as_mut() else {
         return;
     };
+    ui.vm.sandbox_noclip = flight.is_some_and(|state| state.active);
     ui.vm.sandbox_god = ui.sandbox_scope.is_some().then_some(god);
     if swap.level.name() == crate::floor_arena::NAME {
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());

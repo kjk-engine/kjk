@@ -849,20 +849,6 @@ impl<'a> Painter<'a> {
         out: &mut DrawList,
     ) {
         let [l, t, w, h] = rect;
-        if border.rounded_panel && fill.is_none() {
-            let radius = (h * 0.38).min(w * 0.5);
-            let step = self.textures.sizing().pixel;
-            let edge = 1.5 * step;
-            out.quads
-                .extend(crate::draw::rounded(rect, radius, step, tint));
-            out.quads.extend(crate::draw::rounded(
-                [l + edge, t + edge, w - 2.0 * edge, h - 2.0 * edge],
-                radius - edge,
-                step,
-                [0.035, 0.05, 0.07, tint[3]],
-            ));
-            return;
-        }
         // A border without edges or corners is its fill alone, whatever
         // its dimension (KOTOR 2's minus arrows: 32 on a 28 button).
         let d = if border.edge.is_empty() && border.corner.is_empty() {

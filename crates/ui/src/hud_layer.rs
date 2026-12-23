@@ -105,8 +105,6 @@ pub enum Click {
     Portrait(u32),
     /// The minimap (`hud::minimap_at`): the map page.
     Map,
-    /// The Sandbox God Mode button.
-    SandboxGod,
     /// Open the Sandbox spawn menu.
     SandboxSpawn,
     /// The solo mode button (`hud::solo_at`): the end of solo mode.
@@ -605,15 +603,7 @@ impl Hud {
         let at = in_frame(&gui, window, point);
         if vm.sandbox_god.is_some()
             && let Some([left, top, width, height]) =
-                crate::screens::arena_panel::god_button_rect(&gui)
-            && (left..left + width).contains(&at[0])
-            && (top..top + height).contains(&at[1])
-        {
-            return Some(Click::SandboxGod);
-        }
-        if vm.sandbox_god.is_some()
-            && let Some([left, top, width, height]) =
-                crate::screens::arena_panel::spawn_button_rect(&gui)
+                crate::screens::arena_panel::sandbox_button_rect(&gui)
             && (left..left + width).contains(&at[0])
             && (top..top + height).contains(&at[1])
         {

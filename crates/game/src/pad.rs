@@ -371,7 +371,12 @@ impl PadMap {
     /// while it is on the attack's button (`under_block_too`).
     fn on_modifier(&self, modifier: GamepadButton, button: GamepadButton, sandbox: bool) -> bool {
         self.bindings.iter().any(|(action, chord)| {
-            (sandbox || !matches!(action, Action::SandboxPicker | Action::Noclip)) && !self.under_block_too(*action, *chord)
+            (sandbox
+                || !matches!(
+                    action,
+                    Action::SandboxPicker | Action::SandboxGod | Action::Noclip
+                ))
+                && !self.under_block_too(*action, *chord)
                 && chord.modifier == Some(modifier)
                 && chord.button == button
         })
@@ -1475,6 +1480,12 @@ type Bound<'w> = (
 /// held, and the layer each pad's held buttons went down on (`Pressed`).
 /// The last is whether the right stick is still pushed from the time the
 /// power wheel was open.
+type SessionInput<'w, 's> = (
+    Option<Res<'w, Reading>>,
+    Local<'s, Echoes<Press>>,
+    Option<Res<'w, crate::save_view::SandboxSession>>,
+);
+
 type Kept<'s> = (
     Local<'s, f32>,
     Local<'s, bool>,
@@ -1546,7 +1557,14 @@ impl Pressed {
     /// Records the modifier of the buttons `pad` pressed this frame
     /// (`layer_now`), and whether one of them made a chord of `pad_map`
     /// (`chorded`).
-    fn press(&mut self, entity: Entity, pad: &Gamepad, wheeling: bool, pad_map: &PadMap, sandbox: bool) {
+    fn press(
+        &mut self,
+        entity: Entity,
+        pad: &Gamepad,
+        wheeling: bool,
+        pad_map: &PadMap,
+        sandbox: bool,
+    ) {
         for button in pad
             .digital()
             .get_just_pressed()
@@ -1619,7 +1637,7 @@ pub(crate) fn sample(
         Local<f32>,
     ),
     aim: Option<Res<crate::play_view::Aim>>,
-    (reading, mut echoes, session): (Option<Res<Reading>>, Local<Echoes<Press>>, Option<Res<crate::save_view::SandboxSession>>),
+    (reading, mut echoes, session): SessionInput,
 ) {
     let sandbox = session.is_some();
     if headless.0 && !scripted_play.as_ref().is_some_and(|p| p.keys_scripted()) {
@@ -3056,7 +3074,7 @@ pub struct PadPlugin;
 #[derive(Resource, Default)]
 pub(crate) struct Noclip {
     pub(crate) toggle: bool,
-    active: bool,
+    pub(crate) active: bool,
     key_down: bool,
 }
 
@@ -3065,7 +3083,7 @@ fn noclip(
     mut actions: ResMut<Actions>,
     map: Res<KeyMap>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    view: Option<Res<crate::sim_host::PresentedSnapshot>>,
+    (view, pads): (Option<Res<crate::sim_host::PresentedSnapshot>>, Pads),
     (own, sandbox): (
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::save_view::SandboxSession>>,
@@ -3096,15 +3114,12 @@ fn noclip(
     let held = |action| {
         sampled.held(action) || bindings.iter().any(|(of, down, _)| *of == action && *down)
     };
-    let key = |key| keys.as_ref().is_some_and(|keys| keys.pressed(key));
     actions.flight_up = (i8::from(held(Action::Jump)) - i8::from(held(Action::Crouch))) * 127;
-    actions.flight_speed = if key(KeyCode::ShiftLeft) || key(KeyCode::ShiftRight) {
-        2
-    } else if key(KeyCode::ControlLeft) || key(KeyCode::ControlRight) {
-        1
-    } else {
-        0
-    };
+    let boost = pads.iter().any(|(_, pad, _)| pad.pressed(SHIFT));
+    if boost {
+        actions.set_held(Action::Block, false);
+    }
+    actions.flight_speed = if held(Action::Walk) || boost { 2 } else { 0 };
     let axis = |plus, minus| f32::from(i8::from(held(plus)) - i8::from(held(minus)));
     let x = axis(Action::Right, Action::Left);
     let y = axis(Action::Forward, Action::Backward);

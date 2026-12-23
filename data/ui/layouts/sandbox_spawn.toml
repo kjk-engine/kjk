@@ -426,266 +426,6 @@ text_size = 0.86
 move_to = { up = "none", down = "none", left = "none", right = "none" }
 
 [[control]]
-tag = "BTN_LETTER_A"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 162
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_B"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 185
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_C"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 208
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_D"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 231
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_E"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 254
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_F"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 277
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_G"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 300
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_H"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 323
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_I"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 346
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_J"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 369
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_K"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 392
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_L"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 415
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_M"
-part = "saveload:BTN_SAVELOAD"
-left = 32
-top = 438
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_N"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 162
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_O"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 185
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_P"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 208
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_Q"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 231
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_R"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 254
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_S"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 277
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_T"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 300
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_U"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 323
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_V"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 346
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_W"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 369
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_X"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 392
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_Y"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 415
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
-tag = "BTN_LETTER_Z"
-part = "saveload:BTN_SAVELOAD"
-left = 59
-top = 438
-width = 24
-height = 21
-text_size = 0.86
-move_to = { up = "none", down = "none", left = "none", right = "none" }
-
-[[control]]
 tag = "BTN_NPC_SINGLE_COLOUR_PREV"
 part = "saveload:BTN_SAVELOAD"
 left = 388
@@ -812,5 +552,56 @@ left = 407
 top = 341
 width = 140
 height = 33
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[control]]
+tag = "BTN_SB_GOD"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 85
+width = 232
+height = 30
+text_size = 0.86
+
+[[control]]
+tag = "BTN_SB_FLY"
+part = "saveload:BTN_SAVELOAD"
+left = 280
+top = 85
+width = 232
+height = 30
+text_size = 0.86
+
+[[control]]
+tag = "BTN_SB_MAP"
+part = "saveload:BTN_SAVELOAD"
+left = 528
+top = 85
+width = 232
+height = 30
+text_size = 0.86
+
+[[repeat]]
+count = 13
+step = [0, 23]
+
+[[repeat.control]]
+tag = "BTN_LETTER_A#"
+part = "saveload:BTN_SAVELOAD"
+left = 32
+top = 162
+width = 24
+height = 21
+text_size = 0.86
+move_to = { up = "none", down = "none", left = "none", right = "none" }
+
+[[repeat.control]]
+tag = "BTN_LETTER_N#"
+part = "saveload:BTN_SAVELOAD"
+left = 59
+top = 162
+width = 24
+height = 21
 text_size = 0.86
 move_to = { up = "none", down = "none", left = "none", right = "none" }

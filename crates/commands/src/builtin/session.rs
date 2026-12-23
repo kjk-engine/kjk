@@ -23,7 +23,7 @@ pub static SPECS: &[Spec] = &[
         name: "sandbox",
         aliases: &[],
         args: &[],
-        help: "Start Sandbox on the Star Forge with a preset character.",
+        help: "Start Sandbox on the Star Forge with the default character.",
         example: "sandbox",
         group: Group::Session,
         place: Place::Menu,

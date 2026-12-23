@@ -9,7 +9,7 @@ pub static SPECS: &[Spec] = &[
         name: "noclip",
         aliases: &[],
         args: &[],
-        help: "Toggle player flight through collision in Sandbox.",
+        help: "Toggle flight through solid objects in Sandbox.",
         example: "noclip",
         group: Group::General,
         place: Place::Game,

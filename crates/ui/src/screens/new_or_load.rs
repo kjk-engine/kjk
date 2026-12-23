@@ -1,4 +1,4 @@
-//! A new game or a saved one (`saveload`), alone or hosted: the list's
+//! A new game or a saved one (`saveload`), alone or hosted. The list
 //! starts with New Game, then Sandbox (solo only), then the saves. Hosted seats cycle
 //! from one to three (KOTOR's party, I30 P1) and the port is typed. Start
 //! makes the character (`chargen`) for the new game (asking first which
@@ -158,6 +158,15 @@ impl Screen for NewOrLoad {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
+            "LBL_PLANETNAME" if !self.host && self.pointed == 1 => text(strings::SANDBOX),
+            "LBL_AREANAME" if !self.host && self.pointed == 1 => {
+                text(strings::sandbox::SANDBOX_DESTINATION)
+            }
+            "LBL_SCREENSHOT" | "LBL_PCNAME" | "LBL_TIMEPLAYED"
+                if !self.host && self.pointed == 1 =>
+            {
+                hidden()
+            }
             "LBL_PANELNAME" if self.host => text(strings::HOST_TITLE),
             "LBL_PANELNAME" => text(strings::SOLO_TITLE),
             "LB_GAMES" => self.browse.list(self.menu_rows(), vm, self.pointed),

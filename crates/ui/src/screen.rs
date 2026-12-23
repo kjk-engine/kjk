@@ -219,14 +219,15 @@ pub trait Screen: Send + Sync {
     fn double_button(&self, _tag: &str) -> Option<&'static str> {
         None
     }
-    /// The list that the scroll keys (Page Up, Page Down and the right
-    /// stick) always scroll on this screen, whatever has the focus. With
-    /// none, they scroll the focused list when it overflows, else the first
-    /// read list that does.
+    /// The list whose scroll position survives closing and reopening this screen.
     fn remembered_scroll(&self) -> Option<&'static str> {
         None
     }
 
+    /// The list that the scroll keys (Page Up, Page Down and the right
+    /// stick) always scroll on this screen, whatever has the focus. With
+    /// none, they scroll the focused list when it overflows, else the first
+    /// read list that does.
     fn scrolls(&self) -> Option<&str> {
         None
     }
@@ -1430,12 +1431,13 @@ impl Stack {
         }
     }
 
-    /// What the player chose in this visit to the menus.
+    /// Clear the NPC selection and scroll position when leaving Sandbox.
     pub fn forget_sandbox_picker(&mut self) {
         self.visit.sandbox_picker = None;
         self.visit.scroll.remove("sandbox_spawn");
     }
 
+    /// What the player chose in this visit to the menus.
     pub fn visit(&self) -> &Visit {
         &self.visit
     }
@@ -1518,6 +1520,12 @@ impl Stack {
     /// The stack's time (s), for what moves with it.
     pub fn clock(&self) -> f32 {
         self.clock
+    }
+
+    pub fn live_overlay(&self) -> bool {
+        self.entries
+            .last()
+            .is_some_and(|entry| entry.screen.live_overlay())
     }
 
     pub fn top(&self) -> Option<ScreenId> {

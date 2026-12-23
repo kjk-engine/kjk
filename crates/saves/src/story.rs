@@ -641,6 +641,7 @@ impl Story {
         }
     }
 
+    /// Extract the leader for the Sandbox character list without modifying the save.
     pub fn saved_player(save: &Save) -> Option<StoryCharacter> {
         let snapshot = &save.snapshot;
         let seat = sim::Seat(0);

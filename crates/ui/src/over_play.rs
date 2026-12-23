@@ -213,13 +213,19 @@ impl OverPlay {
         if let Some(god) = frame.vm.sandbox_god {
             let hud = self.hud.gui(frame.assets, frame.vm, window)?.gui;
             let hint = frame.vm.sandbox_picker_hint.clone();
-            let god_hint = frame.vm.sandbox_god_hint.clone();
-            return arena_panel::draw_god_button(
+            let flying = frame.vm.sandbox_noclip;
+            let tool = frame
+                .vm
+                .reticle
+                .filter(|shown| shown.family == crate::screens::hud::Family::Tool)
+                .map(|_| frame.vm.sandbox_tool_mode.unwrap_or("Select an NPC"));
+            return arena_panel::draw_sandbox_button(
                 &mut frame.painter(Source::Skin),
                 &hud,
                 god,
                 hint.as_deref(),
-                god_hint.as_deref(),
+                flying,
+                tool,
             );
         }
         let panel = frame.vm.arena_panel.clone()?;

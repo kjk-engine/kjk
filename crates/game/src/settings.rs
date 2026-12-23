@@ -160,7 +160,9 @@ pub enum Action {
     /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
     /// which crouches only while held. A jump or a press of Crouch ends it.
     CrouchToggle,
+    /// Toggle Sandbox flight with collision disabled.
     Noclip,
+    /// Open or close the live Sandbox menu.
     SandboxPicker,
     /// Toggle invulnerability only while a Sandbox world is active.
     SandboxGod,
@@ -755,7 +757,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 72] = [
     (
         Action::SandboxPicker,
         "sandbox_picker",
-        "Sandbox Spawn Menu",
+        "Sandbox Menu",
         Some(Input::Key(KeyCode::F8)),
         false,
     ),

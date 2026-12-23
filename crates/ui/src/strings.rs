@@ -24,8 +24,6 @@ pub const QUIT_TO_DESKTOP: &str = "Quit to the desktop";
 pub const BREAK: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const INVERT_CAMERA: &str = "Invert camera";
-/// The main menu options' way into the combat sandbox.
-pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
 pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
@@ -975,93 +973,104 @@ pub mod sandbox {
     use super::bytes;
 
     pub const ADD_FEAT: &str = "Add Feat";
-    pub const ADD_POWER: &str = "Add Power";
+    pub const ADD_POWER: &str = "Add Force Power";
     pub const AI_OFF: &str = "AI: Off";
     pub const AI_ON: &str = "AI: On";
     pub const CANCEL: &str = "Cancel";
-    pub const CLEAR_ALL_NPCS: &str = "Clear All NPCs";
-    pub const CONFIRM_CLEAR: &str = "Are you sure? This will delete all spawned NPCs";
+    pub const CLEAR_ALL_NPCS: &str = "Remove All NPCs";
+    pub const CONFIRM_CLEAR: &str = "Remove all spawned NPCs?";
     pub const CONTINUE: &str = "Continue";
     pub const COPY_TO_TOOL_BLASTER: &str = "Copy to Tool Blaster";
     pub const CREATE_CHARACTER: &str = "Create Character";
     pub const CUSTOMIZE_NPCS: &str = "Customize NPCs";
     pub const DEFAULT: &str = "Default";
     pub const DELETE: &str = "Delete";
-    pub const DELETE_NPC: &str = "Delete NPC";
+    pub const DELETE_NPC: &str = "Remove NPC";
     pub const DUAL_WIELD: &str = "Dual Wield";
     pub const FEATS: &str = "Feats";
     pub const FORCE_POWERS: &str = "Force Powers";
     pub const FRIENDLY: &str = "Friendly";
     pub const HOSTILE: &str = "Hostile";
-    pub const HOSTILITY_FRIENDLY: &str = "Hostility: Friendly";
-    pub const HOSTILITY_HOSTILE: &str = "Hostility: Hostile";
-    pub const HOSTILITY_KEEP_CURRENT: &str = "Hostility: Keep Current";
-    pub const LOADING_NPC_CATALOGUE: &str = "Loading NPC catalogue...";
+    pub const HOSTILITY_FRIENDLY: &str = "Faction: Friendly";
+    pub const HOSTILITY_HOSTILE: &str = "Faction: Hostile";
+    pub const HOSTILITY_KEEP_CURRENT: &str = "Faction: No Change";
+    pub const LOADING_NPC_CATALOGUE: &str = "Loading NPCs";
     pub const MAIN_HAND: &str = "Main Hand";
-    pub const MAP: &str = "Map";
-    pub const MODULE: &str = "Module";
+    pub const MAP: &str = "Location";
+    pub const MODULE: &str = "Area";
     pub const NEW_CHARACTER: &str = "New Character";
     pub const NO: &str = "No";
     pub const NO_NPC_SELECTED: &str = "No NPC selected";
-    pub const NO_NPC_TEMPLATES_AVAILABLE: &str = "No NPC templates available";
+    pub const NO_NPC_TEMPLATES_AVAILABLE: &str = "No NPCs available";
     pub const NPCS: &str = "NPCs";
-    pub const CREATURE_DEFAULT: &str = "NPC Default";
+    pub const CREATURE_DEFAULT: &str = "No change";
     pub const CREATURE_FEATS: &str = "NPC Feats";
     pub const CREATURE_FORCE_POWERS: &str = "NPC Force Powers";
     pub const OFF_HAND: &str = "Off Hand";
-    pub const PICK_A_CHARACTER: &str = "Pick a Character";
+    pub const PICK_A_CHARACTER: &str = "Select a Character";
     pub const REMOVE_FEAT: &str = "Remove Feat";
-    pub const REMOVE_POWER: &str = "Remove Power";
-    pub const SANDBOX_DESTINATION: &str = "Sandbox Destination";
+    pub const REMOVE_POWER: &str = "Remove Force Power";
+    pub const SANDBOX_DESTINATION: &str = "Select an Area";
     pub const SELECT_FEAT: &str = "Select Feat";
     pub const SELECT_FORCE_POWER: &str = "Select Force Power";
-    pub const SINGLE_TWO_HANDS: &str = "Single/Two-Hands";
+    pub const SINGLE_TWO_HANDS: &str = "Single Weapon";
     pub const SPAWN: &str = "Spawn";
     pub const TARGET_PLAYER_OFF: &str = "Target Player: Off";
     pub const TARGET_PLAYER_ON: &str = "Target Player: On";
+    pub const QUICK_START: &str = "Quick Start (Level 20 Jedi, Star Forge)";
+    pub const RESUME: &str = "Resume Sandbox Save";
     pub const USE_CHARACTER: &str = "Use Character";
     pub const YES: &str = "Yes";
 
     pub const TOOL: &[u8] = b"Tool Blaster";
     pub const TOOL_DAMAGE: &[u8] = b"Damage: 0";
     pub const TOOL_DESCRIPTION: &[u8] =
-        b"Sandbox tool. Copy an NPC from the spawn menu, then fire to place it. Deals no damage.";
+        b"Copy an NPC from the Spawn Menu, then fire to spawn it. Deals no damage.";
     pub fn delete_character(name: &str) -> String {
-        format!("Delete {name}?")
+        format!("Delete the entire saved game {name}?")
     }
     pub fn hp(value: u16) -> String {
-        format!("HP {value}")
+        if value == 0 {
+            "Vitality unchanged".into()
+        } else {
+            format!("Vitality {value}")
+        }
     }
     pub fn fp(value: u16) -> String {
-        format!("FP {value}")
+        if value == u16::MAX {
+            "Force unchanged".into()
+        } else {
+            format!("Force {value}")
+        }
     }
     pub fn row(index: u16) -> String {
         format!("Row {index}")
     }
     pub fn health(level: u8, health: u16) -> String {
-        format!("Level {level}    Health {health}")
+        format!("Level {level}    Vitality {health}")
     }
     pub fn feats(force: u16, feats: usize) -> String {
-        format!("FP {force}    Feats {feats}")
+        format!("Force {force}    Feats {feats}")
     }
     pub fn variant(index: usize, count: usize) -> String {
-        format!("Variant {index}/{count}")
+        format!("Build {index}/{count}")
     }
     pub fn look(index: usize, count: usize) -> String {
-        format!("Look {index}/{count}")
+        format!("Appearance {index}/{count}")
     }
-    pub const COMPUTER: &str = "Sandbox Computer";
+    pub const COMPUTER: &str = "Sandbox Terminal";
     pub const NONE: &str = "None";
     pub const BACK: &str = "Back";
     pub const ALIGNMENT: &str = "Alignment";
-    pub const LEVELS: &str = "Level progression";
+    pub const LEVELS: &str = "Character level";
     pub const LOG_OUT: &str = "Log out";
-    pub const CHANGE_MAP: &str = "Change Map";
+    pub const CHANGE_MAP: &str = "Change Area";
     pub const UNDO: &str = "Undo one level";
-    pub const RESET: &str = "Reset to level 1";
-    pub const SPAWN_MENU: &[u8] = b"Spawn Menu";
-    pub const GOD_ON: &[u8] = b"God Mode: ON";
-    pub const GOD_OFF: &[u8] = b"God Mode: OFF";
+    pub const RESET: &str = "Undo all Sandbox levels";
+    pub const RESET_QUESTION: &str = "Undo all levels gained in Sandbox? This removes the feats and powers chosen at those levels.";
+    pub const SPAWN_MENU: &[u8] = b"Sandbox Menu";
+    pub const GOD_ON: &str = "God Mode: On";
+    pub const GOD_OFF: &str = "God Mode: Off";
 
     pub fn class_label(game: vfs::Game) -> &'static str {
         if game == vfs::Game::Kotor2 {
@@ -1077,7 +1086,7 @@ pub mod sandbox {
         message.extend(bytes(&format!("\n{}: ", class_label(game))));
         message.extend_from_slice(terminal.second.as_deref().unwrap_or(NONE.as_bytes()));
         message.extend(bytes(
-            "\nUndo levels in the second class before changing or clearing it.",
+            "\nUndo all levels in the second class before changing or removing it.",
         ));
         message
     }
@@ -1090,7 +1099,7 @@ pub mod sandbox {
 
     pub fn level(current: u8) -> Vec<u8> {
         bytes(&format!(
-            "Current level: {current}\nUndo or reset levels while keeping your XP."
+            "Current level: {current}\nYou keep your XP when you undo levels."
         ))
     }
 }
