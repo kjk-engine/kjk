@@ -384,6 +384,7 @@ impl Default for UiState {
 /// Called by both [`install`] and [`crate::picker::install`] so opening a
 /// project from the picker switches into the editor in-process.
 pub(crate) fn register_systems(app: &mut App) {
+    app.init_resource::<crate::film::Films>();
     app.add_systems(
         PreUpdate,
         state::redraw.run_if(resource_exists::<EditorState>),
@@ -393,6 +394,8 @@ pub(crate) fn register_systems(app: &mut App) {
         (
             state::commands_from_console.after(ConsoleQueue),
             crate::character::bind_initial_entities
+                .run_if(resource_exists::<crate::character::CharacterState>),
+            crate::film::direct
                 .run_if(resource_exists::<crate::character::CharacterState>),
             crate::character::run_pending_commands
                 .run_if(resource_exists::<crate::character::CharacterState>),
@@ -418,8 +421,12 @@ pub(crate) fn register_systems(app: &mut App) {
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
-            crate::picture::hand_over,
-            crate::picture::quit_when_written,
+            (
+                crate::film::shoot,
+                crate::picture::hand_over,
+                crate::picture::quit_when_written,
+            )
+                .chain(),
         )
             .chain()
             .run_if(resource_exists::<EditorState>),
@@ -825,7 +832,7 @@ fn panels(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
-    pictures: Res<console::Pictures>,
+    (pictures, films): (Res<console::Pictures>, Res<crate::film::Films>),
     mut char_state: Option<ResMut<crate::character::CharacterState>>,
     mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
 ) {
@@ -860,7 +867,7 @@ fn panels(
     let looking = ui.looking_in_view;
     // A picture of the view alone is being taken: no panel is drawn over
     // it for these frames.
-    if crate::picture::panels_hidden(&mut state.panels, &pictures) {
+    if crate::picture::panels_hidden(&mut state.panels, &pictures) || films.busy() {
         ctx.request_repaint();
         return;
     }

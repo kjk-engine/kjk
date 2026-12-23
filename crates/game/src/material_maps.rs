@@ -59,7 +59,10 @@ pub struct MapParams {
     /// What the surface's kind reads (`SurfaceKind`). `odyssey_eye.wesl` and
     /// `odyssey_hair.wesl` say what each number is. On skin, x is how many
     /// metres high the white of the `_w` picture stands above its black, 0
-    /// without such a picture.
+    /// without such a picture, and w the same for the folds of a smile. y is how
+    /// much of a film of water lies on the skin, and z how large a lamp's mirror
+    /// image in it is, in radians. The x of `kind_b` is how red blood makes the
+    /// skin.
     pub kind_a: Vec4,
     pub kind_b: Vec4,
     pub kind_c: Vec4,
@@ -171,8 +174,15 @@ pub struct MaterialLook {
     pub skin_micro_strength: f32,
     /// Roughness of the secondary sebum oil specular lobe (`0.12..=0.65`).
     pub skin_oil_roughness: f32,
-    /// Strength of the secondary sebum oil specular lobe (`0..=1.5`).
+    /// Strength of the secondary sebum oil specular lobe (`0..=3`). Each whole
+    /// number is 15 percent of the skin's highlight.
     pub skin_oil_strength: f32,
+    /// How much of a film of water lies on the skin, from 0 (none) to 1, as on
+    /// teeth, gums and the tongue. It mirrors the lamps and the room. The `_rm`
+    /// map's green then holds how much of it each place has.
+    pub skin_film: f32,
+    /// How large a lamp's mirror image in that film is, in radians.
+    pub skin_film_size: f32,
     /// When `> 0.5` on skin, repurposes `_rm.g` as the muscle-definition mask (`D`)
     /// and `_n.a` as the anatomical fold mask (`F`) modulated live by `maps.paint.yz`.
     pub skin_def_masks: f32,
@@ -186,6 +196,14 @@ pub struct MaterialLook {
     /// How deep the wrinkles of the `_w` picture get when the face moves. 1
     /// is the usual depth, 0 turns them off, and 3 is the most.
     pub wrinkles: f32,
+    /// The same for the folds of a smile: beside the nose and the mouth, and
+    /// around the eyes. Young people have these too. A number below 0 takes
+    /// that of `wrinkles`.
+    pub skin_folds: f32,
+    /// How red the blood makes the cheeks and the nose, from 0 to 2. A third
+    /// of it is there at rest, and a smile brings the rest. The `_w` picture's
+    /// red says where, below the brows.
+    pub skin_flush: f32,
     /// 1 draws the surface as an eye (`SurfaceKind::Eye`).
     pub eye_shader: f32,
     /// The iris's radius in the eye's texture.
@@ -277,10 +295,14 @@ impl Default for MaterialLook {
             skin_micro_strength: 0.42,
             skin_oil_roughness: 0.28,
             skin_oil_strength: 0.45,
+            skin_film: 0.0,
+            skin_film_size: 0.12,
             skin_def_masks: 0.0,
             skin_tone: [1.0; 3],
             skin_thin: 0.0,
             wrinkles: 1.0,
+            skin_folds: -1.0,
+            skin_flush: 0.0,
             eye_shader: 0.0,
             eye_iris_r: 0.141,
             eye_pupil: 0.33,
@@ -320,7 +342,7 @@ const UNSET_COLOUR: [f32; 3] = [-1.0; 3];
 
 /// The keys of `MaterialLook`, as a look file and a companion map's TXI
 /// write them.
-pub const KEYS: [&str; 53] = [
+pub const KEYS: [&str; 57] = [
     "emissive_strength",
     "parallax_depth",
     "parallax_shadow",
@@ -340,10 +362,14 @@ pub const KEYS: [&str; 53] = [
     "skin_micro_strength",
     "skin_oil_roughness",
     "skin_oil_strength",
+    "skin_film",
+    "skin_film_size",
     "skin_def_masks",
     "skin_tone",
     "skin_thin",
     "wrinkles",
+    "skin_folds",
+    "skin_flush",
     "eye_shader",
     "eye_iris_r",
     "eye_pupil",
@@ -521,11 +547,15 @@ impl MaterialLook {
                 .clamp(0.0, 1.5),
             skin_oil_roughness: get("skin_oil_roughness", base.skin_oil_roughness)
                 .clamp(0.12, 0.65),
-            skin_oil_strength: get("skin_oil_strength", base.skin_oil_strength).clamp(0.0, 1.5),
+            skin_oil_strength: get("skin_oil_strength", base.skin_oil_strength).clamp(0.0, 3.0),
+            skin_film: unit("skin_film", base.skin_film),
+            skin_film_size: get("skin_film_size", base.skin_film_size).clamp(0.02, 0.5),
             skin_def_masks: unit("skin_def_masks", base.skin_def_masks),
             skin_tone: colour("skin_tone", base.skin_tone),
             skin_thin: unit("skin_thin", base.skin_thin),
             wrinkles: get("wrinkles", base.wrinkles).clamp(0.0, 3.0),
+            skin_folds: get("skin_folds", base.skin_folds).clamp(-1.0, 3.0),
+            skin_flush: get("skin_flush", base.skin_flush).clamp(0.0, 2.0),
             eye_shader: unit("eye_shader", base.eye_shader),
             eye_iris_r: get("eye_iris_r", base.eye_iris_r).clamp(0.05, 0.3),
             eye_pupil: get("eye_pupil", base.eye_pupil).clamp(0.12, 0.8),
@@ -897,10 +927,20 @@ impl AreaMaps {
                     look.skin_thin
                 };
                 params.tone = Vec3::from_array(look.skin_tone).extend(thin);
-                wrinkles = handle(folds.as_str()).filter(|_| look.wrinkles > 0.0);
+                let smiles = if look.skin_folds < 0.0 {
+                    look.wrinkles
+                } else {
+                    look.skin_folds
+                };
+                wrinkles = handle(folds.as_str())
+                    .filter(|_| look.wrinkles.max(smiles).max(look.skin_flush) > 0.0);
                 if wrinkles.is_some() {
                     params.kind_a.x = look.wrinkles * WRINKLE_RELIEF;
+                    params.kind_a.w = smiles * WRINKLE_RELIEF;
+                    params.kind_b = Vec4::new(look.skin_flush, 0.0, 0.0, 0.0);
                 }
+                params.kind_a.y = look.skin_film;
+                params.kind_a.z = look.skin_film_size;
             } else {
                 params.paint = look.paint();
             }

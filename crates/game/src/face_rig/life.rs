@@ -1,7 +1,7 @@
-//! What a living face does by itself: it blinks, and its eyes dart from
-//! point to point. Both are functions of a seed and the time, so a picture
-//! taken twice at the same time is the same, and nothing here reaches the
-//! simulation.
+//! What a living face does by itself: it blinks, its eyes dart from point to
+//! point, and an expression it holds is never quite still. All of it are
+//! functions of a seed and the time, so a picture taken twice at the same
+//! time is the same, and nothing here reaches the simulation.
 
 /// The seconds in which the eyes blink once, somewhere, at the usual rate.
 const BLINK_SLOT_S: f64 = 3.9;
@@ -28,6 +28,33 @@ const FAR: f32 = 0.12;
 const NEAR_DEG: (f32, f32) = (2.2, 1.1);
 /// How far (degrees) they dart to a far point.
 const FAR_DEG: (f32, f32) = (6.0, 2.5);
+
+/// The seconds the eyes stay on one part of a face that they look at, at
+/// least, and how far (degrees) they go to its eyes and down to its mouth.
+const FACE_SLOT_S: f64 = 0.8;
+const FACE_EYES_DEG: (f32, f32) = (1.3, 0.3);
+const FACE_MOUTH_DEG: f32 = 2.2;
+/// The share of the times that they go to the mouth.
+const TO_MOUTH: f32 = 0.06;
+/// The seconds between the tiny jumps that eyes make on one point, and how
+/// far (degrees) those go.
+const TINY_SLOT_S: f64 = 0.55;
+const TINY_DEG: f32 = 0.22;
+/// The seconds in which a head that is held up drifts from one place to the
+/// next, and how far (degrees: to the side, up, tilted).
+const HEAD_SLOT_S: f64 = 2.3;
+const HEAD_DEG: [f32; 3] = [1.5, 0.9, 0.9];
+
+/// The seconds in which a held expression drifts from one strength to the
+/// next.
+const SWAY_SLOT_S: f64 = 1.7;
+/// How much weaker the weaker side of a face shows an expression, at most.
+const LOPSIDED: f32 = 0.1;
+/// The seconds from one bout of laughter to the next, how many bursts a
+/// second it has, and the least and the most bursts in it.
+const LAUGH_SLOT_S: f64 = 2.6;
+const LAUGH_HZ: f64 = 4.6;
+const LAUGH_BURSTS: (f64, f64) = (4.0, 8.0);
 
 /// A number from 0 up to 1 for `slot` of `seed`, another for each `salt`.
 fn chance(seed: u64, slot: i64, salt: u64) -> f32 {
@@ -65,7 +92,7 @@ pub struct Blink {
 }
 
 /// How far the lids are closed `at` seconds into a blink.
-fn closing(at: f64) -> f32 {
+pub(super) fn closing(at: f64) -> f32 {
     if !(0.0..BLINK_S).contains(&at) {
         0.0
     } else if at < CLOSE_S {
@@ -135,4 +162,100 @@ pub fn saccade(seed: u64, seconds: f64, size: f32) -> [f32; 2] {
     let start = f64::from(chance(seed, slot, 17)) * (LOOK_SLOT_S - 0.1);
     let along = smooth(((at - start) / takes) as f32);
     [0, 1].map(|axis| (from[axis] + (to[axis] - from[axis]) * along) * size)
+}
+
+/// Where on a face `seed`'s eyes rest at `seconds` (degrees: to the left, and
+/// up), when they look at somebody a step or two away. They go from one eye
+/// to the other and at times to the mouth, `size` times as far as usual.
+pub fn attend(seed: u64, seconds: f64, size: f32) -> [f32; 2] {
+    if size <= 0.0 || !size.is_finite() || !seconds.is_finite() {
+        return [0.0; 2];
+    }
+    let part = |slot: i64| {
+        let to_mouth = chance(seed, slot, 41) < TO_MOUTH;
+        let other = if chance(seed, slot, 42) < 0.5 {
+            1.0
+        } else {
+            -1.0
+        };
+        if to_mouth {
+            [0.3 * other, -FACE_MOUTH_DEG]
+        } else {
+            [FACE_EYES_DEG.0 * other, FACE_EYES_DEG.1]
+        }
+    };
+    let tiny = |slot: i64| [43, 44].map(|salt| TINY_DEG * (2.0 * chance(seed, slot, salt) - 1.0));
+    let jump = |length: f64, salt: u64, takes: f64, at: &dyn Fn(i64) -> [f32; 2]| {
+        let slot = (seconds / length).floor();
+        let start = f64::from(chance(seed, slot as i64, salt)) * (length - 0.1);
+        let along = smooth(((seconds - slot * length - start) / takes) as f32);
+        let (from, to) = (at(slot as i64 - 1), at(slot as i64));
+        [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * along)
+    };
+    let (part, tiny) = (
+        jump(FACE_SLOT_S, 45, 0.04, &part),
+        jump(TINY_SLOT_S, 46, 0.02, &tiny),
+    );
+    [0, 1].map(|axis| (part[axis] + tiny[axis]) * size)
+}
+
+/// How far (degrees: to the left, up, and tilted to the left ear) `seed`'s
+/// head has drifted at `seconds`.
+pub fn head(seed: u64, seconds: f64) -> [f32; 3] {
+    if !seconds.is_finite() {
+        return [0.0; 3];
+    }
+    std::array::from_fn(|axis| {
+        // The three ways never turn round at the same time.
+        let at = seconds / HEAD_SLOT_S + 0.37 * axis as f64;
+        let along = smooth((at - at.floor()) as f32);
+        let [from, to] =
+            [0, 1].map(|next| 2.0 * chance(seed, at.floor() as i64 + next, 51 + axis as u64) - 1.0);
+        HEAD_DEG[axis] * (from + (to - from) * along)
+    })
+}
+
+/// The side that `seed`'s head likes to turn and tilt to: 1 for the left.
+pub fn tilts(seed: u64) -> f32 {
+    if chance(seed, 0, 55) < 0.5 { 1.0 } else { -1.0 }
+}
+
+/// How strongly the left and the right side of `seed`'s face show an
+/// expression. No face is the same on both sides.
+pub fn sides(seed: u64) -> [f32; 2] {
+    let weaker = 1.0 - LOPSIDED * chance(seed, 0, 21);
+    if chance(seed, 0, 22) < 0.5 {
+        [weaker, 1.0]
+    } else {
+        [1.0, weaker]
+    }
+}
+
+/// Where between 0 and 1 a part of a held expression has drifted to at
+/// `seconds`, another way for each `salt`.
+pub fn sway(seed: u64, seconds: f64, salt: u64) -> f32 {
+    if !seconds.is_finite() {
+        return 1.0;
+    }
+    let slot = (seconds / SWAY_SLOT_S).floor();
+    let along = smooth((seconds / SWAY_SLOT_S - slot) as f32);
+    let [from, to] = [0, 1].map(|next| chance(seed, slot as i64 + next, salt));
+    from + (to - from) * along
+}
+
+/// How far (0 to 1) a burst of `seed`'s laughter has shut the mouth at
+/// `seconds`. Laughter comes in bouts of short bursts that grow weaker.
+pub fn laugh(seed: u64, seconds: f64) -> f32 {
+    if !seconds.is_finite() {
+        return 0.0;
+    }
+    let slot = (seconds / LAUGH_SLOT_S).floor();
+    let burst = (seconds - slot * LAUGH_SLOT_S) * LAUGH_HZ;
+    let (least, most) = LAUGH_BURSTS;
+    let bursts = (least + f64::from(chance(seed, slot as i64, 31)) * (most - least)).round();
+    if burst >= bursts {
+        return 0.0;
+    }
+    let wave = 0.5 - 0.5 * (burst * std::f64::consts::TAU).cos();
+    (wave * (1.0 - 0.6 * burst / bursts)) as f32
 }

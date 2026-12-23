@@ -2,7 +2,7 @@
 // of the main surface shader, `odyssey.wesl`, which imports it.
 
 import kjk::odyssey_bindings::{PBR_SPEC_CAP, PI, lights};
-@if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_dual_lobe_spec, skin_mask, skin_oil};
+@if(HAS_PAINT_COAT) import kjk::odyssey_skin::{skin_dual_lobe_spec, skin_film, skin_film_spec, skin_mask, skin_oil};
 @if(EYE_SURFACE) import kjk::odyssey_eye::{eye_spec};
 @if(WET_LINE) import kjk::odyssey_eye::{wet_spec};
 @if(HAIR_SURFACE) import kjk::odyssey_hair::{hair_spec};
@@ -53,7 +53,10 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     let spec = min((d * vis * ndotl) * fresnel, vec3<f32>(PBR_SPEC_CAP));
 @if(HAS_PAINT_COAT) {
     if skin_mask > 0.001 {
-        let skin_s = skin_dual_lobe_spec(n, v, l, roughness, skin_oil.x, skin_oil.y);
+        var skin_s = skin_dual_lobe_spec(n, v, l, roughness, skin_oil.x, skin_oil.y);
+        if skin_film.x > 0.0 {
+            skin_s = skin_film_spec(skin_s, v, l);
+        }
         return mix(spec, skin_s, skin_mask);
     }
 }

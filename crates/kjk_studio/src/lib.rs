@@ -22,6 +22,7 @@ mod details;
 mod elsewhere;
 mod face_cmd;
 mod file;
+mod film;
 mod gizmos;
 mod items;
 mod ja_rooms;

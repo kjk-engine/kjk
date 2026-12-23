@@ -36,6 +36,7 @@ perf_job.workspace = true
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
+face_act.workspace = true
 map_build.workspace = true
 blake3.workspace = true
 notify = { workspace = true, optional = true }

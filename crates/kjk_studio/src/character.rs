@@ -187,6 +187,9 @@ pub(crate) struct SpeechPreview {
     pub(crate) vo_resref: String,
     pub(crate) lip: fmt_odyssey::lip::Lip,
     pub(crate) envelope: Option<kjk_game::speech::Envelope>,
+    /// The line's own performance, which a face with a face file shows
+    /// instead of the lip file.
+    pub(crate) take: Option<std::sync::Arc<kjk_game::face_rig::Take>>,
     pub(crate) time: f32,
     pub(crate) playing: bool,
     pub(crate) coarticulation: bool,
@@ -2402,10 +2405,19 @@ pub(crate) fn start_speech_preview(
     let coarticulation = own_shapes
         || kjk_game::model_file::load(resolver, &placed.ir.name).is_some_and(|cfg| cfg.speech);
     let duration = lip.length;
+    let take = own_shapes
+        .then(|| kjk_game::face_rig::line_take(resolver, vo_resref))
+        .flatten();
+    let performed = if take.is_some() {
+        ", with its performance"
+    } else {
+        ""
+    };
     cs.speech = Some(SpeechPreview {
         vo_resref: vo_resref.to_string(),
         lip,
         envelope,
+        take,
         time: at_seconds.unwrap_or(0.0),
         playing: at_seconds.is_none(),
         coarticulation,
@@ -2413,7 +2425,7 @@ pub(crate) fn start_speech_preview(
         rig,
     });
     Ok(format!(
-        "ok: speaking {vo_resref} ({duration:.2} s, coarticulation={})",
+        "ok: speaking {vo_resref} ({duration:.2} s, coarticulation={}{performed})",
         if coarticulation { "on" } else { "off" }
     ))
 }

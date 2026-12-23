@@ -50,6 +50,31 @@ pub struct FaceFile {
     pub visemes: Vec<f32>,
     /// The controls that close the left and the right eye.
     pub blink: [Option<usize>; 2],
+    /// How this head's lower lip reaches its upper teeth.
+    pub tuck: Tuck,
+}
+
+/// How the lower lip of a head reaches the upper teeth for an F or V. The
+/// lips and teeth of no two heads lie the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tuck {
+    /// `lips_toward` for a closed jaw, and how much more each whole
+    /// `jaw_drop` needs. It is never less than 0.
+    pub toward: (f32, f32),
+    /// The furthest `jaw_drop` from which the lip still reaches the teeth.
+    pub jaw: f32,
+    /// How far the lower lip rolls in (`lip_suck_lb` and `lip_suck_rb`).
+    pub suck: f32,
+}
+
+impl Default for Tuck {
+    fn default() -> Self {
+        Tuck {
+            toward: (-0.17, 1.9),
+            jaw: 0.2,
+            suck: 0.12,
+        }
+    }
 }
 
 impl FaceFile {

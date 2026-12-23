@@ -5,15 +5,16 @@
 //! expressions set, and from what a living face does by itself. A head
 //! without a face file is left as it was.
 
-pub mod cues;
 pub mod file;
+mod gaze;
 pub mod life;
 pub mod solve;
+mod take;
 pub mod wrinkles;
 
 use std::time::Instant;
 
-use asset_odyssey::face::{FaceFile, FaceIr, Life, MOUTH_DRIVERS, PARTS};
+use asset_odyssey::face::{FaceFile, FaceIr, Life, MOUTH_DRIVERS, PARTS, Tuck};
 use asset_odyssey::model::ModelIr;
 use bevy::camera::{Camera, Projection};
 use bevy::prelude::*;
@@ -23,7 +24,10 @@ use crate::sim_host::PresentedSnapshot;
 use crate::speech::{Envelope, Visemes};
 use crate::transforms::Transforms;
 
-pub use cues::{Cue, Emotion, Fade};
+pub use face_act::cues::{self, Cue, Emotion, Fade};
+pub use face_act::{Line, Take, perform};
+use gaze::Axes;
+pub use gaze::Look;
 
 /// How far (degrees) the eyes turn at a look control's full strength: up,
 /// down, toward the nose and away from it.
@@ -44,6 +48,11 @@ const CLIP_STILLS: (f32, f32) = (0.1, 0.3);
 /// How long (seconds) after a clip's own blink the eyes do not blink by
 /// themselves.
 const AFTER_CLIP_S: f64 = 1.2;
+/// How long (seconds) after a smile began the eyes do not blink, when they
+/// blink after it began to fade, and how long they then do not blink again.
+const SMILE_STARES_S: f64 = 1.0;
+const SMILE_BLINK_S: f64 = 0.4;
+const SMILE_ENDS_S: f64 = 1.8;
 /// The turn (radians) of a lid that counts as closed on a head whose face
 /// file has no control that closes the eye.
 const LID_CLOSED: f32 = 0.45;
@@ -58,10 +67,38 @@ const HEAD_M: f32 = 0.2;
 /// The least size (pixels) of that ball on the screen for the face to move.
 const LEAST_PX: f32 = 13.0;
 
+/// The controls that bring the lids closer to each other while they move
+/// other parts of the face. The number times the size of the control's
+/// movement, as a share of the movement that closes the eye, is how much of
+/// the way it brings them. Measured on 11 heads.
+const NARROWS: [(&str, f32); 3] = [
+    ("lip_corner_puller", 0.145),
+    ("cheek_raiser", 0.56),
+    ("nose_wrinkler", 0.455),
+];
+
 /// The furthest that `lips_toward` goes with a closed jaw, and how much further
 /// each whole `jaw_drop` lets it go. Measured on the male and the female face.
 const LIPS_SHUT: f32 = 0.5;
 const LIPS_JAW: f32 = 0.8;
+/// How much `lips_toward` brings the lips of a closed jaw together for a B, M
+/// or P, and how much more each whole `jaw_drop` needs.
+const LIPS_MEET: (f32, f32) = (0.14, 1.4);
+/// How much of the way up the eyes give up while the lids are shut. They
+/// would show nothing but white under lids that are half open.
+const SHUT_LOWERS: f32 = 0.85;
+
+/// How much weaker a held expression gets at most as it drifts, and how much
+/// weaker the parting of the lips gets.
+const SWAY: f32 = 0.06;
+const SWAY_OPEN: f32 = 0.08;
+/// How far a burst of laughter closes the jaw.
+const LAUGH_SHUTS: f32 = 0.35;
+
+/// The node of a head that turns it (as in `head_look`).
+const HEAD_TURN_BONE: &str = "hturn_g";
+/// How far (degrees) each burst of laughter throws the head back.
+const LAUGH_NODS_DEG: f32 = 1.6;
 
 /// The least that the jaw drops for a tongue that is all the way out.
 const TONGUE_JAW: f32 = 0.4;
@@ -111,13 +148,43 @@ impl Mouth {
 
 struct Eyeball {
     bone: Bone,
+    /// The node it hangs on.
+    parent: Option<Entity>,
     driver: Option<usize>,
     /// The head's up and its right, in the space of the bone's parent.
-    up: Vec3,
-    right: Vec3,
+    axes: Axes,
     /// The turn this rig left on the bone, and the one it found there. A
     /// bone that still has the first was not posed since.
     wrote: Option<(Quat, Quat)>,
+}
+
+impl Eyeball {
+    /// The turn that a clip gave the bone, whatever this rig wrote since.
+    fn found(&mut self, transforms: &impl Transforms) -> Option<Quat> {
+        let now = transforms.read(self.bone.entity)?.rotation;
+        let found = match self.wrote {
+            Some((wrote, found)) if wrote == now => found,
+            _ => now,
+        };
+        self.wrote = Some((now, found));
+        Some(found)
+    }
+
+    /// Turns the bone by `turn` from what the clip gave it.
+    fn turn(&mut self, turn: Quat, transforms: &mut impl Transforms) -> Option<Quat> {
+        let (_, found) = self.wrote?;
+        let turned = if turn == Quat::IDENTITY {
+            found
+        } else {
+            (turn * found).normalize()
+        };
+        transforms.set(self.bone.entity, |now| Transform {
+            rotation: turned,
+            ..*now
+        });
+        self.wrote = Some((turned, found));
+        Some(turned)
+    }
 }
 
 /// One side's eye with its lids.
@@ -133,6 +200,9 @@ struct Eye {
     /// The controls that open it wide and squint it. They let go as it
     /// closes, so the lids still meet.
     against: [Option<usize>; 2],
+    /// The controls of `NARROWS` and how much of the way each brings the lids.
+    /// The eye closes the rest of the way, so the lids meet and do not cross.
+    narrows: Vec<(usize, f32)>,
     /// The lid's driver.
     lid: Option<usize>,
     /// How much each number of the lid's driver closes the eye, 1 being as
@@ -147,6 +217,8 @@ pub struct FaceRig {
     life: Life,
     seed: u64,
     awake: bool,
+    /// The face's own time (seconds) while `step` moves it on by hand.
+    by_hand: Option<f64>,
     drivers: Vec<Option<Bone>>,
     /// The drivers that the games' `talk` clip moves.
     mouth_drivers: Vec<bool>,
@@ -154,11 +226,27 @@ pub struct FaceRig {
     /// The node the face bones hang on, for where the head is.
     head: Option<Entity>,
     eyes: [Eye; 2],
+    /// What the face looks at, and how much of the way the head turns there.
+    look: Option<(Look, f32)>,
+    /// That point in the space of the eyes' parent and in the space of the
+    /// turning node's parent. `pose_faces` finds them in every frame.
+    sight: Option<(Vec3, Vec3)>,
+    gaze: gaze::Eyes,
+    /// The node that turns the head, and the pose that this rig gives it.
+    turner: Option<Eyeball>,
+    pose: gaze::HeadPose,
     /// Whether `follow` makes the skin follow the eyeballs.
     lids_follow: bool,
     mouth: Vec<Mouth>,
+    /// The side of the face (left is 0) that each control moves. None for
+    /// one that moves both, and for the eyes, which stay in step.
+    sides: Vec<Option<usize>>,
     /// The controls that press the lips together and that drop the jaw.
     lips: Option<(usize, usize)>,
+    /// How the lower lip reaches the upper teeth.
+    tuck: Tuck,
+    /// The mouth of a held B, M or P and of a held F or V.
+    holds: take::Holds,
     /// The controls that put out the tongue and that drop the jaw.
     tongue: Option<(usize, usize)>,
     visemes: Option<Visemes>,
@@ -171,6 +259,17 @@ pub struct FaceRig {
     /// The controls set one by one, and those of an expression.
     set: Vec<Cue>,
     felt: Vec<Cue>,
+    /// The expression that `felt` shows.
+    feels: Option<Emotion>,
+    /// How strong it is, from 0 to 1.
+    felt_by: f32,
+    /// The smile that began or ended last, whether it began, and when the
+    /// face was first posed after that.
+    smile: Option<(bool, Option<f64>)>,
+    /// The performance that the face plays.
+    playing: Option<take::Playing>,
+    /// The take before it, while the face lets go of it.
+    fading: Option<take::Playing>,
     /// When the clip began and ended closing the lids, last.
     clip_blink: Option<(f64, f64)>,
     state: Vec<f32>,
@@ -223,17 +322,19 @@ impl FaceRig {
         }
         let ball = |name: &str| {
             let bone = bone(name)?;
-            let parent = ir.nodes[bone.index]
-                .parent
-                .map_or(Quat::IDENTITY, |parent| {
-                    let world = crate::scene::to_mat4(&ir.nodes[parent].world);
-                    world.to_scale_rotation_translation().1
-                });
+            let on = ir.nodes[bone.index].parent;
+            let parent = on.map_or(Quat::IDENTITY, |parent| {
+                let world = crate::scene::to_mat4(&ir.nodes[parent].world);
+                world.to_scale_rotation_translation().1
+            });
             Some(Eyeball {
                 bone,
+                parent: on.and_then(|on| nodes.get(on).copied()),
                 driver: file.driver_named(name),
-                up: parent.inverse() * Vec3::Z,
-                right: parent.inverse() * Vec3::X,
+                axes: Axes {
+                    up: parent.inverse() * Vec3::Z,
+                    right: parent.inverse() * Vec3::X,
+                },
                 wrote: None,
             })
         };
@@ -256,6 +357,13 @@ impl FaceRig {
                     reach: [left, right, LOOK_UP_DEG, LOOK_DOWN_DEG],
                     close: file.blink[side],
                     against: [control("upper_lid_raiser"), control("lid_tightener")],
+                    narrows: (NARROWS.iter())
+                        .filter_map(|(name, share)| {
+                            let (at, close) = control(name).zip(file.blink[side])?;
+                            let [by, whole] = [at, close].map(|at| size(file.control_column(at)));
+                            (whole > 0.0).then_some((at, share * by / whole))
+                        })
+                        .collect(),
                     lid,
                     lid_closes: lid
                         .zip(file.blink[side])
@@ -275,6 +383,7 @@ impl FaceRig {
             life: *life,
             seed: life::seed(&ir.name, index),
             awake: true,
+            by_hand: None,
             drivers,
             mouth_drivers: (file.drivers.iter())
                 .map(|name| MOUTH_DRIVERS.contains(&name.as_str()))
@@ -282,9 +391,28 @@ impl FaceRig {
             bones,
             head,
             eyes,
+            look: None,
+            sight: None,
+            gaze: gaze::Eyes::default(),
+            turner: ball(HEAD_TURN_BONE),
+            pose: gaze::HeadPose::default(),
             lids_follow,
             mouth: (file.controls.iter()).map(|name| Mouth::of(name)).collect(),
+            sides: (file.controls.iter())
+                .map(|name| match name.rsplit_once('_')? {
+                    _ if file::LOOKS.contains(&name.as_str()) => None,
+                    (_, "l") => Some(0),
+                    (_, "r") => Some(1),
+                    _ => None,
+                })
+                .collect(),
             lips: (file.control_named("lips_toward")).zip(file.control_named("jaw_drop")),
+            tuck: file.tuck,
+            holds: take::Holds::new(
+                file,
+                |name| Mouth::of(name) != Mouth::Other,
+                file.control_named("jaw_drop"),
+            ),
             tongue: (file.control_named("tongue_out")).zip(file.control_named("jaw_drop")),
             visemes: Visemes::new(file),
             speech: vec![0.0; controls],
@@ -293,6 +421,11 @@ impl FaceRig {
             seal: 0.0,
             set: vec![Cue::default(); controls],
             felt: vec![Cue::default(); controls],
+            feels: None,
+            felt_by: 0.0,
+            smile: None,
+            playing: None,
+            fading: None,
             clip_blink: None,
             state: vec![0.0; file.drivers.len() * PARTS],
             weights: vec![0.0; controls],
@@ -311,6 +444,18 @@ impl FaceRig {
     /// nodes: its set controls, its expression and where its eyes look.
     pub fn take_over(&mut self, old: &FaceRig) {
         self.awake = old.awake;
+        self.by_hand = old.by_hand;
+        self.feels = old.feels;
+        self.felt_by = old.felt_by;
+        self.smile = old.smile;
+        self.playing = (old.playing.as_ref())
+            .map(|was| take::Playing::new(was.take.clone(), self.solver.file(), was.at, false));
+        self.look = old.look;
+        self.gaze = old.gaze;
+        self.pose = old.pose;
+        if let (Some(turner), Some(was)) = (&mut self.turner, &old.turner) {
+            turner.wrote = was.wrote;
+        }
         for (eye, was) in self.eyes.iter_mut().zip(&old.eyes) {
             if let (Some(ball), Some(was)) = (&mut eye.ball, &was.ball) {
                 ball.wrote = was.wrote;
@@ -339,6 +484,37 @@ impl FaceRig {
         }
     }
 
+    /// Plays `take` from `seconds` on, or ends the one that plays for None. A
+    /// take has the whole face: speech, set controls and expressions show
+    /// again after it.
+    pub fn perform(&mut self, take: Option<std::sync::Arc<Take>>, seconds: f32) {
+        self.fading = self.playing.take().map(take::Playing::let_go);
+        let soft = self.fading.is_some() || seconds > 0.0;
+        self.playing = take.map(|take| take::Playing::new(take, self.solver.file(), seconds, soft));
+    }
+
+    /// Keeps `take` at `seconds`, for a line whose voice plays from another
+    /// clock. It begins the take if another one or none plays. A take that has
+    /// ended is not begun again.
+    pub fn follow(&mut self, take: &std::sync::Arc<Take>, seconds: f32) {
+        /// How far (seconds) the two clocks may drift apart.
+        const DRIFT_S: f32 = 0.05;
+        match &mut self.playing {
+            Some(playing) if std::sync::Arc::ptr_eq(&playing.take, take) => {
+                if (playing.at - seconds).abs() > DRIFT_S {
+                    playing.at = seconds;
+                }
+            }
+            _ if seconds < take.length() => self.perform(Some(take.clone()), seconds),
+            _ => {}
+        }
+    }
+
+    /// How far (seconds) the take that plays has come.
+    pub fn performed(&self) -> Option<f32> {
+        self.playing.as_ref().map(|playing| playing.at)
+    }
+
     /// Sets control `name` (one of `file::CONTROLS`) to `amount` (0 to 1).
     /// False when the face has no such control.
     pub fn set_control(&mut self, name: &str, amount: f32, fade: Fade) -> bool {
@@ -351,23 +527,91 @@ impl FaceRig {
     }
 
     /// Shows `emotion` at `amount` (0 to 1) of its strength. The expression
-    /// shown before fades out meanwhile.
+    /// shown before fades out meanwhile. `Emotion::fade` has the time that a
+    /// living face takes. An `amount` of 0 ends every expression in the
+    /// fade's `fall`.
     pub fn show(&mut self, emotion: Emotion, amount: f32, fade: Fade) {
+        if amount.is_nan() || amount <= 0.0 {
+            self.forget(fade.fall);
+            return;
+        }
+        // An expression that only gets stronger or weaker does so in all its
+        // parts at once.
+        let again = self.feels == Some(emotion) && self.felt.iter().any(Cue::active);
+        let fade = if again {
+            Fade {
+                rise: fade.rise.min(Fade::default().rise),
+                ..fade
+            }
+        } else {
+            fade
+        };
+        if !again {
+            self.smile = emotion.smiles().then_some((true, None));
+        }
+        self.feels = Some(emotion);
+        self.felt_by = amount.min(1.0);
         for (name, cue) in self.solver.file().controls.iter().zip(&mut self.felt) {
             let strength = emotion.strength(name) * amount;
             if strength > 0.0 {
-                cue.set(strength, fade);
+                let mut beat = emotion.beat(name);
+                if again {
+                    beat.rise = cues::Beat::WHOLE.rise;
+                    beat.swell = 0.0;
+                }
+                cue.play(strength, fade, beat);
             } else {
                 cue.release(fade.rise);
             }
         }
     }
 
+    /// Ends the expression in `seconds`, each part in its own time.
+    fn forget(&mut self, seconds: f32) {
+        let feels = self.feels.take();
+        if feels.is_some() {
+            self.smile = feels.filter(|was| was.smiles()).map(|_| (false, None));
+        }
+        for (name, cue) in self.solver.file().controls.iter().zip(&mut self.felt) {
+            cue.let_go(
+                seconds,
+                feels.map_or(cues::Beat::WHOLE, |emotion| emotion.beat(name)),
+            );
+        }
+    }
+
     /// Lets go of all set controls and of the expression in `seconds`.
     pub fn clear(&mut self, seconds: f32) {
-        for cue in self.set.iter_mut().chain(&mut self.felt) {
+        for cue in &mut self.set {
             cue.release(seconds);
         }
+        self.forget(seconds);
+    }
+
+    /// Lets go of all set controls in `seconds`, and of the expression as
+    /// fast as a living face does.
+    pub fn relax(&mut self, seconds: f32) {
+        for cue in &mut self.set {
+            cue.release(seconds);
+        }
+        let fall = self.feels.map_or(seconds, |emotion| emotion.fade().fall);
+        self.forget(fall);
+    }
+
+    /// Makes the eyes rest on `what`, or look straight ahead for None. The
+    /// head turns `share` (0 to 1) of the way after them. A clip that aims
+    /// the eyes goes before it.
+    pub fn look_at(&mut self, what: Option<Look>, share: f32) {
+        let what = what.map(|what| (what, share.clamp(0.0, 1.0)));
+        // A point that moves is followed, and another thing is jumped to.
+        let moves = matches!(
+            (self.look, what),
+            (Some((Look::Point(a), _)), Some((Look::Point(b), _))) if a.distance(b) < 0.1
+        );
+        if what.map(|(what, _)| what) != self.look.map(|(look, _)| look) && !moves {
+            self.gaze.change();
+        }
+        self.look = what;
     }
 
     /// How much the face moves by itself.
@@ -387,6 +631,18 @@ impl FaceRig {
 
     pub fn set_awake(&mut self, awake: bool) {
         self.awake = awake;
+    }
+
+    /// Moves the face's time on by `seconds` and then holds it there, for
+    /// films that are taken picture by picture. `run` lets it go again.
+    pub fn step(&mut self, seconds: f32) {
+        self.by_hand = Some(self.by_hand.unwrap_or(0.0) + f64::from(seconds));
+        self.advance(seconds);
+    }
+
+    /// Lets the face's time go by itself again.
+    pub fn run(&mut self) {
+        self.by_hand = None;
     }
 
     /// Gives node `index` of the model another rest position (metres, in its
@@ -430,8 +686,11 @@ impl FaceRig {
                 "lid_follow": self.life.lid_follow,
             },
             "closed": self.closed,
+            "look": self.sight.map(|_| self.gaze.now),
+            "head": self.pose.now,
             "wrinkles": self.wrinkles.now,
             "speech": self.presence,
+            "take": self.performed(),
             "controls": shown,
         })
     }
@@ -442,6 +701,16 @@ impl FaceRig {
         for cue in self.set.iter_mut().chain(&mut self.felt) {
             cue.advance(seconds);
         }
+        self.gaze.advance(seconds);
+        if (self.fading.as_mut()).is_some_and(|fading| !fading.advance(seconds)) {
+            self.fading = None;
+        }
+        if let Some(playing) = &mut self.playing
+            && !playing.advance(seconds)
+        {
+            self.playing = None;
+        }
+        self.hold_head(seconds);
         if self.said {
             self.said = false;
             self.presence = (self.presence + seconds / SPEECH_RISE_S).min(1.0);
@@ -451,6 +720,71 @@ impl FaceRig {
             for weight in self.speech.iter_mut().chain([&mut self.seal]) {
                 *weight *= self.presence / was;
             }
+        }
+    }
+
+    /// Moves the head towards the pose of its expression and what it looks at.
+    fn hold_head(&mut self, seconds: f32) {
+        let mut to = [0.0f32; 3];
+        if self.awake {
+            if let Some(feels) = self.feels {
+                let side = life::tilts(self.seed);
+                let [turn, up, tilt] = feels.head().map(|by| by * self.felt_by);
+                to = [turn * side, up, tilt * side];
+            }
+            if let (Some((_, share)), Some((_, sight)), Some(turner)) =
+                (self.look, self.sight, &self.turner)
+            {
+                let off = turner.axes.angles(sight - turner.bone.rest.0);
+                let [turn, up] = gaze::head_follows(off, share);
+                to = [to[0] + turn, to[1] + up, to[2]];
+            }
+        }
+        self.pose.advance(to, seconds);
+    }
+
+    /// Turns the head for its expression, what it looks at, and the small
+    /// movements of somebody who holds it up.
+    fn turn_head(&mut self, seconds: f64, transforms: &mut impl Transforms) {
+        let Some(turner) = &mut self.turner else {
+            return;
+        };
+        let mut turn = self.pose.now;
+        let lively = self.life.saccades.clamp(0.0, 1.0);
+        if self.awake && (self.look.is_some() || self.feels.is_some()) {
+            for (turn, by) in turn.iter_mut().zip(life::head(self.seed, seconds)) {
+                *turn += by * lively;
+            }
+            if self.feels == Some(Emotion::Laughing) {
+                turn[1] += LAUGH_NODS_DEG * lively * life::laugh(self.seed, seconds);
+            }
+        }
+        for playing in [&self.fading, &self.playing].into_iter().flatten() {
+            let Some(head) = playing.head() else {
+                continue;
+            };
+            let share = playing.share();
+            let drift = if playing.take.drifts {
+                life::head(self.seed, seconds).map(|by| 0.5 * by * lively)
+            } else {
+                [0.0; 3]
+            };
+            // An actor's own movement stands alone. Otherwise the head goes on
+            // turning to what the face looks at.
+            let toward = if playing.take.free_eyes {
+                [0.0; 3]
+            } else {
+                turn
+            };
+            for (axis, turn) in turn.iter_mut().enumerate() {
+                *turn += (toward[axis] + head[axis] + drift[axis] - *turn) * share;
+            }
+        }
+        if turn.iter().all(|turn| turn.abs() < 1e-3) && turner.wrote.is_none() {
+            return;
+        }
+        if turner.found(transforms).is_some() {
+            turner.turn(turner.axes.turn(turn), transforms);
         }
     }
 
@@ -471,7 +805,8 @@ impl FaceRig {
                 *number = file.held(at, part, *number);
             }
         }
-        self.mix();
+        self.turn_head(seconds, transforms);
+        self.mix(seconds);
         self.live(seconds, transforms);
         for (state, _) in (self.state.as_chunks_mut::<PARTS>().0.iter_mut())
             .zip(&self.mouth_drivers)
@@ -494,10 +829,35 @@ impl FaceRig {
         }
     }
 
-    /// The controls' strengths from speech, set controls and expressions.
-    fn mix(&mut self) {
+    /// The controls' strengths from speech, set controls and expressions at
+    /// `seconds`.
+    fn mix(&mut self, seconds: f64) {
+        // A face whose eyes never move keeps its expressions still as well.
+        let lively = self.life.saccades.clamp(0.0, 1.0);
+        let awake = if self.awake { lively } else { 0.0 };
+        let sides = life::sides(self.seed).map(|side| 1.0 - lively * (1.0 - side));
+        let [held, open] = [(SWAY, 23), (SWAY_OPEN, 24)]
+            .map(|(by, salt)| 1.0 - awake * by * life::sway(self.seed, seconds, salt));
+        let jaw = self.tongue.or(self.lips).map(|(_, jaw)| jaw);
+        let laugh = if self.feels == Some(Emotion::Laughing) {
+            1.0 - awake * LAUGH_SHUTS * life::laugh(self.seed, seconds)
+        } else {
+            1.0
+        };
         for (at, weight) in self.weights.iter_mut().enumerate() {
-            let cue = over(self.set[at].level(), self.felt[at].level());
+            let mut felt = self.felt[at].level();
+            if felt > 0.0 {
+                felt *= self.sides[at].map_or(1.0, |side| sides[side]);
+                felt *= if self.mouth[at] == Mouth::Opens {
+                    open
+                } else {
+                    held
+                };
+                if jaw == Some(at) {
+                    felt *= laugh;
+                }
+            }
+            let cue = over(self.set[at].level(), felt);
             // An expression neither opens the lips that speech holds shut
             // nor keeps the mouth from speaking.
             let cue = match self.mouth[at] {
@@ -506,6 +866,23 @@ impl FaceRig {
                 Mouth::Shuts => cue * (1.0 - 0.75 * self.presence),
             };
             *weight = over(self.speech[at], cue).clamp(-1.5, 1.5);
+        }
+        for playing in [&self.fading, &self.playing].into_iter().flatten() {
+            playing.mix(&mut self.weights);
+            let held = playing.held();
+            self.holds.hold(held, &mut self.weights);
+            // The lips meet however far the jaw is open, and no further than
+            // that, or they would go through each other.
+            if let Some((toward, jaw)) = self.lips {
+                let meet = LIPS_MEET.0 + LIPS_MEET.1 * self.weights[jaw].max(0.0);
+                self.weights[toward] += (meet - self.weights[toward]) * held.0;
+                // The lower lip only touches the teeth. A jaw that is too
+                // open for that closes a little.
+                let tuck = self.tuck;
+                self.weights[jaw] -= (self.weights[jaw] - tuck.jaw).max(0.0) * held.1;
+                let touch = (tuck.toward.0 + tuck.toward.1 * self.weights[jaw]).max(0.0);
+                self.weights[toward] += (touch - self.weights[toward]) * held.1;
+            }
         }
         // A tongue cannot come out through closed lips.
         if let Some((tongue, jaw)) = self.tongue {
@@ -544,25 +921,35 @@ impl FaceRig {
                 *shut = by.clamp(0.0, 1.0);
             }
             if let Some(ball) = &mut eye.ball
-                && let Some(now) = transforms.read(ball.bone.entity)
+                && let Some(found) = ball.found(transforms)
             {
-                let found = match ball.wrote {
-                    Some((wrote, found)) if wrote == now.rotation => found,
-                    _ => now.rotation,
-                };
-                ball.wrote = Some((now.rotation, found));
                 aimed = aimed.max(found.angle_between(ball.bone.rest.1).to_degrees());
             }
         }
 
-        let blink = self.blink(seconds, shut, life.blink);
+        let scripted = self.playing.as_ref().map(|playing| {
+            (
+                playing.share(),
+                playing.gaze().unwrap_or_default(),
+                playing.take.blinks,
+                playing.take.darts,
+                playing.take.free_eyes,
+            )
+        });
+        let blink = match scripted {
+            Some((_, _, false, ..)) => self.playing.as_ref().map_or(0.0, take::Playing::lids),
+            _ => self.blink(seconds, shut, life.blink),
+        };
         let mut open = 1.0f32;
         for ((eye, &shut), closed) in self.eyes.iter().zip(&shut).zip(&mut self.closed) {
             *closed = shut;
             if let Some(close) = eye.close {
-                // What the clip already closed is not closed again.
+                // What the clip and a smile already closed is not closed again.
+                let narrowed: f32 = (eye.narrows.iter())
+                    .map(|(at, share)| self.weights[*at].clamp(0.0, 1.0) * share)
+                    .sum();
                 let more = over(self.weights[close].clamp(0.0, 1.0), blink) * (1.0 - shut);
-                self.weights[close] = more;
+                self.weights[close] = more * (1.0 - narrowed.min(1.0));
                 *closed = shut + more;
             }
             for against in eye.against.into_iter().flatten() {
@@ -573,9 +960,35 @@ impl FaceRig {
 
         let (from, to) = AIMED_DEG;
         let still = (shut[0].max(shut[1]) - CLIP_STILLS.0) / (CLIP_STILLS.1 - CLIP_STILLS.0);
-        let free = (1.0 - smooth((aimed - from) / (to - from))) * (1.0 - smooth(still)) * open;
-        let dart = life::saccade(self.seed, seconds, life.saccades * free);
-        for (eye, closed) in self.eyes.iter_mut().zip(self.closed) {
+        let own = (1.0 - smooth((aimed - from) / (to - from))) * (1.0 - smooth(still));
+        let free = matches!(scripted, Some((.., true)));
+        let to = (self.sight.filter(|_| self.awake && !free)).and_then(|(sight, _)| {
+            let angles = |eye: &Eye| {
+                let ball = eye.ball.as_ref()?;
+                Some(ball.axes.angles(sight - ball.bone.rest.0))
+            };
+            Some([angles(&self.eyes[0])?, angles(&self.eyes[1])?])
+        });
+        // Eyes that a take aims by itself start from looking straight ahead.
+        let ahead = free.then_some([[0.0; 2]; 2]);
+        (self.gaze).aim(to.or(ahead), [self.eyes[0].reach, self.eyes[1].reach]);
+        let mut dart = if matches!(scripted, Some((_, _, _, false, _))) {
+            [0.0; 2]
+        } else if to.is_some() {
+            life::attend(self.seed, seconds, life.saccades * own)
+        } else {
+            life::saccade(self.seed, seconds, life.saccades * own * open)
+        };
+        if let Some((share, by, ..)) = scripted {
+            // Without a place to look at, the eyes stay on whoever listens
+            // while the take moves the head.
+            let head = match &self.playing {
+                Some(playing) if to.is_none() && !free => playing.head().unwrap_or_default(),
+                _ => [0.0; 3],
+            };
+            dart = [0, 1].map(|axis| dart[axis] + (by[axis] - head[axis]) * share);
+        }
+        for ((eye, closed), gaze) in (self.eyes.iter_mut().zip(self.closed)).zip(self.gaze.now) {
             let mut asked = [0.0; 4];
             for ((asked, look), reach) in asked.iter_mut().zip(eye.look).zip(eye.reach) {
                 if let Some(look) = look {
@@ -584,23 +997,20 @@ impl FaceRig {
                 }
             }
             let Some(ball) = &mut eye.ball else { continue };
-            let Some((_, found)) = ball.wrote else {
+            // Eyes that are told to look somewhere leave what they rest on.
+            let told = asked.iter().sum::<f32>();
+            let own = own * (1.0 - smooth(told / LOOK_UP_DEG));
+            let side = asked[0] - asked[1] + dart[0] + gaze[0] * own;
+            let up = asked[2] - asked[3] + dart[1] + gaze[1] * own;
+            let up = up - up.max(0.0) * SHUT_LOWERS * closed;
+            let turn = if side == 0.0 && up == 0.0 {
+                Quat::IDENTITY
+            } else {
+                ball.axes.turn([side, up, 0.0])
+            };
+            let Some(turned) = ball.turn(turn, transforms) else {
                 continue;
             };
-            let side = asked[0] - asked[1] + dart[0];
-            let up = asked[2] - asked[3] + dart[1];
-            let turned = if side == 0.0 && up == 0.0 {
-                found
-            } else {
-                let turn = Quat::from_axis_angle(ball.up, side.to_radians())
-                    * Quat::from_axis_angle(ball.right, up.to_radians());
-                (turn * found).normalize()
-            };
-            transforms.set(ball.bone.entity, |now| Transform {
-                rotation: turned,
-                ..*now
-            });
-            ball.wrote = Some((turned, found));
 
             // Closed lids meet in one place, wherever the eye looks.
             let follow = life.lid_follow * (1.0 - closed);
@@ -616,8 +1026,8 @@ impl FaceRig {
                 }
             } else {
                 let turn = solve::turn_vector(turned * ball.bone.rest.1.inverse());
-                let side = turn.dot(ball.up).to_degrees();
-                let up = turn.dot(ball.right).to_degrees();
+                let side = turn.dot(ball.axes.up).to_degrees();
+                let up = turn.dot(ball.axes.right).to_degrees();
                 for ((look, reach), by) in (eye.look.into_iter().zip(eye.reach))
                     .zip([side, -side, up, -up])
                     .filter(|(_, by)| *by > 0.0)
@@ -644,7 +1054,7 @@ impl FaceRig {
             };
             self.clip_blink = Some((since, seconds));
         }
-        let Some(blink) = life::blink(self.seed, seconds, rate) else {
+        let Some(blink) = self.own_blink(seconds, rate) else {
             return 0.0;
         };
         // One that began before the clip's own goes on, so the lids never
@@ -654,6 +1064,47 @@ impl FaceRig {
         });
         if after_clip { 0.0 } else { blink.closed }
     }
+
+    /// The face's own blink at `seconds`. People keep their eyes open while a
+    /// smile comes up, and blink as it fades.
+    fn own_blink(&mut self, seconds: f64, rate: f32) -> Option<life::Blink> {
+        let blink = life::blink(self.seed, seconds, rate);
+        if rate <= 0.0 {
+            return blink;
+        }
+        let Some((begins, since)) = &mut self.smile else {
+            return blink;
+        };
+        let since = *since.get_or_insert(seconds);
+        // The time went back: a clip was wound back or another game loaded.
+        if since > seconds {
+            self.smile = None;
+            return blink;
+        }
+        let quiet = if *begins {
+            SMILE_STARES_S
+        } else {
+            SMILE_ENDS_S
+        };
+        let own = blink.filter(|blink| blink.since < since || blink.since >= since + quiet);
+        if *begins || own.is_some() {
+            return own;
+        }
+        let since = since + SMILE_BLINK_S;
+        let closed = life::closing(seconds - since);
+        (closed > 0.0).then_some(life::Blink { since, closed })
+    }
+}
+
+/// The size of a control's movement. A millimetre counts as much as a turn of
+/// about one degree.
+fn size(column: &[f32]) -> f32 {
+    const TURN_PER_M: f32 = 20.0;
+    let squares = (column.iter().enumerate()).map(|(row, number)| {
+        let scale = if row % PARTS < 3 { TURN_PER_M } else { 1.0 };
+        (number * scale).powi(2)
+    });
+    squares.sum::<f32>().sqrt()
 }
 
 /// How much each number of driver `lid` closes the eye that control `close`
@@ -673,6 +1124,24 @@ fn lid_closes(file: &FaceFile, lid: usize, close: usize) -> Option<[f32; PARTS]>
     let whole = weigh(closed, closed);
     (whole > 0.0)
         .then(|| std::array::from_fn(|part| weigh(file.follow_column(lid, part), closed) / whole))
+}
+
+/// The performance of the voice line `voice`, from the line file that a mod
+/// brings for it (`lines/<voice>.kjkline`, docs/FACE.md).
+pub fn line_take(resolver: &vfs::resolver::Resolver, voice: &str) -> Option<std::sync::Arc<Take>> {
+    let name = format!("lines/{}.kjkline", voice.to_ascii_lowercase());
+    let (_, bytes) = resolver.mod_file(&name)?;
+    let line = bytes.and_then(|bytes| {
+        let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+        Line::parse(&text)
+    });
+    match line {
+        Ok(line) => Some(std::sync::Arc::new(face_act::perform(&line))),
+        Err(why) => {
+            bevy::log::warn!("{name} is not used: {why}");
+            None
+        }
+    }
 }
 
 /// Reads the face file of `ir`, the model `name`, if it has face bones and a
@@ -789,10 +1258,22 @@ fn pose_faces(
     let seconds = (held.and_then(|held| held.0.map(f64::from)))
         .or_else(|| presented.map(|presented| crate::sim_host::view_ms(&presented.0) / 1000.0))
         .unwrap_or_else(|| time.elapsed_secs_f64());
+    // The camera that shows the scene, for faces that look at the viewer.
+    let viewer = (cameras.iter())
+        .filter(|(_, camera, projection, ..)| {
+            camera.is_active && matches!(projection, Projection::Perspective(_))
+        })
+        .min_by_key(|(_, camera, ..)| camera.order)
+        .map(|(entity, _, _, global, child)| {
+            let own = (transforms.get(entity).ok()).filter(|_| !child);
+            own.map_or_else(|| global.translation(), |own| own.translation)
+        });
     let (mut heads, mut posed) = (0, 0);
     for (mut rig, visible) in &mut rigs {
         heads += 1;
-        rig.advance(time.delta_secs());
+        if rig.by_hand.is_none() {
+            rig.advance(time.delta_secs());
+        }
         if visible.is_some_and(|visible| !visible.get()) {
             continue;
         }
@@ -828,6 +1309,20 @@ fn pose_faces(
         });
         if in_view {
             posed += 1;
+            let seconds = rig.by_hand.unwrap_or(seconds);
+            rig.sight = rig.look.and_then(|(look, _)| {
+                let at = match look {
+                    Look::Viewer => viewer?,
+                    Look::Point(at) => at,
+                };
+                let within = |bone: Option<Entity>| {
+                    let place = places.get(bone?).ok()?.affine();
+                    Some(place.inverse().transform_point3(at)).filter(|at| at.is_finite())
+                };
+                let eyes = within(rig.eyes[0].ball.as_ref()?.parent)?;
+                let turner = rig.turner.as_ref().and_then(|turner| within(turner.parent));
+                Some((eyes, turner.unwrap_or(eyes)))
+            });
             rig.pose(seconds, &mut transforms);
         }
     }

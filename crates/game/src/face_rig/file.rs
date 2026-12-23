@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use asset_odyssey::face::{FaceFile, LIP_SHAPES, PARTS};
+use asset_odyssey::face::{FaceFile, LIP_SHAPES, PARTS, Tuck};
 use bevy::log::warn;
 use vfs::resolver::Resolver;
 
@@ -122,6 +122,15 @@ struct Raw {
     visemes: Option<Vec<Vec<f32>>>,
     #[serde(default)]
     blink: Option<RawBlink>,
+    #[serde(default)]
+    tuck: Option<RawTuck>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawTuck {
+    toward: (f32, f32),
+    jaw: f32,
+    suck: f32,
 }
 
 #[derive(serde::Deserialize)]
@@ -244,6 +253,15 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             }
         }
     }
+    let tuck = raw.tuck.map_or(Tuck::default(), |tuck| Tuck {
+        toward: tuck.toward,
+        jaw: tuck.jaw,
+        suck: tuck.suck,
+    });
+    let numbers = [tuck.toward.0, tuck.toward.1, tuck.jaw, tuck.suck];
+    if !numbers.iter().all(|number| number.is_finite()) || !(0.0..=1.0).contains(&tuck.jaw) {
+        return Err("`tuck` needs finite numbers and a `jaw` between 0 and 1".into());
+    }
     Ok(FaceFile {
         drivers,
         limits,
@@ -253,6 +271,7 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         control,
         visemes: visemes.into_iter().flatten().collect(),
         blink,
+        tuck,
     })
 }
 

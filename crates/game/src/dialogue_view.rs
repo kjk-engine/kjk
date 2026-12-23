@@ -64,6 +64,7 @@ use ui::vm::{DialogView, RequestsView};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
+use crate::face_rig::{self, Take};
 use crate::lifecycle::Installer;
 use crate::made::Made;
 use crate::pad::{PadPresses, Prompts};
@@ -182,6 +183,7 @@ pub fn install(app: &mut World, setup: Setup) {
         voiced: VecDeque::new(),
         speaking: None,
         lip: None,
+        take: None,
         pending_voice: None,
         warned_voices: BTreeSet::new(),
         face: None,
@@ -276,6 +278,9 @@ pub(crate) struct Screen {
     speaking: Option<SimId>,
     /// The line's mouth shapes, from when it was shown (ms).
     lip: Option<(Lip, u64, String)>,
+    /// The line's own performance (`face_rig::line_take`), if a mod brings
+    /// one, and when the line was shown (ms).
+    take: Option<(Arc<Take>, u64)>,
     /// In-flight background read + decode for the active line's voice/lip.
     pending_voice: Option<PendingVoice>,
     /// Voice keys already logged as missing/undecodable this session.
@@ -371,8 +376,11 @@ struct PendingVoice {
     cue: String,
     name: String,
     load_clip: bool,
-    task: Task<(Option<Clip>, Option<Lip>)>,
+    task: Task<Loaded>,
 }
+
+/// What is read for a line: its voice, its mouth shapes and its performance.
+type Loaded = (Option<Clip>, Option<Lip>, Option<Arc<Take>>);
 
 /// Stops any active or in-flight line voice and clears lip-sync state.
 fn stop_active_line(screen: &mut Screen, hush: &mut Vec<(SimId, Channel)>) {
@@ -380,6 +388,7 @@ fn stop_active_line(screen: &mut Screen, hush: &mut Vec<(SimId, Channel)>) {
         hush.push((was, Channel::Voice));
     }
     screen.lip = None;
+    screen.take = None;
     screen.pending_voice = None;
 }
 
@@ -1079,7 +1088,7 @@ fn show(
     }
     if let Some(mut pending) = screen.pending_voice.take() {
         match block_on(poll_once(&mut pending.task)) {
-            Some((clip, lip)) if screen.showing == Some(pending.key) => {
+            Some((clip, lip, take)) if screen.showing == Some(pending.key) => {
                 if let Some(clip) = clip {
                     if !screen
                         .voiced
@@ -1119,10 +1128,12 @@ fn show(
                         "dialogue voice failed to load or decode"
                     );
                 }
+                screen.take = take.map(|take| (take, pending.shown_ms));
                 screen.lip = lip.map(|lip| (lip, pending.shown_ms, pending.name));
                 if let Some(fact) = facts.0.get_mut("dialogue") {
                     fact["lip_keys"] =
                         serde_json::json!(screen.lip.as_ref().map(|(lip, ..)| lip.keys.len()));
+                    fact["performed"] = serde_json::json!(screen.take.is_some());
                 }
             }
             Some(_) => {}
@@ -1199,11 +1210,13 @@ fn show(
             } else {
                 None
             };
-            let lip = std::iter::once(task_name).chain(other).find_map(|entry| {
-                let bytes = resolver.find(&entry, ResType::LIP)?.location.read().ok()?;
+            let names: Vec<String> = std::iter::once(task_name).chain(other).collect();
+            let lip = names.iter().find_map(|entry| {
+                let bytes = resolver.find(entry, ResType::LIP)?.location.read().ok()?;
                 Lip::parse(&bytes).ok()
             });
-            (clip, lip)
+            let take = (names.iter()).find_map(|entry| face_rig::line_take(&resolver, entry));
+            (clip, lip, take)
         });
         screen.pending_voice = Some(PendingVoice {
             key,
@@ -1779,8 +1792,21 @@ fn lips(
         // The face gives the mouth back to the clips by itself once nothing
         // is said.
         Mouth::Face(head) => {
+            let Ok(mut head) = faces.get_mut(*head) else {
+                face.posed = false;
+                return;
+            };
+            // A line with a performance of its own needs no lip file.
+            if let Some((take, from)) = &screen.take {
+                face.posed = true;
+                head.follow(take, ((now - *from as f64) / 1000.0) as f32 + take.lead);
+                return;
+            }
+            if face.posed && head.performed().is_some() {
+                head.perform(None, 0.0);
+            }
             face.posed = shapes.is_some();
-            if let (Some((line, at, name)), Ok(mut head)) = (shapes, faces.get_mut(*head)) {
+            if let Some((line, at, name)) = shapes {
                 head.say(line, at, voice(name));
             }
             return;
@@ -2060,6 +2086,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
             100,
             "test".into(),
         )),
+        take: None,
         pending_voice: Some(PendingVoice {
             key: (1, 0, 100, false),
             speaker: SimId(42),
@@ -2068,7 +2095,8 @@ pub fn stop_line_probes() -> sim::probe::Checks {
             cue: "vo/test".into(),
             name: "test".into(),
             load_clip: true,
-            task: AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async { (None, None) }),
+            task: AsyncComputeTaskPool::get_or_init(TaskPool::new)
+                .spawn(async { (None, None, None) }),
         }),
         warned_voices: BTreeSet::new(),
         face: None,

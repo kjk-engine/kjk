@@ -22,6 +22,7 @@ character_gen = { path = "crates/character_gen" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
+face_act = { path = "crates/face_act" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
 sim_world = { path = "crates/sim_world" }
