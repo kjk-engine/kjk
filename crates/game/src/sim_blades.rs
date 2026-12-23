@@ -44,7 +44,7 @@ use sim::{Instances, SimId, Snapshot};
 
 use crate::cast;
 use crate::lifecycle_view::SceneCamera;
-use crate::scene::{DrawnBlades, game_to_bevy};
+use crate::scene::{DrawnBlades, RenderOrigin, to_bevy_world};
 
 /// A sim blade at the drawn moment, JA's as the view poses it, and the
 /// drawn blade they stand for.
@@ -596,6 +596,12 @@ impl SimBlades {
     }
 }
 
+type BladePresentation<'w> = (
+    Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
+    Option<Res<'w, crate::sim_host::SceneSwap>>,
+    Option<Res<'w, RenderOrigin>>,
+);
+
 /// The overlay's lines and the frame's gaps, after the blades are drawn.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -608,10 +614,7 @@ pub fn show(
     folder: Option<Res<RunFolder>>,
     mut opened: Local<bool>,
     mut was_empty: Local<bool>,
-    (presented, swap): (
-        Option<Res<crate::sim_host::PresentedSnapshot>>,
-        Option<Res<crate::sim_host::SceneSwap>>,
-    ),
+    (presented, swap, origin): BladePresentation<'_>,
 ) {
     let sim = &mut *sim;
     if !*opened {
@@ -623,7 +626,8 @@ pub fn show(
     let Some(eye) = cameras.iter().next().map(GlobalTransform::translation) else {
         return;
     };
-    let to_bevy = |units: [f32; 3]| game_to_bevy() * (Vec3::from_array(units) * UNIT);
+    let origin_ref = origin.as_deref();
+    let to_bevy = |units: [f32; 3]| to_bevy_world(Vec3::from_array(units) * UNIT, origin_ref);
     let mut quads = Quads::default();
     let mut now = Vec::new();
     for shown in std::mem::take(&mut sim.shown) {
@@ -635,7 +639,13 @@ pub fn show(
         let Some(ends) = drawn.0.get(shown.spec).copied().flatten() else {
             continue;
         };
-        quads.line(eye, game_to_bevy() * ends[1], sim_tip, 0.01, YELLOW);
+        quads.line(
+            eye,
+            to_bevy_world(ends[1], origin_ref),
+            sim_tip,
+            0.01,
+            YELLOW,
+        );
         sim.measure(&shown, ends);
         now.push(serde_json::json!({
             "id": shown.id.0,
@@ -646,7 +656,13 @@ pub fn show(
         }));
     }
     if let (Some(presented), Some(swap)) = (presented, swap) {
-        bodies(&mut quads, eye, presented.0.current(), &swap.level);
+        bodies(
+            &mut quads,
+            eye,
+            presented.0.current(),
+            &swap.level,
+            origin_ref,
+        );
     }
     let empty = quads.is_empty();
     let skip_mesh = session::load_pace_opt_enabled() && empty && (sim.mesh.is_none() || *was_empty);
@@ -703,7 +719,13 @@ pub fn show(
 }
 
 /// Every living body of `snapshot` as the sim meets it, its box's edges.
-fn bodies(quads: &mut Quads, eye: Vec3, snapshot: &Snapshot, level: &sim::Level) {
+fn bodies(
+    quads: &mut Quads,
+    eye: Vec3,
+    snapshot: &Snapshot,
+    level: &sim::Level,
+    origin: Option<&RenderOrigin>,
+) {
     let instances = Instances::in_snapshot(level, snapshot);
     for entity in &snapshot.entities {
         let (Some(player), Some(fighter)) = (entity.player, entity.fighter) else {
@@ -713,15 +735,33 @@ fn bodies(quads: &mut Quads, eye: Vec3, snapshot: &Snapshot, level: &sim::Level)
             continue;
         }
         let bulk = sim::bulk_of(instances.of_entity(entity));
-        edges(quads, eye, &sim::body(entity.id, &player, bulk), MAGENTA);
+        edges(
+            quads,
+            eye,
+            &sim::body(entity.id, &player, bulk),
+            MAGENTA,
+            origin,
+        );
         if bulk.is_some() {
-            edges(quads, eye, &sim::body(entity.id, &player, None), GREY);
+            edges(
+                quads,
+                eye,
+                &sim::body(entity.id, &player, None),
+                GREY,
+                origin,
+            );
         }
     }
 }
 
 /// `body`'s box's twelve edges: its corners one axis apart.
-fn edges(quads: &mut Quads, eye: Vec3, body: &collision::Body, colour: [f32; 4]) {
+fn edges(
+    quads: &mut Quads,
+    eye: Vec3,
+    body: &collision::Body,
+    colour: [f32; 4],
+    origin: Option<&RenderOrigin>,
+) {
     let corner = |i: usize| {
         let pick = |axis: usize| {
             if i >> axis & 1 == 0 {
@@ -730,7 +770,7 @@ fn edges(quads: &mut Quads, eye: Vec3, body: &collision::Body, colour: [f32; 4])
                 body.max[axis]
             }
         };
-        game_to_bevy() * Vec3::new(pick(0), pick(1), pick(2))
+        to_bevy_world(Vec3::new(pick(0), pick(1), pick(2)), origin)
     };
     for i in 0..8 {
         for axis in 0..3 {

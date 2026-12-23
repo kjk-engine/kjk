@@ -21,6 +21,8 @@ use fmt_odyssey::bwm::Walkmesh;
 use fmt_odyssey::mdl::{Model, Timing};
 use sim::module::{Bulk, ModuleData, Placement, Ways};
 
+use crate::sim_bounds::SimBoundsCtx;
+
 /// How far off its closed doorway an open walkmesh's middle must stand to
 /// open to a side (metres): a swung leaf's is half its width out.
 const SIDE_M: f32 = 0.25;
@@ -30,7 +32,12 @@ const SUPERMODELS: usize = 4;
 
 /// Sets the ways of `data`'s doors, placed as `area` places them (the
 /// placements in its instances' order).
-pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
+pub(crate) fn fill(
+    source: &dyn Source,
+    data: &mut ModuleData,
+    area: &AreaIr,
+    bounds: Option<SimBoundsCtx<'_>>,
+) {
     let mut known: BTreeMap<&str, Ways> = BTreeMap::new();
     let mut points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
     let mut door_points: BTreeMap<&str, Vec<[f32; 3]>> = BTreeMap::new();
@@ -43,14 +50,19 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
         };
         match instance.kind {
             Kind::Door => {
-                facts.ways = *known.entry(model).or_insert_with(|| ways(source, model));
+                facts.ways = *known
+                    .entry(model)
+                    .or_insert_with(|| ways(source, model, bounds));
                 facts.use_points = door_points
                     .entry(model)
                     .or_insert_with(|| door_use_points(source, model))
                     .clone();
-                facts.open_ms = *open_ms
-                    .entry(model)
-                    .or_insert_with(|| door_open_ms(&model_clips(source, model)));
+                facts.open_ms = *open_ms.entry(model).or_insert_with(|| match bounds {
+                    Some(ctx) => {
+                        ctx.door_open_ms(model, || door_open_ms(&model_clips(source, model)))
+                    }
+                    None => door_open_ms(&model_clips(source, model)),
+                });
             }
             Kind::Placeable => {
                 facts.use_points = points
@@ -59,15 +71,37 @@ pub(crate) fn fill(source: &dyn Source, data: &mut ModuleData, area: &AreaIr) {
                     .clone();
                 facts.drawn = drawn
                     .entry(model)
-                    .or_insert_with(|| drawn_boxes(source, model))
+                    .or_insert_with(|| drawn_boxes_cached(source, model, bounds))
                     .clone();
                 facts.transitions = clips
                     .entry(model)
-                    .or_insert_with(|| transitions(source, model))
+                    .or_insert_with(|| transitions_cached(source, model, bounds))
                     .clone();
             }
             _ => {}
         }
+    }
+}
+
+pub(crate) fn drawn_boxes_cached(
+    source: &dyn Source,
+    model: &str,
+    bounds: Option<SimBoundsCtx<'_>>,
+) -> Arc<[Bulk]> {
+    match bounds {
+        Some(ctx) => ctx.drawn_boxes(model, || drawn_boxes(source, model)),
+        None => drawn_boxes(source, model),
+    }
+}
+
+pub(crate) fn transitions_cached(
+    source: &dyn Source,
+    model: &str,
+    bounds: Option<SimBoundsCtx<'_>>,
+) -> Vec<(u16, u32)> {
+    match bounds {
+        Some(ctx) => ctx.transitions(model, || transitions(source, model)),
+        None => transitions(source, model),
     }
 }
 
@@ -203,7 +237,7 @@ fn walkmesh_use_points(source: &dyn Source, name: &str, kind: ResType) -> Vec<[f
     }
 }
 
-fn ways(source: &dyn Source, model: &str) -> Ways {
+fn ways(source: &dyn Source, model: &str, bounds: Option<SimBoundsCtx<'_>>) -> Ways {
     let walkmesh = |state: u8| {
         let bytes = source.read(&format!("{model}{state}"), ResType::DWK)?;
         Walkmesh::parse(&bytes).ok()
@@ -219,9 +253,15 @@ fn ways(source: &dyn Source, model: &str) -> Ways {
     let (first, second) = (middle(&first) - doorway, middle(&second) - doorway);
     let sides = first.abs() >= SIDE_M && second.abs() >= SIDE_M && (first > 0.0) != (second > 0.0);
     let opens_twice = || {
-        model_clips(source, model)
-            .iter()
-            .any(|clip| clip.name == "opening2")
+        let compute = || {
+            model_clips(source, model)
+                .iter()
+                .any(|clip| clip.name == "opening2")
+        };
+        match bounds {
+            Some(ctx) => ctx.door_opens_twice(model, compute),
+            None => compute(),
+        }
     };
     match sides && opens_twice() {
         false => Ways::One,

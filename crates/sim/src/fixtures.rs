@@ -302,6 +302,9 @@ fn fill(save: &mut Save, ground: &Level) {
         emitter_mod_index: 0,
         emitter_priority: 0,
         sequence: 1,
+        tick: 12,
+        cell: crate::CellId(2),
+        actors: [Some(crate::SimId(1)), None],
         topic: "fixture.ping".into(),
         payload: vec![1, 2],
     });
@@ -321,9 +324,17 @@ fn fill(save: &mut Save, ground: &Level) {
     script
         .places
         .insert("K_FIXTURE_PLACE".into(), ([1.0, 2.0, 0.0], 90.0));
+    script
+        .place_cells
+        .insert("K_FIXTURE_PLACE".into(), crate::CellId(1));
+    script.location_cells.push(crate::CellId(1));
     script.unescapable.insert(GROUND.into());
-    script.locals.insert((1, 0, 3), 1);
-    script.locals.insert((1, 1, 4), 12);
+    script
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(1), 0, 3), 1);
+    script
+        .locals
+        .insert((crate::LocalOwnerKey::Entity(1), 1, 4), 12);
     script.spawned.insert(LEFT.into());
     script.journal.push(("k_fixture_quest".into(), 20));
     script.xp.insert(crate::inventory::PARTY, 1_500);
@@ -676,6 +687,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seen_templates: _,
         seed_seen_datapads: _,
         load_from_save: _,
+        place_cells: _,
+        location_cells: _,
+        current_cell: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,

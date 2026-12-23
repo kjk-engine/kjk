@@ -1380,6 +1380,29 @@ pub struct ModManifest {
     pub presentation: Option<PresentationSection>,
     /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
     pub settings: Vec<ModSettingSpec>,
+    /// Optional `[streaming]` section declaring multi-cell compatibility (`PR 4.0b` / `H8`).
+    pub streaming: StreamingSection,
+}
+
+/// Optional `[streaming]` section in `mod.toml` (`PR 4.0b` / `H8`).
+///
+/// Defaults to `multi_cell = false` so untagged third-party mods safely keep a
+/// campaign in `UniverseMode::SingleCell` unless they opt in explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StreamingSection {
+    pub multi_cell: bool,
+}
+
+/// Built-in engine combat modes that are natively multi-cell compatible (`H8`).
+pub const BUILTIN_MULTI_CELL_MODES: &[&str] = &["combat_action", "combat_rtwp"];
+
+/// Returns `true` when `mod_id` is explicitly cleared for `UniverseMode::MultiCell`
+/// (either a built-in multi-cell engine mode or a mod declaring `[streaming] multi_cell = true`).
+pub fn is_multi_cell_allowed(mod_id: &str, streaming: Option<&StreamingSection>) -> bool {
+    BUILTIN_MULTI_CELL_MODES
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(mod_id))
+        || streaming.is_some_and(|s| s.multi_cell)
 }
 
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
@@ -1494,6 +1517,7 @@ impl ModManifest {
                     | "client"
                     | "presentation"
                     | "settings"
+                    | "streaming"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1947,6 +1971,31 @@ impl ModManifest {
             Some(item) => settings_section(item)?,
         };
 
+        let streaming = match doc.get("streaming") {
+            None => StreamingSection::default(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "`[streaming]` must be a table".to_string())?;
+                let mut section = StreamingSection::default();
+                for (k, v) in tbl.iter() {
+                    match k {
+                        "multi_cell" => {
+                            section.multi_cell = v.as_bool().ok_or_else(|| {
+                                "`[streaming].multi_cell` must be a bool".to_string()
+                            })?;
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown key {other:?} in `[streaming]` section of mod.toml"
+                            ));
+                        }
+                    }
+                }
+                section
+            }
+        };
+
         Ok(ModManifest {
             id,
             name,
@@ -1980,6 +2029,7 @@ impl ModManifest {
             client_hud_slots,
             presentation,
             settings,
+            streaming,
         })
     }
 

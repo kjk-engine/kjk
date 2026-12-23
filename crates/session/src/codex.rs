@@ -388,7 +388,7 @@ pub fn placed(
 ) -> Result<Vec<Placed>, String> {
     use sim::combat::sheet::factions;
     use sim::module::ObjectKind;
-    let ir = asset_odyssey::module::ModuleIr::build(module, source)
+    let ir = asset_odyssey::module::ModuleIr::build_for_sim(module, source)
         .map_err(|refusal| format!("{module}: {refusal:?}"))?;
     let area = ir
         .areas
@@ -398,7 +398,7 @@ pub fn placed(
         .ok_or_else(|| format!("{module}: no area"))?;
     let talk = source.talk();
     let (mut data, _) = crate::objects::module_data(game, &ir, area, &[], talk.as_deref())?;
-    crate::doors::fill(source, &mut data, &ir.areas[area]);
+    crate::doors::fill(source, &mut data, &ir.areas[area], None);
     let mut tables = Tables::new(source);
     let mut creatures = templates.0.clone();
     for name in source.own_names(ResType::UTC) {

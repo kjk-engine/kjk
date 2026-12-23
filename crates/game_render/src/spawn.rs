@@ -37,7 +37,7 @@ use kjk_game::scene::{
     ActiveScenes, AreaFogColor, BLOCKS_ON_GPU, BladeLights, BladesDrawn, BodyLights, CarriedLights,
     CellAdded, CellAreaData, CellMember, CellRemoved, CellRenderState, CellRootXform,
     CellSceneRoot, ControlledAt, ControlledRoom, Culling, DormantCell, DrawnBlades, EncodedView,
-    FlatFrames, FlyCamera, LightsPicked, LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene,
+    FlyCamera, LightsPicked, LiveBlade, LiveBlades, PrimaryCellChanged, PrimaryScene,
     PrimarySceneRev, RenderCell, RenderOrigin, RetiredBlades, RoomOf, RoomsCulled, SceneEntity,
     SceneLights, SceneModel, SceneRoot, SceneSpawn, SharedImages, TEXTURE_SIDE, TeardownPolicy,
     VariantImages, add_cut_culling, animate, animation_seconds, animator, blade_mesh,
@@ -3370,6 +3370,7 @@ pub(crate) fn init_streaming_resources(app: &mut App) {
         .init_resource::<kjk_game::scene::PrimarySceneRev>()
         .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
+        .init_resource::<kjk_game::scene::ActiveFrameResolver>()
         .init_resource::<kjk_game::scene::TeardownPolicy>()
         .init_resource::<ActiveFittedGrid>();
 }
@@ -3383,6 +3384,7 @@ pub(crate) struct StreamingSpawnState<'w> {
     upload_queue: Option<ResMut<'w, crate::cell_streamer::CellUploadQueue>>,
     keep_pixels: Option<Res<'w, kjk_game::scene::KeepSceneTexturePixels>>,
     render_origin: Option<Res<'w, RenderOrigin>>,
+    frames: Option<Res<'w, kjk_game::scene::ActiveFrameResolver>>,
 }
 
 /// Phase 1 of multi-cell mounting (`B4`): spawns ECS geometry, GPU images,
@@ -3524,7 +3526,9 @@ pub(crate) fn spawn_cells(
         spawner.dormant = hidden;
         spawner.ray_slot = Some(slot);
 
-        let cell_root_xf = cell_root_xform(cell_frame, origin_mm, &origin, &FlatFrames)
+        let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+        let frames_ref = streaming.frames.as_deref().unwrap_or(&default_frames);
+        let cell_root_xf = cell_root_xform(cell_frame, origin_mm, &origin, frames_ref)
             .unwrap_or(CellRootXform::IDENTITY);
         // Lights stored in unshifted module-local Bevy space (`H2`) so hidden
         // cells never go stale across `RenderOrigin` rebases; `activate_area`
@@ -4083,7 +4087,10 @@ pub(crate) struct RebaseResources<'w> {
 /// buffers, and world-space shader parameter uniforms (`B6`, `B7`, `H2`, `H3`, `M3`, `M7`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn apply_render_origin_rebase(
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (
+        Option<Res<RenderOrigin>>,
+        Option<Res<kjk_game::scene::ActiveFrameResolver>>,
+    ),
     scenes: Option<Res<ActiveScenes>>,
     mut cell_roots: Query<(&CellSceneRoot, &mut Transform), Without<FlyCamera>>,
     mut cameras: Query<&mut Transform, With<FlyCamera>>,
@@ -4116,11 +4123,12 @@ pub(crate) fn apply_render_origin_rebase(
     let wrapped_phase = origin.wrapped_phase_bevy();
 
     // 1. Recompute every mounted cell root rigid transform via `cell_root_xform` (`Seam 1`).
+    let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     if let Some(scenes) = scenes.as_deref() {
         for (cell_root, mut transform) in &mut cell_roots {
             if let Some(entry) = scenes.entry(cell_root.0)
-                && let Some(xf) =
-                    cell_root_xform(entry.frame, entry.origin_mm, &origin, &FlatFrames)
+                && let Some(xf) = cell_root_xform(entry.frame, entry.origin_mm, &origin, frames_ref)
             {
                 *transform = xf.to_transform();
             }
@@ -4268,6 +4276,7 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     culling: Option<ResMut<'w, Culling>>,
     queries: Option<ResMut<'w, kjk_game::room_queries::RoomQueries>>,
     origin: Option<Res<'w, RenderOrigin>>,
+    frames: Option<Res<'w, kjk_game::scene::ActiveFrameResolver>>,
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
     fitted_grid: Option<ResMut<'w, ActiveFittedGrid>>,
     area_lights: Option<ResMut<'w, kjk_game::lights::AreaLights>>,
@@ -4407,7 +4416,9 @@ pub(crate) fn activate_area(
         // `H2`, `Seam 1`), applied ONCE to every module-space area resource.
         let default_origin = RenderOrigin::default();
         let origin_ref = state.origin.as_deref().unwrap_or(&default_origin);
-        let root_xf = cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames)
+        let default_frames = kjk_game::scene::ActiveFrameResolver::default();
+        let frames_ref = state.frames.as_deref().unwrap_or(&default_frames);
+        let root_xf = cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref)
             .unwrap_or(CellRootXform::IDENTITY);
         debug_assert_eq!(
             root_xf.frame_rotation,

@@ -70,7 +70,7 @@ use crate::script::actions::{Goal, Intent};
 use crate::script::dialogue::{Answer, Pick};
 use crate::script::{
     self, AREA, Change, Character, Hook, MODULE, Out, Pending, Perceived, Report, State, Thing,
-    View, Watch, Watched, perception,
+    View, Watched, perception,
 };
 use crate::snapshot::Going;
 use crate::snapshot::{SimId, lock};
@@ -292,6 +292,26 @@ impl Scripts {
     pub(super) fn invalidate_goods(&mut self) {
         self.gathered = None;
     }
+
+    /// Has the next step gather the goods again, even one in which nothing
+    /// else is due.
+    pub(crate) fn gather_goods_again(&mut self) {
+        self.members.clear();
+        self.gathered = None;
+    }
+
+    /// The items the party holds: its goods and what its members here wear.
+    pub(crate) fn party_items(&self) -> BTreeSet<u32> {
+        party_items(&self.state, &self.members).collect()
+    }
+}
+
+/// The items in the party's goods and those `members` wear.
+fn party_items<'a>(state: &'a State, members: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+    [crate::inventory::PARTY]
+        .into_iter()
+        .chain(members.iter().copied())
+        .flat_map(|holder| state.items.held_ids(holder))
 }
 
 /// All that the players' goods (`State::goods`) and the characters' usable
@@ -460,22 +480,32 @@ fn kill_xp(
     let worth = || {
         let thing = view.thing(dead)?;
         let character = thing.character?;
-        let main = view
-            .thing(view.first_main_character(&state.party))?
-            .character?;
+        let main = (view.thing(view.first_main_character(&state.party)))
+            .and_then(|main| main.character)
+            .map(|main| (main.faction, main.level));
+        let (faction, level) = match main {
+            Some(main) => main,
+            // The main character is in another cell of the universe. The XP
+            // says which level it reaches (`Classes::potential_level`).
+            None if view.party_view.is_some() => {
+                let level = u8::try_from(state.pc_level()).unwrap_or(0).max(1);
+                (crate::combat::sheet::factions::PLAYER, level)
+            }
+            None => return None,
+        };
         if character.party
             || !view
                 .module
                 .repute
                 .with(&state.reputation)
-                .hostile(character.faction, main.faction)
+                .hostile(character.faction, faction)
         {
             return None;
         }
         let facts = view.facts(dead)?;
         let experience = library.experience();
         let xp = state.xp(crate::inventory::PARTY);
-        let potential = library.classes().potential_level(main.level, xp);
+        let potential = library.classes().potential_level(level, xp);
         if crate::combat::passive::Game::named(&view.module.game)
             != crate::combat::passive::Game::Tsl
         {
@@ -491,7 +521,7 @@ fn kill_xp(
             } else {
                 script::global(&state.numbers, script::xp::PC_LEVEL)
                     .and_then(|level| u8::try_from(*level).ok())
-                    .unwrap_or(main.level)
+                    .unwrap_or(level)
             };
             (facts.multiplier_set, pc_level)
         });
@@ -584,7 +614,17 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, (shaped, stand_ins), mut mod_components, modes): (
+    (
+        area,
+        mut cheats,
+        rulebook,
+        hooks,
+        (shaped, stand_ins),
+        mut mod_components,
+        modes,
+        party_view,
+        mut campaign_overlay,
+    ): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
@@ -592,6 +632,8 @@ pub(super) fn scripts(
         (Res<ShapedCasts>, Res<StandIns>),
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<ResMut<sim_world::CampaignOverlay>>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -1245,6 +1287,11 @@ pub(super) fn scripts(
     };
     // The last step's, which this step's scripts replace.
     let intents = std::mem::take(&mut scripts.state.intents);
+    let active_party_view = party_view.as_deref().filter(|pv| !pv.entities.is_empty());
+    let cell_id = active_party_view
+        .map(|pv| pv.local_cell)
+        .or_else(|| area.place.as_ref().map(|p| p.cell))
+        .unwrap_or(crate::CellId::ROOT);
     let view = View {
         things: &list,
         party: &party,
@@ -1275,6 +1322,8 @@ pub(super) fn scripts(
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
+        cell_id,
+        party_view: active_party_view,
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {
@@ -1910,11 +1959,7 @@ pub(super) fn scripts(
     // global so), then its unacquire hook for each lost (`GetModuleItemLost`;
     // TSL's Ebon Hawk tells the mine is gone so). What its members wear is
     // the party's too: a weapon put back is neither.
-    let mut held: Vec<u32> = [crate::inventory::PARTY]
-        .iter()
-        .chain(&members)
-        .flat_map(|holder| state.items.held_ids(*holder))
-        .collect();
+    let mut held: Vec<u32> = party_items(state, &members).collect();
     held.sort_unstable();
     held.dedup();
     // On nearly every step the party holds what it held on the last one.
@@ -2002,6 +2047,23 @@ pub(super) fn scripts(
         scripts.fade = out.fade;
         scripts.world_fade_in = out.world_fade_in;
         scripts.video_effect = out.video_effect;
+        if let Some(overlay) = campaign_overlay.as_deref_mut() {
+            for intent in out.campaign_intents.drain(..) {
+                overlay.push(intent);
+            }
+            // L6 (Opus review): only emit `RequestStartNewModule` onto the multi-cell
+            // overlay when actually running inside a multi-cell Universe so single-cell
+            // play never accumulates stale transition intents.
+            let in_multi_cell = party_view
+                .as_deref()
+                .is_some_and(|pv| pv.entities.values().any(|e| e.cell != pv.local_cell));
+            if in_multi_cell && let Some(nm) = &out.new_module {
+                overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
+                    module: nm.module.clone(),
+                    entry: Some(nm.tag.clone()),
+                });
+            }
+        }
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
         if let Some(course) = out.minigame {
@@ -2696,9 +2758,7 @@ impl SimWorld {
         {
             let mut scripts = self.world.resource_mut::<Scripts>();
             scripts.state = state;
-            // The goods are gathered from it again on the next step.
-            scripts.members.clear();
-            scripts.gathered = None;
+            scripts.gather_goods_again();
             scripts.told_ai_styles = None;
         }
         // Pre-bump saves only kept script-changed object factions in script state.
@@ -2763,61 +2823,21 @@ impl SimWorld {
             report: carried.report,
             ..Scripts::default()
         };
-        let state = &mut carried.state;
-        let left =
-            state.pending.len() + state.delayed.len() + state.actions.len() + state.strikes.len();
+        // Partition state into campaign-global and cell-local halves (`PR 4.0a`)
+        // so module entry resets only cell-local queues/runtime state while
+        // preserving universe-global campaign progress.
+        let (mut campaign, mut cell) = std::mem::take(&mut carried.state).split_campaign_cell();
+        let left = cell.reset_for_module_entry();
         if left > 0 {
             carried
                 .report
                 .trace
                 .push(format!("left behind: {left} scripts and queues waiting"));
         }
-        // The module left took what waited for its own (`State::left`);
-        // what is still here is the party's, which arrives afresh. A queue
-        // dropped frees its owner: KOTOR's cutscene locks one
-        // (`SetCommandable(FALSE)`) behind a queue that ends by freeing it
-        // (Carth's walk to the Council on Dantooine, dropped by the dream:
-        // locked for good, he never rejoined).
-        state.pending.clear();
-        state.delayed.clear();
-        for id in state.actions.keys() {
-            state.uncommandable.remove(id);
-        }
-        state.actions.clear();
-        state.occupants.clear();
-        state.perceived.clear();
-        state.rounds.clear();
-        // Heartbeats a script ran keep their period in their own module.
-        state.beats.clear();
-        // What the left module's queues asked of the minds, and the world
-        // as its step last saw it: the new one's is seen afresh.
-        state.goals.clear();
-        state.intents.clear();
-        state.watch = Watch::default();
-        // Blows on their way and a screen still open are the left module's.
-        state.strikes.clear();
-        // The bodies kept after death are the left module's (their ids are
-        // its own: kept on, they named creatures of the next one).
-        state.kept.clear();
-        state.party.selection = None;
-        // The player restrict mode is the module's: TSL's asteroid walk
-        // sets it on entering (a_104per_enter, every time) and in the
-        // airlock before it (a_airlockout), and no script of the games
-        // ever turns it off. Carried on, it held for the rest of the game,
-        // and every hostile's AI that asks it (k_ai_master's perception
-        // and heartbeat) stood idle beside the player: Czerka's mercenaries
-        // in the Ithorian compound, and the companions' talk
-        // (k_hen_*dlg) refused.
-        state.party.restrict = false;
-        // The left module's conversations end without their scripts
-        // (those belong to the module left behind).
-        state.talk.conversations.clear();
-        state.talk.asked.clear();
-        state.talk.barks.clear();
-        state.talk.picked = None;
-        // Trades end with the module left (its stores stay in it), and
-        // matches (an exit's: a script's ended as it asked).
-        state.trades.clear();
+        campaign.party.selection = None;
+        campaign.party.restrict = false;
+        carried.state = State::join_campaign_cell(campaign, cell);
+        let state = &mut carried.state;
         state.leave_matches();
         // A module come back to: what it left waiting goes on.
         if let Some(module) = self.level().module() {

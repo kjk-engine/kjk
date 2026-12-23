@@ -570,12 +570,25 @@ pub struct SceneSwap {
     /// Monotonic session counter: increments ONLY on a true session reset
     /// (new game, save reload, menu return), NOT on ordinary module transitions.
     pub session_generation: u32,
+    /// Seamless primary-cell promotion counter (`PR 4.3a` / `M4-9` / `M4-10`):
+    /// increments when primary cell changes across an open portal seam WITHOUT
+    /// incrementing `generation`, preserving camera rig, lock-on, FX, severing,
+    /// and Classic RTwP HUD state.
+    pub cell_rev: u64,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
     pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+}
+
+impl SceneSwap {
+    /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
+    pub fn promote_primary_cell(&mut self, level: Level) {
+        self.level = level;
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+    }
 }
 
 /// The loading screen's state, for the view that draws it
@@ -1710,11 +1723,15 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: world.level().clone(),
             scene: false,
             resolver,
         });
+        app.init_resource::<crate::presented_universe::PresentedUniverse>();
+        app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
@@ -3987,6 +4004,7 @@ fn advance(
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: authority.world.level().clone(),
                     scene,

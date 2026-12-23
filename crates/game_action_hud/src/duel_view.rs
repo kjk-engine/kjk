@@ -27,9 +27,9 @@ use game_render::shell::{
 };
 use kjk_game::hud_api::{
     ActionDuelBar, ActiveModeCapabilities, Body, BodyHeads, BodyHeights, BodyRoots, DuelOptions,
-    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SWAY, SceneCamera, SceneSwap,
-    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, game_to_bevy, gauges, hostility,
-    hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, RenderOrigin, SWAY, SceneCamera,
+    SceneSwap, Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, gauges, hostility,
+    hud_installed, me as own_me, sheet as cast_sheet, to_bevy_world, weapon as cast_weapon,
 };
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
@@ -382,13 +382,19 @@ fn drawn(
     entity: &sim::EntityState,
     roots: &BodyRoots,
     places: &Query<&GlobalTransform>,
+    origin: Option<&RenderOrigin>,
 ) -> (Vec3, f32) {
     roots
         .0
         .get(&entity.id)
         .and_then(|root| places.get(*root).ok())
         .map_or_else(
-            || (game_to_bevy() * Vec3::from_array(entity.position), 1.0),
+            || {
+                (
+                    to_bevy_world(Vec3::from_array(entity.position), origin),
+                    1.0,
+                )
+            },
             |root| (root.translation(), root.to_scale_rotation_translation().0.y),
         )
 }
@@ -412,7 +418,10 @@ fn overhead(
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     targeted: Option<Res<Targeted>>,
     (roots, heights, heads): (Res<BodyRoots>, Res<BodyHeights>, Res<BodyHeads>),
-    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    (session_gen, origin): (
+        Option<Res<kjk_game::hud_api::SessionGen>>,
+        Option<Res<RenderOrigin>>,
+    ),
     (mut followed, mut seen_session): (Local<BTreeMap<SimId, f32>>, Local<u64>),
     places: Query<&GlobalTransform>,
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
@@ -458,7 +467,7 @@ fn overhead(
                 return None;
             }
             let sheet = cast_sheet(entity, &objects);
-            let (feet, scale) = drawn(entity, &roots, &places);
+            let (feet, scale) = drawn(entity, &roots, &places, origin.as_deref());
             let height = heights.0.get(&entity.id).copied().unwrap_or(HEAD_M);
             let alpha = 1.0 - ((eye.distance(feet) - NEAR_M) / (FAR_M - NEAR_M)).clamp(0.0, 1.0);
             if alpha <= 0.0 {

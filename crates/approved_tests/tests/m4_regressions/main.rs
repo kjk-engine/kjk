@@ -1,0 +1,126 @@
+//! Checks for the faults that the review of Milestone 4 found: campaign
+//! changes lost or doubled between cells, what a character loses on its way
+//! through a portal, scripts that no longer reach their area, and loads that
+//! were cancelled halfway.
+
+mod campaign;
+mod crossing;
+mod loading;
+mod scripts;
+
+use std::sync::Arc;
+
+use sim::script::Library;
+use sim::{
+    CellFrame, CellId, Level, Seat, SimId, Snapshot, StepReason, TickInput, Universe, UniverseStep,
+    WorldConfig,
+};
+
+const A: CellId = CellId(0);
+const B: CellId = CellId(1);
+const C: CellId = CellId(2);
+
+/// How far each cell lies from the one before it, in sim units.
+const APART: [i32; 3] = [200, 0, 64];
+
+fn frame(id: CellId, place: usize) -> CellFrame {
+    CellFrame::at_units(id, APART.map(|units| units * place as i32))
+}
+
+/// A universe with one active cell for each of `cells`, side by side. The seats
+/// are in the first.
+fn universe(cells: &[(CellId, Level)], seats: u8) -> Universe {
+    approved_tests::init_stage_plugins();
+    let config = WorldConfig {
+        seats,
+        ..WorldConfig::one_seat()
+    };
+    let (first, level) = cells[0].clone();
+    let mut universe =
+        Universe::new_multi_cell(3, first, frame(first, 0), config, level).expect("first cell");
+    for (place, (id, level)) in cells.iter().enumerate().skip(1) {
+        universe
+            .activate_cell(*id, frame(*id, place), level.clone(), config)
+            .unwrap_or_else(|error| panic!("cell {id:?}: {error}"));
+    }
+    universe
+}
+
+fn arenas(ids: &[CellId]) -> Vec<(CellId, Level)> {
+    ids.iter().map(|id| (*id, Level::arena())).collect()
+}
+
+fn step(universe: &mut Universe, tick: u64) -> UniverseStep {
+    universe.step(tick, &TickInput::default(), 8, StepReason::Authority)
+}
+
+fn snapshot(universe: &mut Universe, cell: CellId) -> Snapshot {
+    universe.cell_mut(cell).expect("active cell").snapshot()
+}
+
+/// Changes the snapshot of `cell` and puts it back.
+fn edit(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
+    let sim = universe.cell_mut(cell).expect("active cell").sim_mut();
+    let mut snapshot = sim.snapshot();
+    change(&mut snapshot);
+    let level = sim.level().clone();
+    sim.restore_from(&snapshot, &level).expect("it restores");
+}
+
+fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
+    let cell = universe.seat_cell(seat).expect("the seat is in a cell");
+    let snapshot = snapshot(universe, cell);
+    let body = (snapshot.entities.iter()).find(|entity| entity.kind == sim::Kind::Avatar(seat));
+    body.expect("the seat has a body").id
+}
+
+/// Puts a commoner of faction 1 into `cell`, close to its origin.
+fn commoner(universe: &mut Universe, cell: CellId, id: SimId) {
+    assert!(universe.spawn_npc_in_cell(cell, id, "COMMONER", "n_common", [8.0, 8.0, 40.0], 500, 1));
+}
+
+/// A script library with nothing in it, with which a cell runs its scripts' step.
+fn library() -> Library {
+    Library::new(Default::default(), Default::default(), Default::default())
+}
+
+/// `level` with its module changed by `change`.
+fn with_module(level: &Level, change: impl FnOnce(&mut sim::module::ModuleData)) -> Level {
+    let mut data = sim::module::ModuleData::clone(level.module().expect("a module"));
+    change(&mut data);
+    level.clone().with_module(data)
+}
+
+/// A mod that declares `components`, each with how long its rows last.
+struct Declares(Vec<(&'static str, sim::hooks::ComponentLifetime)>);
+
+const MOD: &str = "test.cells";
+
+impl Declares {
+    fn level(self) -> Level {
+        Level::arena().with_mods(Some(Arc::new(self)))
+    }
+}
+
+impl sim::hooks::ModHooks for Declares {
+    fn digest(&self) -> [u8; 32] {
+        [0x4D; 32]
+    }
+
+    fn hooks(&self) -> sim::hooks::Hooks {
+        let mut hooks = sim::hooks::Hooks::default();
+        hooks.mod_ids.insert(0, MOD.into());
+        for (index, (name, lifetime)) in (0..).zip(&self.0) {
+            hooks.components.push(sim::hooks::ComponentDescriptor {
+                mod_id: MOD.into(),
+                component_id: (*name).into(),
+                size: sim::hooks::ComponentSize::Fixed(4),
+                sync: sim::hooks::ComponentSync::AllPeers,
+                mod_index: 0,
+                local_index: index,
+            });
+            hooks.component_lifetimes.insert((0, index), *lifetime);
+        }
+        hooks
+    }
+}

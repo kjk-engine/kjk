@@ -151,6 +151,26 @@ impl Instances {
         number
     }
 
+    /// Registers a rehomed [`Object`] from another active cell into this cell's
+    /// instance table (`PR 4.1b` / `B2` / `S2`), returning its new destination index.
+    pub fn insert_rehomed(
+        &mut self,
+        kind: ObjectKind,
+        template: String,
+        yaw: f32,
+        facts: Option<Arc<ObjectData>>,
+    ) -> u32 {
+        let number = (self.placed.len() + self.made.len()) as u32;
+        Arc::make_mut(&mut self.made).push(Spawned {
+            kind,
+            template,
+            yaw,
+            holds: Vec::new(),
+        });
+        Arc::make_mut(&mut self.made_facts).push(facts);
+        number
+    }
+
     /// Updates the bearing (`yaw`, degrees) of a made instance `number`
     /// when a script turns it (`SetFacing`, `SetFacingPoint`).
     pub fn set_yaw(&mut self, number: u32, yaw: f32) {

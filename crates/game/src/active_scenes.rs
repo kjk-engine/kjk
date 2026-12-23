@@ -1136,6 +1136,82 @@ impl FrameResolver for FlatFrames {
     }
 }
 
+/// Live Bevy resource resolving relative rigid transforms between active cell
+/// frames (`Seam 1` / `Seam 2`).
+///
+/// Defaults to [`FlatFrames`] semantics when no multi-cell frame graph is
+/// registered; populated by Milestone 4's `Universe` coordinator when multiple
+/// cells share a coordinate hierarchy.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ActiveFrameResolver {
+    /// Optional per-cell `(parent, translation_game_m, frame_rotation)` entries.
+    /// Empty in classic single-cell mode (zero lookup cost).
+    pub frames: std::collections::BTreeMap<sim::CellId, (Option<sim::CellId>, [f64; 3], Quat)>,
+}
+
+impl ActiveFrameResolver {
+    fn chain_to_root(&self, mut id: sim::CellId) -> Option<(sim::CellId, [f64; 3], Quat)> {
+        let mut trans = [0.0f64; 3];
+        let mut rot = Quat::IDENTITY;
+        for _ in 0..32 {
+            let &(parent, offset, q) = self.frames.get(&id)?;
+            let rotated = rot * Vec3::new(trans[0] as f32, trans[1] as f32, trans[2] as f32);
+            if rot == Quat::IDENTITY {
+                trans[0] += offset[0];
+                trans[1] += offset[1];
+                trans[2] += offset[2];
+            } else {
+                trans[0] = offset[0] + f64::from(rotated.x);
+                trans[1] = offset[1] + f64::from(rotated.y);
+                trans[2] = offset[2] + f64::from(rotated.z);
+            }
+            rot = (q * rot).normalize();
+            match parent {
+                Some(p) => id = p,
+                None => return Some((id, trans, rot)),
+            }
+        }
+        None
+    }
+}
+
+impl FrameResolver for ActiveFrameResolver {
+    #[inline]
+    fn frame_xform(
+        &self,
+        cell_frame: Option<sim::CellId>,
+        root_frame: Option<sim::CellId>,
+    ) -> Option<(Vec3, Quat)> {
+        if self.frames.is_empty() {
+            return FlatFrames.frame_xform(cell_frame, root_frame);
+        }
+        match (cell_frame, root_frame) {
+            (a, b) if a == b => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (None, _) | (_, None) => Some((Vec3::ZERO, Quat::IDENTITY)),
+            (Some(src), Some(dst)) => {
+                let (root_a, pos_a, rot_a) = self.chain_to_root(src)?;
+                let (root_b, pos_b, rot_b) = self.chain_to_root(dst)?;
+                if root_a != root_b {
+                    return None;
+                }
+                let inv_b = rot_b.inverse();
+                let diff_game = [
+                    pos_a[0] - pos_b[0],
+                    pos_a[1] - pos_b[1],
+                    pos_a[2] - pos_b[2],
+                ];
+                let diff_bevy = game_to_bevy()
+                    * Vec3::new(
+                        diff_game[0] as f32,
+                        diff_game[1] as f32,
+                        diff_game[2] as f32,
+                    );
+                Some((inv_b * diff_bevy, (inv_b * rot_a).normalize()))
+            }
+        }
+    }
+}
+
 /// Rigid render-space placement of a mounted cell's root (`CellSceneRoot`,
 /// `Seam 1`).
 ///

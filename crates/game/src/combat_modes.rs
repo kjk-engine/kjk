@@ -1995,6 +1995,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(crate::sim_host::SceneSwap {
                 generation: 1,
                 session_generation: 1,
+                cell_rev: 0,
                 body: None,
                 level: sim::Level::arena(),
                 scene: false,
