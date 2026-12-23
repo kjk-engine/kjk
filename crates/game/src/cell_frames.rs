@@ -69,12 +69,16 @@ pub struct Frames {
 }
 
 /// The frames around one crossing.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Crossing {
     /// The cell that came in.
     pub cell: u32,
     /// Those since the crossing before, without its first second.
     pub before: Frames,
+    /// Those since the crossing before in which a scene got its entities.
+    pub spawns: Frames,
+    /// The one that shows the cell.
+    pub shows: Times,
     /// Those of the second after the cell came in, with the frame that shows it.
     pub after: Frames,
 }
@@ -84,12 +88,17 @@ pub struct Crossing {
 pub(crate) struct CellFrames {
     /// When the frame began, and the thread's processor time then.
     began: Option<(Instant, f64)>,
-    /// The frame that ended, until the next one begins.
-    ended: Option<(Instant, Times)>,
+    /// A scene waited for its entities when the last frame ended.
+    spawns: bool,
+    /// The frame that ended, until the next one begins, and whether a scene got
+    /// entities in it.
+    ended: Option<(Instant, Times, bool)>,
     stretch: Stretch,
-    /// The cell that came in last, when it did, and the frames before it, while
-    /// its first second lasts.
-    entered: Option<(u32, Instant, Frames)>,
+    /// The frames in which a scene got its entities.
+    spawning: Stretch,
+    /// When the last cell came in, and its crossing, while the first second
+    /// after it lasts.
+    entered: Option<(Instant, Crossing)>,
     crossings: Vec<Crossing>,
 }
 
@@ -97,27 +106,31 @@ impl CellFrames {
     /// A frame begins on this thread.
     pub(crate) fn begin(&mut self) {
         let at = Instant::now();
-        if let Some((began, mut frame)) = self.ended.take() {
+        if let Some((began, mut frame, spawns)) = self.ended.take() {
             frame.whole_ms = at.duration_since(began).as_secs_f32() * 1e3;
+            if let Some((_, crossing)) = &mut self.entered
+                && self.stretch.frames.is_empty()
+            {
+                crossing.shows = frame;
+            }
+            if spawns {
+                self.spawning.push(frame);
+            }
             self.stretch.push(frame);
         }
-        let ends = |(_, entered, _): &mut (u32, Instant, Frames)| {
-            at.duration_since(*entered) >= AFTER_ENTERING
-        };
-        if let Some((cell, _, before)) = self.entered.take_if(ends) {
+        let is_over =
+            |(entered, _): &mut (Instant, Crossing)| at.duration_since(*entered) >= AFTER_ENTERING;
+        if let Some((_, crossing)) = self.entered.take_if(is_over) {
             let after = std::mem::take(&mut self.stretch).finish();
-            self.crossings.push(Crossing {
-                cell,
-                before,
-                after,
-            });
+            self.crossings.push(Crossing { after, ..crossing });
         }
         self.began = Some((at, thread_cpu_ms().unwrap_or(0.0)));
     }
 
     /// The frame ends that [`CellFrames::begin`] began. It is counted if
-    /// `counts`.
-    pub(crate) fn end(&mut self, counts: bool) {
+    /// `counts`. A scene waits for its entities if `spawns`.
+    pub(crate) fn end(&mut self, counts: bool, spawns: bool) {
+        let spawned = std::mem::replace(&mut self.spawns, spawns) || spawns;
         let Some((at, processor_ms)) = self.began.take().filter(|_| counts) else {
             return;
         };
@@ -126,25 +139,26 @@ impl CellFrames {
             processor_ms: (thread_cpu_ms().unwrap_or(0.0) - processor_ms) as f32,
             whole_ms: 0.0,
         };
-        self.ended = Some((at, frame));
+        self.ended = Some((at, frame, spawned));
     }
 
     /// `cell` came in, in this frame. When the second after the crossing before
     /// is not over, that one gets the frames so far.
     pub(crate) fn enter(&mut self, cell: u32) {
         let frames = std::mem::take(&mut self.stretch).finish();
-        let before = match self.entered.take() {
-            Some((cell, _, before)) => {
-                self.crossings.push(Crossing {
-                    cell,
-                    before,
-                    after: frames,
-                });
-                Frames::default()
-            }
-            None => frames,
+        let mut next = Crossing {
+            cell,
+            spawns: std::mem::take(&mut self.spawning).finish(),
+            ..Crossing::default()
         };
-        self.entered = Some((cell, Instant::now(), before));
+        match self.entered.take() {
+            Some((_, crossing)) => self.crossings.push(Crossing {
+                after: frames,
+                ..crossing
+            }),
+            None => next.before = frames,
+        }
+        self.entered = Some((Instant::now(), next));
     }
 
     /// The crossings whose first second is over.

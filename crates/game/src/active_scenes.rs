@@ -361,6 +361,13 @@ impl ActiveScenes {
         entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
     }
 
+    /// Whether a scene waits for its entities.
+    pub fn is_spawning(&self) -> bool {
+        let waits =
+            |entry: &CellSceneEntry| matches!(entry.state, CellRenderState::PendingSpawn { .. });
+        self.entries.values().any(waits)
+    }
+
     /// Returns the active primary cell's [`LoadedScene`], if any.
     pub fn primary(&self) -> Option<&LoadedScene> {
         let id = self.primary?;

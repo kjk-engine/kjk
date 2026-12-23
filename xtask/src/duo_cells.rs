@@ -1,23 +1,27 @@
-//! `cargo xtask duo --cells`: two games of players who walk through a doorway
+//! `cargo xtask duo --cells`: three games of players who walk through a doorway
 //! between two modules, and a host without a picture (`kjk net host-cells`) in
-//! which both modules run. All three are processes of their own on this
+//! which both modules run. All four are processes of their own on this
 //! machine, over 127.0.0.1, headless.
 //!
 //! Each player walks through the doorway and back, on its own and not at the
-//! same time as the other. The second player has a slow disk and a bad link:
+//! same time as the others. The second player has a slow disk and a bad link:
 //! each module takes 500 ms longer to load, 1 Mbit goes through in a second,
-//! and 5% of the packets are lost.
+//! and 5% of the packets are lost. The third player starts when the others are
+//! done, and turns round 0.1 s after each way.
 //!
 //! The run passes when
 //! - each character went through the doorway as often as its player walked,
 //! - the host's recording replays to its end, and no tick of it is more than 8 ms
-//!   of work. In the session itself the two games load and draw on the same
+//!   of work. In the session itself the games load and draw on the same
 //!   machine, so ticks that took longer then are only reported,
 //! - no player was removed, and every snapshot that a player rebuilt had the
 //!   check that the host sent with it,
-//! - snapshots of both cells were the host's whole world, bit by bit. Others
-//!   leave out what the player does not need, or what waits for the link,
-//! - each player's game showed both modules.
+//! - at least [`LEAST_WHOLE_PERCENT`] of the snapshots of each cell were the
+//!   host's whole world, bit by bit. Others leave out what the player does not
+//!   need, or what waits for the link,
+//! - each player's game showed the other module at every crossing without a
+//!   loading screen, and its scene was spawned before,
+//! - no frame was longer than the limits in [`LIMITS`].
 //!
 //! The results go to `kjk-artifacts/runs/<time>-duo-cells/duo.md`, beside the
 //! logs and the screenshots.
@@ -40,10 +44,29 @@ use crate::repo_root;
 
 /// The host's end of both links.
 const HOST_LINK: &str = "delay=40ms,jitter=5ms,loss=1%,burst=2,seed=1";
-/// A way through the doorway takes so long, in seconds, and the time until the
-/// next one.
-const WALK_S: u32 = 3;
-const REST_S: u32 = 5;
+/// How long a player walks to get through the doorway, and how long it then
+/// stands, in seconds.
+#[derive(Clone, Copy)]
+struct Way {
+    walks_s: f32,
+    stands_s: f32,
+}
+
+const SLOW: Way = Way {
+    walks_s: 3.0,
+    stands_s: 5.0,
+};
+const QUICK: Way = Way {
+    walks_s: 1.2,
+    stands_s: 0.1,
+};
+
+impl Way {
+    /// How long `rounds` times there and back take, in seconds.
+    fn rounds_s(self, rounds: u32) -> f32 {
+        (rounds * 2) as f32 * (self.walks_s + self.stands_s)
+    }
+}
 
 struct Player {
     name: &'static str,
@@ -51,47 +74,103 @@ struct Player {
     link: &'static str,
     /// `KJK_STREAM_FAULT`.
     fault: Option<&'static str>,
-    /// How long it stands before its first way, in seconds. The game shows its
-    /// loading screen for a part of this time, and nobody can walk then.
-    stands_s: u32,
+    way: Way,
+    /// How long it stands before its first way, in seconds, when each player
+    /// goes there and back so many times. The game shows its loading screen for a
+    /// part of this time, and nobody can walk then.
+    begins_s: fn(u32) -> f32,
 }
 
-const PLAYERS: [Player; 2] = [
+const PLAYERS: [Player; 3] = [
     Player {
         name: "first",
         link: "delay=40ms,jitter=5ms,loss=1%,burst=2,seed=2",
         fault: None,
-        stands_s: 30,
+        way: SLOW,
+        begins_s: |_| 45.0,
     },
     Player {
         name: "second",
         link: "delay=40ms,jitter=5ms,loss=5%,burst=2,rate=1mbit,seed=3",
         fault: Some("delay:500@plan"),
-        stands_s: 25,
+        way: SLOW,
+        begins_s: |_| 40.0,
+    },
+    Player {
+        name: "third",
+        link: "delay=40ms,jitter=5ms,loss=1%,burst=2,seed=4",
+        fault: None,
+        way: QUICK,
+        begins_s: |rounds| 50.0 + SLOW.rounds_s(rounds),
     },
 ];
 
 impl Player {
     /// Its scripted input: `rounds` times through the doorway at `yaw` and back.
     fn moves(&self, yaw: u32, rounds: u32) -> String {
-        let way = |yaw: u32| format!("{WALK_S}s w yaw {}; {REST_S}s; ", yaw % 360);
+        let Way { walks_s, stands_s } = self.way;
+        let way = |yaw: u32| format!("{walks_s}s w yaw {}; {stands_s}s; ", yaw % 360);
         let round = way(yaw) + &way(yaw + 180);
-        let rounds = round.repeat(rounds as usize);
-        format!("{}s yaw {yaw}; {rounds}600s", self.stands_s)
-    }
-
-    /// Its console commands. It takes a picture behind the doorway and one at the
-    /// end.
-    fn commands(&self, rounds: u32) -> String {
-        let there = self.stands_s + WALK_S + 2;
-        let rest = self.stands_s + rounds * 2 * (WALK_S + REST_S) + 4 - there;
-        let name = self.name;
+        let begins_s = (self.begins_s)(rounds);
         format!(
-            "wait world; wait {there}s; screenshot {name}-there; \
-             wait {rest}s; screenshot {name}-ends; dump {name}; quit"
+            "{begins_s}s yaw {yaw}; {}600s",
+            round.repeat(rounds as usize)
         )
     }
+
+    /// Its console commands. It takes a picture behind the doorway, when it stands
+    /// there for long enough, and one at the end.
+    fn commands(&self, rounds: u32) -> String {
+        // The host is slower than real time on a busy machine, and the players
+        // walk with it. So the commands wait for the crossings.
+        let entered = |ways: u32| format!("await /net/cells/entered >= {ways} 400s");
+        let (name, ends) = (self.name, entered(rounds * 2));
+        let there = match self.way.stands_s > 2.0 {
+            true => format!("{}; wait 1.5s; screenshot {name}-there; ", entered(1)),
+            false => String::new(),
+        };
+        format!("wait world; {there}{ends}; wait 3s; screenshot {name}-ends; dump {name}; quit")
+    }
 }
+
+/// What a frame around a crossing may take, by its time in `net.json`. It is too
+/// long when it takes more than so many milliseconds, and also more than so many
+/// times the median frame. The second limit is for a machine that is busy with
+/// other work.
+const LIMITS: [(&str, f64, f64); 2] = [("processor_ms", 25.0, 6.0), ("whole_ms", 150.0, 20.0)];
+
+/// The longest frame of one part of the crossings, compared with its limit.
+#[derive(Default)]
+struct Longest {
+    ms: f64,
+    limit_ms: f64,
+}
+
+impl Longest {
+    fn of(crossings: &[Value], part: &str, (time, most, times): (&str, f64, f64)) -> Longest {
+        let mut longest = Longest::default();
+        for crossing in crossings {
+            let (frames, after) = (&crossing[part], &crossing["after"]["median"]);
+            // The part with only one frame has no median of its own.
+            let (frame, median) = match frames.get("longest") {
+                Some(longest) => (longest, &frames["median"]),
+                None => (frames, after),
+            };
+            let ms = |times: &Value| times[time].as_f64().unwrap_or(0.0);
+            let next = Longest {
+                ms: ms(frame),
+                limit_ms: most.max(times * ms(median)),
+            };
+            if next.ms * longest.limit_ms >= longest.ms * next.limit_ms {
+                longest = next;
+            }
+        }
+        longest
+    }
+}
+
+/// So many of 100 snapshots of a cell are at least the host's whole world.
+const LEAST_WHOLE_PERCENT: u32 = 2;
 
 struct Options {
     game: String,
@@ -136,12 +215,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     println!("duo: {}", folder.display());
 
-    let port = options.port.to_string();
+    let (port, seats) = (options.port.to_string(), PLAYERS.len().to_string());
     let host = [
         ["net", "host-cells"],
         ["--game", &options.game],
         ["--modules", &options.modules],
         ["--port", &port],
+        ["--seats", &seats],
         ["--seconds", "600"],
         ["--netem", HOST_LINK],
     ];
@@ -167,23 +247,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut report = Report::default();
     report.check(
         ended.iter().all(|good| *good),
-        "the host and both players ended without an error".into(),
+        "the host and all players ended without an error".into(),
     );
     let host = run_folder(&folder, "host")?;
     let worlds = of_the_host(&mut report, &host, options.rounds)?;
     for (seat, player) in PLAYERS.iter().enumerate() {
-        of_a_player(
-            &mut report,
-            &run_folder(&folder, player.name)?,
-            player,
-            seat,
-            &worlds,
-        )?;
+        let run = run_folder(&folder, player.name)?;
+        of_a_player(&mut report, &run, (seat, player), options.rounds, &worlds)?;
     }
     report.finish(&folder)
 }
 
-/// Starts the two players when the host listens.
+/// Starts the players when the host listens.
 fn join(binary: &Path, folder: &Path, options: &Options) -> Result<Vec<Child>, String> {
     let line = wait_for(
         folder,
@@ -253,7 +328,7 @@ fn cell_line(line: &str) -> Option<(Vec<u64>, String)> {
 fn of_the_host(report: &mut Report, run: &Path, rounds: u32) -> Result<Worlds, String> {
     let facts = json(&run.join("facts.json"))?;
     report.note(format!(
-        "the host made {} ticks beside the two games, in milliseconds {}, those over 8 ms: {}; the cells ran for {} ticks",
+        "the host made {} ticks beside the games, in milliseconds {}, those over 8 ms: {}; the cells ran for {} ticks",
         facts["ticks"], facts["tick_ms"], facts["ticks_over_8_ms"], facts["ticks_of_cells"]
     ));
     let replay = &facts["replay"];
@@ -301,8 +376,8 @@ fn of_the_host(report: &mut Report, run: &Path, rounds: u32) -> Result<Worlds, S
 fn of_a_player(
     report: &mut Report,
     run: &Path,
-    player: &Player,
-    seat: usize,
+    (seat, player): (usize, &Player),
+    rounds: u32,
     worlds: &Worlds,
 ) -> Result<(), String> {
     let (net, name) = (json(&run.join("net.json"))?, player.name);
@@ -324,10 +399,32 @@ fn of_a_player(
         "the {name} player's predictions: {} compared, {} differed ({}); round trip {} ms, loss {}%",
         net["compared"], net["mismatches"], net["by_cause"], net["rtt_ms"], net["loss_percent"]
     ));
+    let cells = &net["cells"];
     report.check(
-        net["cells"]["entered"].as_u64() > Some(0),
-        format!("the {name} player's game entered cells: {}", net["cells"]),
+        cells["entered"].as_u64() >= Some(u64::from(2 * rounds))
+            && cells["were_spawned"] == cells["entered"]
+            && cells["screens"] == 0,
+        format!("the {name} player's game entered cells: {cells}"),
     );
+    let crossings = net["crossings"].as_array().map_or(&[][..], Vec::as_slice);
+    for (part, what) in [
+        ("before", "before a crossing"),
+        ("spawns", "in which a scene waited for its entities"),
+        ("shows", "that shows a cell"),
+        ("after", "in the second after a crossing"),
+    ] {
+        let longest = LIMITS.map(|limit| Longest::of(crossings, part, limit));
+        let [processor, whole] = &longest;
+        // A player whose scenes were kept waited for no entities.
+        let is_there = whole.ms > 0.0 || part == "spawns";
+        report.check(
+            is_there && longest.iter().all(|longest| longest.ms <= longest.limit_ms),
+            format!(
+                "the {name} player's longest frame {what}: {:.1} ms of the main thread's processor time (at most {:.1}), {:.1} ms in all (at most {:.1})",
+                processor.ms, processor.limit_ms, whole.ms, whole.limit_ms
+            ),
+        );
+    }
     // For each cell: how many snapshots, and how many of them were the whole
     // world.
     let mut cells: BTreeMap<u64, (u32, u32)> = BTreeMap::new();
@@ -342,8 +439,9 @@ fn of_a_player(
         let seen = cells.entry(cell).or_default();
         *seen = (seen.0 + 1, seen.1 + u32::from(is_whole));
     }
+    let is_enough = |(all, whole): &(u32, u32)| whole * 100 >= all * LEAST_WHOLE_PERCENT;
     report.check(
-        cells.len() == 2 && cells.values().all(|(_, whole)| *whole > 0),
+        cells.len() == 2 && cells.values().all(is_enough),
         format!("the {name} player's snapshots by cell (all, the host's whole world): {cells:?}"),
     );
     Ok(())

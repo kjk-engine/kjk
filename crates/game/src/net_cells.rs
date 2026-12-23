@@ -730,10 +730,16 @@ pub(crate) fn begin_frame(mut joined: ResMut<Joined>, _: NonSendMarker) {
     joined.cells.frames.begin();
 }
 
-/// The last system of a frame.
-pub(crate) fn end_frame(mut joined: ResMut<Joined>, _: NonSendMarker) {
-    let counts = joined.cells.shown.is_some();
-    joined.cells.frames.end(counts);
+/// The last system of a frame. A frame behind a loading screen is not counted.
+pub(crate) fn end_frame(
+    mut joined: ResMut<Joined>,
+    loading: Res<Loading>,
+    scenes: Option<Res<ActiveScenes>>,
+    _: NonSendMarker,
+) {
+    let counts = joined.cells.shown.is_some() && !loading.active;
+    let spawns = scenes.is_some_and(|scenes| scenes.is_spawning());
+    joined.cells.frames.end(counts, spawns);
 }
 
 /// Goes on with the cells after each frame of the client (`net_join::advance`).
