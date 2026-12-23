@@ -86,7 +86,7 @@ impl Placements {
 
     /// The meshes of the file: those it hides, then each placement's, with
     /// where they stand. Fails when a shared file is missing or broken.
-    pub(crate) fn meshes(&self, area_data: &AreaData) -> Result<Vec<(Option<Stand>, Vec<FileMesh>)>, String> {
+    pub(crate) fn meshes(&self, area_data: &AreaData) -> Result<Vec<Group>, String> {
         let hidden = (self.hide.iter())
             .map(|index| {
                 let mut hide = FileMesh::default();
@@ -147,6 +147,10 @@ impl Placement {
         Ok((mesh, blown))
     }
 }
+
+/// Meshes of a room's file, and where they stand when they are a shared
+/// model's.
+pub(crate) type Group = (Option<Stand>, Vec<FileMesh>);
 
 /// Where a shared model stands in its room. The turn is worked out in double
 /// precision, so that the points come out as a tool would have written them.

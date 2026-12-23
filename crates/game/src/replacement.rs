@@ -78,7 +78,7 @@ use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
 use crate::cloth_wind::ClothWind;
-use crate::shared_model::Stand;
+use crate::shared_model::{Group, Stand};
 
 /// The most triangles one replacement file may hold.
 pub const MOST_TRIANGLES: usize = 2_000_000;
@@ -574,7 +574,7 @@ impl<'a> Fit<'a> {
     /// Fits the meshes of one file, named `label`, on what the files before
     /// it made. Each group of meshes is moved to where it stands. A file
     /// that does not fit changes nothing.
-    fn take(&mut self, groups: Vec<(Option<Stand>, Vec<FileMesh>)>, label: &str) -> Result<(), String> {
+    fn take(&mut self, groups: Vec<Group>, label: &str) -> Result<(), String> {
         let triangles: usize = groups.iter().flat_map(|(_, group)| group).map(|(g, _)| g.indices.len() / 3).sum();
         if triangles > MOST_TRIANGLES {
             return Err(format!(
