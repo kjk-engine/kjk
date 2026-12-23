@@ -79,7 +79,7 @@ After `ui file level <module>` or `ui file new <name>`, Studio shows the new lev
 
 ### Without MCP
 
-A program without MCP writes one command per line into `inbox.txt` in the link folder and reads the answers in `live.json`. [AGENT.md](../../docs/modding-sdk/studio/AGENT.md#the-inbox) describes it. The same rules apply.
+A program without MCP writes its commands into a file such as `inbox-20261223-101502-1.txt` in the link folder, one command on each line, and reads the answers in `live.json`. The first line is `id` with a text of your own, and each answer repeats that text. [AGENT.md](../../docs/modding-sdk/studio/AGENT.md#the-inbox) describes it. The same rules apply.
 
 ### Look at the Level as the Game Draws It
 

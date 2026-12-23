@@ -34,6 +34,9 @@ mod mod_manager_m5_templates;
 mod mod_manager_m5_tools;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_try;
+#[cfg(feature = "rig")]
+mod mod_manager_m6_agent;
+mod mod_manager_m6_commands;
 mod mod_manager_m6_pipe;
 #[cfg(feature = "rig")]
 mod mod_manager_m6_small;

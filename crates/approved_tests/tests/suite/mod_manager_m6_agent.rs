@@ -1,0 +1,373 @@
+//! Tests for milestone M6 of the mod manager: an AI works in a real kjk
+//! Studio, which runs without a window on the proving ground of kjk. The AI
+//! uses `kjk mod mcp`, and a second one the pipe or the file inbox.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use mod_manager::studio::client::{Connection, Lost};
+use mod_manager::studio::{self, PREFIX};
+use serde_json::{Value, json};
+
+use crate::mod_manager_m1::{Kjk, kjk};
+use crate::mod_manager_m2::set_access;
+use crate::mod_manager_m6_pipe::{App, CLAUDE, link_of, soon};
+use crate::studio_editor::studio_bin;
+
+/// A kjk Studio without a window.
+struct Studio {
+    child: Child,
+    link: PathBuf,
+    projects: PathBuf,
+}
+
+impl Studio {
+    /// Starts Studio on the kjk folder with `args`. AI access is on.
+    fn start(kjk: &Kjk, args: &[&str]) -> Studio {
+        let paths = kjk.paths();
+        let root = &paths.root;
+        let log = std::fs::File::create(root.join("studio.log")).expect("makes a log");
+        let child = Command::new(studio_bin())
+            .current_dir(root)
+            .args(args)
+            .args(["--headless", "--size", "640x360"])
+            .env("KJK_HOME", root)
+            .env("KJK_SETTINGS", root.join("settings.json"))
+            .env("KJK_SAVES", root.join("saves"))
+            .env("KJK_STUDIO_PROJECTS", &paths.projects)
+            .env(studio::VAR, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .expect("starts Studio");
+        Studio {
+            child,
+            link: link_of(kjk),
+            projects: paths.projects.clone(),
+        }
+    }
+
+    /// Opens the pipe as `client`. Studio loads its level first, so this can
+    /// take a while.
+    fn connect(&mut self, client: &str) -> Connection {
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(connection) = Connection::open(&self.link, client) {
+                return connection;
+            }
+            let ended = self.child.try_wait().expect("asks for Studio");
+            assert!(ended.is_none(), "Studio ended: {ended:?}");
+            assert!(Instant::now() < end, "Studio opened no pipe");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn live(&self) -> Value {
+        soon("live.json", || {
+            let text = std::fs::read_to_string(self.link.join("live.json")).ok()?;
+            serde_json::from_str(&text).ok()
+        })
+    }
+
+    /// Waits until Studio ends by itself.
+    fn ends(&mut self) {
+        let ended = soon("end of Studio", || {
+            self.child.try_wait().expect("asks for Studio")
+        });
+        assert!(ended.success(), "{ended:?}");
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn call(connection: &mut Connection, tool: &str, args: Value) -> Value {
+    let call = json!({ "name": tool, "arguments": args });
+    let answer = connection.ask("tools/call", call, &mut |_| {});
+    answer.expect("an answer")["structuredContent"].clone()
+}
+
+/// The names of the collision boxes in the answer about the level's objects.
+fn names(objects: &Value) -> Vec<&str> {
+    let answer = &objects["untrusted_metadata"]["answer"];
+    let all = answer.as_array().unwrap_or_else(|| panic!("{objects}"));
+    all.iter()
+        .filter(|found| {
+            found["target"]
+                .as_str()
+                .is_some_and(|it| it.starts_with("Box("))
+        })
+        .filter_map(|found| found["name"].as_str())
+        .collect()
+}
+
+/// The milestone: an AI adds something to a level, sees it in a picture, and
+/// Studio names the AI. A second AI, the file inbox and the player's rules
+/// work in the same Studio.
+#[test]
+fn an_ai_works_in_studio() {
+    let kjk = kjk("m6-agent");
+    let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "demo"]);
+    let mut codex = studio.connect("Codex");
+    let mut claude = App::start(&kjk, "2025-11-25");
+    let tools = claude.studios_tools();
+    assert!(tools.len() > studio::ALWAYS.len(), "{tools:?}");
+    assert!(tools.iter().all(|tool| tool.starts_with(PREFIX)));
+
+    let mut ask = |tool: &str, args: Value| {
+        let answer = claude.call(tool, args);
+        answer["structuredContent"].clone()
+    };
+    let status = ask("studio_status", json!({}));
+    assert_eq!(status["open"], true, "{status}");
+    assert_eq!(status["ai_access"], true);
+    assert_eq!(status["project"]["level"], "course");
+    assert_eq!(status["project"]["unsaved"], false);
+    assert_eq!(status["untrusted_metadata"]["project"], "demo");
+    assert_eq!(status["last_change_by"], Value::Null);
+
+    // Two lines of one call are one undo step.
+    let lines = json!({ "lines": ["add box 1 2 0.5 2 2 1", "add box 5 2 0.5 1 1 1"] });
+    let added = ask("studio_run", lines);
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(added["unsaved"], true, "{added}");
+    let objects = json!({ "what": "objects" });
+    let shown = ask("studio_query", objects.clone());
+    assert_eq!(names(&shown), ["demo.box-1", "demo.box-2"], "{shown}");
+    let status = ask("studio_status", json!({}));
+    assert_eq!(status["last_change_by"], CLAUDE);
+    let moved = call(
+        &mut codex,
+        "studio_move",
+        json!({ "target": "box 0", "dx": 0, "dy": 0, "dz": 1 }),
+    );
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(ask("studio_status", json!({}))["last_change_by"], "Codex");
+    let undone = ask("studio_undo", json!({}));
+    assert_eq!(undone["made_by"], "Codex", "{undone}");
+    let undone = ask("studio_undo", json!({}));
+    assert_eq!(undone["made_by"], CLAUDE, "{undone}");
+    assert_eq!(
+        names(&ask("studio_query", objects.clone())),
+        Vec::<&str>::new()
+    );
+    let again = ask("studio_run", json!({ "lines": ["redo", "sing"] }));
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(names(&ask("studio_query", objects.clone())).len(), 2);
+
+    // The picture is one that an AI can take.
+    let shot = claude.call("studio_shot", json!({}));
+    let picture = (shot["content"].as_array().expect("content").iter())
+        .find(|part| part["type"] == "image")
+        .unwrap_or_else(|| panic!("no picture: {shot}"));
+    assert_eq!(picture["mimeType"], "image/jpeg");
+    assert!(picture["data"].as_str().expect("the picture").len() > 1000);
+
+    // The modes of the mod manager. Studio reads a new one within a second.
+    let mut ask = |tool: &str, args: Value| {
+        let answer = claude.call(tool, args);
+        answer["structuredContent"].clone()
+    };
+    let mut until = |tool: &str, args: &Value, field: &str, value: Value| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let answer = ask(tool, args.clone());
+            if answer[field] == value {
+                return answer;
+            }
+            assert!(Instant::now() < end, "{tool} {args}: {answer}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let nudge = json!({ "target": "box 0", "dx": 1, "dy": 0, "dz": 0 });
+    let saved = studio.projects.join("demo/areas/course.toml");
+    for (mode, tool, args, code) in [
+        ("ask", "studio_save", json!({}), "PERSON_ONLY"),
+        (
+            "ask",
+            "studio_run",
+            json!({ "lines": ["save"] }),
+            "PERSON_ONLY",
+        ),
+        ("off", "studio_move", nudge.clone(), "ACCESS_DISABLED"),
+        (
+            "off",
+            "studio_camera",
+            json!({ "target": "box 0" }),
+            "ACCESS_DISABLED",
+        ),
+        ("pause", "studio_undo", json!({}), "AI_PAUSED"),
+    ] {
+        if mode == "pause" {
+            // The mode Off comes before the pause.
+            set_access(&kjk, "allow");
+        }
+        set_access(&kjk, mode);
+        until(tool, &args, "error_code", json!(code));
+        assert!(!saved.is_file(), "{mode} {tool}");
+        let read = until("studio_query", &objects, "ok", json!(true));
+        assert_eq!(names(&read).len(), 2, "{mode}: {read}");
+    }
+    set_access(&kjk, "resume");
+    set_access(&kjk, "ask");
+    until("studio_move", &nudge, "ok", json!(true));
+    set_access(&kjk, "allow");
+    until("studio_save", &json!({}), "ok", json!(true));
+    assert!(saved.is_file());
+
+    // The inbox does the same. Two files at once run in the order of their
+    // names, and each answer repeats the id of its file.
+    for (name, text) in [
+        ("inbox-2.txt", "id second\nselect box 0\nsing\n"),
+        ("inbox-1.txt", "id first one\nbegin\nnudge 0 0 1\nend\n"),
+        ("inbox.txt", "turn 90\n"),
+    ] {
+        let fresh = studio.link.join("inbox.tmp");
+        std::fs::write(&fresh, text).expect("writes");
+        std::fs::rename(fresh, studio.link.join(name)).expect("renames");
+    }
+    let live = soon("the answers of the inbox", || {
+        let live = studio.live();
+        let answers = live["answers"].as_array()?;
+        let turned = answers.iter().any(|answer| answer["command"] == "turn 90");
+        turned.then_some(live)
+    });
+    assert_eq!(live["ai_access"], true);
+    assert_eq!(live["last_change_by"], "AI (inbox)", "{live}");
+    let of = |id: Value| -> Vec<(String, bool)> {
+        let answers = live["answers"].as_array().expect("the answers").iter();
+        let mine = answers.filter(|answer| answer["id"] == id && answer["who"] == "AI (inbox)");
+        let text = |answer: &Value, field: &str| answer[field].as_str().unwrap_or("").to_string();
+        mine.map(|answer| {
+            let ran = text(answer, "answer").starts_with("ok");
+            (text(answer, "command"), ran)
+        })
+        .collect()
+    };
+    let ran = |lines: &[(&str, bool)]| -> Vec<(String, bool)> {
+        lines
+            .iter()
+            .map(|(line, ran)| (line.to_string(), *ran))
+            .collect()
+    };
+    assert_eq!(
+        of(json!("first one")),
+        ran(&[("begin", true), ("nudge 0 0 1", true), ("end", true)])
+    );
+    assert_eq!(
+        of(json!("second")),
+        ran(&[("select box 0", true), ("sing", false)])
+    );
+    assert_eq!(of(Value::Null), ran(&[("turn 90", true)]));
+
+    // A folder that a second start hands over waits for the player, because
+    // the project has unsaved changes.
+    let folder = studio.projects.join("demo");
+    let open = json!({ "folder": folder });
+    let says = codex
+        .ask(studio::OPEN, open, &mut |_| {})
+        .expect("an answer");
+    assert!(says["says"].is_string(), "{says}");
+
+    // The player turns AI access off. This is the command of the menu.
+    let off = json!({ "lines": ["ui link off"] });
+    until("studio_run", &off, "ok", json!(true));
+    let refused = until("studio_query", &objects, "ok", json!(false));
+    assert_eq!(refused["error_code"], "STUDIO_AI_OFF", "{refused}");
+    until("studio_status", &json!({}), "ai_access", json!(false));
+    assert_eq!(studio.live()["ai_access"], false);
+}
+
+/// Studio closes for an AI, and a call that waits for a picture ends at once.
+#[test]
+fn a_call_ends_when_studio_closes() {
+    let kjk = kjk("m6-agent-close");
+    let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "demo"]);
+    let mut waits = studio.connect(CLAUDE);
+    let mut closes = studio.connect("Codex");
+    let waiting = std::thread::spawn(move || {
+        let shot = json!({ "name": "studio_shot", "arguments": {} });
+        let answer = waits.ask("tools/call", shot, &mut |_| {});
+        (answer, Instant::now())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let quit = json!({ "name": "studio_run", "arguments": { "lines": ["ui quit"] } });
+    let _ = closes.ask("tools/call", quit, &mut |_| {});
+    let asked = Instant::now();
+    studio.ends();
+    let (answer, at) = waiting.join().expect("the AI ends well");
+    match answer {
+        Err(Lost::Closed) => {}
+        Ok(answer) => {
+            // The picture was ready before Studio closed, or Studio said that
+            // it closes.
+            assert!(answer["structuredContent"]["ok"].is_boolean(), "{answer}");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+    assert!(at.saturating_duration_since(asked) < Duration::from_secs(5));
+    assert!(Connection::open(&studio.link, CLAUDE).is_none());
+}
+
+/// A second start of Studio hands its folder to the Studio that runs. The
+/// project opens at once when nothing is unsaved, and otherwise the player
+/// answers first.
+#[test]
+fn a_second_start_hands_its_folder_to_the_studio_that_runs() {
+    let kjk = kjk("m6-agent-second");
+    let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "first"]);
+    let mut claude = studio.connect(CLAUDE);
+    let saved = call(
+        &mut claude,
+        "studio_run",
+        json!({ "lines": ["add box 1 2 0.5 2 2 1", "save"] }),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let second = studio.projects.join("second");
+    copy(&studio.projects.join("first"), &second);
+    let says = claude.ask(studio::OPEN, json!({ "folder": second }), &mut |_| {});
+    assert!(says.is_ok(), "{says:?}");
+    let status = soon("the second project", || {
+        let status = call(&mut claude, "studio_status", json!({}));
+        let folder = status["untrusted_metadata"]["folder"].as_str()?;
+        folder.ends_with("second").then(|| status.clone())
+    });
+    assert_eq!(status["ai_access"], true, "{status}");
+    // Unsaved changes stay until the player answers.
+    let added = call(
+        &mut claude,
+        "studio_run",
+        json!({ "lines": ["add box 3 2 0.5 1 1 1"] }),
+    );
+    assert_eq!(added["ok"], true, "{added}");
+    let first = json!({ "folder": studio.projects.join("first") });
+    let says = claude
+        .ask(studio::OPEN, first, &mut |_| {})
+        .expect("an answer");
+    let status = call(&mut claude, "studio_status", json!({}));
+    assert_eq!(status["asks_player"], true, "{says} {status}");
+    assert!(
+        status["untrusted_metadata"]["folder"]
+            .as_str()
+            .expect("a folder")
+            .ends_with("second")
+    );
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("makes a folder");
+    for entry in std::fs::read_dir(from).expect("reads a folder").flatten() {
+        let (path, to) = (entry.path(), to.join(entry.file_name()));
+        if path.is_dir() {
+            copy(&path, &to);
+        } else {
+            std::fs::copy(&path, &to).expect("copies a file");
+        }
+    }
+}

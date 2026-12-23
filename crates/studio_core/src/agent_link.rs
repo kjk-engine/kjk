@@ -1,21 +1,22 @@
-//! What kjk Studio's agent link may do (`docs/modding-sdk/studio/AGENT.md`).
+//! What an AI may do in kjk Studio (`docs/modding-sdk/studio/AGENT.md`).
 //!
-//! The link runs lines that a program on the same computer writes into a
-//! file of its folder. That program may have read text that other people
-//! wrote, such as a mod's files or a project's conversations, and it may
-//! have been talked into sending a line. So the link refuses the commands
+//! Studio runs lines that an AI on the same computer sends through MCP or
+//! writes into a file of the link folder. That AI may have read text that
+//! other people wrote, such as a mod's files or a project's conversations, and
+//! it may have been talked into sending a line. So Studio refuses the commands
 //! that decide for the author, and it keeps each command's paths to the
 //! folders that command needs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Per-instance agent-link state (finding 46: `keep_inbox` lives in state,
+/// The state of the batch that an AI has open (finding 46: `keep_inbox` lives in state,
 /// never in a process-wide environment variable; finding 47: batch tracking
 /// uses `Editor::state_id` and enforces the stopped-batch guard ahead of
 /// `camera` and `begin`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentLinkState {
-    /// Whether the link keeps existing `inbox.txt` lines on the next enable.
+    /// Whether the lines that wait in the inbox still run when AI access is
+    /// turned on.
     pub keep_inbox: bool,
     /// `Editor::state_id()` recorded at `begin`, if a batch is open.
     pub batch_start: Option<u64>,
@@ -88,24 +89,25 @@ impl AgentLinkState {
     }
 }
 
-/// Why the link refuses the command `words`, or `None` when the link runs
+/// Why an AI does not decide about the copy that Studio offers after a crash.
+pub(crate) const NO_RECOVERY: &str = "An AI cannot take or discard the copy from before a crash. \
+                                      Choose in kjk Studio's window.";
+
+/// Why an AI may never run the command `words`, or `None` when it may run
 /// it. `words` are the line's words without the `edit` in front.
 pub fn refusal(words: &[&str]) -> Option<&'static str> {
     match words {
         ["ui", "confirm", ..] => Some(
-            "The agent link cannot answer the Save changes prompt. Answer it in kjk Studio's \
+            "An AI cannot answer the question about unsaved changes. Answer it in kjk Studio's \
              window.",
         ),
         ["ui", "link", "on"] => Some(
             "An AI cannot turn on AI access. Turn it on at the top right of kjk Studio's window.",
         ),
-        ["recover"] | ["recover", "discard"] => Some(
-            "The agent link cannot take or discard a recovery copy. Choose in kjk Studio's \
-             window.",
-        ),
+        ["recover"] | ["recover", "discard"] => Some(NO_RECOVERY),
         ["keys", "set" | "clear" | "reset", ..] => Some(
-            "The agent link cannot change keyboard shortcuts. Change them in the Keyboard \
-             shortcuts window.",
+            "An AI cannot change the keyboard shortcuts. Change them in the Keyboard shortcuts \
+             window.",
         ),
         _ => None,
     }
@@ -115,32 +117,58 @@ pub fn refusal(words: &[&str]) -> Option<&'static str> {
 // (plan section 11.4).
 pub use agent_guard::{Folders, Use, check, check_path};
 
-/// The answer that the link gives as number 0 when it has set aside the
-/// lines written while it was off (`set_aside`).
-pub const SET_ASIDE: &str = "These lines were written while the link was off. They did not run, \
-                             and they are in inbox-old.txt.";
+/// The answer with the number 0, when Studio has set aside the lines that were
+/// written while AI access was off ([`set_aside`]).
+pub const SET_ASIDE: &str = "These lines were written while AI access was off. They did not run. \
+                             They are in the files whose names begin with inbox-old.";
 
-/// Readies the link's `folder` as the link is turned on. Whether lines
+/// How the names of the files begin that [`set_aside`] renames.
+const OLD: &str = "inbox-old";
+
+/// The files of the inbox in `folder`, in the order of their names: every
+/// `inbox*.txt` that [`set_aside`] did not rename.
+pub fn inboxes(folder: &Path) -> Vec<PathBuf> {
+    let mut found = files(folder, |name| {
+        name.starts_with("inbox") && name.ends_with(".txt") && !name.starts_with(OLD)
+    });
+    found.sort();
+    found
+}
+
+/// The files of `folder` with a name that `wanted` takes.
+fn files(folder: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_name().to_str().is_some_and(&wanted))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Readies the link folder `folder` as AI access is turned on. Whether lines
 /// were set aside.
 ///
-/// A leftover `inbox.taken` is removed. The editor that wrote it stopped
-/// while it ran those lines, and a rename onto that file fails on Windows,
-/// so it would keep the link from taking new lines.
+/// A leftover `inbox.taken` is removed. The Studio that wrote it stopped while
+/// it ran those lines, and a rename onto that file fails on Windows, so Studio
+/// could take no new lines.
 ///
-/// Unless `keep_inbox` is true, the lines in `inbox.txt` were written while
-/// the link was off, and they do not run. The file is renamed to
-/// `inbox-old.txt`, in place of an older one. The editor keeps the inbox
-/// only when it starts again by itself to open another level. An agent may
-/// write lines while that happens, and they are meant for the new level.
+/// Unless `keep_inbox` is true, the files of the inbox were written while AI
+/// access was off, and their lines do not run. `inbox.txt` is renamed to
+/// `inbox-old.txt`, and `inbox-5.txt` to `inbox-old-5.txt`. The files that
+/// were renamed the time before are removed.
 pub fn set_aside(folder: &Path, keep_inbox: bool) -> Result<bool, String> {
     let _ = std::fs::remove_file(folder.join("inbox.taken"));
-    let inbox = folder.join("inbox.txt");
-    if keep_inbox || !inbox.exists() {
+    let waiting = inboxes(folder);
+    if keep_inbox || waiting.is_empty() {
         return Ok(false);
     }
-    let old = folder.join("inbox-old.txt");
-    // A rename onto a file that exists fails on Windows.
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&inbox, &old).map_err(|error| format!("{}: {error}", inbox.display()))?;
+    for old in files(folder, |name| name.starts_with(OLD)) {
+        let _ = std::fs::remove_file(old);
+    }
+    for inbox in waiting {
+        let name = inbox.file_name().and_then(|name| name.to_str());
+        let rest = name.and_then(|name| name.strip_prefix("inbox"));
+        let old = folder.join(format!("{OLD}{}", rest.unwrap_or(".txt")));
+        std::fs::rename(&inbox, &old).map_err(|error| format!("{}: {error}", inbox.display()))?;
+    }
     Ok(true)
 }

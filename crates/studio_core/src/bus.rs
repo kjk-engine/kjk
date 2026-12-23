@@ -1,8 +1,8 @@
 //! Unified command bus shared by kjk Studio's GUI shell, `--cmds` script
-//! runner, and agent link (plan section 5.12, findings 46, 47, 48).
+//! runner, and AI access (plan section 5.12, findings 46, 47, 48).
 //!
 //! Every edit—whether triggered by a toolbar button, a `--cmds` line, or
-//! an agent-link inbox command—passes through [`CommandBus::dispatch`],
+//! a command of an AI—passes through [`CommandBus::dispatch`],
 //! producing identical editor state and undo history.
 
 use std::collections::BTreeMap;
@@ -26,7 +26,7 @@ pub enum CommandSource {
     Window,
     /// Non-interactive `--cmds` script line.
     Script,
-    /// External agent command arriving via the agent link inbox.
+    /// A command of an AI, through MCP or through the inbox.
     AgentLink,
 }
 
@@ -101,7 +101,7 @@ pub struct CommandOutcome {
     pub changes: u64,
 }
 
-/// Unified dispatcher holding per-session agent-link and batch state
+/// Unified dispatcher holding the per-session batch state of AI access
 /// (zero global state).
 #[derive(Debug, Clone, Default)]
 pub struct CommandBus {
@@ -139,9 +139,7 @@ impl CommandBus {
     ) -> Result<CommandOutcome, String> {
         if source == CommandSource::AgentLink {
             if matches!(command, Command::ReplaceRecovered { .. }) {
-                let err = "The agent link cannot take or discard a recovery copy. Choose in kjk \
-                           Studio's window."
-                    .to_string();
+                let err = crate::agent_link::NO_RECOVERY.to_string();
                 self.agent.record_error(&err);
                 return Err(err);
             }
@@ -176,7 +174,7 @@ impl CommandBus {
         self.dispatch(editor, CommandSource::Script, cmd).map(Some)
     }
 
-    /// Parses and runs an agent-link inbox line through the command bus,
+    /// Parses and runs a line of an AI through the command bus,
     /// enforcing [`AgentLinkState::allow_command`] before execution
     /// (finding 47).
     pub fn run_agent_line(
@@ -389,7 +387,7 @@ impl CommandBus {
     }
 }
 
-/// Parses one text command line (from `--cmds` or the agent link inbox) into
+/// Parses one text command line (from `--cmds` or an AI) into
 /// a [`Command`]. Blank lines and `#` comments return `Ok(None)`.
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     let trimmed = line.trim();

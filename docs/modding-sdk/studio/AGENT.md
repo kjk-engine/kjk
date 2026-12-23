@@ -135,7 +135,7 @@ save
 
 ## The Inbox
 
-A program without MCP uses two files in the link folder. The link folder is inside kjk's folder:
+A program without MCP writes its commands into files in the link folder and reads the answers there. The link folder is inside kjk's folder:
 
 - `%APPDATA%\kjk\studio\editor-link` on Windows.
 - `~/Library/Application Support/kjk/studio/editor-link` on macOS.
@@ -143,15 +143,27 @@ A program without MCP uses two files in the link folder. The link folder is insi
 
 A Studio that started with `KJK_EDITOR_LINK=second` uses `studio/editor-link-second` instead.
 
-Studio reads commands from `inbox.txt` and writes its state and its answers to `live.json`. The access rules are the same as for MCP. The Agent log calls the changes "AI (inbox)", because a program that writes a file cannot prove its name.
+Studio runs the commands of every file in the link folder whose name begins with `inbox` and ends in `.txt`. It takes the files in the order of their names, and it writes its state and its answers to `live.json`. The access rules are the same as for MCP. The Agent log calls the changes "AI (inbox)", because a program that writes a file cannot prove its name.
 
-1. Read `answered` in `live.json`.
-2. Write one command per line to another file in the link folder, such as `inbox.tmp`, and rename it to `inbox.txt`. Studio takes the file within a quarter of a second.
-3. Wait until `answered` in `live.json` has grown by the number of lines, and read each answer. An answer that begins with `ok` means that the command ran.
+1. Write the commands to another file in the link folder, such as `inbox.tmp`, one command on each line. Write `id` and a text of your own on the first line, such as `id crates-1`.
+2. Rename the file to a new name, such as `inbox-20261223-101502-1.txt`. With the time and a number in the name, two programs never replace each other's commands, and the files run in the right order. Studio takes a file within a quarter of a second.
+3. Read `live.json` until `answers` has an entry with your `id` for each of your commands. An answer that begins with `ok` means that the command ran.
+
+This is a whole file:
+
+```text
+id crates-1
+begin
+add placeable plc_crate 53.1 61.6 8.76
+add placeable plc_crate 54.1 61.6 8.76
+end
+```
+
+The name `inbox.txt` and a file without `id` work too. Then read `answered` before you write, and wait until it has grown by the number of your commands.
 
 Write `begin` before several edits and `end` after them to make one undo step of them. When a command of the batch fails, the commands after it do not run.
 
-Lines that were written while AI access was off never run. Studio moves them to `inbox-old.txt` when the player turns AI access on, and the answer with the number 0 says so.
+Lines that were written while AI access was off never run. When the player turns AI access on, Studio renames their files, such as `inbox-5.txt` to `inbox-old-5.txt`, and the answer with the number 0 says so.
 
 ### `live.json`
 
@@ -164,7 +176,7 @@ Studio writes `live.json` up to four times per second. While AI access is off, i
 - `details` describes the selected thing: its template, tag, place, direction, scripts, numbers, items and links.
 - `camera` has the place and the direction of the camera, and the command that moves it there again.
 - `messages` are the last messages of Studio, newest last.
-- `answers` are the last 200 answers, with their numbers, the names of the AIs and the commands. `answered` counts every answer.
+- `answers` are the last 200 answers. Each one has its number in `n`, the name of the AI in `who`, the `id` of its file, the `command` and the `answer`. `answered` counts every answer.
 - `script_errors` lists the scripts that did not compile. `trying` and `last_try` describe the test of a script.
 - `pictures` lists the last pictures that Studio wrote, newest first.
 - `baking`, `bake_shown`, `bake_kept`, `bake_stale` and `light_view` describe the light of the level. `auditing` and `audit` describe the search for holes in the walls.

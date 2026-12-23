@@ -105,7 +105,7 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
     }
     if let Some(folder) = crate::agent::link_folder() {
         ui.add_space(8.0);
-        ui.label("A program without MCP writes its commands into inbox.txt in this folder:");
+        ui.label("A program without MCP writes its commands into a file of this folder, such as inbox-1.txt:");
         ui.label(
             egui::RichText::new(folder.display().to_string())
                 .monospace()

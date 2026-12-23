@@ -5,7 +5,8 @@
 //! on, Studio keeps `live.json` in `<kjk's folder>/studio/editor-link/` up to
 //! date: the project, the level, the selection as the details panel describes
 //! it, the camera, the last messages, and the answers to the commands of AIs.
-//! And it runs each line of `inbox.txt` there as a command ([`crate::run`]).
+//! And it runs each line of the files `inbox*.txt` there as a command
+//! ([`crate::run`]).
 //! `docs/modding-sdk/studio/AGENT.md` describes both. Only programs that can
 //! write to the user's own folder can reach the inbox. Nothing listens on the
 //! network.
@@ -20,7 +21,7 @@ use kjk_game::scene::{FlyCamera, game_to_bevy};
 use mod_manager::studio;
 use serde_json::{Value, json};
 use studio_core::Target;
-use studio_core::agent_link::{SET_ASIDE, set_aside};
+use studio_core::agent_link::{SET_ASIDE, inboxes, set_aside};
 use studio_core::bus::{Command, CommandSource};
 
 use crate::run::{self, Desk, Entry, INBOX, Log};
@@ -36,8 +37,10 @@ const README: &str = "\
 An AI app with MCP needs nothing from this folder. Set it up once with
 `kjk mod mcp`, and it has the tools of kjk Studio, such as `studio_run`.
 
-A program without MCP writes one command per line into `inbox.txt` in this
-folder. kjk Studio runs the lines and writes the answers to `live.json`.
+A program without MCP writes its commands into a file of this folder with a
+name such as `inbox-20261223-1.txt`, one command on each line. The first line
+can be `id` and a text, and every answer then repeats that text. kjk Studio
+runs the lines and writes the answers to `live.json`.
 
 `docs/modding-sdk/studio/AGENT.md` in the kjk folder lists every command.
 ";
@@ -216,15 +219,15 @@ pub(crate) struct Link {
 impl Link {
     /// Makes the folder ready, with the README for AIs.
     ///
-    /// The lines that were written to `inbox.txt` while AI access was off do
-    /// not run ([`set_aside`]). A line in `log` says that.
+    /// The lines that were written to the inbox while AI access was off do not
+    /// run ([`set_aside`]). A line in `log` says that.
     pub(crate) fn open(log: &mut Log) -> Result<Link, String> {
         let folder = link_folder().ok_or("kjk's folder is not known (set KJK_HOME)")?;
         let named = |error: std::io::Error| format!("{}: {error}", folder.display());
         std::fs::create_dir_all(&folder).map_err(named)?;
         std::fs::write(folder.join("README.md"), README).map_err(named)?;
         if set_aside(&folder, false)? {
-            log.note("inbox.txt", SET_ASIDE);
+            log.note("inbox", SET_ASIDE);
         }
         Ok(Link {
             folder,
@@ -251,19 +254,30 @@ impl Link {
         self.write_state(desk, log, character, place);
     }
 
+    /// Runs the files of the inbox in the order of their names. Two programs
+    /// that write at once each write a file of their own.
     fn run_inbox(&mut self, desk: &mut Desk, log: &mut Log) {
-        let inbox = self.folder.join("inbox.txt");
-        // Taken first, so lines the agent writes meanwhile wait for the
+        for inbox in inboxes(&self.folder) {
+            self.run_file(desk, log, &inbox);
+            // `ui link off` ends AI access, so the lines after it do not run.
+            if desk.ui.ai_wanted == Some(false) {
+                break;
+            }
+        }
+    }
+
+    fn run_file(&mut self, desk: &mut Desk, log: &mut Log, inbox: &Path) {
+        // Taken first, so lines that a program writes meanwhile wait for the
         // next turn.
         let taken = self.folder.join("inbox.taken");
-        if std::fs::rename(&inbox, &taken).is_err() {
+        if std::fs::rename(inbox, &taken).is_err() {
             return;
         }
         let text = std::fs::read_to_string(&taken).unwrap_or_else(|_| String::new());
         let _ = std::fs::remove_file(&taken);
-        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            self.run_line(desk, log, line);
-            // `ui link off` ends AI access, so the lines after it do not run.
+        let (id, lines) = batch_of(&text);
+        for line in lines {
+            self.run_line(desk, log, id.as_deref(), line);
             if desk.ui.ai_wanted == Some(false) {
                 break;
             }
@@ -276,7 +290,7 @@ impl Link {
 
     /// Runs one line. `begin` and `end` are the inbox's own: every call
     /// through MCP is one undo step by itself.
-    fn run_line(&mut self, desk: &mut Desk, log: &mut Log, line: &str) {
+    fn run_line(&mut self, desk: &mut Desk, log: &mut Log, id: Option<&str>, line: &str) {
         let owned = run::words_of(line);
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
         let done = match (words.as_slice(), &self.stopped) {
@@ -285,7 +299,7 @@ impl Link {
             (["begin"], _) => dispatch(desk, Command::BeginBatch),
             _ => {
                 let open = desk.state.bus.agent.batch_start.is_some();
-                if run::line(desk, log, (INBOX, None), line).is_err() && open {
+                if run::line(desk, log, (INBOX, id), line).is_err() && open {
                     self.stopped = Some(line.to_string());
                 }
                 return;
@@ -295,7 +309,7 @@ impl Link {
         log.push(Entry {
             n: 0,
             who: INBOX.to_string(),
-            id: None,
+            id: id.map(str::to_string),
             line: line.to_string(),
             ok,
             answer: done.map_or_else(|why| why, |says| format!("ok: {says}")),
@@ -314,6 +328,24 @@ impl Link {
             )),
         }
     }
+}
+
+/// The longest id of a batch, in characters.
+const ID: usize = 64;
+
+/// The id of a file of the inbox, when its first line is `id <text>`, and its
+/// command lines.
+fn batch_of(text: &str) -> (Option<String>, Vec<&str>) {
+    let mut lines: Vec<&str> = (text.lines().map(str::trim))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let id = (lines.first())
+        .and_then(|line| line.strip_prefix("id "))
+        .map(|id| id.trim().chars().take(ID).collect());
+    if id.is_some() {
+        lines.remove(0);
+    }
+    (id, lines)
 }
 
 fn dispatch(desk: &mut Desk, command: Command) -> Result<String, String> {
