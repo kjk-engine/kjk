@@ -4345,7 +4345,7 @@ fn area_ground(
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
     let drawn = crate::ground::drawn_faces(&ground.textures, floors);
-    let (mask, measures) = crate::ground::GroundMask::build_measured(
+    let (mask, measures) = crate::ground::GroundMask::build_kept(
         &ground,
         area_walk,
         &drawn,

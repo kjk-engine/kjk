@@ -593,7 +593,11 @@ fn follow(
             0.0
         }),
         fog_color: fog.map_or(Vec4::ZERO, |fog| {
-            Vec3::from_array(fog.color).extend(fog.haze.map_or(0.0, |haze| haze.low_most))
+            (now.file().and_then(|sky| sky.fog_colour))
+                .map_or(Vec3::from_array(fog.color), |own| {
+                    Vec3::from_array(own.map(|part| part as f32))
+                })
+                .extend(fog.haze.map_or(0.0, |haze| haze.low_most))
         }),
         fog_range: fog.map_or(Vec4::new(1e9, 2e9, 0.0, 0.0), |fog| {
             let (low, thin) = fog

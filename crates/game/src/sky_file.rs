@@ -65,6 +65,13 @@ impl Light {
         hue * self.brightness as f32
     }
 
+    /// The stored level of the light it gives the area, less while it sets
+    /// (`sky_now::share_up`).
+    fn given(&self) -> [f64; 3] {
+        let share = crate::sky_now::share_up(self.way().y);
+        self.colour.map(|part| part * f64::from(share).powf(1.0 / 2.2))
+    }
+
     /// Its linear light on a surface that faces it.
     pub fn linear(&self) -> Vec3 {
         vec3(self.colour).powf(crate::stored_fill::GAMMA)
@@ -130,6 +137,48 @@ pub struct Pull {
     pub strength: f64,
 }
 
+/// The stars of a calculated sky.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stars {
+    /// The linear light of the brightest star. 0 draws none.
+    pub brightness: f64,
+    /// The share of the sky's places that hold a star, from 0 to 1.
+    pub amount: f64,
+    /// The linear light of the band of the galaxy at its brightest.
+    pub band: f64,
+    /// How far over the horizon the air hides them, in degrees.
+    pub from_deg: f64,
+}
+
+impl Default for Stars {
+    fn default() -> Stars {
+        Stars {
+            brightness: 0.0,
+            amount: 0.2,
+            band: 0.0,
+            from_deg: 12.0,
+        }
+    }
+}
+
+/// The final picture as an eye used to the dark sees it (`night_eye`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NightEye {
+    /// How far it goes in the dark, from 0 to 1.
+    pub strength: f64,
+    /// The hue of what the eye sees in the dark. Its brightness says nothing.
+    pub colour: [f64; 3],
+}
+
+impl Default for NightEye {
+    fn default() -> NightEye {
+        NightEye {
+            strength: 0.75,
+            colour: [0.60, 0.74, 1.0],
+        }
+    }
+}
+
 /// A sky file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sky {
@@ -137,6 +186,9 @@ pub struct Sky {
     pub lights: Vec<Light>,
     /// The level a surface that sees the whole sky shows of it.
     pub soft_light: Option<[f64; 3]>,
+    /// The colour of the area's fog under this sky. Without it the fog keeps
+    /// the area's own.
+    pub fog_colour: Option<[f64; 3]>,
     /// Half the width of each light as the bake sees it, in radians.
     pub shadow_width: Option<f64>,
     /// Whether the sky is calculated (`draw = "calculated"`) and drawn in
@@ -144,6 +196,9 @@ pub struct Sky {
     pub calculated: bool,
     /// The sky rooms that a calculated sky takes the place of.
     pub replaces: Vec<String>,
+    /// The textures of the rooms' meshes that KOTOR lets glow and that take
+    /// the area's light instead, such as a town painted on a card by day.
+    pub no_glow: Vec<String>,
     pub air: Air,
     /// The colour of the flat ground that reaches from the area to the
     /// horizon.
@@ -163,6 +218,8 @@ pub struct Sky {
     /// The sky just over the horizon, and how high its pull reaches.
     pub horizon: Pull,
     pub horizon_height_deg: f64,
+    pub stars: Stars,
+    pub night_eye: NightEye,
     /// The ships that fly over the area.
     pub traffic: traffic::Traffic,
 }
@@ -172,9 +229,11 @@ impl Default for Sky {
         Sky {
             lights: Vec::new(),
             soft_light: None,
+            fog_colour: None,
             shadow_width: None,
             calculated: false,
             replaces: Vec::new(),
+            no_glow: Vec::new(),
             air: Air::default(),
             ground: [0.5; 3],
             ground_veil_deg: 0.0,
@@ -185,6 +244,8 @@ impl Default for Sky {
             zenith_full_deg: 60.0,
             horizon: Pull::default(),
             horizon_height_deg: 6.0,
+            stars: Stars::default(),
+            night_eye: NightEye::default(),
             traffic: traffic::Traffic::default(),
         }
     }
@@ -206,14 +267,18 @@ impl Sky {
             "sun",
             "moon",
             "soft_light",
+            "fog_colour",
             "shadow_width",
             "draw",
             "replaces",
+            "no_glow",
             "air",
             "ground",
             "top",
             "zenith",
             "horizon",
+            "stars",
+            "night_eye",
             "ship",
             "lane",
         ];
@@ -244,6 +309,12 @@ impl Sky {
                 Some(colour(item).ok_or("`soft_light` is not three numbers of 0 or more")?)
             }
         };
+        let fog_colour = match table.get("fog_colour") {
+            None => None,
+            Some(item) => {
+                Some(colour(item).ok_or("`fog_colour` is not three numbers of 0 or more")?)
+            }
+        };
         let calculated = match table.get("draw").map(|item| item.as_str()) {
             None | Some(Some("original")) => false,
             Some(Some("calculated")) => true,
@@ -252,9 +323,11 @@ impl Sky {
         let mut sky = Sky {
             lights,
             soft_light,
+            fog_colour,
             shadow_width,
             calculated,
             replaces: names(table, "replaces")?,
+            no_glow: names(table, "no_glow")?,
             traffic: traffic::Traffic::of(table)?,
             ..Default::default()
         };
@@ -302,6 +375,19 @@ impl Sky {
             horizon.number("height_deg", &mut sky.horizon_height_deg, 0.1..=90.0)?;
             horizon.done()?;
         }
+        if let Some(stars) = Keys::of(table, "stars")? {
+            let own = &mut sky.stars;
+            stars.number("brightness", &mut own.brightness, 0.0..=20.0)?;
+            stars.number("amount", &mut own.amount, 0.0..=1.0)?;
+            stars.number("band", &mut own.band, 0.0..=5.0)?;
+            stars.number("from_deg", &mut own.from_deg, 0.1..=90.0)?;
+            stars.done()?;
+        }
+        if let Some(eye) = Keys::of(table, "night_eye")? {
+            eye.number("strength", &mut sky.night_eye.strength, 0.0..=1.0)?;
+            eye.colour("colour", &mut sky.night_eye.colour)?;
+            eye.done()?;
+        }
         Ok(sky)
     }
 
@@ -327,11 +413,11 @@ impl Sky {
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
         numbers.extend(first.toward);
-        numbers.extend(first.colour);
+        numbers.extend(first.given());
         numbers.extend(self.soft_light.unwrap_or([0.0; 3]));
         if let Some(second) = self.lights.get(1) {
             numbers.extend(second.toward);
-            numbers.extend(second.colour);
+            numbers.extend(second.given());
         }
         numbers.extend(self.shadow_width);
         let words: Vec<String> = numbers.iter().map(f64::to_string).collect();

@@ -22,7 +22,8 @@ const FIGHT_CORE: f32 = 0.45;
 const RAY_WALLS: u32 = 3u;
 const NONE_LIGHT: u32 = 0xffffffffu;
 const SUN_RADIUS: f32 = 100.0;
-const SUN_REACH: f32 = 42.0;
+// Far enough for the shadow of a 60 m spire under a sun 6 degrees up.
+const SUN_REACH: f32 = 600.0;
 // Upper bound for a reservoir's unbiased contribution weight. The weight is the sum of the
 // candidates' target values divided by M times the chosen target value. With N equally bright
 // lights it equals N, and a cell lists at most 4,095 lights, so this bound only catches

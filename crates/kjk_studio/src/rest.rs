@@ -8,9 +8,12 @@
 //! commands. The editor and the game still run every frame, so the
 //! watcher, the agent link and work in the background go on. A rest begins
 //! `AFTER` the last work: a command answered, an edit, a picture, a redo, a
-//! bake, a change of the area's files, or pipelines compiling. The rest
+//! change of the area's files, or pipelines compiling. The rest
 //! ends in the frame work arrives, so a picture asked is drawn and settles
 //! as it would without the rest. A Studio with a window never rests.
+//!
+//! A running bake is no work of the view's: the bake is a program of its own
+//! that needs the graphics card and the processor, so the view rests for it.
 
 use std::time::{Duration, Instant};
 
@@ -72,7 +75,10 @@ pub(crate) fn rest(
         return;
     }
     let inbox = ui.link.as_ref().map(|link| link.folder.join("inbox.txt"));
-    let answered = ui.link.as_ref().map_or(0, crate::agent::Link::answered_count);
+    let answered = ui
+        .link
+        .as_ref()
+        .map_or(0, crate::agent::Link::answered_count);
     let work = state.has_work()
         || pictures.busy()
         || redos.is_some_and(|redos| redos.busy())

@@ -111,6 +111,7 @@ struct DomeParams {
     glare1: Vec4,
     glare2: Vec4,
     more: Vec4,
+    stars: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -186,6 +187,8 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
     };
     let (way1, disc1, glare1, half1) = part(0, suns.first);
     let (way2, disc2, glare2, half2) = part(1, suns.second);
+    let moon = |index: usize| f32::from(sky.lights.get(index).is_some_and(|light| light.moon));
+    let stars = &sky.stars;
     DomeParams {
         way1,
         way2,
@@ -193,7 +196,18 @@ fn dome_params(sky: &Sky, suns: &Suns, linear: bool) -> DomeParams {
         disc2,
         glare1,
         glare2,
-        more: Vec4::new(half1, half2, if linear { 1.0 } else { 0.0 }, 0.0),
+        more: Vec4::new(
+            half1,
+            half2,
+            if linear { 1.0 } else { 0.0 },
+            moon(0) + 2.0 * moon(1),
+        ),
+        stars: Vec4::new(
+            stars.brightness as f32,
+            stars.amount as f32,
+            stars.band as f32,
+            (stars.from_deg as f32).to_radians().sin(),
+        ),
     }
 }
 

@@ -18,8 +18,11 @@ struct Dome {
     glare1: vec4<f32>,
     glare2: vec4<f32>,
     // x and y half the width of each sun (radians), z 1 when the main pass is
-    // linear.
+    // linear, w 1 when the first is a moon plus 2 when the second is.
     more: vec4<f32>,
+    // x the brightest star, y the share of the cells that hold one, z the
+    // galaxy's band, w the sine of the height where the air hides them.
+    stars: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> dome: Dome;
@@ -40,7 +43,65 @@ fn vertex(@location(0) position: vec3<f32>) -> Varyings {
     return out;
 }
 
-fn sun_light(way: vec3<f32>, sun: vec4<f32>, disc: vec4<f32>, glare: vec4<f32>, half_width: f32) -> vec3<f32> {
+fn hash3(p: vec3<f32>) -> vec3<f32> {
+    var v = vec3<u32>(vec3<i32>(floor(p))) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> vec3<u32>(16u);
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
+}
+
+fn noise(p: vec3<f32>) -> f32 {
+    let c = floor(p);
+    let f = fract(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    let o = vec2<f32>(0.0, 1.0);
+    let low = mix(mix(hash3(c).x, hash3(c + o.yxx).x, t.x), mix(hash3(c + o.xyx).x, hash3(c + o.yyx).x, t.x), t.y);
+    let high = mix(mix(hash3(c + o.xxy).x, hash3(c + o.yxy).x, t.x), mix(hash3(c + o.xyy).x, hash3(c + o.yyy).x, t.x), t.y);
+    return mix(low, high, t.z);
+}
+
+fn clouds(p: vec3<f32>) -> f32 {
+    return (noise(p) + 0.5 * noise(p * 2.03 + 5.1) + 0.25 * noise(p * 4.1 + 9.7) + 0.125 * noise(p * 8.3 + 2.3)) / 1.875;
+}
+
+/// The cells along one side of the cube that the stars stand on.
+const STAR_CELLS: f32 = 110.0;
+
+/// The stars and the galaxy's band. A cell of a cube around the eye holds one
+/// star at most, well inside it, so no pixel looks at a neighbouring cell.
+fn star_light(way: vec3<f32>) -> vec3<f32> {
+    let clear = smoothstep(0.0, dome.stars.w, way.y);
+    let pixel = max(length(fwidth(way)) * 0.7, 1e-5);
+    if clear <= 0.0 || (dome.stars.x <= 0.0 && dome.stars.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let long = max(max(abs(way.x), abs(way.y)), abs(way.z));
+    let on_cube = way / long;
+    let flat_side = vec3<f32>(vec3<f32>(long) == abs(way));
+    // The middle of the cell, which stays on the cube's side.
+    let cell = floor(on_cube * STAR_CELLS * 0.5) * (1.0 - flat_side) + flat_side * sign(way) * STAR_CELLS;
+    let chance = hash3(cell + 512.0);
+    let more = hash3(cell + 1536.0);
+    // The galaxy crosses the sky as a wide band with dark lanes.
+    let across = dot(way, normalize(vec3<f32>(0.62, 0.35, -0.70)));
+    let river = exp(-across * across / 0.035);
+    let lanes = smoothstep(0.30, 0.68, clouds(way * 5.0 + 3.0));
+    var light = vec3<f32>(0.80, 0.86, 1.0) * dome.stars.z * river * lanes * (0.4 + 0.6 * clouds(way * 23.0));
+    if chance.x < dome.stars.y * (0.7 + 1.1 * river) {
+        let place = (cell + 0.2 + 0.6 * vec3<f32>(chance.yz, more.x)) * 2.0 / STAR_CELLS;
+        let star = normalize(place * (1.0 - flat_side) + flat_side * sign(way));
+        // Few are bright: each step of brightness has some three times as many.
+        let bright = min(0.012 / max(more.y, 0.004), 1.0);
+        let width = pixel * (0.75 + 0.6 * bright);
+        let off = length(way - star) / width;
+        let hue = mix(vec3<f32>(1.0, 0.80, 0.62), vec3<f32>(0.72, 0.84, 1.0), smoothstep(0.1, 0.7, more.z));
+        light += hue * dome.stars.x * bright * exp(-off * off);
+    }
+    return light * clear;
+}
+
+fn sun_light(way: vec3<f32>, sun: vec4<f32>, disc: vec4<f32>, glare: vec4<f32>, half_width: f32, moon: bool) -> vec3<f32> {
     if half_width <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -49,8 +110,13 @@ fn sun_light(way: vec3<f32>, sun: vec4<f32>, disc: vec4<f32>, glare: vec4<f32>, 
     let across = angle / half_width;
     let edge = max(fwidth(across), 1e-4);
     let inside = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, across);
-    // The disc is darker toward its rim.
-    let limb = 1.0 - 0.6 * (1.0 - sqrt(max(1.0 - across * across, 0.0)));
+    // A sun's disc is darker toward its rim. A moon's is even, with dark seas.
+    var limb = 1.0 - 0.6 * (1.0 - sqrt(max(1.0 - across * across, 0.0)));
+    if moon {
+        let ball = (way - sun.xyz * dot(way, sun.xyz)) / sin(half_width) - sun.xyz * sqrt(max(1.0 - across * across, 0.0));
+        let seas = smoothstep(0.42, 0.62, clouds(ball * 1.7 + 11.0));
+        limb = mix(1.0, 0.45, seas) * (0.85 + 0.3 * clouds(ball * 7.0));
+    }
     let halo = glare.x * exp(-max(angle - half_width, 0.0) / glare.y);
     let wide = angle / glare.w;
     let glow = glare.z / (1.0 + wide * wide) * smoothstep(0.8, 0.0, angle);
@@ -62,8 +128,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let way = normalize(in.way);
     // Level 0, as the turn jumps from 1 to 0 at one side of the sky.
     var light = textureSampleLevel(sky_tex, sky_sampler, view_uv(way), 0.0).rgb;
-    light += sun_light(way, dome.way1, dome.disc1, dome.glare1, dome.more.x);
-    light += sun_light(way, dome.way2, dome.disc2, dome.glare2, dome.more.y);
+    light += sun_light(way, dome.way1, dome.disc1, dome.glare1, dome.more.x, dome.more.w == 1.0 || dome.more.w == 3.0);
+    light += sun_light(way, dome.way2, dome.disc2, dome.glare2, dome.more.y, dome.more.w >= 2.0);
+    light += star_light(way);
     if dome.more.z < 0.5 {
         light = encode_22(min(light, vec3<f32>(1.0)));
     }

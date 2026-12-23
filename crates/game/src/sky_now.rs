@@ -94,6 +94,14 @@ impl SceneSky {
     }
 }
 
+/// The share of its light that a sun gives the area at the height `up` over
+/// the horizon, as a sine. Its disc sinks from 0.7 degrees over the horizon to
+/// 0.7 degrees below it.
+pub fn share_up(up: f32) -> f32 {
+    let t = (up / 0.024 + 0.5).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// A system that reads the suns, by its place in `SkyNow::reads`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reader {
@@ -122,6 +130,8 @@ pub enum Reader {
     FarLand,
     /// The ships of the sky file's lanes.
     Ships,
+    /// How far the eye is used to the dark (`night_eye`).
+    NightEye,
     /// The sand that the wind blows off high edges.
     BlownSand,
     /// kjk Studio's Sky window.
@@ -129,7 +139,7 @@ pub enum Reader {
 }
 
 impl Reader {
-    pub const ALL: [Reader; 18] = [
+    pub const ALL: [Reader; 19] = [
         Reader::Surfaces,
         Reader::Particles,
         Reader::TracedSuns,
@@ -146,6 +156,7 @@ impl Reader {
         Reader::Sky,
         Reader::FarLand,
         Reader::Ships,
+        Reader::NightEye,
         Reader::BlownSand,
         Reader::Editor,
     ];
@@ -177,10 +188,23 @@ impl Default for SkyNow {
 }
 
 impl SkyNow {
-    /// The suns now, for `reader`.
+    /// The suns now, for `reader`. A sun that has set gives the area no light
+    /// any more. The sky itself still takes light from it.
     pub fn suns(&self, reader: Reader) -> Suns {
         self.reads[reader as usize].store(self.revision, Ordering::Relaxed);
-        self.suns
+        if self.file.is_none() || matches!(reader, Reader::Sky | Reader::NightEye | Reader::Editor)
+        {
+            return self.suns;
+        }
+        let up = |sun: Sun| Sun {
+            colour: sun.colour * share_up(sun.way.y),
+            ..sun
+        };
+        Suns {
+            first: self.suns.first.map(up),
+            second: self.suns.second.map(up),
+            curve: self.suns.curve,
+        }
     }
 
     /// The suns now for `reader`, or in an area without any the game's own

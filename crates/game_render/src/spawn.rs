@@ -1124,6 +1124,9 @@ pub(crate) struct Spawner<'t> {
     /// The room spawned now is a sky room that the look file asks to be
     /// drawn unlit under a bake (`look_file::Look::sky_unlit`).
     pub sky_unlit: bool,
+    /// The textures whose glow the area's sky file turns off
+    /// (`sky_file::Sky::no_glow`).
+    pub no_glow: Vec<String>,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
     /// body, including multi-hop attachments such as headgear on a head.
@@ -1448,6 +1451,7 @@ impl<'t> Spawner<'t> {
             walled: false,
             sky_room: false,
             sky_unlit: false,
+            no_glow: Vec::new(),
             owner: None,
             owners: BTreeMap::new(),
             solid: false,
@@ -2494,7 +2498,14 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
-        let own_glow = kjk_game::surface::decal_glow(part.self_illum, diffuse);
+        let own_glow = if is_room
+            && (part.texture.as_deref())
+                .is_some_and(|name| self.no_glow.iter().any(|own| own.eq_ignore_ascii_case(name)))
+        {
+            [0.0; 3]
+        } else {
+            kjk_game::surface::decal_glow(part.self_illum, diffuse)
+        };
         let vertex_alpha = [classic_surface, enhanced_surface]
             .iter()
             .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten));
@@ -4141,6 +4152,7 @@ pub(crate) fn spawn_scene(
         .flat_map(|model| model.animations.iter())
         .flat_map(clip_node_names)
         .collect();
+    spawner.no_glow = (loaded.sky.file.as_ref()).map_or(Vec::new(), |sky| sky.no_glow.clone());
     let mut boxes = kjk_game::shadows::BoxTally::default();
     for (index, placed) in loaded.models.iter().enumerate() {
         let room = loaded

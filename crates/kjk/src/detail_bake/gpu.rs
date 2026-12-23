@@ -372,6 +372,26 @@ pub(crate) struct Sun {
 }
 
 impl Sun {
+    /// This sun with the ways and the colours of `text`, as `--sun` gives
+    /// them: nine numbers, six more for a second sun, and one last for half
+    /// the suns' width. None for another count or a word that is no number.
+    pub(crate) fn with_lights(self, text: &str) -> Option<Sun> {
+        let v: Vec<f32> = (text.split_whitespace().map(str::parse).collect::<Result<_, _>>()).ok()?;
+        if !matches!(v.len(), 9 | 10 | 15 | 16) {
+            return None;
+        }
+        let three = |at: usize| Vec3::new(v[at], v[at + 1], v[at + 2]);
+        let width = (v.len() % 3 == 1).then(|| v[v.len() - 1]);
+        Some(Sun {
+            toward: three(0).normalize_or_zero(),
+            colour: three(3),
+            sky: three(6),
+            second: (v.len() >= 15).then(|| (three(9).normalize_or_zero(), three(12))),
+            width,
+            ..self
+        })
+    }
+
     /// `Params::sky` in the shader: the horizon's share, and what a level
     /// surface under the whole sky sees of it. Its rays come about the
     /// normal by the cosine, so it sees the mean of `h + (1 - h) z` with z
@@ -897,6 +917,14 @@ pub(crate) struct Kept {
     tlas: Option<(Vec<u32>, std::rc::Rc<(wgpu::Tlas, Vec<(wgpu::Buffer, wgpu::BlasTriangleGeometrySizeDescriptor, wgpu::Blas, u32, u8)>)>)>,
 }
 
+impl Kept {
+    /// Drops what the last bake's suns and sky gave. The scene, the
+    /// acceleration structure and the lamps' part hold nothing of them.
+    pub(crate) fn drop_sun(&mut self) {
+        self.sun = None;
+    }
+}
+
 /// The lamps' part of a bake (`Kept::lamps`): what the direct pass, the
 /// lamps' bounces and the probes' gather of the lamps' light give.
 struct LampPart {
@@ -976,6 +1004,9 @@ struct Scene {
     probe_range: (usize, usize),
     probe_at: Vec<Vec3>,
     probe_maps: Vec<Option<usize>>,
+    /// The rooms that do not draw the floor they are walked on
+    /// (`floorless_rooms`).
+    floorless: std::collections::BTreeSet<String>,
 }
 
 /// The graphics card's buffers of a scene that keep their size from one
@@ -1057,6 +1088,10 @@ fn make_scene(
     // They follow the triangles' middles, and every pass that lights them
     // runs over them alone (`run_from`).
     let probes = probe_places(reader, area, &level);
+    let floorless = floorless_rooms(&probes, |at| {
+        let (tri, _) = level.first_hit(at, -Vec3::Z, 3.0)?;
+        Some(room_name(&maps[facts[tri].map?]))
+    });
     let probe_first = places.len();
     places.extend(probes.iter().flat_map(|(_, at)| {
         PROBE_AXES.map(|axis| Place {
@@ -1127,6 +1162,7 @@ fn make_scene(
         probe_range,
         probe_at,
         probe_maps,
+        floorless,
     })
 }
 
@@ -1256,6 +1292,7 @@ pub(super) fn bake_lights(
         places,
         probe_at,
         probe_maps,
+        floorless,
         ..
     } = &*scene;
     let (grass, probe_first, probe_range) = (scene.grass, scene.probe_first, scene.probe_range);
@@ -1895,6 +1932,11 @@ pub(super) fn bake_lights(
             for (dir, sky_dir) in sky_dir_weighted.iter_mut().zip(&sky_dirs) {
                 *dir += *sky_dir * luma(of_sky);
             }
+            let probes_seen = if probe_range.1 > 0 {
+                probe_sun_and_sky(sun.toward, sun_rays, SKY_RAYS, width)?
+            } else {
+                Vec::new()
+            };
             // The share of each room's upward texels that lie under the open
             // sky, and from it how far the room is under a roof.
             let (rooms, room_of_map) = room_numbers(maps);
@@ -1908,16 +1950,34 @@ pub(super) fn bake_lights(
                     floor.1 += 1.0;
                 }
             }
-            let floors: HashMap<String, (f32, f32)> = (rooms.iter().zip(&counted_floors))
+            let mut floors: HashMap<String, (f32, f32)> = (rooms.iter().zip(&counted_floors))
                 .filter_map(|(room, floor)| floor.map(|floor| (room.clone(), floor)))
                 .collect();
-            let roofed: Vec<f32> = (maps.iter())
-                .map(|map| {
-                    let (all, open) = floors.get(&room_name(map)).copied().unwrap_or((0.0, 0.0));
-                    let share = ((open / all.max(1.0) - ROOFED_FROM) / (ROOFED_TO - ROOFED_FROM)).clamp(0.0, 1.0);
-                    if options.open_sky { 0.0 } else { 1.0 - share * share * (3.0 - 2.0 * share) }
-                })
-                .collect();
+            // A room whose floor another room draws has no floor texels of
+            // its own, so its probes are counted, which stand over its
+            // walkable floor. Without this, an open street whose ground had
+            // moved to another room's model was lit as a hall.
+            for room in floorless {
+                let mut floor = (0.0, 0.0);
+                for (k, _) in probes.iter().enumerate().filter(|(_, (of, _))| of == room) {
+                    floor.0 += 1.0;
+                    if probes_seen[6 * k + FROM_ABOVE][1] > OPENING_TO {
+                        floor.1 += 1.0;
+                    }
+                }
+                outln!(
+                    "  {room} draws no floor of its own: {:.3} of its walkable floor is under the open sky",
+                    floor.1 / floor.0
+                );
+                floors.insert(room.clone(), floor);
+            }
+            // How far a room is under a roof, from 0 to 1.
+            let under_roof = |room: &str| {
+                let (all, open) = floors.get(room).copied().unwrap_or((0.0, 0.0));
+                let share = ((open / all.max(1.0) - ROOFED_FROM) / (ROOFED_TO - ROOFED_FROM)).clamp(0.0, 1.0);
+                if options.open_sky { 0.0 } else { 1.0 - share * share * (3.0 - 2.0 * share) }
+            };
+            let roofed: Vec<f32> = maps.iter().map(|map| under_roof(&room_name(map))).collect();
             let mut listed: Vec<(String, f32, f32)> = (maps.iter().zip(&roofed))
                 .map(|(map, roofed)| {
                     let name = room_name(map);
@@ -1938,7 +1998,7 @@ pub(super) fn bake_lights(
             let panes: Vec<usize> = (0..facts.len()).filter(|&t| skylight[t]).collect();
             let pane_maps: std::collections::HashSet<usize> = panes.iter().filter_map(|&t| facts[t].map).collect();
             if probe_range.1 > 0 {
-                let seen = probe_sun_and_sky(sun.toward, sun_rays, SKY_RAYS, width)?;
+                let seen = &probes_seen;
                 let second: Vec<Vec3> = match sun.second {
                     Some((toward, colour)) => {
                         let of_second_sun = colour.powf(GAMMA);
@@ -1954,9 +2014,10 @@ pub(super) fn bake_lights(
                     let [sun_seen, sky_seen] = seen[j];
                     let roof = if options.open_sky {
                         0.0
+                    } else if j < probe_sides && floorless.contains(&probes[j / 6].0) {
+                        under_roof(&probes[j / 6].0)
                     } else if j < probe_sides {
-                        // Index 2 of `PROBE_AXES` is `Vec3::Z` (up in game space).
-                        let up_sky = seen[(j / 6) * 6 + 2][1];
+                        let up_sky = seen[(j / 6) * 6 + FROM_ABOVE][1];
                         probe_maps[j].map_or(
                             if up_sky > OPENING_TO { 0.0 } else { 1.0 },
                             |map| roofed[map],
@@ -3687,6 +3748,8 @@ const PROBE_AXES: [Vec3; 6] = [
     Vec3::NEG_Y,
     Vec3::Y,
 ];
+/// The slot of `PROBE_AXES` that faces up.
+const FROM_ABOVE: usize = 2;
 /// How far apart the probes stand, the low and high layers above walkable
 /// floors, the ceiling clearance for safe upper placement, and how far apart
 /// two storeys must be to each have their own probes (metres).
@@ -3733,6 +3796,26 @@ fn probe_places(reader: &Reader, area: &AreaIr, level: &Level) -> Vec<(String, V
         }
     }
     places
+}
+
+/// The rooms, by their names in lower case, where another room draws the
+/// floor under more than half of the probes. `drawn_by` gives the room whose
+/// lightmapped mesh is under a place. A remastered area may draw its whole ground in one
+/// room's model and leave the other rooms' models without a floor.
+fn floorless_rooms(
+    probes: &[(String, Vec3)],
+    drawn_by: impl Fn(Vec3) -> Option<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut rooms: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (room, at) in probes {
+        let (all, others) = rooms.entry(room).or_default();
+        *all += 1;
+        *others += usize::from(drawn_by(*at).is_some_and(|by| !by.eq_ignore_ascii_case(room)));
+    }
+    (rooms.into_iter())
+        .filter(|(_, (all, others))| 2 * others > *all)
+        .map(|(room, _)| room.to_string())
+        .collect()
 }
 
 /// The height of triangle `[a, b, c]` over the point `x`, `y`, or `None`

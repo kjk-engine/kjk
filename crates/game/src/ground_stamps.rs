@@ -572,6 +572,7 @@ impl Stamps {
 /// The measures of the mask's cells, as the ground worked them out
 /// (`ground::GroundMask::build_measured`): one per cell where a walkable
 /// face covers it, in the order of `MEASURES`, then `plants`.
+#[derive(Clone)]
 pub struct CellMeasures {
     pub min: Vec2,
     pub cell: f32,

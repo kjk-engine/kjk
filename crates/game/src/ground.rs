@@ -1037,6 +1037,7 @@ impl Ground {
 
 /// The weights of the ground's layers on a grid seen from above: one RGBA
 /// cell per `cell` metres, a layer per channel, from 0 to `MAX_WEIGHT`.
+#[derive(Clone)]
 pub struct GroundMask {
     /// The corner of the grid with the least X and Y (game space).
     pub min: Vec2,
@@ -1304,6 +1305,47 @@ impl GroundMask {
         plants: &[Vec2],
     ) -> Option<GroundMask> {
         Self::build_measured(ground, faces, drawn, surfaces, gates, plants).map(|(mask, _)| mask)
+    }
+
+    /// `build_measured`, or what it gave last when it is asked for the same
+    /// again. kjk Studio loads the area again to show each new bake, which
+    /// changes nothing of the ground. The Dune Sea's mask takes 16 s.
+    pub fn build_kept(
+        ground: &Ground,
+        faces: &[(u32, [[f32; 3]; 3])],
+        drawn: &[[[f32; 3]; 3]],
+        surfaces: Option<&collision_odyssey::Surfaces>,
+        gates: &[Gate],
+        plants: &[Vec2],
+    ) -> Option<(GroundMask, crate::ground_stamps::CellMeasures)> {
+        use std::hash::{Hash as _, Hasher as _};
+        type Made = Option<(GroundMask, crate::ground_stamps::CellMeasures)>;
+        static LAST: std::sync::Mutex<Option<(u64, Made)>> = std::sync::Mutex::new(None);
+        let mut key = std::hash::DefaultHasher::new();
+        format!("{ground:?} {surfaces:?} {gates:?}").hash(&mut key);
+        for (material, triangle) in faces {
+            (material, triangle.map(|corner| corner.map(f32::to_bits))).hash(&mut key);
+        }
+        for triangle in drawn {
+            triangle.map(|corner| corner.map(f32::to_bits)).hash(&mut key);
+        }
+        for plant in plants {
+            plant.to_array().map(f32::to_bits).hash(&mut key);
+        }
+        (faces.len(), drawn.len(), plants.len()).hash(&mut key);
+        let key = key.finish();
+        let held = |last: &Option<(u64, Made)>| {
+            last.as_ref()
+                .filter(|(of, _)| *of == key)
+                .map(|(_, made)| made.clone())
+        };
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(made) = held(&last) {
+            return made;
+        }
+        let made = Self::build_measured(ground, faces, drawn, surfaces, gates, plants);
+        *last = Some((key, made.clone()));
+        made
     }
 
     /// `build`, with each walkable cell's measures, which the ground's

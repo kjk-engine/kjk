@@ -11,7 +11,7 @@ import kjk::tone::{decode_22, encode, encode_22};
 
 @if(FUSE_UI) {
 struct FusedUiParams {
-    // x: tonemap mode, y: bitcast exposure scale, zw: unused.
+    // x: tonemap mode, y: bitcast exposure scale, zw: `night_eye`.
     roll: vec4<u32>,
     // The screens' settings, as `ui_over::screens_over` reads them.
     ui_params: vec4<f32>,
@@ -29,6 +29,7 @@ struct FusedUiParams {
 @group(0) @binding(1) var nearest: sampler;
 // `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = Classic Roll-Off, 4 = Off (Original).
 // `params.y`: bitcast float exposure scale (`exp2(exposure_bias)`), 0u => 1.0.
+// `params.zw`: the night eye's strength and colour (`night_eye`).
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
 }
 
@@ -98,10 +99,29 @@ fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
 }
 
-fn tonemap_rgb(raw_rgb: vec3<f32>, mode: u32, raw_exposure_bits: u32) -> vec3<f32> {
+/// The light as an eye used to the dark sees it (the Purkinje effect,
+/// `night_eye.rs`). The darker a pixel is, the more it is seen by the rods:
+/// they tell no colours apart, take blue-green light best and red light hardly
+/// at all. `eye.x` is the strength, and `eye.y` packs the colour they show as
+/// quarters. What is blue already, such as the night sky, keeps its colour.
+fn night_eye(linear: vec3<f32>, eye: vec2<u32>) -> vec3<f32> {
+    let strength = bitcast<f32>(eye.x);
+    if !(strength > 0.0) {
+        return linear;
+    }
+    let cones = dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let rods = dot(linear, vec3<f32>(0.08, 0.58, 0.34));
+    let seen = rods * unpack4x8unorm(eye.y).rgb * 4.0;
+    let dark = 1.0 - smoothstep(0.012, 0.16, cones);
+    let blue = linear.b / max(linear.r + linear.g + linear.b, 1e-6);
+    let warm = 1.0 - 0.8 * smoothstep(0.42, 0.56, blue);
+    return mix(linear, seen, min(strength, 1.0) * dark * warm);
+}
+
+fn tonemap_rgb(raw_rgb: vec3<f32>, mode: u32, raw_exposure_bits: u32, eye: vec2<u32>) -> vec3<f32> {
     let raw_exposure = select(bitcast<f32>(raw_exposure_bits), 1.0, raw_exposure_bits == 0u);
     let exposure = select(1.0, raw_exposure, raw_exposure >= 0.0 && raw_exposure < 1e10);
-    let linear = sanitize_hdr(raw_rgb) * exposure;
+    let linear = night_eye(sanitize_hdr(raw_rgb) * exposure, eye);
     var out: vec3<f32>;
     if mode == 0u {
         out = agx(linear, false);
@@ -124,7 +144,7 @@ fn tonemap_rgb(raw_rgb: vec3<f32>, mode: u32, raw_exposure_bits: u32) -> vec3<f3
 @fragment
 fn fragment_ui(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    let below = tonemap_rgb(drawn.rgb, fused.roll.x, fused.roll.y);
+    let below = tonemap_rgb(drawn.rgb, fused.roll.x, fused.roll.y, fused.roll.zw);
     let shown = screens_over(screens, previous, nearest, in.uv, fused.ui_params, fused.ui_tint.rgb, below);
     return vec4<f32>(shown, drawn.a);
 }
@@ -145,7 +165,7 @@ fn encode_classic_srgb(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    let out = tonemap_rgb(drawn.rgb, params.x, params.y);
+    let out = tonemap_rgb(drawn.rgb, params.x, params.y, params.zw);
     return vec4<f32>(out, drawn.a);
 }
 }

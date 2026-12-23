@@ -184,8 +184,10 @@ fn serve_args(plan: &Plan, levels: &Levels, weigh: bool) -> Vec<std::ffi::OsStri
     let mut args: Vec<std::ffi::OsString> = vec![crate::child::profile_arg(&plan.profile)];
     let mut push = |words: &[&str]| args.extend(words.iter().map(std::ffi::OsString::from));
     push(&["detail-bake", &format!("--game={}", plan.game), "--gpu"]);
-    if let Some(sun) = &entry.sun_args {
-        push(&["--sun", sun]);
+    // The suns themselves come with each request, so that the bake stays open
+    // while they move. These only say that there are some.
+    if entry.sun_args.is_some() {
+        push(&["--sun", "0 0 1 0 0 0 0 0 0"]);
     }
     if let Some(skylights) = &entry.skylights {
         push(&["--skylights", skylights]);
@@ -313,7 +315,7 @@ fn detail_bake(plan: &Plan, levels: &Levels, weigh: bool, out: &Path, log: &Path
         Levels::File(file) => (path(file), String::new()),
         Levels::Share(_, file) => (String::new(), path(file)),
     };
-    let request = format!("bake\t{}\t{}\t{levels_file}\t{levels_out}\n", path(&plan.dump), path(out));
+    let request = format!("bake\t{}\t{}\t{levels_file}\t{levels_out}\t{}\n", path(&plan.dump), path(out), plan.entry.sun_args.as_deref().unwrap_or(""));
     let answer = bake
         .input
         .write_all(request.as_bytes())

@@ -823,7 +823,6 @@ impl EditorState {
             || self.flora_asked
             || self.area_change.is_some()
             || self.bake_request.is_some()
-            || self.bake_job.is_some()
             || self.script_try.is_some()
             || self.audit_job.is_some()
             || self.distance.running().is_some()

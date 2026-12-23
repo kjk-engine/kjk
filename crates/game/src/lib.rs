@@ -216,6 +216,7 @@ pub mod net_feel;
 mod net_graph;
 pub mod net_join;
 mod net_thread;
+pub mod night_eye;
 pub mod odyssey_anim;
 pub mod pad;
 mod party_calls;
