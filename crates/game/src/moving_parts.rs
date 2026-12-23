@@ -212,7 +212,7 @@ impl Movement {
 
     /// The same movement in the space that `to` takes the model's into. `to`
     /// turns, moves and resizes alike in all directions.
-    fn into_space(self, to: &Matrix) -> Movement {
+    fn in_space(self, to: &Matrix) -> Movement {
         let linear = |v: DVec3| {
             DVec3::from_array([0, 1, 2].map(|r| (0..3).map(|c| f64::from(to[r][c]) * v[c]).sum()))
         };
@@ -243,7 +243,7 @@ impl Movement {
                 let mut out = (DVec3::MAX, DVec3::MIN);
                 for n in 0..8 {
                     let corner = DVec3::select(
-                        BVec3::new(n & 1 != 0, n & 2 != 0, n & 4 != 0).into(),
+                        BVec3::new(n & 1 != 0, n & 2 != 0, n & 4 != 0),
                         high,
                         low,
                     ) - pivot;
@@ -264,8 +264,8 @@ impl Moves {
     }
 
     /// The part's movements in the space that `to` takes the model's into.
-    pub(crate) fn into_space(&self, to: &Matrix) -> Moves {
-        Moves(self.0.iter().map(|movement| movement.into_space(to)).collect())
+    pub(crate) fn in_space(&self, to: &Matrix) -> Moves {
+        Moves(self.0.iter().map(|movement| movement.in_space(to)).collect())
     }
 
     /// The box round `positions` wherever the part goes.

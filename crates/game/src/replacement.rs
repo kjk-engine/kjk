@@ -782,7 +782,7 @@ fn fit_meshes(
             trunks.1.push(Trunk::of(g, &whole_way(&inv))?);
             winds.push(ClothWind::read(&g.name, n, blown, |v| turned(&whole_way(&inv), v))?);
             let own = stand.and_then(|stand| stand.moves_of(&g.name));
-            moves.push(own.map(|own| Arc::new(own.into_space(&whole_way(&inv)))));
+            moves.push(own.map(|own| Arc::new(own.in_space(&whole_way(&inv)))));
         } else {
             own[slot] = mesh;
             trunks.0[slot] = Trunk::of(g, &whole_way(&inv))?;
