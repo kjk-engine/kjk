@@ -73,6 +73,7 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
+pub mod cell_frames;
 pub mod cell_loader;
 pub mod character;
 pub mod clip_events;

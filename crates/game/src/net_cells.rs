@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
+use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
 use net::session::ClientEvent;
 use net::session::cells_msg::CellPlace;
@@ -31,6 +32,7 @@ use sim::{CellId, Level};
 use vfs::resolver::Resolver;
 
 use crate::active_scenes::{ActiveScenes, CellRenderState, RenderCell};
+use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, ModuleLoader};
 use crate::hardware_budget::HardwareBudget;
 use crate::lifecycle::LoadingScreen;
@@ -202,10 +204,7 @@ pub struct NetCells {
     /// The cell for which the loading screen is up.
     waits_for: Option<CellId>,
     counts: Counts,
-    /// When the last cell came in.
-    entered_at: Option<Instant>,
-    /// When this frame began.
-    began: Option<Instant>,
+    frames: CellFrames,
 }
 
 /// What happened in the session so far.
@@ -217,15 +216,7 @@ pub struct Counts {
     pub were_spawned: u32,
     /// How often the loading screen came up.
     pub screens: u32,
-    /// The longest frame in the second after a cell came in, and the longest of
-    /// all the others since the first cell was shown. It is the time of the main
-    /// thread from the first system to the last, in milliseconds.
-    pub longest_after_entering_ms: f64,
-    pub longest_other_ms: f64,
 }
-
-/// For so long the frames count as those after a cell came in.
-const AFTER_ENTERING: Duration = Duration::from_secs(1);
 
 impl NetCells {
     pub fn new(loader: Option<Box<dyn LoadsModules>>, draws: bool, most_scenes: usize) -> NetCells {
@@ -238,23 +229,8 @@ impl NetCells {
             gone: Vec::new(),
             waits_for: None,
             counts: Counts::default(),
-            entered_at: None,
-            began: None,
+            frames: CellFrames::default(),
         }
-    }
-
-    /// Counts how long the frame took that began with [`begin_frame`].
-    fn end_frame(&mut self, now: Instant) {
-        let Some(began) = self.began.take().filter(|_| self.shown.is_some()) else {
-            return;
-        };
-        let entered = self.entered_at;
-        let is_after = entered.is_some_and(|at| now.duration_since(at) < AFTER_ENTERING);
-        let longest = match is_after {
-            true => &mut self.counts.longest_after_entering_ms,
-            false => &mut self.counts.longest_other_ms,
-        };
-        *longest = longest.max(now.duration_since(began).as_secs_f64() * 1e3);
     }
 
     /// The cells of a run that loads its modules with `lifecycle`.
@@ -277,6 +253,11 @@ impl NetCells {
     /// For the report of the run. None in the classic form.
     pub fn counts(&self) -> Option<Counts> {
         self.shown.map(|_| self.counts)
+    }
+
+    /// The frames around each time that another cell came in.
+    pub fn crossings(&self) -> &[Crossing] {
+        self.frames.crossings()
     }
 
     /// Whether the loading screen is up because the player waits for a cell.
@@ -534,7 +515,7 @@ impl NetCells {
             was_spawned,
         };
         self.shown = Some(home);
-        self.entered_at = Some(Instant::now());
+        self.frames.enter(home.0);
         self.counts.entered += 1;
         self.counts.were_spawned += u32::from(was_spawned);
         Some(entered)
@@ -589,14 +570,16 @@ fn spawn(scenes: &mut ActiveScenes, cell: CellId, dressed: DressedScene) -> Spaw
     }
 }
 
-/// The first system of a frame. With [`end_frame`] it times the frame.
-pub(crate) fn begin_frame(mut joined: ResMut<Joined>) {
-    joined.cells.began = Some(Instant::now());
+/// The first system of a frame. With [`end_frame`] it times the frame. Both run
+/// on the main thread, whose processor time they read.
+pub(crate) fn begin_frame(mut joined: ResMut<Joined>, _: NonSendMarker) {
+    joined.cells.frames.begin();
 }
 
 /// The last system of a frame.
-pub(crate) fn end_frame(mut joined: ResMut<Joined>) {
-    joined.cells.end_frame(Instant::now());
+pub(crate) fn end_frame(mut joined: ResMut<Joined>, _: NonSendMarker) {
+    let counts = joined.cells.shown.is_some();
+    joined.cells.frames.end(counts);
 }
 
 /// Goes on with the cells after each frame of the client (`net_join::advance`).

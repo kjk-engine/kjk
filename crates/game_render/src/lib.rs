@@ -37,6 +37,7 @@ pub use first_pose_probes::probes as first_pose_probes;
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;
+mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;
 mod loose_sim;

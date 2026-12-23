@@ -1578,6 +1578,7 @@ pub(crate) fn advance(
             "rtt_ms": link.map(|l| l.rtt_us as f64 / 1000.0),
             "loss_percent": link.map(|l| l.loss_ppm as f64 / 10_000.0),
             "cells": joined.cells.counts(),
+            "crossings": joined.cells.crossings(),
             "bytes_up": link.map(|l| l.bytes_sent),
             "bytes_down": link.map(|l| l.bytes_received),
     });
