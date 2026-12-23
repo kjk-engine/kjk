@@ -896,13 +896,10 @@ fn parse_blade_table(tbl: &Table, number: usize) -> Result<BladeMeta, String> {
 }
 
 fn parse_point_table(tbl: &Table) -> Result<PointMeta, String> {
-    let name = opt_str(tbl, "name").unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if name.is_empty() || name.len() > 31 || !name.chars().all(plain) {
-        return Err(
-            "name must have 1 to 31 letters, digits or underscores, such as \"bullethook\"".into(),
-        );
-    }
+    let name = opt_str(tbl, "name")
+        .filter(|name| (1..=31).contains(&name.len()) && name.chars().all(plain))
+        .ok_or("name must have 1 to 31 letters, digits or underscores, such as \"bullethook\"")?;
     let at = opt_f32_arr(tbl, "at")?
         .ok_or("at is missing. It is a place in metres, such as [0.0, 0.25, 0.06]")?;
     Ok(PointMeta { name, at })

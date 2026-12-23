@@ -278,10 +278,11 @@ pub fn find_in(discovery: &Discovery, paths: &Paths, wish: &FindWish) -> Result<
     let all = look(&played.install).map_err(Error::bad)?;
     let (fits, found) = wanted.best(wish.kind, all);
     // Whatever the game does not have in the same way as it was sold comes
-    // from a mod, from the override folder or from the Steam Workshop.
+    // from a mod, from the override folder or from the Steam Workshop. The
+    // sold game cannot open an area that a mod adds, so all of it is marked.
     let own: BTreeSet<String> = match fits.is_empty() {
         true => BTreeSet::new(),
-        false => look(&sold).unwrap_or_default().iter().map(words).collect(),
+        false => (look(&sold).iter().flatten()).map(words).collect(),
     };
     let entries: Vec<Entry> = fits
         .into_iter()

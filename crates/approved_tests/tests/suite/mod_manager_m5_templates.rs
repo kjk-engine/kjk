@@ -114,7 +114,7 @@ fn a_template_refuses_the_kind_of_another() {
                 assert_eq!(made.expect(&what).kind, Some(kind.as_str()), "{what}");
                 continue;
             }
-            let why = made.err().expect(&what);
+            let why = made.expect_err(&what);
             let words = if has_kinds(*template) {
                 "Its kinds are"
             } else {

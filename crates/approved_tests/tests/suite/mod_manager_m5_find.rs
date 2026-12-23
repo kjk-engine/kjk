@@ -270,10 +270,13 @@ const SCRIPT_NAMES: &[u8] = b"int VFX_IMP_HEAL = 1019;\n\
 void DestroyObject(object oDestroy);\n\
 // Functions that kjk adds.\neffect EffectHeal(int nDamageToHeal, int nHide = 0);\n";
 
+/// The name of a table, its columns and its rows.
+type Table<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
+
 /// A KOTOR install with one area, and with an item in its override folder.
 fn game(kjk: &Kjk) -> Discovery {
     let lines: [&[u8]; 4] = [b"", b"Synthetic City", b"Mend", b"Blaster Pistol"];
-    let tables: [(&str, &[&str], &[&[&str]]); 8] = [
+    let tables: [Table; 8] = [
         (
             "baseitems",
             &["label", "name", "itemclass", "equipableslots", "modeltype"],
