@@ -313,7 +313,7 @@ fn studio_leaves_a_file_alone_that_another_program_changed() {
         let left = editor.project.save().expect("saves the rest");
         assert_eq!(left.len(), 1, "{left:?}");
         assert!(
-            left[0].starts_with("Studio did not change areas/taris.toml."),
+            left[0].starts_with("kjk Studio did not change areas/taris.toml."),
             "{left:?}"
         );
         assert!(
@@ -339,7 +339,7 @@ fn studio_leaves_a_file_alone_that_another_program_changed() {
     let left = project.save().expect("saves the rest");
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(
-        left[0].contains("Another program made the file"),
+        left[0].contains("Another program created the file"),
         "{left:?}"
     );
     assert_eq!(
@@ -561,7 +561,7 @@ fn only_the_difference_goes_into_a_toml_file() {
             "[[p]]\nname = \"a\"\n[[p]]\nname = \"b\"\n",
             "[[p]]\nname = \"a\"\n",
             "[[p]]\nname = \"c\"\n",
-            Err("a row that Studio does not read"),
+            Err("a row that kjk Studio does not read"),
         ),
     ];
     for (disk, old, new, wanted) in cases {
@@ -646,7 +646,7 @@ fn an_old_project_never_takes_the_place_of_a_mod() {
     fs::write(&manifest, format!("{made}# The player's own line.\n")).expect("writes the mod");
     let before = files(&folder);
     let (worked, said) = import(&temp, &old);
-    assert!(!worked && said.contains("has a mod already"), "{said}");
+    assert!(!worked && said.contains("already has a mod"), "{said}");
     assert_eq!(changed(&before, &files(&folder)), Vec::<String>::new());
 }
 

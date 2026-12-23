@@ -10,7 +10,7 @@ use level_data::cut::CutFile;
 use record::{ModManifest, ModSource, check_level_files};
 use studio_core::git::{self, Kind};
 use studio_core::project::TestPlayMode;
-use studio_core::{Command, Edit, Editor, Project, Target, recover};
+use studio_core::{Command, Edit, Editor, Project, Target, journal, recover};
 
 use crate::mod_manager_m1::{Temp, write_files};
 use crate::mod_manager_m6_studio::{
@@ -200,7 +200,7 @@ fn only_a_file_that_studio_wrote_gets_a_name_in_small_letters() {
     let before = files(&folder);
     project.put_box(wall("by-hand.box-1"));
     let (left, _) = save(&project);
-    one_line(&left, &[capital, LEVEL, "capital and small letters"]);
+    one_line(&left, &[capital, LEVEL, "uppercase and lowercase letters"]);
     assert_eq!(changed(&before, &files(&folder)), [PROJECT_FILE]);
 }
 
@@ -257,8 +257,8 @@ fn a_deleted_file_comes_back_only_with_a_change_of_studio() {
         let (left, notes) = save(&project);
         assert_eq!(left, NONE);
         let said = match in_studio {
-            true => "Studio wrote the file again",
-            false => "Studio did not write the file again",
+            true => "kjk Studio wrote the file again",
+            false => "kjk Studio did not write the file again",
         };
         one_line(&notes, &["Another program deleted areas/taris.toml.", said]);
         assert_eq!(folder.join(LEVEL).exists(), in_studio);
@@ -365,6 +365,7 @@ fn studio_never_writes_through_a_link() {
     for name in ["override/k_hand.nss", "mod.toml"] {
         let elsewhere = temp.0.join("elsewhere");
         let mut project = open(&folder).expect("opens the mod");
+        project.script("k_hand").expect("reads the script");
         fs::rename(folder.join(name), &elsewhere).expect("moves it out of the mod");
         symlink(&elsewhere, folder.join(name)).expect("makes the link");
         let theirs = read(&folder, name);
@@ -373,7 +374,6 @@ fn studio_never_writes_through_a_link() {
             "mod.toml" => project.save(),
             _ => {
                 let script = BTreeMap::from([("k_hand".to_string(), b"new".to_vec())]);
-                project.script("k_hand").expect("reads the script");
                 project.save_scripts(&script)
             }
         };
@@ -385,12 +385,146 @@ fn studio_never_writes_through_a_link() {
     }
 }
 
+/// A mod can come from anybody, and a link in Studio's own folder of the mod
+/// can lead to any file of the computer. Studio does not open such a mod, and
+/// the answer has nothing of that file.
+#[cfg(unix)]
+#[test]
+fn a_link_in_studios_own_folder_shows_no_other_file() {
+    const SECRET: &str = "a line that only the player reads";
+    let temp = Temp::new("files-studio-link");
+    let folder = by_hand(&temp);
+    open(&folder).expect("opens the mod").save().expect("saves");
+    let elsewhere = temp.0.join("elsewhere");
+    fs::write(&elsewhere, SECRET).expect("writes a file outside the mod");
+    for name in [PROJECT_FILE, ".kjk-studio/bake-levels.toml"] {
+        let file = folder.join(name);
+        let _ = fs::remove_file(&file);
+        std::os::unix::fs::symlink(&elsewhere, &file).expect("makes the link");
+        let why = open(&folder).map(drop).expect_err(name);
+        assert!(why.contains(name) && why.contains("is a link"), "{why}");
+        assert!(!why.contains(SECRET), "{why}");
+        fs::remove_file(&file).expect("removes the link");
+        open(&folder).expect("opens the mod without the link");
+    }
+}
+
+/// Studio makes the copy of a bake in its own folder of the mod. It does not
+/// make or delete anything there when a link leads to another folder.
+#[cfg(unix)]
+#[test]
+fn a_kept_bake_does_not_go_through_a_link() {
+    let temp = Temp::new("files-bake-link");
+    let folder = by_hand(&temp);
+    let (shown, elsewhere) = (temp.0.join("shown"), temp.0.join("elsewhere"));
+    write_files(&shown, &[("lm0.klm", b"light")]);
+    write_files(&elsewhere, &[("taris.new/mine.txt", b"mine")]);
+    let link = folder.join(".kjk-studio/bakes");
+    fs::create_dir_all(folder.join(".kjk-studio")).expect("makes Studio's folder");
+    std::os::unix::fs::symlink(&elsewhere, &link).expect("makes the link");
+    let before = files(&temp.0);
+    let keep = || studio_core::project::keep_bake(&shown, &folder, "taris");
+    let why = keep().expect_err("the link");
+    assert!(why.contains(".kjk-studio/bakes is a link"), "{why}");
+    assert_eq!(changed(&before, &files(&temp.0)), NONE);
+
+    fs::remove_file(link).expect("removes the link");
+    assert_eq!(keep(), Ok((folder.join("bakes/taris"), 1)));
+    assert_eq!(read(&folder, "bakes/taris/lm0.klm"), "light");
+}
+
+/// Only `mod_files.rs` uses the files of a mod directly, because it checks
+/// every link first. The other files of `studio_core` that use `std::fs` work
+/// in other folders.
+#[test]
+fn studio_uses_the_files_of_a_mod_in_one_place() {
+    const IN_OTHER_FOLDERS: [&str; 5] = [
+        // The link folder of the AIs.
+        "agent_link.rs",
+        // Only the names and sizes of what a package will have.
+        "export.rs",
+        // The old project that Studio makes a mod of.
+        "import.rs",
+        // The profiles of the player.
+        "launch.rs",
+        // The recovery copies.
+        "recover.rs",
+    ];
+    let sources = approved_tests::workspace().join("crates/studio_core/src");
+    let direct: Vec<String> = (files(&sources).into_iter())
+        .filter(|(_, text)| String::from_utf8_lossy(text).contains("std::fs"))
+        .map(|(name, _)| name)
+        .filter(|name| !IN_OTHER_FOLDERS.contains(&name.as_str()))
+        .collect();
+    assert_eq!(direct, ["mod_files.rs"]);
+}
+
+/// Another program changes `mod.toml` while Studio has a new script, whose
+/// folder `mod.toml` must declare. The save writes every other file, and the
+/// project stays unsaved until a save can write `mod.toml` too.
+#[test]
+fn a_save_without_mod_toml_is_not_a_whole_save() {
+    let temp = Temp::new("files-half");
+    let folder = by_hand(&temp);
+    fs::remove_dir_all(folder.join("override")).expect("removes the folder");
+    let without = with(MANIFEST, &[("assets = true\n", "")]);
+    let write = |text: &str| fs::write(folder.join("mod.toml"), text).expect("writes the mod.toml");
+    write(&without);
+    let mut editor = Editor::new(open(&folder).expect("opens the mod"));
+    editor
+        .apply(Edit::AddBox(wall("by-hand.box-1")))
+        .expect("adds a box");
+    let theirs = format!("{without}# Theirs.\n");
+    write(&theirs);
+    let scripts = BTreeMap::from([("k_new".to_string(), b"void main() {}".to_vec())]);
+
+    let left = editor.save_with(&scripts).expect("saves the rest");
+    one_line(&left, &["mod.toml", "Another program changed the file"]);
+    let why = studio_core::keep::all_saved(&left).expect_err("one file is left");
+    assert!(why.contains("saved the other files"), "{why}");
+    assert!(editor.unsaved());
+    assert_eq!(read(&folder, "mod.toml"), theirs);
+    assert!(read(&folder, LEVEL).contains("by-hand.box-1"));
+    assert_eq!(read(&folder, "override/k_new.nss"), "void main() {}");
+
+    write(&without);
+    assert_eq!(editor.save_with(&scripts), Ok(Vec::new()));
+    assert!(!editor.unsaved());
+    assert!(read(&folder, "mod.toml").contains("assets = true"));
+}
+
+/// A mod that a person made in a text editor can have a quest whose tag Studio
+/// does not allow for a new quest. Studio can still change that quest.
+#[test]
+fn a_quest_with_a_hyphen_in_its_tag_can_be_changed() {
+    let name = "records/quests.rec.toml";
+    let temp = Temp::new("files-hyphen");
+    let folder = by_hand(&temp);
+    let quest = with(ONE_QUEST, &[("\"hunt\"", "\"the-hunt\"")]);
+    write_files(&folder, &[(name, quest.as_bytes())]);
+    let mut editor = Editor::new(open(&folder).expect("opens the mod"));
+    let mut journal = editor.project.templates[journal::NAME].clone();
+    journal::set_entry(&mut journal.gff, "the-hunt", 20, "Run.", true).expect("adds an entry");
+    for (tag, works) in [("the-hunt", true), ("another-one", false)] {
+        let marked = editor.apply(Edit::MarkQuestOwned(tag.to_string()));
+        assert_eq!(marked.is_ok(), works, "{tag}: {marked:?}");
+    }
+    let changed = Edit::SetTemplate {
+        name: journal::NAME.to_string(),
+        template: Box::new(journal),
+    };
+    editor.apply(changed).expect("changes the quest");
+    assert_eq!(editor.save(), Ok(Vec::new()));
+    let saved = read(&folder, name);
+    for part in ["the-hunt", "Go.", "Run."] {
+        assert!(saved.contains(part), "{part}: {saved}");
+    }
+}
+
 /// A quest can name lines of the mod's `text/` files by their keys. Studio
 /// shows the keys, and a save keeps them.
 #[test]
 fn a_quest_keeps_the_keys_of_its_texts() {
-    use studio_core::journal;
-
     let name = "records/quests.rec.toml";
     let quest = with(
         ONE_QUEST,
@@ -428,6 +562,13 @@ fn a_quest_keeps_the_keys_of_its_texts() {
     let saved = read(&folder, name);
     assert!(saved.contains("text = \"Run.\""), "{saved}");
     assert!(!saved.contains("@needs.go"), "{saved}");
+
+    // A key that somebody writes into Studio is a key in the file too.
+    let gff = &mut project.templates.get_mut(journal::NAME).expect("it").gff;
+    journal::set_entry(gff, "hunt", 20, "@needs.end", true).expect("adds an entry");
+    assert_eq!(save(&project), (Vec::new(), Vec::new()));
+    let saved = read(&folder, name);
+    assert!(saved.contains("strref = \"@needs.end\""), "{saved}");
 }
 
 /// A new script needs the capability for `override/`. A script whose file name
@@ -528,7 +669,7 @@ fn a_script_from_another_level_follows_the_rules_for_files() {
     fs::remove_file(folder.join(DOOR)).expect("another program deletes the script");
     let (left, notes) = save(&editor.project);
     assert_eq!(left, NONE);
-    one_line(&notes, &[DOOR, "Studio did not write the file again"]);
+    one_line(&notes, &[DOOR, "kjk Studio did not write the file again"]);
     assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
     assert_eq!(door(&folder), None);
 

@@ -237,7 +237,7 @@ mod with_a_game {
         assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
         let named = problems(&status)[0];
         assert!(named.contains("k_open.nss line 4"), "{named}");
-        assert!(named.contains("until this is corrected"), "{named}");
+        assert!(named.contains("until this is fixed"), "{named}");
     }
 
     /// Studio opens a mod without a file that it cannot show, and the panel
@@ -249,7 +249,7 @@ mod with_a_game {
         let mut claude = studio.connect(CLAUDE);
         let status = call(&mut claude, "studio_status", json!({}));
         assert_eq!(status["project"]["level"], "syn_m01aa", "{status}");
-        let wanted = "Project: Studio does not show override/nowhere.git, because it found no level with the area nowhere.";
+        let wanted = "Project: kjk Studio does not show override/nowhere.git, because it found no level with the area nowhere.";
         let all = problems(&status);
         assert!(all.contains(&wanted), "{all:?}");
     }
@@ -272,7 +272,7 @@ mod with_a_game {
                 "gone",
                 "",
                 (project, gone.as_str()),
-                "The profile gone of test play does not exist.",
+                "The test-play profile \"gone\" does not exist.",
             ),
             ("broken", "", (project, broken.as_str()), "broken.toml"),
             (
@@ -294,7 +294,7 @@ mod with_a_game {
             assert!(problem.starts_with("Test play: "), "{problem}");
             assert!(problem.contains(says), "{problem}");
             assert!(
-                problem.contains("without the mods of test play"),
+                problem.contains("the mods of test play until this is fixed"),
                 "{problem}"
             );
             if !needs.is_empty() {

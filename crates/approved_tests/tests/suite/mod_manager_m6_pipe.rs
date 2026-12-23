@@ -2,7 +2,7 @@
 //! and kjk Studio. A small stand-in takes the place of Studio here, so that
 //! these tests need no graphics card.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -13,7 +13,7 @@ use mod_manager::making::{Image, Made};
 use mod_manager::mcp;
 use mod_manager::studio::client::{Connection, Lost, hand_over};
 use mod_manager::studio::pipe::{self, Listener, NoPipe, Stream};
-use mod_manager::studio::server::{Ask, GREETING, PROGRAMS, Server, Wants};
+use mod_manager::studio::server::{Ask, GREETING, PROGRAMS, SECOND_STARTS, Server, Wants};
 use mod_manager::studio::{self, link_folder};
 use mod_manager::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -312,10 +312,29 @@ fn next_line(stream: &Stream) -> Value {
     serde_json::from_str(&line).unwrap_or_else(|why| panic!("{why}: {line:?}"))
 }
 
-/// A program that opens the pipe and says nothing loses its place after ten
-/// seconds, and so does one that sends half a message. Until then, a second
-/// start of Studio still finds a free place. An AI that said who it is keeps
-/// its place, however long it is quiet.
+/// Whether Studio closed its end of `stream`. The answers that are still in the
+/// stream do not matter.
+fn is_closed(stream: &Stream) -> bool {
+    let mut lines = BufReader::new(stream.try_clone().expect("a second end"));
+    loop {
+        match lines.read_line(&mut String::new()) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(why) => {
+                return !matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+            }
+        }
+    }
+}
+
+fn request(method: &str, params: &Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })
+}
+
+/// A program that opens the pipe and does not greet Studio loses its place
+/// after ten seconds. It does not matter what else it sends. Until then, a
+/// second start of Studio still finds a free place. An AI that said who it is
+/// keeps its place, however long it is quiet.
 #[test]
 fn silent_programs_lose_their_places() {
     let kjk = kjk("m6-pipe-silent");
@@ -324,13 +343,22 @@ fn silent_programs_lose_their_places() {
     std::thread::spawn(move || stand_in(&asked, false));
     let mut quiet = connect(&link, CLAUDE);
     let began = Instant::now();
-    let silent: Vec<Stream> = (1..PROGRAMS)
-        .map(|nth| {
+    let undo = json!({ "name": "studio_undo", "arguments": {} });
+    let sends = [
+        String::new(),
+        "{\"jsonrpc\"".to_string(),
+        "no JSON\n".to_string(),
+        // A greeting without the version of MCP is no greeting.
+        format!("{}\n", request("initialize", &json!({}))),
+        format!("{}\n", request("ping", &json!({}))),
+        format!("{}\n", request("tools/call", &undo)),
+    ];
+    let silent: Vec<(&String, Stream)> = (sends.iter().cycle())
+        .take(PROGRAMS - 1)
+        .map(|sent| {
             let mut stream = raw(&link);
-            if nth % 2 == 0 {
-                stream.write_all(b"{\"jsonrpc\"").expect("sends");
-            }
-            stream
+            stream.write_all(sent.as_bytes()).expect("sends");
+            (sent, stream)
         })
         .collect();
     // The server takes the connections one after the other.
@@ -344,8 +372,43 @@ fn silent_programs_lose_their_places() {
     assert!(began.elapsed() < GREETING, "{:?}", began.elapsed());
     let codex = within(20, "free place", || Connection::open(&link, "Codex"));
     assert!(began.elapsed() >= GREETING, "{:?}", began.elapsed());
+    for (sent, stream) in &silent {
+        let what = format!("end of the connection that sent {sent:?}");
+        soon(&what, || is_closed(stream).then_some(()));
+    }
     assert!(run(&mut quiet, "undo").is_ok());
-    drop((silent, codex));
+    drop(codex);
+}
+
+/// Second starts of Studio that wait for their answer leave every place of the
+/// AIs free. The connection of a second start ends with its answer.
+#[test]
+fn second_starts_take_no_place_of_an_ai() {
+    let kjk = kjk("m6-pipe-places");
+    let link = link_of(&kjk);
+    let (server, asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+    let opens = request(studio::OPEN, &json!({}));
+    let waiting: Vec<(Stream, Ask)> = (0..SECOND_STARTS)
+        .map(|_| {
+            let mut stream = raw(&link);
+            writeln!(stream, "{opens}").expect("sends");
+            let ask = asked.recv_timeout(Duration::from_secs(10));
+            (stream, ask.expect("the second start"))
+        })
+        .collect();
+    let ais: Vec<Connection> = (0..PROGRAMS).map(|_| connect(&link, CLAUDE)).collect();
+    assert_eq!(server.clients().len(), PROGRAMS);
+    for (stream, ask) in waiting {
+        assert!(!is_closed(&stream));
+        ask.opened("opens it");
+        let opened = next_line(&stream);
+        assert_eq!(opened["result"]["says"], "opens it", "{opened}");
+        soon("end of the second start", || {
+            is_closed(&stream).then_some(())
+        });
+    }
+    assert_eq!(server.clients().len(), PROGRAMS);
+    drop(ais);
 }
 
 /// A connection uses the tools or hands over a mod. It cannot do both, and
@@ -364,18 +427,11 @@ fn a_connection_that_uses_the_tools_hands_over_nothing() {
     assert!(run(&mut claude, "undo").is_ok());
 
     let mut second = raw(&link);
-    let request = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let opened = ask_raw(&mut second, &request(studio::OPEN, json!({})));
+    let opened = ask_raw(&mut second, &request(studio::OPEN, &json!({})));
     assert_eq!(opened["result"]["says"], "opens None", "{opened}");
-    let undo = json!({ "name": "studio_undo", "arguments": {} });
-    for (method, params) in [
-        ("initialize", json!({ "clientInfo": { "name": "Codex" } })),
-        ("tools/call", undo),
-    ] {
-        let refused = ask_raw(&mut second, &request(method, params));
-        let why = refused["error"]["message"].as_str().unwrap_or("");
-        assert!(why.contains("cannot use the tools"), "{refused}");
-    }
+    soon("end of the second start", || {
+        is_closed(&second).then_some(())
+    });
 
     let mut app = App::start(&kjk, "2025-11-25");
     assert!(app.studios_tools().contains(&"studio_shot".to_string()));

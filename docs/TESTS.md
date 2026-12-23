@@ -271,8 +271,8 @@ have the tools for makers of mods. The two tests of `mod_assets_memory`,
 proposed on the same day, count the memory that the conversion of models and
 pictures reserves. The tests that open the game or its data need
 `--features rig`, and CI does not run those.
-The 106 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
-await approval. 104 of them are in the 13 files `mod_manager_m6_*.rs` in
+The 116 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
+await approval. 114 of them are in the 13 files `mod_manager_m6_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its
 tests check. `mod_manager_m6_agent`, `mod_manager_m6_pipe` and
 `mod_manager_m6_rules` have an AI that works in kjk Studio, and what it may do
@@ -283,12 +283,13 @@ have the files that Studio opens and saves. `mod_manager_m6_play` and
 `mod_manager_m6_patch` has the patch for two mods that set the same field.
 `mod_manager_m6_issues` has the fixes for the issues of a profile.
 `mod_manager_m6_look` has the colours and the fonts of Studio.
-`mod_manager_m6_small` has the names of broken files and the letters that the
-game cannot show. `mod_manager_m6_promises` tests that the rules for `kjk mod`
-about AIs, documents and limits are also true for Studio. The other two tests
+`mod_manager_m6_small` has the names of broken files, the links out of a mod
+and the characters that the game cannot show. `mod_manager_m6_promises` tests
+that the rules for `kjk mod` about AIs, documents and limits are also true for
+Studio. The other two tests
 are `a_whole_field_applies_before_its_parts` in `phase1_record_db.rs` and
 `the_draft_lists_the_studio_packages_with_their_checksums` in
-`studio_release.rs`. Many of the 104 tests start the program `kjk-studio`
+`studio_release.rs`. Many of the 114 tests start the program `kjk-studio`
 without a window, so build it first with `cargo build -p studio`.
 Thirty-one tests in `crates/approved_tests/tests/suite/studio_editor.rs` were
 proposed 2026-12-10 and await approval. They test the Bevy-free, egui-free

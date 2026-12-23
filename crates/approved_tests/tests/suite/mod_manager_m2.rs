@@ -3406,7 +3406,7 @@ fn record_changes_of_two_mods_make_one_warning() {
     };
     assert_eq!(
         issue_summary(conflict),
-        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use the values of r1 (1), Choose the value of each field (1)"
+        "M201 r1,r2 | r2 changes 2 values that r1 also changes. | files=2 | Use r1's values (1), Choose the value of each field (1)"
     );
     assert!(
         conflict

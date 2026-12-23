@@ -97,7 +97,7 @@ fn test_play_keeps_the_players_mods_and_their_order() {
     project.test_play = mine();
     let mut other = base.clone();
     other.game = Game::Kotor2;
-    for (profile, says) in [(None, "Play menu"), (Some(&other), "targets")] {
+    for (profile, says) in [(None, "Play menu"), (Some(&other), "is for another game")] {
         let why = build_test_profile(&project, profile, &needs).expect_err("no profile");
         assert!(why.contains(says), "{why}");
     }
@@ -424,7 +424,10 @@ mod with_studio {
         let nowhere = root.join("no-launcher");
         assert!(at_start(&[("KJK_LAUNCHER", &nowhere)]).is_empty());
         let log = std::fs::read_to_string(root.join("studio.log")).expect("the log");
-        assert!(log.contains("Studio cannot find the kjk Launcher"), "{log}");
+        assert!(
+            log.contains("kjk Studio cannot find the kjk launcher"),
+            "{log}"
+        );
         let want = "--mods --game tsl --profile default-tsl";
         assert_eq!(at_start(&[("KJK_LAUNCHER", &program.kjk)]), [want]);
         // The launcher writes its place into a file too.

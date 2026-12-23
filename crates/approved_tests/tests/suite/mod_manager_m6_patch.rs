@@ -401,6 +401,11 @@ fn a_patch_has_the_documents_of_a_mod() {
         "{readme}"
     );
     assert!(readme.contains("| `patch.toml` |"), "{readme}");
+    // Without the game, the command fails when both games have a profile.
+    assert!(
+        readme.contains("\nkjk mod patch one two --game tsl --again\n"),
+        "{readme}"
+    );
     assert_eq!(parts(&text(&first, "CHANGELOG.md")), ["## 1.0.0"]);
 
     // Nobody changed the documents, so the next version has new ones.
@@ -591,9 +596,18 @@ fn a_changed_mod_makes_the_patch_unfitting() {
     );
     let check = said().join("\n");
     assert!(
-        check.starts_with("In the profile default-tsl, patch-one-two no longer fits one and two.")
+        check.starts_with("In the profile default-tsl: patch-one-two no longer fits one and two.")
             && check.contains("1 value of the patch no longer matches"),
         "{check}"
+    );
+    // The fields still say which value the patch has.
+    let shown = view(&kjk);
+    let old = |nth: usize| shown.untrusted_metadata["fields"][nth]["old_value"].clone();
+    assert_eq!([old(0), old(1)], [json!("\"10\""), Value::Null]);
+    let text = shown.text();
+    assert!(
+        text.contains("the older value \"10\" of one. Add --again"),
+        "{text}"
     );
     let commands = || -> Vec<Vec<String>> {
         let found = issues(&kjk);
@@ -644,6 +658,8 @@ fn the_text_says_what_each_mod_does() {
     for line in ["    one: \"\"", "    two: cleared (the game uses it)"] {
         assert!(text.lines().any(|each| each == line), "{line} in {text}");
     }
+    let choose = "kjk mod patch one two --take <field>=<mod> --profile default-tsl ";
+    assert!(text.contains(choose), "{text}");
     let third = [
         "record = \"tsl:override/uti/blade\"\n[fields]\nTag = \"x\"\n",
         "record = \"tsl:override/uti/blade\"\ndeleted = true\n",
@@ -658,7 +674,7 @@ fn the_text_says_what_each_mod_does() {
         let text = shown.text();
         assert!(!text.contains("(the game uses it)"), "{text}");
         assert!(
-            text.contains("three also changes it and loads later"),
+            text.contains("three also changes this field and loads later"),
             "{text}"
         );
     }
@@ -691,7 +707,10 @@ fn a_strange_name_is_cleaned_and_still_found() {
     assert_eq!(said.len(), 1);
     let shown = look("oneEVIL");
     assert_eq!(shown.mods, ["oneEVIL", "two"]);
-    assert_eq!(look(name).mods, shown.mods);
+    // The profile's own name of the mod and the mod's ID find it too.
+    for other in [name, "one"] {
+        assert_eq!(look(other).mods, shown.mods, "{other}");
+    }
     let issues = serde_json::to_string(&issues(&kjk)).expect("JSON");
     for text in [
         manifest.expect("the patch"),
@@ -722,7 +741,10 @@ fn a_choice_that_fits_nothing_is_refused() {
         (take(&[]), "whose value it takes"),
         (again(), "no patch of one and two"),
         (take(&[(&field("cost"), "one")]), "set no field"),
-        (take(&[(&points, "alpha")]), "cannot take a value of alpha"),
+        (
+            take(&[(&points, "alpha")]),
+            "cannot take a value from alpha",
+        ),
         (with(["one", "one"]), "two different mods"),
         (with(["one", "alpha"]), "loads no records of alpha"),
         (with(["one", "missing"]), "has no mod"),

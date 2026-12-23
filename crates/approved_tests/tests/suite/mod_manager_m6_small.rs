@@ -25,15 +25,20 @@ use crate::mod_manager_m5_models::{mod_toml, png, tpc_of};
 /// The profile of KOTOR II with the mod folder `dir` and nothing else.
 fn profile_with(dir: &Path) -> Profile {
     let mut profile = Profile::stock("Test", Game::Kotor2);
+    add_mod(&mut profile, "ours", dir);
+    profile
+}
+
+/// Adds the mod folder `dir` to `profile` with the name `name`.
+fn add_mod(profile: &mut Profile, name: &str, dir: &Path) {
     profile.layers.push(ProfileLayer {
-        name: "ours".into(),
+        name: name.into(),
         kind: LayerKind::ModFolder,
         path: Some(dir.to_path_buf()),
         namespace: None,
         enabled: true,
         hidden_files: Vec::new(),
     });
-    profile
 }
 
 /// The message of `kjk mod check` for `path`, which has a mistake.
@@ -129,11 +134,7 @@ fn a_check_names_every_broken_file() {
             write_files(&dir, &[("mod.toml", manifest.as_bytes())]);
             write_files(&dir, files);
         }
-        profile.layers.push(ProfileLayer {
-            name: name.into(),
-            path: Some(dir),
-            ..profile.layers[profile.layers.len() - 1].clone()
-        });
+        add_mod(&mut profile, name, &dir);
     }
     let file = more.0.join("test.toml");
     fs::write(&file, profile.to_toml()).expect("writes the profile");
@@ -146,7 +147,54 @@ fn a_check_names_every_broken_file() {
     names_every(&refused(&file, &discovery), &wanted);
 }
 
-/// A text line with a letter that the game cannot show does not stop the mod.
+/// kjk does not read a mod with a link to a place outside the mod's folder, and
+/// it looks at the links in kjk Studio's own folder too. The check of a mod
+/// names the link. The check of a profile names every such mod, and it goes on
+/// with the other mods.
+#[cfg(unix)]
+#[test]
+fn a_check_names_every_mod_with_a_link_out_of_it() {
+    let game = Temp::new("links-game");
+    let discovery = small_game(&game);
+    let temp = Temp::new("links-mods");
+    let elsewhere = temp.0.join("elsewhere.toml");
+    fs::write(&elsewhere, "a secret").expect("writes a file outside the mods");
+    let mut profile = Profile::stock("Test", Game::Kotor2);
+    let mut wanted = Vec::new();
+    for (name, link) in [
+        ("first", "rules/linked.toml"),
+        ("second", ".kjk-studio/project.toml"),
+        ("third", ".kjk-studio/bakes"),
+    ] {
+        let dir = temp.0.join(name);
+        write_files(
+            &dir,
+            &[("mod.toml", mod_toml(name, Game::Kotor2).as_bytes())],
+        );
+        let link = dir.join(link);
+        fs::create_dir_all(link.parent().expect("a folder")).expect("makes the folder");
+        std::os::unix::fs::symlink(&elsewhere, &link).expect("makes the link");
+        let file = link.file_name().and_then(|name| name.to_str());
+        let file = file.expect("a name").to_string();
+        let message = refused(&dir, &discovery);
+        assert!(message.contains(&file), "{name}: {message}");
+        assert!(!message.contains("a secret"), "{name}: {message}");
+        add_mod(&mut profile, name, &dir);
+        wanted.push((format!("{name}: "), file));
+    }
+    let broken = temp.0.join("broken");
+    write_files(&broken, &[("mod.toml", b"[mod\n")]);
+    add_mod(&mut profile, "broken", &broken);
+    wanted.push(("kjk cannot read the mod broken".into(), "line 1".into()));
+    let file = temp.0.join("test.toml");
+    fs::write(&file, profile.to_toml()).expect("writes the profile");
+    let wanted: Vec<(&str, &str)> = (wanted.iter())
+        .map(|(start, words)| (start.as_str(), words.as_str()))
+        .collect();
+    names_every(&refused(&file, &discovery), &wanted);
+}
+
+/// A text line with a character that the game cannot show does not stop the mod.
 /// The game shows a question mark in its place, and `kjk mod check` names the
 /// file and the line.
 #[test]
@@ -162,7 +210,12 @@ fn a_strange_letter_becomes_a_question_mark() {
     let cases: [(&Discovery, &str, &[u8], Option<&str>); 5] = [
         (&english.1, "Café", b"Caf\xe9", None),
         (&english.1, "Он там", b"?? ???", Some("another language")),
-        (&english.1, "Go → on", b"Go ? on", Some("no picture of it")),
+        (
+            &english.1,
+            "Go → on",
+            b"Go ? on",
+            Some("the game cannot show it"),
+        ),
         (&russian.1, "Он", b"\xce\xed", None),
         (&russian.1, "Où", b"O?", Some("another language")),
     ];
@@ -177,7 +230,7 @@ fn a_strange_letter_becomes_a_question_mark() {
         match (warned, found.as_slice()) {
             (None, []) => {}
             (Some(words), [found]) => {
-                let start = "ours/text/lines.toml: line 4: the text has the letter ";
+                let start = "ours/text/lines.toml: line 4: the text has the character ";
                 assert!(found.starts_with(start), "{text}: {found}");
                 assert!(found.contains(words), "{text}: {found}");
                 assert!(found.contains("question mark"), "{text}: {found}");

@@ -122,10 +122,17 @@ fn every_answer_of_studio_marks_the_text_of_a_mod() {
     );
 }
 
-/// Words that no file of a new mod has, because the files are the maker's. Only
+/// Words that no file of a new mod has, because the files are the maker's.
 /// `.gitignore` names kjk Studio, for the files that Studio keeps on one
-/// computer.
+/// computer. The sentences [`CHANGE`] and [`MOVED`] name it too.
 const NOT_THE_MAKERS: [&str; 5] = ["Claude", "Codex", "Gemini", "kjk Studio", "generated"];
+
+/// The README's answer to how another person changes the mod.
+const CHANGE: &str =
+    "Open the folder of the mod in kjk Studio, or change its files in a text editor.";
+
+/// The changelog of a mod that Studio made from an old project.
+const MOVED: &str = "- Moved the mod into a folder for kjk Studio.";
 
 /// A new mod of Studio has a README, a changelog, the settings for git and an
 /// empty git repository, as a mod of `kjk mod new` has. That is true for a new
@@ -145,7 +152,10 @@ fn a_new_mod_of_studio_is_ready_for_github() {
     let (worked, said) = import(&temp, &old_project(&temp));
     assert!(worked, "{said}");
     let old = temp.0.join("home/studio/projects/old");
-    for (folder, title) in [(&demo, "# demo\n"), (&old, "# old\n")] {
+    for (folder, title, first) in [
+        (&demo, "# demo\n", "- The first version."),
+        (&old, "# old\n", MOVED),
+    ] {
         let found = files(folder);
         for name in [
             "README.md",
@@ -158,8 +168,12 @@ fn a_new_mod_of_studio_is_ready_for_github() {
         }
         let readme = String::from_utf8_lossy(&found["README.md"]);
         assert!(readme.starts_with(title), "{readme}");
+        assert!(readme.contains(CHANGE), "{readme}");
+        let changes = String::from_utf8_lossy(&found["CHANGELOG.md"]);
+        assert!(changes.contains(first), "{changes}");
         for (name, bytes) in found.iter().filter(|(name, _)| *name != ".gitignore") {
             let text = String::from_utf8_lossy(bytes);
+            let text = text.replace(CHANGE, "").replace(MOVED, "");
             let word = NOT_THE_MAKERS.iter().find(|word| text.contains(**word));
             assert_eq!(word, None, "{title}: {name}");
         }

@@ -794,11 +794,19 @@ fn a_question_makes_a_command_line() {
         assert_eq!(line(what, of).as_deref(), Ok(wanted), "{what}");
     }
     for (what, of, wanted) in [
-        ("details", None, "needs the argument of"),
-        ("objects", Some("x"), "takes no argument of"),
-        ("floor", Some("4 5"), "needs the argument of"),
-        ("floor_heights", Some("1 2 3"), "needs the argument of"),
-        ("distance", Some("a b"), "needs the argument of"),
+        ("details", None, "needs the argument \"of\""),
+        ("objects", Some("x"), "does not take the argument \"of\""),
+        ("floor", Some("4 5"), "does not fit the question floor"),
+        (
+            "floor_heights",
+            Some("1 2 3"),
+            "does not fit the question floor_heights",
+        ),
+        (
+            "distance",
+            Some("a b"),
+            "does not fit the question distance",
+        ),
     ] {
         let why = line(what, of).expect_err(what);
         assert!(why.contains(wanted), "{why}");

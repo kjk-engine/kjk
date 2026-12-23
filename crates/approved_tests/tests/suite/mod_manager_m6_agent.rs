@@ -188,6 +188,22 @@ pub(crate) fn call(connection: &mut Connection, tool: &str, args: Value) -> Valu
     answer.expect("an answer")["structuredContent"].clone()
 }
 
+/// The answers in `live`, the oldest first. An answer has texts of the mod and
+/// of other programs, so all of them are in `untrusted_metadata`.
+pub(crate) fn answers(live: &Value) -> Vec<Value> {
+    let all = live["answers"].as_array().expect("the answers");
+    (all.iter())
+        .map(|answer| {
+            let fields = answer.as_object().expect("an answer").keys();
+            assert!(
+                fields.eq(["n", "ok", "untrusted_metadata"]),
+                "a text outside of untrusted_metadata: {answer}"
+            );
+            answer["untrusted_metadata"].clone()
+        })
+        .collect()
+}
+
 /// The names of the collision boxes in the answer about the level's objects.
 pub(crate) fn names(objects: &Value) -> Vec<&str> {
     let answer = &objects["untrusted_metadata"]["answer"];
@@ -256,6 +272,11 @@ fn an_ai_works_in_studio() {
     assert_eq!(status["project"]["unsaved"], false);
     assert_eq!(status["untrusted_metadata"]["project"], "demo");
     assert_eq!(status["last_change_by"], Value::Null);
+    // Every tool of Studio refuses an argument that it does not have.
+    for tool in ["studio_status", "studio_undo"] {
+        let refused = call(&mut codex, tool, json!({ "mod": "demo" }));
+        assert_eq!(refused["error_code"], "BAD_REQUEST", "{tool}: {refused}");
+    }
 
     // Two lines of one call are one undo step.
     let lines = json!({ "lines": ["add box 1 2 0.5 2 2 1", "add box 5 2 0.5 1 1 1"] });
@@ -359,19 +380,19 @@ fn an_ai_works_in_studio() {
     }
     let live = soon("the answers of the inbox", || {
         let live = studio.live();
-        let answers = live["answers"].as_array()?;
-        let turned = answers.iter().any(|answer| answer["command"] == "turn 90");
+        let mut answers = answers(&live).into_iter();
+        let turned = answers.any(|answer| answer["command"] == "turn 90");
         turned.then_some(live)
     });
     assert_eq!(live["ai_access"], true);
     assert_eq!(live["last_change_by"], "AI (inbox)", "{live}");
     let of = |id: Value| -> Vec<(String, bool)> {
-        let answers = live["answers"].as_array().expect("the answers").iter();
+        let answers = answers(&live).into_iter();
         let mine = answers.filter(|answer| answer["id"] == id && answer["who"] == "AI (inbox)");
         let text = |answer: &Value, field: &str| answer[field].as_str().unwrap_or("").to_string();
         mine.map(|answer| {
-            let ran = text(answer, "answer").starts_with("ok");
-            (text(answer, "command"), ran)
+            let ran = text(&answer, "answer").starts_with("ok");
+            (text(&answer, "command"), ran)
         })
         .collect()
     };

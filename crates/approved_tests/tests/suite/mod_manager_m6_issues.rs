@@ -229,7 +229,7 @@ fn the_first_fix_of_an_issue_removes_it() {
             "M109",
             "Turn off one",
         ),
-        (vec![one, two], "M201", "Use the values of one"),
+        (vec![one, two], "M201", "Use one's value"),
         // The second mod needs the first one, so their order cannot change.
         (
             vec![
@@ -397,7 +397,7 @@ mod with_a_game {
             (
                 &[("alpha", &[(file, &alpha)]), ("beta", &[(file, &beta)])],
                 "M202",
-                "Use the file of alpha",
+                "Use alpha's file",
             ),
             // kjk cannot hide the file of a .kjkmod between the two mods.
             (
@@ -415,7 +415,7 @@ mod with_a_game {
                     ("beta", &[("override/k_ai.ncs", b"b")]),
                 ],
                 "M208",
-                "Use the file of alpha",
+                "Use alpha's file",
             ),
             (
                 &[
