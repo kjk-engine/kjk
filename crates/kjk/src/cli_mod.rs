@@ -102,9 +102,17 @@ pub enum ModCommand {
         /// The name that players see. The default is the mod's ID.
         #[arg(long)]
         name: Option<String>,
+        /// Your name as other players see it, for `authors` in mod.toml.
+        /// Without it, the list is empty, and you can write the name later.
+        #[arg(long)]
+        author: Option<String>,
         /// Leave the profile as it is.
         #[arg(long)]
         no_add: bool,
+        /// Start no git repository in the new folder. kjk also starts none
+        /// when the folder is in a repository already.
+        #[arg(long)]
+        no_git: bool,
         /// Refuse the command when the mods changed after this revision, which
         /// is the rev of an earlier answer.
         #[arg(long, value_name = "REV")]
@@ -115,10 +123,30 @@ pub enum ModCommand {
         /// Print one JSON object.
         #[arg(long)]
         json: bool,
-        /// Who makes the mod. The default is the KJK_ACTOR variable, or
+        /// Who runs the command, for the history of the mods. The new mod
+        /// does not have this name. The default is the KJK_ACTOR variable, or
         /// "Command line". In an AI coding tool it is "An AI". Unless it is
         /// "You", the folder must be in the Downloads folder, in kjk's mods
         /// folder or in My mods.
+        #[arg(long)]
+        actor: Option<String>,
+    },
+    /// Adds what the folder of a mod needs for git and for other people, when
+    /// it is not there: README.md, CHANGELOG.md, .gitignore, .gitattributes and
+    /// a git repository. It changes no file that is there.
+    Init {
+        /// The folder with the mod.toml of the mod, or the ID of a mod in My
+        /// mods. The default is the folder that you are in.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Start no git repository.
+        #[arg(long)]
+        no_git: bool,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Who runs the command. The default is the KJK_ACTOR variable, or
+        /// "Command line". In an AI coding tool it is "An AI".
         #[arg(long)]
         actor: Option<String>,
     },
@@ -328,12 +356,15 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
     },
-    /// Pack a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (optionally signing it).
+    /// Pack a mod folder into one `.kjkmod` file, and sign it when you name a
+    /// key. This is optional, because players can install the folder itself or
+    /// a .zip file of it.
     Pack {
         /// Mod folder containing `mod.toml`. A bare name that is no folder
         /// here names a project in My mods, as in `kjk mod check`.
         dir: PathBuf,
-        /// Output `.kjkmod` file path (defaults to `<parent>/<id>-<version>.kjkmod`).
+        /// Output `.kjkmod` file path. The default is `dist/<id>-<version>.kjkmod`
+        /// in the mod's folder, and the folder `dist` is not part of the mod.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Compression method (`store`, `deflate`, or `lz4`).
@@ -430,7 +461,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             game,
             id,
             name,
+            author,
             no_add,
+            no_git,
             expect_rev,
             dry_run,
             json,
@@ -443,6 +476,8 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 game,
                 id,
                 name,
+                author,
+                git: !no_git,
                 add: !no_add,
                 profile: None,
                 expect_rev,
@@ -450,6 +485,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             };
             return cli_manager::new_mod(wish, actor, json, profile);
         }
+        ModCommand::Init {
+            dir,
+            no_git,
+            json,
+            actor,
+        } => return cli_manager::init_mod(&dir, !no_git, actor, json),
         ModCommand::Preview {
             dir,
             name,
@@ -523,6 +564,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let among = Among {
                 paths: paths.as_ref(),
                 may_build: &may_build,
+                rooms: true,
             };
             let time = cli_manager::check_time();
             let check = || exec_check_among(&path, effective, strict, &discovery, &among);
@@ -675,8 +717,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     code
 }
 
-/// Makes a mod from a template in `dir`, without a look at the games. The
-/// numbers of a new item's model can then be the same as those of another mod.
+/// Makes a mod from a template in `dir`, without a look at the games and
+/// without a git repository. The numbers of a new item's model can then be the
+/// same as those of another mod.
 pub fn exec_new(
     dir: &Path,
     template: ModTemplate,
@@ -691,8 +734,8 @@ pub fn exec_new(
         game,
         id,
         name,
-        author: "You",
-        in_my_mods: false,
+        author: None,
+        git: false,
     };
     match mod_templates::make(&new, &|_, _| Default::default()) {
         Ok(made) => (ExitCode::SUCCESS, made.said()),
@@ -717,6 +760,7 @@ pub fn exec_check_with_discovery(
     let among = Among {
         paths: None,
         may_build: &crate::cli_mod_wasm::always,
+        rooms: true,
     };
     exec_check_among(path, format, strict, discovery, &among)
 }
@@ -729,6 +773,9 @@ pub struct Among<'a> {
     /// Whether the check may build the Rust crate of a mod whose module is not
     /// there.
     pub may_build: crate::cli_mod_wasm::MayBuild<'a>,
+    /// Whether the check looks for copied rooms of the game in a mod that
+    /// others may share.
+    pub rooms: bool,
 }
 
 /// Like [`exec_check_with_discovery`], with what `among` says.
@@ -1040,8 +1087,14 @@ fn check_single_mod(
     }
     skipped_checks.extend(not_checked.map(str::to_string));
 
+    let sharing = crate::mod_sharing::checked(&manifest, mod_dir, discovery, among.rooms);
+    warnings.extend(sharing.warnings);
+    skipped_checks.extend(sharing.skipped.clone());
+
     let mut errors = crate::cli_mod_wasm::missing(&mods, may_build);
+    errors.extend(crate::cli_mod_wasm::left_out(&manifest, mod_dir));
     errors.extend(record::validate_mod_version(&manifest.version).err());
+    errors.extend(sharing.errors);
     let ok = errors.is_empty() && (!strict || warnings.is_empty());
     let code = if ok {
         ExitCode::SUCCESS
@@ -1096,6 +1149,8 @@ fn check_single_mod(
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
+            "diagnostics": sharing.diagnostics,
+            "notes": sharing.notes,
             "error": error_of(&errors),
         }))
         .to_string(),
@@ -1126,10 +1181,13 @@ fn check_single_mod(
     if format == OutputFormat::Json {
         return (code, out);
     }
+    let notes = sharing.notes.iter().map(|note| format!("note: {note}"));
     let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
     let more = (error_of(&errors).into_iter())
         .chain(found)
-        .chain(not_checked.map(str::to_string));
+        .chain(notes)
+        .chain(not_checked.map(str::to_string))
+        .chain(sharing.skipped);
     let lines: Vec<String> = std::iter::once(out).chain(more).collect();
     (code, lines.join("\n"))
 }

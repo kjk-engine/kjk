@@ -55,6 +55,7 @@ mod mod_places;
 pub mod mod_preview;
 pub mod mod_reports;
 pub mod mod_scene;
+mod mod_sharing;
 mod mod_template_art;
 pub mod mod_templates;
 pub mod mod_time;

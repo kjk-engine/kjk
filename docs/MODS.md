@@ -581,13 +581,14 @@ files in its mod folder or packed `.kjkmod` archive:
   sent to joining players in the co-op lobby up to the 64 MiB per-archive sync
   limit. `kjk mod pack` warns when such an archive exceeds 64 MiB and suggests
   moving `bakes/` into a separate client-only mod so co-op players can sync the
-  main mod. Both `kjk mod pack` and the co-op host's sync catalog compare
-  candidate room models, walkmeshes, and textures (inside `modules/*.mod` or as
-  loose room files) against the stock game install and refuse any copied stock
-  game file so commercial room files are never packed as redistributable or
-  sent over the network. Without an install of the mod's game, `kjk mod pack`
-  refuses `redistributable = true` for a mod that contains `modules/*.mod`, and
-  a co-op host refuses any archive containing room-file candidates that cannot
+  main mod. `kjk mod check`, `kjk mod pack` and the co-op host's sync catalog
+  compare candidate room models, walkmeshes, and textures (inside
+  `modules/*.mod` or as loose room files) against the stock game install and
+  refuse any copied stock game file so commercial room files are never packed
+  as redistributable or sent over the network. Without an install of the mod's
+  game, `kjk mod check` lists this check as a skipped one, and `kjk mod pack`
+  refuses `redistributable = true` for a mod that contains `modules/*.mod`. A
+  co-op host refuses any archive containing room-file candidates that cannot
   be verified.
 - **Lighting rules:** A mod's `[[light]]` and `[[lamp]]` entries add to the
   level's built-in lights from `data/lights/fittings.toml`. Setting

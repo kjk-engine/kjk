@@ -1,6 +1,6 @@
-# {{NAME}}
+# The template `ui`
 
-This mod changes the colours of the menus in {{GAME_NAME}} to amber. kjk made the mod from the template `ui`.
+The template `ui` makes a mod with other colours in the menus. The menus become amber.
 
 ## The files
 
@@ -16,8 +16,8 @@ Change the colours in `ui/tokens.json`. Each colour is written as `#rrggbb`.
 - `hilight` is the colour of the entry under the pointer.
 - `disabled` is the colour of an entry that the player cannot choose.
 - `panel` is the colour of the background of windows.
-{{TSL}}
-{{TSL}}The file has three groups, because the menus of KOTOR II take their colours from three places. `tsl-layout` has the colours of the game's own menus. `tsl` has the colours of the parts that kjk adds. `tsl-engine` has the colours of conversations and of the list of feats and Force powers. Change a colour in all three groups, or some menus keep the old one.
+
+In a mod for KOTOR, the file has one group of colours, `k1`. In a mod for KOTOR II, the file has three groups, because the menus of KOTOR II take their colours from three places. `tsl-layout` has the colours of the game's own menus. `tsl` has the colours of the parts that kjk adds. `tsl-engine` has the colours of conversations and of the list of feats and Force powers. Change a colour in all three groups, or some menus keep the old one.
 
 ## What the colours do not change
 
@@ -30,8 +30,7 @@ Some parts of the menus are pictures, and a picture keeps its own colours. To ch
 | `ihead`, `iimplant`, `ihands`, `iforearm_l`, `iforearm_r`, `iarmor`, `ibelt`, `iweap_l`, `iweap_r` | The empty places on the equipment screen. | 128 by 128 |
 | `pnl_pause_pc` | The metal frame around the menus. | 1024 by 1024 |
 
-{{K1}}kjk draws the menus of KOTOR with the pictures of KOTOR II, so `kjk mod find textures uibit_ --game tsl` lists more of them.
-{{TSL}}`kjk mod find textures uibit_ --game tsl` lists more of them.
+`kjk mod find textures uibit_ --game tsl` lists more of them. kjk draws the menus of KOTOR with the pictures of KOTOR II, so the command has `--game tsl` for both games.
 
 ## Other changes to the menus
 
@@ -39,4 +38,4 @@ A mod can also move the parts of a menu, add parts and draw a display of its own
 
 ## See the result
 
-`kjk mod try {{HERE}}` starts the game with only this mod and takes pictures of the main menu and five other screens. `kjk mod try {{HERE}} --window` opens the game, so that a person can look at every menu.
+`kjk mod try .` starts the game with only this mod and takes pictures of the main menu and five other screens. `kjk mod try . --window` opens the game, so that a person can look at every menu.

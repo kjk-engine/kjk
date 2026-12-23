@@ -121,7 +121,9 @@ fn every_guide_prints() {
             texts.push(part.text);
             if topic != "rules" {
                 let by_title = guide(Some(topic), Some(&one.title)).expect("a section");
-                assert!(by_title.text.starts_with("## "), "{topic} {}", one.title);
+                // The lesson about a template is a text of its own.
+                let heading = if topic == "templates" { "# " } else { "## " };
+                assert!(by_title.text.starts_with(heading), "{topic} {}", one.title);
             }
         }
         if topic == "rules" {

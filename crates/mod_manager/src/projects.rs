@@ -18,7 +18,7 @@ pub const TEMPLATE_FILE: &str = ".kjk-studio/template.toml";
 
 /// The file with kjk Studio's settings of a mod. Studio opens only a folder
 /// that has it.
-const STUDIO_FILE: &str = ".kjk-studio/project.toml";
+pub(crate) const STUDIO_FILE: &str = ".kjk-studio/project.toml";
 
 /// One mod in My mods.
 #[derive(Clone, Debug)]
@@ -141,8 +141,8 @@ pub struct MyMod {
     /// The small picture of the mod's last preview or trial. Its name has the
     /// mod's ID and no other text of the mod.
     pub picture: Option<PathBuf>,
-    /// The mod's `name`, `authors` and `description`, or the `error` in its
-    /// `mod.toml`.
+    /// The mod's `name`, `authors`, `description`, `license` and `repository`,
+    /// or the `error` in its `mod.toml`.
     pub untrusted_metadata: Value,
 }
 
@@ -178,6 +178,8 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                         ("name", json!(manifest.name)),
                         ("authors", json!(manifest.authors)),
                         ("description", json!(manifest.description)),
+                        ("license", json!(manifest.license)),
+                        ("repository", json!(manifest.repository)),
                     ]);
                     let checked = |version: &String| record::validate_mod_version(version).is_ok();
                     row.version = Some(manifest.version).filter(checked);
@@ -194,7 +196,7 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
 }
 
 /// The name of the template that the mod in `folder` was made from.
-fn template_of(folder: &Path) -> Option<String> {
+pub(crate) fn template_of(folder: &Path) -> Option<String> {
     let text = std::fs::read_to_string(folder.join(TEMPLATE_FILE)).ok()?;
     let doc = toml_edit::Document::parse(text).ok()?;
     let name = doc.get("template")?.as_str()?;

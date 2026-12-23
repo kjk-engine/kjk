@@ -1,6 +1,6 @@
-# {{NAME}}
+# The template `records`
 
-This mod adds a dark side Force power to {{GAME_NAME}}. The power looks and works like Force Shock, and it uses 10 Force points where Force Shock uses 20. kjk made the mod from the template `records`.
+The template `records` makes a mod with changes to the game's tables. The example is a new dark side Force power. It looks and works like Force Shock, and it uses 10 Force points where Force Shock uses 20.
 
 ## The files
 
@@ -33,7 +33,7 @@ So a script must do all of the damage and all of the healing, also the damage of
 
 This example pushes the enemy, does 12 points of damage, stuns the enemy for 3 seconds, and heals the caster by 15 points. It needs four changes.
 
-1. Write the script into the new file `override/{{BASE}}_hit.nss`. A script's name has at most 16 characters, without `.nss`. kjk compiles the script when it loads the mod.
+1. Write the script into the new file `override/my_mod_hit.nss`. A script's name has at most 16 characters, without `.nss`. kjk compiles the script when it loads the mod.
 
 ```nss
 void main()
@@ -58,7 +58,7 @@ void main()
 2. Name the script in `records/power.rec.toml`, in the table `[records.fields]`:
 
 ```toml
-impactscript = "{{BASE}}_hit"
+impactscript = "my_mod_hit"
 ```
 
 3. Set the shape in `powers/power.toml` to `push`. Level 1 is Force Push, level 2 is Force Whirlwind, and level 3 is Force Wave.
@@ -68,8 +68,8 @@ For a power with a shape, `GetFirstObjectInShape` and `GetNextObjectInShape` go 
 
 ## See the result
 
-A Jedi or a Sith can pick the power at level-up. This command starts a test area with a character who knows the power, and casts it at an enemy:
+A Jedi or a Sith can pick the power at level-up. This command starts a test area with a character who knows the power, and casts it at an enemy. `MY_MOD` is the name of the power's row in `records/power.rec.toml`.
 
 ```sh
-kjk mod try {{HERE}} --power {{LABEL}}
+kjk mod try . --power MY_MOD
 ```

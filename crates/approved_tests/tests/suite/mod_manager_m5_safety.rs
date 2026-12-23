@@ -46,8 +46,8 @@ fn mod_with_code(folder: &Path, ran: &Path) {
         game: "tsl",
         id: None,
         name: None,
-        author: "Somebody",
-        in_my_mods: false,
+        author: None,
+        git: false,
     };
     mod_templates::make(&new, &|_, _| Default::default()).expect("makes the mod");
     let script = format!("fn main() {{ std::fs::write({ran:?}, \"ran\").unwrap(); }}\n");
@@ -246,9 +246,11 @@ fn a_version_never_leads_a_package_elsewhere() {
         let listed = mcp.call("my_mods", json!({}))["structuredContent"]["items"][0].clone();
         assert_eq!(listed["version"], json!(fine.then_some(version)));
 
-        let package = kjk.paths().projects.join(format!("ours-{version}.kjkmod"));
+        let packages = own.join("dist");
         if fine {
-            fs::remove_file(package).expect("the package is beside the mod");
+            let package = packages.join(format!("ours-{version}.kjkmod"));
+            fs::remove_file(package).expect("the package is in the folder of the mod");
+            assert!(files(&packages).is_empty(), "{version}");
         }
         let after = [files(&kjk.temp.0), files(&kjk.paths().projects)];
         assert_eq!(after, before, "{version}");
@@ -356,7 +358,9 @@ fn a_new_mod_is_in_my_mods_by_its_folder() {
     assert_eq!(made.get("note"), None, "{made}");
     assert_eq!(kjk.mods(), [("ours".to_string(), true)]);
     let readme = fs::read_to_string(projects.join("ours/README.md")).expect("the readme");
-    assert!(readme.contains("kjk mod check ours"), "{readme}");
+    assert!(readme.contains("kjk mod check ."), "{readme}");
+    let here = projects.display().to_string();
+    assert!(!readme.contains(&here), "{readme}");
 
     fs::create_dir(projects.join("empty")).expect("makes a folder");
     #[cfg(unix)]

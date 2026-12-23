@@ -78,7 +78,7 @@ Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or as
 
 ### Editor-Only Files and Machine-Local Data
 
-Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.claude/`, a top-level `target/` folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, keys install caches, or packs a `.kjkmod` archive. `kjk mod verify` refuses any archive containing them.
+Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.github/`, `.gitignore`, `.gitattributes`, `.claude/`, `TEMPLATE.md`, `dist/` and `target/` at the top of the folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, keys install caches, or packs a `.kjkmod` archive. `kjk mod verify` refuses any archive containing them.
 
 Changing editor settings or committing your mod folder in Git never invalidates caches or changes a mod's co-op digest.
 
@@ -178,15 +178,15 @@ Saves created during test play are stored separately in `<kjk>/studio/test-saves
 
 ## Exporting and Sharing Your Mod
 
-kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.
-
-When you choose **Export mod** (or run the CLI commands yourself), Studio runs the same validation checks as `kjk mod check`, packs the folder with `kjk mod pack` (automatically stripping `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and OS junk files), and passes `--key` to sign the archive when `KJK_SIGNING_KEY` is set or `<kjk>/studio/signing-key.toml` exists.
+Your mod folder is the finished mod. Check it, and share it as a git repository or as a `.zip` file:
 
 ```sh
 kjk mod check ./my-adventure
-kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
-kjk mod verify ./my-adventure.kjkmod
 ```
+
+[Making a Mod](../making-a-mod.md) describes how you put a mod on GitHub. `kjk mod init ./my-adventure` adds a `README.md`, a `CHANGELOG.md`, the settings for git and an empty git repository to the folder, when they are not there.
+
+**Export mod** makes one `.kjkmod` file from the folder. It is for a maker who wants one file, or a file with a signature. Studio runs the same checks as `kjk mod check`, leaves out the files that are not part of the mod, and signs the file when `KJK_SIGNING_KEY` is set or `<kjk>/studio/signing-key.toml` exists.
 
 ### Archive Limits and Co-op Sync
 

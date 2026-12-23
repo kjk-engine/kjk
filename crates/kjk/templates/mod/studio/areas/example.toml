@@ -1,7 +1,7 @@
-# Area edits for module `example`. Rename this file and `module` to the
-# lowercase module name you are editing (such as `danm13` or `ebo_m12aa`).
+# Changes to one area of the game. The name of this file and `module` are the
+# name of the area's module in small letters. For another area, change both.
 schema_version = 1
-module = "example"
+module = "{{MODULE}}"
 
 # Example light:
 # [[light]]

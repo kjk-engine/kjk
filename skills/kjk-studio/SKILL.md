@@ -24,7 +24,7 @@ Follow this workflow whenever creating, editing, testing, or packing level, map,
    - Do not edit files in the open project folder directly while `kjk-studio` has it open; send commands through `inbox.txt`.
    - Write temporary `.nss` scripts or clipboard files inside the link's own folder (`<kjk>/studio/editor-link/`) before sending `script text` or `paste from`. Paths outside the link folder or project folder are refused.
    - Never send `ui confirm`, `recover`, or `keys set/clear/reset` through the agent link; those require user choice in Studio's window.
-6. **Never copy stock KOTOR room files into redistributable mods.** New maps are recipes in `maps/<module>.toml` built lazily from the player's own installs. `kjk mod pack` refuses `redistributable = true` if `modules/*.mod` contains copies of stock room files.
+6. **Never copy stock KOTOR room files into redistributable mods.** New maps are recipes in `maps/<module>.toml` built lazily from the player's own installs. `kjk mod check` refuses `redistributable = true` if `modules/*.mod` contains copies of stock room files.
 
 ## Step-by-Step Workflow
 
@@ -131,16 +131,16 @@ kjk --profile ./dev-test.toml try-script k1 ebo_m12aa my_script --on my_door
 kjk --profile ./dev-test.toml try-conversation k1 ebo_m12aa my_dlg --on my_npc --picks 1,2
 ```
 
-### 4. Validate, Pack, and Verify
+### 4. Validate
 
 ```sh
 kjk mod check my-adventure --json
-kjk mod pack my-adventure --out ./my-adventure.kjkmod
-kjk mod verify ./my-adventure.kjkmod
 ```
 
+The mod folder is the finished mod, and the player shares it as it is. Before you say that the mod is finished, write its `README.md`, its `CHANGELOG.md` and the `description` in `mod.toml` again, so that they describe the mod as it is. Never write your own name into them.
+
 - `kjk mod check` validates schemas, coordinates, box sizes (>= 0.02 m), prop scales (`0.05..=20.0`), unique names per kind, capabilities, map room references, scripts (when installs are present), and Jedi Academy level digests. Without Jedi Academy installed, JA checks are listed under `skipped_checks` so `--strict` still passes in CI.
-- `kjk mod pack` strips `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and system files, blocks symlink cycles (depth limit 64), and enforces archive hard limits (128 MiB compressed, 256 MiB uncompressed, 32 MiB per entry, 8,192 entries, 240-byte paths).
+- Use `kjk mod pack` only when the player asks for one `.kjkmod` file. It leaves out what is not part of the mod, and it enforces hard limits (128 MiB compressed, 256 MiB uncompressed, 32 MiB per entry, 8,192 entries, 240-byte paths).
 - If kept lightmap bakes push a redistributable mod near or over the 64 MiB co-op sync limit, split `bakes/` into a separate client-only lighting mod.
 
 ### 5. Character Preview Mode & Live Asset Hot-Reload

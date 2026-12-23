@@ -11,15 +11,15 @@
 | **CLI tools** | `kjk mod` and `kjk profile` inside `kjk` | Modders, agents, and CI |
 | **kjk Studio** | The `kjk-studio` program, in its own release package (`kjk-studio-<os>-<arch>-<version>`) | Modders who want a visual level, script, and lighting editor |
 
-kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mod.toml` manifest, loads through the same profiles, and passes the same `kjk mod check`, `kjk mod pack`, `kjk mod sign`, and `kjk mod verify` commands as any hand-authored mod.
+kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mod.toml` manifest, loads through the same profiles, and passes the same `kjk mod check` as any hand-authored mod.
 
 ## Guides and Specifications
 
 - [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api = "0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
-- [Making a Mod](making-a-mod.md) — the templates of `kjk mod new`, and the way from a new mod to a package.
+- [Making a Mod](making-a-mod.md) — the templates of `kjk mod new`, the folder of a mod, and the way from a new mod to a mod on GitHub.
 - [Models and Pictures](models-and-pictures.md) — `.glb` models, `.kjkmdl.toml` files, models from shapes, lightsaber blades and `.png` pictures in a mod folder.
 - [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), `kjk mod build`, and co-op/replay verification.
-- [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
+- [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and sharing the mod.
 - [kjk Studio Agent Link](studio/AGENT.md) — driving kjk Studio through the unified command bus and Agent workspace.
 - [Importing Legacy Projects](studio/IMPORT.md) — converting `kjk-editor` 0.20.x projects and legacy exports into kjk Studio mod folders.
 
@@ -59,13 +59,11 @@ kjk-studio
 kjk mod check my-adventure --json
 kjk profile check ./profiles/my_run.toml --json
 
-# 4. Pack into a redistributable .kjkmod archive and verify it
-kjk mod pack my-adventure --out ./my-adventure.kjkmod
-kjk mod verify ./my-adventure.kjkmod
-
-# 5. Play with a profile (global --profile flag works with any subcommand)
+# 4. Play with a profile (global --profile flag works with any subcommand)
 kjk --profile ./profiles/my_run.toml play --stage ebo_m12aa
 
-# 6. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched folder
+# 5. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched folder
 kjk mod legacy-parity ./virtual_overlay --against ./legacy_patched --only-source --json
 ```
+
+The mod folder is the finished mod. Share it as a git repository or as a `.zip` file. [Making a Mod](making-a-mod.md) describes both, and it also describes `kjk mod pack` for a maker who wants one signed file.

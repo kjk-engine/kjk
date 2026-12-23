@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use mod_manager::access::{self, Access, Mode, PERSON};
 use mod_manager::bus::{At, DEFAULT_ACTOR, UNNAMED_AI, bare_name};
 use mod_manager::fsio::WriteFolder;
+use mod_manager::mod_folder::{self, About, Repository};
 use mod_manager::pending::FOLDER_STAYS;
 use mod_manager::projects::{Project, read_manifest};
 use mod_manager::{
@@ -32,9 +33,8 @@ pub struct Who {
 }
 
 impl Who {
-    /// The name for `authors` in the `mod.toml` of a new mod. The history of
-    /// the mods has the same name.
-    fn author(&self) -> &str {
+    /// The name that the history of the mods has for a change.
+    fn in_history(&self) -> &str {
         match self.actor.as_str() {
             "" => PERSON,
             actor => actor,
@@ -90,6 +90,11 @@ pub struct NewWish {
     pub game: String,
     pub id: Option<String>,
     pub name: Option<String>,
+    /// The name of the maker that other players see. An AI writes the name here
+    /// that the player asked for, and never its own.
+    pub author: Option<String>,
+    /// Whether kjk starts a git repository in the folder.
+    pub git: bool,
     /// Whether a mod in My mods gets into the active profile of its game, or
     /// into `profile`.
     pub add: bool,
@@ -111,6 +116,9 @@ pub struct NewAnswer {
     /// folder while the change of the profile waits for the player.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the maker should know about the new folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
 }
@@ -127,6 +135,13 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
     if who.caller == Caller::Ai {
         Access::read(paths)?.allows_ai_changes()?;
         dir = service.check_ai_target(&dir)?;
+        let own = |name: &String| name.trim().eq_ignore_ascii_case(who.actor.trim());
+        if wish.author.as_ref().is_some_and(own) {
+            return Err(Error::bad(
+                "The author of a mod is the player, and this is the name of the AI.",
+            )
+            .hint("leave author out, or use the name that the player asks for"));
+        }
     }
     let in_my_mods = Project::folder(paths, &dir).is_some();
     let was_there = dir.exists();
@@ -140,8 +155,8 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
             game: &wish.game,
             id: wish.id.as_deref(),
             name: wish.name.as_deref(),
-            author: who.author(),
-            in_my_mods,
+            author: wish.author.as_deref(),
+            git: wish.git,
         },
         &taken,
     )
@@ -177,10 +192,62 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
         mod_templates::clear(&dir, was_there);
     }
     Ok(NewAnswer {
+        hint: (!wish.dry_run).then(|| made.hint()),
         made,
         added,
         note,
         dry_run: wish.dry_run,
+    })
+}
+
+/// The answer of `kjk mod init`.
+#[derive(Debug, Serialize)]
+pub struct InitAnswer {
+    pub id: String,
+    pub path: PathBuf,
+    /// The names of the new files.
+    pub added: Vec<String>,
+    /// What kjk did about a git repository for the mod.
+    pub git: Repository,
+}
+
+impl InitAnswer {
+    pub fn said(&self) -> String {
+        let added = match self.added.as_slice() {
+            [] => format!("{} has every file already.", self.id),
+            added => format!("added {} to {}", added.join(", "), self.path.display()),
+        };
+        format!("{added}\n{}", self.git.said())
+    }
+}
+
+/// Adds the files to the mod `named` that every mod has and that are not there
+/// ([`mod_manager::mod_folder::complete`]). `git` starts a git repository too.
+/// kjk manages the mods in the library itself, so it adds nothing to them.
+pub fn init_mod(service: &Service, named: &Path, git: bool, who: &Who) -> Result<InitAnswer> {
+    let mut dir = mod_folder(service, named, who)?;
+    if who.caller == Caller::Ai {
+        Access::read(&service.paths)?.allows_ai_changes()?;
+        dir = service.check_ai_target(&dir)?;
+    }
+    if !service.paths.is_own(&dir) {
+        return Err(Error::new(
+            ErrorCode::PathDenied,
+            own!(
+                "{} is in the library, and kjk does not change it.",
+                dir.display()
+            ),
+        )
+        .hint("name the folder of a mod that you make"));
+    }
+    let manifest = read_manifest(&dir)?;
+    let about = About::of(&dir, &manifest);
+    let done = mod_folder::complete(&write_folder(&dir)?, &about, git)?;
+    Ok(InitAnswer {
+        id: manifest.id,
+        path: dir,
+        added: done.added,
+        git: done.repository,
     })
 }
 
@@ -248,6 +315,7 @@ pub fn check_report(service: &Service, dir: &Path) -> Value {
     let among = Among {
         paths: Some(&service.paths),
         may_build: &crate::cli_mod_wasm::never,
+        rooms: true,
     };
     let discovery = kjk_game::discover();
     let (_, report) =
@@ -429,7 +497,7 @@ fn add(
             game: profile.is_none().then(|| made.game.to_string()),
             profile,
         },
-        actor: Some(who.author().to_string()),
+        actor: Some(who.in_history().to_string()),
         expect_rev: wish.expect_rev,
         dry_run: wish.dry_run,
         caller: who.caller,

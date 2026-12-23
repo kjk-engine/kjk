@@ -1,6 +1,6 @@
 # Making a Mod
 
-This page describes the commands that take a new mod from the first file to a package for other players. `skills/kjk-mods/SKILL.md` describes the same work for an AI, with a lightsaber as the example.
+This page describes the commands with which you make a mod, from the first file to a mod that other players can install. `skills/kjk-mods/SKILL.md` describes the same work for an AI, with a lightsaber as the example.
 
 ## A new mod
 
@@ -8,7 +8,7 @@ This page describes the commands that take a new mod from the first file to a pa
 kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 ```
 
-`kjk mod new` makes a small mod that works at once. Every template also writes a `README.md`, which says what each file does and what to change first.
+`kjk mod new` makes a small mod that works at once. The new folder is the finished mod. You can play it, keep it in git and share it as it is.
 
 | Template | The new mod | Games |
 | --- | --- | --- |
@@ -28,6 +28,8 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 
 The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
 
+`kjk mod guide templates` lists the lessons about the templates. `kjk mod guide templates saber` prints the lesson about the template `saber`. It says what each file does, what to change first and how to see the result.
+
 Three templates make more than one kind of mod. `--kind` chooses the kind:
 
 | Command | What the mod has |
@@ -40,6 +42,33 @@ Three templates make more than one kind of mod. `--kind` chooses the kind:
 | `--template conversation --kind merchant` | A merchant whose shop sells one item. Without `--kind` the character only talks. |
 
 `--expect-rev <rev>` refuses the command when the mods changed after this revision. `--dry-run` says what the command would do and makes nothing.
+
+### The folder of the mod
+
+Every template writes these files beside the files of the mod itself:
+
+| File | What it is for |
+| --- | --- |
+| `README.md` | The page of the mod for other people. It says what the mod does, how a player installs it, what each file does and how another maker changes the mod. |
+| `CHANGELOG.md` | A list of the versions, with a line for each change. |
+| `mod.toml` | The name, the version and the maker of the mod, and what kjk loads from it. |
+| `TEMPLATE.md` | The lesson about the template. It is a reference for you, and you can delete it. |
+| `.gitignore` | The files that git leaves out. They are packages, builds of Rust code, and files that Finder, Explorer and kjk Studio keep only for your computer. |
+| `.gitattributes` | A setting with which git changes no byte of a file. Without it, git on Windows can change the ends of the lines, and a clone is then a different mod than the original. |
+
+kjk writes the first version of `README.md`. Write it again when you change what the mod does. `kjk mod check` warns when `README.md` names a file that the mod does not have.
+
+kjk also starts an empty git repository in the folder, with the branch `main`. It starts none when the folder is inside another repository, or when you pass `--no-git`. kjk writes the files of the repository itself. It never runs the program `git`, makes no commit, never connects to GitHub and never asks for a login. You need git only when you want to keep versions of your mod or put it on GitHub.
+
+These files and folders are not part of the mod: `.git/`, `.github/`, `.gitignore`, `.gitattributes`, `.claude/`, `.kjk-studio/`, and `TEMPLATE.md`, `dist/` and `target/` at the top of the folder. The files that Finder and Explorer leave in a folder are not part of it either. kjk leaves all of them out when it installs, checks or packs a mod. `README.md`, `CHANGELOG.md` and `LICENSE` are part of the mod.
+
+### A folder that you made yourself
+
+```sh
+kjk mod init
+```
+
+`kjk mod init` adds what is missing to the mod in the folder that you are in: `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and the git repository. It changes no file that is there, so a second run changes nothing. The folder needs a `mod.toml`. `kjk mod init kylo-saber` does the same for a mod in My mods, and `--no-git` starts no repository.
 
 ### Where the mod goes
 
@@ -57,7 +86,24 @@ Make two mods when a player could want one part without the other. Also make two
 
 ### What `mod.toml` says
 
-`authors` names the player or the AI that made the mod. It is the name in `--actor` or in the variable `KJK_ACTOR`. Without such a name it is "Command line", or "An AI" when an AI coding tool runs the command. The history has the same name. `redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
+`description` says in one or two sentences what the mod does. A new mod has the same text in `README.md`.
+
+`authors` is the list of the makers as other players see them. It is empty in a new mod, and you write your name there. `kjk mod new --author "Your name"` fills it in. The history of the mods is something else. It says which program made a change, and that name does not get into the mod.
+
+`redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
+
+`license` is the short name of a licence, such as `MIT` or `CC-BY-4.0`. `repository` is the web address of the mod's repository, and it starts with `https://`. A new mod has both lines as comments. Remove the `#` sign when you fill one in.
+
+### A licence
+
+A licence says what other people may do with your mod. Without one, they may not change the mod or pass it on, even when they can read it on GitHub. kjk chooses no licence for you.
+
+1. Choose a licence. https://choosealicense.com compares licences for code. The licences of Creative Commons on https://creativecommons.org are made for pictures, models, music and texts.
+2. Put its text into a file with the name `LICENSE` in the mod's folder.
+3. Write its short name into `license` in `mod.toml`.
+4. Set `redistributable = true` when the licence allows others to pass the mod on.
+
+A mod with pictures, models or sounds of the game, or of another mod, is not yours alone. You can choose a licence only for your own part.
 
 ### Names
 
@@ -125,6 +171,15 @@ The check finds these mistakes in the content of a mod:
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
 - A text has a letter that the player's game cannot show. The message names the letter, the file and the line.
+
+The check also finds what is wrong with a mod for other people:
+
+- `README.md` names a file that the mod does not have. The warning has the code `KJK-M005`, and it names the file and the line in `README.md`. The check looks at names between backticks that start with a folder of a mod, such as `records/item.rec.toml`.
+- The WebAssembly module that `mod.toml` names is not in the folder, is older than its source code, or is in a folder that is not part of the mod.
+- A mod with `redistributable = true` has a copy of one of the game's own rooms. This is an error, because the game's files do not belong to you.
+- The name of a file has a letter that a package cannot have.
+
+Below the warnings, the check has notes for a mod that you want to publish. They say when `authors` is empty, when a mod with `redistributable = true` has no `license`, when `CHANGELOG.md` has no part about the version in `mod.toml`, and when the mod is too large for one package. A mod with notes is a good mod, and `--strict` does not count them.
 
 The check compares names with the game's own files and the mod's files only. It does not look into the player's Override folder, because other players do not have those files. A mod that names other mods in `[requires]` is not checked in this way, and the answer says so.
 
@@ -213,15 +268,105 @@ kjk mod try my-quest --script my_quest_pay --on my_quest
 
 The first command runs the conversation twice. The first time it prints each line, each offered reply, each journal entry and what the conversation's scripts called. The second time it takes pictures of the same conversation in the game. The second command runs one script and takes no pictures.
 
-## Packing the mod
+## Building the code of a mod
+
+`kjk mod build kylo-saber` builds the WebAssembly modules of a mod with Rust code. It also converts the models and pictures ahead of time. A mod without Rust code does not need it, because kjk converts models and pictures by itself.
+
+Players run the built module and not the source code. Keep the module, such as `mod.wasm`, in the folder and in git, and build it again before you share a change of the code.
+
+## Sharing the mod
+
+The folder is the mod, so you share the folder as it is. The launcher and `kjk mod add` install each of these, and all of them become the same mod:
+
+- the folder itself
+- a clone of its git repository
+- the file that **Code** and then **Download ZIP** downloads from GitHub
+- the file `Source code (zip)` of a release on GitHub
+- a `.zip` file of the folder that you made with Finder, Explorer or another program
+
+Run `kjk mod check` before you share the mod, and look at its notes.
+
+## A mod on GitHub
+
+kjk never runs git and never connects to GitHub, so you do these steps yourself. You need git, an account on GitHub, and your name and mail address in the settings of git. Everybody can see that name and that address in a public repository. GitHub has an address for you that is not your real one, in **Settings** and then **Emails**.
+
+### Put the mod on GitHub
+
+1. Write your name into `authors` in `mod.toml`, and read `README.md` as a person who does not know the mod.
+2. Save the first version in git. The commands run in the folder of the mod.
+
+```sh
+kjk mod check .
+git add .
+git commit -m "Kylo Ren's lightsaber"
+```
+
+3. Make a new repository on https://github.com/new. Choose an empty one, without a README, a `.gitignore` and a licence, because the mod has its own files.
+4. Connect the folder with the repository, and send the mod there. Use the address that GitHub shows you.
+
+```sh
+git remote add origin https://github.com/your-name/kylo-saber.git
+git push -u origin main
+```
+
+5. Write the address `https://github.com/your-name/kylo-saber` into `repository` in `mod.toml`, and save and send that change too.
+
+### Make a new version
+
+1. Change the files of the mod, and look at the result with `kjk mod try .`.
+2. Write the new number into `version` in `mod.toml`. In `1.4.2`, the last number grows for a correction, the middle one for something new, and the first one for a change after which an older saved game does not work with the mod any more.
+3. Add a part with this number at the top of `CHANGELOG.md`, with a line for each change.
+4. Write `README.md` and the `description` in `mod.toml` again when the mod does something else now.
+5. Check, save and send the version.
+
+```sh
+kjk mod check .
+git add .
+git commit -m "Shorter side blades"
+git push
+```
+
+### Make a release
+
+A release is a version with a page of its own on GitHub. Players find the newest one at the side of the repository's page.
+
+1. Give the version a name in git, which is called a tag, and send it.
+
+```sh
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+2. Open the page of the repository, click **Releases** and then **Draft a new release**, and choose the tag.
+3. Copy the part about this version from `CHANGELOG.md` into the text, and publish the release.
+
+GitHub adds the file `Source code (zip)` to every release by itself. Players download this file and add it in the launcher.
+
+### Work on the mod of another person
+
+```sh
+git clone https://github.com/your-name/kylo-saber.git
+cd kylo-saber
+kjk mod check .
+kjk mod try .
+```
+
+A clone is a mod that works, with the same content as the original. `check` and `try` work in its folder at once. To play with the clone, add its folder in the launcher or with `kjk mod add .`. kjk copies the mod into its library then, so add the folder again after a change. kjk uses a folder without a copy only when it is directly in My mods, which is `<kjk>/studio/projects/`. So clone the repository into that folder when you want to work on the mod and play with it.
+
+## One file with the whole mod
 
 ```sh
 kjk mod pack kylo-saber
 ```
 
-`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. kjk packs no mod that has an error in `kjk mod check`, and an older package then stays as it is. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
+You do not need this command to share a mod. `kjk mod pack` is for a maker who wants one file with a signature, or one file with models and pictures that kjk already converted.
 
-`kjk mod build kylo-saber` builds the WebAssembly modules of a mod with Rust code. It also converts the models and pictures ahead of time. A mod without Rust code does not need it.
+- It writes the file `dist/<id>-<version>.kjkmod` in the mod's folder. The folder `dist` is not part of the mod, and `.gitignore` leaves it out. Pass `--out <file>` for another place.
+- `--key <file>` signs the package with a key from `kjk mod keygen`.
+- The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. So another maker cannot work on the mod with the package alone. Keep the mod's folder.
+- kjk packs no mod that has an error in `kjk mod check`, and an older package then stays as it is.
+- The same files always make the same package, byte for byte, on every computer. So you can compare a package with one that you made from the repository.
+- It works on a computer without the games. There is one exception. A mod with `redistributable = true` and an area of its own in a `.mod` file needs the game, because kjk compares the rooms in it with the game's rooms.
 
 ## Making a mod with an AI
 
@@ -231,13 +376,13 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | --- | --- | --- |
 | `guide` | `topic`, `section` | The guide in `text`. A long guide has its `sections` instead. |
 | `find` | `kind`, `text`, `game`, `module` | The `entries`, how many were `found`, and how many `more` there are. |
-| `new` | `id`, `template`, `kind`, `game`, `name`, `profile`, `no_add`, `expect_rev`, `dry_run` | The folder in `path`, the files, and the change of the profile in `added`. |
+| `new` | `id`, `template`, `kind`, `game`, `name`, `author`, `profile`, `no_add`, `no_git`, `expect_rev`, `dry_run` | The folder in `path`, the files, the change of the profile in `added`, and whether kjk started a git repository in `git`. |
 | `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
-| `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, and the errors and warnings. |
+| `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, the errors and warnings, and the `notes` for a mod that the player wants to publish. |
 | `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the place of the hand, the blades, the end of the barrel and the textures of each thing. |
 | `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
 | `build` | `mod` | The files that kjk converted and the modules that it built. |
-| `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. |
+| `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. The mod needs no package, so an AI uses this tool only when the player asks for such a file. |
 
 `mod` is the ID of a mod in My mods or in the library, or the absolute path of a folder.
 
@@ -246,12 +391,14 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 - **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`. That is true for every answer and every error. Outside it, a name of a folder or a file has `_` in the place of each letter that is not a letter from a to z, a digit, `.`, `-`, `_` or `+`.
 - **Success and errors.** Every answer has `ok`. The result has `isError` exactly when `ok` is false.
 
+The mod belongs to the player. An AI writes the player's name into `authors` only when the player asks for it, and never its own name. `kjk mod new` refuses the name of the AI there.
+
 An AI has these limits:
 
 - It reads mods only in My mods, in the library and in the Downloads folder.
 - It writes only to My mods and the Downloads folder. `pack` writes only files that end in `.kjkmod`, and it replaces only the older package with the same mod ID and version.
 - `build` works only for a mod in My mods, because it runs the Rust code of the mod.
-- When the player turned AI access off or paused AIs, an AI may only read. `new`, `preview`, `try`, `build` and `pack` are then refused. `guide`, `find`, `my_mods` and `check` still work.
+- When the player turned AI access off or paused AIs, an AI may only read. `new`, `init`, `preview`, `try`, `build` and `pack` are then refused. `guide`, `find`, `my_mods` and `check` still work.
 - `check` ends after about a minute, as "Checking the mod" says.
 
-In a terminal, the same limits apply to `new`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.
+In a terminal, the same limits apply to `new`, `init`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.

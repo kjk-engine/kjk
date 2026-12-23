@@ -37,7 +37,7 @@ use vfs::check_time::CheckTime;
 use crate::cli_mod::OutputFormat;
 use crate::mod_find::{self, FindAnswer, FindWish};
 use crate::mod_guide;
-use crate::mod_making::{self, NewWish, Who};
+use crate::mod_making::{self, InitAnswer, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
 use crate::mod_reports;
 use crate::mod_tools::Tools;
@@ -611,12 +611,25 @@ pub(crate) fn new_mod(
     });
     finish(&flags, answer, |answer| {
         let added = answer.added.as_ref().map(reply_text);
-        [Some(answer.made.said()), added, answer.note.clone()]
+        let hint = answer.hint.clone();
+        [Some(answer.made.said()), added, answer.note.clone(), hint]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
             .join("\n")
     })
+}
+
+/// `kjk mod init`.
+pub(crate) fn init_mod(dir: &Path, git: bool, actor: Option<String>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        actor: actor.clone(),
+        ..Flags::default()
+    };
+    let answer =
+        service().and_then(|service| mod_making::init_mod(&service, dir, git, &who(actor)));
+    finish(&flags, answer, InitAnswer::said)
 }
 
 /// `kjk mod preview`.

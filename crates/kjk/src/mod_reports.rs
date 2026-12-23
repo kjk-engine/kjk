@@ -14,10 +14,11 @@ use crate::cli_mod::OutputFormat;
 use crate::mod_time::AI_CHECK_SECONDS;
 
 /// The parts of the report of `kjk mod check` that quote the mod.
-pub const CHECK_TEXT: [&str; 10] = [
+pub const CHECK_TEXT: [&str; 11] = [
     "name",
     "version",
     "warnings",
+    "notes",
     "skipped_checks",
     "rule_files",
     "record_files",

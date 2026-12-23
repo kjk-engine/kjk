@@ -54,8 +54,10 @@ ScriptDeath = "k_def_death01"
 ScriptUserDefine = "k_def_userdef01"
 ScriptOnBlocked = "k_def_blocked01"
 
-# Where the character stands: {{PLACE}}. The numbers are metres. The
-# orientation is the direction that the character looks in.
+# The character stands
+# {{PLACE}}.
+# The numbers are metres. The orientation is the direction that the character
+# looks in.
 #
 # An area that a saved game has already visited does not change. Start a new
 # game, or visit an area that the save has not seen, to meet the character.
