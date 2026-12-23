@@ -28,7 +28,7 @@ use crate::strings;
 use crate::vm::{SaveView, ViewModel};
 
 /// Seats a hosted game may have here.
-const MOST_SEATS: u8 = 3;
+const MOST_SEATS: u8 = 4;
 
 pub struct NewOrLoad {
     host: bool,
@@ -126,7 +126,35 @@ impl NewOrLoad {
                 character: None,
                 campaign: None,
             })),
-            None => new_game(format!("host:{}:{port}", self.seats), out),
+            None => {
+                if let Some(active) = vm.session.campaign {
+                    out.push(Intent::Session(SessionIntent::Host {
+                        save: None,
+                        seats: self.seats,
+                        port,
+                        character: None,
+                        campaign: Some(active),
+                    }));
+                } else {
+                    match vm.campaigns[..] {
+                        [] => out.push(Intent::Session(SessionIntent::Host {
+                            save: None,
+                            seats: self.seats,
+                            port,
+                            character: None,
+                            campaign: None,
+                        })),
+                        [only] => out.extend(campaign::begin(
+                            only,
+                            &format!("host:{}:{port}", self.seats),
+                        )),
+                        _ => out.push(Intent::OpenFor(
+                            "campaign",
+                            format!("host:{}:{port}", self.seats),
+                        )),
+                    }
+                }
+            }
         }
     }
 }

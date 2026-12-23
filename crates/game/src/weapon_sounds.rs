@@ -392,8 +392,8 @@ impl WeaponSounds {
 /// `entity`'s `appearance.2da` row: a creature's, a player's persona's.
 fn appearance(entity: &EntityState, snapshot: &Snapshot, objects: &Instances) -> Option<usize> {
     match entity.kind {
-        Kind::Avatar(seat) => {
-            sim::persona::dressed(snapshot, seat).map(|(row, _)| usize::from(row))
+        Kind::Avatar(slot) => {
+            sim::persona::dressed_slot(snapshot, slot).map(|(row, _)| usize::from(row))
         }
         Kind::Object(ObjectKind::Creature, _) => {
             Some(usize::from(objects.of_entity(entity)?.body?.appearance))

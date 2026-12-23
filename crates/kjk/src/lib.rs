@@ -171,6 +171,7 @@ probes!(
     materials,
     merchant_verbs,
     move_verbs,
+    multi_pc_missions,
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,
@@ -781,9 +782,13 @@ enum Command {
         build: Option<std::path::PathBuf>,
         /// Play the route in a 2-seat co-op session over simulated network
         /// conditions (`playthrough::coop`), Seat 0 and Seat 1 taking turns
-        #[arg(long, conflicts_with = "droids")]
+        #[arg(long, conflicts_with_all = ["droids", "multi_pc"])]
         coop: bool,
-        /// Network conditions between host and guest under `--coop`
+        /// Play the route in a 4-seat Multi-PC co-op session (`Guests::PartyPcs`,
+        /// 1 host + 3 custom guest Co-PCs over `SimNet`) with all 4 seats taking turns
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        multi_pc: bool,
+        /// Network conditions between host and guests under `--coop` or `--multi-pc`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
         /// Play with the built-in Classic KOTOR combat mode. The player's
@@ -792,7 +797,7 @@ enum Command {
         /// halfway through
         /// (`playthrough::hybrid`). Checkpoints are kept under
         /// `kjk-artifacts/checkpoints/<game>-hybrid/`
-        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        #[arg(long, conflicts_with_all = ["droids", "coop", "multi_pc"])]
         hybrid: bool,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
@@ -852,16 +857,20 @@ enum Command {
         droids: Option<String>,
         /// Play every route in a 2-seat co-op session (`--coop-netem`),
         /// keeping checkpoints under `kjk-artifacts/checkpoints/<game>-coop/`
-        #[arg(long, conflicts_with = "droids")]
+        #[arg(long, conflicts_with_all = ["droids", "multi_pc"])]
         coop: bool,
-        /// Network conditions between host and guest under `--coop`
+        /// Play every route in a 4-seat Multi-PC co-op session (`Guests::PartyPcs`,
+        /// `--coop-netem`), keeping checkpoints under `kjk-artifacts/checkpoints/<game>-multi-pc/`
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        multi_pc: bool,
+        /// Network conditions between host and guests under `--coop` or `--multi-pc`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
         /// Every route played with `--hybrid`: the Classic KOTOR combat mod
         /// loaded, and the party's fights alternating between classic
         /// real time with pause and the action combat. Checkpoints are kept
         /// under `kjk-artifacts/checkpoints/<game>-hybrid/`
-        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        #[arg(long, conflicts_with_all = ["droids", "coop", "multi_pc"])]
         hybrid: bool,
     },
     /// The saves of past releases each release is checked against
@@ -1391,6 +1400,7 @@ pub fn verify_profile_handlers(
             bake: None,
             combat_modes: builtin_combat_modes(),
             force_stand_in: false,
+            pcs: None,
         };
         play::load(discovery, &options).map(|_| ())
     });
@@ -1582,10 +1592,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             droids,
             build,
             coop,
+            multi_pc,
             coop_netem,
             hybrid,
         }) => {
-            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+            if (coop || multi_pc)
+                && let Err(error) = net::netem::Conditions::parse(&coop_netem)
+            {
                 eprintln!("--coop-netem: {error}");
                 return ExitCode::from(2);
             }
@@ -1641,6 +1654,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                         droids: droids.is_some(),
                         build,
                         coop,
+                        multi_pc,
                         coop_netem,
                         hybrid,
                     },
@@ -1667,10 +1681,13 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             saves,
             droids,
             coop,
+            multi_pc,
             coop_netem,
             hybrid,
         }) => {
-            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
+            if (coop || multi_pc)
+                && let Err(error) = net::netem::Conditions::parse(&coop_netem)
+            {
                 eprintln!("--coop-netem: {error}");
                 return ExitCode::from(2);
             }
@@ -1693,6 +1710,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                     saves,
                     droids: droids.is_some(),
                     coop,
+                    multi_pc,
                     coop_netem,
                     hybrid,
                 },

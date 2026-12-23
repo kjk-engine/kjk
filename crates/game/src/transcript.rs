@@ -239,7 +239,7 @@ pub fn speakers(snapshot: &sim::Snapshot, level: &sim::Level) -> BTreeMap<u32, S
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
     let exile = sim::persona::Persona {
-        seat: sim::Seat(0),
+        slot: sim::PcSlot(0),
         appearance: 0,
         gender: 0,
         portrait: 0,

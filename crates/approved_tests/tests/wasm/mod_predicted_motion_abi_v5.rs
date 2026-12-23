@@ -1121,6 +1121,7 @@ fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     };
     let host_peer = Peer::Local(0);
     let guest_peer = Peer::Local(1);

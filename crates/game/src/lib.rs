@@ -75,6 +75,7 @@ pub mod camera_tune;
 pub mod cast;
 pub mod character;
 pub mod clip_events;
+pub mod co_pcs;
 pub mod combat_modes;
 pub mod console_view;
 pub mod course;
@@ -410,6 +411,7 @@ fn net_play_options<'a>(
         bake: None,
         combat_modes: sim::CombatModeRegistry::new(),
         force_stand_in: false,
+        pcs: None,
     }
 }
 
@@ -448,6 +450,9 @@ pub struct HostSpec<'a> {
     pub password: Option<&'a str>,
     /// The character the host plays as, when one was made.
     pub made: Option<&'a ui::intent::CharacterDesc>,
+    /// What the lobby chose about the players' own characters, applied once
+    /// the world is made (`co_pcs::Plan::apply`).
+    pub pcs: Option<&'a co_pcs::Plan>,
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
@@ -561,6 +566,7 @@ pub fn host_session(
         bake: spec.bake.clone(),
         combat_modes: spec.combat_modes.clone(),
         force_stand_in: spec.force_stand_in,
+        pcs: spec.pcs,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -613,6 +619,7 @@ pub fn host_session(
         match spec.guests {
             sim::Guests::Avatars => "a player each",
             sim::Guests::Companions => "the party's companions",
+            sim::Guests::PartyPcs => "their own party PCs",
         }
     );
     let (address, split) = match &socket {

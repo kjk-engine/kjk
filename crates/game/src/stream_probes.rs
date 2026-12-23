@@ -1410,7 +1410,7 @@ pub fn probes() -> Checks {
             if let Some(avatar) = snap
                 .entities
                 .iter_mut()
-                .find(|e| matches!(e.kind, sim::Kind::Avatar(s) if s == sim::Seat(0)))
+                .find(|e| matches!(e.kind, sim::Kind::Avatar(sim::PcSlot(0))))
             {
                 avatar.position = [door_a_pos[0] - 4.0, door_a_pos[1], door_a_pos[2]];
             }
@@ -1451,7 +1451,7 @@ pub fn probes() -> Checks {
                 if let Some(avatar) = snap
                     .entities
                     .iter_mut()
-                    .find(|e| matches!(e.kind, sim::Kind::Avatar(s) if s == sim::Seat(0)))
+                    .find(|e| matches!(e.kind, sim::Kind::Avatar(sim::PcSlot(0))))
                 {
                     avatar.position = [door_b_pos[0] - 4.0, door_b_pos[1], door_b_pos[2]];
                 }

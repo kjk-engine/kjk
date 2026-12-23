@@ -48,7 +48,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
     snap.entities
         .iter()
         .find(|e| {
-            matches!(e.kind, Kind::Avatar(s) if s == seat)
+            matches!(e.kind, Kind::Avatar(slot) if slot.0 == seat.0)
                 || e.fighter.and_then(|f| f.mind.driver) == Some(seat)
         })
         .map(|e| e.id)

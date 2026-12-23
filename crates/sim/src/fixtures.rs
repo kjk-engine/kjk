@@ -152,7 +152,7 @@ fn fill(save: &mut Save, ground: &Level) {
         .into_iter()
         .collect();
     Arc::make_mut(&mut snapshot.personas).push(crate::persona::Persona {
-        seat: crate::Seat(0),
+        slot: crate::PcSlot(0),
         appearance: 91,
         gender: 1,
         portrait: 7,
@@ -178,6 +178,21 @@ fn fill(save: &mut Save, ground: &Level) {
         rule: crate::cheats::Rule::All,
         used: true,
     };
+    snapshot.multi_pc = true;
+    snapshot.pc_roster.push(crate::snapshot::PcEntry {
+        slot: 1,
+        player: crate::snapshot::PlayerId(7),
+        name: "FixtureGuest".into(),
+        seat: Some(crate::Seat(2)),
+        doing: crate::snapshot::PcDoing::Following,
+        hidden: true,
+        pending_tier: 1,
+    });
+    snapshot.seat_players.push(crate::snapshot::SeatPlayer {
+        seat: crate::Seat(2),
+        player: crate::snapshot::PlayerId(7),
+        name: "FixtureGuest".into(),
+    });
     let fighter = snapshot
         .entities
         .iter_mut()
@@ -330,6 +345,8 @@ fn fill(save: &mut Save, ground: &Level) {
     script.gold = 250;
     script.hints.gameplay = 4;
     script.hints.story[0] = 2;
+    script.pc_saber_mirrored = true;
+    script.pc_robe_mirrored = true;
     script.purses.insert(2, 15);
     script.components = 4;
     script.chemicals = 6;
@@ -568,6 +585,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         mod_nav_goals: _,
         mod_facing_goals: _,
         link_crossings: _,
+        multi_pc: _,
+        pc_roster: _,
+        seat_players: _,
         shared: _,
         authority: _,
         next_id: _,
@@ -586,7 +606,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, multi_pc, pc_roster, seat_players, shared, authority, next_id, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
@@ -676,6 +696,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seen_templates: _,
         seed_seen_datapads: _,
         load_from_save: _,
+        pc_saber_mirrored: _,
+        pc_robe_mirrored: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -692,6 +714,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
         load_from_save,
+        pc_saber_mirrored, pc_robe_mirrored,
     );
     out
 }

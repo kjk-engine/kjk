@@ -170,7 +170,7 @@ pub(super) fn sync(world: &mut World) {
         .iter(world)
         .filter_map(|(entity, avatar, benched)| match (avatar, benched) {
             (Some(Avatar(seat)), _) if *seat == LEADER_SEAT => Some((entity, false)),
-            (_, Some(Benched(seat))) if *seat == LEADER_SEAT => Some((entity, true)),
+            (_, Some(Benched(slot))) if *slot == super::PcSlot::PROTAGONIST => Some((entity, true)),
             _ => None,
         })
         .collect();
@@ -179,7 +179,7 @@ pub(super) fn sync(world: &mut World) {
         match (body.is_some(), benched) {
             (true, false) => {
                 character.remove::<Avatar>();
-                character.insert(Benched(LEADER_SEAT));
+                character.insert(Benched(super::PcSlot::PROTAGONIST));
                 if away {
                     character.insert(Away);
                 }
@@ -205,6 +205,10 @@ pub(super) fn sync(world: &mut World) {
             _ => {}
         }
     }
+
+    // The guests' characters hidden while the first seat plays another
+    // (`co_pcs::hide`).
+    super::co_pcs::hide(world, body.is_some());
 }
 
 impl super::SimWorld {

@@ -394,7 +394,7 @@ fn czerka_escape(discovery: &vfs::Discovery) -> Result<String, String> {
     let pc = snapshot
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(sim::Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .ok_or("no player")?
         .id
         .0;

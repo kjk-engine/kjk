@@ -8,7 +8,7 @@ use sim::inventory::PARTY;
 use sim::inventory::slots::{COUNT, RIGHT_WEAPON};
 use sim::module::ObjectKind;
 use sim::script::party::Npc;
-use sim::{Kind, Save, Seat, SimId};
+use sim::{Kind, Save, SimId};
 
 use super::party::{k1, k1_save};
 use crate::{Editor, Who};
@@ -198,7 +198,7 @@ pub(super) fn unmade_change_k1() -> Result<String, String> {
 pub(super) fn equip_warned() -> Result<String, String> {
     let (_, mut save) = sim::fixtures::kitchen_sink();
     let catalog = super::armory();
-    let player = Who::Player(Seat(0));
+    let player = Who::Player(sim::PcSlot(0));
     let mut edit = Editor::new(&mut save, &catalog);
     let blade = edit.add_item(PARTY, super::MASTERS, 1)?;
     let warning = edit.equip_warning(&player, blade)?.ok_or("no warning")?;

@@ -81,7 +81,7 @@ use sim::motion::{self, Anim, MotionState};
 use sim::remote::Remote;
 use sim::script::dialogue::Conversation;
 use sim::skeleton::{Blade, Hand};
-use sim::{EntityState, Instances, Kind, Seat, SimId, Snapshot};
+use sim::{EntityState, Instances, Kind, PcSlot, Seat, SimId, Snapshot};
 
 use crate::acting;
 use crate::aim_pose::{self, Lift};
@@ -1140,11 +1140,34 @@ pub fn worn_sheet(snapshot: &Snapshot, entity: &EntityState, level: &sim::Level)
 pub fn party_of(snapshot: &Snapshot, seat: Seat) -> Vec<&EntityState> {
     let body = snapshot.body(seat);
     let own = snapshot.own(seat).filter(|own| snapshot.in_party(own));
+    let mut co_pcs: Vec<&EntityState> = snapshot
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(entity.kind, Kind::Avatar(_))
+                && !snapshot.away(entity)
+                && snapshot.in_party(entity)
+                && Some(entity.id) != own.map(|o| o.id)
+        })
+        .collect();
+    co_pcs.sort_by_key(|entity| match entity.kind {
+        Kind::Avatar(slot) => slot.0,
+        _ => u8::MAX,
+    });
     let followers = snapshot
         .entities
         .iter()
         .filter(|entity| snapshot.follows(entity, seat));
-    let mut party: Vec<&EntityState> = own.into_iter().chain(followers).collect();
+    let mut party: Vec<&EntityState> = own.into_iter().chain(co_pcs).chain(followers).collect();
+    let mut seen = Vec::with_capacity(party.len());
+    party.retain(|member| {
+        if seen.contains(&member.id) {
+            false
+        } else {
+            seen.push(member.id);
+            true
+        }
+    });
     if let Some(body) = body {
         match party.iter().position(|member| member.id == body.id) {
             Some(at) => party.rotate_left(at),
@@ -3923,24 +3946,25 @@ pub struct BodyHeads(pub BTreeMap<SimId, (Entity, f32)>);
 #[derive(Resource, Default)]
 pub struct BodyHeights(pub BTreeMap<SimId, f32>);
 
-/// Where the players' bodies are among the scene's models: each seat's as
-/// the scene was composed (`play::compose`), for `seats` seats.
+/// Where the players' bodies are among the scene's models: each player
+/// character's by its slot as the scene was composed (`play::compose`), for
+/// `seats` characters.
 #[derive(Clone)]
 pub struct Bodies {
     pub at: Vec<usize>,
     pub seats: u8,
     /// Seats dressed again in this scene (`wardrobe`): their bodies now.
-    pub dressed: BTreeMap<Seat, usize>,
+    pub dressed: BTreeMap<PcSlot, usize>,
 }
 
 impl Bodies {
-    fn of(&self, seat: Seat) -> Option<usize> {
-        if seat.0 >= self.seats {
+    fn of(&self, slot: PcSlot) -> Option<usize> {
+        if slot.0 >= self.seats {
             return None;
         }
         self.dressed
-            .get(&seat)
-            .or_else(|| self.at.get(usize::from(seat.0)))
+            .get(&slot)
+            .or_else(|| self.at.get(usize::from(slot.0)))
             .copied()
     }
 }
@@ -4217,15 +4241,16 @@ impl Cast {
         })
     }
 
+    /// The body model of the player character in `slot`, in the scene's
+    /// models.
+    pub fn body_of(&self, slot: PcSlot) -> Option<usize> {
+        self.bodies.of(slot)
+    }
+
     /// A new world: every character starts over, the players on their
     /// bodies there (`bodies`, each seat's). In the same scene (`kept`) each
     /// takes the weapons it held when it is drawn again
     /// (`Holdings::reset`). Blades' indices returned to retire.
-    /// Seat `seat`'s body model, in the scene's models.
-    pub fn body_of(&self, seat: Seat) -> Option<usize> {
-        self.bodies.of(seat)
-    }
-
     pub fn reset(
         &mut self,
         bodies: Option<&[usize]>,
@@ -4501,7 +4526,7 @@ impl Cast {
                 hitboxes,
             );
             let owner = match entity.kind {
-                Kind::Avatar(seat) => Some(Owner::Seat(seat.0)),
+                Kind::Avatar(slot) => Some(Owner::Seat(slot.0)),
                 Kind::Object(_, index) => Some(Owner::Creature(index)),
                 _ => None,
             };
@@ -4528,9 +4553,9 @@ impl Cast {
 
     /// Each seat's body (the scene composes one per seat, standing at the
     /// stage's spawn, its head and weapons hung under it) shown only while
-    /// `snapshot` has that seat's own character, undisguised: a seat that
-    /// plays a companion, watches or has left draws no figure of its own.
-    /// Seats shown this frame.
+    /// `snapshot` has that slot's character active and undisguised: an `Away`
+    /// seat, a watcher or one that left draws no figure of its own. Returns
+    /// seats shown this frame.
     pub fn show_seats(
         &self,
         snapshot: &Snapshot,
@@ -4538,12 +4563,14 @@ impl Cast {
         visibility: &mut Query<&mut Visibility>,
     ) -> u8 {
         let mut shown = 0;
-        for seat in (0..self.bodies.seats).map(Seat) {
-            let Some((root, _)) = self.bodies.of(seat).and_then(|at| models.get(at)?.as_ref())
+        for slot in (0..self.bodies.seats).map(PcSlot) {
+            let Some((root, _)) = self.bodies.of(slot).and_then(|at| models.get(at)?.as_ref())
             else {
                 continue;
             };
-            let has = snapshot.own(seat).filter(|entity| !snapshot.away(entity));
+            let has = snapshot
+                .avatar(slot)
+                .filter(|entity| !snapshot.away(entity));
             // A disguised seat is drawn in the disguise's body.
             let own = has.is_some_and(|entity| {
                 !self.disguised(entity.id) && !entity.fighter.as_ref().is_some_and(|f| f.hidden)
@@ -4552,6 +4579,74 @@ impl Cast {
             show(visibility, *root, own);
         }
         shown
+    }
+
+    /// In a multi-PC session, hides each guest's character that takes no
+    /// part in a staged cutscene (an animated conversation, or one shot
+    /// through a camera model), so the shot shows only those the scene
+    /// names. A guest's character the story hides is out of the area
+    /// already (`PcEntry::hidden`), so only those standing in it are looked
+    /// at. Every guest's character counts, the first one of a game of two
+    /// players too.
+    pub fn hide_cutscene_guests(
+        &self,
+        snapshot: &Snapshot,
+        level: &sim::Level,
+        models: &[Option<(Entity, Vec<Entity>)>],
+        visibility: &mut Query<&mut Visibility>,
+    ) {
+        if !snapshot.multi_pc || snapshot.talk.conversations.is_empty() {
+            return;
+        }
+        let Some(scripts) = level.scripts() else {
+            return;
+        };
+        let mut cutscene = false;
+        let mut participants: Vec<SimId> = Vec::new();
+        for talk in &snapshot.talk.conversations {
+            let Some(dlg) = scripts.dialogue(&talk.dialog) else {
+                continue;
+            };
+            if !dlg.animated_cut && dlg.camera_model.is_empty() {
+                continue;
+            }
+            cutscene = true;
+            let pair = line_pair(snapshot, talk);
+            participants.extend([
+                SimId(talk.pc.0),
+                SimId(talk.initiator.0),
+                pair.speaker,
+                pair.listener,
+                pair.player,
+            ]);
+            participants.extend(talk.joined.iter().map(|id| SimId(id.0)));
+        }
+        if !cutscene {
+            return;
+        }
+        for pc in snapshot.pc_roster.iter().filter(|pc| pc.in_world()) {
+            let Some(entity) = snapshot
+                .avatar(PcSlot(pc.slot))
+                .filter(|e| !snapshot.away(e))
+            else {
+                continue;
+            };
+            if participants.contains(&entity.id) {
+                continue;
+            }
+            if let Some((root, _)) = self
+                .bodies
+                .of(PcSlot(pc.slot))
+                .and_then(|at| models.get(at)?.as_ref())
+            {
+                show(visibility, *root, false);
+            }
+            if let Some(Some(member)) = self.members.get(&entity.id)
+                && member.own.is_some()
+            {
+                show(visibility, member.body.root, false);
+            }
+        }
     }
 
     /// Whether character `id` is drawn in a disguise's body.
@@ -4724,13 +4819,13 @@ impl Cast {
     /// them in its new hands. Blades' indices returned to retire.
     pub fn redress(
         &mut self,
-        (seat, id): (Seat, Option<SimId>),
+        (slot, id): (PcSlot, Option<SimId>),
         body: usize,
         rig: Arc<BodyRig>,
         commands: &mut Commands,
     ) -> Vec<usize> {
-        self.bodies.dressed.insert(seat, body);
-        let at = usize::from(seat.0);
+        self.bodies.dressed.insert(slot, body);
+        let at = usize::from(slot.0);
         if self.player_rigs.len() <= at {
             let first = self.player_rigs.first().cloned().unwrap_or(rig.clone());
             self.player_rigs.resize(at + 1, first);
@@ -4882,11 +4977,11 @@ impl Cast {
         commands: &mut Commands,
     ) -> Option<Body> {
         match entity.kind {
-            Kind::Avatar(seat) => {
-                let model = self.bodies.of(seat)?;
+            Kind::Avatar(slot) => {
+                let model = self.bodies.of(slot)?;
                 let rig = self
                     .player_rigs
-                    .get(usize::from(seat.0) % self.player_rigs.len().max(1))
+                    .get(usize::from(slot.0) % self.player_rigs.len().max(1))
                     .cloned();
                 let head_arc_v = rig.as_ref().and_then(|rig| rig.head_arc_v);
                 let head = HeadHolds {
@@ -5524,7 +5619,7 @@ impl Cast {
                         None => tag,
                     }
                 }
-                Kind::Avatar(seat) => format!("player {}", seat.0),
+                Kind::Avatar(slot) => format!("player {}", slot.0),
                 _ => String::new(),
             };
             let soles = (soles(at.origin) * 100.0)

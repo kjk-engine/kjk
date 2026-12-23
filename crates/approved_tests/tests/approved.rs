@@ -934,6 +934,24 @@ fn statuses_after_reload_in_place() {
     );
 }
 
+/// The host's side of the players' own characters
+/// (`kjk_game::co_pcs::probes`, also `kjk sim probes --only "co-op
+/// characters"`): the lobby's plan given to the world, players seated again
+/// after a load, refusals told to the right player, and the name a line of
+/// a conversation is filled with when players changed seats. Needs
+/// `--features rig`; no installs (proposed 2026-12-21, approved
+/// 2026-12-22).
+#[test]
+fn players_own_characters_on_the_host() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!(
+        "players_own_characters_on_the_host skipped: run with --features rig (builds the game's library)"
+    );
+    #[cfg(feature = "rig")]
+    probed("co-op characters", &kjk_game::co_pcs::probes(), 6);
+}
+
 /// Persistent async step queue (`kjk_game::sim_worker::queue_probes`,
 /// also `kjk sim probes --only "sim worker queue"`). Bit-exact async vs
 /// sync parity, break and proving-ground transition cuts returning
@@ -6688,7 +6706,7 @@ fn refusals(quiet: &sim::Snapshot, level: &sim::Level) {
         let me = snapshot
             .entities
             .iter_mut()
-            .find(|entity| entity.kind == sim::Kind::Avatar(sim::Seat(0)))
+            .find(|entity| entity.kind == sim::Kind::Avatar(sim::PcSlot(0)))
             .and_then(|entity| entity.fighter.as_mut())
             .expect("seat 0 fights");
         me.life = life;
@@ -6714,6 +6732,21 @@ fn refusals(quiet: &sim::Snapshot, level: &sim::Level) {
 fn guests_drive_companions() {
     approved_tests::init_stage_plugins();
     probed("drivers", &sim::drivers::probes(), 52);
+}
+
+/// A co-op session where every player has their own character
+/// (`sim::multi_pc::probes`, also `kjk sim probes --only multi_pc`). Each
+/// guest makes, claims, borrows and gives back a character, and no seat
+/// plays two. The guests' characters leave the area when the story hides
+/// them and come back beside the leader. They take their second classes,
+/// their mirrored lightsaber and robe, and their place in saves and area
+/// changes. The party is lost only when everyone is down. A solo session is
+/// unchanged. The sim alone, no installs
+/// (proposed 2026-12-21, approved 2026-12-22).
+#[test]
+fn players_own_characters() {
+    approved_tests::init_stage_plugins();
+    probed("multi_pc", &sim::multi_pc::probes(), 34);
 }
 
 /// Conversations in co-op (I31): `sim::coop_talk::probes`, every phase's
@@ -6824,7 +6857,7 @@ fn party_choice() {
 #[test]
 fn coop_lobby() {
     approved_tests::init_stage_plugins();
-    probed("lobby", &session::lobby::probes(), 14);
+    probed("lobby", &session::lobby::probes(), 39);
 }
 
 /// Falling and being revived (I31): `sim::falls::probes`, each on the
@@ -10692,6 +10725,7 @@ fn stance_sets_coop() {
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     };
     let refused = Err(Refusal::GameData {
         game: STANCE_GAME.to_string(),

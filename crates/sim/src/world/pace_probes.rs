@@ -136,7 +136,7 @@ impl Run {
         let mut world =
             SimWorld::new(WorldConfig::one_seat(), level.clone()).map_err(|e| e.to_string())?;
         world.set_persona(crate::persona::Persona {
-            seat: Seat(0),
+            slot: crate::PcSlot(0),
             appearance: PLAYER_APPEARANCE,
             gender: crate::persona::MALE,
             portrait: 0,
@@ -147,7 +147,9 @@ impl Run {
         let buddies: Vec<SimId> = start
             .entities
             .iter()
-            .filter(|entity| entity.fighter.is_some() && entity.kind != Kind::Avatar(Seat(0)))
+            .filter(|entity| {
+                entity.fighter.is_some() && entity.kind != Kind::Avatar(crate::PcSlot(0))
+            })
             .map(|entity| entity.id)
             .collect();
         let buddy = *buddies.first().ok_or("no buddy")?;

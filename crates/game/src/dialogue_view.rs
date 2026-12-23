@@ -469,22 +469,15 @@ impl<'a> Fill<'a> {
     /// fate"; Visas Marr asking "What happened with <FirstName>?" on Dxun
     /// while she leads).
     pub fn to(snapshot: &'a sim::Snapshot, pc: script_ncs::vm::ObjectId) -> Fill<'a> {
-        let seat = snapshot
+        let persona = snapshot
             .get(sim::SimId(pc.0))
             .and_then(|entity| match entity.kind {
-                sim::Kind::Avatar(seat) => Some(seat),
-                _ => entity.fighter?.mind.driver,
+                sim::Kind::Avatar(slot) => sim::persona::of(&snapshot.personas, slot),
+                _ => sim::persona::of_seat(snapshot, entity.fighter?.mind.driver?),
             });
-        Fill::seat(snapshot, seat)
-    }
-
-    /// For the player in `seat`, else (no seat, or one with no persona) the
-    /// first seat's.
-    fn seat(snapshot: &'a sim::Snapshot, seat: Option<sim::Seat>) -> Fill<'a> {
-        let persona = |seat| sim::persona::of(&snapshot.personas, seat);
         Fill {
+            pc: persona.or(Fill::party(snapshot).pc),
             told: &snapshot.talk,
-            pc: seat.and_then(persona).or_else(|| persona(sim::Seat(0))),
         }
     }
 
@@ -492,7 +485,10 @@ impl<'a> Fill<'a> {
     /// same for every player who sees it. The executable fills it from the
     /// party table's player, as it fills a line's tokens.
     pub fn party(snapshot: &'a sim::Snapshot) -> Fill<'a> {
-        Fill::seat(snapshot, None)
+        Fill {
+            told: &snapshot.talk,
+            pc: sim::persona::of(&snapshot.personas, sim::PcSlot::PROTAGONIST),
+        }
     }
 }
 
@@ -740,8 +736,8 @@ pub(crate) fn name_of(snapshot: &Snapshot, objects: &sim::Instances, id: ObjectI
         .map(|facts| facts.name.clone())
         .filter(|name| !name.is_empty())
         .or_else(|| match entity.kind {
-            Kind::Avatar(seat) => {
-                sim::persona::of(&snapshot.personas, seat).map(|persona| persona.name.clone())
+            Kind::Avatar(slot) => {
+                sim::persona::of(&snapshot.personas, slot).map(|persona| persona.name.clone())
             }
             _ => None,
         });
@@ -2037,7 +2033,7 @@ pub fn voice_probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 pub fn name_probes() -> sim::probe::Checks {
     let exile = sim::persona::Persona {
-        seat: sim::Seat(0),
+        slot: sim::PcSlot(0),
         appearance: 0,
         gender: sim::persona::FEMALE,
         portrait: 0,

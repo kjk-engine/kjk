@@ -77,7 +77,17 @@ impl<const WORDS: usize> Rows<WORDS> {
     /// The rows in the set, lowest first.
     #[inline]
     pub fn rows(&self) -> impl Iterator<Item = u16> + '_ {
-        (0..Self::ROWS).filter(|row| self.has(*row))
+        // Only the bits that are set are visited. A step asks for a
+        // character's best row of a power several times, and most sets hold
+        // a few rows of the 512.
+        self.0.iter().enumerate().flat_map(|(at, word)| {
+            let mut left = *word;
+            std::iter::from_fn(move || {
+                let bit = left.trailing_zeros();
+                left &= left.checked_sub(1)?;
+                Some((at * 64) as u16 + bit as u16)
+            })
+        })
     }
 
     /// Rebuilds the set by mapping each row through `map`, dropping unmapped rows.

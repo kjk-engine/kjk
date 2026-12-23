@@ -715,10 +715,11 @@ fn old_unpause_snapshot_loads() {
         // Insert retired 9-byte unpause field.
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
-        // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes
-        // plus M3's 2-byte empty `link_crossings` length, copy remaining cold/mod sections.
+        // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes,
+        // M3's 2-byte empty `link_crossings` length, and Multi-PC's 3-byte empty
+        // `party_pcs` header, then copy remaining cold/mod sections.
         out.extend_from_slice(&current[ai_styles_at..phase_d_tail_at]);
-        out.extend_from_slice(&current[phase_d_tail_at + 7..]);
+        out.extend_from_slice(&current[phase_d_tail_at + 10..]);
         out
     };
 
@@ -932,7 +933,7 @@ fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input
     // `mind.steered = false`; `SimWorld::from_snapshot` derives `Avatar(Seat(1))`).
     snap.seats_held = 2;
     snap.entities
-        .retain(|e| !matches!(e.kind, sim::Kind::Avatar(s) if s != Seat(0)));
+        .retain(|e| !matches!(e.kind, sim::Kind::Avatar(slot) if slot.0 != 0));
     let companion = snap
         .entities
         .iter()
@@ -1654,6 +1655,7 @@ mod classic_soak {
             games: Vec::new(),
             name: name.to_string(),
             reconnect: None,
+            player: 0,
             client_mods: net::wire::ClientModsSummary::default(),
             target: Default::default(),
         };

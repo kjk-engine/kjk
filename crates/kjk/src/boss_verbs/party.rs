@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use saves::story::{StoryCharacter, StoryItem, StoryPlace};
 use serde::Deserialize;
 use sim::combat::{Fighter, Sheet};
-use sim::{Kind, Seat, SimWorld};
+use sim::{Kind, SimWorld};
 
 use kjk_game::lifecycle::{Installer, ItemSearch};
 
@@ -168,7 +168,7 @@ fn restored(world: &mut SimWorld, character: &StoryCharacter) -> Option<Restored
         })
     };
     if let Some(seat) = character.seat {
-        let entity = snapshot.entities.iter().find(|e| e.kind == Kind::Avatar(Seat(seat)))?;
+        let entity = snapshot.entities.iter().find(|e| e.kind == Kind::Avatar(sim::PcSlot(seat)))?;
         return of_entity(entity);
     }
     let npc = world.script_state().party.available.get(&character.npc?)?;

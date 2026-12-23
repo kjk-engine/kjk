@@ -389,12 +389,12 @@ fn proving_with_hostile(
     rebuilt
 }
 
-fn actor_position(world: &mut SimWorld, seat: Seat) -> [f32; 3] {
+fn actor_position(world: &mut SimWorld, slot: sim::PcSlot) -> [f32; 3] {
     let snap = world.snapshot();
     snap.entities
         .iter()
-        .find(|e| e.kind == Kind::Avatar(seat))
-        .expect("seat entity exists")
+        .find(|e| e.kind == Kind::Avatar(slot))
+        .expect("the character exists")
         .position
 }
 
@@ -457,7 +457,10 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
                 StepReason::Authority,
             );
         }
-        (world.snapshot().hash(), actor_position(&mut world, Seat(0)))
+        (
+            world.snapshot().hash(),
+            actor_position(&mut world, sim::PcSlot::PROTAGONIST),
+        )
     };
 
     let (base_hash, base_pos) = run_walk(Arc::clone(&base_rules));
@@ -840,6 +843,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     };
 
     let host_peer = net::Peer::Local(0);
@@ -1275,15 +1279,13 @@ fn game_loaded_profile_rules_and_install_isolation() {
         dirty_opened.purity()
     );
 
-    // solo::credentials_with_rules stamps the customized RuleBook handshake_edition().
+    // solo::credentials_with_rules stamps the customized RuleBook handshake_edition()
+    // into `rules_edition` while keeping `build` pure `KJK_GIT_SHA` (Protocol v19+).
     let vanilla_creds = kjk_game::solo::credentials("tester", Vec::new());
     let mod_creds = kjk_game::solo::credentials_with_rules("tester", Vec::new(), &loaded.rules);
-    assert_ne!(vanilla_creds.build, mod_creds.build);
-    assert!(
-        mod_creds
-            .build
-            .contains(&format!("{:016x}", loaded.rules.handshake_edition()))
-    );
+    assert_eq!(vanilla_creds.build, mod_creds.build);
+    assert_ne!(vanilla_creds.rules_edition, mod_creds.rules_edition);
+    assert_eq!(mod_creds.rules_edition, loaded.rules.handshake_edition());
 
     // Co-op world/fast digests isolate profiled installs from vanilla ones.
     let fp = vfs::fingerprint::world_fingerprint(
@@ -1490,6 +1492,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     };
 
     let host_peer = net::Peer::Local(0);

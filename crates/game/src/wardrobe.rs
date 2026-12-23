@@ -50,7 +50,8 @@ pub struct Setup {
 
 /// A seat dressed again, its body in the scene: for `play_view`.
 pub struct Redress {
-    pub seat: u8,
+    /// The player character it is (`Kind::Avatar`), whatever seat plays it.
+    pub slot: sim::PcSlot,
     /// The new body's model in the scene (its head after it).
     pub body: usize,
     /// Its fingers' hold (`cast::finger_hold`) and its clips out of a
@@ -112,15 +113,15 @@ impl Wardrobe {
             .clear();
     }
 
-    /// Seat `seat`'s body as `snapshot` has it, if it has a persona, its
+    /// Character `slot`'s body as `snapshot` has it, if it has a persona, its
     /// headgear none while `hidden` (`headgear`).
     fn wanted(
         &mut self,
         (snapshot, tsl): (&sim::Snapshot, bool),
-        seat: u8,
+        slot: u8,
         hidden: crate::headgear::Hidden,
     ) -> Option<Wear> {
-        let worn = crate::headgear::seat_look(snapshot, (sim::Seat(seat), tsl), hidden)?;
+        let worn = crate::headgear::seat_look(snapshot, (sim::PcSlot(slot), tsl), hidden)?;
         if let Some(look) = self.looks.get(&worn) {
             return look.clone();
         }
@@ -213,18 +214,18 @@ fn dress_with(
         .unwrap_or_else(PoisonError::into_inner)
         .wears
         .clone();
-    for (seat, now) in worn.iter().enumerate() {
-        let seat = seat as u8;
-        let Some(wanted) = wardrobe.wanted((snapshot, tsl), seat, &hidden) else {
+    for (slot, now) in worn.iter().enumerate() {
+        let slot = slot as u8;
+        let Some(wanted) = wardrobe.wanted((snapshot, tsl), slot, &hidden) else {
             continue;
         };
         if wanted == *now {
-            wardrobe.loading.remove(&seat);
+            wardrobe.loading.remove(&slot);
             continue;
         }
         if wardrobe
             .loading
-            .get(&seat)
+            .get(&slot)
             .is_some_and(|(wear, _)| *wear == wanted)
         {
             continue;
@@ -237,7 +238,7 @@ fn dress_with(
             continue;
         };
         if let Some(task) = wardrobe.load(wanted.clone(), default_envmap) {
-            wardrobe.loading.insert(seat, (wanted, task));
+            wardrobe.loading.insert(slot, (wanted, task));
         }
     }
     if let Some(root) = roots.iter().next() {
@@ -245,10 +246,10 @@ fn dress_with(
             .loading
             .iter()
             .filter(|(_, (_, task))| task.is_finished())
-            .map(|(&seat, _)| seat)
+            .map(|(&slot, _)| slot)
             .collect();
-        for seat in finished {
-            let Some((wear, task)) = wardrobe.loading.remove(&seat) else {
+        for slot in finished {
+            let Some((wear, task)) = wardrobe.loading.remove(&slot) else {
                 continue;
             };
             match block_on(poll_once(task)) {
@@ -258,7 +259,7 @@ fn dress_with(
                         continue;
                     };
                     let body = spawn(
-                        (seat, &wear, read),
+                        (slot, &wear, read),
                         (&wardrobe.setup, scene, root),
                         (models, &mut commands),
                     );
@@ -286,10 +287,10 @@ fn dress_with(
     }
 }
 
-/// Seat `seat`'s new body (`read`) added to `scene` and spawned under
+/// Character `slot`'s new body (`read`) added to `scene` and spawned under
 /// `root`, and kept for the scenes composed from now on.
 fn spawn(
-    (seat, wear, read): (u8, &Wear, Dressed),
+    (slot, wear, read): (u8, &Wear, Dressed),
     (setup, scene, root): (&Setup, &mut crate::viewer::LoadedScene, Entity),
     (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
 ) -> Redress {
@@ -334,12 +335,12 @@ fn spawn(
             .entry(name.clone())
             .or_insert_with(|| texture.clone());
     }
-    // As a scene composes a seat: the weapons in the new body's hands,
+    // As a scene composes a slot: the weapons in the new body's hands,
     // where its own models put them.
     let weapons = crate::play::hang(&mut models, &setup.weapons, None);
     let mut dressed = setup.dressed.lock().unwrap_or_else(PoisonError::into_inner);
     dressed.models.insert(
-        seat,
+        slot,
         crate::play::SeatModels {
             models,
             weapons,
@@ -347,11 +348,11 @@ fn spawn(
         },
     );
     dressed.textures.extend(textures);
-    if let Some(now) = dressed.wears.get_mut(usize::from(seat)) {
+    if let Some(now) = dressed.wears.get_mut(usize::from(slot)) {
         *now = wear.clone();
     }
     Redress {
-        seat,
+        slot: sim::PcSlot(slot),
         body: first,
         hold,
         gait,

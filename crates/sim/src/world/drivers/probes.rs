@@ -137,7 +137,7 @@ fn companion(template: &str, at: [f32; 3]) -> ObjectData {
 
 /// The probes' scripts (the party check, `PARTY`) and the companions'
 /// templates (what an install makes them again from).
-fn library() -> crate::script::Library {
+pub(in crate::world) fn library() -> crate::script::Library {
     let creatures = COMPANIONS
         .iter()
         .map(|template| {
@@ -349,7 +349,7 @@ void AssignCommand(object oActionSubject, action aActionToAssign);
 /// of its entry, facing its way, and `library`: the level, and the
 /// companions' object numbers. The second stands 1.5 m to the side, so the
 /// first can run forward without meeting its body.
-fn ground() -> Result<(Level, [u32; 2]), String> {
+pub(in crate::world) fn ground() -> Result<(Level, [u32; 2]), String> {
     ground_with(Vec::new(), None)
 }
 
@@ -437,7 +437,7 @@ pub(in crate::world) fn party_world(
 }
 
 /// `party_world` on `ground` (a level and its companions' numbers).
-fn party_on(
+pub(in crate::world) fn party_on(
     (level, numbers): (Level, [u32; 2]),
     guests: Guests,
     seats: u8,
@@ -2166,7 +2166,7 @@ fn as_today() -> Result<String, String> {
         .any(|entity| entity.fighter.is_some_and(|f| f.mind.driver.is_some()));
     let stood = moved(&first, &last, a);
     check(
-        body == Some(Kind::Avatar(Seat(1))) && !driven && stood < 0.1,
+        body == Some(Kind::Avatar(crate::PcSlot(1))) && !driven && stood < 0.1,
         format!(
             "seat 1's body {body:?}, a companion driven {driven}, the first moved {stood:.2} m"
         ),

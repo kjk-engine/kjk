@@ -1367,8 +1367,8 @@ fn scripted(
                     .find(|view| view.object == index)?
                     .sound_set?
                     .to_string(),
-                Kind::Avatar(seat) => {
-                    let persona = current.personas.iter().find(|p| p.seat == seat)?;
+                Kind::Avatar(slot) => {
+                    let persona = current.personas.iter().find(|p| p.slot == slot)?;
                     format!("pc{}", persona.portrait)
                 }
                 _ => return None,
@@ -1968,7 +1968,7 @@ fn appearance_of(
         .as_ref()
         .and_then(|fighter| fighter.look.appearance);
     changed.or_else(|| match entity.kind {
-        Kind::Avatar(seat) => sim::persona::dressed(current, seat).map(|(row, _)| row),
+        Kind::Avatar(slot) => sim::persona::dressed_slot(current, slot).map(|(row, _)| row),
         Kind::Object(ObjectKind::Creature, _) => {
             Some(instances.of_entity(entity)?.body?.appearance)
         }

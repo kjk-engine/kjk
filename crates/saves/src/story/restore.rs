@@ -106,11 +106,15 @@ impl Story {
                 self.place.module, place.module
             ));
         }
+        self.check_guests()?;
+        let has_party_pcs = self.multi_pc();
         let own = self.seats();
         let seats = seats.max(own);
         let config = WorldConfig {
             seats,
-            guests: if own >= seats {
+            guests: if has_party_pcs {
+                Guests::PartyPcs
+            } else if own >= seats {
                 Guests::Avatars
             } else {
                 Guests::Companions
@@ -463,17 +467,59 @@ impl Restore<'_> {
     /// career, persona; the party's XP.
     fn players(&mut self) {
         let story = self.story;
+        let protag_template = self
+            .snapshot
+            .entities
+            .iter()
+            .find(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))
+            .map(|entity| (entity.position, entity.player));
         for character in &story.party {
             let Some(seat) = character.seat else {
                 continue;
             };
             let label = format!("player{seat}");
-            let Some(at) = self
+            let at = if let Some(at) = self
                 .snapshot
                 .entities
                 .iter()
-                .position(|entity| entity.kind == Kind::Avatar(Seat(seat)))
-            else {
+                .position(|entity| entity.kind == Kind::Avatar(sim::PcSlot(seat)))
+            {
+                at
+            } else if seat > 0 && character.is_co_pc() {
+                let id = self.snapshot.take_id();
+                let (position, player) = protag_template.unwrap_or(([0.0; 3], None));
+                self.snapshot.entities.push(EntityState {
+                    id,
+                    kind: Kind::Avatar(sim::PcSlot(seat)),
+                    position,
+                    velocity: [0.0; 3],
+                    player,
+                    retarget_ms: 0,
+                    life_ms: None,
+                    going: None,
+                    object: None,
+                    fighter: None,
+                    sheet: None,
+                    missile: None,
+                });
+                // Parked and bound to no seat: the host binds its player
+                // again (`SimWorld::seat_player`).
+                self.snapshot.pc_roster.push(sim::PcEntry {
+                    slot: seat,
+                    player: sim::PlayerId(character.player),
+                    name: sim::player_name(if character.player_name.is_empty() {
+                        &character.owner
+                    } else {
+                        &character.player_name
+                    }),
+                    seat: None,
+                    doing: sim::PcDoing::Parked,
+                    hidden: false,
+                    pending_tier: character.pending_tier,
+                });
+                self.snapshot.pc_roster.sort_by_key(|entry| entry.slot);
+                self.snapshot.entities.len() - 1
+            } else {
                 self.lost
                     .push(format!("{label}: no character of its own on its seat here"));
                 continue;
@@ -494,14 +540,14 @@ impl Restore<'_> {
                 self.state.xp.insert(PARTY, character.xp);
             }
             let persona = sim::persona::Persona {
-                seat: Seat(seat),
+                slot: sim::PcSlot(seat),
                 appearance: character.appearance,
                 gender: character.gender,
                 portrait: character.portrait,
                 name: character.name.clone(),
             };
             let blank = sim::persona::Persona {
-                seat: Seat(seat),
+                slot: sim::PcSlot(seat),
                 appearance: 0,
                 gender: 0,
                 portrait: 0,
@@ -519,7 +565,7 @@ impl Restore<'_> {
             .snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))?;
+            .find(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))?;
         let player = leader.player?;
         Some((player.origin, player.view[1]))
     }
@@ -1157,7 +1203,7 @@ impl Restore<'_> {
             .snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))
             .map(|entity| entity.id.0);
         if let (Some(played), Some(own)) = (played, own) {
             for pending in &mut self.state.pending {
@@ -1388,7 +1434,7 @@ impl Restore<'_> {
         self.snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))
             .map(|entity| entity.id.0)
     }
 

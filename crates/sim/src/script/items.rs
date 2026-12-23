@@ -169,6 +169,14 @@ pub(crate) fn may_dress(
     if who == body {
         return Ok(());
     }
+    if let Some(pc) = view.co_pc(who) {
+        return match pc.seat {
+            Some(owner) if owner == seat.0 => Ok(()),
+            other => Err(Notice::NotYours {
+                by: other.map(crate::input::Seat),
+            }),
+        };
+    }
     let character = view
         .thing(who)
         .and_then(|thing| thing.character)
@@ -1534,5 +1542,81 @@ impl State {
         let before = self.worn(who);
         self.wear_with_limits(catalog, &mut out, (who, wearer), action, limits, book)?;
         Ok(self.redress(catalog, sheet, &before, &self.worn(who)))
+    }
+}
+
+/// True if `facts` describes a basic equippable lightsaber (non-plot).
+pub(crate) fn is_basic_saber(facts: &ItemFacts) -> bool {
+    !facts.plot
+        && facts.weapon.as_ref().is_some_and(|weapon| {
+            matches!(weapon.delivery, crate::combat::sheet::Delivery::Saber(_))
+        })
+}
+
+/// True if `facts` describes a basic Jedi robe (non-plot armour whose template names a robe).
+pub(crate) fn is_basic_robe(facts: &ItemFacts) -> bool {
+    !facts.plot
+        && facts.armour.is_some()
+        && facts.slots & (1 << slots::BODY) != 0
+        && (facts.template.contains("jedirobe") || facts.template.contains("robe"))
+}
+
+/// Notes that the party already has a basic lightsaber or robe that is no
+/// plot item, on `hero` or in its shared inventory, so a guest's character
+/// made from now on starts with a copy (`grant_mirrored_pc_gear`).
+pub(crate) fn note_mirrored_pc_gear(state: &mut State, catalog: &Catalog, hero: u32) {
+    let has = |basic: fn(&ItemFacts) -> bool| {
+        [PARTY, hero].into_iter().any(|holder| {
+            state.items.ids_held_by(holder).into_iter().any(|id| {
+                state
+                    .items
+                    .get(&id)
+                    .filter(|held| !held.plot)
+                    .and_then(|held| state.item_facts(catalog, &held.template))
+                    .is_some_and(basic)
+            })
+        })
+    };
+    let (saber, robe) = (has(is_basic_saber), has(is_basic_robe));
+    state.pc_saber_mirrored |= saber;
+    state.pc_robe_mirrored |= robe;
+}
+
+/// Grant `copies` basic non-plot lightsaber(s) and/or basic Jedi robe(s) into
+/// `PARTY` inventory so Guest Co-PCs share key story gear milestones without
+/// ever duplicating plot items.
+pub(crate) fn grant_mirrored_pc_gear(
+    state: &mut State,
+    catalog: &Catalog,
+    saber: bool,
+    robe: bool,
+    copies: usize,
+) {
+    if copies == 0 {
+        return;
+    }
+    if saber {
+        let tpl = ["g_w_lghtsbr01", "g_w_lghtsbr03", "g_w_lghtsbr02"]
+            .into_iter()
+            .find_map(|name| catalog.get(name).filter(|facts| !facts.plot))
+            .or_else(|| catalog.iter().find(|facts| is_basic_saber(facts)))
+            .map(|facts| facts.template.clone());
+        if let Some(tpl) = tpl {
+            for _ in 0..copies {
+                state.make_item(catalog, &tpl, PARTY, 1, None);
+            }
+        }
+    }
+    if robe {
+        let tpl = ["g_a_jedirobe01", "a_robe_01", "g_a_jedirobe02", "a_robe_02"]
+            .into_iter()
+            .find_map(|name| catalog.get(name).filter(|facts| !facts.plot))
+            .or_else(|| catalog.iter().find(|facts| is_basic_robe(facts)))
+            .map(|facts| facts.template.clone());
+        if let Some(tpl) = tpl {
+            for _ in 0..copies {
+                state.make_item(catalog, &tpl, PARTY, 1, None);
+            }
+        }
     }
 }

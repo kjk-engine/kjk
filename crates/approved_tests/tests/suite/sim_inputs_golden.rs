@@ -654,6 +654,11 @@ fn voice_adoption_and_split_mismatch_diagnostics() {
         "adopted client level must match host announcement cleanly"
     );
     assert_eq!(adopted.digests().scripts, host_level.digests().scripts);
+    // A level keeps its scripts' digest once it is made. The checks above
+    // made the client's before it took the host's durations, so the adopted
+    // level must have one of its own.
+    assert_ne!(client_level.digest(), host_level.digest());
+    assert_eq!(adopted.digest(), host_level.digest());
 
     // Reject invalid voice tables (oversized duration or wrong count), and
     // verify Announcement::new omits over-limit tables instead of producing an

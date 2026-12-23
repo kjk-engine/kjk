@@ -124,11 +124,14 @@ impl fmt::Display for CopyRefusal {
     }
 }
 
-/// A seat kept for a player who timed out: taken back by a connection
-/// naming `token` before `until`.
+/// A seat kept for a player who timed out: taken back before `until` by a
+/// connection that names `token`, or by one from the same player (`player`,
+/// their lasting id), whose game may have been closed and started again and
+/// so lost the token.
 #[derive(Debug, Clone, Copy)]
 struct Reserved {
     token: u64,
+    player: u64,
     seat: Seat,
     until: NetTime,
 }
@@ -211,11 +214,13 @@ fn is_power_of_ten(mut count: u64) -> bool {
 /// What happened, for the host's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
-    /// A client occupies a seat.
+    /// A client occupies a seat. `player` is the player's lasting id
+    /// (`Credentials::player`, or the connection's Steam ID).
     Joined {
         peer: Peer,
         seat: Seat,
         name: String,
+        player: u64,
     },
     /// A client is loaded in an epoch (joined, or installed).
     Loaded { peer: Peer, epoch: u16 },
@@ -236,8 +241,13 @@ pub enum ServerEvent {
     },
     /// The world resumed after an install; the peers not loaded yet.
     Resumed { tick: u64, late: Vec<Peer> },
-    /// A player came into the co-op lobby, in slot `slot` (its seat).
-    LobbyJoined { slot: usize, name: String },
+    /// A player came into the co-op lobby, in slot `slot` (its seat), with
+    /// their lasting id (as `Joined`'s).
+    LobbyJoined {
+        slot: usize,
+        name: String,
+        player: u64,
+    },
     /// The player in lobby slot `slot` left before the game started.
     LobbyLeft { slot: usize },
     /// The player in lobby slot `slot` asks for `pick` (the story's
@@ -252,6 +262,13 @@ pub enum ServerEvent {
     LobbyReady { slot: usize, on: bool },
     /// The player in lobby slot `slot` reported its client-only mod IDs after join.
     LobbyClientMods { slot: usize, mods: Vec<String> },
+    /// The player in lobby slot `slot` submitted a custom character.
+    LobbySubmitCharacter {
+        slot: usize,
+        character: Box<::session::lobby::LobbyCharacter>,
+    },
+    /// The player in lobby slot `slot` entered or left character creation.
+    LobbyCreating { slot: usize, on: bool },
     /// A connection in this process moved from seat `from` to seat `to`:
     /// the host's own player took the first seat, which its player left
     /// (`Server::begin` gave the host another seat, and nobody keeps the
@@ -523,6 +540,8 @@ struct Connection {
     /// What takes this seat back after a timeout.
     token: u64,
     name: String,
+    /// The player's lasting id (`player_of`).
+    player: u64,
     /// Welcome sent; level and keyframe sent (`joined`).
     joined: bool,
     loaded: Option<u16>,
@@ -882,7 +901,9 @@ impl Server {
     /// lobby slot its simulation seat (`session::lobby::Lobby::seats`): the
     /// slot that plays the story's character sits in the first seat, and
     /// the host's own player, slot 0, takes its seat when it connects. A
-    /// slot `seats` does not name keeps its own number. Each lobby player
+    /// slot `seats` does not name is of a player who joined after the host
+    /// pressed Start. It keeps its own number when that seat is free, and
+    /// takes the first free seat when it is not. Each lobby player
     /// whose build and data still match the world's credentials (the world
     /// may name stance sets the lobby did not) is welcomed in its seat, as
     /// a player who joins a running world is. Any other is refused. A player
@@ -898,12 +919,13 @@ impl Server {
         self.config = ServerConfig { secret, ..config };
         self.level = level;
         self.lobby = None;
-        let seat_of = |slot: usize| {
+        let named = |slot: usize| {
             (seats.iter())
                 .find(|(of, _)| *of == slot)
-                .map_or(Seat(slot as u8), |(_, seat)| *seat)
+                .map(|(_, seat)| usize::from(seat.0))
         };
-        self.host_seat = seat_of(0).0;
+        let host_seat = named(0).unwrap_or(0);
+        self.host_seat = host_seat as u8;
         let count = usize::from(self.config.seats);
         self.seats.resize_with(count, SeatState::new);
         for seat in &mut self.seats {
@@ -912,10 +934,18 @@ impl Server {
         let old = std::mem::replace(&mut self.connections, empty_slab());
         self.peer_to_slot.clear();
         let mut overflow = Vec::new();
-        for mut slot in old.into_vec().into_iter().flatten() {
-            slot.conn.seat = seat_of(usize::from(slot.conn.seat.0));
-            let idx = usize::from(slot.conn.seat.0);
-            if idx < self.connections.len() && self.connections[idx].is_none() {
+        let (seated, late): (Vec<Slot>, Vec<Slot>) = (old.into_vec().into_iter())
+            .flatten()
+            .partition(|slot| named(usize::from(slot.conn.seat.0)).is_some());
+        for mut slot in seated.into_iter().chain(late) {
+            let own = usize::from(slot.conn.seat.0);
+            let free = |at: usize| self.connections.get(at).is_some_and(Option::is_none);
+            let idx = named(own)
+                .or_else(|| (own < count && own != host_seat && free(own)).then_some(own))
+                .or_else(|| self.free_seat(slot.peer))
+                .filter(|&at| free(at));
+            if let Some(idx) = idx {
+                slot.conn.seat = Seat(idx as u8);
                 if idx < count {
                     self.seats[idx].vacate(Some(slot.peer));
                 }
@@ -960,13 +990,18 @@ impl Server {
             let Some(slot) = self.connections[idx].as_ref() else {
                 continue;
             };
-            let (seat, token, name) = (slot.conn.seat, slot.conn.token, slot.conn.name.clone());
+            let (seat, token) = (slot.conn.seat, slot.conn.token);
+            let (name, player) = (slot.conn.name.clone(), slot.conn.player);
             let welcome = self.welcome(seat, token);
             if let Some(slot) = self.connections[idx].as_mut() {
                 send_control(&mut slot.conn, Some(now), welcome);
             }
-            self.events
-                .push_back(ServerEvent::Joined { peer, seat, name });
+            self.events.push_back(ServerEvent::Joined {
+                peer,
+                seat,
+                name,
+                player,
+            });
         }
         self.join_waiting();
     }
@@ -1224,6 +1259,7 @@ impl Server {
         let peer_to_slot = &self.peer_to_slot;
         let in_process = &self.in_process;
         let free = self.free_seat(from).is_some();
+        let host_player = self.host_player();
         let reserved = &self.reserved;
         let seats = self.config.seats;
         let allow_client_mods = self.allow_client_mods;
@@ -1243,15 +1279,37 @@ impl Server {
                     theirs,
                     allow_client_mods || in_process.contains(&peer),
                 )?;
+                // One player plays from one game. Two games of one install
+                // send the same id: the second is refused while the first
+                // is heard from, rather than given an id that would depend
+                // on which came first. A first that has gone quiet is taken
+                // over (`open`). One that names the first's seat token is
+                // that player coming back, which the token's own rule below
+                // decides. The host's own player is never taken over, and
+                // their id is refused before they connect too, so a guest
+                // in the lobby cannot be the host's player.
+                let id = lasting_id(peer, theirs);
+                let own = in_process.contains(&peer);
+                if !own
+                    && (id != 0 && id == host_player
+                        || same_player(connections, peer, id).is_some_and(|slot| {
+                            in_process.contains(&slot.peer)
+                                || theirs.reconnect != Some(slot.conn.token)
+                                    && slot.conn.link.quiet_us(now) < TAKEOVER_QUIET_US
+                        }))
+                {
+                    return Err(Refusal::SamePlayer);
+                }
                 let token = theirs.reconnect;
                 let live = token.and_then(|token| holder(connections, in_process, token));
-                if let Some((_, connection)) = live
-                    && connection.link.quiet_us(now) < TAKEOVER_QUIET_US
+                if let Some(slot) = live
+                    && slot.conn.link.quiet_us(now) < TAKEOVER_QUIET_US
                 {
                     return Err(Refusal::InUse);
                 }
                 let back = live.is_some()
-                    || token.is_some_and(|token| reserved.iter().any(|seat| seat.token == token));
+                    || same_player(connections, peer, id).is_some()
+                    || kept_for(reserved, token, id).is_some();
                 if free || back {
                     Ok(())
                 } else {
@@ -1281,6 +1339,13 @@ impl Server {
             }
             _ => {}
         }
+    }
+
+    /// The lasting id of the host's own player, who plays in this process,
+    /// before they connect as well as after. It is 0 for a host without a
+    /// player of its own.
+    fn host_player(&self) -> u64 {
+        (self.in_process.first()).map_or(0, |&own| lasting_id(own, &self.config.credentials))
     }
 
     /// The first seat for `peer` that no one occupies and no one's token
@@ -1374,39 +1439,48 @@ impl Server {
     /// token stays the seat's), else the first free seat with a new token
     /// (a retry of one already open changes nothing).
     fn open(&mut self, now: NetTime, peer: Peer, session: u64, credentials: &Credentials) {
+        let id = lasting_id(peer, credentials);
+        // The seat this player already has, and its token.
+        let mut theirs: Option<(usize, u64)> = None;
         if let Some(open) = self.connection(peer) {
             if open.link.session() == session {
                 return;
             }
-            // The same address again, without the old one's token: a new
-            // player.
+            // The same address again, without the old one's token. It is a
+            // new player, unless it sends the same lasting id.
             if credentials.reconnect != Some(open.token) {
+                if id != 0 && open.player == id {
+                    theirs = Some((usize::from(open.seat.0), open.token));
+                }
                 self.end(now, peer, Refusal::Kicked("connected again".into()), false);
             }
         }
-        // The token of a connection still open that has gone quiet, from
-        // this address or another (a new port, before the host timed the
-        // old one out, or an attempt whose accept was lost): that player
-        // coming back, into the seat the old one leaves.
-        let live = credentials.reconnect.and_then(|token| {
-            holder(&self.connections, &self.in_process, token)
-                .filter(|(_, c)| c.link.quiet_us(now) >= TAKEOVER_QUIET_US)
-                .map(|(at, c)| (at, c.seat, c.token))
+        // A connection still open that has gone quiet and is this player's,
+        // by its token or by the lasting id, from this address or another (a
+        // new port, before the host timed the old one out, an attempt whose
+        // accept was lost, or a game that was started again): that player
+        // comes back into the seat the old one leaves.
+        let live = (credentials.reconnect)
+            .and_then(|token| holder(&self.connections, &self.in_process, token))
+            .or_else(|| {
+                let own = |peer: &Peer| self.in_process.contains(peer);
+                same_player(&self.connections, peer, id)
+                    .filter(|slot| !own(&peer) && !own(&slot.peer))
+            })
+            .filter(|slot| slot.conn.link.quiet_us(now) >= TAKEOVER_QUIET_US)
+            .map(|slot| (slot.peer, usize::from(slot.conn.seat.0), slot.conn.token));
+        if let Some((old, seat, token)) = live {
+            self.end(now, old, Refusal::Kicked("joined again".into()), false);
+            theirs = Some((seat, token));
+        }
+        let theirs = theirs.or_else(|| {
+            let at = kept_for(&self.reserved, credentials.reconnect, id)?;
+            let kept = self.reserved.swap_remove(at);
+            Some((usize::from(kept.seat.0), kept.token))
         });
-        let back = self
-            .reserved
-            .iter()
-            .position(|reserved| Some(reserved.token) == credentials.reconnect);
-        let (index, token) = match (live, back) {
-            (Some((old, seat, token)), _) => {
-                self.end(now, old, Refusal::Kicked("joined again".into()), false);
-                (usize::from(seat.0), token)
-            }
-            (None, Some(at)) => {
-                let reserved = self.reserved.swap_remove(at);
-                (usize::from(reserved.seat.0), reserved.token)
-            }
-            (None, None) => match self.free_seat(peer) {
+        let (index, token) = match theirs {
+            Some(theirs) => theirs,
+            None => match self.free_seat(peer) {
                 Some(index) => (index, self.token(session)),
                 None => return,
             },
@@ -1421,6 +1495,7 @@ impl Server {
         }
         let name = credentials.name.clone();
         let seat = Seat(index as u8);
+        let player = id;
         self.seats[index].vacate(Some(peer));
         let in_process = self.in_process.contains(&peer);
         let link_config = if in_process {
@@ -1440,6 +1515,7 @@ impl Server {
             seat,
             token,
             name: name.clone(),
+            player,
             joined: false,
             loaded: None,
             confirmed: Confirmed::default(),
@@ -1480,8 +1556,17 @@ impl Server {
         self.connections[index] = Some(Slot { peer, conn });
         self.peer_to_slot.insert(peer, index);
         self.events.push_back(match self.lobby {
-            Some(_) => ServerEvent::LobbyJoined { slot: index, name },
-            None => ServerEvent::Joined { peer, seat, name },
+            Some(_) => ServerEvent::LobbyJoined {
+                slot: index,
+                name,
+                player,
+            },
+            None => ServerEvent::Joined {
+                peer,
+                seat,
+                name,
+                player,
+            },
         });
         self.join_waiting();
     }
@@ -1635,9 +1720,22 @@ impl Server {
                         .push_back(ServerEvent::LobbyClientMods { slot, mods });
                 }
             }
+            Message::SubmitCharacter(character) if lobby == Some(Lobby::Gathering) => {
+                let slot = usize::from(connection.seat.0);
+                self.events
+                    .push_back(ServerEvent::LobbySubmitCharacter { slot, character });
+            }
+            Message::Creating(on) if lobby == Some(Lobby::Gathering) => {
+                let slot = usize::from(connection.seat.0);
+                self.events
+                    .push_back(ServerEvent::LobbyCreating { slot, on });
+            }
             // Actions name objects by their index in the module: only a
             // player who holds this epoch's world acts on it, and none while
             // a module is coming in.
+            // A host's order (`Action::Host`) is the host's own to give:
+            // one a player's game sends is dropped, whatever its seat.
+            Message::Action(sim::action::Action::Host(_)) => {}
             Message::Action(action)
                 if connection.loaded == Some(epoch)
                     && !matches!(phase, Phase::Installing { .. }) =>
@@ -2093,6 +2191,18 @@ impl Server {
         self.seats
             .get(usize::from(seat.0))
             .is_some_and(|state| state.occupant.is_some())
+    }
+
+    /// Every connection in a seat now, by seat: its seat, the player's
+    /// lasting id (`Credentials::player`) and name. The host seats these
+    /// players again in its world after every load.
+    pub fn players(&self) -> Vec<(Seat, u64, String)> {
+        let mut players: Vec<(Seat, u64, String)> = (self.connections.iter())
+            .flatten()
+            .map(|slot| (slot.conn.seat, slot.conn.player, slot.conn.name.clone()))
+            .collect();
+        players.sort_by_key(|(seat, ..)| *seat);
+        players
     }
 
     /// The host committed the install: `after` (its result) starts the
@@ -2828,6 +2938,7 @@ impl Server {
         if why == Refusal::Timeout && self.lobby.is_none() {
             self.reserved.push(Reserved {
                 token: slot.conn.token,
+                player: slot.conn.player,
                 seat: slot.conn.seat,
                 until: now.plus(RECONNECT_US),
             });
@@ -3598,16 +3709,51 @@ fn check(
     })
 }
 
+/// The lasting id of the player at `peer` who sent `credentials`
+/// (`sim::PlayerId`). It is a hash of the connection's Steam ID when it
+/// came through Steam, which Steam vouches for, else a hash of the secret
+/// id the player's game sent (`PlayerId::of_install`). A join-code relay
+/// connection has no Steam ID, so it uses the secret too. The host never
+/// sends the secret on, and nobody can find the secret from its hash, so a
+/// player who reads another's id in the lobby or the snapshot cannot join
+/// as them. A game that sends no id has none (0).
+fn lasting_id(peer: Peer, credentials: &Credentials) -> u64 {
+    match peer {
+        Peer::Steam(id) => sim::PlayerId::of_steam(id).0,
+        Peer::Addr(_) | Peer::Local(_) | Peer::Relay(_) => {
+            sim::PlayerId::of_install(credentials.player).0
+        }
+    }
+}
+
+/// Where `reserved` keeps a seat for the player who names `token` or has the
+/// lasting id `id`. The token is looked for first.
+fn kept_for(reserved: &[Reserved], token: Option<u64>, id: u64) -> Option<usize> {
+    (reserved.iter())
+        .position(|kept| Some(kept.token) == token)
+        .or_else(|| (reserved.iter()).position(|kept| id != 0 && kept.player == id))
+}
+
+/// The open connection of another peer than `peer` that has the lasting
+/// id `id`: the same player in the game already, from another game of the
+/// same install or from a game that dropped and has not timed out yet.
+fn same_player(connections: &[Option<Slot>], peer: Peer, id: u64) -> Option<&Slot> {
+    (id != 0)
+        .then(|| {
+            (connections.iter().flatten()).find(|slot| slot.peer != peer && slot.conn.player == id)
+        })
+        .flatten()
+}
+
 /// The connection holding the seat `token` keeps, but for one in this
 /// process (the host's own player never hands its seat over).
 fn holder<'a>(
     connections: &'a [Option<Slot>],
     in_process: &[Peer],
     token: u64,
-) -> Option<(Peer, &'a Connection)> {
+) -> Option<&'a Slot> {
     connections
         .iter()
         .flatten()
         .find(|slot| slot.conn.token == token && !in_process.contains(&slot.peer))
-        .map(|slot| (slot.peer, &slot.conn))
 }

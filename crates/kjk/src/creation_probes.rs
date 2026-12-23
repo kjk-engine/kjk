@@ -472,7 +472,7 @@ fn made(installer: &Installer, module: &str, (class, portrait): (u8, &str)) -> R
         + con
         + i64::from(sim::combat::passive::hp_per_level(&sheet.feats))
         + war_veteran;
-    let persona = sim::persona::of(&snapshot.personas, sim::Seat(0)).ok_or("no persona")?;
+    let persona = sim::persona::of(&snapshot.personas, sim::PcSlot(0)).ok_or("no persona")?;
     let of_class = &played.library.classes().classes[row];
     let spent: i64 = sheet
         .skills

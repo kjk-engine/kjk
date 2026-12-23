@@ -2725,7 +2725,7 @@ fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, Stri
         .map_err(|e| e.to_string())?;
         world.create(&Creation {
             persona: Persona {
-                seat: crate::Seat(0),
+                slot: crate::PcSlot(0),
                 appearance: 0,
                 gender: 0,
                 portrait: 0,

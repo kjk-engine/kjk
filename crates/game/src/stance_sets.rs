@@ -76,9 +76,9 @@ pub fn picked(sets: &StanceSets, picks: &BTreeMap<String, String>, who: &str) ->
 /// picks (`Action::PickStance`). A seat picks for its own character. The
 /// first seat, the host's, also picks for the companions. Another seat's
 /// character is that seat's own to pick for.
-pub fn may_pick(seat: sim::Seat, entity: &sim::EntityState) -> bool {
+pub fn may_pick(snapshot: &sim::Snapshot, seat: sim::Seat, entity: &sim::EntityState) -> bool {
     match entity.kind {
-        sim::Kind::Avatar(own) => own == seat,
+        sim::Kind::Avatar(_) => crate::co_pcs::is_own(snapshot, seat, entity),
         _ => {
             seat == sim::Seat(0)
                 && entity
@@ -144,7 +144,7 @@ pub fn wishes(
     let instances = sim::Instances::in_snapshot(level, snapshot);
     let mut asked = Vec::new();
     for entity in &snapshot.entities {
-        let Some(fighter) = entity.fighter.filter(|_| may_pick(seat, entity)) else {
+        let Some(fighter) = entity.fighter.filter(|_| may_pick(snapshot, seat, entity)) else {
             continue;
         };
         let Some(who) = crate::headgear::who(Some(&instances), entity) else {

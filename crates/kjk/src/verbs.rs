@@ -2375,6 +2375,7 @@ fn sim(verb: SimVerb, size: (u32, u32), profile_flag: Option<&std::path::Path>) 
                     rules,
                     mod_inputs: session::mod_hooks::ModInputs::default(),
                     view_profile: None,
+                    pcs: sim_host::PcSetup::default(),
                 })),
             )
         }

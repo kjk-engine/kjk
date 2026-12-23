@@ -1478,7 +1478,7 @@ impl Ground {
         }
         if stage.pc_arc > 0.0 || stage.pc_walk > 0.0 {
             ground.world.set_persona(crate::persona::Persona {
-                seat: Seat(0),
+                slot: crate::PcSlot(0),
                 appearance: 0,
                 gender: crate::persona::MALE,
                 portrait: 0,

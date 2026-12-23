@@ -299,7 +299,7 @@ impl Assets {
         let source = ResolverSource(&self.resolver);
         let given = entity.fighter.as_ref().and_then(|f| f.look.appearance);
         let appearance = match entity.kind {
-            Kind::Avatar(seat) => Some(snapshot.personas.iter().find(|p| p.seat == seat)?.appearance),
+            Kind::Avatar(slot) => Some(snapshot.personas.iter().find(|p| p.slot == slot)?.appearance),
             _ => given,
         };
         match appearance {
@@ -1827,8 +1827,8 @@ impl Checker<'_> {
                 let source = ResolverSource(&assets.resolver);
                 let given = entity.fighter.as_ref().and_then(|f| f.look.appearance);
                 let appearance = match entity.kind {
-                    sim::Kind::Avatar(seat) => {
-                        Some(snapshot.personas.iter().find(|p| p.seat == seat)?.appearance)
+                    sim::Kind::Avatar(slot) => {
+                        Some(snapshot.personas.iter().find(|p| p.slot == slot)?.appearance)
                     }
                     _ => given,
                 };
@@ -3465,6 +3465,7 @@ pub fn probes() -> sim::probe::Checks {
         lock_head: Vec::new(),
         clip_from_ms: 0,
         chosen: None,
+        initiator: script_ncs::vm::ObjectId(1),
     });
     snap.entities[0].position = [1.234, 2.344, 0.0];
     th1.step(&snap);

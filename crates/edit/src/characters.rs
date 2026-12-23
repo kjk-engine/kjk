@@ -4,13 +4,13 @@
 use sim::combat::sheet::Sheet;
 use sim::levels::Career;
 use sim::persona::Persona;
-use sim::{Kind, Level, Save, Seat, SimId};
+use sim::{Kind, Level, PcSlot, Save, SimId};
 
 /// Who a character is in a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Who {
-    /// A seat's player.
-    Player(Seat),
+    /// A player's own character, by its slot: the protagonist's is 0.
+    Player(PcSlot),
     /// A companion in the party, its body in the module.
     Companion { npc: u8, id: SimId },
     /// A companion the party table holds, not in the party.
@@ -45,7 +45,7 @@ pub struct Character {
     pub persona: Option<Persona>,
 }
 
-/// The characters of `save`: its players by seat, the party's members in
+/// The characters of `save`: its players by slot, the party's members in
 /// the order they joined, then the companions away from it by number. A
 /// member whose sheet neither its body nor `level` gives is left out
 /// (`unsheeted`).
@@ -55,24 +55,24 @@ pub fn characters(save: &Save, level: Option<&Level>) -> Vec<Character> {
         .entities
         .iter()
         .filter_map(|entity| {
-            let Kind::Avatar(seat) = entity.kind else {
+            let Kind::Avatar(slot) = entity.kind else {
                 return None;
             };
             let sheet = entity.sheet?;
             let (hp, fp) = points(entity.fighter.as_ref(), &sheet);
             Some(Character {
-                who: Who::Player(seat),
+                who: Who::Player(slot),
                 template: String::new(),
                 sheet,
                 hp,
                 fp,
                 career: career(save, entity.id.0, None, sheet.level),
-                persona: sim::persona::of(&save.snapshot.personas, seat).cloned(),
+                persona: sim::persona::of(&save.snapshot.personas, slot).cloned(),
             })
         })
         .collect();
     players.sort_by_key(|character| match character.who {
-        Who::Player(seat) => seat.0,
+        Who::Player(slot) => slot.0,
         _ => u8::MAX,
     });
     let party = &save.script.party;
@@ -203,11 +203,11 @@ pub(crate) fn points(fighter: Option<&sim::combat::Fighter>, sheet: &Sheet) -> (
 /// table kept it from; none when the save does not keep it.
 pub fn holder_of(save: &Save, who: &Who) -> Option<u32> {
     match *who {
-        Who::Player(seat) => save
+        Who::Player(slot) => save
             .snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == Kind::Avatar(seat))
+            .find(|entity| entity.kind == Kind::Avatar(slot))
             .map(|entity| entity.id.0),
         Who::Companion { id, .. } => Some(id.0),
         Who::Away { npc } => {

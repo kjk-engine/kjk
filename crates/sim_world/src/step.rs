@@ -78,13 +78,64 @@ pub struct Id(pub SimId);
 #[derive(Component)]
 pub struct Avatar(pub Seat);
 
-/// A seat's own character while the seat plays another body.
+/// A seat's own character while the seat plays another body. A guest's
+/// character in a multi-PC session that no seat plays carries its slot
+/// here, never a seat (`PcSlot`): `own_seat` gives the seat bound to it.
 #[derive(Component)]
-pub struct Benched(pub Seat);
+pub struct Benched(pub PcSlot);
 
 /// Disabling component for a benched character currently out of the area.
 #[derive(Component)]
 pub struct Away;
+
+/// Maximum total player-created main characters in a co-op party
+/// (1 Story Protagonist in slot 0 + up to 3 Guest Co-PCs in slots `1..4`).
+pub const MAX_PARTY_PCS: u8 = 4;
+
+/// A player character's slot, which every player character carries: the
+/// protagonist's is 0. Outside a multi-PC session it is its seat's number.
+/// In one, a guest's character keeps its slot (1 to 3) whatever seat plays
+/// it, so its snapshot kind (`Kind::Avatar`) and its persona stay its own
+/// (`sim`'s `co_pcs`). It is a type of its own because a slot is not a
+/// seat: `Snapshot::slot_for_seat` and `PcSeats` turn one into the other.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PcSlot(pub u8);
+
+impl PcSlot {
+    /// The story's protagonist, whom the first seat plays.
+    pub const PROTAGONIST: PcSlot = PcSlot(0);
+}
+
+/// Which seat each guest's character is bound to now, by slot, and whether
+/// the session is a multi-PC one. `sim`'s roster of the guests' characters
+/// (`PcRoster`) is the truth. `sim` copies it here whenever a binding
+/// changes, and when it builds a world from a snapshot, so the combat
+/// crates can read it. Never saved: a snapshot carries the roster.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcSeats {
+    /// Whether the session is a multi-PC one (`Snapshot::multi_pc`).
+    pub on: bool,
+    /// The seat bound to the guest's character in each slot.
+    pub seats: [Option<Seat>; MAX_PARTY_PCS as usize],
+}
+
+/// The seat whose own character a body is: the seat its `Avatar` or its
+/// `Benched` names, or, for a guest's character in a multi-PC session, the
+/// seat bound to its slot now (`PcSeats`), whose `Benched` names a slot.
+pub fn own_seat(
+    seats: &PcSeats,
+    avatar: Option<&Avatar>,
+    benched: Option<&Benched>,
+    slot: Option<&PcSlot>,
+) -> Option<Seat> {
+    match slot.filter(|slot| seats.on && slot.0 > 0) {
+        Some(slot) => seats.seats.get(usize::from(slot.0)).copied().flatten(),
+        None => avatar
+            .map(|avatar| avatar.0)
+            // Outside a multi-PC session a slot is its seat's number.
+            .or(benched.map(|benched| Seat(benched.0.0))),
+    }
+}
 
 /// Where a module object stands (metres).
 #[derive(Component)]

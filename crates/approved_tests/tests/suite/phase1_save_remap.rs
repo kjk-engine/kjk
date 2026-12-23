@@ -26,7 +26,7 @@ fn empty_entity(id: SimId, sheet: Sheet) -> EntityState {
     let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     let mut base = world.snapshot().entities[0];
     base.id = id;
-    base.kind = Kind::Avatar(sim::Seat(1));
+    base.kind = Kind::Avatar(sim::PcSlot(1));
     base.sheet = Some(sheet);
     base
 }

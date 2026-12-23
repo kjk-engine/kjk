@@ -58,6 +58,7 @@ pub mod cheats;
     reason = "checks and traces set up their own cases on one machine"
 )]
 pub mod cheats_probes;
+pub(crate) mod co_pcs;
 pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
@@ -127,6 +128,12 @@ pub mod hold_probes;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;
+#[cfg(feature = "probes")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "checks and traces set up their own cases on one machine"
+)]
+pub mod multi_pc_probes;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
 #[cfg(feature = "probes")]
@@ -321,6 +328,8 @@ pub(crate) use sim_world::{RuleBookRes, Rules};
 /// stands in it as one bit per seat (`ObjectState::tenants`).
 pub const MAX_SEATS: u8 = 64;
 
+pub use sim_world::MAX_PARTY_PCS;
+
 /// What the seats past the first play (I30 P2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guests {
@@ -329,6 +338,10 @@ pub enum Guests {
     /// Seat 0's player only; the others drive the party's companions
     /// (`drivers`), or watch while none is free.
     Companions,
+    /// Multi-PC co-op: Seat 0 is the Story Protagonist; each guest may
+    /// create or claim their own Custom Main Character (up to
+    /// `MAX_PARTY_PCS`) or drive a party companion.
+    PartyPcs,
 }
 
 /// What a new world starts with.
@@ -504,7 +517,9 @@ pub(super) struct Driven(pub Vec<SimId>);
 
 use sim_world::TorsoSent;
 
-use sim_world::{Away, Benched};
+use sim_world::{Away, Benched, PcSlot};
+
+pub(crate) use co_pcs::PcRoster;
 
 #[derive(Component)]
 struct Wanderer {
@@ -1046,13 +1061,13 @@ impl SimWorld {
         self.world.resource::<Rules>().targeted()
     }
 
-    /// Seat `creation.persona.seat`'s player becomes the character made
-    /// (`creation`): its sheet, its career and its persona, its hit points
-    /// full, and the globals a new game sets of it. Refused for a seat with
-    /// no character of its own here, a level
-    /// without classes, or a creation the rules refuse.
+    /// The character in slot `creation.persona.slot` becomes the character
+    /// made (`creation`): its sheet, its career and its persona, its hit
+    /// points full, and the globals a new game sets of it. Refused for a
+    /// slot with no character here, a level without classes, or a creation
+    /// the rules refuse.
     pub fn create(&mut self, creation: &crate::creation::Creation) -> Result<(), String> {
-        let seat = creation.persona.seat;
+        let slot = creation.persona.slot;
         let classes = self
             .level()
             .scripts()
@@ -1062,14 +1077,25 @@ impl SimWorld {
         // The made character starts in the stance set its table row gives.
         let tsl = self.level().game() == crate::combat::passive::Game::Tsl;
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
-        let mut players = self
-            .world
-            .query::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
+        let mut players = self.world.query_filtered::<(
+            &Id,
+            Option<&PcSlot>,
+            Option<&Avatar>,
+            Option<&Benched>,
+            &mut PlayerSheet,
+            &mut Fighting,
+        ), bevy_ecs::query::Allow<Away>>();
         let (id, mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
-            .find(|(_, avatar, ..)| avatar.0 == seat)
-            .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
-            .ok_or(format!("seat {} has no character", seat.0))?;
+            .find(|(_, pc_slot, avatar, benched, ..)| {
+                pc_slot
+                    .copied()
+                    .or_else(|| avatar.map(|a| PcSlot(a.0.0)))
+                    .or(benched.map(|b| b.0))
+                    == Some(slot)
+            })
+            .map(|(id, _, _, _, sheet, fighting)| (id.0, sheet, fighting))
+            .ok_or(format!("slot {} has no character", slot.0))?;
         let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
@@ -1089,19 +1115,22 @@ impl SimWorld {
         }
         // A new game tells the campaign's scripts the made character's level
         // and alignment where its globals keep them (TSL's `G_PC_LEVEL`,
-        // `G_PC_Align_Val`; K1 declares neither).
-        let declared = |name: &str| {
-            self.level().module().is_some_and(|module| {
-                module.globals.get(&name.to_ascii_lowercase())
-                    == Some(&crate::module::Global::Number)
-            })
-        };
-        for (name, value) in [
-            ("G_PC_LEVEL", made.level),
-            ("G_PC_Align_Val", made.good_evil),
-        ] {
-            if declared(name) {
-                crate::script::set_global(&mut state.numbers, name, i32::from(value));
+        // `G_PC_Align_Val`; K1 declares neither). Only Slot 0 (the Story
+        // Protagonist) owns those globals.
+        if slot == PcSlot::PROTAGONIST {
+            let declared = |name: &str| {
+                self.level().module().is_some_and(|module| {
+                    module.globals.get(&name.to_ascii_lowercase())
+                        == Some(&crate::module::Global::Number)
+                })
+            };
+            for (name, value) in [
+                ("G_PC_LEVEL", made.level),
+                ("G_PC_Align_Val", made.good_evil),
+            ] {
+                if declared(name) {
+                    crate::script::set_global(&mut state.numbers, name, i32::from(value));
+                }
             }
         }
         self.set_script_state(state);
@@ -1123,19 +1152,19 @@ impl SimWorld {
         creation: &crate::creation::Creation,
         gear: &[(&str, u8)],
     ) -> Result<(), String> {
-        let seat = creation.persona.seat;
+        let slot = creation.persona.slot;
         let library = self
             .level()
             .scripts()
             .cloned()
             .ok_or("the level has no scripts")?;
         let before = {
-            let mut players = self.world.query::<(&Id, &Avatar, &PlayerSheet)>();
+            let mut players = self.world.query::<(&Id, &PcSlot, &PlayerSheet)>();
             players
                 .iter(&self.world)
-                .find(|(_, avatar, _)| avatar.0 == seat)
+                .find(|(_, its, _)| **its == slot)
                 .map(|(id, _, sheet)| (id.0, sheet.0))
-                .ok_or(format!("seat {} has no character", seat.0))?
+                .ok_or(format!("slot {} has no character", slot.0))?
         };
         let (id, was) = before;
         let globals = ["G_PC_LEVEL", "G_PC_Align_Val"]
@@ -1147,11 +1176,11 @@ impl SimWorld {
                 crate::script::set_global(&mut state.numbers, name, value);
             }
         }
-        for &(template, slot) in gear {
+        for &(template, worn_in) in gear {
             let worn: Vec<u32> = state
                 .items
                 .held_by(id.0)
-                .filter(|(_, item)| item.slot == Some(slot))
+                .filter(|(_, item)| item.slot == Some(worn_in))
                 .map(|(item, _)| item)
                 .collect();
             for item in worn {
@@ -1163,7 +1192,7 @@ impl SimWorld {
             state
                 .item_facts(library.items(), template)
                 .ok_or(format!("{template}: no such item template"))?;
-            state.make_item(library.items(), template, id.0, 1, Some(slot));
+            state.make_item(library.items(), template, id.0, 1, Some(worn_in));
         }
         let worn: Vec<(u8, crate::inventory::ItemFacts)> = state
             .items
@@ -1175,12 +1204,12 @@ impl SimWorld {
             .collect();
         let mut players = self
             .world
-            .query::<(&Avatar, &mut PlayerSheet, &mut Fighting)>();
+            .query::<(&PcSlot, &mut PlayerSheet, &mut Fighting)>();
         let (mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
-            .find(|(avatar, ..)| avatar.0 == seat)
+            .find(|(its, ..)| **its == slot)
             .map(|(_, sheet, fighting)| (sheet, fighting))
-            .ok_or(format!("seat {} has no character", seat.0))?;
+            .ok_or(format!("slot {} has no character", slot.0))?;
         let mut made = sheet.0;
         made.flags = was.flags;
         made.good_evil = was.good_evil;
@@ -1716,6 +1745,8 @@ fn door_states(level: &Level, objects: &Query<&Object>) -> Option<Vec<u8>> {
 pub(crate) use sim_world::{
     LEADER_SEAT, acting_body, faction_of, in_party, keyed_by, played, sheet_of, side_of,
 };
+
+pub(crate) use sim_world::own_seat;
 
 /// `in_party` for a snapshot's character: with friendly fire off, the
 /// party's shots and blades pass through each other (`Targets::met_by`).

@@ -577,7 +577,7 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes): (
+    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes, pc_roster): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
@@ -585,6 +585,7 @@ pub(super) fn scripts(
         Res<ShapedCasts>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
+        Res<super::PcRoster>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -601,6 +602,7 @@ pub(super) fn scripts(
             Option<&PlayerSheet>,
             Option<&Benched>,
             Has<Away>,
+            Option<&super::PcSlot>,
         ),
         bevy_ecs::query::Allow<Away>,
     >,
@@ -660,6 +662,9 @@ pub(super) fn scripts(
     let mut party = Vec::new();
     // The players' own characters, by seat: those benched too.
     let mut own = Vec::new();
+    let multi_pc = pc_roster.on;
+    // The guests' characters in the area (`script::View::co_pcs`).
+    let mut co_pcs: Vec<script::CoPc> = Vec::new();
     let mut lives = Vec::new();
     let mut bodies = Vec::new();
     // The bodies a walk stopped by may wait for (`Character::bumped_stuck`):
@@ -676,7 +681,7 @@ pub(super) fn scripts(
         })
         .map(|(id, ..)| id.0)
         .collect();
-    for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
+    for (id, avatar, object, player, placed, fighting, sheet, benched, away, pc_slot) in rows {
         let data = object.and_then(|object| object.facts.as_deref());
         // A character's sheet as it wears it, and with its effects and
         // items, each worked out once.
@@ -753,12 +758,10 @@ pub(super) fn scripts(
             .zip(worn)
             .zip(affected)
             .map(|((fighting, worn), affected)| (&fighting.0, worn, affected));
-        // A seat's own character, benched or not: its player's persona.
-        let persona = avatar
-            .map(|avatar| avatar.0)
-            .or(benched.map(|benched| benched.0))
-            .filter(|_| object.is_none())
-            .and_then(|seat| crate::persona::of(&personas.0, seat))
+        // A seat's own character, benched or not: its player's persona
+        // (using fixed `PcSlot` so seat rebindings keep the character's persona).
+        let persona = pc_slot
+            .and_then(|slot| crate::persona::of(&personas.0, *slot))
             .cloned();
         // A door's or placeable's as blows left them (`world::objects`).
         let hp = fighter
@@ -940,14 +943,31 @@ pub(super) fn scripts(
         *its_persona = persona;
         if let Some(avatar) = avatar {
             party.push((avatar.0, sim));
-            if object.is_none() {
+            if object.is_none() && (!multi_pc || pc_slot.is_none_or(|p| p.0 == 0)) {
                 own.push((avatar.0, sim));
             }
         }
-        if let Some(benched) = benched {
-            own.push((benched.0, sim));
+        // A guest's character's `Benched` names its slot, not a seat.
+        if let Some(benched) = benched
+            && (!multi_pc || pc_slot.is_none_or(|p| p.0 == 0))
+        {
+            own.push((crate::Seat(benched.0.0), sim));
+        }
+        if multi_pc
+            && !away
+            && let Some(entry) = pc_slot
+                .filter(|slot| slot.0 > 0)
+                .and_then(|slot| pc_roster.entry(slot.0))
+        {
+            co_pcs.push(script::CoPc {
+                id: sim,
+                seat: entry.seat.map(|seat| seat.0),
+                slot: entry.slot,
+                pending_tier: entry.pending_tier,
+            });
         }
     }
+    co_pcs.sort_by_key(|pc| pc.slot);
     list.truncate(filled);
     party.sort();
     let mut picks = answers(&mut scripts.state, &inputs.0, &party);
@@ -985,7 +1005,7 @@ pub(super) fn scripts(
         .map(|(_, player)| player.0);
     let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
         .iter()
-        .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
+        .filter_map(|(id, .., fighting, _, _, _, _)| Some((id.0.0, &fighting?.0)))
         .collect();
     // The body the first seat leads with now, to hand its view on should
     // the leader change (below).
@@ -1117,17 +1137,14 @@ pub(super) fn scripts(
         things
             .iter()
             .filter_map(
-                |(id, avatar, object, player, _, fighting, sheet, benched, _)| {
+                |(id, avatar, object, player, _, fighting, sheet, _, _, pc_slot)| {
                     let ps = &player?.0;
                     let fighter = &fighting?.0;
                     let data = object.and_then(|o| o.facts.as_deref());
                     let own_body = data.and_then(|d| d.body.as_ref());
                     let appearance = own_body.map(|b| b.appearance).or_else(|| {
-                        avatar
-                            .map(|a| a.0)
-                            .or(benched.map(|b| b.0))
-                            .filter(|_| object.is_none())
-                            .and_then(|seat| crate::persona::of(&personas.0, seat))
+                        pc_slot
+                            .and_then(|slot| crate::persona::of(&personas.0, *slot))
                             .map(|p| p.appearance)
                     });
                     let actor_sheet = super::sheet_of(sheet, object);
@@ -1268,6 +1285,8 @@ pub(super) fn scripts(
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
+        multi_pc,
+        co_pcs: &co_pcs,
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {
@@ -1446,7 +1465,12 @@ pub(super) fn scripts(
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
     for who in &ordered.0 {
-        if script::in_party(&view, state, ObjectId(who.0)) {
+        if script::in_party(&view, state, ObjectId(who.0))
+            && view.co_pc(ObjectId(who.0)).is_none()
+            && view
+                .seat_of(ObjectId(who.0))
+                .is_none_or(|seat| seat == super::LEADER_SEAT.0)
+        {
             script::forfeit(&view, state, script::party::forfeit::FORCE_POWERS);
         }
     }
@@ -2079,11 +2103,11 @@ pub(super) fn scripts(
         let characters = things
             .iter()
             .filter_map(
-                |(id, avatar, object, player, placed, fighting, sheet, ..)| {
+                |(id, avatar, object, player, placed, fighting, sheet, _, _, pc_slot)| {
                     let fighter = &fighting?.0;
                     (fighter.alive() && (player.is_some() || placed.is_some())).then(|| {
                         let persona =
-                            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
+                            pc_slot.and_then(|slot| crate::persona::of(&personas.0, *slot));
                         let hands_locked = crate::script::body_hands_locked(
                             Some(library),
                             fighter.look,
@@ -2584,6 +2608,15 @@ fn triggers(
             .get(&trigger.id.0)
             .cloned()
             .unwrap_or_else(Vec::new);
+        let leader = view.party.first().copied();
+        let is_guest_pc = |id: u32| {
+            let oid = ObjectId(id);
+            view.co_pc(oid).is_some() && leader != Some(oid)
+        };
+        let is_party_pc = |id: u32| leader == Some(ObjectId(id)) || is_guest_pc(id);
+        let mut pc_inside = view.multi_pc
+            && (before.iter().any(|&id| is_party_pc(id))
+                || inside.iter().any(|&id| leader == Some(ObjectId(id))));
         for id in &inside {
             if !before.contains(id) {
                 if let Some(creature) = view.thing(ObjectId(*id))
@@ -2600,7 +2633,22 @@ fn triggers(
                     );
                 }
                 if facts.exit().is_none() {
-                    raise(view, state, trigger.id, Hook::Enter, Some(ObjectId(*id)));
+                    // Never suppress the party leader (`view.party[0]`): scripts
+                    // checking `GetEnteringObject() == GetPartyMemberByIndex(0)`
+                    // or `GetFirstPC()` ignore guest Co-PCs and still need the
+                    // leader's entry even if a guest reached the trigger first.
+                    // Suppress only redundant guest Co-PC entries while another
+                    // party PC already occupies (or the leader is entering) the
+                    // trigger, preventing party-pack crossings from double-firing
+                    // `GetIsPC` doorway toggles (e.g. `unk_m44ab` `switchparty`).
+                    let suppress =
+                        view.multi_pc && facts.trap.is_none() && is_guest_pc(*id) && pc_inside;
+                    if view.multi_pc && facts.trap.is_none() && is_party_pc(*id) {
+                        pc_inside = true;
+                    }
+                    if !suppress {
+                        raise(view, state, trigger.id, Hook::Enter, Some(ObjectId(*id)));
+                    }
                 }
             }
         }
@@ -2861,11 +2909,15 @@ impl SimWorld {
                 let balanced = come_alive(state, library, &placed, &book, true);
                 self.balance(balanced);
             }
+            let multi_pc = self.world.resource::<super::PcRoster>().on;
             let mut players: Vec<(u8, ObjectId)> = self
                 .world
                 .query::<(&Id, &Avatar, Option<&Object>)>()
                 .iter(&self.world)
-                .filter(|(_, avatar, object)| super::switch::pc(avatar, *object))
+                .filter(|(_, avatar, object)| {
+                    super::switch::pc(avatar, *object)
+                        && (!multi_pc || avatar.0 == super::LEADER_SEAT)
+                })
                 .map(|(id, avatar, _)| (avatar.0.0, ObjectId(id.0.0)))
                 .collect();
             players.sort();

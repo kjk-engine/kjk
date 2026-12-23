@@ -51,7 +51,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
     snap.entities
         .iter()
         .find(|e| {
-            matches!(e.kind, Kind::Avatar(s) if s == seat)
+            matches!(e.kind, Kind::Avatar(slot) if slot.0 == seat.0)
                 || e.fighter.and_then(|f| f.mind.driver) == Some(seat)
         })
         .map(|e| e.id)
@@ -1593,7 +1593,7 @@ mod hud_model_tests {
         fighter.last_command.holds = sim::holds::LOWERED;
         let mut entity = sim::EntityState {
             id: sim::SimId(5),
-            kind: sim::Kind::Avatar(sim::Seat(0)),
+            kind: sim::Kind::Avatar(sim::PcSlot(0)),
             position: [0.0; 3],
             velocity: [0.0; 3],
             player: None,

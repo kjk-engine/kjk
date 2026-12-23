@@ -34,8 +34,8 @@ impl Editor<'_> {
             .swapped(&keeping.sheet, &career, from, to)
             .ok_or(format!("class {from} or class {to} is not in the game"))?;
         self.save.script.careers.insert(keeping.holder, career);
-        if first_changed && let Who::Player(seat) = *who {
-            self.rebody(seat, to);
+        if first_changed && let Who::Player(slot) = *who {
+            self.rebody(slot, to);
         }
         let (hp, fp) = self.points_of(&keeping);
         let points = crate::keeping::Points {

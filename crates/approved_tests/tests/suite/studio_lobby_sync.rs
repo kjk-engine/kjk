@@ -437,6 +437,7 @@ fn studio_mod_syncs_in_lobby() {
         }],
         name: "host".to_string(),
         reconnect: None,
+        player: 1,
         client_mods: ClientModsSummary::default(),
         target: Default::default(),
     };
@@ -452,6 +453,7 @@ fn studio_mod_syncs_in_lobby() {
         }],
         name: "guest".to_string(),
         reconnect: None,
+        player: 2,
         client_mods: ClientModsSummary::default(),
         target: Default::default(),
     };
@@ -792,6 +794,7 @@ fn copied_room_never_synced() {
         }],
         name: "host".to_string(),
         reconnect: None,
+        player: 1,
         client_mods: ClientModsSummary::default(),
         target: Default::default(),
     };
@@ -807,6 +810,7 @@ fn copied_room_never_synced() {
         }],
         name: "guest".to_string(),
         reconnect: None,
+        player: 2,
         client_mods: ClientModsSummary::default(),
         target: Default::default(),
     };
@@ -870,6 +874,7 @@ mod rig {
             }],
             name: name.to_string(),
             reconnect: None,
+            player: 0,
             client_mods: ClientModsSummary::from_ids(install.client_only_mods()),
             target: Default::default(),
         }

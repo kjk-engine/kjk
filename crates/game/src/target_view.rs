@@ -488,14 +488,25 @@ fn emptied(
     }
 }
 
-/// A body's name: a creature's, else "Player N" for a seat's avatar.
-fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
+/// A body's name: a creature's, else a player's character's. In a session
+/// where every player has their own character that is the name its player
+/// gave it. In any other it is "Player N".
+fn name_of(
+    entity: &sim::EntityState,
+    instances: &sim::Instances,
+    snapshot: &sim::Snapshot,
+) -> String {
     instances
         .of_entity(entity)
         .map(|facts| facts.name.clone())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| match entity.kind {
-            sim::Kind::Avatar(seat) => format!("Player {}", u16::from(seat.0) + 1),
+            sim::Kind::Avatar(slot) => (snapshot.multi_pc)
+                .then(|| sim::persona::of(&snapshot.personas, slot))
+                .flatten()
+                .map(|persona| persona.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("Player {}", u16::from(slot.0) + 1)),
             _ => String::new(),
         })
 }
@@ -1721,7 +1732,7 @@ fn revived(
     let revive = me.fighter?.fallen?.revive?;
     let by = snapshot.get(revive.by)?;
     Some(TargetView {
-        name: shown_name(&name_of(by, instances), Fill::party(snapshot)),
+        name: shown_name(&name_of(by, instances, snapshot), Fill::party(snapshot)),
         progress: Some(revive.done(snapshot.time_ms)),
         ..TargetView::default()
     })
@@ -2541,7 +2552,7 @@ fn target(
         if sim::target::revivable(entity) {
             return Some((
                 ObjectKind::Creature,
-                name_of(entity, &instances),
+                name_of(entity, &instances, snapshot),
                 vitality(entity, instances.of_entity(entity), snapshot.time_ms),
                 sim::target::body_choices(entity),
                 false,
@@ -3157,7 +3168,7 @@ fn target(
                 "index": index,
                 "distance_m": distance,
                 "kind": format!("{kind:?}"),
-                "name": name_of(entity, &instances),
+                "name": name_of(entity, &instances, snapshot),
                 "tag": facts.map(|facts| facts.tag.clone()),
                 "template": facts.map(|facts| facts.template.clone()),
             })

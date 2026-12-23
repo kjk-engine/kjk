@@ -3,7 +3,7 @@
 
 use sim::combat::sheet::{Sheet, feats};
 use sim::inventory::Catalog;
-use sim::{Kind, Save, Seat};
+use sim::{Kind, Save};
 
 use crate::{Character, Editor, Who};
 
@@ -15,7 +15,7 @@ fn sink_at(level: u8) -> Result<(sim::Level, Save, [Who; 2]), String> {
     let (world, mut save) = sim::fixtures::kitchen_sink();
     let away = super::kept_away(&mut save)?;
     for entity in &mut save.snapshot.entities {
-        if let (Kind::Avatar(Seat(0)), Some(sheet)) = (entity.kind, entity.sheet.as_mut()) {
+        if let (Kind::Avatar(sim::PcSlot(0)), Some(sheet)) = (entity.kind, entity.sheet.as_mut()) {
             sheet.level = level;
         }
     }
@@ -28,7 +28,7 @@ fn sink_at(level: u8) -> Result<(sim::Level, Save, [Who; 2]), String> {
     {
         kept.sheet.level = level;
     }
-    Ok((world, save, [Who::Player(Seat(0)), away]))
+    Ok((world, save, [Who::Player(sim::PcSlot(0)), away]))
 }
 
 fn character(save: &Save, who: Who) -> Result<Character, String> {
@@ -180,7 +180,7 @@ pub(super) fn pick_warnings(game: vfs::Game) -> Result<String, String> {
     };
     let (hp, fp) = crate::characters::points(None, &sheet);
     let soldier = Character {
-        who: Who::Player(Seat(0)),
+        who: Who::Player(sim::PcSlot(0)),
         template: String::new(),
         sheet,
         hp,

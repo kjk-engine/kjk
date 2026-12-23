@@ -1441,8 +1441,8 @@ fn shown_kit(
     world: &crate::world::SimWorld,
     snapshot: &crate::Snapshot,
 ) -> Option<crate::traps::LaidKit> {
-    let me =
-        (snapshot.entities.iter()).find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))?;
+    let me = (snapshot.entities.iter())
+        .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))?;
     let sheets = (me.sheet.as_ref()?, me.fighter.as_ref()?);
     let (goods, now) = (&snapshot.goods, snapshot.time_ms);
     super::next_kit(goods, world.level(), sheets, now, &rules::DEFAULTS)
@@ -1515,7 +1515,7 @@ fn run_and_lay(
         snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
             .map_or([0.0; 3], |entity| entity.position)
     };
     let mut pressed_at = None;
@@ -2779,7 +2779,7 @@ fn mine_walk(stand: [f32; 2], run_in: usize) -> Result<MineWalk, String> {
         if let Some(me) = last
             .entities
             .iter()
-            .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
         {
             nearest = nearest.fmin(crate::math::flat_distance(me.position, middle));
         }

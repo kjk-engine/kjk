@@ -516,6 +516,7 @@ fn run_handshake_and_exchange(
         games: Vec::new(),
         name: "player".into(),
         reconnect: None,
+        player: 0,
         client_mods: handshake::ClientModsSummary::default(),
         target: Default::default(),
     };

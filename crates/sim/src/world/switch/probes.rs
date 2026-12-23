@@ -1296,7 +1296,7 @@ fn scenario_checks(ran: &Ran) -> crate::probe::Checks {
             check(
                 body(&ran.switched) == Some(made)
                     && driven(&ran.switched, made)
-                    && own_kind == Some(Kind::Avatar(Seat(0))),
+                    && own_kind == Some(Kind::Avatar(crate::PcSlot(0))),
                 format!(
                     "seat 0's body {:?} (the companion {made:?}), the player's own still {own_kind:?}",
                     body(&ran.switched)
