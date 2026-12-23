@@ -288,6 +288,12 @@ impl Plugin for RollOffPlugin {
             .init_resource::<FusedPostViews>()
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::Prepare))
+            .configure_sets(
+                Core3d,
+                crate::passes::EyesPass
+                    .after(DecodeLinearPass)
+                    .before(bevy_post_process::bloom::bloom),
+            )
             .add_systems(
                 Core3d,
                 (

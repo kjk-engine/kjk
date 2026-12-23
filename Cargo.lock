@@ -4120,6 +4120,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_eyes"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "console",
+ "game",
+ "game_render",
+ "vfs",
+]
+
+[[package]]
 name = "game_fires"
 version = "0.0.0"
 dependencies = [
@@ -5206,6 +5217,7 @@ dependencies = [
  "game_blown_sand",
  "game_distance",
  "game_effects",
+ "game_eyes",
  "game_fires",
  "game_grass",
  "game_heat",
@@ -7995,6 +8007,7 @@ dependencies = [
  "game_blown_sand",
  "game_distance",
  "game_effects",
+ "game_eyes",
  "game_fires",
  "game_grass",
  "game_heat",

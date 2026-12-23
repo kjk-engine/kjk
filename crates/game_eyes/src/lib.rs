@@ -1,0 +1,168 @@
+//! Eyes that adapt (`docs/WEATHER-AND-FOG.md`, "Eyes"). A step from a dark
+//! street into the sun is blinding for a moment, and a step back into the
+//! shade is dark for a moment.
+//!
+//! The `[eyes]` table of an area's look file switches it on, under Enhanced
+//! lighting. `eyes.wesl` measures the finished picture and keeps what the eye
+//! is used to on the graphics card. An area without the table runs no pass
+//! and holds no memory.
+
+use std::any::Any;
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use kjk_game::area_builds::AreaBuilder;
+use kjk_game::lifecycle_view::SceneCamera;
+use kjk_game::look_file::number;
+use kjk_game::rolloff::LightingMode;
+use kjk_game::scene::{SceneContent, animation_seconds};
+use kjk_game::temporal::TemporalCut;
+use kjk_game::viewer::LoadedScene;
+
+mod pass;
+
+pub const SHADERS: &[kjk_game::shader_checks::SystemShader] =
+    &[kjk_game::system_shader!("eyes.wesl", clamped = ["counts["])];
+
+pub const SYSTEM: kjk_game::systems::SystemCrate = kjk_game::systems::SystemCrate {
+    name: "eyes",
+    plugin: |app| {
+        app.add_plugins(EyesPlugin);
+    },
+    shaders: SHADERS,
+    area_builders: &[AreaBuilder {
+        name: "eyes",
+        after: &[],
+        build,
+    }],
+    vertex_attributes: &[],
+    probes: &[],
+};
+
+/// The numbers of the `[eyes]` table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AreaEyes {
+    /// The eye gets used to nothing darker than this, in linear light.
+    darkest: f32,
+    /// The eye gets used to nothing brighter. In a place this bright, the
+    /// settled picture is the one without the eyes.
+    brightest: f32,
+    /// How strongly the picture follows the eye.
+    adapt: f32,
+}
+
+fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>> {
+    let look = scene.look.as_deref()?;
+    let table = look.table.get("eyes")?.as_table()?;
+    let set = |key: &str, usual: f32, least: f32, most: f32| {
+        number(table, key).unwrap_or(usual).clamp(least, most)
+    };
+    let darkest = set("darkest", 0.02, 0.0005, 4.0);
+    Some(Arc::new(AreaEyes {
+        darkest,
+        brightest: set("brightest", 0.23, 0.001, 16.0).max(darkest * 1.1),
+        adapt: set("adapt", 1.0, 0.0, 3.0),
+    }))
+}
+
+/// The eyes now.
+#[derive(Resource, ExtractResource, Clone, Default)]
+#[extract_app(bevy::render::RenderApp)]
+struct EyesNow {
+    eyes: Option<AreaEyes>,
+    /// Seconds of the animation clock since the last frame.
+    step: f32,
+    /// The eyes are used to the picture at once, as after a camera cut.
+    settled: bool,
+    debug: bool,
+}
+
+/// What the last frame showed.
+#[derive(Default)]
+struct Before {
+    of: Option<Arc<AreaEyes>>,
+    seconds: f32,
+    camera: Transform,
+    /// Frames for which the eyes still settle at once.
+    settling: u32,
+}
+
+/// A new area's picture is not whole in its first frames.
+const FIRST_FRAMES: u32 = 20;
+/// The camera cut to another place when it moved this far in one frame, or
+/// turned this far.
+const CUT_METRES: f32 = 3.0;
+const CUT_DEGREES: f32 = 45.0;
+
+struct EyesPlugin;
+
+impl Plugin for EyesPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<EyesNow>()
+            .add_plugins(ExtractResourcePlugin::<EyesNow>::default())
+            .add_systems(
+                Last,
+                // `temporal::cut` takes the asked cut after `Applied`.
+                follow.before(kjk_game::temporal::Applied),
+            );
+        pass::add(app);
+    }
+}
+
+/// Takes the shown area's eyes, the clock and the camera's cuts. `KJK_EYES`
+/// is a multiple of the look file's `adapt`, or `off`, and
+/// `KJK_EYES_DEBUG=1` draws what the eyes measure.
+fn follow(
+    scene: Option<Res<SceneContent>>,
+    lighting: Option<Res<LightingMode>>,
+    cut: Option<Res<TemporalCut>>,
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    mut last: Local<Before>,
+    mut now: ResMut<EyesNow>,
+) {
+    let more = match kjk_game::live_env::var("KJK_EYES").as_deref() {
+        Some("off") => 0.0,
+        Some(value) => value.parse().unwrap_or(1.0),
+        None => 1.0,
+    };
+    let enhanced = lighting.is_some_and(|mode| mode.enhanced());
+    let eyes = scene
+        .filter(|_| enhanced && more > 0.0)
+        .and_then(|scene| scene.0.builds.shared::<AreaEyes>())
+        .filter(|eyes| eyes.adapt > 0.0);
+    let Some(eyes) = eyes else {
+        if now.eyes.is_some() {
+            *now = EyesNow::default();
+            *last = Before::default();
+        }
+        return;
+    };
+    if !last.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, &eyes)) {
+        last.settling = FIRST_FRAMES;
+    }
+    let camera = cameras
+        .iter()
+        .next()
+        .map_or(last.camera, GlobalTransform::compute_transform);
+    let turned = camera.rotation.angle_between(last.camera.rotation);
+    let jumped = camera.translation.distance(last.camera.translation) > CUT_METRES
+        || turned.to_degrees() > CUT_DEGREES;
+    let seconds = animation_seconds(&time, &held);
+    *now = EyesNow {
+        eyes: Some(AreaEyes {
+            adapt: eyes.adapt * more,
+            ..*eyes
+        }),
+        step: (seconds - last.seconds).clamp(0.0, 0.25),
+        settled: jumped || last.settling > 0 || cut.is_some_and(|cut| cut.0),
+        debug: kjk_game::live_env::var("KJK_EYES_DEBUG").is_some(),
+    };
+    *last = Before {
+        of: Some(eyes),
+        seconds,
+        camera,
+        settling: last.settling.saturating_sub(1),
+    };
+}

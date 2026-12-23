@@ -322,3 +322,17 @@ The game works out where the ground lies and which parts of it the suns reach wh
 | `calm` | 0.35 | How much of the movement is left between two gusts, from 0 to 1. |
 
 `KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through.
+
+## Eyes
+
+The `[eyes]` table gives the player eyes that need a moment to get used to the light. After a step from a dark street into the sun, the picture is much too bright for one to two seconds. After a step back into the shade it is too dark for a moment. Then it settles.
+
+The graphics card measures the finished picture in every frame. It leaves out the darkest 35% and the brightest 8% of it, so that black corners, the suns and flashes do not count. A change of less than about half a stop is hardly felt, so a small turn of the head changes nothing. After a camera cut, a load or a jump the eyes are settled at once. The eyes run under Enhanced lighting, after the hot air and before the bloom, and the interface keeps its brightness. Without the table nothing is measured or drawn.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `darkest` | 0.02 | The eyes get used to nothing darker than this. It is linear light, where 1 is white. |
+| `brightest` | 0.23 | The eyes get used to nothing brighter than this. In a place this bright, the settled picture is the same as without the eyes. |
+| `adapt` | 1 | How strongly the picture follows the eyes, from 0 to 3. |
+
+`KJK_EYES=2` doubles the strength for a run, and `KJK_EYES=off` turns the eyes off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.

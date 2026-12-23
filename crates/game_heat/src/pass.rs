@@ -57,6 +57,7 @@ pub(crate) fn add(app: &mut App) {
         .add_systems(
             Core3d,
             pass.in_set(Core3dSystems::PostProcess)
+                .before(kjk_game::passes::EyesPass)
                 .before(bevy_post_process::bloom::bloom),
         );
 }

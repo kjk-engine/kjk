@@ -67,6 +67,7 @@ game_sky = { path = "crates/game_sky" }
 game_distance = { path = "crates/game_distance" }
 game_blown_sand = { path = "crates/game_blown_sand" }
 game_heat = { path = "crates/game_heat" }
+game_eyes = { path = "crates/game_eyes" }
 game_impostors = { path = "crates/game_impostors" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
