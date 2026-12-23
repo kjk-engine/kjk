@@ -494,7 +494,8 @@ struct Ids {
     /// The ids that `world` still has. The next one is last.
     left: Vec<Entity>,
     /// A part needed more ids than `world` had. The world then made its own,
-    /// which are not ids of the game's world.
+    /// which are not ids of the game's world. They count up from 0, and the game
+    /// has used those numbers since it started, so they are not in `left`.
     ran_out: bool,
     loan: Loan,
 }
@@ -548,7 +549,10 @@ impl Ids {
 #[cfg(feature = "probes")]
 pub(crate) fn ids_probe() -> Result<String, String> {
     use std::collections::HashSet;
-    let game = World::new();
+    let mut game = World::new();
+    for _ in 0..1000 {
+        game.spawn_empty();
+    }
     let source = game.entity_allocator().build_remote_allocator();
     let mut ids = Ids::new(source, Arc::default());
     let mut given = Vec::new();
