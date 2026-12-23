@@ -49,7 +49,7 @@ use super::super::cells_msg::{
     CellPlace, CellPrepare, CellStay, Crossing, Epochs, MAX_CELLS, UniversePart,
     admit_without_cell, of_universe,
 };
-use super::super::cells_rows::{Skips, TooLarge, fits};
+use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
 use super::super::crossings::CrossingList;
 use super::super::msg::{ClockReport, Message, can_be_of_a_cell, cells_hold};
 use super::super::parts::{HalfRate, Kind, Large, PART, Sender};
@@ -57,8 +57,8 @@ use super::cells_job::{
     CellNow, CellsDone, CellsJob, Goal, SentView, Target, TargetCell, TargetDone,
 };
 use super::{
-    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, MAX_WAITING_ACTIONS, Phase, Server,
-    ServerEvent, Slot, applied_at, attach_clock_report, lookup_view_for_base, send_control,
+    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot, applied_at,
+    attach_clock_report, has_room, lookup_view_for_base, send_control,
 };
 use crate::codec::{CELL_RING, CellState, Confirmed, ServerRing};
 use crate::link::Link;
@@ -138,6 +138,17 @@ pub struct CellView {
     pub leaving: bool,
 }
 
+/// How much the server keeps for a player's cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The snapshots that the client was sent, in the cell with the most.
+    pub views: usize,
+    /// The crossings that the client has not confirmed.
+    pub crossings: usize,
+    /// The datagrams and messages that wait to go.
+    pub waiting: usize,
+}
+
 /// What the server knows of the host's cells.
 #[derive(Debug)]
 pub(super) struct HostCells {
@@ -160,6 +171,10 @@ pub(super) struct SeatCells {
     /// The player's client uses the cell form. Until then it is sent the
     /// classic one.
     pub switched: bool,
+    /// The last tick that the client can have in the classic form. The cell that
+    /// it adopts is not sent again for this tick, because nobody would know
+    /// which of the two snapshots the client confirms.
+    classic_until: u64,
     /// The cell of the character comes first. There are at most `MAX_CELLS`.
     set: Vec<SeatCell>,
     body: Option<SimId>,
@@ -169,6 +184,7 @@ pub(super) struct SeatCells {
     /// How many of the next sends have to go because the gates changed.
     gate_sends: u8,
     half: HalfRate,
+    own_limit: OwnLimit,
     /// A send waits to go.
     due: bool,
     /// The job that runs for this player.
@@ -372,6 +388,15 @@ impl SeatCells {
             .collect()
     }
 
+    pub fn kept(&self) -> Kept {
+        let stays = self.set.iter().filter_map(|cell| cell.stay.as_ref());
+        Kept {
+            views: stays.map(|stay| stay.views.len()).max().unwrap_or(0),
+            crossings: self.crossings.listed(u64::MAX).count(),
+            waiting: self.paced.len() + self.behind.len(),
+        }
+    }
+
     /// What the host orders for the character when the player is gone.
     pub fn left(&self) -> impl Iterator<Item = Action> {
         self.live().map(|cell| SeatCells::ready(cell, false))
@@ -470,14 +495,18 @@ impl HostCells {
     fn step(&mut self, step: &CellsStep<'_>) -> (BTreeSet<CellId>, Vec<(CellId, TooLarge)>) {
         (self.tick, self.time_ms) = (step.tick, step.time_ms);
         let mut before = std::mem::take(&mut self.now);
-        let mut check = BTreeSet::new();
+        let (mut begin, mut visited) = (BTreeSet::new(), BTreeSet::new());
         for (cell, snapshot) in step.snapshots {
             let Some(frame) = step.frames.get(cell) else {
                 continue;
             };
             let last = before.remove(cell);
-            if last.is_none() {
-                check.insert(*cell);
+            let visitors = last.as_ref().map(|last| &last.snapshot.visitors);
+            if visitors.is_none() {
+                begin.insert(*cell);
+            }
+            if visitors.is_none_or(|visitors| !Arc::ptr_eq(visitors, &snapshot.visitors)) {
+                visited.insert(*cell);
             }
             (self.now).insert(*cell, CellNow::new(snapshot.clone(), *frame, last));
         }
@@ -491,15 +520,16 @@ impl HostCells {
         }
         self.portals = step.portals.clone();
         let mut refused = Vec::new();
-        for cell in check.union(&changed) {
+        for cell in visited.union(&changed) {
             let Some(now) = self.now.get(cell) else {
                 continue;
             };
             let doors = self.doors.get(cell).map_or(&[][..], Vec::as_slice);
-            // A new portal does not send the players away from a cell that has
-            // got more creatures since it began to run.
-            let begins = check.contains(cell) || self.refused.contains(cell);
-            match fits(doors, begins.then_some(&*now.snapshot)) {
+            let snapshot = &*now.snapshot;
+            // A new portal or a visitor does not send the players away from a
+            // cell that has got more creatures since it began to run.
+            let begins = begin.contains(cell) || self.refused.contains(cell);
+            match fits(doors, &snapshot.visitors, begins.then_some(snapshot)) {
                 Ok(()) => {
                     self.refused.remove(cell);
                 }
@@ -544,7 +574,7 @@ impl World<'_> {
         ) else {
             return;
         };
-        cells.set.push(SeatCell {
+        let mut own = SeatCell {
             stay: Some(Stay::new(epoch, Some(now.frame_bytes.clone()))),
             ..SeatCell::new(CellInterest {
                 cell,
@@ -553,7 +583,11 @@ impl World<'_> {
                 always: Vec::new(),
                 waited_for: false,
             })
-        });
+        };
+        // The client has the level. It needs the place to load the cell again
+        // after the character left it.
+        self.prepare(conn, &mut own, about);
+        cells.set.push(own);
         let told = CellActivate {
             adopt: true,
             ..told
@@ -624,6 +658,22 @@ impl World<'_> {
         }
     }
 
+    /// Tells the client what it has to load for a cell of the player's set,
+    /// unless it knows that and how urgent it is.
+    fn prepare(&self, conn: &mut Connection, cell: &mut SeatCell, about: Option<&CellAbout>) {
+        let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
+        let Some(about) = about.filter(|_| cell.prepared != Some(urgent)) else {
+            return;
+        };
+        cell.prepared = Some(urgent);
+        let prepare = CellPrepare {
+            cell: cell.interest.cell,
+            urgent,
+            place: about.place.clone(),
+        };
+        self.tell(conn, &Message::CellPrepare(prepare));
+    }
+
     /// Tells the client what follows from the cells that the host runs now.
     fn settle(&self, slot: &mut Slot, cells: &mut SeatCells, follows: &mut Follows) {
         let conn = &mut slot.conn;
@@ -634,19 +684,8 @@ impl World<'_> {
                 if cell.stay.is_some() {
                     self.leave(conn, cell, follows);
                 }
-                let urgent = cell.interest.waited_for || cell.interest.why <= Why::Craft;
-                if cell.ended.is_none()
-                    && cell.prepared != Some(urgent)
-                    && let Some(about) = about
-                {
-                    cell.prepared = Some(urgent);
-                    let place = about.place.clone();
-                    let prepare = CellPrepare {
-                        cell: id,
-                        urgent,
-                        place,
-                    };
-                    self.tell(conn, &Message::CellPrepare(prepare));
+                if cell.ended.is_none() {
+                    self.prepare(conn, cell, about);
                 }
                 continue;
             }
@@ -657,6 +696,7 @@ impl World<'_> {
                 Some(stay) if cell.doors_changed && conn.control_queue.is_empty() => stay.epoch,
                 Some(_) => continue,
                 None => {
+                    self.prepare(conn, cell, about);
                     let epoch = cells.epochs.next_stay();
                     cell.stay = Some(Stay::new(epoch, None));
                     cells.due = true;
@@ -982,7 +1022,9 @@ impl Server {
         let Some(seat) = self.connection(from).map(|conn| conn.seat) else {
             return;
         };
-        let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
+        let room = has_room(&self.actions, seat, &asked.action) && !installing;
+        let now = (self.cells.as_deref()).and_then(|host| host.now.get(&asked.cell));
+        let newest = now.map(|now| now.snapshot.clone());
         let Some(conn) = self.connection_mut(from) else {
             return;
         };
@@ -993,7 +1035,7 @@ impl Server {
                 epoch: stay.epoch,
                 loaded: stay.loaded,
             });
-        match asked.admit(stay, waiting < MAX_WAITING_ACTIONS && !installing) {
+        match asked.admit(stay, newest.as_deref(), room) {
             Ok(action) => self.actions.push((seat, action)),
             Err(_) => conn.stats.actions_dropped += 1,
         }
@@ -1014,6 +1056,9 @@ impl Server {
             return;
         };
         if !cells.switched {
+            let waits = conn.bases.due || conn.bases.encoding.is_some();
+            let tick = self.cells.as_deref().map_or(0, |host| host.tick);
+            cells.classic_until = tick.saturating_sub(u64::from(waits));
             cells.switched = true;
             cells.due = true;
             conn.paced_fragments.clear();
@@ -1072,7 +1117,7 @@ impl Server {
         let mut job = CellsJob {
             id: self.next_encode_id + 1,
             encode_gen: self.encode_gen,
-            own_commands: self.config.seats > 4,
+            many_seats: self.config.seats > 4,
             input: applied_at(&self.applied, host.tick).map_or_else(Arc::default, Arc::clone),
             cells: Vec::new(),
             targets: Vec::new(),
@@ -1095,6 +1140,7 @@ impl Server {
                     now,
                     running,
                     since_us: now.since(stepped),
+                    many_seats: job.many_seats,
                 };
                 match cells.target(conn, host, &moment, &mut job.cells) {
                     Some(target) => {
@@ -1197,6 +1243,8 @@ struct Moment {
     now: NetTime,
     running: bool,
     since_us: u64,
+    /// The session has more than 4 seats.
+    many_seats: bool,
 }
 
 impl Stay {
@@ -1268,6 +1316,9 @@ impl SeatCells {
             let Some(now) = host.now.get(&id).filter(|_| host.runs(id)) else {
                 continue;
             };
+            if moment.running && stay.adopted.is_some() && host.tick <= self.classic_until {
+                continue;
+            }
             let goal = match (moment.running, stay.hold_owed) {
                 (true, _) => Goal::Send,
                 (false, true) => Goal::Hold,
@@ -1327,6 +1378,10 @@ impl SeatCells {
                 crossings: self.crossings.run(host.tick),
             },
             with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
+            own_bytes: match moment.many_seats {
+                true => OWN_BYTES[0],
+                false => self.own_limit.at(moment.now, &conn.link.stats()),
+            },
             cells,
         })
     }
@@ -1334,8 +1389,8 @@ impl SeatCells {
     /// Takes what a job made for this player.
     fn sent(&mut self, conn: &mut Connection, now: NetTime, target: TargetDone) {
         for done in target.cells {
-            if let Some(len) = done.too_large {
-                super::too_large(conn, len);
+            if done.too_large.is_some() {
+                conn.control_failed = done.too_large;
                 return;
             }
             let Some(stay) = self.stay(done.cell, done.epoch) else {

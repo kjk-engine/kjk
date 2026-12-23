@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use net::NetTime;
 use net::session::msg::Message;
-use net::session::server::{CellAbout, CellsStep, GroupMove, MAX_WAITING_ACTIONS, Server};
+use net::session::server::{CellAbout, CellsStep, GroupMove, Server, limit_waiting};
 use sim::action::Action;
 use sim::interest::{AddedInterest, SeatInterest, Why};
 use sim::notice::Notice;
@@ -431,15 +431,7 @@ impl UniverseHost {
         }
         let (now, mut later): (Vec<_>, Vec<_>) =
             (actions.into_iter()).partition(|(seat, action)| self.passes(*seat, action));
-        // Each action that passes takes the waiting ones out of the server, so
-        // the server's limit does not hold for a whole break.
-        let mut waiting: BTreeMap<Seat, usize> = BTreeMap::new();
-        later.retain(|(seat, action)| {
-            let own = matches!(action, Action::CellReady { .. });
-            let count = waiting.entry(*seat).or_default();
-            *count += usize::from(!own);
-            own || *count <= MAX_WAITING_ACTIONS
-        });
+        limit_waiting(&mut later);
         self.after_break = later;
         now
     }

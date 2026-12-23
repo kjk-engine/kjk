@@ -73,6 +73,7 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_tune;
 pub mod cast;
+pub mod cell_loader;
 pub mod character;
 pub mod clip_events;
 pub mod combat_modes;
@@ -190,6 +191,7 @@ pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
 mod movie_view;
+pub mod net_cells;
 pub mod net_feel;
 mod net_graph;
 pub mod net_join;
@@ -902,14 +904,13 @@ pub fn join_session(
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players) = match &joining.request {
-        net::session::LevelRequest::Module(announcement) => {
-            let install = net::session::InstallRequest::of(announcement);
-            let request = net_join::planned(&install);
+    let (stage, arrive, seats, players) = match &joining.begins {
+        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+            let request = net_join::planned(install);
             let players = Some(request.players);
             (request.module, request.arrival, request.seats, players)
         }
-        net::session::LevelRequest::Stage(id) => (id.name.clone(), None, joining.seats, None),
+        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None),
     };
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;

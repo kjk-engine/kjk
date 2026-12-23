@@ -1,5 +1,5 @@
-//! A player's client for the probes of the cell form. The game's own client
-//! does not know the cell form yet.
+//! A second, plain client of the cell form for the probes. The game's client is
+//! `client`.
 //!
 //! [`ClientCells`] has the cells of the player's set and rebuilds their
 //! snapshots. [`CellClient`] is a whole client around it: the handshake, the
@@ -15,7 +15,7 @@ use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickI
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
-    CellPrepare, Cells, UniversePart,
+    CellPrepare, Cells, UniversePart, of_universe,
 };
 pub use super::cells_probes::viewer::Past;
 use super::client::confirmed_mask;
@@ -288,6 +288,8 @@ struct Classic {
     parts: Assembly<(u16, u64)>,
     commands: BTreeMap<u64, TickInput>,
     told_loaded: bool,
+    /// The host sends the cell form now, so nothing is rebuilt from here.
+    is_over: bool,
 }
 
 impl Classic {
@@ -298,6 +300,18 @@ impl Classic {
             parts: Assembly::default(),
             commands: BTreeMap::new(),
             told_loaded: false,
+            is_over: false,
+        }
+    }
+
+    /// Lets the snapshots go. Only the last one stays, for the probes that ask
+    /// for its tick.
+    fn end(&mut self) {
+        if !self.is_over {
+            self.is_over = true;
+            let last = self.ring.newest().cloned();
+            self.ring.begin_epoch(self.ring.epoch(), last);
+            self.commands.clear();
         }
     }
 
@@ -328,12 +342,24 @@ impl Classic {
 pub enum Loads {
     /// So long after it was told of the cell, when it has the keyframe.
     After(u64),
-    /// It never sends one.
-    Never,
+    /// Only that of this cell, at once.
+    Only(CellId),
     /// It names a check that is wrong.
     WrongCheck,
     /// It names the epoch of another stay, with the right check.
     WrongEpoch,
+}
+
+impl Loads {
+    /// Whether the client sends one for `cell`.
+    pub fn sends(self, cell: CellId) -> bool {
+        !matches!(self, Loads::Only(only) if only != cell)
+    }
+
+    /// Whether what it sends is right.
+    fn is_right(self) -> bool {
+        matches!(self, Loads::After(_) | Loads::Only(_))
+    }
 }
 
 /// How many snapshots a client keeps of each form.
@@ -485,7 +511,7 @@ impl CellClient {
                 frame::SNAPSHOT => self.fragment(payload),
                 frame::CELLS => {
                     if let Some((universe, made)) = self.cells.datagram(now, payload) {
-                        self.made.extend(made);
+                        self.rebuilt(made);
                         if universe.tick >= self.universe.tick {
                             self.universe = universe;
                         }
@@ -522,7 +548,7 @@ impl CellClient {
             self.cells.error("snapshot not read");
             return;
         };
-        if payload.header.epoch != classic.ring.epoch() {
+        if classic.is_over || payload.header.epoch != classic.ring.epoch() {
             return;
         }
         if let Err(what) = classic.rebuild(payload) {
@@ -595,7 +621,8 @@ impl CellClient {
         let id = CellId(part.cell);
         let of_cell = self.cells.cells.get(&id).map(|cell| cell.ring.epoch());
         if of_cell == Some(part.epoch) {
-            self.made.extend(self.cells.part(now, part));
+            let made = self.cells.part(now, part);
+            self.rebuilt(made);
         } else if part.cell == 0
             && let Some(classic) = &mut self.classic
             && let Some(whole) = classic.parts.take((part.epoch, part.tick), &part.part)
@@ -613,10 +640,19 @@ impl CellClient {
             let Some(commands) = classic.commands.get(&made.tick) else {
                 continue;
             };
-            let kept = cell.ring.keep(CellRebuilt::adopted(made, cell.frame));
-            if kept.is_ok() {
+            let adopted = CellRebuilt::adopted(made, cell.frame, cell.ring.newest());
+            if cell.ring.keep(adopted).is_ok() {
                 cell.commands.insert(made.tick, commands.clone());
             }
+        }
+    }
+
+    /// Notes the snapshots of cells that were just rebuilt. After the first one
+    /// the client needs those of the classic form no more.
+    fn rebuilt(&mut self, made: impl IntoIterator<Item = Made>) {
+        self.made.extend(made);
+        if let Some(classic) = self.classic.as_mut().filter(|_| !self.made.is_empty()) {
+            classic.end();
         }
     }
 
@@ -645,15 +681,15 @@ impl CellClient {
         }
     }
 
-    /// The player asks for something in the cell of its character.
+    /// The player asks for something in the cell of its character, or for the
+    /// whole universe.
     pub fn act(&mut self, action: Action) {
-        let home = self.home().filter(|_| self.switched);
+        let home = (self.home()).filter(|_| self.switched && !of_universe(&action));
         let asked = match home.and_then(|cell| Some((cell, self.cells.cells.get(&cell)?))) {
-            Some((cell, there)) => Message::CellAction(CellAction {
-                cell,
-                epoch: there.ring.epoch(),
-                action,
-            }),
+            Some((cell, there)) => {
+                let newest = there.ring.newest().map(|made| &*made.snapshot);
+                Message::CellAction(CellAction::new(cell, there.ring.epoch(), action, newest))
+            }
             None => Message::Action(action),
         };
         self.send(&asked);
@@ -773,19 +809,17 @@ impl CellClient {
     fn tell_loaded(&mut self, now: NetTime) {
         let after = match self.loads {
             Loads::After(us) => us,
-            Loads::WrongCheck | Loads::WrongEpoch => 0,
-            Loads::Never => return,
+            _ => 0,
         };
         let mut loaded = Vec::new();
         for (id, cell) in &mut self.cells.cells {
-            if cell.told_loaded || now.since(cell.since) < after {
+            if cell.told_loaded || now.since(cell.since) < after || !self.loads.sends(*id) {
                 continue;
             }
             let Some(newest) = cell.newest(now, self.rebuild_us) else {
                 continue;
             };
             let (tick, mut check) = (newest.state.tick, newest.state.check);
-            cell.told_loaded = matches!(self.loads, Loads::After(_));
             check.0[0] ^= u8::from(self.loads == Loads::WrongCheck);
             loaded.push(CellLoaded {
                 cell: *id,
@@ -795,7 +829,11 @@ impl CellClient {
             });
         }
         for loaded in loaded {
-            self.send(&Message::CellLoaded(loaded));
+            // Without room it is sent later.
+            let is_told = self.offer(&Message::CellLoaded(loaded));
+            if let Some(cell) = self.cells.cells.get_mut(&loaded.cell) {
+                cell.told_loaded = is_told && self.loads.is_right();
+            }
         }
     }
 

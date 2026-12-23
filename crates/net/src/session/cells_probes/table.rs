@@ -25,7 +25,7 @@ use crate::session::cells_msg::{
     CellActivate, CellChange, CellCommands, CellConfirm, CellJoin, CellLoaded, CellNotice, Cells,
     UniversePart, datagrams,
 };
-use crate::session::cells_rows::{CellRows, MAX_STATE_AGE, Skips, Wish, choose_rows};
+use crate::session::cells_rows::{CellRows, MAX_STATE_AGE, OWN_BYTES, Skips, Wish, choose_rows};
 use crate::session::crossings::{ClientCrossings, drawn};
 use crate::session::msg::{CommandRun, Message, Payload, cells_hold, read_cells_hold};
 use crate::session::parts::{Assembly, HalfRate, Kind, Large, Sender};
@@ -327,7 +327,7 @@ impl Table {
                 }
             })
             .collect();
-        let chosen = choose_rows(&mut rows);
+        let chosen = choose_rows(&mut rows, OWN_BYTES[0]);
         let views: Vec<CellState> = (rows.iter().zip(&chosen))
             .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
             .collect();
@@ -400,7 +400,7 @@ impl Table {
                 wishes: ids.map(|id| wish(id, None)).collect(),
                 skips: &mut cell.skips,
             }];
-            let picks = choose_rows(&mut rows).swap_remove(0);
+            let picks = choose_rows(&mut rows, OWN_BYTES[0]).swap_remove(0);
             let view = now.view(None, &picks, world.redacted(&secret).as_ref());
             cell.large.start(Sender {
                 cell: cell.running.id.0,

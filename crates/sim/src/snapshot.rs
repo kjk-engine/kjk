@@ -28,6 +28,7 @@ use crate::motion::{Anim, Ground, MotionState, Part};
 use crate::reconcile::Origin;
 use crate::rng::SimRng;
 use crate::script::dialogue::{Conversation, Told};
+use crate::visitors::Visitors;
 use crate::wire::{DecodeError, Reader, Stored, Versions, Writer, read_fixed, write_fixed};
 
 mod redact;
@@ -1635,6 +1636,11 @@ pub struct Snapshot {
     /// The party's gold and items, the trades under way and their stock.
     pub goods: Arc<Goods>,
     pub spawned: Arc<Vec<Spawned>>,
+    /// Those of `entities` who came from another cell, with their facts,
+    /// because the level of this cell lacks their templates. The bytes and the
+    /// hash of a snapshot do not have them. Whoever stores or sends a cell
+    /// keeps them beside its snapshot (`Visitors::encode`). `away` is empty.
+    pub visitors: Arc<Visitors>,
     /// The module's placements as first installed, which a changed module
     /// is matched against (`crate::reconcile`); none for a module whose
     /// save did not keep them.
@@ -3395,6 +3401,7 @@ impl Snapshot {
             talk,
             goods,
             spawned,
+            visitors: Arc::default(),
             roster,
             progress,
             personas,

@@ -71,7 +71,7 @@ use std::sync::Arc;
 use sim::action::Action;
 use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
-pub use cells::{CellAbout, CellView, CellsStep, GroupMove, LEAVE_US};
+pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
 pub use jobs::{EncodeJob, EncodedJob};
 pub use throttle::LEAST_RATE;
 
@@ -224,6 +224,32 @@ const KEYFRAME_EVERY_US: u64 = 2_000_000;
 const KEYFRAME_WAIT_US: u64 = 6_000_000;
 /// The most actions of one player that wait for the next tick.
 pub const MAX_WAITING_ACTIONS: usize = 320;
+
+/// Whether one more `action` of `seat` may wait. One `Resume` always may, because
+/// in a break the others wait until it comes.
+fn has_room(waiting: &[(Seat, Action)], seat: Seat, action: &Action) -> bool {
+    let own = || waiting.iter().filter(|(of, _)| *of == seat);
+    own().count() < MAX_WAITING_ACTIONS
+        || (*action == Action::Resume && own().all(|(_, other)| *other != Action::Resume))
+}
+
+/// Drops the actions of each player over [`MAX_WAITING_ACTIONS`], the newest
+/// first. A host calls this for the actions that wait for the end of a break.
+/// It takes them out of the server in every tick that the break lets through,
+/// so the server's own limit does not count them. The host's own reports that
+/// a cell is ready always stay.
+pub fn limit_waiting(actions: &mut Vec<(Seat, Action)>) {
+    let mut waiting: BTreeMap<Seat, usize> = BTreeMap::new();
+    actions.retain(|(seat, action)| {
+        if matches!(action, Action::CellReady { .. }) {
+            return true;
+        }
+        let count = waiting.entry(*seat).or_default();
+        *count += 1;
+        *count <= MAX_WAITING_ACTIONS
+    });
+}
+
 /// Maximum in-flight reliable messages on a connection below which mod notices
 /// may still be queued (half of `link::MAX_IN_FLIGHT`).
 pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
@@ -761,6 +787,7 @@ pub struct ConnectionView {
     /// The player's cells, the one of its character first. Empty while the
     /// session has one cell.
     pub cells: Vec<CellView>,
+    pub kept: Kept,
 }
 
 /// The host's counts.
@@ -1865,9 +1892,8 @@ impl Server {
                     && !matches!(phase, Phase::Installing { .. }) =>
             {
                 let seat = connection.seat;
-                let waiting = self.actions.iter().filter(|(of, _)| *of == seat).count();
                 let action = cells::action_without_cell(self.cells.as_deref(), switched, action)
-                    .filter(|_| waiting < MAX_WAITING_ACTIONS);
+                    .filter(|action| has_room(&self.actions, seat, action));
                 match action {
                     Some(action) => self.actions.push((seat, action)),
                     None => connection.stats.actions_dropped += 1,
@@ -3123,6 +3149,7 @@ impl Server {
                             .cells
                             .as_ref()
                             .map_or_else(Vec::new, |cells| cells.views()),
+                        kept: (c.cells.as_ref()).map_or(Kept::default(), |cells| cells.kept()),
                     }
                 })
                 .collect(),

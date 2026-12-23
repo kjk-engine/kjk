@@ -1030,6 +1030,7 @@ pub(crate) fn assemble(
         // As the scripts' party table has it, once the world stands.
         solo: before.solo,
         spawned: instances.made_shared().clone(),
+        visitors: Arc::default(),
         roster,
         shared: before.shared,
         authority: before.authority,

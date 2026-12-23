@@ -22,7 +22,7 @@ pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
 pub const C: CellId = CellId(2);
 /// The middle of the doorway in the first cell, in sim units along x.
-const DOOR: f32 = 122.0;
+pub const DOOR: f32 = 122.0;
 
 /// Every session with its name.
 pub const SESSIONS: &[Session] = &[
@@ -88,7 +88,7 @@ fn four_seats(probes: &mut Probes) {
             3 => BTreeSet::from([A, B, C]),
             _ => BTreeSet::from([A, B]),
         };
-        same &= on_host == expected && on_client == expected && guest.sent_cells == expected;
+        same &= on_host == expected && on_client == expected && guest.seen.sent_cells == expected;
         sets.push(on_client.len());
     }
     let crossings = rig.crossings;
@@ -122,7 +122,7 @@ fn pilot(probes: &mut Probes) {
     let seen = rig.guests[0].sees(C);
     let around = ships[1..].iter().filter(|ship| seen.contains(ship)).count();
     let craft = seen.contains(&ships[0]);
-    let other = rig.guests[1].sent_cells.contains(&C);
+    let other = rig.guests[1].seen.sent_cells.contains(&C);
     rig.end(
         probes,
         "a pilot in an interior cell",
@@ -188,7 +188,7 @@ fn hidden(probes: &mut Probes) {
     );
     rig.add_interest(hides(Seat(0), &secret));
     rig.join();
-    rig.guests[0].hidden = secret.clone();
+    rig.guests[0].seen.hidden = secret.clone();
     rig.gather(1);
     rig.wait_live(0, B);
     rig.wait_live(1, B);
@@ -259,7 +259,7 @@ fn never_loads(probes: &mut Probes) {
     const SECONDS: f64 = 600.0;
     let mut rig = Rig::new(two_and_one(2, [2, 2, 0], AddedInterest::default()), |_| {});
     rig.gather(2);
-    rig.guests[0].client.loads = Loads::Never;
+    rig.guests[0].client.loads = Loads::Only(A);
     rig.wait_live(1, B);
     rig.guests[0].goal = Some(DOOR);
     rig.run(SECONDS);

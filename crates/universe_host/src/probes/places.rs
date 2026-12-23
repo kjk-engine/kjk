@@ -13,11 +13,13 @@ use sim::combat::Fighter;
 use sim::interest::AddedInterest;
 use sim::module::{ObjectKind, Placement};
 use sim::script::dialogue::Pick;
-use sim::{CellId, Level, Seat, Snapshot, Universe, buttons};
+use sim::{CellId, Level, Seat, Snapshot, Universe, WorldConfig, buttons};
 
 use super::rig::{Planned, Rig, Setup, change_world};
 use super::times::{Times, times};
 
+/// How far two places are apart in the universe, in sim units along x.
+const APART: i32 = 40_000;
 /// How often the players act, in seconds.
 const ACTS_EVERY: f64 = 0.1;
 /// The seconds before the measurement, in which the places fill.
@@ -131,6 +133,8 @@ fn apart(levels: &[Level]) -> Rig {
         wanderers: 0,
         from: 0,
         level: level.clone(),
+        begins: APART * i32::from(seat),
+        ship: None,
     });
     // The clients load their places before the characters are in them.
     let windows = (1..seats).map(|seat| (Seat(seat), vec![cell_of(seat)]));
@@ -144,6 +148,7 @@ fn apart(levels: &[Level]) -> Rig {
             ..AddedInterest::default()
         },
         moves: Vec::new(),
+        sheet: WorldConfig::one_seat().sheet,
         room: usize::MAX,
     };
     let mut rig = Rig::new(setup, |_| {});

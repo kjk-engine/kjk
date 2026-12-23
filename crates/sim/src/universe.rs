@@ -16,15 +16,14 @@ use std::sync::{Arc, Mutex};
 use bevy_ecs::prelude::With;
 use bevy_ecs::query::Allow;
 use collision::UNIT;
-use sim_core::hooks::{ComponentLifetime, ComponentSync};
+use sim_core::hooks::ComponentLifetime;
 use sim_core::universe::{
-    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, Rebase,
-    RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
+    CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
+    TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
 };
 use sim_core::{
     CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, SimId, SimRng, SnapshotHash,
 };
-use sim_world::history::History;
 use sim_world::location::Location;
 use sim_world::party::PartyState;
 use sim_world::universe_views::{
@@ -48,17 +47,16 @@ use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Sourc
 use crate::combat::fighter::Outcome;
 use crate::combat::sheet::flags;
 use crate::components::ModComponentTables;
-use crate::hooks::Hooks;
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
-use crate::snapshot::{Kind, ModPause, Snapshot, Spawned, Stash};
+use crate::snapshot::{ModPause, Snapshot, Spawned, Stash};
 use crate::universe_band::{Band, Candidate};
-use crate::universe_crossing::{Baggage, speed_up};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
+use crate::universe_traveller::Traveller;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
 use crate::world::falls::Lost;
@@ -1925,184 +1923,14 @@ impl Universe {
             anchor::velocity(&self.frames, &mut self.cells, &self.index.entities, cell)
         });
 
-        let (
-            mut state,
-            src_object,
-            src_placed,
-            src_benched,
-            src_away,
-            src_wanderer,
-            mut src_motion,
-            src_lifetime,
-            rehomed_history,
-            all_peers_comp,
-            authority_comp,
-            nav_goal,
-            facing_goal,
-            baggage,
-        ) = {
-            let src = self.cells.get_mut(&src_id).unwrap();
-            let Some(state) = src.sim_mut().entity_state(sim_id) else {
-                return false;
-            };
-            let src_world = &mut src.sim_mut().world;
-            let mut q = src_world.query::<(bevy_ecs::prelude::Entity, &Id)>();
-            let Some(ecs_ent) = q
-                .iter(src_world)
-                .find(|(_, id)| id.0 == sim_id)
-                .map(|(e, _)| e)
-            else {
-                return false;
-            };
-            let src_object = src_world.get::<Object>(ecs_ent).cloned();
-            let src_placed = src_world.get::<Placed>(ecs_ent).map(|p| Placed(p.0));
-            let src_benched = src_world.get::<Benched>(ecs_ent).map(|b| Benched(b.0));
-            let src_away = src_world.get::<Away>(ecs_ent).is_some();
-            let src_wanderer = src_world.get::<crate::world::Wanderer>(ecs_ent).copied();
-            let mut src_motion = src_world.get::<crate::world::Motion>(ecs_ent).copied();
-            src_motion.rebase(way);
-            let src_lifetime = src_world.get::<crate::world::Lifetime>(ecs_ent).copied();
-            src_world.despawn(ecs_ent);
-            let mut module = src_world.resource_mut::<Module>();
-            let src_object = src_object.map(|object| {
-                let left = module.instances.leave(sim_id, object.index);
-                (object, left)
-            });
-
-            let rehomed_history = src_world
-                .resource_mut::<History>()
-                .take_and_rebase(sim_id, way);
-            let (mut all_peers_comp, mut authority_comp) = src_world
-                .resource_mut::<ModComponentTables>()
-                .take_non_game_entities(|id| id == sim_id);
-            let hooks = src_world.resource::<Hooks>();
-            hooks.rebase_crossing_rows(&mut all_peers_comp, way);
-            hooks.rebase_crossing_rows(&mut authority_comp, way);
-            let mut nav_goal = src_world
-                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
-                .0
-                .remove(&sim_id.0);
-            nav_goal.rebase(way);
-            let facing_goal = src_world
-                .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
-                .0
-                .remove(&sim_id.0);
-            let baggage = Baggage::take(
-                &mut src_world.resource_mut::<Scripts>().state,
-                sim_id.0,
-                way,
-            );
-
-            (
-                state,
-                src_object,
-                src_placed,
-                src_benched,
-                src_away,
-                src_wanderer,
-                src_motion,
-                src_lifetime,
-                rehomed_history,
-                all_peers_comp,
-                authority_comp,
-                nav_goal,
-                facing_goal,
-                baggage,
-            )
+        let src = self.cells.get_mut(&src_id).unwrap().sim_mut();
+        let Some(traveller) = Traveller::leave(src, sim_id, way) else {
+            return false;
         };
-
-        if let Some(p) = &mut state.player
-            && matches!(p.ground, Some(sim_world::motion::Ground::Entity(_)))
-        {
-            p.ground = None;
-        }
-        if let Some(fighter) = &mut state.fighter {
-            // The path it walked belongs to the mesh of the cell it left. It
-            // finds a new one to its goal here.
-            fighter.mind.walker = None;
-            fighter.mind.yield_step = None;
-        }
-        state.rebase(way);
         let gained = math::sub(src_velocity, dst_velocity);
         let now_ms = self.campaign.clock.time_ms;
-        speed_up(&mut state, src_motion.as_mut(), gained, now_ms);
-
-        let dst = self.cells.get_mut(&dst_id).unwrap();
-        let dst_world = &mut dst.sim_mut().world;
-        // The arrival keeps its id. The cell's own counter stays where it is,
-        // because each cell numbers only from what it leased (`B3`).
-
-        // It takes its facts along, because this level has no template for it.
-        let reindexed_object = src_object.map(|(mut obj, left)| {
-            let (mut made, facts) = left.expect("every object is in the table of its cell");
-            made.yaw = state.player.map_or(made.yaw, |player| player.view[1]);
-            let instances = &mut dst_world.resource_mut::<Module>().instances;
-            obj.index = instances.arrive(sim_id, made, facts);
-            obj.facts = instances.facts(obj.index).cloned();
-            obj
-        });
-
-        let mut spawned = dst_world.spawn(Id(state.id));
-        if let Kind::Avatar(seat) = state.kind {
-            spawned.insert(Avatar(seat));
-        }
-        if let Some(obj) = reindexed_object {
-            spawned.insert(obj);
-        }
-        if let Some(mut placed) = src_placed {
-            placed.rebase(way);
-            spawned.insert(placed);
-        }
-        if let Some(benched) = src_benched {
-            spawned.insert(benched);
-        }
-        if src_away {
-            spawned.insert(Away);
-        }
-        if let Some(w) = src_wanderer {
-            spawned.insert(w);
-        }
-        if let Some(m) = src_motion {
-            spawned.insert(m);
-        }
-        if let Some(l) = src_lifetime {
-            spawned.insert(l);
-        }
-        if let Some(player) = state.player {
-            spawned.insert(Player(player));
-        }
-        if let Some(fighter) = state.fighter {
-            spawned.insert(Fighting(fighter));
-        }
-        if let Some(sheet) = state.sheet {
-            spawned.insert(sim_world::PlayerSheet(sheet));
-        }
-        if let Some(missile) = state.missile {
-            spawned.insert(Bolt(missile));
-        }
-        if let Some(hist) = rehomed_history {
-            dst_world
-                .resource_mut::<History>()
-                .insert_rehomed(sim_id, hist);
-        }
-        if let Some(ng) = nav_goal {
-            dst_world
-                .resource_mut::<crate::world::sim_v7::ModNavGoals>()
-                .0
-                .insert(sim_id.0, ng);
-        }
-        {
-            let mut tables = dst_world.resource_mut::<ModComponentTables>();
-            tables.insert_sections(&all_peers_comp, ComponentSync::AllPeers);
-            tables.insert_sections(&authority_comp, ComponentSync::AuthorityOnly);
-        }
-        if let Some(goal) = facing_goal {
-            dst_world
-                .resource_mut::<crate::world::sim_v7::ModFacingGoals>()
-                .0
-                .insert(sim_id.0, goal);
-        }
-        baggage.put(&mut dst_world.resource_mut::<Scripts>().state, sim_id.0);
+        let dst = self.cells.get_mut(&dst_id).unwrap().sim_mut();
+        traveller.arrive(dst, gained, now_ms);
 
         // At once, because it may go back before the next tick.
         self.update_entity_index();

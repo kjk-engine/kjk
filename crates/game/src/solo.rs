@@ -42,6 +42,9 @@ use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, JoinKey};
 use net::io::{Loopback, Socket};
 use net::link::Config;
 use net::netem::Netem;
+#[cfg(feature = "probes")]
+use net::session::server::MAX_WAITING_ACTIONS;
+use net::session::server::limit_waiting;
 use net::session::{
     Cause, Client, ClientConfig, ClientEvent, EncodeJob, EncodedJob, InstallRequest, LevelRequest,
     Server, ServerConfig, ServerEvent,
@@ -188,6 +191,7 @@ impl Hosted {
                 self.after_break.push((seat, action));
             }
         }
+        limit_waiting(&mut self.after_break);
         input
     }
 }
@@ -833,6 +837,11 @@ impl Solo {
                                 seat.0
                             );
                         }
+                        ServerEvent::CellRefused { cell, why } => bevy::log::warn!(
+                            target: "net",
+                            "no player is sent cell {}: {why}",
+                            cell.0
+                        ),
                         event => bevy::log::info!(target: "net", "{event:?}"),
                     }
                 }
@@ -1481,12 +1490,13 @@ struct Player {
 }
 
 /// The host's own player over installs: its first area, the next one, and a
-/// save loaded in place.
+/// save loaded in place. And the actions that wait for the end of a break.
 #[cfg(feature = "probes")]
 pub fn reload_probes() -> sim::probe::Checks {
     vec![
         ("reload_message_late", reload_message_late()),
         ("installs_resume_at_once", installs_resume_at_once()),
+        ("break_limits_actions", break_limits_actions()),
     ]
 }
 
@@ -1579,6 +1589,43 @@ impl Alone {
             .installed(announcement, &after, &self.ground, reload);
         Ok(())
     }
+}
+
+/// Of the actions that a player sends during a break, the host keeps the first
+/// 320 (`MAX_WAITING_ACTIONS`) for the tick that ends it.
+#[cfg(feature = "probes")]
+fn break_limits_actions() -> Result<String, String> {
+    const ROUND: usize = MAX_WAITING_ACTIONS / 10;
+    const SENT: usize = 2 * MAX_WAITING_ACTIONS;
+    let mut alone = Alone::new()?;
+    let held = Break {
+        paused_by: Some(Seat(0)),
+        ..Break::default()
+    };
+    let tick = alone.world.snapshot().tick + 1;
+    let mut early = 0;
+    for round in 0..SENT / ROUND {
+        for at in 0..ROUND {
+            alone.solo.act(Action::Leave((round * ROUND + at) as u32));
+        }
+        // The host confirms the messages only after a few milliseconds, and
+        // the client sends no more than 64 without that.
+        std::thread::sleep(2 * Alone::FRAME);
+        alone.solo.pump();
+        early += alone.solo.commands_for(tick, &held).actions().len();
+    }
+    let ended = alone.solo.commands_for(tick, &Break::default());
+    let first = (0..MAX_WAITING_ACTIONS as u32).map(|at| (Seat(0), Action::Leave(at)));
+    let kept = ended.actions();
+    sim::probe::check(
+        early == 0 && kept.iter().cloned().eq(first),
+        format!(
+            "{early} went during the break, {} of {SENT} after it, from {:?} to {:?}",
+            kept.len(),
+            kept.first(),
+            kept.last()
+        ),
+    )
 }
 
 /// The host's own player goes on after an area change in the same pump. After

@@ -8,20 +8,21 @@ use std::sync::Arc;
 use sim::determinism as pinned;
 use sim::{
     CellFrame, CellId, Level, Portal, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate,
+    TickRate, Visitor, Visitors,
 };
 
 use super::viewer::{Found, Lane, Past, send};
 use super::{cells, epoch, portal, universe};
-use crate::codec::{CellState, Pick, pack};
-use crate::link::Link;
+use crate::codec::{CellState, MAX_SENT_VISITORS, Pick, pack};
+use crate::link::{Link, Stats};
 use crate::probes::Probes;
 use crate::session::cells_msg::{
     CellActivate, CellChange, CellJoin, CellPiece, Cells, Crossing, Epochs, MAX_CELLS, MAX_GATES,
     ROOM, UniversePart, datagrams,
 };
 use crate::session::cells_rows::{
-    CellRows, MAX_CREATURES, MAX_STATE_AGE, Skips, TooLarge, Wish, choose_rows, fits,
+    CellRows, MAX_CREATURES, MAX_STATE_AGE, OWN_BYTES, OwnLimit, Skips, TooLarge, Wish,
+    choose_rows, fits,
 };
 use crate::session::crossings::CrossingList;
 use crate::session::msg::{MAX_FRAGMENTS, Message};
@@ -40,6 +41,7 @@ pub(super) fn probes(probes: &mut Probes) {
     rows_of_many_sends(probes, 40, 125);
     rows_of_many_sends(probes, 4, MAX_STATE_AGE);
     new_rows(probes);
+    limits_of_a_link(probes);
 }
 
 // ---------------------------------------------------------------------------
@@ -395,24 +397,42 @@ fn limits_of_a_cell(probes: &mut Probes) {
         snapshot
     };
     let (full, over) = (snapshot_of(MAX_CREATURES), snapshot_of(MAX_CREATURES + 1));
+    let visitors_of = |count: usize| Visitors {
+        here: vec![
+            Visitor {
+                number: 0,
+                who: None,
+                facts: None,
+            };
+            count
+        ],
+        away: Vec::new(),
+    };
+    let most = visitors_of(MAX_SENT_VISITORS);
+    let too_many = visitors_of(MAX_SENT_VISITORS + 1);
     let found = [
-        fits(&portals[..MAX_GATES], Some(&full)),
-        fits(&portals, Some(&full)),
-        fits(&portals[..MAX_GATES], Some(&over)),
-        fits(&portals[..MAX_GATES], None),
-        fits(&portals, None),
+        fits(&portals[..MAX_GATES], &most, Some(&full)),
+        fits(&portals, &most, Some(&full)),
+        fits(&portals[..MAX_GATES], &most, Some(&over)),
+        fits(&portals[..MAX_GATES], &too_many, Some(&full)),
+        fits(&portals[..MAX_GATES], &most, None),
+        fits(&portals, &most, None),
+        fits(&portals[..MAX_GATES], &too_many, None),
     ];
     let portals = Err(TooLarge::Portals(MAX_GATES + 1));
+    let visitors = Err(TooLarge::Visitors(MAX_SENT_VISITORS + 1));
     probes.check(
         "cells: what one cell can have",
-        "a cell with 8 portals and 200 creatures is taken, one with 9 portals or with 201 creatures is refused, and a cell that runs already only for its portals",
+        "a cell with 8 portals, 200 creatures and 256 visitors is taken, one with 9 portals, 201 creatures or 257 visitors is refused, and a cell that runs already only for its portals and visitors",
         found
             == [
                 Ok(()),
                 portals,
                 Err(TooLarge::Creatures(MAX_CREATURES + 1)),
+                visitors,
                 Ok(()),
                 portals,
+                visitors,
             ],
         format!("{found:?}"),
     );
@@ -545,7 +565,7 @@ fn new_rows(probes: &mut Probes) {
             skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows);
+    let chosen = choose_rows(&mut rows, OWN_BYTES[0]);
     let all = |cell: usize| cells[cell].state.parts.entities.len();
     let own_whole = chosen[0].len() == all(0);
     let (mut bytes, mut furthest_sent, mut nearest_left) = (0, 0f32, f32::MAX);
@@ -574,5 +594,104 @@ fn new_rows(probes: &mut Probes) {
             chosen[0].len(),
             all(0)
         ),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// What a link lets through.
+
+/// A link: its shortest round trip in milliseconds, and from the second and the
+/// limit of the sends its round trip and how many of 100 packets are lost.
+type LinkOf = (&'static str, u64, fn(u64, usize) -> [u64; 2], Changes);
+/// When the limit changes, in seconds, and to what.
+type Changes = &'static [(u64, usize)];
+
+/// The limit of the own cell on links that are good, bad or slow.
+fn limits_of_a_link(probes: &mut Probes) {
+    /// The sends in a second, and the seconds.
+    const SENDS: u64 = 62;
+    const SECONDS: u64 = 600;
+    const NONE: Changes = &[];
+    let links: [LinkOf; 6] = [
+        ("a good link", 40, |at, _| [40 + at % 15, 0], NONE),
+        ("a link in a home", 2, |at, _| [2 + at % 40, 1], NONE),
+        (
+            "a bad radio link",
+            200,
+            |at, _| [200 + at % 80, 8 + at % 9],
+            NONE,
+        ),
+        (
+            "a queue for 2 seconds",
+            40,
+            |at, _| [if (100..102).contains(&at) { 300 } else { 45 }, 0],
+            &[(100, 900), (116, 1_800), (131, 3_600)],
+        ),
+        (
+            "a queue with more than the least",
+            120,
+            |_, limit| [if limit > OWN_BYTES[0] { 200 } else { 125 }, 0],
+            &[
+                (0, 900),
+                (30, 1_800),
+                (30, 900),
+                (90, 1_800),
+                (90, 900),
+                (210, 1_800),
+                (210, 900),
+                (450, 1_800),
+                (450, 900),
+            ],
+        ),
+        (
+            "a link that drops a third with the most",
+            40,
+            |_, limit| [45, if limit > OWN_BYTES[1] { 33 } else { 0 }],
+            &[
+                (2, 900),
+                (32, 1_800),
+                (62, 3_600),
+                (64, 900),
+                (124, 1_800),
+                (184, 3_600),
+                (186, 900),
+                (306, 1_800),
+                (426, 3_600),
+                (428, 900),
+            ],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shortest, link, expected) in links {
+        let mut limit = OwnLimit::default();
+        let mut stats = Stats {
+            rtt_min_us: shortest * 1_000,
+            ..Stats::default()
+        };
+        let (mut last, mut changes) = (OWN_BYTES[2], Vec::new());
+        for send in 0..SECONDS * SENDS {
+            let at = send / SENDS;
+            let [rtt, lost] = link(at, last);
+            stats.rtt_us = rtt * 1_000;
+            stats.packets_sent += 100;
+            stats.declared_lost += lost;
+            let now = limit.at(NetTime(send * 1_000_000 / SENDS), &stats);
+            if now != last {
+                changes.push((at, now));
+                last = now;
+            }
+        }
+        if changes != expected {
+            wrong.push(format!("{name}: {changes:?}"));
+        }
+    }
+    probes.check(
+        "cells: the limit for the own cell on a slow link",
+        "falls to the least when packets wait or a third of them is lost, rises again after 15 seconds, and waits twice as long after each rise that was too much; it never falls on a good or a bad radio link",
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => "6 links".into(),
+            false => wrong.join("; "),
+        },
     );
 }

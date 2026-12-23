@@ -68,13 +68,80 @@ fn host_world_data(
     world_data_and_client_mods(discovery, &games, profile, &|_| {})
 }
 
-fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
+pub(crate) fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
     if samples_ns.is_empty() {
         return 0.0;
     }
     samples_ns.sort_unstable();
     let idx = (samples_ns.len() - 1) * pct / 100;
     samples_ns[idx] as f64 / 1_000_000.0
+}
+
+/// How many percent of the players have to be ready for an install.
+fn quorum_percent(spec: &HostRun<'_>) -> u8 {
+    spec.quorum
+        .unwrap_or(if spec.seats > 4 { 80 } else { 100 })
+        .clamp(1, 100)
+}
+
+/// The server of a headless host whose first level is `level`, and its socket.
+/// `saber_duel`: the saber rules use the stance sets, so the players need the
+/// same ones. An error was printed already.
+pub(crate) fn listen(
+    discovery: &Discovery,
+    spec: &HostRun<'_>,
+    level: &Level,
+    request: LevelRequest,
+    rules: &rules::RuleBook,
+    saber_duel: bool,
+) -> Result<(Server, Netem<Udp>), ExitCode> {
+    let allow_client_mods = spec
+        .allow_client_mods
+        .unwrap_or_else(|| default_allow_client_mods(level));
+    let (data, client_only_mods) = host_world_data(discovery, spec.stage, spec.profile.as_deref())
+        .map_err(|error| {
+            eprintln!("world data: {error}");
+            ExitCode::from(2)
+        })?;
+    let advertised = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
+    };
+    let mut credentials =
+        solo::credentials_with_rules_and_client_mods("host", data, rules, advertised)
+            .with_combat_modes(level.combat_modes().mode_versions());
+    let stances = (level.anims().stances()).filter(|s| saber_duel && !s.is_empty());
+    if let Some(sets) = stances {
+        credentials.games.push(GameFingerprint {
+            game: net::wire::STANCE_GAME.to_string(),
+            digest: sets.base_digest(),
+            groups: Vec::new(),
+        });
+    }
+    let udp = Udp::bind_with(spec.address, solo::clock(), SocketConfig::host(spec.seats));
+    let udp = udp.map_err(|error| {
+        eprintln!("listen on {}: {error}", spec.address);
+        ExitCode::from(1)
+    })?;
+    let server = Server::new(
+        ServerConfig {
+            seats: spec.seats,
+            rate: TickRate::default(),
+            every: if spec.seats > 4 { 4 } else { 2 },
+            link: net::link::Config::default(),
+            load_wait_us: 30_000_000,
+            secret: solo::random_key(),
+            join_key: spec.password.map(JoinKey::new),
+            credentials,
+            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
+            collision: ::session::collision().code(),
+            quorum_percent: quorum_percent(spec),
+        },
+        request,
+    )
+    .with_allow_client_mods(allow_client_mods);
+    Ok((server, Netem::new(udp, spec.conditions)))
 }
 
 /// Runs a headless authoritative server at 125 Hz with zero GPU/window/audio init.
@@ -114,73 +181,26 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     };
     let saber_rules = Settings::load().saber_rules();
     world.set_saber_rules(saber_rules);
-    let allow_client_mods = spec
-        .allow_client_mods
-        .unwrap_or_else(|| default_allow_client_mods(world.level()));
-    let (data, client_only_mods) =
-        match host_world_data(&discovery, spec.stage, spec.profile.as_deref()) {
-            Ok(data) => data,
-            Err(error) => {
-                eprintln!("world data: {error}");
-                return ExitCode::from(2);
-            }
-        };
-    let advertised = if allow_client_mods {
-        client_only_mods.as_slice()
-    } else {
-        &[]
-    };
-    let mut credentials =
-        solo::credentials_with_rules_and_client_mods("host", data, &active_rules, advertised)
-            .with_combat_modes(world.level().combat_modes().mode_versions());
-    let saber_duel = saber_rules.stance_sets();
-    let stances = world
-        .level()
-        .anims()
-        .stances()
-        .filter(|s| saber_duel && !s.is_empty());
-    if let Some(sets) = stances {
-        credentials.games.push(GameFingerprint {
-            game: net::wire::STANCE_GAME.to_string(),
-            digest: sets.base_digest(),
-            groups: Vec::new(),
-        });
-    }
     let request = match announcement {
         Some(ann) => LevelRequest::Module(ann),
         None => LevelRequest::Stage(world.level().id()),
     };
-    let udp = match Udp::bind_with(spec.address, solo::clock(), SocketConfig::host(spec.seats)) {
-        Ok(udp) => udp,
-        Err(error) => {
-            eprintln!("listen on {}: {error}", spec.address);
-            return ExitCode::from(1);
-        }
-    };
-    let bound = udp.address().unwrap_or(spec.address);
-    let mut transport = Netem::new(udp, spec.conditions);
-    let rate = TickRate::default();
-    let quorum = spec
-        .quorum
-        .unwrap_or(if spec.seats > 4 { 80 } else { 100 })
-        .clamp(1, 100);
-    let mut server = Server::new(
-        ServerConfig {
-            seats: spec.seats,
-            rate,
-            every: if spec.seats > 4 { 4 } else { 2 },
-            link: net::link::Config::default(),
-            load_wait_us: 30_000_000,
-            secret: solo::random_key(),
-            join_key: spec.password.map(JoinKey::new),
-            credentials,
-            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
-            collision: ::session::collision().code(),
-            quorum_percent: quorum,
-        },
+    let saber_duel = saber_rules.stance_sets();
+    let link = listen(
+        &discovery,
+        spec,
+        world.level(),
         request,
-    )
-    .with_allow_client_mods(allow_client_mods);
+        &active_rules,
+        saber_duel,
+    );
+    let (mut server, mut transport) = match link {
+        Ok(link) => link,
+        Err(code) => return code,
+    };
+    let bound = transport.inner().address().unwrap_or(spec.address);
+    let quorum = quorum_percent(spec);
+    let rate = TickRate::default();
     let init_snap = world.snapshot();
     server.stepped(NetTime(0), &TickInput::default(), &init_snap);
     let _ = spec.aim;
@@ -687,6 +707,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 rebuild_beside: false,
                                 rules: Arc::clone(active_rules),
                                 give_up_us: net::handshake::GIVE_UP_US,
+                                cell_scenes: false,
                             };
                             if let Ok(client) =
                                 Client::connect(creds, Peer::Addr(server_addr), nonce, now, config)

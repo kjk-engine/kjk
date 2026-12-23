@@ -385,7 +385,7 @@ const SAMPLES: usize = 12;
 const REJOIN_US: u64 = 30_000_000;
 const SAMPLE_TICKS: usize = 25;
 
-pub(super) fn credentials(name: &str) -> Credentials {
+pub fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
         rules_edition: 0,
@@ -399,7 +399,7 @@ pub(super) fn credentials(name: &str) -> Credentials {
     }
 }
 
-fn wider(max: &mut Memory, now: Memory) {
+pub(super) fn wider(max: &mut Memory, now: Memory) {
     max.ring = max.ring.max(now.ring);
     max.seat_commands = max.seat_commands.max(now.seat_commands);
     max.reassembly = max.reassembly.max(now.reassembly);

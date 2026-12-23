@@ -19,6 +19,8 @@
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
+//!   `client::cells` the cells of the player's set; `cells_client` a plain
+//!   client of the cell form for the probes;
 //! - `clock`: the client's two timelines and how they are steered;
 //! - `probes`: whole sessions over `io::SimNet` in virtual time, the
 //!   evidence `kjk net session` runs;
@@ -35,11 +37,14 @@ pub(crate) mod cells_probes;
 pub mod cells_rows;
 pub mod client;
 pub mod clock;
+#[cfg(feature = "probes")]
+pub mod correct_probes;
 pub mod crossings;
 #[cfg(feature = "probes")]
 pub mod crowd;
 #[cfg(feature = "probes")]
 pub mod digest;
+mod doorways;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
@@ -53,6 +58,7 @@ pub mod rewind_probes;
 pub mod server;
 #[cfg(feature = "probes")]
 pub mod sessions;
+mod spots;
 
 use crate::NetTime;
 use crate::handshake::Refusal;

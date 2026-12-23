@@ -88,7 +88,7 @@ fn out_of_sight(probes: &mut Probes) {
         gone.push(rig.wait_for("nobody sees it", |rig| sees(rig) == [false; 2]));
         rig.run(1.0);
     }
-    let sent = rig.guests[0].sent_cells.clone();
+    let sent = rig.guests[0].seen.sent_cells.clone();
     rig.end(
         probes,
         "a character goes where a player does not look",
@@ -203,7 +203,7 @@ fn group_move(probes: &mut Probes) {
     rig.change(|universe| starts_module(universe, TransitionRule::CallersCell));
     rig.run(1.0);
     let again = refused(&rig) == Some(2);
-    rig.guests[1].cut = true;
+    rig.guests[1].line.cut = true;
     rig.wait_for("the other player is gone", |rig| {
         rig.connection(1).is_none()
     });
@@ -276,7 +276,7 @@ fn hidden_in_one(probes: &mut Probes) {
     rig.mirror = None;
     rig.add_interest(hides(Seat(0), &secret));
     rig.join();
-    rig.guests[0].hidden = secret.clone();
+    rig.guests[0].seen.hidden = secret.clone();
     rig.gather(1);
     for goal in [100.0, -150.0, 60.0] {
         for guest in &mut rig.guests {
