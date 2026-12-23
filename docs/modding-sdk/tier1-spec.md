@@ -180,12 +180,18 @@ deleted = true
 | `field = { clear = true }` | Blank 2DA cell (`****`) / remove GFF field | 2DA & GFF |
 | `field = { ref_row = "<table>:<label>" }` | Resolve post-merge 2DA row index | 2DA & GFF (incl. inside list tables) |
 | `field = { add = [...], remove = [...] }` | Add/remove matching GFF list structs | GFF lists |
+| `deleted = true` | Tombstone row (`****`, preserves other indices) or GFF | Both (disallowed alongside `[fields]`) |
+| `field = "@<mod id>.<key>"` | Number of a mod's own talk-table line (see section 6) | 2DA & GFF (a GFF `LocString` field becomes that line) |
+
+### Texts
+
+A text in a record is stored as one byte for each letter. The games have fonts for two sets of letters, Windows-1252 for Western Europe and Windows-1251 for Russian. Dashes (– —), curly quotes (‘ ’ “ ”), the ellipsis (…) and the bullet (•) are in both. A letter gets its byte in Windows-1252, or in Windows-1251 when Windows-1252 does not have it. The bytes are the same on every computer, so two players of a co-op game always have the same records.
+
+A letter that neither set has becomes `?` in the game. A letter that only the set of another language has shows as another letter. `kjk mod check` warns about both, with the file and the line.
 
 ### Journal Quests (`global.jrl`)
 
-For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, kjk records a conflict shown by `kjk mod check` and mod notices. Inline quest text strings are written in the game's Windows-1252 code page.
-| `deleted = true` | Tombstone row (`****`, preserves other indices) or GFF | Both (disallowed alongside `[fields]`) |
-| `field = "@<mod id>.<key>"` | Number of a mod's own talk-table line (see section 6) | 2DA & GFF (a GFF `LocString` field becomes that line) |
+For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, kjk records a conflict shown by `kjk mod check` and mod notices.
 
 ### Merging & Provenance
 
@@ -405,6 +411,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
 - `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
+- The letters in the texts of the records. It warns about a letter that the games cannot show. When the game is installed, it also warns about a letter that the language of that game does not have.
 - `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.

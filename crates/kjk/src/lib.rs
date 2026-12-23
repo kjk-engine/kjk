@@ -47,6 +47,7 @@ mod loose_args;
 mod mod_checks;
 pub mod mod_find;
 pub mod mod_guide;
+mod mod_letters;
 pub mod mod_making;
 mod mod_names;
 pub mod mod_pictures;

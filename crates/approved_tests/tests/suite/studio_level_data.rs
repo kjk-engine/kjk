@@ -255,7 +255,7 @@ records = true
     let Some(GffValue::LocString(side_name)) = side_entry.get("Name") else {
         panic!("expected LocString Name on side_hunt");
     };
-    let expected_cp1252 = fmt_odyssey::code_page_bytes("Café — résumé");
+    let expected_cp1252 = b"Caf\xe9 \x97 r\xe9sum\xe9".to_vec();
     let utf8_bytes = "Café — résumé".as_bytes();
     assert_ne!(
         expected_cp1252.as_slice(),

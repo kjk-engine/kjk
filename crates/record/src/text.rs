@@ -109,18 +109,24 @@ pub fn parse_text_toml(text: &str, display: &str, by: &str) -> Result<Vec<TextLi
                     "{display}: the key `{key}` must be made of lower-case letters, digits and `_`"
                 ));
             }
-            let text = item
+            let words = item
                 .as_str()
                 .ok_or_else(|| format!("{display}: the line `{key}` must be a string"))?;
-            if let Some(character) = unwritable(text) {
+            if let Some(character) = unwritable(words) {
+                let sets_key = |line: &str| {
+                    let after = line.trim_start().strip_prefix(key);
+                    after.is_some_and(|rest| rest.trim_start().starts_with('='))
+                };
+                let line = text.lines().position(sets_key);
+                let line = line.map_or_else(String::new, |at| format!(" line {}:", at + 1));
                 return Err(format!(
-                    "{display}: the line `{key}` has the character {character:?}, which no code page of the games can write"
+                    "{display}:{line} the text `{key}` has the character {character:?}, which no code page of the games can write. Use another character"
                 ));
             }
             Ok(TextLine {
                 by: by.to_string(),
                 key: key.to_string(),
-                text: text.to_string(),
+                text: words.to_string(),
             })
         })
         .collect()

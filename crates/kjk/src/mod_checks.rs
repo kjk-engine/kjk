@@ -317,7 +317,7 @@ fn ending(kind: ResType) -> String {
 }
 
 /// The lines of a text file with their numbers, without the comments.
-fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let lines = text.lines().enumerate();
     lines
         .map(|(n, line)| (n + 1, line.trim()))
@@ -325,12 +325,13 @@ fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// The value that a line of a TOML file sets `key` to.
-fn value_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
+pub(crate) fn value_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
     let after = line.strip_prefix(key)?.trim_start();
     Some(after.strip_prefix('=')?.trim())
 }
 
-/// What the game makes of the sounds, items, models and names of a mod folder.
+/// What the game makes of the sounds, texts, items, models and names of a mod
+/// folder.
 /// It adds a warning for each mistake. `taken` finds who else has which model, and it
 /// runs only for a mod with a model that has a number. The result says why
 /// nothing was checked, when that is so.
@@ -344,6 +345,8 @@ pub fn content_checked(
     let id = &checked.manifest.id;
     let said = |failure: &Failure| format!("{id}/{failure}");
     warnings.extend(sounds_checked(checked).iter().map(said));
+    let letters = crate::mod_letters::letters_checked(checked, discovery);
+    warnings.extend(letters.iter().map(said));
     let nothing = items.is_empty() && models.is_empty() && checked.patches.is_empty();
     if nothing {
         return None;

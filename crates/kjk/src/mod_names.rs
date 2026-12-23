@@ -102,7 +102,7 @@ struct Named<'a> {
 }
 
 /// The values of a field that a record sets or adds.
-fn values(op: &FieldOp) -> &[FieldValue] {
+pub(crate) fn values(op: &FieldOp) -> &[FieldValue] {
     match op {
         FieldOp::Set(value) => std::slice::from_ref(value),
         FieldOp::ListMut { add, .. } => add,

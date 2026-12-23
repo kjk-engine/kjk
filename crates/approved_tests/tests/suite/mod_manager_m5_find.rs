@@ -1,14 +1,11 @@
 //! Tests for milestone M5 of the mod manager: `kjk mod find`, which looks up
 //! the names of things in the player's game.
 
-use std::collections::BTreeMap;
-
 use asset_odyssey::made::{gff, node, resref};
 use fmt_odyssey::ResType;
 use fmt_odyssey::bwm::{WalkFace, Walkmesh};
 use fmt_odyssey::gff::{GffStruct, GffValue, LocString};
 use fmt_odyssey::rim;
-use fmt_odyssey::tlk::{TEXT_PRESENT, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use kjk::mod_find::{FindAnswer, FindKind, FindWish, MOST, find_in};
 use mod_manager::{ErrorCode, mcp, store};
@@ -17,6 +14,7 @@ use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::game_profiles::empty_chitin_key;
 use crate::mod_manager_m1::{Kjk, add, kjk, write_files};
+use crate::mod_manager_m5_content::talk_table;
 use crate::mod_manager_m5_models::mod_toml;
 
 /// The module of the made-up game.
@@ -267,20 +265,6 @@ void DestroyObject(object oDestroy);\n";
 /// A KOTOR install with one area, and with an item in its override folder.
 fn game(kjk: &Kjk) -> Discovery {
     let lines: [&[u8]; 4] = [b"", b"Synthetic City", b"Mend", b"Blaster Pistol"];
-    let talk = Tlk {
-        language: 0,
-        entries: (lines.iter())
-            .map(|text| TlkEntry {
-                flags: TEXT_PRESENT,
-                sound: String::new(),
-                volume_variance: 0,
-                pitch_variance: 0,
-                text: text.to_vec(),
-                sound_length: 0,
-            })
-            .collect(),
-        lent: BTreeMap::new(),
-    };
     let tables: [(&str, &[&str], &[&[&str]]); 8] = [
         (
             "baseitems",
@@ -351,7 +335,7 @@ fn game(kjk: &Kjk) -> Discovery {
         &dir,
         &[
             ("chitin.key", &empty_chitin_key()),
-            ("dialog.tlk", &talk.write().expect("a talk table")),
+            ("dialog.tlk", &talk_table(&lines)),
             (
                 "rims/global.rim",
                 &rim::write(&files).expect("the game's files"),

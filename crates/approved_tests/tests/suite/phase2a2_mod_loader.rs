@@ -132,7 +132,9 @@ const TEXT_CASES: [(&str, Result<&[&str], &str>); 6] = [
     ),
     (
         "[lines]\nname = \"\u{6f22}\"\n",
-        Err("no code page of the games can write"),
+        Err(
+            "m/text/a.toml: line 2: the text `name` has the character '\u{6f22}', which no code page of the games can write",
+        ),
     ),
 ];
 

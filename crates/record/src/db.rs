@@ -1731,7 +1731,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::String(bytes), FieldValue::Str(s)) => {
-            *bytes = fmt_odyssey::code_page_bytes(s);
+            *bytes = fmt_odyssey::written_bytes(s);
             Ok(())
         }
         (GffValue::ResRef(bytes), FieldValue::Str(s)) => {
@@ -1739,7 +1739,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            loc.strings = vec![(0, fmt_odyssey::code_page_bytes(s))];
+            loc.strings = vec![(0, fmt_odyssey::written_bytes(s))];
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Table(map)) => {
@@ -1789,7 +1789,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
             }
         }
         FieldValue::Float(f) => Ok(GffValue::Float((*f as f32).to_bits())),
-        FieldValue::Str(s) => Ok(GffValue::String(fmt_odyssey::code_page_bytes(s))),
+        FieldValue::Str(s) => Ok(GffValue::String(fmt_odyssey::written_bytes(s))),
         FieldValue::Array(items) => {
             let mut structs = Vec::with_capacity(items.len());
             for item in items {
@@ -1860,7 +1860,7 @@ fn table_to_locstring(
         let FieldValue::Str(s) = text_val else {
             return Err(format!("`{label}.text` must be a string"));
         };
-        strings.push((0u32, fmt_odyssey::code_page_bytes(s)));
+        strings.push((0u32, fmt_odyssey::written_bytes(s)));
     }
     Ok(LocString { strref, strings })
 }
@@ -1977,10 +1977,10 @@ fn gff_value_equals(val: &GffValue, expected: &FieldValue) -> bool {
         (v, FieldValue::Int(i)) => v.int() == Some(*i),
         (GffValue::Float(bits), FieldValue::Float(f)) => (*f as f32).to_bits() == *bits,
         (GffValue::Double(bits), FieldValue::Float(f)) => f.to_bits() == *bits,
-        (GffValue::String(bytes), FieldValue::Str(s)) => bytes == &fmt_odyssey::code_page_bytes(s),
+        (GffValue::String(bytes), FieldValue::Str(s)) => bytes == &fmt_odyssey::written_bytes(s),
         (GffValue::ResRef(bytes), FieldValue::Str(s)) => bytes == s.as_bytes(),
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            let encoded = fmt_odyssey::code_page_bytes(s);
+            let encoded = fmt_odyssey::written_bytes(s);
             loc.strings.iter().any(|(_, text)| text == &encoded)
         }
         _ => false,

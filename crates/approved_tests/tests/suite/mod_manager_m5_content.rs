@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use asset_odyssey::model::ModelIr;
 use fmt_odyssey::mdl::Model;
 use fmt_odyssey::mdl_write::GameTarget;
+use fmt_odyssey::tlk::{TEXT_PRESENT, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::{ResType, rim};
 use kjk::cli_mod::{Among, OutputFormat, exec_check_among, exec_check_with_discovery};
@@ -659,6 +660,76 @@ fn a_mistake_in_the_content_is_found_with_its_line() {
         );
         assert!(found.contains(words), "{file} {old}: {found}");
         assert!(!strict, "{file} {old}: a strict check passes");
+    }
+}
+
+/// A talk table with these lines.
+pub(crate) fn talk_table(lines: &[&[u8]]) -> Vec<u8> {
+    let entries = lines.iter().map(|text| TlkEntry {
+        flags: TEXT_PRESENT,
+        sound: String::new(),
+        volume_variance: 0,
+        pitch_variance: 0,
+        sound_length: 0,
+        text: text.to_vec(),
+    });
+    let talk = Tlk {
+        language: 0,
+        entries: entries.collect(),
+        lent: BTreeMap::new(),
+    };
+    talk.write().expect("a talk table")
+}
+
+/// `kjk mod check` finds a letter that the game cannot show, with its file and
+/// line. The games show dashes, curly quotes and the ellipsis. A Russian letter
+/// is right in a Russian game only.
+#[test]
+fn a_letter_that_the_game_cannot_show_is_found() {
+    // A game with this line in its talk table, or with a broken talk table.
+    let game = |name: &str, line: Option<&[u8]>| {
+        let temp = Temp::new(name);
+        let discovery = small_game(&temp);
+        if let Some(line) = line {
+            write_files(&temp.0.join("tsl"), &[("dialog.tlk", &talk_table(&[line]))]);
+        }
+        (temp, discovery)
+    };
+    let english = game("letters-english", Some(b"Yes"));
+    let russian = game("letters-russian", Some(b"\xc4\xe0"));
+    let silent = game("letters-silent", None);
+    let talk = "records/talk.rec.toml";
+    let (nowhere, elsewhere) = ("shows a question mark", "has another language");
+    // The game, the text of the quest, and what the warning says.
+    let cases = [
+        (&english, "\"— – ‘a’ “b” … • é Š €\"", None),
+        (&english, "\"Go → on.\"", Some(nowhere)),
+        (&silent, "\"Go → on.\"", Some(nowhere)),
+        (&english, "\"It # ☃.\"", Some(nowhere)),
+        (&english, "\"Он.\"", Some(elsewhere)),
+        (&russian, "\"Он.\"", None),
+        (&russian, "\"Où.\"", Some(elsewhere)),
+        (&russian, "\"5 €.\"", Some(elsewhere)),
+        (&russian, "\"– “5” …\"", None),
+    ];
+    for ((_, discovery), text, want) in cases {
+        let mut files = whole_mod();
+        let (before, after) = TALK.split_once("\"It starts.\"").expect("the quest");
+        let file = format!("# A comment may have any letter: →\n{before}{text}{after}");
+        files.insert(talk.into(), file.into_bytes());
+        let temp = Temp::new("letters-mod");
+        write_mod(&temp.0, &files);
+        let (found, strict) = warnings(&temp.0, discovery, None);
+        assert_eq!(strict, want.is_none(), "{text}: {found:?}");
+        match (want, found.as_slice()) {
+            (None, []) => {}
+            (Some(words), [found]) => {
+                let start = format!("ours/{talk}: line 22: the text has the letter ");
+                assert!(found.starts_with(&start), "{text}: {found}");
+                assert!(found.contains(words), "{text}: {found}");
+            }
+            (want, found) => panic!("{text}: {found:?}, not {want:?}"),
+        }
     }
 }
 
