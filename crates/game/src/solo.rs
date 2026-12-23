@@ -1604,9 +1604,9 @@ fn break_limits_actions() -> Result<String, String> {
     };
     let tick = alone.world.snapshot().tick + 1;
     let mut early = 0;
-    for _ in 0..SENT / ROUND {
-        for _ in 0..ROUND {
-            alone.solo.act(Action::Leave(7));
+    for round in 0..SENT / ROUND {
+        for at in 0..ROUND {
+            alone.solo.act(Action::Leave((round * ROUND + at) as u32));
         }
         // The host confirms the messages only after a few milliseconds, and
         // the client sends no more than 64 without that.
@@ -1615,10 +1615,16 @@ fn break_limits_actions() -> Result<String, String> {
         early += alone.solo.commands_for(tick, &held).actions().len();
     }
     let ended = alone.solo.commands_for(tick, &Break::default());
-    let kept = ended.actions().len();
+    let first = (0..MAX_WAITING_ACTIONS as u32).map(|at| (Seat(0), Action::Leave(at)));
+    let kept = ended.actions();
     sim::probe::check(
-        early == 0 && kept == MAX_WAITING_ACTIONS,
-        format!("{early} went during the break, {kept} of {SENT} after it"),
+        early == 0 && kept.iter().cloned().eq(first),
+        format!(
+            "{early} went during the break, {} of {SENT} after it, from {:?} to {:?}",
+            kept.len(),
+            kept.first(),
+            kept.last()
+        ),
     )
 }
 
