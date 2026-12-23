@@ -185,6 +185,9 @@ pub struct VisualSettings {
     pub bloom_strength: f32,
     pub exposure_bias: f32,
     pub dark_room_light: f32,
+    /// No short blindness after a change of light, and no glare (`game_eyes`),
+    /// for players who are sensitive to flashes.
+    pub reduce_glare: bool,
     pub pbr: bool,
     pub pbr_specular: f32,
     pub ao_quality: AmbientOcclusion,
@@ -211,6 +214,7 @@ impl VisualSettings {
             bloom_strength: BLOOM_BASE,
             exposure_bias: 0.0,
             dark_room_light: 0.0,
+            reduce_glare: false,
             pbr: true,
             pbr_specular: 1.0,
             ao_quality: AmbientOcclusion::Off,

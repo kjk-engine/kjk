@@ -20,6 +20,7 @@ use kjk_game::rolloff::LightingMode;
 use kjk_game::scene::{SceneContent, animation_seconds, game_to_bevy};
 use kjk_game::temporal::TemporalCut;
 use kjk_game::viewer::LoadedScene;
+use kjk_game::visual_settings::{self, VisualSettings};
 
 mod glare;
 mod pass;
@@ -88,6 +89,8 @@ struct EyesNow {
     settled: bool,
     /// How much of a quick turn of the head this frame is, from 0 to 1.
     turning: f32,
+    /// The player asked for no flashes and no glare.
+    calm: bool,
     /// Where the nearest people stand (Bevy's space), so that their faces and
     /// clothes keep their colours.
     people: Vec<Vec3>,
@@ -148,7 +151,7 @@ impl Plugin for EyesPlugin {
 /// `KJK_EYES_DEBUG=1` draws what the eyes measure.
 fn follow(
     scene: Option<Res<SceneContent>>,
-    lighting: Option<Res<LightingMode>>,
+    (lighting, visual): (Option<Res<LightingMode>>, Option<Res<VisualSettings>>),
     cut: Option<Res<TemporalCut>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<&GlobalTransform, SceneCamera>,
@@ -175,6 +178,7 @@ fn follow(
     if !last.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, &eyes)) {
         last.settling = FIRST_FRAMES;
     }
+    let calm = visual_settings::active(visual.as_deref()).reduce_glare;
     let camera = cameras
         .iter()
         .next()
@@ -227,11 +231,12 @@ fn follow(
     *now = EyesNow {
         eyes: Some(AreaEyes {
             adapt: eyes.adapt * more,
-            glare: eyes.glare * (1.0 + (TALK_LEAVES - 1.0) * talking),
+            glare: if calm { 0.0 } else { eyes.glare } * (1.0 + (TALK_LEAVES - 1.0) * talking),
             ..*eyes
         }),
         step,
         turning,
+        calm,
         people,
         settled,
         debug: kjk_game::live_env::var("KJK_EYES_DEBUG").is_some(),

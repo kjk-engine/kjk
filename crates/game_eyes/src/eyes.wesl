@@ -13,7 +13,8 @@ struct Eyes {
     // z the strength, w the seconds since the last frame.
     eye: vec4<f32>,
     // x 1 when the eye settles at once, y 1 for the debug view,
-    // z how much of a quick turn this frame is, from 0 to 1.
+    // z how much of a quick turn this frame is, from 0 to 1, w 1 for
+    // no blindness.
     more: vec4<f32>,
     // x the glare's strength, y the bleaching's.
     parts: vec4<f32>,
@@ -189,7 +190,8 @@ fn settle() {
     let brighter = MOST_BRIGHT * (1.0 - exp(-felt * FELT_BRIGHT / MOST_BRIGHT));
     let darker = MOST_DARK * (1.0 - exp(-felt * FELT_DARK / MOST_DARK));
     let shade = (eyes.eye.y - used.slow) / max(eyes.eye.y - eyes.eye.x, 0.01);
-    used.shown = eyes.eye.z * (select(-darker, brighter, change > 0.0) + LIFT * clamp(shade, 0.0, 1.0));
+    let blind = select(-darker, brighter, change > 0.0) * (1.0 - eyes.more.w);
+    used.shown = eyes.eye.z * (blind + LIFT * clamp(shade, 0.0, 1.0));
     used.seen = measured;
 }
 

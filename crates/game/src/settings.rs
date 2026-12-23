@@ -1392,7 +1392,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 94] = [
+const DEFAULTS: [(&str, &str); 95] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1483,6 +1483,7 @@ const DEFAULTS: [(&str, &str); 94] = [
     (DISMEMBERMENT, "full"),
     (DISMEMBER_HITSTOP, "true"),
     (CAMERA_SHAKE, "true"),
+    (REDUCE_GLARE, "false"),
     (AIM_SIGHTS, "true"),
     (PISTOL_GRIP, "two"),
     (LOW_READY_AUTO, "4"),
@@ -1541,6 +1542,7 @@ const DUEL_SLOW_MOTION: &str = "game.duel_slow_motion";
 const DISMEMBERMENT: &str = "game.dismemberment";
 const DISMEMBER_HITSTOP: &str = "game.dismember_hitstop";
 const CAMERA_SHAKE: &str = "game.camera_shake";
+const REDUCE_GLARE: &str = "game.reduce_glare";
 
 /// How often slashing killing blows dismember enemies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1846,6 +1848,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DISMEMBERMENT,
             DISMEMBER_HITSTOP,
             CAMERA_SHAKE,
+            REDUCE_GLARE,
             HILT_SINGLE,
             HILT_DOUBLE,
             STANCE_SETS,
@@ -2950,6 +2953,7 @@ impl Settings {
                 EXPOSURE_RANGE.1,
             ),
             dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
+            reduce_glare: bool_or(REDUCE_GLARE, false),
             pbr: bool_or("display.pbr", true),
             pbr_specular: f32_or(
                 "display.pbr_specular",

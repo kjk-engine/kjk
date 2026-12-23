@@ -105,7 +105,7 @@ pub(crate) struct EyesParams {
     /// seconds since the last frame.
     eye: Vec4,
     /// x 1 when the eye settles at once, y 1 for the debug view,
-    /// z how much of a quick turn this frame is, from 0 to 1.
+    /// z how much of a quick turn this frame is, from 0 to 1, w 1 for no blindness.
     more: Vec4,
     /// x the glare's strength, y the bleaching's.
     parts: Vec4,
@@ -250,7 +250,7 @@ fn upload(
             f32::from(u8::from(settled)),
             f32::from(u8::from(now.debug)),
             now.turning,
-            0.0,
+            f32::from(u8::from(now.calm)),
         ),
         parts: Vec4::new(eyes.glare, eyes.bleach, 0.0, 0.0),
     };

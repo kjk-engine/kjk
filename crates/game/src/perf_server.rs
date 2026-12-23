@@ -800,6 +800,7 @@ fn merge(base: VisualSettings, before: VisualSettings, after: VisualSettings) ->
         bloom_strength,
         exposure_bias,
         dark_room_light,
+        reduce_glare,
         pbr,
         pbr_specular,
         ao_quality,
