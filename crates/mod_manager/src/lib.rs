@@ -97,6 +97,8 @@ pub enum ErrorCode {
     LibraryMissing,
     /// The files of the mod have a mistake, which `kjk mod check` names.
     ModInvalid,
+    /// The game or a script failed in a trial of the mod.
+    TrialFailed,
     /// Reading or writing a file failed.
     Io,
 }
@@ -121,6 +123,7 @@ impl ErrorCode {
             ErrorCode::GameNotFound => "GAME_NOT_FOUND",
             ErrorCode::LibraryMissing => "LIBRARY_MISSING",
             ErrorCode::ModInvalid => "MOD_INVALID",
+            ErrorCode::TrialFailed => "TRIAL_FAILED",
             ErrorCode::Io => "IO",
         }
     }

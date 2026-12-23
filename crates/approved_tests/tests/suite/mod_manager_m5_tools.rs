@@ -408,6 +408,12 @@ fn answers_mark_what_the_mod_says() {
         ..Default::default()
     };
     let (launcher, ai) = (json!(tried), tried.for_ai());
+    assert_eq!(launcher["ok"], false);
+    assert_eq!(launcher["error_code"], "TRIAL_FAILED");
+    assert_eq!(launcher["message"], launcher["failure"]);
+    let fine = json!(kjk::mod_try::TryAnswer::default());
+    assert_eq!(fine["ok"], true);
+    assert!(fine["failure"].is_null() && fine.get("error_code").is_none());
     assert_eq!(launcher["tried"], "The player talks to obey me.");
     assert_eq!(launcher["notes"], json!(["--talk obey"]));
     for (tried, moved) in [(&launcher, &[][..]), (&ai, &["tried", "notes"])] {

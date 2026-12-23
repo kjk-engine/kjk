@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use mod_manager::fsio::WriteFolder;
-use mod_manager::{Error, Result, Service, trials, untrusted};
+use mod_manager::{Error, ErrorCode, Result, Service, trials, untrusted};
 use record::RecordId;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
@@ -60,7 +60,8 @@ pub struct TryWish {
 }
 
 /// The answer of `kjk mod try`. In JSON, the parts that quote the mod go in
-/// `untrusted_metadata`.
+/// `untrusted_metadata`. After a failure `ok` is false, and `error_code`,
+/// `message` and `hint` are there as in every refusal.
 #[derive(Debug, Default)]
 pub struct TryAnswer {
     pub id: String,
@@ -82,8 +83,10 @@ pub struct TryAnswer {
     /// The whole log of each run.
     pub log_files: Vec<String>,
     pub notes: Vec<String>,
-    /// Why the game did not end as it should.
+    /// Why the trial failed, in a sentence for the player.
     pub failure: Option<String>,
+    /// Whether kjk did not start the game, because the mod has errors.
+    pub not_started: bool,
     /// The last thing that the game printed before it failed.
     pub last_message: Option<String>,
 }
@@ -93,7 +96,8 @@ const ANSWER_TEXT: [&str; 5] = ["shown", "said", "issues", "log", "last_message"
 
 impl Serialize for TryAnswer {
     fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
-        let answer = json!({
+        let mut answer = json!({
+            "ok": self.failure.is_none(),
             "mod": self.id,
             "game": self.game,
             "tried": self.tried,
@@ -108,6 +112,21 @@ impl Serialize for TryAnswer {
             "failure": self.failure,
             "last_message": self.last_message,
         });
+        if self.failure.is_some() {
+            let (code, hint) = match self.not_started {
+                true => (
+                    ErrorCode::ModInvalid,
+                    "correct the files that issues names, and try the mod again",
+                ),
+                false => (
+                    ErrorCode::TrialFailed,
+                    "read last_message, log and the files of log_files, correct the mod, and try it again",
+                ),
+            };
+            answer["error_code"] = json!(code);
+            answer["message"] = json!(self.failure);
+            answer["hint"] = json!(hint);
+        }
         untrusted::clean_value(untrusted::moved(answer, &ANSWER_TEXT)).serialize(out)
     }
 }
@@ -199,7 +218,8 @@ pub fn try_mod(
     answer.issues = issues.unwrap_or_else(|errors| errors);
     if !checked {
         answer.tried = "kjk did not start the game, because the mod has errors.".into();
-        answer.failure = Some("Correct what kjk mod check found, and try again.".into());
+        answer.failure = Some("Correct the mistakes in the mod's files, and try it again.".into());
+        answer.not_started = true;
         return Ok(answer);
     }
     let folder = trials::new_folder(&service.paths, &found.manifest.id)?;
@@ -446,6 +466,7 @@ fn issues_of(found: &Found, service: &Service) -> std::result::Result<Vec<String
     let texts = warnings.filter_map(|text| text.as_str().map(str::to_string));
     match report["status"].as_str() {
         Some("ok") => Ok(texts.collect()),
+        // The report has one line for each mistake.
         _ => Err((report["error"].as_str().unwrap_or("").lines())
             .map(str::to_string)
             .collect()),

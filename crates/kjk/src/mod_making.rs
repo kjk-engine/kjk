@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use mod_manager::access::{self, Access, Mode, PERSON};
-use mod_manager::bus::{At, DEFAULT_ACTOR, bare_name};
+use mod_manager::bus::{At, DEFAULT_ACTOR, UNNAMED_AI, bare_name};
 use mod_manager::fsio::WriteFolder;
 use mod_manager::pending::FOLDER_STAYS;
 use mod_manager::projects::{Project, read_manifest};
@@ -31,10 +31,10 @@ pub struct Who {
 }
 
 impl Who {
-    /// The name for `authors` in the `mod.toml` of a new mod.
+    /// The name for `authors` in the `mod.toml` of a new mod. The history of
+    /// the mods has the same name.
     fn author(&self) -> &str {
         match self.actor.as_str() {
-            DEFAULT_ACTOR if self.caller == Caller::Ai => "An AI",
             "" => PERSON,
             actor => actor,
         }
@@ -46,7 +46,12 @@ impl Who {
     /// `managed` whether the mod is in a folder of the mod manager. An AI
     /// coding tool that names nobody can work on any other folder.
     pub fn is_ai(&self, in_ai_tool: bool, managed: bool) -> bool {
-        self.caller == Caller::Ai && (self.actor != DEFAULT_ACTOR || (in_ai_tool && managed))
+        let works = match self.actor.as_str() {
+            DEFAULT_ACTOR | UNNAMED_AI if in_ai_tool => managed,
+            DEFAULT_ACTOR => false,
+            _ => true,
+        };
+        self.caller == Caller::Ai && works
     }
 
     /// Whether `kjk mod check` may build the Rust code of a mod whose module is
@@ -379,9 +384,11 @@ pub fn trial_profile(
             .extend((alone.layers.into_iter()).filter(|layer| layer.kind == LayerKind::ModFolder));
         profile
     } else if !manifest.requires_mods.is_empty() {
-        return Err(Error::bad(
-            "The mod needs other mods. Add them and the mod to your profile, and use --in-profile.",
-        ));
+        return Err(
+            Error::bad("The mod needs other mods, and this trial has only the mod itself.").hint(
+                "add the other mods and this mod to the profile, and use --in-profile, which is in_profile in MCP",
+            ),
+        );
     } else {
         alone
     };
@@ -410,7 +417,7 @@ fn add(
             game: profile.is_none().then(|| made.game.to_string()),
             profile,
         },
-        actor: Some(who.actor.clone()),
+        actor: Some(who.author().to_string()),
         expect_rev: wish.expect_rev,
         dry_run: wish.dry_run,
         caller: who.caller,

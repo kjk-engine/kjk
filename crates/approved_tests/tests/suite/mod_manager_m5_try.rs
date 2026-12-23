@@ -487,12 +487,18 @@ fn a_mod_with_an_error_does_not_start_the_game() {
     let person = who("You", Caller::Person);
     let answer = try_mod(&kjk.service, &wish(None), &person, &mut || {}).expect("an answer");
     assert!(answer.pictures.is_empty() && answer.log_files.is_empty());
-    assert!(
-        answer.issues.join(" ").contains("a.rec.toml"),
-        "{:?}",
-        answer.issues
-    );
-    assert!(answer.failure.is_some() && answer.said().contains("did not start the game"));
+    // One mistake is one entry, with the file and the line.
+    let [issue] = &answer.issues[..] else {
+        panic!("{:?}", answer.issues);
+    };
+    assert!(issue.contains("a.rec.toml: line 3: "), "{issue}");
+    // The sentence for the player names no command.
+    let failure = answer.failure.as_deref().expect("a failure");
+    assert!(!failure.contains("kjk mod") && !failure.contains("--"));
+    assert!(answer.said().contains("did not start the game"));
+    let report = serde_json::json!(answer);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error_code"], "MOD_INVALID");
     assert_eq!(answer.code(), std::process::ExitCode::from(2));
 
     let ai = who("Claude", Caller::Ai);

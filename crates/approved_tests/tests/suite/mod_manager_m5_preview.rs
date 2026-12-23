@@ -784,11 +784,8 @@ fn a_test_game_has_the_right_mods() {
     assert_eq!(mods("ours", false).expect("runs alone"), ["ours"]);
     assert_eq!(mods("ours", true).expect("runs"), ["alpha", "ours"]);
     let refused = mods("needy", false).expect_err("needs another mod");
-    assert!(
-        refused.message.contains("--in-profile"),
-        "{}",
-        refused.message
-    );
+    let hint = refused.hint.expect("a hint");
+    assert!(hint.contains("--in-profile"), "{hint}");
     assert_eq!(
         mods("needy", true).expect("runs"),
         ["alpha", "ours", "needy"]

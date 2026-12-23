@@ -30,6 +30,39 @@ pub const WORK_TEXT: [&str; 5] = ["version", "converted", "modules", "left_out",
 /// What a report for an AI says instead of the text of an error.
 const WRONG: &str = "kjk found a mistake in the files of the mod.";
 
+/// The text `error` with one line for each mistake. The parser of TOML writes a
+/// mistake in five lines, which have the place, a picture of the line and the
+/// reason. Here it becomes one line with the file, the line and the reason.
+pub fn one_line_each(error: &str) -> String {
+    const PLACE: &str = "TOML parse error at line ";
+    if !error.contains(PLACE) {
+        return error.to_string();
+    }
+    let mut lines = error.lines().filter(|line| !line.trim().is_empty());
+    let mut said = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some((before, place)) = line.split_once(PLACE) else {
+            said.push(line.to_string());
+            continue;
+        };
+        let number: String = place.chars().take_while(char::is_ascii_digit).collect();
+        // Before the place stand the file and words such as "invalid TOML".
+        let file = match before.split_once(".toml: ") {
+            Some((file, _)) => format!("{file}.toml: "),
+            None => before.to_string(),
+        };
+        let of_picture = |line: &&str| {
+            let rest = line
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_ascii_digit());
+            rest.trim_start().starts_with('|')
+        };
+        let reason = lines.find(|line| !of_picture(line)).unwrap_or("not TOML");
+        said.push(format!("{file}line {number}: {reason}"));
+    }
+    said.join("\n")
+}
+
 /// The report `report` of a check, with `ok` and the fields of an error.
 /// `report` has `status`, and `error` when something is wrong with the mod.
 pub fn checked(mut report: Value) -> Value {
@@ -46,7 +79,7 @@ pub fn checked(mut report: Value) -> Value {
         ),
         _ => (
             ErrorCode::ModInvalid,
-            "correct the files that the message names, and check again",
+            "correct the files that the error names, and check again",
         ),
     };
     let strict = "The check found warnings, and --strict counts them as errors.";

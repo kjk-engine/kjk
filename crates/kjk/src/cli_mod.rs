@@ -73,7 +73,7 @@ pub enum ModCommand {
         #[arg(long)]
         json: bool,
         /// Who asks. The default is the KJK_ACTOR variable, or "Command
-        /// line".
+        /// line". In an AI coding tool it is "An AI".
         #[arg(long)]
         actor: Option<String>,
     },
@@ -114,8 +114,9 @@ pub enum ModCommand {
         #[arg(long)]
         json: bool,
         /// Who makes the mod. The default is the KJK_ACTOR variable, or
-        /// "Command line". Unless it is "You", the folder must be in the
-        /// Downloads folder, in kjk's mods folder or in My mods.
+        /// "Command line". In an AI coding tool it is "An AI". Unless it is
+        /// "You", the folder must be in the Downloads folder, in kjk's mods
+        /// folder or in My mods.
         #[arg(long)]
         actor: Option<String>,
     },
@@ -164,7 +165,7 @@ pub enum ModCommand {
         #[arg(long)]
         json: bool,
         /// Who asks. The default is the KJK_ACTOR variable, or "Command
-        /// line".
+        /// line". In an AI coding tool it is "An AI".
         #[arg(long)]
         actor: Option<String>,
     },
@@ -229,7 +230,7 @@ pub enum ModCommand {
         #[arg(long)]
         json: bool,
         /// Who asks. The default is the KJK_ACTOR variable, or "Command
-        /// line".
+        /// line". In an AI coding tool it is "An AI".
         #[arg(long)]
         actor: Option<String>,
     },
@@ -248,8 +249,8 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
         /// Who asks. The default is the KJK_ACTOR variable, or "Command
-        /// line". An AI that names itself here may use only a mod in My
-        /// mods.
+        /// line". In an AI coding tool it is "An AI".
+        /// An AI that names itself here may use only a mod in My mods.
         #[arg(long)]
         actor: Option<String>,
     },
@@ -345,8 +346,9 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
         /// Who asks. The default is the KJK_ACTOR variable, or "Command
-        /// line". An AI that names itself here may use only My mods, the
-        /// library and the Downloads folder.
+        /// line". In an AI coding tool it is "An AI".
+        /// An AI that names itself here may use only My mods, the library and
+        /// the Downloads folder.
         #[arg(long)]
         actor: Option<String>,
     },
@@ -1075,7 +1077,7 @@ fn spells_label(record: &RecordId) -> Option<String> {
 
 /// The errors `errors` of a check that went on to its end, as one text.
 fn error_of(errors: &[String]) -> Option<String> {
-    (!errors.is_empty()).then(|| errors.join("\n"))
+    (!errors.is_empty()).then(|| mod_reports::one_line_each(&errors.join("\n")))
 }
 
 /// One line for each warning, for the text output.
@@ -2525,6 +2527,7 @@ pub fn exec_legacy_parity(
 }
 
 fn check_error(path: &Path, kind: &str, format: OutputFormat, err: &str) -> (ExitCode, String) {
+    let err = mod_reports::one_line_each(err);
     let out = match format {
         OutputFormat::Json => mod_reports::checked(json!({
             "status": "error",
@@ -2533,7 +2536,7 @@ fn check_error(path: &Path, kind: &str, format: OutputFormat, err: &str) -> (Exi
             "error": err,
         }))
         .to_string(),
-        OutputFormat::Text => err.to_string(),
+        OutputFormat::Text => err,
     };
     (ExitCode::from(2), out)
 }

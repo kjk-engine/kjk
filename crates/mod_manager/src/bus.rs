@@ -350,6 +350,9 @@ pub struct KeptDownloads {
 /// The default actor of a request without one.
 pub const DEFAULT_ACTOR: &str = "Command line";
 
+/// The actor of a command that an AI coding tool runs without a name.
+pub const UNNAMED_AI: &str = "An AI";
+
 /// The mod service on the kjk folder `paths`.
 #[derive(Clone, Debug)]
 pub struct Service {

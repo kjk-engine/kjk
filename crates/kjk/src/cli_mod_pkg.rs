@@ -20,7 +20,7 @@ use record::trust::{
 use serde_json::{Value, json};
 use vfs::Discovery;
 
-use crate::cli_mod::OutputFormat;
+use crate::cli_mod::{Among, OutputFormat, exec_check_among};
 
 /// Compression CLI selector for `kjk mod pack`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -40,6 +40,10 @@ impl From<PackCompression> for Compression {
     }
 }
 
+/// The hint for a mod with a mistake in its files.
+const CORRECT: &str =
+    "Correct the files that the error names. `kjk mod check <dir>` finds the same mistakes.";
+
 /// The error of a command, with the code `code` in `diagnostics`. The fields
 /// `error_code`, `message` and `hint` are those of every other `kjk mod`
 /// command.
@@ -49,7 +53,7 @@ fn diag_error(
     message: impl AsRef<str>,
     hint: &str,
 ) -> (ExitCode, String) {
-    let message = message.as_ref();
+    let message = crate::mod_reports::one_line_each(message.as_ref());
     let general = match code {
         "KJK-P001" => ErrorCode::Io,
         "KJK-P002" => ErrorCode::BadRequest,
@@ -237,6 +241,9 @@ pub fn exec_pack_with_discovery(
         Ok(converted) => converted,
         Err((code, err, hint)) => return diag_error(format, code, err, hint),
     };
+    if let Some(err) = mistake_in(dir, discovery) {
+        return diag_error(format, "KJK-M001", err, CORRECT);
+    }
     let packed = package_files(dir, &converted)
         .and_then(|files| KjkmArchive::pack_entries(&files, compression.into()));
     let mut bytes = match packed {
@@ -352,6 +359,23 @@ pub fn exec_pack_with_discovery(
     (ExitCode::SUCCESS, out)
 }
 
+/// The errors that `kjk mod check` finds in the mod folder `dir`, or `None`
+/// when a game loads the mod. The check runs no code of the mod.
+fn mistake_in(dir: &Path, discovery: &Discovery) -> Option<String> {
+    let among = Among {
+        paths: None,
+        may_build: &crate::cli_mod_wasm::never,
+    };
+    let (code, report) = exec_check_among(dir, OutputFormat::Json, false, discovery, &among);
+    let report: Value = serde_json::from_str(&report).unwrap_or(Value::Null);
+    let wrong = || {
+        report["message"]
+            .as_str()
+            .unwrap_or("The check of the mod failed.")
+    };
+    (code != ExitCode::SUCCESS).then(|| wrong().to_string())
+}
+
 /// The game files that kjk makes from the models and pictures of the mod
 /// folder `dir`, or the error code, the message and the hint for the first
 /// step that failed.
@@ -372,11 +396,7 @@ fn convert_all(
         return Ok(converted);
     }
     let failures: Vec<String> = converted.failures.iter().map(ToString::to_string).collect();
-    Err((
-        "KJK-M004",
-        failures.join("\n"),
-        "Correct the files that the message names. `kjk mod check <dir>` finds the same mistakes.",
-    ))
+    Err(("KJK-M004", failures.join("\n"), CORRECT))
 }
 
 /// The files for the package of the mod folder `dir`. The files that kjk

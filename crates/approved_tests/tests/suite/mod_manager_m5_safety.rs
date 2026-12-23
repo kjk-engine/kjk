@@ -108,6 +108,8 @@ fn a_check_builds_code_only_for_its_maker() {
         ("You", Caller::PersonInAiTool, true, false, false, false),
         ("Command line", Caller::Ai, false, true, false, false),
         ("Command line", Caller::Ai, true, false, true, false),
+        ("An AI", Caller::Ai, true, false, true, false),
+        ("An AI", Caller::Ai, false, false, true, true),
         ("Claude", Caller::Ai, false, false, true, true),
         ("Claude", Caller::Ai, true, false, true, true),
         ("kjk Studio", Caller::Program, false, false, false, false),
@@ -497,6 +499,119 @@ fn every_report_says_ok_or_why_not() {
         let known: Result<ErrorCode, _> = serde_json::from_value(report["error_code"].clone());
         assert_eq!(known.expect("a known code").as_str(), code);
     }
+}
+
+/// The parser of TOML writes a mistake in five lines. The tools say each
+/// mistake in one line, with the file and the line, and they leave every other
+/// text as it is.
+#[test]
+fn one_mistake_is_one_line() {
+    let broken = |text: &str| {
+        let wrong = ModManifest::from_toml(text).expect_err("a mistake");
+        let wrong = wrong.to_string();
+        wrong[wrong.find("TOML parse error").expect("a place")..].to_string()
+    };
+    let quote = broken("a = 1\nb = \"x\n");
+    let twice = broken("a = 1\na = 2\n");
+    assert!(quote.lines().count() > 3, "{quote}");
+    for (error, starts) in [
+        (
+            format!("/m/rules/a.toml: {quote}"),
+            &["/m/rules/a.toml: line 2: "][..],
+        ),
+        (
+            format!("/m/records/a.rec.toml: invalid TOML: {twice}"),
+            &["/m/records/a.rec.toml: line 2: "],
+        ),
+        (quote.clone(), &["line 2: "]),
+        (
+            format!("/m/a.toml: {quote}\n/m/b.toml: {twice}\nThe picture c.png is no picture."),
+            &[
+                "/m/a.toml: line 2: ",
+                "/m/b.toml: line 2: ",
+                "The picture c.png is no picture.",
+            ],
+        ),
+        ("two\nlines".into(), &["two", "lines"]),
+    ] {
+        let said = mod_reports::one_line_each(&error);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), starts.len(), "{said}");
+        for (line, start) in lines.iter().zip(starts) {
+            assert!(line.starts_with(start), "{said}");
+            // The reason is there, and the picture of the line is not.
+            let reason = line.strip_prefix(start).expect("the start");
+            assert_eq!(reason.is_empty(), !start.ends_with(": "), "{said}");
+            assert!(!reason.contains('|') && !reason.contains('^'), "{said}");
+        }
+    }
+}
+
+/// `pack` refuses a mod that has an error in `check`, with the same words, and
+/// an older package stays. A new package replaces the older one in one step, so
+/// a stopped `pack` leaves no half of a package.
+#[test]
+fn a_package_has_no_mistake_of_check() {
+    let temp = Temp::new("safety-pack");
+    let dir = temp.0.join("ours");
+    let out = temp.0.join("out/ours.kjkmod");
+    write(&temp.0, "out/ours.kjkmod", "an older package");
+    let format = OutputFormat::Json;
+    let read = |text: String| -> Value { serde_json::from_str(&text).expect("JSON") };
+    let pack = || {
+        let (code, text) = exec_pack(&dir, Some(&out), PackCompression::Store, None, format);
+        (code, read(text))
+    };
+    let older = || fs::read(&out).expect("the package") == b"an older package";
+
+    let manifest = mod_toml("ours", Game::Kotor2);
+    let rules = manifest.clone() + "rules = true\n";
+    write(&dir, "mod.toml", &rules);
+    for (file, wrong, right, names) in [
+        (
+            "rules/a.toml",
+            "[combat]\nno_such_rule = 1\n",
+            "[movement.ground]\nbase_speed = 300.0\n",
+            "no_such_rule",
+        ),
+        (
+            "records/a.rec.toml",
+            "[[records]]\nrecord = \"tsl:override/uti/ours\"\n[records.fields\n",
+            "",
+            "a.rec.toml: line 3: ",
+        ),
+    ] {
+        write(&dir, file, wrong);
+        let (code, packed) = pack();
+        assert_eq!(code, ExitCode::from(2), "{packed}");
+        assert_eq!(packed["ok"], false, "{packed}");
+        assert_eq!(packed["error_code"], "MOD_INVALID", "{packed}");
+        let said = packed["message"].as_str().expect("a message");
+        assert!(said.contains(names), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert_eq!(read(exec_check(&dir, format, false).1)["message"], said);
+        assert!(older());
+        match right {
+            "" => fs::remove_file(dir.join(file)).expect("removes the file"),
+            right => write(&dir, file, right),
+        }
+    }
+
+    // Another name of the older file keeps its content, because `pack` does
+    // not write into the file.
+    let other = temp.0.join("other.kjkmod");
+    fs::hard_link(&out, &other).expect("makes another name");
+    let (code, packed) = pack();
+    assert_eq!(code, ExitCode::SUCCESS, "{packed}");
+    assert!(!older());
+    assert_eq!(
+        fs::read(other).expect("the older file"),
+        b"an older package"
+    );
+    let left = fs::read_dir(temp.0.join("out"))
+        .expect("the folder")
+        .count();
+    assert_eq!(left, 1);
 }
 
 /// Somebody can put a link into a folder between the check of the path and the

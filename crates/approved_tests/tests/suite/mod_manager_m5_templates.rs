@@ -421,8 +421,8 @@ fn a_new_mod_replaces_no_file() {
     assert_eq!(left, 0);
 }
 
-/// `mod.toml` names who made the mod, and it says that the mod may not be
-/// passed on until its maker allows it.
+/// `mod.toml` names who made the mod, and the history has the same name for the
+/// change. The mod may not be passed on until its maker allows it.
 #[test]
 fn a_new_mod_names_its_maker() {
     let kjk = kjk("new-mod-maker");
@@ -435,7 +435,8 @@ fn a_new_mod_names_its_maker() {
     for (n, (who, author)) in [
         (person(), "You"),
         (who("Claude", Caller::Ai), "Claude"),
-        (who("Command line", Caller::Ai), "An AI"),
+        (who("An AI", Caller::Ai), "An AI"),
+        (who("Command line", Caller::Ai), "Command line"),
         (who("Command line", Caller::Person), "Command line"),
     ]
     .into_iter()
@@ -445,6 +446,8 @@ fn a_new_mod_names_its_maker() {
         let text = fs::read_to_string(answer.made.path.join("mod.toml")).expect("a manifest");
         let manifest = ModManifest::from_toml(&text).expect("reads the manifest");
         assert_eq!(manifest.authors, [author]);
+        let history = query::history(kjk.paths(), 1).expect("reads the history");
+        assert_eq!(history[0].actor, author);
         assert!(!manifest.redistributable, "{text}");
     }
 }
