@@ -90,7 +90,7 @@ fn the_game_finds_every_blade_of_a_hilt() {
                 blade(&format!("blade_{n}"), *start, *dir, *length)
             });
             let grip = HILT.split_once("[[blades]]").expect("a blade").0;
-            let sidecar = grip.to_string() + &blades.collect::<String>();
+            let sidecar = [grip, &blades.collect::<String>()].concat();
             let packed = model_of("w_lghtsbr_143", ModelFiles::Shapes(&sidecar), game)
                 .expect("converts the hilt")
                 .expect("a whole model");

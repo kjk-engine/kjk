@@ -344,7 +344,7 @@ fn an_import_refuses_a_file_that_kjk_never_writes() {
         (
             "two entries",
             shared(&["alpha"]),
-            entry("alpha", "") + &entry("alpha", ""),
+            entry("alpha", "").repeat(2),
         ),
         ("entry name", shared(&["alpha"]), entry("Evil Marker", "")),
         (
