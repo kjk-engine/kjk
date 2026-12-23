@@ -72,6 +72,38 @@ impl Worst {
             metres: self.metres.max(other.metres),
         }
     }
+
+    /// Which part of them was over `ALLOWED_M`.
+    fn large_part(self) -> f64 {
+        f64::from(self.large) / f64::from(self.times.max(1))
+    }
+
+    /// Whether these are as good as those of a session that shows what cannot be
+    /// better: at most a quarter more of them are over `ALLOWED_M`, and the
+    /// largest is at most half as large again. A part of a few corrections is
+    /// uncertain, so it may be three standard errors higher.
+    pub fn is_like(self, best: Worst) -> bool {
+        let [mine, theirs] = [self, best].map(Worst::large_part);
+        let both = self.with(best).large_part();
+        let ways = 1.0 / f64::from(self.times.max(1)) + 1.0 / f64::from(best.times.max(1));
+        let error = (both * (1.0 - both) * ways).sqrt();
+        self.times > 0
+            && best.times > 0
+            && mine <= 1.25 * theirs + 3.0 * error
+            && self.metres <= 1.5 * best.metres
+    }
+}
+
+impl fmt::Display for Worst {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:.1}% of {} corrections over 25 cm, {:.2} m at most",
+            100.0 * self.large_part(),
+            self.times,
+            self.metres
+        )
+    }
 }
 
 /// The corrections by what explains them. Each is in the first list that fits.
@@ -107,6 +139,12 @@ impl Sorted {
             close: self.close.with(other.close),
             others: self.others.with(other.others),
         }
+    }
+
+    /// All of them besides those after a player stopped the game.
+    pub fn while_running(self) -> Worst {
+        let lists = [self.missed, self.close, self.others];
+        lists.into_iter().fold(self.struck, Worst::with)
     }
 }
 

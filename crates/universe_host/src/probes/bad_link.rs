@@ -26,7 +26,7 @@ use net::probes::Probes;
 use net::session::probes::conditions;
 use sim::{CellId, Command, Seat, Snapshot, buttons};
 
-use super::corrections::{ALLOWED_M, Corrections, Sorted};
+use super::corrections::{ALLOWED_M, Corrections, Sorted, Worst};
 use super::craft;
 use super::modules::FOES;
 use super::player::Player;
@@ -135,9 +135,17 @@ fn compared(rig: &Rig) -> [u64; 2] {
     })
 }
 
-/// The same fights in a session that has only the module. Returns the share of
-/// the predictions that were wrong, in percent.
-fn classic(probes: &mut Probes, fights: usize) -> f64 {
+/// The corrections of the players who fight.
+fn corrections(rig: &Rig) -> Worst {
+    let players = (0..usize::from(PILOT)).map(|at| Sorted::of(rig, at));
+    players
+        .fold(Sorted::default(), Sorted::with)
+        .while_running()
+}
+
+/// The same fights in a session that has only the module. Returns which part of
+/// the predictions was wrong, in percent, and the corrections.
+fn classic(probes: &mut Probes, fights: usize) -> (f64, Worst) {
     let mut setup = setup();
     setup.cells.truncate(1);
     setup.portals.clear();
@@ -151,6 +159,7 @@ fn classic(probes: &mut Probes, fights: usize) -> f64 {
     let is_classic = rig.players.iter().all(|one| one.client.cells().is_empty());
     let seen = (0..rig.players.len()).map(|at| format!("player {at}: {}", Sorted::of(&rig, at)));
     let seen: Vec<String> = seen.collect();
+    let corrected = corrections(&rig);
     rig.end(
         probes,
         "a bad link in the classic form",
@@ -158,7 +167,7 @@ fn classic(probes: &mut Probes, fights: usize) -> f64 {
         is_classic,
         &seen.join("; "),
     );
-    100.0 * wrong as f64 / all.max(1) as f64
+    (100.0 * wrong as f64 / all.max(1) as f64, corrected)
 }
 
 /// Plays so many rounds of the experiment, and at least two. Each of them is a
@@ -195,6 +204,7 @@ pub fn bad_link(rounds: usize) -> Probes {
         }
     }
     report(&mut probes, &rig);
+    let corrected = corrections(&rig);
     let detail = format!(
         "{rounds} rounds in {:.1} minutes; at the end of the fights {fought:?} creatures fought; everybody was through the doorway after {waited:.1} s at most",
         rig.now.since(begun) as f64 / 60e6
@@ -208,12 +218,18 @@ pub fn bad_link(rounds: usize) -> Probes {
     );
 
     let wrong = 100.0 * in_module[1] as f64 / in_module[0].max(1) as f64;
-    let classic = classic(&mut probes, rounds);
+    let (classic, best) = classic(&mut probes, rounds);
     probes.check(
         "a bad link: wrong predictions in the fights in the module",
         "at most a quarter more than in the classic form",
         wrong <= 1.25 * classic,
         format!("{wrong:.1}% of the predictions, and {classic:.1}% in the classic form"),
+    );
+    probes.check(
+        "a bad link: corrections in the fights",
+        "at most a quarter more of them are over 25 cm than in the classic form, and the largest is at most half as large again",
+        corrected.is_like(best),
+        format!("{corrected}; in the classic form {best}"),
     );
     probes
 }

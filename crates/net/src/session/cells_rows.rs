@@ -85,8 +85,9 @@ const PAUSES_US: [u64; 2] = [15_000_000, 240_000_000];
 /// single packets that take 20 ms.
 const WAITS_US: u64 = 60_000;
 /// Losses are judged so often. A bad radio link loses 8% of the packets in
-/// groups, whatever is sent, and almost never this many in such a time.
-const JUDGED_US: u64 = 2_000_000;
+/// groups, whatever is sent. In 2 seconds it can lose a quarter of them, and in
+/// this time it does not.
+const JUDGED_US: u64 = 8_000_000;
 const MOST_LOST_PERCENT: u64 = 20;
 
 impl Default for OwnLimit {
