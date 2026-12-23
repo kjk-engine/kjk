@@ -3195,10 +3195,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Broad reflection from the unresolved distribution of facets.
             let lobe1 = pow(max(0.0,dot(n,h1)),15.0);
             let lobe2 = pow(max(0.0,dot(n,h2)),15.0);
-            let beam = beam1*lobe1*rt_sun1_vis + 0.76*beam2*lobe2*rt_sun2_vis;
+            // The colours below were chosen under the midday suns, so each
+            // follows its light as a share of what those suns gave.
+            let day1 = probe_list.sun_colour.rgb * probe_list.sun_way.w / vec3<f32>(0.520,0.404,0.249);
+            let day2 = probe_list.sun2_colour.rgb * probe_list.sun2_way.w / vec3<f32>(0.452,0.307,0.171);
+            let day = (probe_list.sun_colour.rgb * max(probe_list.sun_way.y * probe_list.sun_way.w,0.0)
+                + probe_list.sun2_colour.rgb * max(probe_list.sun2_way.y * probe_list.sun2_way.w,0.0)
+                + gi_lin) / vec3<f32>(0.856,0.613,0.364);
+            let beam = beam1*lobe1*rt_sun1_vis*day1 + 0.76*beam2*lobe2*rt_sun2_vis*day2;
             let skim = 1.0-smoothstep(0.16,0.74,view_dir.y);
             let haze = (1.0-exp(-0.0011*max(distance_m-50.0,0.0))) * 0.16;
-            colour = mix(colour,vec3<f32>(0.94,0.65,0.38),haze);
+            colour = mix(colour,vec3<f32>(0.94,0.65,0.38)*min(day,vec3<f32>(1.0)),haze);
             // The broad face follows the actual terrain. Wind-sheltered
             // slip faces hold a warmer, darker lag than the exposed backs.
             let flip_z = vec2<f32>(1.0,-1.0);
@@ -3229,7 +3236,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 * (1.0-smoothstep(42.0,85.0,distance_m));
 }
             if sand_air > 0.0 {
-                let scatter = vec3<f32>(1.03, 0.56, 0.19) * (0.15 + 0.85 * rt_sun1_vis);
+                // The grains' own colour in the light that reaches them.
+                let scatter = vec3<f32>(1.684, 1.179, 0.648)
+                    * (probe_list.sun_colour.rgb * rt_sun1_vis + gi_lin);
                 colour = mix(colour, scatter, sand_air);
             }
 }
