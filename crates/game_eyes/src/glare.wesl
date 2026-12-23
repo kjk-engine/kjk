@@ -41,7 +41,7 @@ const MOST: f32 = 60.0;
 const FOLLOWS: f32 = 0.33;
 // How much of each larger, softer picture is kept. Below 1 the glare stays
 // closer to what causes it.
-const WIDE: f32 = 1.0;
+const WIDE: f32 = 0.85;
 
 fn clean(c: vec3<f32>) -> vec3<f32> {
     let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
@@ -75,13 +75,19 @@ fn at(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(picture, smooth_sampler, uv, 0.0).rgb;
 }
 
+// Thirteen places, weighted so that a small sun stays round.
 @fragment
 fn shrink(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(picture));
-    var c = at(in.uv) * 4.0;
-    c += at(in.uv + vec2(-t.x, -t.y)) + at(in.uv + vec2(t.x, -t.y));
-    c += at(in.uv + vec2(-t.x, t.y)) + at(in.uv + vec2(t.x, t.y));
-    return vec4<f32>(c / 8.0, 1.0);
+    var near = at(in.uv + vec2(-t.x, -t.y)) + at(in.uv + vec2(t.x, -t.y));
+    near += at(in.uv + vec2(-t.x, t.y)) + at(in.uv + vec2(t.x, t.y));
+    let f = 2.0 * t;
+    var sides = at(in.uv + vec2(-f.x, 0.0)) + at(in.uv + vec2(f.x, 0.0));
+    sides += at(in.uv + vec2(0.0, -f.y)) + at(in.uv + vec2(0.0, f.y));
+    var corners = at(in.uv + vec2(-f.x, -f.y)) + at(in.uv + vec2(f.x, -f.y));
+    corners += at(in.uv + vec2(-f.x, f.y)) + at(in.uv + vec2(f.x, f.y));
+    let c = at(in.uv) * 0.125 + near * 0.125 + sides * 0.0625 + corners * 0.03125;
+    return vec4<f32>(c, 1.0);
 }
 
 // Drawn over the next larger picture, which it is added to.

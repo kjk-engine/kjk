@@ -73,7 +73,7 @@ const LIFT: f32 = 0.45;
 
 // How much of the light that is scattered in the eye reaches the picture, and
 // the most of it, so that a fight in front of a sun stays readable.
-const SCATTERED: f32 = 0.7;
+const SCATTERED: f32 = 0.9;
 const MOST_GLARE: f32 = 0.5;
 // The bleaching follows this share of the moment's blindness, as the glare does.
 const FOLLOWS: f32 = 0.33;
