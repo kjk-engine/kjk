@@ -259,6 +259,15 @@ pub(crate) fn own_materials(
                 continue;
             };
             let mut copy = materials.get(&handle.0).cloned()?;
+            // A mesh that was spawned without its glow, since it takes the
+            // area's light instead (`sky_file::Sky::no_glow`, the bake's light
+            // of `room_flat_light`), does not get the glow back from a clip.
+            if !fades
+                && mesh.self_illum != [0.0; 3]
+                && copy.params.self_illum.truncate() == Vec3::ZERO
+            {
+                continue;
+            }
             let mut looks = None;
             if fades
                 && (glows.contains(&node) || copy.surface == kjk_game::surface::Surface::Additive)
