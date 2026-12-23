@@ -771,7 +771,7 @@ fn places() -> Result<String, String> {
             (("god", &arena()), None),
             (
                 ("clearfoes", &all),
-                Some("Only available in Sandbox and on combat test maps.".into()),
+                Some("This command is available only in Sandbox and combat test areas.".into()),
             ),
             (("help", &off), None),
             (("whereami", &menu), Some("Load a game first.".into())),
