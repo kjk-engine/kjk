@@ -1,6 +1,6 @@
 //! A script's push in Classic combat slides its targets in every area: in one
 //! without players, in one that moves, and through a doorway into the next one
-//! (proposed 2026-12-23, awaiting approval).
+//! (proposed and approved 2026-12-23).
 
 use std::sync::Arc;
 
