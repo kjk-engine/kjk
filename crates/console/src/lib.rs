@@ -358,9 +358,8 @@ struct Active {
     making: Option<std::thread::JoinHandle<Result<bool, String>>>,
     /// For a film: its frames so far.
     recording: Option<Recording>,
-    /// For a film on its own clock: its frames so far.
-    stepped: Option<Stepped>,
-    /// For a `cut`: the roll it ends.
+    /// For a `cut`, or a film on its own clock that has all its frames:
+    /// the roll it ends.
     rolled: Option<Rolling>,
 }
 
@@ -382,14 +381,44 @@ struct Recording {
 /// never fills the memory (a 1080p frame is about 8 MB).
 const QUEUED_FRAMES: usize = 8;
 
-/// A film rolling while the script goes on (`Command::Roll`).
+/// A film on its own clock, filming every frame from the one after it
+/// started: a `roll` while the script goes on, or a `film … FPS`, which is
+/// a roll that stops at its count of frames.
 struct Rolling {
     name: String,
     fps: u32,
+    /// A film's count of frames; a roll has none and films until `cut`.
+    until: Option<u32>,
     stepped: Stepped,
 }
 
-/// A film on its own clock (`Command::FilmFrames`): its frames so far.
+impl Rolling {
+    /// Starts the game's time moving one frame's share of a second a frame
+    /// (`step`), from the next frame on.
+    fn start(
+        step: &mut bevy::time::TimeUpdateStrategy,
+        folder: &std::path::Path,
+        name: &str,
+        fps: u32,
+        until: Option<u32>,
+    ) -> Self {
+        *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / f64::from(fps),
+        ));
+        Self {
+            name: name.to_string(),
+            fps,
+            until,
+            stepped: Stepped {
+                recording: Recording::new(folder.join(format!("{name}.rgb"))),
+                shot: 0,
+                progress: (0, Instant::now()),
+            },
+        }
+    }
+}
+
+/// A rolling film's frames so far.
 struct Stepped {
     recording: Recording,
     /// Frames asked for so far.
@@ -577,9 +606,13 @@ fn run_queue(
     }
 
     // A roll records every frame from the one after it started, whatever
-    // command runs meanwhile.
+    // command runs meanwhile, and a film until it has its frames, when the
+    // game's time runs with the clock again.
     if let Some(rolling) = &mut queue.rolling
         && let Some(target) = target.as_deref()
+        && rolling
+            .until
+            .is_none_or(|until| rolling.stepped.shot < until)
     {
         let sent = rolling.stepped.recording.frames.clone();
         commands
@@ -590,6 +623,9 @@ fn run_queue(
         let ms = u128::from(rolling.stepped.shot) * 1000 / u128::from(rolling.fps);
         rolling.stepped.recording.times.push(ms);
         rolling.stepped.shot += 1;
+        if rolling.until == Some(rolling.stepped.shot) {
+            *step = bevy::time::TimeUpdateStrategy::Automatic;
+        }
     }
 
     if queue.active.is_none() {
@@ -619,7 +655,6 @@ fn run_queue(
             taken_at: None,
             making: None,
             recording: None,
-            stepped: None,
             rolled: None,
         };
         match &command {
@@ -945,58 +980,42 @@ fn run_queue(
             }
         }
         Command::FilmFrames { name, frames, fps } => {
-            let target = target.as_deref().expect("checked at start");
-            match &mut active.stepped {
-                None if settled >= SETTLED_FRAMES => {
-                    // From the next frame on, the game's time moves one
-                    // frame's share of a second a frame. The film clock
-                    // starts here, so `follow_path` puts the camera at the
-                    // path's start for the first frame filmed.
-                    *step = bevy::time::TimeUpdateStrategy::ManualDuration(
-                        Duration::from_secs_f64(1.0 / f64::from(*fps)),
-                    );
-                    timeline.0 = Some(0.0);
-                    active.stepped = Some(Stepped {
-                        recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
-                        shot: 0,
-                        progress: (0, Instant::now()),
-                    });
-                    false
-                }
-                None => {
-                    if active.since.elapsed() > PIPELINE_LIMIT {
-                        let command = active.command.clone();
-                        fail(
-                            &mut exit,
-                            &command,
-                            &format!("{waiting} render pipelines still compiling after 60 s"),
-                        );
-                    }
-                    false
-                }
-                Some(stepped) if stepped.shot < *frames => {
-                    let sent = stepped.recording.frames.clone();
-                    commands.spawn(screenshot(target)).observe(
-                        move |captured: On<ScreenshotCaptured>| {
-                            let _ = sent.send(captured.image.clone());
-                        },
-                    );
-                    let ms = u128::from(stepped.shot) * 1000 / u128::from(*fps);
-                    stepped.recording.times.push(ms);
-                    stepped.shot += 1;
-                    if stepped.shot == *frames {
-                        *step = bevy::time::TimeUpdateStrategy::Automatic;
-                    }
-                    false
-                }
-                Some(stepped) => match stepped.finished(&folder.0, name) {
+            if let Some(rolled) = active.rolled.as_mut() {
+                match rolled.stepped.finished(&folder.0, &rolled.name) {
                     Ok(done) => done,
                     Err(why) => {
                         let command = active.command.clone();
                         fail(&mut exit, &command, &why);
                         return;
                     }
-                },
+                }
+            } else if let Some(rolling) = &queue.rolling {
+                if rolling.stepped.shot >= *frames {
+                    active.rolled = queue.rolling.take();
+                }
+                false
+            } else if settled >= SETTLED_FRAMES {
+                // The film clock starts here, so `follow_path` puts the
+                // camera at the path's start for the first frame filmed.
+                timeline.0 = Some(0.0);
+                queue.rolling = Some(Rolling::start(
+                    &mut step,
+                    &folder.0,
+                    name,
+                    *fps,
+                    Some(*frames),
+                ));
+                false
+            } else {
+                if active.since.elapsed() > PIPELINE_LIMIT {
+                    let command = active.command.clone();
+                    fail(
+                        &mut exit,
+                        &command,
+                        &format!("{waiting} render pipelines still compiling after 60 s"),
+                    );
+                }
+                false
             }
         }
 
@@ -1107,21 +1126,10 @@ fn run_queue(
         // `SETTLED_FRAMES` frames, so its first frames miss nothing that
         // was still compiling.
         Command::Roll { name, fps } if settled >= SETTLED_FRAMES => {
-            *step = bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-                1.0 / f64::from(*fps),
-            ));
             // A camera path or a rain ramp already playing plays on: the
             // roll leaves their clock alone, and one started after it
             // starts its own (`Command::Path`, `Command::Rain`).
-            queue.rolling = Some(Rolling {
-                name: name.clone(),
-                fps: *fps,
-                stepped: Stepped {
-                    recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
-                    shot: 0,
-                    progress: (0, Instant::now()),
-                },
-            });
+            queue.rolling = Some(Rolling::start(&mut step, &folder.0, name, *fps, None));
             true
         }
         Command::Roll { .. } => {
