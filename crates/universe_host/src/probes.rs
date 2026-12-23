@@ -36,11 +36,12 @@ pub use times::{ClientTime, HostTime, PLAYERS, client_after, client_time, host_t
 /// One session: its name, and what plays and checks it.
 pub type Session = (&'static str, fn(&mut Probes));
 
-/// The groups of probes in this crate, for `kjk net probes`.
+/// The groups of probes in this crate, for `kjk net probes`. The one that needs
+/// the most memory goes first, so that the others use the same memory again.
 pub fn groups() -> Vec<Group> {
     vec![
-        ("sessions with cells", || play(&sessions())),
         ("a crowd with cells", || play(&[limits::CROWD])),
+        ("sessions with cells", || play(&sessions())),
     ]
 }
 
