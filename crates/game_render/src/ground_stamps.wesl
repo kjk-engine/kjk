@@ -157,16 +157,16 @@ fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool,
 
 // How much of a boot's sole lies at `local`, from 0 to 1, for loose sand. The
 // sole is read soft and without its lugs, and the gap before the heel is
-// closed, because dry sand runs into both.
+// closed, because dry sand runs into both. Its walls slump into long slopes.
 fn sole_in_sand(local: vec2<f32>, rect: vec3<f32>, slice: u32) -> f32 {
     let gap = 0.18;
     let ys = vec3<f32>(local.y, min(local.y + gap, 0.83), max(local.y - gap, -0.83));
     var read = vec3<f32>(0.0);
     for (var i = 0u; i < 3u; i++) {
         let uv = rect.xy + vec2<f32>(0.5 + 0.5 * local.x, 0.5 - 0.5 * ys[i]) * rect.z;
-        read[i] = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 2.8).a;
+        read[i] = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, 3.7).a;
     }
-    return smoothstep(0.15, 0.85, max(read.x, 0.92 * min(read.y, read.z)));
+    return smoothstep(0.06, 0.96, max(read.x, 0.92 * min(read.y, read.z)));
 }
 
 fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32, sandy: f32) -> StampsAt {
@@ -240,7 +240,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
             clod = ground_value_noise(game / 0.024);
             let at_boot = game / 0.019;
             let bent = vec2<f32>(ground_value_noise(at_boot), ground_value_noise(at_boot + vec2<f32>(4.3, 7.8))) - 0.5;
-            local += (m * bent) * 0.010;
+            // Dry sand slides into a smooth edge, so it bends the outline less.
+            local += (m * bent) * select(0.010, 0.003, in_layer);
             crumbs = ground_value_noise(game / 0.007) - 0.5;
         }
         let packed = stamps[s + 5u];
@@ -298,7 +299,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                     let to_side = select(-1.0, 1.0, stamp_hash(vec2<i32>(floor(c * 100.0)), 11u, 0u).x < 0.5);
                     let pushed = mix(0.3, 1.3, smoothstep(-0.26, 0.26, to_side * local.x));
                     lip = mix(lip, soft_lip * outside * select(1.0, pushed, in_layer), sandy);
-                    reach = margin * smoothstep(0.03, 0.2, wider);
+                    // A wide step here rounds the ridge between two prints.
+                    reach = margin * smoothstep(0.0, 0.42, wider);
                 }
                 // The two slopes of the ridge face opposite ways. Read the
                 // direction across the sole in ground coordinates. Only
@@ -325,7 +327,9 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // The print's look (`lk0`) says how much deeper than its
                 // picture it presses, its deepest and its highest rim.
                 // Dry sand has no clods of mud and no lugs, only a smooth floor.
-                let sand_deep = 0.75 * metres * (1.0 - 0.35 * extra);
+                // The heel lands with the weight, and the arch hardly presses.
+                let tread_at = mix(1.35, mix(0.78, 1.0, smoothstep(-0.22, 0.10, local.y)), smoothstep(-0.50, -0.26, local.y));
+                let sand_deep = 0.85 * metres * (1.0 - 0.35 * extra) * tread_at;
                 dz = select(lk0.x * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p,
                     -lk0.x * sand_deep * sole * (0.94 + 0.12 * clod), in_layer) * margin;
                 dz = clamp(dz + min(lk0.z, 1.15 * metres) * lip, -lk0.y * metres, lk0.z);

@@ -329,7 +329,7 @@ fn ground_surface_at(
                 // into a flat patch of the picture's mean colour.
                 in_sand.normal = mix(in_sand.normal, st.tilt + 0.35 * in_sand.normal, st.boot);
             }
-            in_sand.colour *= 1.0 - select(0.16, 0.32, sand) * hollow + select(0.04, 0.29, sand) * st.rim + 0.34 * wall_light;
+            in_sand.colour *= 1.0 - select(0.10, 0.32, sand) * hollow + select(0.04, 0.29, sand) * st.rim + 0.34 * wall_light;
             if !sand {
                 // The walls of the hollow see less of the sky than its floor,
                 // so a print keeps its shape in the shade.
