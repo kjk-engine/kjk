@@ -17,7 +17,7 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 | `armor` | A robe with pictures of its own. A player finds it in the same places. | KOTOR, KOTOR II |
 | `look` | New paint for one of the game's characters. | KOTOR, KOTOR II |
 | `texture` | A picture that replaces one of the game's pictures. | KOTOR, KOTOR II |
-| `rules` | Two numbers of the rules, the running speed and the time in which the Force comes back. | KOTOR, KOTOR II, Jedi Academy |
+| `rules` | Two numbers, how fast the player's character runs and the time in which the Force comes back. | KOTOR, KOTOR II, Jedi Academy |
 | `records` | A Force power with a name, a description and an effect. | KOTOR, KOTOR II |
 | `conversation` | A character who talks to the player, with two scripts. | KOTOR, KOTOR II |
 | `quest` | A quest in the journal with a character, a conversation and four scripts. | KOTOR, KOTOR II |
@@ -67,7 +67,7 @@ The game's names of files have at most 16 characters. The names in a new mod sta
 ```sh
 kjk mod guide
 kjk mod guide records 5
-kjk mod guide rules "running speed"
+kjk mod guide rules "force points"
 ```
 
 `kjk mod guide` prints this page and the other documents about mods. The program has them in itself, so a maker of a mod needs neither a website nor the source code of kjk. Without a topic, the command lists the guides. A long guide answers with a list of its sections. The second command prints section 5 of the guide `records`. Words of the heading work too. The guide `rules` comes from the rulebook that the game plays by. It takes the name of a part, such as `movement.ground`, or words that a rule must have.

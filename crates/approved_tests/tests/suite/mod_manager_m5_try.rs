@@ -350,6 +350,48 @@ fn a_trial_shows_what_the_mod_adds() {
     assert!(area.runs[0].args.contains(&"--walk".to_string()));
 }
 
+/// `kjk mod try` says how fast the player's character runs with a mod that
+/// changes a rule of movement or the table with the speeds. This test needs
+/// the player's own games.
+#[test]
+fn a_trial_says_how_fast_the_player_runs() {
+    let here = kjk_game::discover();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        if here.get(game).is_none() {
+            continue;
+        }
+        let manifest = mod_toml("ours", game);
+        let faster = format!(
+            "[[records]]\nrecord = \"{}:2da/creaturespeed/PC_Movement\"\n[records.fields]\nrunrate = \"6.48\"\n",
+            game.key()
+        );
+        let base_speed = "[movement.ground]\nbase_speed = 300.0\n";
+        for (file, text, speed) in [
+            ("records/speed.rec.toml", faster.as_str(), Some("6.48")),
+            ("rules/balance.toml", base_speed, Some("5.40")),
+            ("rules/balance.toml", "[powers]\n", None),
+        ] {
+            let files = [("mod.toml", manifest.as_str()), (file, text)]
+                .map(|(rel, text)| (rel.to_string(), text.as_bytes().to_vec()))
+                .into();
+            let plan = planned(&here, &files, false, &TrialWish::default()).expect("a plan");
+            let said = plan.said.join(" ");
+            for when in ["out of combat", "in combat"] {
+                let says = speed.map(|speed| {
+                    format!("runs {speed} metres per second {when}. Without the mod it is 5.40.")
+                });
+                match says {
+                    Some(says) => assert!(said.contains(&says), "{file}: {said}"),
+                    None => assert!(!said.contains(when), "{file}: {said}"),
+                }
+            }
+            // The answer names the number that a maker looks for.
+            let notes = plan.notes.join(" ");
+            assert_eq!(notes.contains("runrate"), speed == Some("5.40"), "{notes}");
+        }
+    }
+}
+
 /// An item that nobody can wear is shown in the inventory.
 #[test]
 fn an_item_without_a_slot_is_in_the_inventory() {

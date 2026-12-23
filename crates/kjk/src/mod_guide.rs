@@ -63,7 +63,7 @@ static TOPICS: [Topic; 11] = [
     ),
     Topic {
         name: "rules",
-        about: "Every number of the rules that a mod can change, such as the running speed",
+        about: "Every number of the rules that a mod can change, such as the damage of lightsabers",
         source: Source::Rules,
     },
     document!(
@@ -342,9 +342,9 @@ fn rulebook(section: Option<&str>) -> Result<(String, Vec<Section>)> {
             })
             .collect();
         let mut text = String::from(
-            "Each number of kjk's rules has a name, such as `movement.ground.base_speed`. A mod changes a number in a file of its folder `rules/`:\n\n```toml\n[movement.ground]\nbase_speed = 300\n```\n\n`kjk mod check` says when a name is unknown, and it names the lowest and the highest value when a number is outside them.\n\n",
+            "Each number of kjk's rules has a name, such as `force.pool.refill_ms`. A mod changes a number in a file of its folder `rules/`:\n\n```toml\n[force.pool]\nrefill_ms = 10000\n```\n\n`kjk mod check` says when a name is unknown, and it names the lowest and the highest value when a number is outside them.\n\n",
         );
-        text.push_str("`kjk mod guide rules \"running speed\"` prints the rules that have these words. The name of a part prints every rule in it, such as `kjk mod guide rules movement.ground`. These are the parts:\n\n");
+        text.push_str("`kjk mod guide rules \"force points\"` prints the rules that have these words. The name of a part prints every rule in it, such as `kjk mod guide rules force.pool`. These are the parts:\n\n");
         for Section { section, title } in &sections {
             let _ = writeln!(text, "- `{section}`: {title}");
         }

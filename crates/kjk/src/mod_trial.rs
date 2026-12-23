@@ -20,7 +20,7 @@ use crate::by_hand::{parse_global, parse_item};
 use crate::mod_checks::{Checked, ItemLook, Opened};
 use crate::mod_names::{self, Placed};
 use crate::mod_scene::Picture;
-use crate::talk_run;
+use crate::{speed_try, talk_run};
 
 /// The files in the folder of a trial with what the child process does and
 /// with what it decided.
@@ -212,22 +212,48 @@ impl Trial<'_> {
                 ));
             }
         }
-        let subject = self.subject()?;
-        match subject {
-            Subject::Script(script) => self.script(&script),
-            Subject::Talk { tag, module } => self.talk(&tag, &module),
-            Subject::Power(power) => self.power(&power),
-            Subject::Item(item) => self.item(&item),
-            Subject::Area(module) => self.area(&module),
-            Subject::Menus => {
-                self.menus();
-                Ok(())
-            }
-            Subject::Fight => {
-                self.fight();
-                Ok(())
-            }
+        match self.subject()? {
+            Subject::Script(script) => self.script(&script)?,
+            Subject::Talk { tag, module } => self.talk(&tag, &module)?,
+            Subject::Power(power) => self.power(&power)?,
+            Subject::Item(item) => self.item(&item)?,
+            Subject::Area(module) => self.area(&module)?,
+            Subject::Menus => self.menus(),
+            Subject::Fight => self.fight(),
         }
+        if !self.job.window && self.changes_movement()? {
+            self.run()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the mods of the trial change a rule of movement, or the table
+    /// of the walking and running speeds.
+    fn changes_movement(&self) -> Result<bool, String> {
+        let (own, usual) = (&*self.profile.rules, &rules::DEFAULTS);
+        if own.movement != usual.movement || own.walking != usual.walking {
+            return Ok(true);
+        }
+        let game = kjk_game::installs::open(self.discovery, self.game())?;
+        let speeds = |source: &ResolverSource| source.read("creaturespeed", ResType::TWO_DA);
+        Ok(speeds(&self.source) != speeds(&ResolverSource(game.base()?)))
+    }
+
+    /// How fast the player's character runs with the mods and without them.
+    fn run(&mut self) -> Result<(), String> {
+        let measured = |profile| speed_try::speeds(self.discovery, self.game(), profile);
+        let [with, without] = [measured(Some(self.profile))?, measured(None)?];
+        let lines = [
+            ("out of combat", with.out_of_combat, without.out_of_combat),
+            ("in combat", with.in_combat, without.in_combat),
+        ];
+        self.plan.said.extend(lines.map(|(when, with, without)| {
+            format!("The player's character runs {with:.2} metres per second {when}. Without the mod it is {without:.2}.")
+        }));
+        if (lines.iter()).all(|(_, with, without)| (with - without).abs() < 0.01) {
+            self.plan.notes.push("The mod does not change how fast the player's character runs. That number is runrate in the row PC_Movement of creaturespeed.2da, and a record can change it.".into());
+        }
+        Ok(())
     }
 
     /// What the caller asked for, or else the first of these that the mod

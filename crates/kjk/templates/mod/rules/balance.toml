@@ -1,11 +1,17 @@
-# Each number of kjk's rules has a name, such as movement.ground.base_speed. A
-# mod changes a number by naming it here. `kjk mod guide rules` prints the
-# numbers with their names, their normal values and what they do. `kjk mod check`
-# names the lowest and the highest value when a number is outside them.
-
-[movement.ground]
-# How fast characters run. 250.0 is the normal speed.
-base_speed = 300.0
+# Each number of kjk's rules has a name, such as force.pool.refill_ms. A mod
+# changes a number by naming it here. `kjk mod guide rules` prints the numbers
+# with their names, their normal values and what they do. `kjk mod check` names
+# the lowest and the highest value when a number is outside them.
+{{K1}}#
+{{K1}}# How fast the player's character runs is not one of these numbers. It is in
+{{K1}}# records/speed.rec.toml.
+{{TSL}}#
+{{TSL}}# How fast the player's character runs is not one of these numbers. It is in
+{{TSL}}# records/speed.rec.toml.
+{{JA}}
+{{JA}}[movement.ground]
+{{JA}}# How fast characters run. 250.0 is the normal speed.
+{{JA}}base_speed = 300.0
 
 [force.pool]
 # How long an empty pool of Force points takes to refill out of combat, in

@@ -160,7 +160,7 @@ Call `my_mods` to find a mod from an earlier session. To change a mod of another
 | A quest | `quest` | `try` with `talk`, `picks` and `quests`, and with `script` for one script |
 | New things or lights in an area | `area` | `try` |
 | A Force power, or a change to the game's tables and files | `records` | `try` with `power` |
-| Other numbers in the rules, such as the running speed | `rules` | `check`. The player feels the difference in the game. |
+| A faster player, or other numbers in the rules | `rules` | `try`. Its answer says in `untrusted_metadata.said` how many metres per second the player's character runs. The player feels the other numbers in the game. |
 | Other colours in the menus | `ui` | `try`, or `try` with `menus` when the mod has more than the menus |
 | Other music | `music` | `check`. `try` makes no sound, so the player has to listen. |
 | Something that no file can describe | `code` | `build`, then `try`. It needs Rust. |
@@ -220,7 +220,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `hooks` | The functions that such code can have, and their data. |
 | `studio` | kjk Studio, areas, new maps and baked light. |
 
-A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "running speed" }`, or for the name of a part, such as `movement.ground`.
+A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
 
 ### Names from the game
 

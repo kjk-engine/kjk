@@ -1602,7 +1602,7 @@ static MAKING_TOOLS: [Tool; 9] = [
             maybe_pick("topic", "The guide to print.", &GUIDES),
             maybe(
                 "section",
-                "The number of a section, or words of its heading. In the topic rules it is the name of a part, such as movement.ground, or words that a rule must have, such as running speed.",
+                "The number of a section, or words of its heading. In the topic rules it is the name of a part, such as force.pool, or words that a rule must have, such as force points.",
             ),
         ],
     ),

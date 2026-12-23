@@ -33,7 +33,7 @@ pub enum ModTemplate {
     Look,
     /// A new picture on the game's things
     Texture,
-    /// Other numbers in kjk's rules, such as the running speed
+    /// Other numbers in the rules, such as how fast the player runs
     Rules,
     /// Changes to the game's tables and files. The example is a Force power
     Records,
@@ -373,6 +373,14 @@ impl ModTemplate {
                 vec![
                     ("README.md", text!("rules/README.md")),
                     ("rules/balance.toml", text!("rules/balance.toml")),
+                    (
+                        "{{K1}}records/speed.rec.toml",
+                        text!("rules/speed.rec.toml"),
+                    ),
+                    (
+                        "{{TSL}}records/speed.rec.toml",
+                        text!("rules/speed.rec.toml"),
+                    ),
                 ],
             ),
             ModTemplate::Records => spec(

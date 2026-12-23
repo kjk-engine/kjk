@@ -72,6 +72,7 @@ mod run_folder;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
+pub mod speed_try;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod talk_run;
 mod texture_export;
