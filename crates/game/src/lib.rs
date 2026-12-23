@@ -63,6 +63,7 @@ pub mod area_builds;
 pub mod area_data;
 pub mod arena;
 mod armory;
+pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;

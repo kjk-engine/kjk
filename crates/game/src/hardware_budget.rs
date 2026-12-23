@@ -503,6 +503,15 @@ impl HardwareBudget {
         }
     }
 
+    /// The most time per frame for putting the entities and assets of a hidden
+    /// cell into the world while the game runs.
+    pub fn spawn_slice(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(match self.tier {
+            StreamingTier::Potato => 1500,
+            StreamingTier::Standard | StreamingTier::High => 2000,
+        })
+    }
+
     /// Whether live available system memory is currently above the safety floor
     /// required to launch or continue speculative preloading.
     pub fn has_memory_headroom(&self) -> bool {

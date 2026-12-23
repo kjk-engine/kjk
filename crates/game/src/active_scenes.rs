@@ -32,6 +32,7 @@
 //!   Z-up), `const`-asserted against every world-aligned grid in the engine.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -42,7 +43,7 @@ use crate::hardware_budget::{HardwareBudget, StreamingTier};
 use crate::lights::GpuLight;
 use crate::scene::{Culling, game_to_bevy};
 use crate::shadows::Surface;
-use crate::stream_loader::CellKey;
+use crate::stream_loader::{CellKey, drop_off_thread};
 use crate::viewer::{LoadedScene, Placed};
 use crate::vram_pool::{StreamSlot, StreamSlotAllocator, TexturePoolKey};
 
@@ -149,7 +150,9 @@ pub struct CellSceneEntry {
     /// Milestone 4 moving frames (ship interior / space frame) set
     /// `Some(parent_cell_id)` (`Seam 1`).
     pub frame: Option<sim::CellId>,
-    pub scene: Box<LoadedScene>,
+    /// A hidden cell's entities are made on another thread, which reads the
+    /// scene there ([`CellSceneEntry::scene_mut`]).
+    pub scene: Arc<LoadedScene>,
     /// Cell world origin in unshifted game-space millimetres (`[x, y, z]`, +Z up).
     pub origin_mm: [i64; 3],
     pub root: Option<Entity>,
@@ -164,6 +167,20 @@ pub struct CellSceneEntry {
     pub room_base: u32,
     pub area_data: Option<CellAreaData>,
     pub pixels_pruned: bool,
+}
+
+impl CellSceneEntry {
+    /// The scene, to change it. None while another thread still makes the
+    /// cell's entities from it.
+    pub fn scene_mut(&mut self) -> Option<&mut LoadedScene> {
+        Arc::get_mut(&mut self.scene)
+    }
+
+    /// `scene_mut` for a change of the scene's models.
+    fn content_mut(&mut self) -> Option<&mut LoadedScene> {
+        self.content_rev = self.content_rev.wrapping_add(1);
+        self.scene_mut()
+    }
 }
 
 /// Teardown request produced when a cell is replaced or evicted from
@@ -313,11 +330,7 @@ impl ActiveScenes {
     /// bumping [`PrimarySceneRev`] (used by runtime spawns in `made.rs`,
     /// `wardrobe.rs`, and Studio live edits).
     pub fn primary_mut(&mut self) -> Option<&mut LoadedScene> {
-        let id = self.primary?;
-        self.entries.get_mut(&id).map(|e| {
-            e.content_rev = e.content_rev.wrapping_add(1);
-            e.scene.as_mut()
-        })
+        self.get_mut(self.primary?)
     }
 
     pub fn primary_entry(&self) -> Option<&CellSceneEntry> {
@@ -343,10 +356,7 @@ impl ActiveScenes {
     }
 
     pub fn get_mut(&mut self, cell: RenderCell) -> Option<&mut LoadedScene> {
-        self.entries.get_mut(&cell).map(|e| {
-            e.content_rev = e.content_rev.wrapping_add(1);
-            e.scene.as_mut()
-        })
+        self.entries.get_mut(&cell)?.content_mut()
     }
 
     pub fn entry(&self, cell: RenderCell) -> Option<&CellSceneEntry> {
@@ -438,10 +448,9 @@ impl ActiveScenes {
     /// Appends a runtime model to `cell` without reusing any index (`B2`) and
     /// without bumping `primary_rev` (`B5`).
     pub fn push_model(&mut self, cell: RenderCell, placed: Placed) -> Option<CellModelHandle> {
-        let entry = self.entries.get_mut(&cell)?;
-        let index = entry.scene.models.len();
-        entry.scene.models.push(placed);
-        entry.content_rev = entry.content_rev.wrapping_add(1);
+        let models = &mut self.get_mut(cell)?.models;
+        let index = models.len();
+        models.push(placed);
         Some(CellModelHandle { cell, index })
     }
 
@@ -455,9 +464,7 @@ impl ActiveScenes {
     /// Mutably borrows a placed model by its [`CellModelHandle`] without
     /// bumping `primary_rev`.
     pub fn model_mut(&mut self, handle: CellModelHandle) -> Option<&mut Placed> {
-        let entry = self.entries.get_mut(&handle.cell)?;
-        entry.content_rev = entry.content_rev.wrapping_add(1);
-        entry.scene.models.get_mut(handle.index)
+        self.get_mut(handle.cell)?.models.get_mut(handle.index)
     }
 
     /// Classic single-cell / loading-screen swap: replaces the current primary
@@ -483,7 +490,7 @@ impl ActiveScenes {
                 key,
                 sim_cell,
                 frame: None,
-                scene,
+                scene: scene.into(),
                 origin_mm,
                 root: None,
                 state: CellRenderState::PendingSpawn { hidden: false },
@@ -526,7 +533,7 @@ impl ActiveScenes {
                 key,
                 sim_cell: None,
                 frame: None,
-                scene,
+                scene: scene.into(),
                 origin_mm,
                 root: None,
                 state: CellRenderState::PendingSpawn { hidden: true },
@@ -630,6 +637,12 @@ impl ActiveScenes {
                 static_handles,
                 immediate,
             });
+            // Taking a large scene apart takes several milliseconds. Behind a
+            // loading screen its memory is freed at once, for the scene that
+            // comes in.
+            if !immediate {
+                drop_off_thread(entry);
+            }
             self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
             self.pending_removed.push(CellRemoved { cell });
         }

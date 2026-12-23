@@ -52,6 +52,7 @@ use bevy::render::view::ViewDepthStencilTexture;
 use bevy::shader::ShaderRef;
 
 use crate::material::{self};
+use kjk_game::asset_shelf::Shelf;
 use kjk_game::prepasses::DepthCoverage;
 use kjk_game::surface::Surface;
 
@@ -167,7 +168,7 @@ struct Look {
 }
 
 impl Looks {
-    pub fn mesh(&mut self, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+    pub fn mesh(&mut self, meshes: &mut dyn Shelf<Mesh>) -> Handle<Mesh> {
         self.mesh
             .get_or_insert_with(|| meshes.add(unit_box()))
             .clone()
@@ -177,7 +178,7 @@ impl Looks {
     /// textures, recoloured to KOTOR's `own` colour when it has one.
     pub fn material(
         &mut self,
-        materials: &mut Assets<CapsuleMaterial>,
+        materials: &mut dyn Shelf<CapsuleMaterial>,
         (glow, core): (&Handle<Image>, &Handle<Image>),
         own: Option<[f32; 3]>,
         part: Part,
@@ -191,11 +192,12 @@ impl Looks {
         if let Some(handle) = self
             .materials
             .get(&look)
-            .and_then(|&id| materials.get_strong_handle(id))
+            .and_then(|&id| materials.handle_of(id))
         {
             return handle;
         }
-        self.materials.retain(|_, &mut id| materials.contains(id));
+        self.materials
+            .retain(|_, &mut id| materials.get(id).is_some());
         let handle = materials.add(CapsuleMaterial {
             capsule: Capsule {
                 tint: own.map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
