@@ -57,6 +57,8 @@ The main shader has one variant for each combination of feature switches that th
 
 `KJK_WIDE_SHADERS=off` draws a look-dev build with one variant per combination, as players' builds do. A wide variant draws the same picture as the variants it replaces, up to rounding: on the canyon of `402dxn`, no pixel differed by more than 2 of 255. What a wide variant costs per frame is an open question, because it has not been measured. It runs the tests on every pixel. Frame times are only measured on the specialised variants.
 
+One kind of surface keeps the players' variants on macOS: a see-through surface with ground layers, while MSAA is on. Apple's shader compiler crashes on its wide variant (seen on macOS 26.6 with an M4 Max), and kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. The same variant compiles without MSAA, and without blending. `OdysseyKey::blended_ground` names these surfaces, and `main_shader::ONE_COMBINATION` marks their variants. Once Apple has repaired the compiler, both can go.
+
 To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add its name to `main_shader::SOFT_SWITCHES`, add it with the condition that turns it on to the game's `SOFT_SWITCHES` at the same place, and give it its wide value in `OdysseyKey::widened`.
 
 ### Numbers read from a table

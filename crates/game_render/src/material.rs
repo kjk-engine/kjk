@@ -4050,8 +4050,8 @@ impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let key = OdysseyKey::specialised(material);
         #[cfg(feature = "disk-shaders")]
-        if crate::lookdev::wide() {
-            return key.widened(material);
+        if crate::lookdev::wide() && !key.blended_ground() {
+            return key.widened();
         }
         key
     }
@@ -4173,9 +4173,9 @@ impl OdysseyKey {
     /// variant declares what each one needs. The material's own switches
     /// reach the shader in its uniform (`OdysseyParams::switches`).
     #[cfg(feature = "disk-shaders")]
-    fn widened(self, material: &OdysseyMaterial) -> OdysseyKey {
+    fn widened(self) -> OdysseyKey {
         let split = split_shaders_enabled();
-        let mapped = self.enhanced && !self.particles && material.maps.is_some();
+        let mapped = self.enhanced && !self.particles && self.maps;
         OdysseyKey {
             has_lightmap: true,
             has_dir_lightmap: self.enhanced,
@@ -4187,9 +4187,19 @@ impl OdysseyKey {
             emissive_map: mapped,
             packed_height: mapped,
             paint_coat: mapped,
-            wet: self.enhanced && !self.particles && material.weather.is_some(),
+            wet: self.enhanced && !self.particles && self.weather,
             ..self
         }
+    }
+
+    /// A see-through surface with ground layers. In a look-dev build its key
+    /// is widened only once the pipeline's sample count is known
+    /// (`specialize`): Apple's shader compiler crashes (macOS 26.6, M4 Max)
+    /// on the wide variant of such a surface with more than one sample, so
+    /// that one case draws the players' variants.
+    #[cfg(feature = "disk-shaders")]
+    fn blended_ground(&self) -> bool {
+        self.ground && self.blend.is_some()
     }
 
     /// Each soft switch with whether it is on, in the order of
@@ -4638,6 +4648,17 @@ impl Material for OdysseyMaterial {
             }
             return Ok(());
         }
+        #[cfg(feature = "disk-shaders")]
+        let one_combination = crate::lookdev::wide()
+            && key.blended_ground()
+            && cfg!(target_os = "macos")
+            && descriptor.multisample.count > 1;
+        #[cfg(feature = "disk-shaders")]
+        let key = if crate::lookdev::wide() && key.blended_ground() && !one_combination {
+            key.widened()
+        } else {
+            key
+        };
         if key.particles {
             descriptor.vertex.shader = list_shader(key);
         } else {
@@ -4763,6 +4784,12 @@ impl Material for OdysseyMaterial {
             }
             #[cfg(feature = "disk-shaders")]
             fragment.shader_defs.push("LOOKDEV".into());
+            #[cfg(feature = "disk-shaders")]
+            if one_combination {
+                fragment
+                    .shader_defs
+                    .push(main_shader::ONE_COMBINATION.into());
+            }
             if key.maps {
                 fragment.shader_defs.push("MATERIAL_MAPS".into());
             }

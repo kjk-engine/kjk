@@ -182,6 +182,7 @@ impl Rewriter {
             // that differ in other switches share a text.
             let needed = |name: &str| {
                 mentions(source, name)
+                    || name == main_shader::ONE_COMBINATION
                     || lookdev
                         .soft
                         .iter()
@@ -353,11 +354,15 @@ pub fn soften(
 ) -> Result<Option<String>, String> {
     // A soft switch that is off in this variant stays a switch that WESL
     // decides: its material can never have it, and what it guards may not
-    // be declared.
+    // be declared. So does every switch of the main shader in a variant made
+    // for one combination (`main_shader::ONE_COMBINATION`). The spare
+    // switches, which have a `when`, are still tested there.
+    let enabled = |name: &str| features.flags.get(name) == Some(&Feature::Enable);
+    let one_combination = enabled(main_shader::ONE_COMBINATION);
     let on: Vec<&SoftSwitch> = lookdev
         .soft
         .iter()
-        .filter(|switch| features.flags.get(&switch.name) == Some(&Feature::Enable))
+        .filter(|switch| enabled(&switch.name) && (switch.when.is_some() || !one_combination))
         .collect();
     if !on.iter().any(|switch| mentions(source, &switch.name)) {
         return Ok(None);
