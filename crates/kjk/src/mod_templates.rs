@@ -22,9 +22,10 @@ const SHORT_NAME: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum ModTemplate {
-    /// A sword with a model, an icon and bonuses
+    /// A sword or a blaster pistol with a model, an icon and bonuses
     Item,
-    /// A lightsaber, which can become a crossguard or a double-bladed one
+    /// A lightsaber with one long blade, one short blade or two blades. It can
+    /// also become a crossguard
     Saber,
     /// A robe with pictures of its own
     Armor,

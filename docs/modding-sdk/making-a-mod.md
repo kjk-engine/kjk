@@ -12,8 +12,8 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 
 | Template | The new mod | Games |
 | --- | --- | --- |
-| `item` | A sword with a model, an icon and bonuses. A player finds it in a footlocker or a shop. | KOTOR, KOTOR II |
-| `saber` | A lightsaber with a hilt of its own. Comments show how to make it a crossguard or a double-bladed lightsaber. A player finds it in the same places. | KOTOR, KOTOR II |
+| `item` | A sword or a blaster pistol with a model, an icon and bonuses. A player finds it in a footlocker or a shop. | KOTOR, KOTOR II |
+| `saber` | A lightsaber with a hilt of its own. It has one long blade, one short blade or two blades. Comments show how to make it a crossguard. A player finds it in the same places. | KOTOR, KOTOR II |
 | `armor` | A robe with pictures of its own. A player finds it in the same places. | KOTOR, KOTOR II |
 | `look` | New paint for one of the game's characters. | KOTOR, KOTOR II |
 | `texture` | A picture that replaces one of the game's pictures. | KOTOR, KOTOR II |
@@ -28,6 +28,18 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 
 The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
 
+Two templates make more than one kind of weapon. `--kind` chooses the kind:
+
+| Command | The weapon |
+| --- | --- |
+| `--template item --kind sword` | A sword. The template `item` makes a sword without `--kind` too. |
+| `--template item --kind pistol` | A blaster pistol. |
+| `--template saber --kind single` | A lightsaber with one long blade. The template `saber` makes this lightsaber without `--kind` too. |
+| `--template saber --kind double` | A double-bladed lightsaber. |
+| `--template saber --kind short` | A short lightsaber. |
+
+`--expect-rev <rev>` refuses the command when the mods changed after this revision. `--dry-run` says what the command would do and makes nothing.
+
 ### Where the mod goes
 
 A bare name, such as `kylo-saber`, makes the mod in My mods. That is the folder `<kjk>/studio/projects/`. A name with a folder in it, such as `./kylo-saber`, makes the mod in that folder.
@@ -38,9 +50,13 @@ The profile uses the folder in My mods itself. kjk makes no copy of it, so the g
 
 `kjk mod my-mods` lists the mods in My mods. Each line has the mod's ID, its game, the profiles that use it and its folder.
 
+### One mod or two
+
+Make two mods when a player could want one part without the other. Also make two mods when one part changes only the menus, the music or pictures, and the other part changes the rules or the content of the game. A game that the player saves with a mod for the rules or the content needs that mod later, and everybody in a co-op game needs it too. Neither is true for a mod that changes only what one player sees and hears. `kjk mod check` calls the first kind `sim-affecting` and the second kind `client-only`.
+
 ### What `mod.toml` says
 
-`authors` names the player or the AI that made the mod. `redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
+`authors` names the player or the AI that made the mod. It is the name in `--actor` or in the variable `KJK_ACTOR`. Without such a name it is "Command line", or "An AI" when an AI coding tool runs the command. The history has the same name. `redistributable = false` says that nobody else may pass the mod on. Change it to `true` when everything in the mod is your own work, or when its makers allow it.
 
 ### Names
 
@@ -92,6 +108,7 @@ The check finds these mistakes in the content of a mod:
 - A lightsaber's hilt has no blade.
 - A model uses a texture that neither the mod nor the game has.
 - An item for a character's hand uses a model that neither the mod nor the game has.
+- A blaster's model does not say where the end of the barrel is, so the shots start at the wrong height.
 - An item has no icon.
 - Clothes have no picture for one of the bodies that a player can choose.
 - An item's `BaseItem` is no row of `baseitems.2da`.
@@ -99,6 +116,7 @@ The check finds these mistakes in the content of a mod:
 - A model has a number that the game or another mod already uses. The message names a number that is free.
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
+- A text has a letter that the player's game cannot show. The message names the letter, the file and the line.
 
 The check compares names with the game's own files and the mod's files only. It does not look into the player's Override folder, because other players do not have those files. A mod that names other mods in `[requires]` is not checked in this way, and the answer says so.
 
@@ -124,7 +142,7 @@ kjk mod preview kylo-saber w_lghtsbr_001
 | Option | What it does |
 | --- | --- |
 | `--turn 8` | Takes 8 pictures of each thing, from as many sides. The number can be from 1 to 16, and it is 4 without this option. |
-| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps the pictures of the last 20 runs there and removes older ones by itself. |
+| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps them there for 7 days, up to 1 GB, and removes older ones by itself. It always keeps the pictures of the newest run of each mod. |
 | `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. |
 | `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
 | `--json` | Prints the answer as one JSON object. |
@@ -141,8 +159,8 @@ kjk mod try kylo-saber
 
 Without an option kjk tries the first of these things that the mod adds:
 
-1. An item. A character in a test area holds or wears it. With a weapon, the character also fights an enemy, and a lightsaber is lit. The last picture is the equipment screen with the item's name and description.
-2. A Force power. A Jedi in the test area casts it at an enemy.
+1. An item. A character in a test area holds or wears it. With a weapon, the character also fights an enemy, a lightsaber is lit, and one picture shows the weapon in the hand from nearby. The last picture is the equipment screen with the item's name and description.
+2. A Force power. A Jedi in the test area casts it at an enemy. The last picture is the list of Force powers with this power chosen.
 3. A character with a conversation. The player talks to this character.
 4. A change to an area. The pictures show the place where the player comes into the area, and each new thing from three sides.
 5. Files for the menus or the music. The pictures show the main menu and five other screens.
@@ -154,12 +172,13 @@ Any other mod is tried in a fight in the test area. When the mod has more to try
 | `--give <item>` | Gives the item with this template to the player, who holds or wears it. `<item>=3` gives three. Use the option again for more items, which the player has in the inventory. |
 | `--power <label>` | Casts the Force power with this label in `spells.2da`. |
 | `--talk <tag>` | Talks to the character with this tag. |
-| `--picks 1,2` | Says which reply the player chooses each time, counted from 1. Without this option the player takes the first reply. |
-| `--quest <tag>=<entry>` | Starts with the quest at this journal entry. |
+| `--picks 2,1` | Says which reply the player chooses each time, counted from 1. With `2,1` the player takes the second reply first, and then the first one. Without this option the player takes the first reply. |
+| `--quest <tag>=<entry>` | Starts with the quest at this journal entry. `--quest my_quest=20` starts with entry 20 of the quest `my_quest`. |
 | `--script <script>` | Runs this script and prints each function that it calls. `--on <tag>` runs it for that object. Without `--on` it runs for the player. |
 | `--module <module>` | Uses this module of the game for the conversation, the script or the pictures of an area. |
+| `--menus` | Shows the main menu, the screen while the player plays, and the equipment, inventory, character, journal and options screens. Use it for a mod that changes the menus and something else. |
 | `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
-| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager, which keeps the last 20 runs. |
+| `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager, which keeps them as long as the pictures of `kjk mod preview`. |
 | `--window` | Opens the game in a window, so that a person can play. The command ends when the game is closed. |
 | `--json` | Prints the answer as one JSON object. |
 
@@ -170,7 +189,10 @@ The answer with `--json` has these parts. The parts that quote the mod or the ga
 - `said` has the lines of a conversation with their replies, the journal entries, and the functions that the scripts called.
 - `issues` has what `kjk mod check` finds in the mod.
 - `log` has the warnings and errors of the game. Those with `names_mod` name a file or a record of the mod, and they come first. `log_files` lists the whole logs.
-- `failure` says why the game did not end as it should. The exit code is 2 then, and it is 0 otherwise. kjk does not start the game when the mod has an error, and `failure` says so. `last_message` is the last message of a game that crashed.
+- `failure` says in a sentence for the player why the trial did not work. `last_message` is the last message of a game that crashed.
+- `ok` is true when there is no `failure`.
+
+`check`, `try`, `build` and `pack` follow one rule. When the command did its work and the mod has no error, `ok` is true and the exit code is 0. Otherwise `ok` is false, the exit code is 2, and `error_code`, `message` and `hint` say what happened and what to do. A warning changes none of these. After `try`, the code `MOD_INVALID` says that the mod has an error and that the game did not start. `issues` then has one line for each mistake. The code `TRIAL_FAILED` says that the game or a script failed.
 
 A fight uses Jedi Academy's rules when that game is installed, and otherwise KOTOR's own rules. Without Jedi Academy the pictures cannot show how a character casts a Force power.
 
@@ -189,7 +211,7 @@ The first command runs the conversation twice. The first time it prints each lin
 kjk mod pack kylo-saber
 ```
 
-`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
+`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. kjk packs no mod that has an error in `kjk mod check`, and an older package then stays as it is. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
 
 `kjk mod build kylo-saber` builds the WebAssembly modules of a mod with Rust code. It also converts the models and pictures ahead of time. A mod without Rust code does not need it.
 
@@ -201,11 +223,11 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 | --- | --- | --- |
 | `guide` | `topic`, `section` | The guide in `text`. A long guide has its `sections` instead. |
 | `find` | `kind`, `text`, `game`, `module` | The `entries`, how many were `found`, and how many `more` there are. |
-| `new` | `id`, `template`, `game`, `name`, `profile`, `no_add` | The folder in `path`, the files, and the change of the profile in `added`. |
+| `new` | `id`, `template`, `kind`, `game`, `name`, `profile`, `no_add`, `expect_rev`, `dry_run` | The folder in `path`, the files, and the change of the profile in `added`. |
 | `my_mods` | none | The mods in My mods, with the folder, the game, the template and the profiles of each one. |
-| `check` | `mod` | `status`, the counts of each kind of file, and the errors and warnings. |
-| `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the blades and the textures of each thing. |
-| `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
+| `check` | `mod` | `ok`, `sim_impact`, the counts of each kind of file, and the errors and warnings. |
+| `preview` | `mod`, `name`, `turn`, `stock`, `in_profile` | The pictures, and the size, the place of the hand, the blades, the end of the barrel and the textures of each thing. |
+| `try` | `mod`, `give`, `power`, `talk`, `picks`, `quests`, `script`, `on`, `module`, `menus`, `in_profile`, `window` | The pictures, and the parts that "Trying the mod in the game" lists. |
 | `build` | `mod` | The files that kjk converted and the modules that it built. |
 | `pack` | `mod`, `out` | The file in `output`, and the converted and left out files. |
 

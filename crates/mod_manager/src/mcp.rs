@@ -1661,7 +1661,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Check,
         "check",
-        "Looks for mistakes in a mod, such as a hilt without a blade, a texture that no file has, or a model number that another mod uses. status is error when the game would not load the mod, and error then says why. warnings lists everything else that is wrong, with the file and the line where kjk knows them.",
+        "Looks for mistakes in a mod, such as a hilt without a blade, a texture that no file has, or a model number that another mod uses. ok is false when the game would not load the mod, and error then says why. warnings lists everything else that is wrong, with the file and the line where kjk knows them. sim_impact says whether saved games and co-op depend on the mod.",
         &[OWN],
     ),
     make(
@@ -1689,7 +1689,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Try,
         "try",
-        "Tries the mod in the game itself, without a window, and answers with pictures, the lines of a conversation, what check found, and the warnings and errors of the game. It takes about half a minute and ends by itself. Without an option it tries the first thing that the mod adds. An item goes into the hand or onto the body of a character in a test area, who then fights. The player's saves and settings stay as they are.",
+        "Tries the mod in the game itself, without a window, and answers with pictures, the lines of a conversation, what check found, and the warnings and errors of the game. ok is false when the mod has an error or the trial failed, and failure then says why. It takes about half a minute and ends by itself. Without an option it tries the first thing that the mod adds. An item goes into the hand or onto the body of a character in a test area, who then fights. The player's saves and settings stay as they are.",
         &[
             OWN,
             list(
