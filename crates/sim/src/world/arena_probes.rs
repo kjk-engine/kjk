@@ -728,3 +728,88 @@ fn pit_and_respawn() -> Result<String, String> {
         ),
     )
 }
+
+/// Run the persistent Sandbox orders using the same arena fixture as the combat probes.
+pub fn sandbox_orders() -> Result<(), String> {
+    let (mut world, _) = arena()?;
+    let (who, sheet) = mine(&run(&mut world, &[], 2), Seat(0))?;
+    let mut state = world.script_state().clone();
+    let mut sandbox = crate::sandbox::State::default();
+    sandbox
+        .levels
+        .insert(who.0, vec![(sheet, vec![(0, sheet.level)], 0)]);
+    state.sandbox = Some(sandbox);
+    state.careers.insert(who.0, vec![(0, sheet.level)]);
+    world.set_script_state(state);
+    run(&mut world, &[ArenaOrder::SandboxJedi { who, class: 3 }], 2);
+    if world.script_state().careers[&who.0].get(1) != Some(&(3, 0)) {
+        return Err("Jedi selection must add a zero-level class".into());
+    }
+    run(&mut world, &[ArenaOrder::God], 2);
+    let (_, current) = mine(&world.snapshot(), Seat(0))?;
+    let after = run(
+        &mut world,
+        &[ArenaOrder::SandboxReset { who, all: true }],
+        2,
+    );
+    let (_, reset) = mine(&after, Seat(0))?;
+    if world.script_state().careers[&who.0].len() != 1 || current.flags != reset.flags {
+        return Err("reset failed to restore career while retaining God Mode".into());
+    }
+    let order = ArenaOrder::SandboxSpawn {
+        spawn: crate::sandbox::Spawn {
+            template: FOE.into(),
+            appearance: None,
+        },
+        hostile: true,
+        ai: false,
+        target_player: false,
+    };
+    let spawned = run(&mut world, &[order], 10);
+    let id = foes(&spawned)
+        .first()
+        .ok_or("no Sandbox NPC after spawn")?
+        .id
+        .0;
+    run(
+        &mut world,
+        &[ArenaOrder::SandboxNpcSettings {
+            ai: true,
+            target_player: false,
+        }],
+        2,
+    );
+    let settings = world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .and_then(|s| s.actors.get(&id))
+        .ok_or("actor lost after spawn")?;
+    if !settings.ai || settings.target_player {
+        return Err("AI and Target Player did not update the spawned NPC".into());
+    }
+    let original = world.level().clone();
+    let mut module = (**original.module().ok_or("missing original module")?).clone();
+    module.name = "sandbox_second".into();
+    let second = original.clone().with_module(module);
+    world.install(second, None).map_err(|e| e.to_string())?;
+    run(&mut world, &[], 5);
+    if !world
+        .script_state()
+        .sandbox
+        .as_ref()
+        .is_some_and(|state| state.actors.contains_key(&id))
+    {
+        return Err("Sandbox lost a stashed NPC on the other map".into());
+    }
+    world.install(original, None).map_err(|e| e.to_string())?;
+    let returned = run(&mut world, &[], 5);
+    if !foes(&returned).iter().any(|actor| actor.id.0 == id) {
+        return Err("Sandbox NPC missing after returning to the original map".into());
+    }
+    let cleared = run(&mut world, &[ArenaOrder::SandboxClearNpcs], 10);
+    if !foes(&cleared).is_empty() {
+        return Err("Clear left a live NPC".into());
+    }
+    Ok(())
+}

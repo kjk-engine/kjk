@@ -356,7 +356,10 @@ impl<'a> WorldSimV7Host<'a> {
             } else {
                 flags |= combatant_flags::NEUTRAL;
             }
-            if let Some(settings) = self.scripts_state.sandbox.as_ref()
+            if let Some(settings) = self
+                .scripts_state
+                .sandbox
+                .as_ref()
                 .and_then(|state| state.actors.get(&snap.id.0))
             {
                 if flags & combatant_flags::HOSTILE == 0 {

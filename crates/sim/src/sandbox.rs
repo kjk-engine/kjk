@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// A character's build before taking a level, including unspent skill points.
-pub type LevelCheckpoint = (crate::combat::Sheet, crate::levels::Career, u8);
+pub use crate::world::arena::LevelCheckpoint;
 
 /// AI controls shared by the roster, existing actors and the copied tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,9 @@ pub struct ToolSelection {
 /// A native creature build and its independently selected visual template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawn {
+    /// Template providing the combat build.
     pub template: String,
+    /// Alternate template providing only the look.
     pub appearance: Option<String>,
 }
 
@@ -48,7 +50,9 @@ pub enum Weapons {
 /// A customization to apply to a spawned NPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Customization {
+    /// Zero keeps the current vitality.
     pub hp: u16,
+    /// The maximum u16 keeps the current Force pool, while zero removes it.
     pub fp: u16,
     pub feats: Vec<u16>,
     pub powers: Vec<u16>,
@@ -56,6 +60,7 @@ pub struct Customization {
     pub hostility: Hostility,
 }
 
+/// An optional change to a spawned NPC’s allegiance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hostility {
     Keep,
@@ -234,6 +239,8 @@ impl ToolSelection {
 /// Stored only when the session is Sandbox.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
+    /// Specific entry inside a shared module, such as Taris Arena.
+    pub arrival: Option<String>,
     /// Progression checkpoints by character id.
     pub levels: BTreeMap<u32, Vec<LevelCheckpoint>>,
     /// Spawned NPC controls by actor id.
@@ -273,6 +280,7 @@ impl State {
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
+        write_optional(out, self.arrival.as_deref());
         out.u32(self.levels.len() as u32);
         for (id, history) in &self.levels {
             out.u32(*id);
@@ -325,7 +333,10 @@ impl State {
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let mut state = Self::default();
+        let mut state = Self {
+            arrival: read_optional(input)?,
+            ..Self::default()
+        };
         for _ in 0..input.u32()? {
             state.levels.insert(input.u32()?, Self::history(input)?);
         }
@@ -360,75 +371,21 @@ impl State {
 /// Original seat commands for Sandbox tools, captured before combat modes
 /// consume their inputs. Rebuilt at the start of every simulation step.
 #[derive(bevy_ecs::prelude::Resource, Default)]
-pub(crate) struct Commands(pub BTreeMap<crate::Seat, crate::Command>);
-
-/// Place an NPC only where the crosshair ray actually meets a floor.
-pub fn crosshair_floor(
-    world: &dyn collision::CollisionWorld,
-    body: &crate::motion::MotionState,
-    book: &rules::RuleBook,
-) -> Option<[f32; 3]> {
-    use crate::math::{angle_vectors, mad, scale};
-    use collision::{Contents, Extents, UNIT};
-
-    let start = scale(crate::combat::mind::crosshair(body), UNIT);
-    let (forward, ..) = angle_vectors(body.view);
-    let hit = world.trace(
-        start,
-        mad(start, book.interaction.sandbox.tool_reach, forward),
-        &Extents::POINT,
-        Contents::SOLID,
-    );
-    (hit.hit() && !hit.start_solid && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z)
-        .then_some(hit.end)
+pub(crate) struct Commands {
+    pub inputs: BTreeMap<crate::Seat, crate::Command>,
+    /// Derived from inventory, never serialized. A changed stamp also catches a loaded save.
+    pub equipped: BTreeSet<u32>,
+    pub stamp: Option<u64>,
 }
 
-/// Validate a whole body at a picked floor point (metres). Return the
-/// standing origin in motion units, keeping the horizontal aim unchanged.
-/// Each occupied origin is in motion units with its radius in metres.
-pub fn standing_position(
-    world: &dyn collision::CollisionWorld,
-    floor: [f32; 3],
-    personal_space: f32,
-    stood: &[([f32; 3], f32)],
-    book: &rules::RuleBook,
-) -> Option<[f32; 3]> {
-    use crate::math::scale;
-    let mut origin = scale(floor, 1.0 / collision::UNIT);
-    origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
-    let shape = collision::Shape::Upright(collision::player::body_extents(
-        book,
-        crate::motion::STAND_HEIGHT,
-    ));
-    let fit = if world.fits(
-        scale(origin, collision::UNIT),
-        &shape,
-        collision::Contents::PLAYER_SOLID,
-    ) {
-        Some(origin)
-    } else {
-        let point = scale(origin, collision::UNIT);
-        // A point ray can hit a sloping floor below the outer edge
-        // of a standing body. Settle the whole body at the same XY,
-        // from no more than one normal step above that hit.
-        let mut raised = point;
-        raised[2] += book.movement.body.step_height * collision::UNIT;
-        if !world.fits(raised, &shape, collision::Contents::PLAYER_SOLID) {
-            return None;
-        }
-        let hit = world.sweep(raised, point, &shape, collision::Contents::PLAYER_SOLID);
-        (!hit.start_solid
-            && hit.hit()
-            && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z
-            && world.fits(hit.end, &shape, collision::Contents::PLAYER_SOLID))
-        .then(|| scale(hit.end, 1.0 / collision::UNIT))
-    };
-    let space = crate::world::strikes::humanoid_space_with_rules(personal_space, book);
-    fit.filter(|origin| {
-        stood.iter().all(|(other, theirs)| {
-            let delta = crate::math::sub(*origin, *other);
-            delta[2].abs() >= crate::motion::STAND_HEIGHT - crate::motion::SOLE_Z
-                || crate::math::flat_length(delta) * collision::UNIT >= space + theirs
-        })
-    })
+pub use crate::world::scripts::{crosshair_floor, standing_position};
+
+/// Stable key for the combat template and visual appearance in a spawned object.
+pub(crate) fn appearance_key(template: &str, appearance: &str) -> String {
+    format!("{template}|{appearance}")
+}
+
+/// Recover the two resource names when loading a Sandbox creature or drawing it.
+pub fn appearance_parts(key: &str) -> Option<(&str, &str)> {
+    key.split_once('|')
 }

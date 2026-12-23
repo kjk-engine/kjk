@@ -488,7 +488,7 @@ impl Made {
             let soles = crate::cast::soles(player.origin).to_array();
             (soles, player.view[1].to_radians())
         });
-        let appearance = template.split_once('|').map(|(_, look)| look);
+        let appearance = sim::sandbox::appearance_parts(template).map(|(_, look)| look);
         let mut kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));

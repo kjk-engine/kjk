@@ -1464,33 +1464,15 @@ pub(super) fn scripts(
             .collect();
         let cheats = &mut cheats.0;
         super::cheats::policy(&inputs.0, &bodies, cheats, &mut out);
-        let mut tool_input = None;
-        if state.sandbox.is_some() {
-            for &(seat, _, body) in &bodies {
-                let equipped = crate::inventory::slots::SETS[0].into_iter().any(|slot| {
-                    state
-                        .in_slot(body.0, slot)
-                        .and_then(|item| state.items.get(&item.0))
-                        .is_some_and(super::arena::is_tool)
-                });
-                let alive = view.thing(body).is_some_and(|actor| !actor.dead());
-                let pressed = sandbox_commands
-                    .0
-                    .get(&seat)
-                    .is_some_and(|command| command.buttons & crate::input::buttons::ATTACK != 0);
-                let Some(sandbox) = &mut state.sandbox else {
-                    continue;
-                };
-                if sandbox.trigger(body.0, equipped && alive && pressed)
-                    && let Some(order) = super::arena::tool_shot(state, seat)
-                {
-                    tool_input
-                        .get_or_insert_with(|| inputs.0.clone())
-                        .act(seat, order);
-                    tool_fired = true;
-                }
-            }
-        }
+        let tool_input = super::arena::tool_commands(
+            state,
+            &view,
+            &bodies,
+            &sandbox_commands,
+            &inputs.0,
+            &mut out,
+        );
+        tool_fired = tool_input.is_some();
         let input = tool_input.as_ref().unwrap_or(&inputs.0);
         // Classic combat may flatten the actor's aim for its animations.
         // Sandbox tools follow the seat's camera command instead.
@@ -1504,7 +1486,10 @@ pub(super) fn scripts(
                     .iter()
                     .find(|(_, _, body)| *body == acting)
                     .and_then(|(seat, _, _)| {
-                        sandbox_commands.0.get(seat).or_else(|| inputs.0.get(*seat))
+                        sandbox_commands
+                            .inputs
+                            .get(seat)
+                            .or_else(|| inputs.0.get(*seat))
                     })
             {
                 body.view =
@@ -3283,4 +3268,75 @@ fn float(
                     at_ms: now,
                 }),
         );
+}
+
+/// Place an NPC only where the crosshair ray actually meets a floor.
+pub fn crosshair_floor(
+    world: &dyn collision::CollisionWorld,
+    body: &crate::motion::MotionState,
+    book: &rules::RuleBook,
+) -> Option<[f32; 3]> {
+    use crate::math::{angle_vectors, mad, scale};
+    use collision::{Contents, Extents, UNIT};
+
+    let start = scale(crate::combat::mind::crosshair(body), UNIT);
+    let (forward, ..) = angle_vectors(body.view);
+    let hit = world.trace(
+        start,
+        mad(start, book.interaction.sandbox.tool_reach, forward),
+        &Extents::POINT,
+        Contents::SOLID,
+    );
+    (hit.hit() && !hit.start_solid && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z)
+        .then_some(hit.end)
+}
+
+/// Validate a whole body at a picked floor point (metres). Return the
+/// standing origin in motion units, keeping the horizontal aim unchanged.
+/// Each occupied origin is in motion units with its radius in metres.
+pub fn standing_position(
+    world: &dyn collision::CollisionWorld,
+    floor: [f32; 3],
+    personal_space: f32,
+    stood: &[([f32; 3], f32)],
+    book: &rules::RuleBook,
+) -> Option<[f32; 3]> {
+    use crate::math::scale;
+    let mut origin = scale(floor, 1.0 / collision::UNIT);
+    origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
+    let shape = collision::Shape::Upright(collision::player::body_extents(
+        book,
+        crate::motion::STAND_HEIGHT,
+    ));
+    let fit = if world.fits(
+        scale(origin, collision::UNIT),
+        &shape,
+        collision::Contents::PLAYER_SOLID,
+    ) {
+        Some(origin)
+    } else {
+        let point = scale(origin, collision::UNIT);
+        // A point ray can hit a sloping floor below the outer edge
+        // of a standing body. Settle the whole body at the same XY,
+        // from no more than one normal step above that hit.
+        let mut raised = point;
+        raised[2] += book.movement.body.step_height * collision::UNIT;
+        if !world.fits(raised, &shape, collision::Contents::PLAYER_SOLID) {
+            return None;
+        }
+        let hit = world.sweep(raised, point, &shape, collision::Contents::PLAYER_SOLID);
+        (!hit.start_solid
+            && hit.hit()
+            && hit.plane.normal[2] >= book.movement.ground.walkable_normal_z
+            && world.fits(hit.end, &shape, collision::Contents::PLAYER_SOLID))
+        .then(|| scale(hit.end, 1.0 / collision::UNIT))
+    };
+    let space = crate::world::strikes::humanoid_space_with_rules(personal_space, book);
+    fit.filter(|origin| {
+        stood.iter().all(|(other, theirs)| {
+            let delta = crate::math::sub(*origin, *other);
+            delta[2].abs() >= crate::motion::STAND_HEIGHT - crate::motion::SOLE_Z
+                || crate::math::flat_length(delta) * collision::UNIT >= space + theirs
+        })
+    })
 }

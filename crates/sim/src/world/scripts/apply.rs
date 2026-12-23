@@ -160,8 +160,23 @@ pub(in crate::world) fn apply(
         // Exact Sandbox placement is an explicit, rejectable request. The
         // whole standing body must fit at that point and not overlap any
         // living creature or another NPC made earlier in this same step.
-        let exact = if matches!(made.placement, script::Placement::Exact) {
+        let spawned = scripts
+            .state
+            .sandbox
+            .as_ref()
+            .is_some_and(|s| s.actors.contains_key(&made.id.0));
+        let exact = if spawned || matches!(made.placement, script::Placement::Exact) {
             let fit = level.0.with(states.as_deref(), |world| {
+                if let script::Placement::Search(reach) = made.placement {
+                    let space = crate::world::strikes::humanoid_space(made.facts.personal_space);
+                    return crate::install::stand_among(
+                        &level.0,
+                        world,
+                        made.at,
+                        &stood,
+                        (space, reach),
+                    );
+                }
                 crate::sandbox::standing_position(
                     world,
                     made.at,
@@ -178,8 +193,18 @@ pub(in crate::world) fn apply(
                 }
                 if let Some(sandbox) = &mut scripts.state.sandbox {
                     sandbox.actors.remove(&made.id.0);
+                    notices.0.push((
+                        crate::world::LEADER_SEAT,
+                        crate::notice::Notice::Said("No room there. Aim at open floor.".into()),
+                    ));
                 }
                 continue;
+            }
+            if spawned {
+                notices.0.push((
+                    crate::world::LEADER_SEAT,
+                    crate::notice::Notice::Said("NPC spawned.".into()),
+                ));
             }
             fit
         } else {
@@ -250,14 +275,24 @@ pub(in crate::world) fn apply(
             origin[2] += collision::CONTACT_GAP / collision::UNIT - crate::motion::SOLE_Z;
             origin
         };
-        let origin = match made.placement {
-            script::Placement::Exact => exact.unwrap_or_else(at_mark),
-            script::Placement::Search(reach) => level
-                .0
-                .with(states.as_deref(), |world| {
-                    crate::install::stand_among(&level.0, world, made.at, &stood, (space, reach))
-                })
-                .unwrap_or_else(at_mark),
+        let origin = if let Some(at) = exact {
+            at
+        } else {
+            match made.placement {
+                script::Placement::Exact => exact.unwrap_or_else(at_mark),
+                script::Placement::Search(reach) => level
+                    .0
+                    .with(states.as_deref(), |world| {
+                        crate::install::stand_among(
+                            &level.0,
+                            world,
+                            made.at,
+                            &stood,
+                            (space, reach),
+                        )
+                    })
+                    .unwrap_or_else(at_mark),
+            }
         };
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
@@ -1001,7 +1036,29 @@ pub(in crate::world) fn apply(
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
                 }
             }
-            Change::SandboxFlinch { who } => {
+            Change::SandboxFlinch {
+                who,
+                sheet,
+                health,
+                force,
+            } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && fighting.0.alive()
+                {
+                    let fighter = &mut fighting.0;
+                    let now = crate::combat::effects::sheet_now_with_rules(
+                        sheet,
+                        fighter,
+                        clock.time_ms,
+                        &rulebook.0,
+                    );
+                    if health {
+                        fighter.hp = i32::from(now.max_hp) * script::HUNDREDTHS;
+                    }
+                    if force {
+                        fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
+                    }
+                }
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     crate::motion::react(
                         &mut player.0,

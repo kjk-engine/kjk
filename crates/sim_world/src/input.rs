@@ -169,7 +169,9 @@ pub mod holds {
     pub const LAUNCHER: u16 = 1 << 4;
     /// Grab the enemy in front with bare hands.
     pub const GRAB: u16 = 1 << 5;
+    /// Move freely while the Sandbox session accepts flight.
     pub const NOCLIP: u16 = 1 << 6;
+    /// Use the fast flight speed during noclip.
     pub const NOCLIP_FAST: u16 = 1 << 7;
     /// Keep the weapon in hand out. The view holds this for its player's
     /// own character, in first and in third person. A weapon that is out

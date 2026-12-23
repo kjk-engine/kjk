@@ -401,9 +401,13 @@ pub enum ArenaOrder {
     SandboxNpcSettings { ai: bool, target_player: bool },
     /// Place a Sandbox NPC at the seat's crosshair.
     SandboxSpawn {
+        /// Native build and appearance.
         spawn: crate::sandbox::Spawn,
+        /// Start as an enemy instead of a friendly NPC.
         hostile: bool,
+        /// Allow this actor to make combat decisions.
         ai: bool,
+        /// Allow hostile AI to choose a party member.
         target_player: bool,
     },
     /// Copy a typed operation into the Tool Blaster.

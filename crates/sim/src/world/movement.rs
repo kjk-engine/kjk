@@ -139,7 +139,20 @@ pub(super) fn restrict_seats(
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
     // commands pass untouched.
-    sandbox_commands.0.clear();
+    sandbox_commands.inputs.clear();
+    if scripts.state.sandbox.is_some() {
+        let items = &scripts.state.items;
+        if sandbox_commands.stamp != Some(items.stamp()) {
+            sandbox_commands.equipped.clear();
+            sandbox_commands.equipped.extend(
+                items
+                    .values()
+                    .filter(|item| super::arena::is_tool(item))
+                    .map(|item| item.holder),
+            );
+            sandbox_commands.stamp = Some(items.stamp());
+        }
+    }
     let strip_seats: Vec<Seat> = inputs
         .0
         .iter()
@@ -153,7 +166,7 @@ pub(super) fn restrict_seats(
                 command.holds &= !(crate::input::holds::NOCLIP | crate::input::holds::NOCLIP_FAST);
             }
             if scripts.state.sandbox.is_some() && !held.world {
-                sandbox_commands.0.insert(seat, command);
+                sandbox_commands.inputs.insert(seat, command);
             }
             super::modes::strip_command(&mut command, &modes, held.world);
             if scripts.state.sandbox.is_some() && before.holds & crate::input::holds::NOCLIP != 0 {

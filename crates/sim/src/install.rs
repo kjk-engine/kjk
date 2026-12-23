@@ -308,6 +308,11 @@ impl SimWorld {
             }
             _ => Vec::new(),
         };
+        if let Some(sandbox) = &mut carried.state.sandbox {
+            sandbox.arrival = arrival.map(str::to_owned);
+            sandbox.flying.clear();
+            sandbox.held.clear();
+        }
         *self = next;
         self.enter_module(carried);
         if let Some(report) = reconciled {

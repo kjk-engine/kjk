@@ -23,6 +23,8 @@
 
 pub mod edits;
 
+pub type LevelCheckpoint = (crate::combat::Sheet, crate::levels::Career, u8);
+
 use script_ncs::vm::ObjectId;
 
 use super::cheats::Outcome;
@@ -37,6 +39,7 @@ use crate::snapshot::SimId;
 
 /// The tag of the Debug Mode map's terminal.
 pub const TERMINAL_TAG: &str = "kjk_debug_terminal";
+/// Tag of the optional upgrade station at a Sandbox arrival.
 pub const WORKBENCH_TAG: &str = "kjk_sandbox_workbench";
 
 /// An arena's rules (metres, degrees and sim ms).
@@ -51,6 +54,7 @@ pub struct Rules {
     pub respawn_ms: u64,
     /// The Debug Mode terminal, on a level that has one.
     pub terminal: Option<Terminal>,
+    /// Upgrade station when the selected installation supplies its template.
     pub workbench: Option<Terminal>,
 }
 
@@ -137,15 +141,25 @@ pub(super) fn orders(
             super::cheats::tell(out, own, refused);
             continue;
         }
+        let feedback = |out: &mut Out, words: &str| {
+            out.notices
+                .push((Some(own), crate::notice::Notice::Said(words.into())));
+        };
+        let sandbox_session = state.sandbox.is_some() && rules.is_some();
         match edit(library, view, state, *seat, order, out, book) {
             Some(true) => {
                 cheats.used |= rules.is_none();
+                if sandbox_session {
+                    feedback(out, "Character updated.");
+                }
                 edited = true;
                 continue;
             }
             Some(false) => {
                 if rules.is_none() {
                     super::cheats::tell(out, own, Outcome::Unknown);
+                } else if sandbox_session {
+                    feedback(out, "Cannot make that change to this character.");
                 }
                 continue;
             }
@@ -177,9 +191,11 @@ pub(super) fn orders(
                 }
                 if let Some(sandbox) = &mut state.sandbox {
                     sandbox.tools.insert(seat.0, tool_selection.clone());
+                    feedback(out, "Copied to the Tool Blaster.");
                 }
             }
             ArenaOrder::SandboxClearNpcs if state.sandbox.is_some() && rules.is_some() => {
+                feedback(out, "Cleared spawned NPCs on this map.");
                 for actor in view.things {
                     if state
                         .sandbox
@@ -204,9 +220,12 @@ pub(super) fn orders(
                     if let Some(tool) = sandbox.tools.get_mut(&seat.0) {
                         tool.settings = settings;
                     }
+                    feedback(out, "NPC settings updated.");
                     for actor in sandbox.actors.values_mut() {
                         *actor = settings;
                     }
+                } else {
+                    feedback(out, "NPC settings are available only in Sandbox.");
                 }
             }
             ArenaOrder::Spawn(template) => {
@@ -235,6 +254,7 @@ pub(super) fn orders(
             }
             ArenaOrder::SandboxCustomize(customization) => {
                 let Some(target) = aimed_actor(acting) else {
+                    feedback(out, "Aim at a spawned NPC.");
                     continue;
                 };
                 if state
@@ -255,10 +275,14 @@ pub(super) fn orders(
                         customization,
                         book,
                     );
+                    feedback(out, "NPC updated.");
+                } else {
+                    feedback(out, "Aim at a spawned NPC.");
                 }
             }
             ArenaOrder::SandboxDelete => {
                 let Some(target) = aimed_actor(acting) else {
+                    feedback(out, "Aim at a spawned NPC.");
                     continue;
                 };
                 if state
@@ -274,6 +298,9 @@ pub(super) fn orders(
                         ms: 0,
                         going: None,
                     });
+                    feedback(out, "NPC removed.");
+                } else {
+                    feedback(out, "Aim at a spawned NPC.");
                 }
             }
             ArenaOrder::SandboxSpawn {
@@ -287,10 +314,14 @@ pub(super) fn orders(
                 }
                 let template = script::key(&spawn.template);
                 let composed = spawn.appearance.as_ref().and_then(|appearance| {
-                    sandbox_creature(library, &format!("{template}|{}", script::key(appearance)))
+                    sandbox_creature(
+                        library,
+                        &crate::sandbox::appearance_key(&template, &script::key(appearance)),
+                    )
                 });
                 let facts = composed.as_ref().or_else(|| library.creature(&template));
                 let Some(mut sheet) = facts.and_then(|facts| facts.sheet) else {
+                    feedback(out, "This NPC is unavailable.");
                     continue;
                 };
                 let (at, placement) = match aim_at(acting) {
@@ -299,7 +330,10 @@ pub(super) fn orders(
                         let (sin, cos) = crate::math::sin_cos_deg(body.yaw);
                         let [x, y, z] = body.position;
                         let ahead = book.world.arena.spawn_ahead_m;
-                        ([x + cos * ahead, y + sin * ahead, z], script::Placement::Search(crate::install::ARENA))
+                        (
+                            [x + cos * ahead, y + sin * ahead, z],
+                            script::Placement::Search(crate::install::ARENA),
+                        )
                     }
                 };
                 let yaw = body.yaw + 180.0;
@@ -307,7 +341,10 @@ pub(super) fn orders(
                     Some(facts) => script::make_placed(library, state, out, &facts, at, yaw),
                     None => script::make(library, state, out, &template, at, yaw),
                 };
-                let Some(made) = made else { continue };
+                let Some(made) = made else {
+                    feedback(out, "Cannot create another NPC.");
+                    continue;
+                };
                 if let Some(put) = out.made.iter_mut().find(|put| put.id == made) {
                     put.placement = placement;
                 }
@@ -419,8 +456,14 @@ fn place_terminal(
     out: &mut Out,
 ) {
     let tag = &terminal.facts.tag;
-    let made = view.things.iter().any(|thing| thing.tag() == tag)
-        || out.made.iter().any(|made| made.facts.tag == *tag);
+    // The Taris arena and cantina share a module but have separate arrivals.
+    let made = view.things.iter().any(|thing| {
+        thing.tag() == tag
+            && (state.sandbox.is_none()
+                || crate::math::sub(thing.position, terminal.at)
+                    .iter()
+                    .all(|d| d.abs() < 0.5))
+    }) || out.made.iter().any(|made| made.facts.tag == *tag);
     if !made {
         let facts = &terminal.facts;
         let yaw = facts.kind.yaw_facing(terminal.yaw);
@@ -549,7 +592,7 @@ fn edit(
             } else {
                 state.unspent.insert(who.0, banked);
             }
-            whole(library, state, out, who, before);
+            whole(library, state, out, who, edits::kept(before, &sheet));
             return Some(true);
         }
         ArenaOrder::Ability { ability, score, .. } => {
@@ -636,9 +679,8 @@ fn customize(
         }
         chosen.insert(row);
     }
-    let defaults = actor.facts.as_ref().and_then(|facts| facts.sheet);
     if data.feats.is_empty() {
-        chosen = defaults.map_or(sheet.feats, |sheet| sheet.feats);
+        chosen = sheet.feats;
     }
     let mut powers = crate::combat::sheet::Powers::default();
     for &row in &data.powers {
@@ -648,7 +690,7 @@ fn customize(
         powers.insert(row);
     }
     if data.powers.is_empty() {
-        powers = defaults.map_or(sheet.powers, |sheet| sheet.powers);
+        powers = sheet.powers;
     }
     let faction = match data.hostility {
         crate::sandbox::Hostility::Friendly => factions::FRIENDLY_1,
@@ -689,15 +731,11 @@ fn customize(
             return;
         }
     }
-    let defaults = actor.facts.as_ref().map(|facts| &facts.inventory);
     for (slot, item) in [(RIGHT_WEAPON, right), (LEFT_WEAPON, left)] {
-        let desired = if matches!(data.weapons, crate::sandbox::Weapons::Default) {
-            defaults
-                .and_then(|items| items.iter().find(|item| item.slot == Some(slot)))
-                .map(|item| item.template.as_str())
-        } else {
-            item.map(|item| item.template.as_str())
-        };
+        if matches!(data.weapons, crate::sandbox::Weapons::Default) {
+            break;
+        }
+        let desired = item.map(|item| item.template.as_str());
         let previous = state.in_slot(who.0, slot);
         if previous
             .and_then(|id| state.items.get(&id.0))
@@ -715,22 +753,29 @@ fn customize(
             state.equip(catalog, out, item, who.0, slot, who.0);
         }
     }
-    sheet.max_hp = data.hp.max(1);
-    // The picker specifies the visible maximum, which normally includes
-    // ability and mastery bonuses in addition to the sheet's base FP.
-    use crate::combat::sheet::Ability;
-    let mut per_level = sheet.modifier(Ability::Wisdom);
-    if sheet.flags & flags::TSL == 0 {
-        per_level += sheet.modifier(Ability::Charisma);
+    let health = data.hp != 0;
+    let force = data.fp != u16::MAX;
+    if health {
+        sheet.max_hp = data.hp;
     }
-    let bonus = per_level * i32::from(sheet.level) + sheet.mastery_fp_with_rules(book);
-    let base = (i32::from(data.fp) - bonus).clamp(1, i32::from(u16::MAX));
-    sheet.max_fp = if data.fp == 0 { 0 } else { base as u16 };
-    sheet.bonus_fp = if data.fp == 0 {
-        0
-    } else {
-        (i32::from(data.fp) - base - bonus).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
-    };
+    if force {
+        // The picker specifies the visible maximum, which normally includes
+        // ability and mastery bonuses in addition to the sheet's base FP.
+        use crate::combat::sheet::Ability;
+        let mut per_level = sheet.modifier(Ability::Wisdom);
+        if sheet.flags & flags::TSL == 0 {
+            per_level += sheet.modifier(Ability::Charisma);
+        }
+        let bonus = per_level * i32::from(sheet.level) + sheet.mastery_fp_with_rules(book);
+        let base = (i32::from(data.fp) - bonus).clamp(1, i32::from(u16::MAX));
+        sheet.max_fp = if data.fp == 0 { 0 } else { base as u16 };
+        sheet.bonus_fp = if data.fp == 0 {
+            0
+        } else {
+            (i32::from(data.fp) - base - bonus).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                as i16
+        };
+    }
     sheet.feats = chosen;
     sheet.powers = powers;
     if sheet.faction != faction {
@@ -738,8 +783,12 @@ fn customize(
         out.changes.push(Change::CancelCombat { who });
     }
     out.changes.push(Change::Sheet { who, sheet });
-    out.changes.push(Change::Whole { who, sheet });
-    out.changes.push(Change::SandboxFlinch { who });
+    out.changes.push(Change::SandboxFlinch {
+        who,
+        sheet,
+        health,
+        force,
+    });
 }
 
 /// A Tool Blaster equipped in the active weapon set.
@@ -750,7 +799,47 @@ pub(super) fn is_tool(item: &crate::inventory::Item) -> bool {
             .is_some_and(|slot| crate::inventory::slots::SETS[0].contains(&slot))
 }
 
-pub(super) fn tool_shot(state: &State, seat: Seat) -> Option<Action> {
+/// Convert a fresh trigger press into an arena order without editing the recorded input.
+pub(super) fn tool_commands(
+    state: &mut State,
+    view: &View,
+    bodies: &[SeatBody],
+    sandbox_commands: &crate::sandbox::Commands,
+    inputs: &TickInput,
+    out: &mut Out,
+) -> Option<TickInput> {
+    let mut tool_input = None;
+    if state.sandbox.is_some() {
+        for &(seat, _, body) in bodies {
+            let equipped = sandbox_commands.equipped.contains(&body.0);
+            let alive = view.thing(body).is_some_and(|actor| !actor.dead());
+            let pressed = sandbox_commands
+                .inputs
+                .get(&seat)
+                .is_some_and(|command| command.buttons & crate::input::buttons::ATTACK != 0);
+            let Some(sandbox) = &mut state.sandbox else {
+                continue;
+            };
+            if sandbox.trigger(body.0, equipped && alive && pressed) {
+                let Some(order) = tool_shot(state, seat) else {
+                    out.notices.push((
+                        None,
+                        crate::notice::Notice::Said(
+                            "Choose an NPC in the Sandbox menu first.".into(),
+                        ),
+                    ));
+                    continue;
+                };
+                tool_input
+                    .get_or_insert_with(|| inputs.clone())
+                    .act(seat, order);
+            }
+        }
+    }
+    tool_input
+}
+
+fn tool_shot(state: &State, seat: Seat) -> Option<Action> {
     let tool = state.sandbox.as_ref()?.tools.get(&seat.0)?;
     Some(Action::Arena(
         tool.operation.order(tool.hostile, tool.settings),
@@ -762,7 +851,7 @@ pub fn sandbox_creature(
     library: &Library,
     template: &str,
 ) -> Option<std::sync::Arc<crate::module::ObjectData>> {
-    let (combat, appearance) = template.split_once('|')?;
+    let (combat, appearance) = crate::sandbox::appearance_parts(template)?;
     let mut facts = library.creature(combat)?.as_ref().clone();
     let look = library.creature(appearance)?;
     let body = look.body?;
