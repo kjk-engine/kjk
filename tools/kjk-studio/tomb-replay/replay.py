@@ -134,10 +134,14 @@ class Link:
         return False
 
     def read(self):
+        """Reads live.json. The texts of the mod are in a block of their own, and
+        this puts them beside the other fields. A field without a value is
+        missing in that block."""
         for _ in range(100):
             try:
                 with open(self.live, encoding="utf-8") as file:
-                    return json.load(file)
+                    live = json.load(file)
+                return {**live, **live.get("untrusted_metadata", {})}
             except (OSError, ValueError):
                 time.sleep(0.05)
         raise SystemExit("live.json does not read")
@@ -164,12 +168,13 @@ class Link:
             live = self.read()
             if live["answered"] >= before + len(lines):
                 mine = [a for a in live["answers"] if before < a["n"] <= before + len(lines)]
-                return [a["answer"] for a in mine]
+                return [a["untrusted_metadata"]["answer"] for a in mine]
         raise SystemExit("no answers to %r" % (lines,))
 
     def file(self, name):
+        """Reads a file that a command wrote into the link folder."""
         with open(os.path.join(self.folder, name), encoding="utf-8") as file:
-            return json.load(file)
+            return json.load(file)["untrusted_metadata"]["answer"]
 
 
 def stage_scripts_in_link(link):
@@ -331,7 +336,7 @@ def main():
             waited = time.time()
             while time.time() - waited < 180:
                 live = link.read()
-                if live["trying"] is None and live["last_try"]:
+                if live["trying"] is None and live.get("last_try"):
                     return live["last_try"]
                 time.sleep(0.3)
             raise SystemExit("the quiz's trial did not end")

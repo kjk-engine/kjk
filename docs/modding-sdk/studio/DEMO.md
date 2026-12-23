@@ -6,7 +6,7 @@ All commands below use `--headless` so the walkthrough runs cleanly on CI runner
 
 ## 1. Short Demo — Proving Ground (no game install required)
 
-The built-in `course` proving ground runs without a KOTOR 1 or KOTOR 2 install. The `.github/workflows/studio.yml` workflow executes these steps on Linux and Windows.
+The built-in `course` proving ground runs without a KOTOR or KOTOR II install. The `.github/workflows/studio.yml` workflow executes these steps on Linux and Windows.
 
 Build both binaries:
 
@@ -52,9 +52,9 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/demo-course" \
   ./target/release/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
 ```
 
-## 2. Full Demo — Ebon Hawk (`ebo_m12aa`, requires a KOTOR 1 install)
+## 2. Full Demo — Ebon Hawk (`ebo_m12aa`, requires a KOTOR install)
 
-With KOTOR 1 installed (auto-discovered or via `KJK_KOTOR1`):
+With KOTOR installed (auto-discovered or via `KJK_KOTOR1`):
 
 1. **Open, edit, and save** `ebo_m12aa` into a mod folder:
 
@@ -71,7 +71,7 @@ MOD="$WORK/ebon-hawk-demo"
 
 `$KJK_HOME/logs/<run>/studio_dump.json` (or `kjk-artifacts/runs/<run>/studio_dump.json` in `probes` builds) records the saved project, box, and light under `facts.editor`.
 
-2. **Test-play headless** through an ephemeral `--profile` with isolated test saves (`KJK_SAVES`), never writing into the KOTOR 1 install:
+2. **Test-play headless** through an ephemeral `--profile` with isolated test saves (`KJK_SAVES`), never writing into the KOTOR install:
 
 ```bash
 PROFILE="$WORK/ebon-hawk-profile.toml"

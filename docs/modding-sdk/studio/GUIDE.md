@@ -1,12 +1,12 @@
 # kjk Studio Guide
 
-kjk Studio (`kjk-studio`) is the visual editor of the kjk Modding SDK. You use it to edit existing KOTOR and KOTOR 2 areas, assemble new maps from KOTOR and Jedi Academy rooms, place props and collision, author quests, conversations, and scripts, tune lighting, and bake lightmaps.
+kjk Studio (`kjk-studio`) is the visual editor of the kjk Modding SDK. You use it to edit existing KOTOR and KOTOR II areas, assemble new maps from KOTOR and Jedi Academy rooms, place props and collision, author quests, conversations, and scripts, tune lighting, and bake lightmaps.
 
 Every kjk Studio project is a standard kjk mod folder. Nothing is ever written into your game install folders. What you test in Studio is the exact mod folder that players add in the mod manager.
 
 ## Starting kjk Studio
 
-Download the kjk Studio release package (`kjk-studio-<os>-<arch>-<version>`) or install it through the kjk Launcher. On macOS the app is `kjk Studio.app`. On Windows and Linux the program is `kjk-studio`. The Studio package ships with its own `kjk` built with the editor helper commands for test play, lightmap bakes, collision audits, and script or conversation trials.
+Download the kjk Studio release package (`kjk-studio-<os>-<arch>-<version>`) or install it with the kjk launcher. On macOS the app is `kjk Studio.app`. On Windows and Linux the program is `kjk-studio`. The Studio package includes its own `kjk`, which is built with the editor helper commands for test play, lightmap bakes, collision audits, and script or conversation trials.
 
 If you build from source:
 
@@ -17,18 +17,20 @@ cargo build --release -p launcher --bin kjk -p studio --bin kjk-studio
 Start `kjk-studio` with no arguments to open the project picker.
 
 - **Recent projects** appear on the left, most recently changed first, regardless of where their folders live on disk.
-- **Installed levels** for KOTOR 1 and KOTOR 2 appear on the right, with a search box. Selecting a level and clicking **Open** creates a new mod folder for that level.
+- **Installed levels** for KOTOR and KOTOR II appear on the right, with a search box. Selecting a level and clicking **Open** creates a new mod folder for that level.
 - **New map** creates a new map recipe that inherits its starting light, fog, and sound settings from the selected level.
 - **Jedi Academy** appears as a third tab when Jedi Academy is installed. Selecting a Jedi Academy level opens the room cutter so you can cut rooms for use in KOTOR maps.
 - **Import old project** converts a legacy `kjk-editor` 0.20.x project or legacy export into a kjk Studio mod folder. See [IMPORT.md](IMPORT.md).
 
 ### Opening a Mod That Was Made Elsewhere
 
-Studio opens every mod in My mods, also one that `kjk mod new`, an AI or a person made without Studio. Choose it in the picker or in **File > Open project**, or name its folder on the command line:
+kjk Studio opens every mod in My mods, including mods that `kjk mod new`, an AI or a person made without kjk Studio. Choose the mod in the picker or in **File > Open mod…**, or name its folder on the command line:
 
 ```sh
-kjk-studio ~/.kjk/studio/projects/kylo-saber
+kjk-studio <kjk>/studio/projects/kylo-saber
 ```
+
+`<kjk>` is the folder of kjk: `%APPDATA%\kjk` on Windows, `~/Library/Application Support/kjk` on macOS and `~/.config/kjk` on Linux.
 
 Studio shows what the mod changes:
 
@@ -149,7 +151,7 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 
 - **Jump and drop links** connect separate walkable areas or provide shortcuts such as dropping from a balcony. Each link has a name, a kind (`jump` or `drop`), a start point, and a landing point, saved in `areas/<module>.toml`.
 - **Speed and height checks.** Studio calculates the lowest running speed needed for each jump link and displays it in the details panel. It warns whenever a jump needs more than 4.0 m/s (KOTOR's normal running speed) and refuses any jump link that rises higher than a plain 1.27 m jump without a crouch.
-- **In play.** Links work in both standard movement and classic real-time-with-pause mode. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
+- **In play.** Links work in both standard movement and Classic combat. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
 
 ### Quests, Items, Conversations, and Scripts
 
@@ -184,7 +186,7 @@ Cuts are saved in `ja/cuts/<level>.toml` together with the source Jedi Academy l
 - **Light kinds and room brightness.** Changing a fitting's light kind writes to `lighting/kinds.toml` and affects all fittings of that kind across your mod. Room brightness targets for lightmap baking are editor-only and stay in `.kjk-studio/bake-levels.toml`.
 - **Sun.** Set a custom sun direction, color, strength, and radius in `areas/<module>.toml`, or reset it back to the level's default.
 - **Classic vs. Enhanced lighting.** Under Classic lighting, mod lights, mod lamps, and mod bakes stay off so the game matches the original look. Under Enhanced lighting, `kjk` picks a bake in this order: first `--bake <folder>` if passed, then the latest mod in load order with `bakes/<module>/`, then the official lighting download. If no mod provides a bake for a level and a mod adds lights/lamps or sets `own_lights = true`, Enhanced lighting renders that level live.
-- **Baking from Studio.** Use **Lighting > Bake lighting** to run a lightmap bake on your current scene. Studio passes your temporary profile via `--profile` and previews the unkept bake via `--bake <folder>` during test play. Choose **Keep bake** to copy the finished bake into `bakes/<module>/` so it ships with your mod.
+- **Baking from Studio.** Use **Lighting > Bake lighting** to run a lightmap bake on your current scene. Studio passes your temporary profile via `--profile` and previews the unkept bake via `--bake <folder>` during test play. Choose **Keep bake** to copy the finished bake into `bakes/<module>/` so that your mod includes it.
 - **Updating kjk's built-in light data (engine developers).** Engine developers who tune kjk's built-in light kinds, fittings, or bake targets do so in an ordinary Studio project and then run:
 
 ```sh
@@ -209,7 +211,7 @@ Studio keeps the choice in `.kjk-studio/project.toml`. An older project with `te
 
 An audit, a bake and the trial of a script use only the game, the mods that your project needs, and your project. So the other mods that you play with cannot change a bake. When you chose a profile by its name, they use that profile too.
 
-**Manage mods** in the Play menu opens the kjk Launcher on the mods of the chosen profile. Studio finds the launcher after you have started the launcher once.
+**Manage mods** in the Play menu opens the kjk launcher on the mods of the chosen profile. Studio finds the launcher after you have started the launcher once.
 
 Saves created during test play are stored separately in `<kjk>/studio/test-saves/<mod-id>/` so they never mix with your personal playthrough saves. Test-play saves load with the Fit policy so you can keep reusing a test save even when your mod's schema version or dependencies change.
 
@@ -221,7 +223,7 @@ Click **Problems** in the menu bar to see what is wrong with your project. The p
 - the levels and files that Studio left out when it opened the project;
 - objects and settings that Studio cannot save;
 - everything that `kjk mod check` finds in the files of the project;
-- the issues that the profile of test play has with the project, in the same words as the kjk Launcher.
+- the issues that the profile of test play has with the project, in the same words as the kjk launcher.
 
 kjk looks at the files and at the profile when you open a project, after each save, and when you choose other mods for test play. You can go on with your work during that time. **Check again** starts a new look after you changed a file in another program.
 
@@ -260,13 +262,13 @@ The mods of kjk Studio work in kjk only. Studio makes no mods for the original p
 
 An AI app with MCP, the Model Context Protocol, can work in the Studio that you have open. It adds, moves and deletes things, writes conversations and scripts, and looks at pictures of the level. You see each change in the window and can undo it.
 
-1. Set up kjk in your AI app once. For Claude Code, the command is `claude mcp add kjk -- "<kjk>/bin/kjk" mod mcp`. The launcher shows the right command for your computer.
+1. Set up kjk in your AI app once. For Claude Code, the command is `claude mcp add kjk -- "<kjk>/bin/kjk" mod mcp`. The kjk launcher shows the right command for your computer.
 2. Start kjk Studio, and turn on **AI access** at the top right of the window. It is off each time Studio starts, and an AI cannot turn it on.
 3. Ask the AI for a change, such as "add a crate beside the door".
 
 One call of an AI is one undo step. The Agent log names the AI that made the change.
 
-The choice for AIs in the launcher counts in Studio too. With **Ask first**, an AI may change the open project, and only you can save it. With **Off** and with **Pause AI**, an AI can only look. When an AI wants to open another project or to close Studio, and the project has unsaved changes, Studio asks you first.
+The choice for AIs in the kjk launcher applies in kjk Studio too. With **Ask first**, an AI can change the open project, and only you can save, bake, test, start the game, or add a level or a map. With **Off** and with **Pause AI**, an AI can only read the project. It cannot take pictures or move the camera. When an AI wants to open another project or to close Studio, and the project has unsaved changes, Studio asks you first.
 
 **Copy context** copies the current project, the level, the place of the camera and the details of the selected object. You can paste the text into any AI chat.
 
@@ -285,7 +287,7 @@ A program without MCP can write commands into a file. [AI Access in kjk Studio](
 
 ## Benchmarks and Verification Tools
 
-Repository benchmarks under `tools/kjk-studio/` exercise kjk Studio end to end against a local KOTOR 1 install without ever touching the game folder:
+Repository benchmarks under `tools/kjk-studio/` exercise kjk Studio end to end against a local KOTOR install without ever touching the game folder:
 
 - `tools/kjk-studio/tomb-replay/replay.py` — builds the Tomb of Vessk Tarn through the inbox of AI access (17 rooms, quest, items, quiz terminal, scripts, lights), checks facts and quiz trials, and validates/packs the resulting mod folder.
 - `tools/kjk-studio/tomb-speedrun/run.py` — builds the tomb and runs a headless `kjk --profile` playthrough from the Valley of the Dark Lords to the final reward.

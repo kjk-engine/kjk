@@ -44,7 +44,7 @@ KJK_HOME=/tmp/kjk-studio-run KJK_EDITOR_LINK=1 \
   kjk-studio k1 ebo_m12aa --headless
 ```
 
-Only the value `1` turns AI access on, and only in a Studio without a window. `KJK_EDITOR_LINK=worker1` starts a Studio with a pipe and a link folder of its own (`studio/editor-link-worker1`), and AI access is off there. Add `--cmds "edit ui link on; wait 3600s"` to turn it on for a run of one hour. Without the `wait`, Studio ends when it has turned AI access on. Set the same variable for the `kjk mod mcp` that uses this Studio.
+Only the value `1` turns AI access on, and only in a Studio without a window. `KJK_EDITOR_LINK=worker1` starts a Studio with a pipe and a link folder of its own (`studio/editor-link-worker1`), and AI access is off there. Add `--cmds "edit ui link on; wait 3600s"` to turn it on for a run of one hour. Without the `wait`, Studio ends when it has turned AI access on. Set the same variable for the `kjk mod mcp` process that connects to this kjk Studio.
 
 ### 2. Change the Project with the MCP Tools
 
@@ -57,9 +57,9 @@ Only the value `1` turns AI access on, and only in a Studio without a window. `K
 5. Look at the result with `studio_camera` or the command `frame`, and then `studio_shot`.
 6. Save with `studio_save`.
 
-One call is one undo step. `studio_undo` takes back the last step, and `made_by` in the answer says who made it. The player works in the same undo list, so do not take back a step of the player.
+One call is one undo step. `studio_undo` undoes the last step, and `made_by` in the answer says who made it. The player works in the same undo list, so do not undo a step of the player.
 
-What works depends on the player's choice for AIs in the launcher:
+What works depends on the player's choice for AIs in the kjk launcher:
 
 - **Allow:** every tool works.
 - **Ask first:** you may change the open project, which stays in Studio's memory until somebody saves it. `studio_save`, `bake`, `play` and the other commands that write files answer with `PERSON_ONLY`. Tell the player what you changed, and ask them to look at it in Studio and to save it.
@@ -88,7 +88,7 @@ A program without MCP writes its commands into a file such as `inbox-20261223-10
 ### Take a Picture
 
 - **From the running Studio.** Call `studio_shot`. It answers with a picture of the view alone, without the panels. With `window`, the picture shows the whole window. Studio takes it when the view has settled, so no wait is needed after a change.
-- **Through the inbox.** Send `shot view <name>.png`. It writes the picture into the link folder. `pictures` in `live.json` lists the pictures that are written, so wait for the name there.
+- **Through the inbox.** Send `shot view <name>.png`. It writes the picture into the link folder. `untrusted_metadata.pictures` in `live.json` lists the pictures that are written, so wait for the name there.
 - **In one command, without AI access.** `kjk-studio tsl <module> --headless --viewer --size 1920x1080 --camera X Y Z YAW PITCH --shot /path/<name>.png` opens the level at that camera, takes the picture of the view once it has settled, writes it and quits. The exit code says whether the picture was written. Two such pictures of an unchanged scene are nearly the same. They differ a little only where something moves with time, such as rain, plants in the wind or a flickering light.
 
 Use the same camera and the same size to compare a change.
@@ -168,7 +168,7 @@ kjk mdl mannequin k1 female --out ./mannequin-kit
 ```
 
 Through `studio_run` and the inbox, Character Mode accepts:
-- `reload` (waits until remount + reload completes before `shot view` fires; exposes `reload_generation`, `last_reload_ms`, `last_reload_tier`, `reload_error` in `live.json`)
+- `reload` (waits until remount + reload completes before `shot view` fires; exposes `reload_generation`, `last_reload_ms`, `last_reload_tier`, `untrusted_metadata.reload_error` in `live.json`)
 - `camera preset front|back|flank|left|right|face|eyes|mouth|nape|hips|full`
 - `lighting enhanced|classic|baked`, `light_yaw <deg>`, `stage neutral|<module> [x y z yaw]`
 - `character mannequin|appearance|body|body_tex|head|head_tex|armor|headgear|rhand|lhand <val>`
