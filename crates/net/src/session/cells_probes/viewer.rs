@@ -10,7 +10,7 @@ use sim::components::ComponentSection;
 use sim::{SimId, Snapshot, TickInput};
 
 use crate::codec::{CELL_RING, CellRebuilt, CellState, ClientRing, Pick, RowCache, encode_state};
-use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows, own_bytes};
+use crate::session::cells_rows::{CellRows, OWN_BYTES, Skips, Wish, choose_rows};
 use crate::session::msg::{Payload, put_cell_seats};
 use crate::wire::WireError;
 
@@ -252,7 +252,7 @@ pub fn send(
             skips: &mut lane.skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows, own_bytes(true));
+    let chosen = choose_rows(&mut rows, OWN_BYTES[0]);
     let views: Vec<CellState> = (rows.iter().zip(&chosen))
         .map(|(cell, picks)| cell.now.view(cell.base, picks, None))
         .collect();

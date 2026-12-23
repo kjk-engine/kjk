@@ -22,7 +22,7 @@ use sim::{
 };
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
-use super::super::cells_rows::{CellRows, Skips, Wish, choose_rows, own_bytes};
+use super::super::cells_rows::{CellRows, Skips, Wish, choose_rows};
 use super::super::msg::put_cell_seats;
 use super::super::parts::Kind;
 use super::IDLE_TICKS;
@@ -168,6 +168,8 @@ pub(super) struct Target {
     pub universe: UniversePart,
     /// Cells in which nothing changes are in this send too.
     pub with_idle: bool,
+    /// The most bytes of changed rows for the cell of the body.
+    pub own_bytes: usize,
     pub cells: Vec<TargetCell>,
 }
 
@@ -177,7 +179,7 @@ pub(super) struct CellsJob {
     pub(super) id: u64,
     pub(super) encode_gen: u64,
     /// The session has more than 4 seats. Each player then gets only its own
-    /// commands back, and fewer rows of its cell in one send (`own_bytes`).
+    /// commands back.
     pub(super) many_seats: bool,
     pub(super) input: Arc<TickInput>,
     pub(super) cells: Vec<CellNow>,
@@ -418,7 +420,7 @@ impl Choice<'_> {
                 }
             })
             .collect();
-        let picks = choose_rows(&mut rows, own_bytes(self.many_seats));
+        let picks = choose_rows(&mut rows, target.own_bytes);
         let views: Vec<SentView> = (rows.iter().zip(&sent).zip(&picks))
             .map(|((row, at), picks)| {
                 let cell = &target.cells[*at];

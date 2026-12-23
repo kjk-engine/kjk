@@ -49,7 +49,7 @@ use super::super::cells_msg::{
     CellPlace, CellPrepare, CellStay, Crossing, Epochs, MAX_CELLS, UniversePart,
     admit_without_cell, of_universe,
 };
-use super::super::cells_rows::{Skips, TooLarge, fits};
+use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
 use super::super::crossings::CrossingList;
 use super::super::msg::{ClockReport, Message, can_be_of_a_cell, cells_hold};
 use super::super::parts::{HalfRate, Kind, Large, PART, Sender};
@@ -184,6 +184,7 @@ pub(super) struct SeatCells {
     /// How many of the next sends have to go because the gates changed.
     gate_sends: u8,
     half: HalfRate,
+    own_limit: OwnLimit,
     /// A send waits to go.
     due: bool,
     /// The job that runs for this player.
@@ -1139,6 +1140,7 @@ impl Server {
                     now,
                     running,
                     since_us: now.since(stepped),
+                    many_seats: job.many_seats,
                 };
                 match cells.target(conn, host, &moment, &mut job.cells) {
                     Some(target) => {
@@ -1241,6 +1243,8 @@ struct Moment {
     now: NetTime,
     running: bool,
     since_us: u64,
+    /// The session has more than 4 seats.
+    many_seats: bool,
 }
 
 impl Stay {
@@ -1374,6 +1378,10 @@ impl SeatCells {
                 crossings: self.crossings.run(host.tick),
             },
             with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
+            own_bytes: match moment.many_seats {
+                true => OWN_BYTES[0],
+                false => self.own_limit.at(moment.now, &conn.link.stats()),
+            },
             cells,
         })
     }

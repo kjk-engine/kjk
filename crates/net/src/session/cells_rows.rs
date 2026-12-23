@@ -2,8 +2,9 @@
 //! several active cells.
 //!
 //! ```text
-//! the cell of the player's body   3,600 bytes of changed rows, or 900 in a
-//!                                 session with more than 4 seats; all new rows
+//! the cell of the player's body   3,600 bytes of changed rows, or less on a
+//!                                 slow link (`OwnLimit`), or 900 in a session
+//!                                 with more than 4 seats; all new rows
 //! every other cell                300 bytes of changed rows
 //! all other cells together        2,000 bytes of new rows, nearest first
 //! ```
@@ -48,15 +49,93 @@ use sim::{Portal, Snapshot, Visitors};
 
 use super::cells_msg::MAX_GATES;
 use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta};
+use crate::NetTime;
 use crate::codec::{CellState, MAX_SENT_VISITORS, Pick, pack};
+use crate::link::Stats;
 
-/// The most bytes of changed rows for the cell of the player's body.
-pub fn own_bytes(has_many_seats: bool) -> usize {
-    if has_many_seats {
-        MTU_ENTITY_BUDGET
-    } else {
-        3_600
+/// The most bytes of changed rows for the cell of the player's body, from a slow
+/// link to a fast one. A session with more than 4 seats always has the least.
+pub const OWN_BYTES: [usize; 3] = [MTU_ENTITY_BUDGET, 1_800, 3_600];
+
+/// Which of `OWN_BYTES` a player's link lets through. In a fight of 4 players
+/// with 12 creatures, each player needs a link of 2 Mbit/s for the most. On a
+/// slower link the packets would wait in a queue, and the player would see a
+/// world that is more than a second old.
+///
+/// The limit begins with the most. When packets wait on their way, or many of
+/// them are lost, it falls to the least at once, so that the queue empties. After
+/// a pause it rises by one step. If that is too much, the next pause is twice as
+/// long.
+#[derive(Debug, Clone)]
+pub struct OwnLimit {
+    step: usize,
+    /// When the step changed, or when the link was slow for the last time.
+    since: NetTime,
+    pause_us: u64,
+    /// When the losses were judged, and the packets sent and lost until then.
+    judged: (NetTime, u64, u64),
+}
+
+/// The first pause before the limit rises, and the longest.
+const PAUSES_US: [u64; 2] = [15_000_000, 240_000_000];
+/// Packets wait on their way when the round trip is longer than the shortest one
+/// by its half, and by this. A link in a home has a round trip of 2 ms, and
+/// single packets that take 20 ms.
+const WAITS_US: u64 = 60_000;
+/// Losses are judged so often. A bad radio link loses 8% of the packets in
+/// groups, whatever is sent, and almost never this many in such a time.
+const JUDGED_US: u64 = 2_000_000;
+const MOST_LOST_PERCENT: u64 = 20;
+
+impl Default for OwnLimit {
+    fn default() -> OwnLimit {
+        OwnLimit {
+            step: OWN_BYTES.len() - 1,
+            since: NetTime(0),
+            pause_us: PAUSES_US[0],
+            judged: (NetTime(0), 0, 0),
+        }
     }
+}
+
+impl OwnLimit {
+    /// The most bytes for a send at `now` on a link with these measures.
+    pub fn at(&mut self, now: NetTime, link: &Stats) -> usize {
+        let since = now.since(self.since);
+        if waits(link) || self.loses(now, link) {
+            if self.step > 0 {
+                let [first, longest] = PAUSES_US;
+                let was_too_much = since < self.pause_us;
+                self.pause_us = if was_too_much {
+                    (2 * self.pause_us).min(longest)
+                } else {
+                    first
+                };
+            }
+            (self.step, self.since) = (0, now);
+        } else if since >= self.pause_us && self.step + 1 < OWN_BYTES.len() {
+            (self.step, self.since) = (self.step + 1, now);
+        }
+        OWN_BYTES[self.step]
+    }
+
+    /// Whether too many packets were lost when they were judged now.
+    fn loses(&mut self, now: NetTime, link: &Stats) -> bool {
+        let (then, sent, lost) = self.judged;
+        if now.since(then) < JUDGED_US {
+            return false;
+        }
+        self.judged = (now, link.packets_sent, link.declared_lost);
+        let [sent, lost] = [link.packets_sent - sent, link.declared_lost - lost];
+        lost * 100 > MOST_LOST_PERCENT * sent
+    }
+}
+
+/// Whether packets wait in a queue on their way.
+fn waits(link: &Stats) -> bool {
+    let shortest = link.rtt_min_us;
+    let longer = link.rtt_us.saturating_sub(shortest);
+    shortest > 0 && longer > WAITS_US.max(shortest / 2)
 }
 
 /// The most bytes of changed rows for a cell in which the body is not.
@@ -149,7 +228,7 @@ pub struct CellRows<'a> {
 }
 
 /// The rows of every cell for one send (`CellState::view`). The cell of the
-/// player's body has `own_bytes` for changed rows.
+/// player's body has `own_bytes` for changed rows (`OWN_BYTES`).
 pub fn choose_rows(cells: &mut [CellRows<'_>], own_bytes: usize) -> Vec<Vec<Pick>> {
     let mut chosen: Vec<Vec<Option<Pick>>> = Vec::with_capacity(cells.len());
     // New rows of the other cells: distance, cell, place.
