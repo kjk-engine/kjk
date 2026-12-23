@@ -49,7 +49,7 @@ pub fn sessions() -> Vec<Session> {
 
 /// How many sessions play at the same time. Each keeps the last worlds of its
 /// host to compare them with the clients' snapshots, and the largest needs
-/// 3 GB for them.
+/// 1.5 GB for them.
 const AT_ONCE: usize = 2;
 
 /// Plays `sessions`, [`AT_ONCE`] at a time. The checks are in the order of

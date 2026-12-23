@@ -45,7 +45,7 @@ pub const FRAME_US: u64 = 8_000;
 const LEAD: u64 = 3;
 /// How many ticks of its world the host's past has. A row whose state is older
 /// is a fault.
-const PAST: u64 = 4 * MAX_STATE_AGE;
+const PAST: u64 = 2 * MAX_STATE_AGE;
 /// How near a character comes to the place where it goes, in sim units.
 const NEAR: f32 = 6.0;
 /// The distance between the lanes in which the characters walk, in sim units.

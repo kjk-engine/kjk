@@ -288,6 +288,8 @@ struct Classic {
     parts: Assembly<(u16, u64)>,
     commands: BTreeMap<u64, TickInput>,
     told_loaded: bool,
+    /// The host sends the cell form now, so nothing is rebuilt from here.
+    is_over: bool,
 }
 
 impl Classic {
@@ -298,6 +300,18 @@ impl Classic {
             parts: Assembly::default(),
             commands: BTreeMap::new(),
             told_loaded: false,
+            is_over: false,
+        }
+    }
+
+    /// Lets the snapshots go. Only the last one stays, for the probes that ask
+    /// for its tick.
+    fn end(&mut self) {
+        if !self.is_over {
+            self.is_over = true;
+            let last = self.ring.newest().cloned();
+            self.ring.begin_epoch(self.ring.epoch(), last);
+            self.commands.clear();
         }
     }
 
@@ -485,7 +499,7 @@ impl CellClient {
                 frame::SNAPSHOT => self.fragment(payload),
                 frame::CELLS => {
                     if let Some((universe, made)) = self.cells.datagram(now, payload) {
-                        self.made.extend(made);
+                        self.rebuilt(made);
                         if universe.tick >= self.universe.tick {
                             self.universe = universe;
                         }
@@ -522,7 +536,7 @@ impl CellClient {
             self.cells.error("snapshot not read");
             return;
         };
-        if payload.header.epoch != classic.ring.epoch() {
+        if classic.is_over || payload.header.epoch != classic.ring.epoch() {
             return;
         }
         if let Err(what) = classic.rebuild(payload) {
@@ -595,7 +609,8 @@ impl CellClient {
         let id = CellId(part.cell);
         let of_cell = self.cells.cells.get(&id).map(|cell| cell.ring.epoch());
         if of_cell == Some(part.epoch) {
-            self.made.extend(self.cells.part(now, part));
+            let made = self.cells.part(now, part);
+            self.rebuilt(made);
         } else if part.cell == 0
             && let Some(classic) = &mut self.classic
             && let Some(whole) = classic.parts.take((part.epoch, part.tick), &part.part)
@@ -617,6 +632,15 @@ impl CellClient {
             if cell.ring.keep(adopted).is_ok() {
                 cell.commands.insert(made.tick, commands.clone());
             }
+        }
+    }
+
+    /// Notes the snapshots of cells that were just rebuilt. After the first one
+    /// the client needs those of the classic form no more.
+    fn rebuilt(&mut self, made: impl IntoIterator<Item = Made>) {
+        self.made.extend(made);
+        if let Some(classic) = self.classic.as_mut().filter(|_| !self.made.is_empty()) {
+            classic.end();
         }
     }
 
