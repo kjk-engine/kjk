@@ -93,7 +93,7 @@ const FOLLOWS: f32 = 0.33;
 // the second, when the bleaching's strength is 1.
 const PALE: f32 = 0.3;
 const WHITE: f32 = 1.6;
-// Without the depth nobody knows where the people are. Then no place loses more
+// Under MSAA, and in kjk Studio, nobody knows where the people are. Then no place loses more
 // of its colour than a sunlit wall does, because people are brighter than that.
 const PALEST: f32 = 0.42;
 @if(PEOPLE) {
@@ -205,6 +205,7 @@ fn look(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let light = dot(out, LUMA);
     let steady = max(light, 1e-4) * exp2(used.shown * (FOLLOWS - 1.0));
     var white = log2(steady / PALE) / log2(WHITE / PALE);
+    @if(PEOPLE) { white = select(white, min(white, PALEST), people.count.x == 0u); }
     @if(!PEOPLE) { white = min(white, PALEST); }
     white = smoothstep(0.0, 1.0, white);
     @if(PEOPLE) { white *= 1.0 - person(in.position.xy); }

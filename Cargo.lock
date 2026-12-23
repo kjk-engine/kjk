@@ -4128,7 +4128,6 @@ dependencies = [
  "game",
  "game_render",
  "sim",
- "vfs",
 ]
 
 [[package]]

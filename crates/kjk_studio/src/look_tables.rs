@@ -1,10 +1,10 @@
-//! The Heat window and the `heat set` commands: the numbers of the `[heat]`
-//! table in the area's look file (`docs/WEATHER-AND-FOG.md`, "Heat"), changed
-//! in the drawn scene at once.
+//! The Heat and the Eyes window and their commands, `heat set` and `eyes set`:
+//! the numbers of the tables `[heat]` and `[eyes]` in the area's look file
+//! (`docs/WEATHER-AND-FOG.md`), changed in the drawn scene at once.
 //!
-//! The changes are kept in a draft until they are saved as
-//! `looks/<module>.toml` in the project. When the file came from another mod,
-//! the project gets a copy of it.
+//! Both tables stand in one file, so the windows share one draft of it. It is
+//! kept until it is saved as `looks/<module>.toml` in the project. When the
+//! file came from another mod, the project gets a copy of it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,9 +19,84 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use crate::state::EditorState;
 
-/// The numbers: the key, the label, what it does, the value without the key,
-/// and the least and the most that the game takes.
-const NUMBERS: [(&str, &str, &str, f32, [f32; 2]); 6] = [
+/// A number: the key, the label, what it does, the value without the key, and
+/// the least and the most that the game takes.
+type Number = (&'static str, &'static str, &'static str, f32, [f32; 2]);
+
+/// A table of the look file with a window of its own.
+pub(crate) struct Part {
+    /// The table's name, which its commands begin with.
+    key: &'static str,
+    title: &'static str,
+    /// What the window says in an area without the table.
+    none: &'static str,
+    /// The numbers that a new table gets.
+    first: &'static [(&'static str, f64)],
+    /// What the window says of the view under MSAA, and of any view.
+    msaa: Option<&'static str>,
+    view: Option<&'static str>,
+    numbers: &'static [Number],
+}
+
+pub(crate) const HEAT: Part = Part {
+    key: "heat",
+    title: "Heat",
+    none: "This area has no hot air.",
+    first: &[("hotter_by", 25.0)],
+    msaa: Some("This view cannot show the heat. Start Studio with KJK_AA=taa to see it."),
+    view: None,
+    numbers: &HEAT_NUMBERS,
+};
+
+pub(crate) const EYES: Part = Part {
+    key: "eyes",
+    title: "Eyes",
+    none: "In this area, the picture does not adapt to the light.",
+    first: &[("adapt", 1.0)],
+    msaa: None,
+    view: Some("In this view, people get paler in the sun. In the game they keep their colours."),
+    numbers: &EYES_NUMBERS,
+};
+
+const EYES_NUMBERS: [Number; 5] = [
+    (
+        "darkest",
+        "Darkest",
+        "The eyes get used to nothing darker than this. It is linear light, where 1 is white.",
+        0.02,
+        [0.0005, 4.0],
+    ),
+    (
+        "brightest",
+        "Brightest",
+        "The eyes get used to nothing brighter than this. In a place this bright, the settled picture is the same as without the eyes.",
+        0.23,
+        [0.001, 16.0],
+    ),
+    (
+        "adapt",
+        "Adapting",
+        "How strongly the picture follows the eyes. It sets how blinding a step into the sun is, and how dark a step into the shade.",
+        1.0,
+        [0.0, 3.0],
+    ),
+    (
+        "glare",
+        "Glare",
+        "How strongly the suns and sunlit walls glare. 0 turns the glare off.",
+        0.0,
+        [0.0, 4.0],
+    ),
+    (
+        "bleach",
+        "Bleaching",
+        "How strongly sunlit walls and ground lose their colour. 0 turns this off.",
+        0.0,
+        [0.0, 2.0],
+    ),
+];
+
+const HEAT_NUMBERS: [Number; 6] = [
     (
         "hotter_by",
         "Warmth",
@@ -85,8 +160,8 @@ impl Draft {
         self.document.to_string() != self.saved
     }
 
-    fn heat(&self) -> Option<&Table> {
-        self.document.get("heat")?.as_table()
+    fn table(&self, part: &Part) -> Option<&Table> {
+        self.document.get(part.key)?.as_table()
     }
 }
 
@@ -98,7 +173,7 @@ fn draft(state: &mut EditorState) -> Result<&mut Draft, String> {
     let module = state.editor.project.module.to_ascii_lowercase();
     // A file that somebody else changed is read again, unless that would lose
     // changes.
-    let keep = (state.heat.as_ref()).is_some_and(|draft| {
+    let keep = (state.look_draft.as_ref()).is_some_and(|draft| {
         draft.module == module
             && (draft.unsaved() || draft.path.as_deref().and_then(written) == draft.written)
     });
@@ -114,7 +189,7 @@ fn draft(state: &mut EditorState) -> Result<&mut Draft, String> {
         let document = saved
             .parse::<DocumentMut>()
             .map_err(|error| error.to_string())?;
-        state.heat = Some(Draft {
+        state.look_draft = Some(Draft {
             module,
             document,
             saved,
@@ -124,17 +199,21 @@ fn draft(state: &mut EditorState) -> Result<&mut Draft, String> {
             drawable: true,
         });
     }
-    (state.heat.as_mut()).ok_or_else(|| "No look file is open.".into())
+    (state.look_draft.as_mut()).ok_or_else(|| "No look file is open.".into())
 }
 
-/// Sets the number `key` of `[heat]`, and makes the table when the file has
-/// none.
-fn set(state: &mut EditorState, key: &str, value: f64) -> Result<(), String> {
-    let &(.., [least, most]) = (NUMBERS.iter())
+/// Sets the number `key` of the part's table, and makes the table when the file
+/// has none.
+fn set(state: &mut EditorState, part: &Part, key: &str, value: f64) -> Result<(), String> {
+    let &(.., [least, most]) = (part.numbers.iter())
         .find(|(name, ..)| *name == key)
         .ok_or_else(|| {
-            let keys = NUMBERS.map(|(name, ..)| name).join(", ");
-            format!("{key} is no number of the heat: use {keys}")
+            let keys: Vec<&str> = part.numbers.iter().map(|(name, ..)| *name).collect();
+            format!(
+                "{key} is no number of [{}]: use {}",
+                part.key,
+                keys.join(", ")
+            )
         })?;
     if !(f64::from(least)..=f64::from(most)).contains(&value) {
         return Err(format!("{key} goes from {least} to {most}"));
@@ -142,11 +221,11 @@ fn set(state: &mut EditorState, key: &str, value: f64) -> Result<(), String> {
     let draft = draft(state)?;
     let table = draft
         .document
-        .entry("heat")
+        .entry(part.key)
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
-        .ok_or("heat is not a table")?;
-    let value = toml_edit::value((value * 1e3).round() / 1e3);
+        .ok_or_else(|| format!("{} is not a table", part.key))?;
+    let value = toml_edit::value((value * 1e4).round() / 1e4);
     match table.get_mut(key).and_then(Item::as_value_mut) {
         // The comment after the number stays.
         Some(old) => {
@@ -165,7 +244,7 @@ fn set(state: &mut EditorState, key: &str, value: f64) -> Result<(), String> {
 /// Writes the draft to the project.
 pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
     let folder = state.editor.project.folder.join("looks");
-    let Some(draft) = state.heat.as_mut().filter(|draft| draft.unsaved()) else {
+    let Some(draft) = state.look_draft.as_mut().filter(|draft| draft.unsaved()) else {
         return Ok(());
     };
     let path = folder.join(format!("{}.toml", draft.module));
@@ -177,7 +256,7 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
     std::fs::rename(&fresh, &path).map_err(failed)?;
     draft.saved = text;
     draft.written = written(&path);
-    let said = format!("Saved the heat to {}.", path.display());
+    let said = format!("Saved the look file to {}.", path.display());
     draft.path = Some(path);
     state.say(said);
     Ok(())
@@ -185,7 +264,7 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
 
 /// Goes back to the look file as it was last read or saved.
 fn revert(state: &mut EditorState) {
-    if let Some(draft) = state.heat.as_mut()
+    if let Some(draft) = state.look_draft.as_mut()
         && let Ok(document) = draft.saved.parse()
     {
         draft.document = document;
@@ -200,7 +279,7 @@ pub(crate) fn show_draft(
     temporal: Option<Res<Temporal>>,
 ) {
     let state = state.bypass_change_detection();
-    let (Some(mut scene), Some(draft)) = (scene, state.heat.as_mut()) else {
+    let (Some(mut scene), Some(draft)) = (scene, state.look_draft.as_mut()) else {
         return;
     };
     draft.drawable = temporal.is_none_or(|temporal| temporal.used.msaa() == Msaa::Off);
@@ -212,48 +291,63 @@ pub(crate) fn show_draft(
     }
 }
 
-/// `heat set KEY VALUE`, `heat show`, `heat save` and `heat revert`. Gives
-/// what to answer.
-pub(crate) fn command(state: &mut EditorState, words: &[&str]) -> Result<String, String> {
+/// `heat set KEY VALUE`, `heat show`, `heat save` and `heat revert`, and the
+/// same with `eyes`. Saving and reverting take the whole look file. Gives what
+/// to answer.
+pub(crate) fn command(
+    state: &mut EditorState,
+    part: &Part,
+    words: &[&str],
+) -> Result<String, String> {
+    let name = part.key;
     match words {
-        ["show"] => Ok(draft(state)?
-            .heat()
-            .map_or("the area has no heat".into(), |table| {
-                format!("[heat]\n{table}")
-            })),
-        ["save"] => save(state).map(|()| "the heat is saved".into()),
+        ["show"] => Ok(draft(state)?.table(part).map_or_else(
+            || format!("the area has no [{name}]"),
+            |table| format!("[{name}]\n{table}"),
+        )),
+        ["save"] => save(state).map(|()| "the look file is saved".into()),
         ["revert"] => {
             revert(state);
-            Ok("the heat is as its file has it".into())
+            Ok("the look is as its file has it".into())
         }
         ["set", key, value] => {
             let value = (value.parse::<f64>().ok())
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("{value} is not a number"))?;
-            set(state, key, value)?;
-            Ok("the heat is changed".into())
+            set(state, part, key, value)?;
+            Ok(format!("[{name}] is changed"))
         }
-        _ => Err(
-            "heat set KEY VALUE (such as heat set strength 0.5), heat show, heat save or heat \
-             revert"
-                .into(),
-        ),
+        _ => Err(format!(
+            "{name} set KEY VALUE (such as {name} set {} {}), {name} show, {name} save or {name} \
+             revert",
+            part.numbers[0].0, part.numbers[0].3
+        )),
     }
 }
 
-pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
-    if !state.show_heat {
-        return;
+pub(crate) fn windows(ctx: &egui::Context, state: &mut EditorState) {
+    if state.show_heat {
+        state.show_heat = window(ctx, state, &HEAT);
     }
+    if state.show_eyes {
+        state.show_eyes = window(ctx, state, &EYES);
+    }
+}
+
+/// Draws the part's window. Gives whether it stays open.
+fn window(ctx: &egui::Context, state: &mut EditorState, part: &Part) -> bool {
     let mut open = true;
     let mut changes: Vec<(&str, f64)> = Vec::new();
     let mut asked = None;
     let opened = draft(state).map(|draft| {
-        let values = (draft.heat())
-            .map(|table| NUMBERS.map(|(key, _, _, usual, _)| number(table, key).unwrap_or(usual)));
+        let values: Option<Vec<f32>> = draft.table(part).map(|table| {
+            (part.numbers.iter())
+                .map(|(key, _, _, usual, _)| number(table, key).unwrap_or(*usual))
+                .collect()
+        });
         (values, draft.unsaved(), draft.drawable)
     });
-    egui::Window::new("Heat")
+    egui::Window::new(part.title)
         .open(&mut open)
         .default_pos([330.0, 90.0])
         .show(ctx, |ui| {
@@ -266,27 +360,39 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
             };
             ui.horizontal(|ui| {
                 for what in ["Save", "Revert"] {
-                    if ui.add_enabled(*unsaved, egui::Button::new(what)).clicked() {
+                    let button = ui.add_enabled(*unsaved, egui::Button::new(what));
+                    if button
+                        .on_hover_text(
+                            "This takes the whole look file, with the heat and the eyes.",
+                        )
+                        .clicked()
+                    {
                         asked = Some(what);
                     }
                 }
             });
-            if !drawable {
-                ui.label("This view cannot show the heat. Start Studio with KJK_AA=taa to see it.");
+            for note in part.msaa.filter(|_| !drawable).into_iter().chain(part.view) {
+                ui.label(note);
             }
             let Some(values) = values else {
-                ui.label("This area has no hot air.");
-                if ui.button("Add heat").clicked() {
-                    changes.push(("hotter_by", 25.0));
+                ui.label(part.none);
+                if ui.button("Add").clicked() {
+                    changes.extend_from_slice(part.first);
                 }
                 return;
             };
             ui.spacing_mut().slider_width = 180.0;
-            egui::Grid::new("heat").num_columns(2).show(ui, |ui| {
-                for ((key, label, hint, _, [least, most]), value) in NUMBERS.iter().zip(values) {
+            egui::Grid::new(part.key).num_columns(2).show(ui, |ui| {
+                for ((key, label, hint, _, [least, most]), value) in part.numbers.iter().zip(values)
+                {
                     let mut value = *value;
                     ui.label(*label).on_hover_text(*hint);
-                    let slider = egui::Slider::new(&mut value, *least..=*most).max_decimals(2);
+                    // A range of many sizes, such as 0.0005 to 4, needs even
+                    // steps for each of them.
+                    let wide = *least > 0.0 && most / least > 1000.0;
+                    let slider = egui::Slider::new(&mut value, *least..=*most)
+                        .logarithmic(wide)
+                        .max_decimals(if wide { 4 } else { 2 });
                     if ui.add(slider).changed() {
                         changes.push((key, f64::from(value)));
                     }
@@ -295,7 +401,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
             });
         });
     for (key, value) in changes {
-        if let Err(why) = set(state, key, value) {
+        if let Err(why) = set(state, part, key, value) {
             state.say(why);
         }
     }
@@ -308,5 +414,5 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut EditorState) {
         Some(_) => revert(state),
         None => {}
     }
-    state.show_heat = open;
+    open
 }

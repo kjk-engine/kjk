@@ -364,6 +364,8 @@ People are often brighter than a sunlit wall, so they are treated apart. They ke
 | `glare` | 0 | How strongly bright light scatters in the eyes, from 0 to 4. 0 turns the glare off, and 1 is the usual strength. |
 | `bleach` | 0 | How strongly the brightest places lose their colour, from 0 to 2. 0 turns this off, and 1 is the usual strength. |
 
+In kjk Studio, Eyes beside Heat in the lighting tools opens a window with these numbers. The scene shows each change at once. `eyes set glare 0.9`, `eyes show`, `eyes save` and `eyes revert` do the same through the agent link, and `ui eyes on` opens the window. The heat and the eyes stand in one look file, so saving or reverting one also takes the other. In Studio's view people get a little paler in the sun, because no game runs there that tells where they stand.
+
 The option Reduce flashes and glare (`game.reduce_glare`) turns off the short blindness and the glare. The settled picture and the bleached highlights stay.
 
 `KJK_EYES=2` doubles `adapt` for a run, and `KJK_EYES=off` turns the eyes, the glare and the bleaching off. `KJK_EYES_DEBUG=1` draws four bars at the top of the picture, on a scale from -10 to 6 stops: the brightness that was measured, the one that the eyes see, the one that they are used to, and how many stops brighter the picture is shown.

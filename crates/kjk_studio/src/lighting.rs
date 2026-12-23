@@ -645,6 +645,8 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.checkbox(&mut state.show_levels, "Room brightness");
         ui.checkbox(&mut state.show_heat, "Heat")
             .on_hover_text("The hot air over sunlit ground, and its mirages.");
+        ui.checkbox(&mut state.show_eyes, "Eyes")
+            .on_hover_text("How the picture adapts to bright and dark places, and the glare.");
         ui.checkbox(&mut state.show_sky, "Sky")
             .on_hover_text("The suns, the air and the colors of the area's sky.");
         ui.separator();

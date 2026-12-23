@@ -18,8 +18,8 @@ use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor,
     BufferUsages, CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     ComputePassDescriptor, ComputePipelineDescriptor, FragmentState, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
-    ShaderType, TextureFormat, TextureSampleType, UniformBuffer,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
+    ShaderStages, ShaderType, TextureFormat, TextureSampleType, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{
@@ -33,8 +33,8 @@ use kjk_game::prepasses::{
     DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds,
 };
 
-use crate::{EyesNow, MOST_PEOPLE};
 use crate::glare::{Glare, Row};
+use crate::{EyesNow, MOST_PEOPLE};
 
 /// How many groups of 8 x 8 pixels are measured across and down.
 const GROUPS: UVec2 = UVec2::new(20, 12);
@@ -71,7 +71,13 @@ fn mark(
     now: Res<EyesNow>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
-        (Entity, Has<Hdr>, &Msaa, Has<DerivedPrepasses>, Has<EyesView>),
+        (
+            Entity,
+            Has<Hdr>,
+            &Msaa,
+            Has<DerivedPrepasses>,
+            Has<EyesView>,
+        ),
         SceneCamera,
     >,
     mut commands: Commands,
@@ -265,8 +271,11 @@ fn upload(
     }
     card.people.set(people);
     card.people.write_buffer(&device, &queue);
-    card.kept
-        .retain(|key, _| views.iter().any(|(view, _)| view.retained_view_entity == *key));
+    card.kept.retain(|key, _| {
+        views
+            .iter()
+            .any(|(view, _)| view.retained_view_entity == *key)
+    });
     for (view, target) in &views {
         let kept = card
             .kept
@@ -377,7 +386,11 @@ fn pass(
     let (Some(count), Some(settle)) = (pipeline.count, pipeline.settle) else {
         return;
     };
-    let params = if kept.fresh { &card.first } else { &card.params };
+    let params = if kept.fresh {
+        &card.first
+    } else {
+        &card.params
+    };
     let (Some(render), Some(count), Some(settle), Some(glare), Some(row), Some(params)) = (
         compiled.render(&cache, id.0),
         compiled.compute(&cache, count),

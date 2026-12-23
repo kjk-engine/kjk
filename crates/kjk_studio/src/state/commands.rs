@@ -2030,7 +2030,11 @@ pub(super) fn command_words(
             crate::distance::start(state, what)?;
         }
         ["heat", rest @ ..] => {
-            let said = crate::heat::command(state, rest)?;
+            let said = crate::look_tables::command(state, &crate::look_tables::HEAT, rest)?;
+            state.answer = Some(said);
+        }
+        ["eyes", rest @ ..] => {
+            let said = crate::look_tables::command(state, &crate::look_tables::EYES, rest)?;
             state.answer = Some(said);
         }
         ["distance", rest @ ..] => {
