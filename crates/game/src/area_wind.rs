@@ -20,6 +20,8 @@ use crate::viewer::LoadedScene;
 /// The gusts of an area whose look file does not set them.
 const GUST_LENGTH_M: f32 = 16.0;
 const GUST_CALM: f32 = 0.45;
+/// How fast a gust crosses the area, in metres a second. As in `gusts.wesl`.
+pub const GUST_SPEED: f32 = 6.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AreaWind {
@@ -52,9 +54,7 @@ impl AreaWind {
             .and_then(|table| vec2(table, "wind"))
             .map(Vec2::from_array)
             .or_else(sand)
-            .unwrap_or_else(|| {
-                Vec2::ONE.normalize() * scene.weather.area.wind.clamp(0, 2) as f32
-            });
+            .unwrap_or_else(|| Vec2::ONE.normalize() * scene.weather.area.wind.clamp(0, 2) as f32);
         let set = |key| weather.and_then(|table| number(table, key));
         AreaWind {
             wind,
@@ -62,4 +62,35 @@ impl AreaWind {
             gust_calm: set("gust_calm").map_or(GUST_CALM, |v| v.clamp(0.0, 1.0)),
         }
     }
+}
+
+impl AreaWind {
+    /// How strong the gust is at `at` (game space) and `seconds`, from 0 to
+    /// 1. The same as `gust_at` of `gusts.wesl`.
+    pub fn gust(&self, at: Vec2, seconds: f32) -> f32 {
+        let way = self.wind.normalize_or_zero();
+        let over = at.x * way.y - at.y * way.x;
+        let wave = (at.dot(way) - seconds * GUST_SPEED) / self.gust_length_m;
+        let t = ((noise(wave + 0.35 * (over * 0.13).sin()) - 0.35) / 0.45).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// A random number from 0 to 1 for `n`, the same as in `gusts.wesl`.
+pub fn hash(n: i32) -> f32 {
+    let mut x = n
+        .cast_unsigned()
+        .wrapping_mul(747_796_405)
+        .wrapping_add(2_891_336_453);
+    x = ((x >> ((x >> 28) + 4)) ^ x).wrapping_mul(277_803_737);
+    x = (x >> 22) ^ x;
+    (x >> 8) as f32 / 16_777_216.0
+}
+
+/// Smooth noise from 0 to 1, the same as in `gusts.wesl`.
+pub fn noise(x: f32) -> f32 {
+    let cell = x.floor();
+    let u = x - cell;
+    let (a, b) = (hash(cell as i32), hash(cell as i32 + 1));
+    a + (b - a) * u * u * (3.0 - 2.0 * u)
 }
