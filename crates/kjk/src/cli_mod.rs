@@ -749,6 +749,48 @@ pub fn exec_check_among(
     }
 }
 
+/// The files of a mod that kjk cannot read, one line for each mistake.
+#[derive(Default)]
+struct Broken(Vec<String>);
+
+impl Broken {
+    /// The value of `read`. In the place of an error it returns the default
+    /// value, and keeps the lines of the error that it does not have yet.
+    fn keep<T: Default>(&mut self, read: Result<T, String>) -> T {
+        read.unwrap_or_else(|error| {
+            for line in mod_reports::one_line_each(&error).lines() {
+                if !self.0.iter().any(|kept| kept == line) {
+                    self.0.push(line.to_string());
+                }
+            }
+            T::default()
+        })
+    }
+
+    fn said(&self) -> Option<String> {
+        (!self.0.is_empty()).then(|| self.0.join("\n"))
+    }
+}
+
+/// Reads the power shapes, the lightsaber styles, the texts, the layouts, the
+/// models and the pictures of `mods`, each a manifest and its folder. Returns
+/// what [`crate::mod_checks::assets_checked`] returns. The error names every
+/// file that kjk cannot read.
+fn files_read(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Option<DirIndex>>, String> {
+    let mut broken = Broken::default();
+    let indices = broken.keep(crate::mod_checks::assets_checked(mods, warnings));
+    for (manifest, dir) in mods {
+        broken.keep(mod_power_shapes(dir, &manifest.id).map(drop));
+        broken.keep(mod_saber_styles(dir, &manifest.id).map(drop));
+        broken.keep(record::mod_text_lines(dir, &manifest.id).map(drop));
+    }
+    broken.keep(ui_assets_checked(mods, &mut Vec::new()));
+    broken.said().map_or(Ok(indices), Err)
+}
+
 fn check_single_mod(
     display_path: &Path,
     mod_dir: &Path,
@@ -763,23 +805,12 @@ fn check_single_mod(
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
     let source = record::ModSource::Dir(mod_dir.to_path_buf());
-    let level = match record::check_level_files(&manifest, &source) {
-        Ok(level) => level,
-        Err(err) => return check_error(display_path, "mod", format, &err),
-    };
-
+    let mods = [(&manifest, mod_dir)];
+    let mut broken = Broken::default();
+    let level = broken.keep(record::check_level_files(&manifest, &source));
     let mut book = RuleBook::defaults();
-    let mut warnings = Vec::new();
-    if level.files > 0
-        && let Err(err) = area_links_checked(&[(&manifest, mod_dir)], &mut warnings)
-    {
-        return check_error(display_path, "mod", format, &err);
-    }
-
-    let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &manifest.id, &mut book) {
-        Ok(res) => res,
-        Err(err) => return check_error(display_path, "mod", format, &err),
-    };
+    let (rule_files, rule_changes) =
+        broken.keep(validate_mod_rules(mod_dir, &manifest.id, &mut book));
 
     let records_dir = mod_dir.join("records");
     let rec_files = if records_dir.is_dir() {
@@ -798,43 +829,40 @@ fn check_single_mod(
             "Jedi Academy (`ja`) mods do not support `records/*.rec.toml` patches; only `rules/*.toml` overlays are supported",
         );
     }
-    let mut record_count = 0usize;
-    let mut spell_labels = BTreeSet::new();
-    let mut all_patches = Vec::new();
-    for (rel, full) in &rec_files {
+    let own_records = level_data::every(rec_files.iter().map(|(rel, full)| {
         let display = format!("{}/records/{rel}", manifest.id);
-        let patches = match parse_record_file(full, &display) {
-            Ok(p) => p,
-            Err(err) => return check_error(display_path, "mod", format, &err),
-        };
-        for p in &patches {
-            if p.record.game() != manifest.game {
-                return check_error(
-                    display_path,
-                    "mod",
-                    format,
-                    &format!(
-                        "{display}: record {} targets game {}, expected {}",
-                        p.record,
-                        p.record.game().key(),
-                        manifest.game.key()
-                    ),
-                );
+        let patches = parse_record_file(full, &display)?;
+        level_data::every(patches.iter().map(|patch| {
+            if patch.record.game() == manifest.game {
+                return validate_patch_offline(patch);
             }
-            if let Err(err) = validate_patch_offline(p) {
-                return check_error(display_path, "mod", format, &err);
-            }
-        }
-        spell_labels.extend(patches.iter().filter_map(|p| spells_label(&p.record)));
-        record_count += patches.len();
-        all_patches.extend(patches.into_iter().map(|p| (manifest.id.clone(), p)));
+            Err(format!(
+                "{display}: record {} targets game {}, expected {}",
+                patch.record,
+                patch.record.game().key(),
+                manifest.game.key()
+            ))
+        }))?;
+        Ok(patches)
+    }));
+    let all_patches: Vec<(String, RecordPatch)> = (broken.keep(own_records).into_iter().flatten())
+        .map(|patch| (manifest.id.clone(), patch))
+        .collect();
+    let record_count = all_patches.len();
+    let spell_labels: BTreeSet<String> = (all_patches.iter())
+        .filter_map(|(_, patch)| spells_label(&patch.record))
+        .collect();
+    let mut warnings = Vec::new();
+    let indices = broken.keep(files_read(&mods, &mut warnings));
+    if let Some(err) = broken.said() {
+        return check_error(display_path, "mod", format, &err);
+    }
+    if level.files > 0
+        && let Err(err) = area_links_checked(&mods, &mut warnings)
+    {
+        return check_error(display_path, "mod", format, &err);
     }
 
-    let mods = [(&manifest, mod_dir)];
-    let indices = match crate::mod_checks::assets_checked(&mods, &mut warnings) {
-        Ok(indices) => indices,
-        Err(err) => return check_error(display_path, "mod", format, &err),
-    };
     let unseen = |_: &str| Defined::Unseen;
     let power_count = match powers_checked(manifest.game, &mods, &spell_labels, &unseen) {
         Ok((count, found)) => {
@@ -1326,23 +1354,26 @@ fn check_profile(
         .iter()
         .map(|solved| (&solved.manifest, solved.root.as_path()))
         .collect();
-    let patches = match mods_patches(&mods) {
-        Ok(patches) => patches,
-        Err(err) => return check_error(path, "profile", format, &err),
-    };
+    let mut warnings = Vec::new();
+    let mut broken = Broken::default();
+    let patches = broken.keep(mods_patches(&mods));
+    broken.keep(files_read(&mods, &mut warnings));
+    if let Some(err) = broken.said() {
+        return check_error(path, "profile", format, &err);
+    }
     let defined: BTreeSet<String> = patches
         .iter()
         .filter_map(|(_, patch)| spells_label(&patch.record))
         .collect();
     let table = profile_table(&loaded);
     let game = loaded.profile.game;
-    let (power_count, mut warnings) = match powers_checked(game, &mods, &defined, &table) {
-        Ok(found) => found,
+    let power_count = match powers_checked(game, &mods, &defined, &table) {
+        Ok((count, found)) => {
+            warnings.extend(found);
+            count
+        }
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    if let Err(err) = crate::mod_checks::assets_checked(&mods, &mut warnings) {
-        return check_error(path, "profile", format, &err);
-    }
     let style_count = match styles_checked(&mods) {
         Ok((count, found)) => {
             warnings.extend(found);
@@ -1574,7 +1605,7 @@ fn ui_assets_checked(
             (!name.contains('/') && name.to_ascii_lowercase().ends_with(".toml"))
                 .then_some((rel, name))
         });
-        for (rel, file_name) in layouts {
+        let parsed = layouts.map(|(rel, file_name)| {
             for surface in ui::assets::Surface::ALL {
                 let stem = format!("{}.toml", surface.layout_name());
                 if file_name.eq_ignore_ascii_case(&stem) {
@@ -1588,9 +1619,9 @@ fn ui_assets_checked(
                 .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
                 .map_err(|e| format!("{}: read {rel}: {e}", manifest.id))?;
             let label = format!("{}/ui/{file_name}", manifest.id);
-            ui::layout_files::parse(&label, &text, &layout_tokens)?;
-            layout_count += 1;
-        }
+            ui::layout_files::parse(&label, &text, &layout_tokens)
+        });
+        layout_count += level_data::every(parsed)?.len();
     }
     for (surface, replacers) in &surface_replacers {
         if let Some((winner, earlier)) = replacers.split_last() {
@@ -1667,14 +1698,15 @@ fn inputs_checked(
 /// Every record patch of `mods` (each a manifest and its folder or packed
 /// archive), with the ID of its mod, in load order.
 fn mods_patches(mods: &[(&ModManifest, &Path)]) -> Result<Vec<(String, RecordPatch)>, String> {
-    let mut patches = Vec::new();
-    for (manifest, root) in mods {
-        for (rel, text) in record::mod_record_files(root)? {
-            let parsed = record::parse_record_toml(&text, &format!("{}/{rel}", manifest.id))?;
-            patches.extend(parsed.into_iter().map(|p| (manifest.id.clone(), p)));
-        }
-    }
-    Ok(patches)
+    let files = level_data::every(mods.iter().map(|(manifest, root)| {
+        let source = record::ModSource::open(root)?;
+        source.parsed("records", ".rec.toml", true, |rel, text| {
+            let parsed = record::parse_record_toml(text, &format!("{}/{rel}", manifest.id))?;
+            let by = |patch| (manifest.id.clone(), patch);
+            Ok(parsed.into_iter().map(by).collect::<Vec<_>>())
+        })
+    }))?;
+    Ok(files.into_iter().flatten().flatten().collect())
 }
 
 /// Checks the text files (`text/*.toml`) of `mods`, each a manifest and its

@@ -130,17 +130,13 @@ const TEXT_CASES: [(&str, Result<&[&str], &str>); 6] = [
         "[strings]\nname = \"x\"\n",
         Err("unknown top-level key `strings`"),
     ),
-    (
-        "[lines]\nname = \"\u{6f22}\"\n",
-        Err(
-            "m/text/a.toml: line 2: the text `name` has the character '\u{6f22}', which no code page of the games can write",
-        ),
-    ),
+    ("[lines]\nname = \"\u{6f22}\"\n", Ok(&["name"])),
 ];
 
 /// A text file lists lines under `[lines]`, each a string under a key of
-/// lower-case letters, digits and `_`, in characters one of the games'
-/// code pages can write. (proposed 2026-12-05, awaiting approval)
+/// lower-case letters, digits and `_`. A character that the games cannot
+/// write does not refuse the file. (proposed 2026-12-05, changed 2026-12-23,
+/// awaiting approval)
 #[test]
 fn mod_text_files() {
     approved_tests::init_stage_plugins();
@@ -181,14 +177,14 @@ fn mod_text_keys() {
 /// The lines of two mods are numbered after the talk table's own lines:
 /// the first mod's lines, then the second's, each mod's in the order its
 /// text lists them. The text is written as bytes of the talk table's code
-/// page, and a character the code page lacks is refused. A line whose
+/// page, and a character the code page lacks becomes `?`. A line whose
 /// number would reach 16,777,216 (`LENT_FLAG`), or pass the largest number,
 /// is refused. A record's text keys become the numbers of their lines in
 /// 2DA cells and as the `strref` of a GFF localized string. A text key that
 /// is a GFF field's whole value, also inside a list, becomes a localized
 /// string that names the line. The `text` of a localized string stays as
 /// it is written. A key that no line has is refused. (proposed 2026-12-05,
-/// changed 2026-12-06, awaiting approval)
+/// changed 2026-12-06 and 2026-12-23, awaiting approval)
 #[test]
 fn mod_text_lines_numbered() {
     approved_tests::init_stage_plugins();
@@ -216,8 +212,8 @@ fn mod_text_lines_numbered() {
             ("b", "name", 136_331, b"Bolt"),
         ]
     );
-    let refused = assign(&lines, 0, CodePage::Cyrillic).expect_err("Windows-1251 has no \u{e9}");
-    assert!(refused.contains("'\u{e9}'"), "{refused}");
+    let russian = assign(&lines, 0, CodePage::Cyrillic).expect("Windows-1251 has no \u{e9}");
+    assert_eq!(russian[0].text, b"Caf?");
     // A number must stay below the lent lines' flag, and the count must not
     // pass the largest number.
     let lent = fmt_odyssey::tlk::LENT_FLAG;

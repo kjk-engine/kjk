@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use level_data::every;
 use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 pub use vfs::kjkm::{
     Compression, KjkmArchive, KjkmEntry, KjkmError, Sig1Trailer, compute_mod_digest,
@@ -102,20 +103,34 @@ impl ModSource {
     }
 
     /// The text of every file that [`Self::names`] lists, with its path
-    /// inside the mod, in path order. Each file is read with the packed
-    /// mod's limit for one entry.
+    /// inside the mod, in path order.
     pub fn texts(
         &self,
         subdir: &str,
         suffix: &str,
         nested: bool,
     ) -> Result<Vec<(String, String)>, String> {
+        self.parsed(subdir, suffix, nested, |rel, text| {
+            Ok((rel.to_string(), text.to_string()))
+        })
+    }
+
+    /// What `parse` makes of the path inside the mod and the text of every
+    /// file that [`Self::names`] lists, in path order. Each file is read with
+    /// the packed mod's limit for one entry. The error names every file that
+    /// cannot be read or parsed.
+    pub fn parsed<T>(
+        &self,
+        subdir: &str,
+        suffix: &str,
+        nested: bool,
+        mut parse: impl FnMut(&str, &str) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
         let names = self.names(subdir, suffix, nested)?;
-        let read = |rel: String| {
-            let text = self.read_to_string(&rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
-            Ok((rel, text))
-        };
-        names.into_iter().map(read).collect()
+        every(names.iter().map(|rel| {
+            let text = self.read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
+            parse(rel, &text)
+        }))
     }
 
     /// Returns the compressor- & signature-independent `mod_digest` if backed

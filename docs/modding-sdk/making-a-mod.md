@@ -100,7 +100,7 @@ An answer has at most 50 entries and says how many more there are. An entry that
 kjk mod check kylo-saber
 ```
 
-`kjk mod check` reads every file of the mod. When the game is on the computer, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
+`kjk mod check` reads every file of the mod. It names every file that kjk cannot read in one answer. When the game is on the computer and kjk can read every file, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
 
 The check finds these mistakes in the content of a mod:
 
@@ -116,7 +116,7 @@ The check finds these mistakes in the content of a mod:
 - A model has a number that the game or another mod already uses. The message names a number that is free.
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
-- A text has a letter that the player's game cannot show. The message names the letter, the file and the line.
+- A text has a letter that the player's game cannot show. The game shows a question mark in its place. The message names the letter, the file and the line.
 
 The check compares names with the game's own files and the mod's files only. It does not look into the player's Override folder, because other players do not have those files. A mod that names other mods in `[requires]` is not checked in this way, and the answer says so.
 
@@ -143,7 +143,7 @@ kjk mod preview kylo-saber w_lghtsbr_001
 | --- | --- |
 | `--turn 8` | Takes 8 pictures of each thing, from as many sides. The number can be from 1 to 16, and it is 4 without this option. |
 | `--out <folder>` | Writes the pictures to this folder. Without this option they go to a folder of the mod manager. kjk keeps them there for 7 days, up to 1 GB, and removes older ones by itself. It always keeps the pictures of the newest run of each mod. |
-| `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. |
+| `--stock <texture>` | Writes one of the game's own textures as a flat picture, as it is without the mod. Use it as the base of a new texture. The answer also has the settings from the texture's `.txi` file. KOTOR's menus show the pictures of KOTOR II, so this option finds those too for a KOTOR mod. It needs KOTOR II on the computer for them, and the answer says so when KOTOR II is not there. |
 | `--in-profile` | Uses the other mods of the active profile too. A mod that needs other mods needs this option. |
 | `--json` | Prints the answer as one JSON object. |
 
@@ -211,7 +211,7 @@ The first command runs the conversation twice. The first time it prints each lin
 kjk mod pack kylo-saber
 ```
 
-`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. kjk packs no mod that has an error in `kjk mod check`, and an older package then stays as it is. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
+`kjk mod pack` writes one `.kjkmod` file with the whole mod. Other players add this file in the launcher. The file goes beside the mod's folder and has the name `<id>-<version>.kjkmod`. Pass `--out <file>` for another place. kjk packs no mod that has an error in `kjk mod check`, and an older package then stays as it is. When an earlier `kjk mod pack` was stopped before it finished, the next one removes the unfinished file that it left beside the package. The package has the converted models and pictures and not their sources, as [Models and Pictures](models-and-pictures.md) describes. Keep the mod's folder.
 
 `kjk mod build kylo-saber` builds the WebAssembly modules of a mod with Rust code. It also converts the models and pictures ahead of time. A mod without Rust code does not need it.
 

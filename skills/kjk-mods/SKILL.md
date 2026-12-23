@@ -190,6 +190,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `preview my-staff --turn 8` | `preview` with `{ "mod": "my-staff", "turn": 8 }` |
 | `preview my-staff look:47,look:193` | `preview` with `{ "mod": "my-staff", "name": "look:47,look:193" }` |
 | `preview my-staff --stock ia_class4_001` | `preview` with `{ "mod": "my-staff", "stock": "ia_class4_001" }` |
+| `preview my-menus --stock uibit_abi_back` | `preview` with `{ "mod": "my-menus", "stock": "uibit_abi_back" }` |
 | `try my-quest --give my_reward --give g_i_medeqpmnt01=5` | `try` with `{ "mod": "my-quest", "give": ["my_reward", "g_i_medeqpmnt01=5"] }` |
 | `try my-power --power MY_POWER` | `try` with `{ "mod": "my-power", "power": "MY_POWER" }` |
 | `try my-quest --talk my_quest --picks 2,1` | `try` with `{ "mod": "my-quest", "talk": "my_quest", "picks": [2, 1] }` |
@@ -201,6 +202,8 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `pack my-staff --out /path/to/my-staff.kjkmod` | `pack` with `{ "mod": "my-staff", "out": "/path/to/my-staff.kjkmod" }` |
 
 `picks 2,1` means that the player takes the second reply the first time and the first reply the second time. `kjk mod <command> --help` lists the options of a command in a terminal.
+
+KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a KOTOR mod too, when KOTOR II is on the player's computer. The answer says so when it is not.
 
 ### Guides
 

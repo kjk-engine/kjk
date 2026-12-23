@@ -1,5 +1,6 @@
 //! Atomic writes and the advisory lock (plan section 5.5).
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +15,9 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// How many times a rename or a delete is tried. Windows refuses both while
 /// another program has the file open, so kjk waits a little and tries again.
 const TRIES: u32 = if cfg!(windows) { 8 } else { 1 };
+
+/// How old a temporary file is when nobody writes it any more.
+const LEFT_AFTER: Duration = Duration::from_secs(60);
 
 /// Runs `step` until it works, at most [`TRIES`] times, with a short wait
 /// between tries.
@@ -133,6 +137,29 @@ impl WriteFolder {
         let whole = self.0.join(file);
         make_folders(whole.parent().unwrap_or(&self.0))?;
         write_atomic(&whole, bytes)
+    }
+
+    /// Deletes the temporary files of [`write_atomic`] for the file `file` in
+    /// the folder that a stopped program left there. A file that is younger
+    /// than [`LEFT_AFTER`] can belong to a program that still writes it.
+    pub fn remove_left(&self, file: &OsStr) {
+        let start = format!(".{}.", file.to_string_lossy());
+        let left = |entry: &fs::DirEntry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let number = name
+                .strip_prefix(&start)
+                .and_then(|name| name.strip_suffix(".tmp"));
+            let ours =
+                number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit() || c == '-'));
+            let age = || entry.metadata().ok()?.modified().ok()?.elapsed().ok();
+            ours && age().is_some_and(|age| age > LEFT_AFTER)
+        };
+        for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            if left(&entry) {
+                let _ = remove_file(&entry.path());
+            }
+        }
     }
 }
 
