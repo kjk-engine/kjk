@@ -670,7 +670,12 @@ impl<'a> Look<'a> {
             ..
         } = Catalog::parse(&text).map_err(|error| error.to_string())?;
         let notes = catalog::notes(&text);
-        let functions = routines.iter().map(|routine| {
+        // In KOTOR, kjk adds functions of KOTOR II after the game's own. Some
+        // of them have the name of one of the game's own functions. A script
+        // that calls the name gets the first one.
+        let mut seen = BTreeSet::new();
+        let first = routines.iter().filter(|r| seen.insert(r.name.as_str()));
+        let functions = first.map(|routine| {
             let note = notes.get(&routine.name).map(|note| short_note(note));
             entry([
                 ("name", routine.name.as_str().into()),

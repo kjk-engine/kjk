@@ -258,9 +258,12 @@ fn module() -> Vec<u8> {
     rim::write(&files).expect("a module")
 }
 
+/// The names that scripts can use. kjk adds functions of KOTOR II at the end of
+/// KOTOR's own list, and a second function can then have the same name.
 const SCRIPT_NAMES: &[u8] = b"int VFX_IMP_HEAL = 1019;\n\
 // 5: Create a Heal effect.\n// * Returns an effect\neffect EffectHeal(int nDamageToHeal);\n\
-void DestroyObject(object oDestroy);\n";
+void DestroyObject(object oDestroy);\n\
+// Functions that kjk adds.\neffect EffectHeal(int nDamageToHeal, int nHide = 0);\n";
 
 /// A KOTOR install with one area, and with an item in its override folder.
 fn game(kjk: &Kjk) -> Discovery {
@@ -497,7 +500,8 @@ fn every_kind_finds_the_things_of_the_game() {
     }
     let one = |kind, text, module| {
         let found = finder.find((kind, text), module);
-        json!(found.entries.first().expect("an entry").fields)
+        assert_eq!(found.found, 1, "{kind:?} {text}");
+        json!(found.entries[0].fields)
     };
     assert_eq!(one(K::Shops, "", here)["template"], "shop01");
     assert_eq!(one(K::Waypoints, "", here)["tag"], "wp_corner");

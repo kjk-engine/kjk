@@ -4984,23 +4984,18 @@ fn write_transcript_for(authority: &Authority, folder: &std::path::Path, written
         return;
     };
     let installer = &lifecycle.installer;
-    let strref = |strref| installer.text(strref);
     let names = crate::transcript::speakers(&authority.last, level);
     let mut text = String::new();
     let mut tokens = crate::transcript::tokens(&talk[..*written]);
     for line in &talk[*written..] {
         let player = sim::persona::of(&authority.last.personas, sim::Seat(0));
         for written in
-            crate::transcript::transcript(&strref, library, &names, (&mut tokens, player), line)
+            crate::transcript::transcript(installer, library, &names, (&mut tokens, player), line)
         {
             text.push_str(&written);
             text.push('\n');
         }
     }
-    // The file holds the letters the game's bytes stand for.
-    let text = installer
-        .code_page()
-        .readable(&fmt_odyssey::code_page_bytes(&text));
     *written = talk.len();
     let path = folder.join("transcript.txt");
     let appended = std::fs::OpenOptions::new()

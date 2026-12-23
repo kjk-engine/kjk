@@ -27,7 +27,8 @@ kjk compiles the `.nss` files when it loads the mod.
 1. The quest's name and texts in `records/quests.rec.toml`.
 2. The lines in `records/conversation.rec.toml`.
 3. The thing that the character wants. It is the item `g_i_medeqpmnt01` in the scripts `{{BASE}}_has` and `{{BASE}}_pay`.
-4. The place and the looks of the character in `records/character.rec.toml`.
+4. The reward. The script `{{BASE}}_pay` adds the credits and the experience points. To add an item too, write the line `CreateItemOnObject("name_of_item", oPlayer);` at its end. The name is the item's template, which can be a new item of this mod.
+5. The place and the looks of the character in `records/character.rec.toml`.
 
 A script's name has at most 16 characters, without `.nss`.
 

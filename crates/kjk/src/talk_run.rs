@@ -492,14 +492,13 @@ pub(crate) fn conversation(
         over.is_none_or(|(last, after)| step.now < last + after)
     })?;
     let report = world.script_report();
-    let talk = |strref| installer.text(strref);
     let mut tokens = BTreeMap::new();
     let journal = (report.talk.iter())
         .any(|line| matches!(line, sim::script::dialogue::Line::Journal { .. }));
     let mut lines: Vec<String> = report
         .talk
         .iter()
-        .flat_map(|line| transcript(&talk, &library, &names, (&mut tokens, None), line))
+        .flat_map(|line| transcript(&installer, &library, &names, (&mut tokens, None), line))
         .collect();
     if lines.is_empty() {
         lines.push(format!(

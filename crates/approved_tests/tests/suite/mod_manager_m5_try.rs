@@ -5,11 +5,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fmt_odyssey::CodePage;
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
 use kjk::mod_making::trial_profile;
 use kjk::mod_trial::{Job, Plan, TrialWish, plan};
 use kjk::mod_try::{TryWish, for_card, read_log, try_mod};
 use kjk_game::profile::LoadedProfile;
+use kjk_game::transcript::spoken;
 use mod_manager::access::{self, Change, Mode};
 use mod_manager::{Caller, ErrorCode};
 use vfs::{Discovery, Game};
@@ -469,6 +471,28 @@ fn the_answer_has_the_warnings_of_the_game() {
     assert_eq!(lines[4].text, "a warning about red things");
     assert_eq!(lines[0].text, "W_Lghtsbr_143: no such texture");
     assert_eq!(music, ["mus_ours"]);
+}
+
+/// The lines of a conversation have the letters that the player sees in the
+/// game, and not the numbers of the game's bytes.
+#[test]
+fn the_lines_of_a_conversation_have_the_letters_of_the_game() {
+    let tokens = BTreeMap::from([(5, "Taris".to_string())]);
+    for (code_page, bytes, wanted) in [
+        (
+            CodePage::Western,
+            &b"To <CUSTOM5> \x97 now"[..],
+            "To Taris — now",
+        ),
+        (CodePage::Western, b"\x93Caf\xe9\x94\x85", "“Café”…"),
+        (CodePage::Cyrillic, b"\xc4\xe0 \x96 5", "Да – 5"),
+    ] {
+        let text = fmt_odyssey::code_page(bytes);
+        let line = spoken(&text, &tokens, None, code_page);
+        assert_eq!(line, wanted, "{code_page:?}");
+        // Quotation marks round the line leave its letters as they are.
+        assert_eq!(format!("{line:?}"), format!("\"{wanted}\""));
+    }
 }
 
 /// kjk does not start the game for a mod with an error, and it says what is

@@ -475,7 +475,8 @@ fn arm_with(
             .iter()
             .map(|placed| {
                 let at = (root, Transform::IDENTITY);
-                let (model, nodes) = spawner.model(&mut commands, (placed, usize::MAX, false), at);
+                let placed = (placed, usize::MAX, !scene.lit);
+                let (model, nodes) = spawner.model(&mut commands, placed, at);
                 // Shown once hung in a hand (`weapons::Wielded::draw`).
                 commands.entity(model).insert(Visibility::Hidden);
                 (model, nodes)

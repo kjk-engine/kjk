@@ -4736,11 +4736,10 @@ fn transcribe(
 ) -> usize {
     let talk = &world.script_report().talk;
     if let Some(library) = world.level().scripts() {
-        let text = |strref| installer.text(strref);
         let mut tokens = crate::transcript::tokens(&talk[..from.min(talk.len())]);
         let player = sim::persona::of(&last.personas, Seat(0));
         lines.extend(talk.iter().skip(from).flat_map(|line| {
-            crate::transcript::transcript(&text, library, names, (&mut tokens, player), line)
+            crate::transcript::transcript(installer, library, names, (&mut tokens, player), line)
         }));
     }
     talk.len()
