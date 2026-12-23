@@ -44,7 +44,44 @@ fn passes(group: &str, checks: &sim::probe::Checks, count: usize) {
 #[test]
 fn power_shapes_on_the_proving_ground() {
     approved_tests::init_stage_plugins();
-    passes("power shapes", &sim::force_probes::shapes::probes(), 3);
+    passes("power shapes", &sim::force_probes::shapes::probes(), 4);
+}
+
+/// A push in the script of a cast (`EffectForcePushed`) moves its target
+/// only in a power that a mod added and that does not cast as Force Push.
+/// Jedi Academy's rules push in every other case, and also for a grenade
+/// from a mod.
+#[test]
+fn whose_push_moves_the_target() {
+    use script_ncs::vm::ObjectId;
+    use sim::script::Cast;
+    let shapes = Shapes::from_rows([(MOD_ROW, Power::Push, 1), (SECOND_ROW, Power::Grip, 1)]);
+    let last_own = MOD_ROW - 1;
+    for (what, row, from_item, moves) in [
+        ("a mod's power without a shape", SECOND_ROW + 1, false, true),
+        ("a mod's power that grips", SECOND_ROW, false, true),
+        (
+            "a mod's power that casts as Force Push",
+            MOD_ROW,
+            false,
+            false,
+        ),
+        ("a grenade from a mod", SECOND_ROW + 1, true, false),
+        ("Force Push", FORCE_POWER_FORCE_PUSH, false, false),
+        ("the last row of KOTOR 2", last_own, false, false),
+    ] {
+        let cast = Cast {
+            caster: ObjectId(1),
+            row,
+            target: ObjectId(2),
+            at: [0.0; 3],
+            caught: Vec::new(),
+            rolled: Vec::new(),
+            from_item,
+            area_effect: None,
+        };
+        assert_eq!(cast.script_pushes(&shapes), moves, "{what}");
+    }
 }
 
 /// The table of shapes (`Shapes::from_rows`). Each case is the entries a

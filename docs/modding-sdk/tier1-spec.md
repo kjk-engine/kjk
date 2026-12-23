@@ -270,6 +270,37 @@ In the script of a row with a shape, these functions return whom the shape reach
 
 `kjk mod new <name> --template records` makes a mod with a new power, and its `README.md` has a full example with two effects.
 
+### Pushing and pulling in an impact script
+
+The shape `push` moves the targets by itself. The impact script of a row that a mod adds can also move a target when the row has no shape, or a shape other than `push`:
+
+```c
+// override/my_power.nss
+void main()
+{
+    object oTarget = GetSpellTargetObject();
+    // This pushes the target away from the caster.
+    ApplyEffectToObject(DURATION_TYPE_INSTANT, EffectForcePushed(), oTarget);
+}
+```
+
+The pushed target falls down. `EffectForcePushTargeted(lCentre)` pushes the target away from a place instead of the caster. For a pull, choose a place behind the target:
+
+```c
+    vector vTarget = GetPosition(oTarget);
+    vector vAway = VectorNormalize(vTarget - GetPosition(OBJECT_SELF));
+    location lBehind = Location(vTarget + vAway * 3.0, 0.0);
+    ApplyEffectToObject(DURATION_TYPE_INSTANT, EffectForcePushTargeted(lBehind), oTarget);
+```
+
+A target can also jump to the caster. It then stays on its feet:
+
+```c
+    ApplyEffectToObject(DURATION_TYPE_INSTANT, EffectForceJump(OBJECT_SELF), oTarget);
+```
+
+In real-time combat these effects do nothing in the script of a row with the shape `push`, in the script of one of the game's own powers, and in the script of a grenade. The engine has already pushed the targets of those by Jedi Academy's rules.
+
 ### Rules
 
 - A label must name a row that a mod's record patch adds, or a first-party row the engine does not already cast as a power. A mod cannot change the shape of a first-party power such as `FORCE_POWER_LIGHTNING`.

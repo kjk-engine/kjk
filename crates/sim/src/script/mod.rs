@@ -2737,6 +2737,15 @@ impl Cast {
         }
     }
 
+    /// Whether a push that this cast's script makes (`EffectForcePushed`,
+    /// `EffectForcePushTargeted`) moves its target. It does in a power that
+    /// a mod added, unless the power has the shape of Force Push and
+    /// `shapes` therefore pushes for it. The game's own powers and every
+    /// item, such as a grenade, leave the push to Jedi Academy's delivery.
+    pub fn script_pushes(&self, shapes: &crate::combat::force::Shapes) -> bool {
+        rules::rows::spells::added_by_mod(self.row) && !self.from_item && !shapes.is_throw(self.row)
+    }
+
     /// The delivery's roll for `them`, if it made one: whether it saved.
     pub fn rolled_for(&self, them: ObjectId) -> Option<bool> {
         self.rolled

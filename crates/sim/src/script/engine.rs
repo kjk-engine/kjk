@@ -4679,8 +4679,12 @@ impl Engine<'_> {
             // A push outside a cast (a scene's blast, a story's shove) is
             // the script's alone: it throws its target down, away from its
             // centre or its maker. In a cast's impact (a power, a grenade's
-            // burst) the shove is the delivery's, JA's (I22 C10).
-            EffectForcePushed | EffectForcePushTargeted if self.spell.is_none() => {
+            // burst) the shove is the delivery's, JA's (I22 C10), except in
+            // a mod's power that does not push by itself
+            // (`Cast::script_pushes`).
+            EffectForcePushed | EffectForcePushTargeted
+                if (self.spell).is_none_or(|cast| cast.script_pushes(self.library.shapes())) =>
+            {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))
                     .flatten();
@@ -4691,11 +4695,11 @@ impl Engine<'_> {
                 advanced: int(args, 1),
             }),
             // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
-            // the shove and the thrown blade are JA's own delivery, so these
-            // change nothing here. The fizzle's and the resist's own looks
-            // (K1's exe: `v_fizzle_imp` on the hand's `fxfail` hook,
-            // `v_fresist_imp` on `fxresist`, with the resist's animation)
-            // are not drawn yet [verify].
+            // the shove (except in `Cast::script_pushes`) and the thrown
+            // blade are JA's own delivery, so these change nothing here. The
+            // fizzle's and the resist's own looks (K1's exe: `v_fizzle_imp`
+            // on the hand's `fxfail` hook, `v_fresist_imp` on `fxresist`,
+            // with the resist's animation) are not drawn yet [verify].
             EffectForceFizzle
             | EffectForceResisted
             | EffectForcePushed

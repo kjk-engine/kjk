@@ -15,10 +15,12 @@ use fmt_odyssey::{ResType, rim};
 use kjk::cli_mod::{Among, OutputFormat, exec_check_among, exec_check_with_discovery};
 use kjk::cli_mod_wasm::never;
 use kjk::model_numbers::{self, Owner, Taken};
+use kjk_game::character;
 use kjk_game::weapons::kotor_blades;
 use mod_manager::Paths;
 use odyssey_mdl::mod_source::ModelFiles;
 use serde_json::Value;
+use ui::assets::GuiAssets;
 use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::game_profiles::discovery;
@@ -398,6 +400,21 @@ pub(crate) fn small_game(temp: &Temp) -> Discovery {
     let files = files.map(|(rel, bytes)| (rel, bytes.as_slice()));
     write_files(&temp.0.join("tsl"), &files);
     discovery(temp)
+}
+
+/// The game adds the rulebook's paragraphs for every Force power to the
+/// descriptions of its own powers. A mod's power has only the text of the mod.
+#[test]
+fn the_description_of_a_mods_power_is_its_own() {
+    let mods_row = usize::from(rules::rows::spells::K2_ROWS);
+    let powers = vec![["POWER", "1", "a_script"]; mods_row + 1];
+    let powers = table(["label", "forcehostile", "impactscript"], &powers);
+    let temp = Temp::new("m5-power-text");
+    write_files(&temp.0.join("tsl"), &[("override/spells.2da", &powers)]);
+    let mut assets = GuiAssets::open(&discovery(&temp), Game::Kotor2).expect("opens the game");
+    let mut added = |row| character::power(&mut assets, row).description.len();
+    assert!(added(mods_row - 1) > 0, "a power of the game");
+    assert_eq!(added(mods_row), 0, "a power of a mod");
 }
 
 const ITEMS: &str = r#"[[records]]
