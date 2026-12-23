@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_value_noise, ground_loose, ground_weights, ground_layer_share, print_look,
+    ground_surfaces_pbr, ground_value_noise, ground_loose, ground_weights, ground_layer_share, GROUND_LAYER_COUNTS, print_look,
     ground_crumbs, ground_dusty, ground_line, ground_line_band, ground_lines_on, ground_split
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
@@ -168,7 +168,7 @@ fn ground_surface_at(
     var stand = vec4<f32>(-1.0e9);
     var highest = -1.0e9;
     for (var i = 0u; i < count; i++) {
-        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+        if ground.colours[i].w < 0.5 && w[i] > GROUND_LAYER_COUNTS {
             let t = ground.tiles[i];
 @if(SAND_RELIEF) {
             let crest = smoothstep(0.006, 0.038, sand_crest(world.xz) / max(ground.sand_shape.x, 0.001));

@@ -264,6 +264,10 @@ fn ground_hash_round(v: vec2<i32>) -> vec2<i32> {
     let low = v.y + bitcast<i32>(r - c);
     return vec2<i32>(v.x + (low >> 17u), low & 131071);
 }
+// The weight from which a layer counts. `ground_layer_share` fades a layer in
+// from 0.004, so just over that a tall layer would push the others away and
+// draw nothing itself, which leaves a black hole.
+const GROUND_LAYER_COUNTS: f32 = 0.012;
 // Fade a layer in as its mask rises above the sampling threshold.
 // A tall moss texel can otherwise appear at full height in one step.
 fn ground_layer_share(weight: f32, stand: f32, highest: f32) -> f32 {
@@ -451,7 +455,7 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
     var stand = vec4<f32>(-1.0e9);
     var highest = -1.0e9;
     for (var i = 0u; i < count; i++) {
-        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+        if ground.colours[i].w < 0.5 && w[i] > GROUND_LAYER_COUNTS {
             let t = ground.tiles[i];
             height[i] = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
             stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
