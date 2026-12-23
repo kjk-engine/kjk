@@ -837,7 +837,21 @@ impl Still {
 /// The placeables of `area` with a mesh the bake may light, as the game
 /// finds them (`kjk_game::placeable_light`). Each model's report says how
 /// many of its meshes keep still, and why each other one moves.
-pub(crate) fn still_placeables(reader: &mut Reader, resolver: &Resolver, area: &AreaIr, game: Game) -> Vec<Still> {
+///
+/// A model that a mod replaces (`models/<model>.glb`,
+/// `kjk_game::replacement`) is lit and casts its shadow as the mod's meshes,
+/// which are what the game draws. The meshes that the mod hides are left out.
+/// The bake's fingerprint is that of KOTOR's own model, as it is for a
+/// replaced room. When the mod's model changes after the bake, the game gives
+/// a mesh its baked light only while its number of vertices stays the same.
+pub(crate) fn still_placeables(
+    reader: &mut Reader,
+    (resolver, level_data): (&Resolver, &LevelData),
+    area: &AreaIr,
+    game: Game,
+) -> Vec<Still> {
+    let area_data = kjk_game::area_data::AreaData::load(level_data, &area.resref);
+    let mut drawn_of: HashMap<String, std::rc::Rc<room_lights::Loaded>> = HashMap::new();
     let mut cache: BTreeMap<String, Option<asset_odyssey::model::ModelIr>> = BTreeMap::new();
     let mut lit_of: HashMap<String, Vec<bool>> = HashMap::new();
     let mut found = Vec::new();
@@ -851,6 +865,18 @@ pub(crate) fn still_placeables(reader: &mut Reader, resolver: &Resolver, area: &
         let Some(model) = reader.model(&name) else {
             continue;
         };
+        let model = (drawn_of.entry(name.clone()))
+            .or_insert_with(|| {
+                let Some(meshes) = kjk_game::replacement::draw_meshes(&area_data, &model.ir, false) else {
+                    return model;
+                };
+                std::rc::Rc::new(room_lights::Loaded {
+                    ir: asset_odyssey::model::ModelIr { meshes: meshes.to_vec(), ..model.ir.clone() },
+                    extra: model.extra.clone(),
+                    bounds: model.bounds,
+                })
+            })
+            .clone();
         let lit = lit_of.entry(name.clone()).or_insert_with(|| {
             let clips = kjk_game::placeable_light::clips(&mut cache, resolver, game, &model.ir);
             let motions = kjk_game::placeable_light::motions(&model.ir, &clips);

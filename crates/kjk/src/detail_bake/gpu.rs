@@ -1170,7 +1170,7 @@ pub(super) fn bake_lights(
         Some(still) => still.clone(),
         None => {
             let still = std::rc::Rc::new(if options.placeables {
-                still_placeables(reader, resolver, area, game)
+                still_placeables(reader, (resolver, level_data), area, game)
             } else {
                 Vec::new()
             });
