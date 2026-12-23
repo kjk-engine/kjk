@@ -12,7 +12,9 @@ use kjk::model_numbers::Taken;
 use level_data::area::{BoxRole, CollisionBox};
 use mod_manager::projects;
 use studio_core::toml_merge::merged;
-use studio_core::{Command, CommandBus, CommandSource, Edit, Editor, Look, Project, Stock, Target};
+use studio_core::{
+    Command, CommandBus, CommandSource, Edit, Editor, Look, Project, Stock, Target, recover,
+};
 use vfs::Game;
 
 use crate::mod_manager_m1::{Temp, kjk, write_files};
@@ -41,7 +43,7 @@ pub(crate) fn open(folder: &Path) -> Result<Project, String> {
 }
 
 /// Every file of `folder` with what it has.
-fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(next) = folders.pop() {
@@ -227,7 +229,7 @@ fn wall(name: &str) -> CollisionBox {
 }
 
 fn window(editor: &mut Editor, commands: Vec<Command>) {
-    let mut bus = CommandBus::new(false);
+    let mut bus = CommandBus::default();
     for command in commands {
         bus.dispatch(editor, CommandSource::Window, command)
             .expect("the command works");
@@ -419,6 +421,54 @@ fn a_save_keeps_the_files_of_a_level_that_studio_cannot_show() {
             .any(|why| why.contains(level) && why.contains("has no yaw")),
         "{left:?}"
     );
+}
+
+/// A compiled script that comes along with an object from another level waits
+/// in Studio's memory until a save. An undo takes it out of the project, and
+/// the recovery copy has it. The mod's own script of the same name stays.
+#[test]
+fn a_script_from_another_level_waits_for_the_save() {
+    let temp = Temp::new("studio-brought");
+    let folder = by_hand(&temp);
+    write_files(&folder, &[("override/k_own.ncs", b"mine")]);
+    let before = files(&folder);
+    let mut editor = Editor::new(open(&folder).expect("opens the mod"));
+    let bring = |name: &str| {
+        Command::Edit(Edit::BringScript {
+            name: name.to_string(),
+            bytes: b"theirs".to_vec(),
+        })
+    };
+    window(&mut editor, vec![bring("K_Door"), bring("k_own")]);
+    let script = |project: &Project, name: &str| project.compiled_script(name);
+    assert_eq!(script(&editor.project, "k_door"), Some(b"theirs".to_vec()));
+    assert_eq!(script(&editor.project, "K_OWN"), Some(b"mine".to_vec()));
+    assert_eq!(files(&folder), before, "only a save writes the scripts");
+
+    assert!(editor.undo() && editor.undo());
+    assert_eq!(script(&editor.project, "k_door"), None);
+    assert!(editor.redo() && editor.redo());
+
+    // Studio stops here, and the next start reads the recovery copy.
+    let copy = temp.0.join("recovery");
+    recover::write(&copy, &editor.project, &BTreeMap::new()).expect("writes the copy");
+    assert_eq!(files(&folder), before, "the copy is another folder");
+    let taken = recover::take(&copy, &folder, "taris", |_, _| None).expect("reads the copy");
+    assert_eq!(taken.project.brought, editor.project.brought);
+
+    window(&mut editor, vec![Command::Save]);
+    let after = files(&folder);
+    assert_eq!(
+        changed(&before, &after),
+        [".kjk-studio/project.toml", "override/k_door.ncs"]
+    );
+    assert_eq!(after["override/k_door.ncs"], b"theirs");
+
+    let no_name = editor.apply(Edit::BringScript {
+        name: "../k_door".to_string(),
+        bytes: Vec::new(),
+    });
+    assert!(no_name.is_err(), "{no_name:?}");
 }
 
 /// `merged` puts only the difference into a file, and refuses a change that

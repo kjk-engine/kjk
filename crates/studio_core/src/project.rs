@@ -31,6 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffStruct};
@@ -236,6 +237,10 @@ pub struct Project {
     /// lowercase area resref. A save writes `override/<area>.git` only when
     /// the project's GIT differs from it.
     pub stock: BTreeMap<String, Gff>,
+    /// The compiled scripts that came along with an object from another level
+    /// of the game, by lowercase name. They wait here until a save writes
+    /// `override/<name>.ncs`.
+    pub brought: Arc<BTreeMap<String, Vec<u8>>>,
     /// What Studio could not show when it opened the mod, as sentences.
     pub notes: Vec<String>,
     /// The files of the mod that Studio read or wrote.
@@ -297,6 +302,7 @@ impl Project {
             parked: BTreeMap::new(),
             test_play: TestPlayMode::default(),
             stock: BTreeMap::new(),
+            brought: Arc::default(),
             notes: Vec::new(),
             known: Known::default(),
         })
@@ -696,6 +702,14 @@ impl Project {
         ))
     }
 
+    /// The compiled script `name` of the project, from the mod's folder or
+    /// from those that wait for a save.
+    pub fn compiled_script(&self, name: &str) -> Option<Vec<u8>> {
+        crate::scripts::file(&self.override_dir(), name, "ncs")
+            .and_then(|file| std::fs::read(file).ok())
+            .or_else(|| self.brought.get(&name.to_ascii_lowercase()).cloned())
+    }
+
     /// Path to the mod's `override/` folder (`<mod>/override`).
     pub fn override_dir(&self) -> PathBuf {
         subfolder(&self.folder, "override")
@@ -1062,6 +1076,16 @@ impl Project {
         for (name, conversation) in &self.conversations {
             save.gff(&override_dir.join(format!("{name}.dlg")), conversation);
         }
+        // A script that the mod's folder has already stays as it is there.
+        for (name, bytes) in &*self.brought {
+            let path = override_dir.join(format!("{name}.ncs"));
+            let bytes = match std::fs::read(&path) {
+                Ok(had) => had,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => bytes.clone(),
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            };
+            save.whole(&path, bytes);
+        }
 
         let quests = Quests {
             game: self.game.clone(),
@@ -1279,6 +1303,7 @@ impl Project {
             parked: found.levels,
             test_play: meta.test_play,
             stock: found.stock,
+            brought: Arc::default(),
             notes: found.notes,
             known,
         })

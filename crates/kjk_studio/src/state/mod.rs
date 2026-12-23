@@ -394,6 +394,10 @@ pub struct EditorState {
     /// project's folder.
     pub(crate) drafts: BTreeMap<String, crate::script_edit::Draft>,
     pub(crate) project_scripts: std::collections::BTreeSet<String>,
+    /// The names of the scripts that came along with objects from other
+    /// levels (`Project::brought`), as they were when the scripts were last
+    /// counted as changed (`script_round`).
+    brought: std::collections::BTreeSet<String>,
     /// A script being tried (`script try`), and how the last try went.
     pub(crate) script_try: Option<crate::script_edit::Try>,
     pub(crate) tried: Option<crate::script_edit::Outcome>,
@@ -624,6 +628,7 @@ impl EditorState {
             look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts: std::collections::BTreeSet::new(),
+            brought: std::collections::BTreeSet::new(),
             script_try: None,
             tried: None,
             module_facts: BTreeMap::new(),
@@ -780,6 +785,7 @@ impl EditorState {
             look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts,
+            brought: std::collections::BTreeSet::new(),
             script_try: None,
             tried: None,
             module_facts: BTreeMap::new(),
@@ -952,6 +958,28 @@ impl EditorState {
                 },
             );
         }
+        self.sync_brought_scripts();
+    }
+
+    /// What was read of the scripts counts as old when an edit, an undo or a
+    /// recovery changed which scripts came along from other levels.
+    pub(crate) fn sync_brought_scripts(&mut self) {
+        let brought = &self.editor.project.brought;
+        if !self.brought.iter().eq(brought.keys()) {
+            self.brought = brought.keys().cloned().collect();
+            self.script_round = self.script_round.wrapping_add(1);
+        }
+    }
+
+    /// The names of the project's scripts: those in its folder and those that
+    /// came along with an object from another level.
+    pub(crate) fn own_scripts(&self) -> std::collections::BTreeSet<String> {
+        let brought = self.editor.project.brought.keys();
+        (self.project_scripts.iter().chain(brought).cloned()).collect()
+    }
+
+    pub(crate) fn has_own_script(&self, name: &str) -> bool {
+        self.project_scripts.contains(name) || self.editor.project.brought.contains_key(name)
     }
 }
 
@@ -1019,8 +1047,9 @@ impl EditorState {
                 lost.join(", ")
             ));
         }
+        // The save also wrote the scripts that came along from other levels.
+        self.project_scripts = crate::script_edit::project_scripts(&folder);
         if written > 0 {
-            self.project_scripts = crate::script_edit::project_scripts(&folder);
             let scripts = if written == 1 { "script" } else { "scripts" };
             self.say(format!("Saved {written} {scripts}."));
         }

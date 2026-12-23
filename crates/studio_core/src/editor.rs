@@ -178,6 +178,12 @@ pub enum Edit {
     SetDraft(String, Option<String>),
     /// Replaces all unsaved script drafts in one undoable edit (finding 48).
     ReplaceDrafts(BTreeMap<String, String>),
+    /// A compiled script that comes along with an object from another level
+    /// of the game (`Project::brought`).
+    BringScript {
+        name: String,
+        bytes: Vec<u8>,
+    },
     /// Marks a quest tag as owned or edited by this project so saving
     /// writes it into `records/quests.rec.toml` (finding 68).
     MarkQuestOwned(String),
@@ -249,6 +255,7 @@ struct State {
     are: Option<Arc<Gff>>,
     conversations: BTreeMap<String, Arc<Gff>>,
     drafts: BTreeMap<String, Arc<String>>,
+    brought: Arc<BTreeMap<String, Vec<u8>>>,
     selected: Option<Target>,
     also: (Option<Target>, Vec<Target>),
 }
@@ -715,6 +722,7 @@ impl Editor {
             are: self.cache.are.clone(),
             conversations: self.cache.conversations.clone(),
             drafts: self.cache.drafts.clone(),
+            brought: Arc::clone(&self.project.brought),
             selected: self.selected,
             also: self.also.clone(),
         }
@@ -1013,6 +1021,7 @@ impl Editor {
             dirty.drafts_all,
             &dirty.drafts_keys,
         );
+        self.project.brought = Arc::clone(&state.brought);
         self.selected = state.selected;
         self.also = state.also.clone();
         // Refresh cache pointers directly from the restored snapshot so
@@ -1417,6 +1426,8 @@ impl Editor {
             Edit::ReplaceDrafts(_) => {
                 self.dirty.drafts_all = true;
             }
+            // The snapshots and the project use the same map of these scripts.
+            Edit::BringScript { .. } => {}
             Edit::Paste { clip, .. } => {
                 if !clip.entries.is_empty() {
                     self.dirty.git = true;
@@ -2535,6 +2546,15 @@ impl Editor {
                 self.drafts = normalized;
                 Ok(self.selected)
             }
+            Edit::BringScript { name, bytes } => {
+                if let Some(problem) = crate::checks::script_problem(&name) {
+                    return Err(problem);
+                }
+                Arc::make_mut(&mut self.project.brought)
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert(bytes);
+                Ok(self.selected)
+            }
             Edit::MarkQuestOwned(tag) => {
                 if let Some(problem) = crate::journal::tag_problem(&tag) {
                     return Err(problem);
@@ -2627,6 +2647,7 @@ impl Editor {
         self.project.others = other.others;
         self.project.are = other.are;
         self.project.conversations = other.conversations;
+        self.project.brought = other.brought;
         if let Some(drafts) = drafts {
             self.drafts = drafts;
         }

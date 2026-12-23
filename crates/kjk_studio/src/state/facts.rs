@@ -382,7 +382,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 .collect::<Vec<_>>(),
             "project_journal": project.templates.contains_key(studio_core::journal::NAME),
             "project_quests": project_quests,
-            "project_scripts": state.project_scripts,
+            "project_scripts": state.own_scripts(),
             "script_errors": state.script_errors,
             "nav_links": project.area_file.links.iter().map(|link| serde_json::json!({
                 "kind": format!("{:?}", link.kind),
