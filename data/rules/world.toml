@@ -252,13 +252,13 @@ see = "sim::world::arena::orders"
 [arena.terminal]
 title = "Debug Character Page"
 summary = """
-A computer on the Debug Mode map opens a page that changes a party member's
+The combat test editor can change a party member's
 class, level, attributes, skills and alignment. An attribute can be set from
 {world.arena.terminal.ability_least:bare} to
 {world.arena.terminal.ability_most:bare}. A skill can be set from 0 to
 {world.arena.terminal.skill_most:bare} ranks. Alignment can be set from 0 to
-{world.arena.terminal.alignment_most:bare}. The character on the Debug Mode
-map starts with one of every item that is not a plot item, and
+{world.arena.terminal.alignment_most:bare}. A new Sandbox character
+starts with one of every item that is not a plot item, and
 {world.arena.terminal.stack:bare} of each grenade, mine, medical item and
 stimulant.
 """
@@ -304,7 +304,7 @@ name = "Items in a Stack"
 type = "u16"
 value = 10
 range = [1, 100]
-summary = "The character on the Debug Mode map starts with {world.arena.terminal.stack:bare} of each grenade, mine, medical item and stimulant."
+summary = "A new Sandbox character starts with {world.arena.terminal.stack:bare} of each grenade, mine, medical item and stimulant."
 source = "ours"
 see = "game::arena::gear"
 

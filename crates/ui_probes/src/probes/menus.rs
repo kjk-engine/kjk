@@ -199,19 +199,19 @@ pub(super) fn all() -> Vec<Check> {
             )
             .and_then(|()| {
                 expect(
-                    &format!("campaign button switches to KOTOR 2: {to_k2:?}"),
+                    &format!("fifth button switches to KOTOR 2: {to_k2:?}"),
                     to_k2 == vec![Intent::Campaign(vfs::Game::Kotor2)],
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("on KOTOR 2, sixth button offers KOTOR 1: {k2_label:?}"),
+                    &format!("on KOTOR 2, fifth button offers KOTOR 1: {k2_label:?}"),
                     k2_label == "KOTOR 1",
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("campaign button switches back to KOTOR 1: {to_k1:?}"),
+                    &format!("fifth button switches back to KOTOR 1: {to_k1:?}"),
                     to_k1 == vec![Intent::Campaign(vfs::Game::Kotor1)],
                 )
             })
@@ -221,7 +221,7 @@ pub(super) fn all() -> Vec<Check> {
                     exit_sixth == vec![Intent::Quit],
                 )
             })
-            .map(|()| "seven buttons, toggles K1 <-> TSL, Exit on sixth".into())
+            .map(|()| "six buttons, toggles K1 <-> TSL, Exit on sixth".into())
         }),
     ]
 }
@@ -462,6 +462,62 @@ fn press(stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, tag: &str) -> Vec
     stack.step(assets, vm, &keys(&[])).intents
 }
 
+fn sandbox_windows() -> Result<(), String> {
+    let mut vm = ViewModel::default();
+    vm.sandbox_characters.push(crate::screens::SavedCharacter {
+        compatible: true,
+        game: vfs::Game::Kotor1,
+        id: "0001".into(),
+        label: "Fixture".into(),
+        from_sandbox: true,
+        portrait_row: None,
+        portrait: None,
+    });
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("kjk:sandbox_spawn", saveload());
+    let mut computer = saveload();
+    computer.controls[0].tag = "LB_REPLIES".into();
+    assets.layouts.insert("computer", computer);
+    assets.layouts.insert(
+        "confirm",
+        root(
+            640,
+            480,
+            vec![
+                button("BTN_OK", [50, 200, 100, 30], b"Yes"),
+                button("BTN_CANCEL", [200, 200, 100, 30], b"No"),
+            ],
+        ),
+    );
+    for (name, focus, live) in [
+        ("sandbox_travel:k1", "LB_MAPS", false),
+        ("sandbox_delete:k1:0001", "BTN_CANCEL", false),
+        ("sandbox_spawn", "LB_GAMES", true),
+        ("sandbox_computer:k1", "LB_REPLIES", false),
+    ] {
+        let mut stack = opened(name, &mut assets, &vm);
+        expect(
+            &format!(
+                "{name} focus {:?}, live {}",
+                stack.focused(),
+                stack.live_overlay()
+            ),
+            stack.focused() == Some(focus) && stack.live_overlay() == live,
+        )?;
+        let frame = stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+        expect(
+            &format!("Back closes {name} without deleting a save"),
+            !stack.is_open()
+                && !frame
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::DeleteSandboxCharacter { .. })),
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn new_or_load() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -513,6 +569,7 @@ pub(super) fn new_or_load() -> Vec<Check> {
             &format!("Sandbox below New game: {menu_rows:?} {sandbox_started:?}"),
             menu_rows == ["New game", "Sandbox"] && sandbox_started == Some("sandbox_destination"),
         )
+        .and_then(|()| sandbox_windows())
         .and_then(|()| expect(&format!("Sandbox map to modules, A/Enter then B/Escape: {maps} {modules} {character:?} {returned:?}"),
             maps && modules && character == Some("sandbox_character") && returned == Some("sandbox_destination")))
         .and_then(|()| expect("alone, Delete in place of the seats, for a save", no_delete))

@@ -299,9 +299,9 @@ applies = ["kind:door", "kind:container"]
 title = "Sandbox Tools"
 
 [sandbox.tool_reach]
-name = "Tool Reach"
+name = "Tool Range"
 value = 256.0
 unit = "m"
 range = [1.0, 1000.0]
-summary = "Sandbox tools can target ground or a character up to {interaction.sandbox.tool_reach:bare} metres away."
+summary = "Sandbox tools can target the ground or a character up to {interaction.sandbox.tool_reach:bare} meters away."
 source = "kjk Sandbox"

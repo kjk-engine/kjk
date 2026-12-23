@@ -10449,10 +10449,14 @@ fn rulebook() {
 #[test]
 fn sandbox_state_round_trip() {
     approved_tests::init_stage_plugins();
+    sim::arena_probes::sandbox_orders().expect("persistent Sandbox orders");
     let (_, mut save) = sim::fixtures::kitchen_sink();
     let own = save.snapshot.own(sim::Seat(0)).expect("player in fixture");
     let sheet = own.sheet.expect("player sheet");
-    let mut sandbox = sim::sandbox::State::default();
+    let mut sandbox = sim::sandbox::State {
+        arrival: Some("tar02_wppcarena".into()),
+        ..Default::default()
+    };
     sandbox
         .levels
         .insert(own.id.0, vec![(sheet, vec![(0, 1)], 2)]);
@@ -10533,6 +10537,7 @@ fn sandbox_picker_routes() {
 
     for from_sandbox in [false, true] {
         vm.sandbox_characters.push(SavedCharacter {
+            compatible: true,
             game: vfs::Game::Kotor1,
             id: "0001".into(),
             label: "Fixture".into(),
@@ -10544,12 +10549,28 @@ fn sandbox_picker_routes() {
     let mut characters = open("sandbox_character:tat_m18aa:k1", &vm).unwrap();
     characters.press("BTN_SAVELOAD", &vm, &mut out);
     assert!(matches!(out.pop(), Some(Intent::OpenFor("chargen", _))));
+    characters.press("BTN_RESUME", &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::Session(SessionIntent::SandboxQuickStart))
+    ));
     for (row, sandbox) in [(1, false), (2, true)] {
         characters.select("LB_GAMES", row, &vm);
         characters.press("BTN_SAVELOAD", &vm, &mut out);
         assert!(
             matches!(out.pop(), Some(Intent::Session(SessionIntent::SandboxSaved {from_sandbox, id, ..})) if from_sandbox == sandbox && id == "0001")
         );
+        characters.press("BTN_RESUME", &vm, &mut out);
+        if sandbox {
+            assert!(matches!(
+                out.pop(),
+                Some(Intent::Session(SessionIntent::SandboxSaved {
+                    resume: true,
+                    from_sandbox: true,
+                    ..
+                }))
+            ));
+        }
         characters.press("BTN_DELETE", &vm, &mut out);
         if sandbox {
             assert!(
@@ -10600,12 +10621,19 @@ fn sandbox_terminal_navigation() {
     terminal.back(&mut out);
     terminal.row("LB_REPLIES", 2, &vm, &mut out);
     terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.back(&mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
     assert!(matches!(
         out.pop(),
         Some(Intent::SandboxRewind { all: true })
     ));
     terminal.back(&mut out);
-    terminal.row("LB_REPLIES", 4, &vm, &mut out);
+    use ui::screen::Screen as _;
+    vm.sandbox_game = Some(vfs::Game::Kotor1);
+    let mut menu = ui::screens::sandbox_spawn::Menu::new(&vm);
+    menu.press("BTN_SB_MAP", &vm, &mut out);
     assert!(matches!(out.pop(), Some(Intent::OpenFor("sandbox_travel", game)) if game=="k1"));
     terminal.back(&mut out);
     assert!(matches!(out.as_slice(), [Intent::Close]));
@@ -10701,9 +10729,15 @@ fn sandbox_picker_confirmation() {
     assert!(matches!(out.as_slice(), [Intent::SandboxClearNpcs]));
     out.clear();
     picker.press("BTN_NPC_CUSTOM", &vm, &mut out);
+    picker.press("BTN_COPY_TO_TOOL", &vm, &mut out);
+    assert!(
+        matches!(out.pop(), Some(Intent::SandboxCustomize(edit)) if edit.hp == 0 && edit.fp == u16::MAX)
+    );
     picker.press("BTN_NPC_HP_UP", &vm, &mut out);
     picker.press("BTN_COPY_TO_TOOL", &vm, &mut out);
-    assert!(matches!(out.as_slice(), [Intent::SandboxCustomize(edit)] if edit.hp == 110));
+    assert!(
+        matches!(out.as_slice(), [Intent::SandboxCustomize(edit)] if edit.hp == 10 && edit.fp == u16::MAX)
+    );
     assert_eq!(picker.layout(), "kjk:sandbox_spawn");
     out.clear();
     picker.press("BTN_DELETE_SANDBOX_NPC", &vm, &mut out);
@@ -10714,7 +10748,6 @@ fn sandbox_picker_confirmation() {
     let mut roster = vm;
     roster.sandbox_npcs.push(ui::screens::sandbox_spawn::Npc {
         template: "fixture".into(),
-        faction: 0,
         loadout: String::new(),
         combat_key: "test".into(),
         level: 2,
@@ -10723,7 +10756,6 @@ fn sandbox_picker_confirmation() {
         feats: vec![],
         name: "Fixture".into(),
         weapons: String::new(),
-        category: ui::screens::sandbox_spawn::Category::Named,
         portrait: None,
     });
     let mut picker = ui::screens::sandbox_spawn::Menu::new(&roster);

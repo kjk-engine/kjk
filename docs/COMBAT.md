@@ -1690,6 +1690,8 @@ its event scripts off; `arena clear` takes its creatures): dark
 `arena@lev_m40ac`, lit `arena@end_m01ab`, e.g. `--headless --aim
 g_sithtroop01 --cmds 'wait world; arena clear; arena god; anim 0.3; arena
 spawn g_sithtroop01; arena spawn g_sithtroop01; record f 0.5 8 20; quit'`.
+Combat test arenas never autosave and refuse manual saves.
+
 The Sandbox quick start (`kjk play --stage sandbox`, or `sandbox` in the
 console) enters the Star Forge Viewing Platform with a preset character.
 The same destination appears in the Solo menu's Sandbox map picker. Use
