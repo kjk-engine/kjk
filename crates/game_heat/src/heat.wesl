@@ -33,7 +33,7 @@ const SHELL_RATIO: f32 = 1.5;
 // The sky counts as this far away, in metres.
 const FARTHEST: f32 = 700.0;
 // How far a wave of full heat turns the view, in radians.
-const TURN: f32 = 0.03;
+const TURN: f32 = 0.036;
 // It never turns the view farther than about this.
 const MOST: f32 = 0.006;
 // How much higher than wide a wave's turn is, and how much wider than high
@@ -41,7 +41,7 @@ const MOST: f32 = 0.006;
 const SIDEWAYS: f32 = 0.45;
 const WIDER: f32 = 2.6;
 // How much of the wind carries the waves.
-const CARRIED: f32 = 0.10;
+const CARRIED: f32 = 0.05;
 
 fn hash3(cell: vec3<i32>) -> vec2<f32> {
     var h = bitcast<vec3<u32>>(cell) * vec3<u32>(1664525u, 747796405u, 2654435769u);
@@ -129,8 +129,8 @@ fn bend(way: vec3<f32>, reach: f32) -> vec3<f32> {
         // climbs the picture as one.
         let lean = noise3(vec3<f32>(q * 0.43 + shift, up * 0.31)).x * 1.4;
         let large = noise3(vec3<f32>(q.x + shift, q.y, up + lean));
-        let small = noise3(vec3<f32>(q * 2.1 + lean, up * 1.9 + shift - 1.6 * seconds));
-        let turn = large + 0.45 * small;
+        let small = noise3(vec3<f32>(q * 2.1 + lean, up * 1.9 + shift - 0.5 * seconds));
+        let turn = large + 0.18 * small;
         let thick = sqrt(far * (SHELL_RATIO - 1.0) / 10.0);
         moved += turn * vec2<f32>(SIDEWAYS, 1.0) * hot * thick;
         through += hot * thick;

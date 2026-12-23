@@ -104,8 +104,8 @@ fn build(scene: &LoadedScene, _: vfs::Game) -> Option<Arc<dyn Any + Send + Sync>
         look: HeatLook {
             strength: set("strength", 1.0, 0.0, 4.0),
             height_m: set("height_m", 1.5, 0.2, 10.0),
-            wave_m: set("wave_m", 0.45, 0.1, 10.0),
-            rise: set("rise", 0.9, 0.0, 5.0),
+            wave_m: set("wave_m", 1.1, 0.1, 10.0),
+            rise: set("rise", 0.45, 0.0, 5.0),
             start_m: set("start_m", 8.0, 2.0, 200.0),
             calm: set("calm", 0.35, 0.0, 1.0),
         },

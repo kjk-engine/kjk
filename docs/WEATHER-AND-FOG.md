@@ -316,8 +316,8 @@ The game works out where the ground lies and which parts of it the suns reach wh
 |---|---|---|
 | `strength` | 1 | How far the waves move what is seen through them, from 0 to 4. |
 | `height_m` | 1.5 | How high the hot air stands, in metres. At this height it has 37% of the heat it has at the ground. |
-| `wave_m` | 0.45 | How wide a wave is 20 metres away, in metres. Waves farther away are larger. |
-| `rise` | 0.9 | How fast the waves rise 20 metres away, in metres a second. |
+| `wave_m` | 1.1 | How wide a wave is 20 metres away, in metres. Waves farther away are larger. |
+| `rise` | 0.45 | How fast the waves rise 20 metres away, in metres a second. |
 | `start_m` | 8 | Nothing bends nearer than this, in metres. The bending is whole at three times this distance. |
 | `calm` | 0.35 | How much of the movement is left between two gusts, from 0 to 1. |
 
