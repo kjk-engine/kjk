@@ -881,6 +881,7 @@ pub(crate) fn run(
         },
         Verb::Net { verb } => match verb {
             NetVerb::Probes => net_verbs::probes(),
+            NetVerb::Cells(args) => net_verbs::cells(&args),
             NetVerb::Feel { host, player } => net_feel_verb::feel_verb(&host, &player),
             NetVerb::Margins { seconds, rtt, only } => {
                 net_margins_verb::margins(seconds, &rtt, only.as_deref())
@@ -1493,6 +1494,9 @@ pub(crate) enum NetVerb {
     /// The network core's probes: reliable delivery under loss, RTT, the
     /// handshake and its refusals, decoders against corrupt bytes.
     Probes,
+    /// The long experiments on sessions with several cells: four players with a
+    /// bad connection, and a player who sends lies
+    Cells(net_verbs::CellsArgs),
     /// The snapshot codec over recorded runs: every snapshot rebuilt from
     /// every baseline, delta sizes, and corrupt frames.
     Codec,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use collision::nav::NavMesh;
 use collision::{BoxWorld, UNIT};
 use sim::Level;
-use sim::combat::sheet::{Sheet, factions};
+use sim::combat::sheet::{Sheet, factions, flags};
 use sim::module::{Body, ModuleData, ObjectData, Placement, Repute, Spot};
 use sim::trace::{Missing, duel_anims};
 
@@ -32,6 +32,28 @@ pub fn creature(name: &str, appearance: u16, faction: u8, at: [f32; 3]) -> Objec
             bulk: None,
         }),
         ..ObjectData::unknown(name, at, 0.0)
+    }
+}
+
+/// `count` creatures that attack the players and cannot die. They stand in rows
+/// of 4, 2 m apart, from `at` on.
+pub fn foes(name: &str, count: u8, [x, y, z]: [f32; 3]) -> Vec<ObjectData> {
+    let foe = |n: u8| {
+        let [right, far] = [f32::from(n / 4), f32::from(n % 4)].map(|steps| steps * 2.0);
+        let at = [x + right, y + far, z];
+        let mut foe = creature(&format!("{name} {n}"), 41, factions::HOSTILE_1, at);
+        let sheet = foe.sheet.as_mut().expect("a creature that fights");
+        sheet.flags |= flags::IMMORTAL;
+        foe
+    };
+    (0..count).map(foe).collect()
+}
+
+/// What a player has whose character fights and cannot die.
+pub fn immortal() -> Sheet {
+    Sheet {
+        flags: flags::IMMORTAL,
+        ..Sheet::dev_jedi()
     }
 }
 

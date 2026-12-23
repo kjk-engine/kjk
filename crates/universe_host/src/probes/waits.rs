@@ -373,18 +373,22 @@ pub fn hides_notices(rig: &mut Rig, cell: CellId, secret: &BTreeSet<SimId>) -> b
         }
     }
     rig.run(0.5);
-    let heard = |guest: usize, id: u32| {
+    let heard = |guest: usize, id: SimId| {
         let new = rig.guests[guest].client.notices[before[guest]..].iter();
-        let names = [format!("object: {id},"), format!("mine: {id},")];
-        new.filter(|(.., told)| names.iter().any(|name| told.contains(name)))
-            .count()
+        new.filter(|(.., told)| is_about(told, id)).count()
     };
     let of_secret = |guest| {
-        let heard = secret.iter().map(|id| heard(guest, id.0));
+        let heard = secret.iter().map(|id| heard(guest, *id));
         heard.collect::<Vec<_>>()
     };
     let both = vec![2; secret.len()];
     of_secret(0).iter().all(|times| *times == 0)
         && of_secret(1) == both
-        && [0, 1].map(|guest| heard(guest, own.0)) == [1, 1]
+        && [0, 1].map(|guest| heard(guest, own)) == [1, 1]
+}
+
+/// Whether the notice `told` of a client is about the entity `id`.
+pub fn is_about(told: &str, SimId(id): SimId) -> bool {
+    let names = [format!("object: {id},"), format!("mine: {id},")];
+    names.iter().any(|name| told.contains(name))
 }

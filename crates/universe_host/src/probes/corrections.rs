@@ -1,11 +1,13 @@
 //! The corrections of a player's own character, sorted by what explains them.
 //!
-//! A client moves its character ahead of the host. It cannot know of a blow, or
-//! of the steps of the others, before the host tells it. When the host did not
-//! get the player's command in time, it repeated the one before, and the client
-//! cannot know that either. What is left has no excuse.
+//! A client moves its character ahead of the host. It cannot know of a blow, of
+//! the steps of the others, or of a player who stops the game before the host
+//! tells it. When the host did not get the player's command in time, it repeated
+//! the one before, and the client cannot know that either. What is left has no
+//! excuse.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use net::codec::CellRebuilt;
 use net::session::Client;
@@ -13,6 +15,8 @@ use net::session::client::HORIZON;
 use sim::{CellId, Command, EntityState, Seat, SimId, Snapshot};
 
 use super::compared::World;
+use super::player::commands_of;
+use super::rig::Rig;
 
 /// The largest correction that is allowed, in metres.
 pub const ALLOWED_M: f32 = 0.25;
@@ -30,6 +34,8 @@ struct Correction {
     tick: u64,
     metres: f32,
     struck: bool,
+    /// A player had stopped the game.
+    stopped: bool,
     /// Another character was close.
     close: bool,
 }
@@ -57,6 +63,15 @@ impl Worst {
         self.large += u32::from(metres > ALLOWED_M);
         self.metres = self.metres.max(metres);
     }
+
+    /// Those of both.
+    fn with(self, other: Worst) -> Worst {
+        Worst {
+            times: self.times + other.times,
+            large: self.large + other.large,
+            metres: self.metres.max(other.metres),
+        }
+    }
 }
 
 /// The corrections by what explains them. Each is in the first list that fits.
@@ -64,11 +79,54 @@ impl Worst {
 pub struct Sorted {
     /// After a blow, a block, a push, a grab or a kick.
     pub struck: Worst,
+    /// A player had stopped the game, so the character stood where it was.
+    pub stopped: Worst,
     /// The host did not get the player's command in time.
     pub missed: Worst,
     /// Another character was close.
     pub close: Worst,
     pub others: Worst,
+}
+
+impl Sorted {
+    /// The corrections of the player at `at` in the session's players, which
+    /// has kept a log.
+    pub fn of(rig: &Rig, at: usize) -> Sorted {
+        let player = &rig.players[at];
+        let made = commands_of(player.log.as_deref().unwrap_or(&[]));
+        let seat = player.client.seat().expect("it plays");
+        player.corrections.sorted(&made, &rig.used_commands(seat))
+    }
+
+    /// Those of both.
+    pub fn with(self, other: Sorted) -> Sorted {
+        Sorted {
+            struck: self.struck.with(other.struck),
+            stopped: self.stopped.with(other.stopped),
+            missed: self.missed.with(other.missed),
+            close: self.close.with(other.close),
+            others: self.others.with(other.others),
+        }
+    }
+}
+
+impl fmt::Display for Sorted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lists = [
+            ("after a blow", self.struck),
+            ("after a player stopped the game", self.stopped),
+            ("after a command that came too late", self.missed),
+            ("next to somebody", self.close),
+            ("others", self.others),
+        ];
+        let lists = lists.map(|(what, one)| {
+            format!(
+                "{} {what} ({} over 25 cm, at most {:.2} m)",
+                one.times, one.large, one.metres
+            )
+        });
+        write!(f, "corrections: {}", lists.join(", "))
+    }
 }
 
 impl Corrections {
@@ -92,6 +150,7 @@ impl Corrections {
                 tick: one.tick,
                 metres: one.metres,
                 struck: then.iter().any(is_struck),
+                stopped: then.iter().any(|(world, _)| world.paused_by.is_some()),
                 close: then.iter().any(is_close),
             });
         }
@@ -114,7 +173,7 @@ impl Corrections {
 
     /// Sorts them. `made` has the player's commands as its client made them, and
     /// `used` has them as the host used them.
-    pub fn sorted(&self, made: &BTreeMap<u64, Command>, used: &BTreeMap<u64, Command>) -> Sorted {
+    fn sorted(&self, made: &BTreeMap<u64, Command>, used: &BTreeMap<u64, Command>) -> Sorted {
         let missed = made.iter().filter(|(tick, command)| {
             let used = used.get(tick);
             used.is_some_and(|used| used != *command)
@@ -125,6 +184,8 @@ impl Corrections {
             let before = one.tick.saturating_sub(AFTER);
             let list = if one.struck {
                 &mut sorted.struck
+            } else if one.stopped {
+                &mut sorted.stopped
             } else if missed.range(before..=one.tick).next().is_some() {
                 &mut sorted.missed
             } else if one.close {

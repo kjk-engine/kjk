@@ -2503,7 +2503,7 @@ fn corpus() -> Vec<Vec<u8>> {
 const NONCE: u64 = 0x0bad_c0ff_ee00_d00d;
 
 /// One corruption of a corpus packet.
-pub(crate) fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
+pub fn mutate(rng: &mut SimRng, corpus: &[Vec<u8>], out: &mut Vec<u8>) {
     let pick = |rng: &mut SimRng| &corpus[rng.below(corpus.len() as u32) as usize];
     out.clear();
     out.extend_from_slice(pick(rng));

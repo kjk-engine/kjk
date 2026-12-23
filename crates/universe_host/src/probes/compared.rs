@@ -97,12 +97,19 @@ impl Compared {
         }
     }
 
-    /// Whether any part of `snapshot` names a hidden entity.
+    /// Whether a hidden entity has a row in `snapshot`, or is named beside the
+    /// rows. The rows of others can name it, for example as the one who struck
+    /// them.
     fn names_hidden(&self, snapshot: &Snapshot) -> bool {
         if self.hidden.is_empty() {
             return false;
         }
-        let text = format!("{snapshot:?}");
+        let mut rest = snapshot.clone();
+        let mut rows = std::mem::take(&mut rest.entities).into_iter();
+        if rows.any(|row| self.hidden.contains(&row.id)) {
+            return true;
+        }
+        let text = format!("{rest:?}");
         self.hidden
             .iter()
             .any(|id| text.contains(&format!("{id:?}")))

@@ -342,12 +342,24 @@ impl Classic {
 pub enum Loads {
     /// So long after it was told of the cell, when it has the keyframe.
     After(u64),
-    /// It never sends one.
-    Never,
+    /// Only that of this cell, at once.
+    Only(CellId),
     /// It names a check that is wrong.
     WrongCheck,
     /// It names the epoch of another stay, with the right check.
     WrongEpoch,
+}
+
+impl Loads {
+    /// Whether the client sends one for `cell`.
+    pub fn sends(self, cell: CellId) -> bool {
+        !matches!(self, Loads::Only(only) if only != cell)
+    }
+
+    /// Whether what it sends is right.
+    fn is_right(self) -> bool {
+        matches!(self, Loads::After(_) | Loads::Only(_))
+    }
 }
 
 /// How many snapshots a client keeps of each form.
@@ -797,19 +809,17 @@ impl CellClient {
     fn tell_loaded(&mut self, now: NetTime) {
         let after = match self.loads {
             Loads::After(us) => us,
-            Loads::WrongCheck | Loads::WrongEpoch => 0,
-            Loads::Never => return,
+            _ => 0,
         };
         let mut loaded = Vec::new();
         for (id, cell) in &mut self.cells.cells {
-            if cell.told_loaded || now.since(cell.since) < after {
+            if cell.told_loaded || now.since(cell.since) < after || !self.loads.sends(*id) {
                 continue;
             }
             let Some(newest) = cell.newest(now, self.rebuild_us) else {
                 continue;
             };
             let (tick, mut check) = (newest.state.tick, newest.state.check);
-            cell.told_loaded = matches!(self.loads, Loads::After(_));
             check.0[0] ^= u8::from(self.loads == Loads::WrongCheck);
             loaded.push(CellLoaded {
                 cell: *id,
@@ -819,7 +829,11 @@ impl CellClient {
             });
         }
         for loaded in loaded {
-            self.send(&Message::CellLoaded(loaded));
+            // Without room it is sent later.
+            let is_told = self.offer(&Message::CellLoaded(loaded));
+            if let Some(cell) = self.cells.cells.get_mut(&loaded.cell) {
+                cell.told_loaded = is_told && self.loads.is_right();
+            }
         }
     }
 

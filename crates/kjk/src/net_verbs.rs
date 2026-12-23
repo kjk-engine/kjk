@@ -1,18 +1,79 @@
 //! `kjk net probes`: the evidence for the network core (`net::probes`) and for
-//! sessions with several cells (`universe_host::probes`), each group printed
-//! with its checks, what it measured and how long it took, and written to
-//! `facts.json`.
+//! sessions with several cells (`universe_host::probes`). `kjk net cells`: the
+//! long experiments on such sessions. Each group is printed with its checks,
+//! what it measured and how long it took, and written to `facts.json`.
 
 use serde_json::json;
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// Runs the network's probes and reports each check.
+use net::probes::Probes;
+use universe_host::probes::{bad_link, hostile_cells};
+
+/// The network's probes.
 pub fn probes() -> ExitCode {
-    let mut all = net::probes::Probes::default();
-    let mut timings = Vec::new();
     let groups = net::probes::groups().into_iter();
-    for (name, run) in groups.chain(universe_host::probes::groups()) {
+    report("net probes", groups.chain(universe_host::probes::groups()))
+}
+
+/// An experiment of `kjk net cells`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum Experiment {
+    /// Four players with a bad connection fight in a module and on board a ship
+    BadLink,
+    /// One of two players sends lies
+    HostileCells,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct CellsArgs {
+    /// Only this experiment
+    #[arg(long, value_enum)]
+    only: Option<Experiment>,
+    /// How long `bad_link` plays: so many rounds of a little more than a minute
+    #[arg(long, default_value_t = 10)]
+    minutes: usize,
+    /// The sessions of `hostile_cells`, as `1..200` with both ends
+    #[arg(long, default_value = "1..200", value_parser = seeds)]
+    seed: (u64, u64),
+}
+
+fn seeds(text: &str) -> Result<(u64, u64), String> {
+    let ends = text.split_once("..").unwrap_or((text, text));
+    let number = |end: &str| end.parse().map_err(|_| format!("`{end}` is no number"));
+    let (first, last) = (number(ends.0)?, number(ends.1)?);
+    (first <= last)
+        .then_some((first, last))
+        .ok_or_else(|| "the first seed is after the last one".into())
+}
+
+/// The experiments on sessions with several cells.
+pub(crate) fn cells(args: &CellsArgs) -> ExitCode {
+    let experiments = [Experiment::BadLink, Experiment::HostileCells].into_iter();
+    let wanted = experiments.filter(|one| args.only.is_none_or(|only| only == *one));
+    let groups = wanted.map(|one| match one {
+        Experiment::BadLink => ("a bad link", play(|| bad_link(args.minutes))),
+        Experiment::HostileCells => {
+            let (first, last) = args.seed;
+            ("a hostile player", play(move || hostile_cells(first..=last)))
+        }
+    });
+    report("net cells", groups)
+}
+
+fn play<'a>(experiment: impl FnOnce() -> Probes + 'a) -> Box<dyn FnOnce() -> Probes + 'a> {
+    Box::new(experiment)
+}
+
+/// Runs `groups` and reports each check.
+fn report(
+    verb: &str,
+    groups: impl Iterator<Item = (&'static str, impl FnOnce() -> Probes)>,
+) -> ExitCode {
+    let mut all = Probes::default();
+    let mut timings = Vec::new();
+    for (name, run) in groups {
         let started = Instant::now();
         let probes = run();
         let seconds = started.elapsed().as_secs_f64();
@@ -36,7 +97,7 @@ pub fn probes() -> ExitCode {
     let failed = all.failed();
     outln!("{} checks, {failed} failed", all.list.len());
     crate::run_files::write_facts(json!({
-        "verb": "net probes",
+        "verb": verb,
         "checks": all.list.iter().map(|probe| json!({
             "name": probe.name,
             "expect": probe.expect,

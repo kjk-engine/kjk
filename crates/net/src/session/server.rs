@@ -71,7 +71,7 @@ use std::sync::Arc;
 use sim::action::Action;
 use sim::{Announcement, CellId, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
-pub use cells::{CellAbout, CellView, CellsStep, GroupMove, LEAVE_US};
+pub use cells::{CellAbout, CellView, CellsStep, GroupMove, Kept, LEAVE_US};
 pub use jobs::{EncodeJob, EncodedJob};
 pub use throttle::LEAST_RATE;
 
@@ -779,6 +779,7 @@ pub struct ConnectionView {
     /// The player's cells, the one of its character first. Empty while the
     /// session has one cell.
     pub cells: Vec<CellView>,
+    pub kept: Kept,
 }
 
 /// The host's counts.
@@ -3141,6 +3142,7 @@ impl Server {
                             .cells
                             .as_ref()
                             .map_or_else(Vec::new, |cells| cells.views()),
+                        kept: (c.cells.as_ref()).map_or(Kept::default(), |cells| cells.kept()),
                     }
                 })
                 .collect(),

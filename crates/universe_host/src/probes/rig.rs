@@ -6,6 +6,7 @@
 //! stepped (`Past`), and not with what the server meant to send.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,7 +15,7 @@ use collision::trig::atan2_deg;
 use net::NetTime;
 use net::codec::{CellRebuilt, CellState};
 use net::netem::Conditions;
-use net::probes::Probes;
+use net::probes::{Probes, worked_us};
 use net::session::ClientConfig;
 use net::session::cells_client::{CellClient, Made, Rings};
 use net::session::cells_msg::CellPlace;
@@ -33,6 +34,7 @@ use sim::{
 };
 
 use super::compared::{Compared, World};
+use super::liar::Liar;
 use super::player::{Line, Player};
 use super::times::times;
 use crate::host::{CellChange, Cells, HostEvent, Landed, NewCell, UniverseHost, Used};
@@ -379,9 +381,29 @@ pub struct Guest {
     frame_at: NetTime,
     /// What the client rebuilt.
     pub seen: Compared,
+    /// The player lies to the host. What the plain client makes of the host's
+    /// answers is then no fault.
+    pub liar: Option<Liar>,
 }
 
 impl Guest {
+    /// The player starts the game again. What was wrong before is not forgotten.
+    pub fn connect_again(&mut self, now: NetTime, nonce: u64) {
+        let new = CellClient::connect(now, nonce);
+        let old = std::mem::replace(&mut self.client, new);
+        self.client.loads = old.loads;
+        self.client.cells.errors = old.cells.errors;
+        self.classic_at = None;
+    }
+
+    /// The packets that the player sends now.
+    fn packets(&mut self, now: NetTime, tick: u64) -> Vec<Vec<u8>> {
+        match &mut self.liar {
+            Some(liar) => liar.packets(now, tick, &mut self.client),
+            None => std::iter::from_fn(|| self.client.poll_transmit(now)).collect(),
+        }
+    }
+
     /// The entities that the client has in `cell`.
     pub fn sees(&self, cell: CellId) -> BTreeSet<SimId> {
         let newest = (self.client.cells.cells.get(&cell)).and_then(|cell| cell.ring.newest());
@@ -502,6 +524,9 @@ pub struct Mirror {
 pub struct Took {
     pub step_us: u64,
     pub view_us: u64,
+    /// The work of the host's network thread since the tick before
+    /// (`worked_us`). In a session with a mirror it has the mirror's too.
+    pub serve_us: f64,
 }
 
 /// A session.
@@ -525,6 +550,8 @@ pub struct Rig {
     /// One for each universe of the session, with its levels.
     recordings: Vec<(UniverseRecording, Levels)>,
     pub took: Vec<Took>,
+    /// The work for the network since the newest tick.
+    serve_us: f64,
     /// The sends that were encoded: for how many players, and in how many
     /// microseconds. A session with a mirror has none.
     pub jobs: Vec<(usize, f64)>,
@@ -571,6 +598,7 @@ impl Rig {
             frames,
             recordings: vec![(recording, levels)],
             took: Vec::new(),
+            serve_us: 0.0,
             jobs: Vec::new(),
             host_events: Vec::new(),
             server_events: Vec::new(),
@@ -595,6 +623,7 @@ impl Rig {
             classic_at: None,
             frame_at: self.now,
             seen: Compared::new(self.compares_every()),
+            liar: None,
         });
         self.guests.len() - 1
     }
@@ -640,7 +669,9 @@ impl Rig {
         self.now = self.now.plus(TURN_US);
         let now = self.now;
         let to_host = |line: &mut Line| (line.peer, line.at_host(now));
-        for (peer, packets) in self.lines().map(to_host).collect::<Vec<_>>() {
+        let arrived = self.lines().map(to_host).collect::<Vec<_>>();
+        let begun = worked_us();
+        for (peer, packets) in arrived {
             for bytes in packets {
                 self.server.receive(now, peer, &bytes);
                 if let Some(mirror) = &mut self.mirror {
@@ -648,24 +679,14 @@ impl Rig {
                 }
             }
         }
-        self.step();
+        let mut landed = self.host.turn(now, &mut self.server);
+        landed.extend(self.host.wait(now, &mut self.server));
+        self.serve_us += worked_us() - begun;
+        self.land(landed);
+        let begun = worked_us();
         self.encode();
-        loop {
-            let packet = self.server.poll_transmit(now);
-            if let Some(mirror) = &mut self.mirror {
-                // The last call of a turn sends nothing, but it can count
-                // packets as lost.
-                let is_same = mirror.server.poll_transmit(now) == packet;
-                mirror.sent += u32::from(packet.is_some());
-                mirror.differ += u32::from(!is_same);
-            }
-            let Some((peer, bytes)) = packet else {
-                break;
-            };
-            if let Some(line) = self.lines().find(|line| line.peer == peer) {
-                line.send_down(now, &bytes);
-            }
-        }
+        self.transmit();
+        self.serve_us += worked_us() - begun;
         let ahead = LEAD + (self.link.delay_us + 2 * self.link.jitter_us).div_ceil(FRAME_US);
         let tick = self.host.tick() + ahead;
         for guest in &mut self.guests {
@@ -678,7 +699,7 @@ impl Rig {
                 let command = guest.command();
                 guest.client.frame(now, tick, command);
             }
-            while let Some(bytes) = guest.client.poll_transmit(now) {
+            for bytes in guest.packets(now, tick) {
                 guest.line.send_up(now, &bytes);
             }
         }
@@ -708,11 +729,25 @@ impl Rig {
         }
     }
 
-    /// Lets the host's loop run, and keeps what it stepped.
-    fn step(&mut self) {
-        let mut landed = self.host.turn(self.now, &mut self.server);
-        landed.extend(self.host.wait(self.now, &mut self.server));
-        self.land(landed);
+    /// Gives the server's packets to the players' links.
+    fn transmit(&mut self) {
+        let now = self.now;
+        loop {
+            let packet = self.server.poll_transmit(now);
+            if let Some(mirror) = &mut self.mirror {
+                // The last call of a turn sends nothing, but it can count
+                // packets as lost.
+                let is_same = mirror.server.poll_transmit(now) == packet;
+                mirror.sent += u32::from(packet.is_some());
+                mirror.differ += u32::from(!is_same);
+            }
+            let Some((peer, bytes)) = packet else {
+                break;
+            };
+            if let Some(line) = self.lines().find(|line| line.peer == peer) {
+                line.send_down(now, &bytes);
+            }
+        }
     }
 
     /// Changes the universe between two ticks. Another recording begins.
@@ -762,6 +797,7 @@ impl Rig {
             self.took.push(Took {
                 step_us: stepped.step_us,
                 view_us: stepped.view_us,
+                serve_us: std::mem::take(&mut self.serve_us),
             });
             for change in &stepped.lifecycle {
                 if let RecordedCellLifecycle::RebaseFrame { cell, steps } = change {
@@ -985,6 +1021,7 @@ impl Rig {
         let mut found = self.missed.clone();
         for (at, guest) in self.guests.iter().enumerate() {
             let errors = guest.client.cells.errors.iter();
+            let errors = errors.filter(|_| guest.liar.is_none());
             let errors = errors.map(|(what, times)| ((*what).to_string(), times));
             let faults = guest.seen.faults.iter();
             let faults = faults.map(|(what, times)| (what.clone(), times));
@@ -1011,28 +1048,61 @@ impl Rig {
         found
     }
 
-    /// Ends the session and checks it. `pass` and `detail` are what the caller
-    /// saw. Besides, nothing may be wrong for any client, and the recording must
-    /// replay to the same hashes without a server.
-    pub fn end(self, probes: &mut Probes, name: &str, expect: &str, pass: bool, detail: &str) {
-        let faults = self.faults();
+    /// Checks the whole session. Nothing may be wrong for any client, and the
+    /// recording must replay to the same hashes without a server.
+    pub fn judge(&self) -> Judged {
         let guests = self.guests.iter().map(|guest| &guest.seen);
         let seen = guests.chain(self.players.iter().map(|player| &player.seen));
-        let compared: u32 = seen.map(|seen| seen.compared).sum();
-        let mut ticks = 0;
-        let mut differ = Vec::new();
-        for (recording, levels) in &self.recordings {
-            ticks += recording.ticks.len();
-            differ.extend(recording.replay(|cell| levels[&cell].clone()).err());
+        let replays = self.recordings.iter().filter_map(|(recording, levels)| {
+            let error = recording.replay(|cell| levels[&cell].clone()).err()?;
+            Some(format!("{error:?}"))
+        });
+        Judged {
+            compared: seen.map(|seen| seen.compared).sum(),
+            faults: self.faults(),
+            ticks: self.recordings.iter().map(|(one, _)| one.ticks.len()).sum(),
+            differ: replays.collect(),
         }
+    }
+
+    /// Ends the session and checks it (`judge`). `pass` and `detail` are what
+    /// the caller saw.
+    pub fn end(self, probes: &mut Probes, name: &str, expect: &str, pass: bool, detail: &str) {
+        let judged = self.judge();
         probes.check(
             &format!("sessions with cells: {name}"),
             expect,
-            pass && faults.is_empty() && compared > 0 && differ.is_empty(),
-            format!(
-                "{detail}; {compared} snapshots compared, wrong: {faults:?}; \
-                 {ticks} ticks replayed, wrong: {differ:?}"
-            ),
+            pass && judged.is_right(),
+            format!("{detail}; {judged}"),
         );
+    }
+}
+
+/// What a whole session showed.
+#[derive(Default)]
+pub struct Judged {
+    /// How many snapshots were compared with the host's worlds.
+    pub compared: u32,
+    /// What was wrong for a client.
+    pub faults: Vec<String>,
+    /// How many ticks were replayed.
+    pub ticks: usize,
+    /// The recordings that did not replay to the same hashes.
+    pub differ: Vec<String>,
+}
+
+impl Judged {
+    pub fn is_right(&self) -> bool {
+        self.compared > 0 && self.faults.is_empty() && self.differ.is_empty()
+    }
+}
+
+impl fmt::Display for Judged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} snapshots compared, wrong: {:?}; {} ticks replayed, wrong: {:?}",
+            self.compared, self.faults, self.ticks, self.differ
+        )
     }
 }

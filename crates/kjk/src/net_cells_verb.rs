@@ -29,6 +29,7 @@ use sim::{
     CellFrame, CellId, EntityPart, EntityState, Kind, Level, Parts, Portal, PortalSpec, Recording,
     Seat, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput,
 };
+use universe_host::probes::craft::Rigid;
 
 use crate::sim_verbs::Installers;
 
@@ -593,46 +594,6 @@ fn timed<T>(work: impl FnOnce() -> T) -> (f64, T) {
 
 // ----------------------------------------------------------------- pilot
 
-/// One ship as a rigid body with 12 thrusters, which the sim does not have
-/// yet.
-struct Rigid {
-    at: [f32; 3],
-    turn: [f32; 4],
-    velocity: [f32; 3],
-    spin: [f32; 3],
-}
-
-impl Rigid {
-    fn step(&mut self, tick: u64) {
-        let dt = TICK_US as f32 / 1e6;
-        let (mut push, mut twist) = ([0.0f32; 3], [0.0f32; 3]);
-        for n in 0..12u64 {
-            let side = |k: u64| if n >> k & 1 == 0 { 1.0 } else { -1.0 };
-            let place = [side(0) * 4.0, side(1) * 2.0, side(2)];
-            let fires = ((tick + n * 7) as f32 * 0.03).sin().max(0.0) * 9.0;
-            let way = [side(3) * fires, side(1) * fires * 0.3, side(2) * fires * 0.3];
-            for i in 0..3 {
-                push[i] += way[i];
-                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                twist[i] += place[j] * way[k] - place[k] * way[j];
-            }
-        }
-        for i in 0..3 {
-            self.velocity[i] += push[i] * dt;
-            self.spin[i] = (self.spin[i] + twist[i] * 0.02 * dt) * 0.999;
-            self.at[i] += self.velocity[i] * dt;
-        }
-        let [w, x, y, z] = self.turn;
-        let [a, b, c] = self.spin.map(|spin| spin * dt * 0.5);
-        self.turn = normal([
-            w - x * a - y * b - z * c,
-            x + w * a + y * c - z * b,
-            y + w * b - x * c + z * a,
-            z + w * c + x * b - y * a,
-        ]);
-    }
-}
-
 /// The first player's body in a snapshot.
 fn player_of(snapshot: &Snapshot) -> Option<(Seat, &EntityState)> {
     (snapshot.entities.iter()).find_map(|body| match body.kind {
@@ -739,19 +700,15 @@ pub fn pilot(
         let mut world = SimWorld::from_snapshot(&cells[0].snapshots[0], cells[0].level.clone())
             .map_err(|error| error.to_string())?;
         let mut spent: [Vec<f64>; 4] = Default::default();
-        let mut ship = Rigid {
-            at: [0.0; 3],
-            turn: [1.0, 0.0, 0.0, 0.0],
-            velocity: [0.0; 3],
-            spin: [0.0; 3],
-        };
+        let mut ship = Rigid::REST;
         let mut corrections = Corrections::default();
         let (mut crossed, mut stepped) = (0, 0);
         for n in 0..count {
             let bases = cells
                 .each_ref()
                 .map(|cell| n * 7919 % (cell.ticks.len() - back));
-            let (craft, ()) = timed(|| (0..back as u64).for_each(|tick| ship.step(tick)));
+            let fires = |tick| move |n| ((tick + n * 7) as f32 * 0.03).sin().max(0.0);
+            let (craft, ()) = timed(|| (0..back as u64).for_each(|tick| ship.step(fires(tick))));
             let mut near = |crosses| correct_near(&mut corrections, &cells, bases, back, crosses);
             let stays = near(false)?;
             let goes = near(true)?;

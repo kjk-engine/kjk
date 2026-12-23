@@ -32,7 +32,7 @@ use crate::wire::varint_len;
 
 /// The most crossings that a host lists for one client, and that a client
 /// remembers. The oldest are left out beyond it.
-const MAX_LISTED: usize = 1024;
+pub const MAX_LISTED: usize = 1024;
 
 /// The crossings that one client has not confirmed. They are numbered from 1
 /// on for each connection.

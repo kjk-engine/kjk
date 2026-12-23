@@ -259,7 +259,7 @@ fn never_loads(probes: &mut Probes) {
     const SECONDS: f64 = 600.0;
     let mut rig = Rig::new(two_and_one(2, [2, 2, 0], AddedInterest::default()), |_| {});
     rig.gather(2);
-    rig.guests[0].client.loads = Loads::Never;
+    rig.guests[0].client.loads = Loads::Only(A);
     rig.wait_live(1, B);
     rig.guests[0].goal = Some(DOOR);
     rig.run(SECONDS);

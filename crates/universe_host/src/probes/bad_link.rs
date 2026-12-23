@@ -24,13 +24,12 @@
 
 use net::probes::Probes;
 use net::session::probes::conditions;
-use sim::combat::sheet::{Sheet, factions, flags};
 use sim::{CellId, Command, Seat, Snapshot, buttons};
 
 use super::corrections::{ALLOWED_M, Corrections, Sorted};
 use super::craft;
-use super::modules::{creature, module, plain};
-use super::player::{Player, commands_of};
+use super::modules::{foes, immortal, module, plain};
+use super::player::Player;
 use super::players::wait_ready;
 use super::rig::{Rig, Setup, Ship, begins, change_world};
 use super::sessions::{A, B, DOOR};
@@ -58,21 +57,6 @@ const GO_S: f64 = 120.0;
 
 /// Who is in the module and in the ship.
 fn setup() -> Setup {
-    let foe = |name: String, at: [f32; 3]| {
-        let mut foe = creature(&name, 41, factions::HOSTILE_1, at);
-        let sheet = foe.sheet.as_mut().expect("a creature that fights");
-        sheet.flags |= flags::IMMORTAL;
-        foe
-    };
-    // So many creatures in rows of 4, 2 m apart.
-    let foes = |name: &'static str, count: u8, [x, y, z]: [f32; 3]| {
-        let place = move |n: u8| [f32::from(n / 4), f32::from(n % 4)].map(|steps| steps * 2.0);
-        let foe = move |n| {
-            let [right, far] = place(n);
-            foe(format!("{name} {n}"), [x + right, y + far, z])
-        };
-        (0..count).map(foe).collect()
-    };
     // Where the creatures walk ends before the doorway, so they do not follow
     // the players into the other cell.
     let floor = |[left, right]: [f32; 2], z| ([left, -15.0], [right, 15.0], z);
@@ -91,10 +75,7 @@ fn setup() -> Setup {
     for corner in [&mut portal.b_to_a_min_units, &mut portal.b_to_a_max_units] {
         corner[2] -= HEIGHT / collision::UNIT;
     }
-    setup.sheet = Sheet {
-        flags: flags::IMMORTAL,
-        ..Sheet::dev_jedi()
-    };
+    setup.sheet = immortal();
     setup
 }
 
@@ -229,7 +210,7 @@ fn classic(probes: &mut Probes, fights: usize) -> f64 {
     }
     let [all, wrong] = compared(&rig);
     let is_classic = rig.players.iter().all(|one| one.client.cells().is_empty());
-    let seen = (0..rig.players.len()).map(|at| format!("player {at}: {}", told(&rig, at)));
+    let seen = (0..rig.players.len()).map(|at| format!("player {at}: {}", Sorted::of(&rig, at)));
     let seen: Vec<String> = seen.collect();
     rig.end(
         probes,
@@ -298,32 +279,6 @@ pub fn bad_link(rounds: usize) -> Probes {
     probes
 }
 
-/// The corrections of a player, sorted.
-fn sorted(rig: &Rig, at: usize) -> Sorted {
-    let player = &rig.players[at];
-    let made = commands_of(player.log.as_deref().unwrap_or(&[]));
-    let used = rig.used_commands(Seat(at as u8));
-    player.corrections.sorted(&made, &used)
-}
-
-/// The corrections of a player in words.
-fn told(rig: &Rig, at: usize) -> String {
-    let sorted = sorted(rig, at);
-    let lists = [
-        ("after a blow", sorted.struck),
-        ("after a command that came too late", sorted.missed),
-        ("next to somebody", sorted.close),
-        ("others", sorted.others),
-    ];
-    let lists = lists.map(|(what, one)| {
-        format!(
-            "{} {what} ({} over 25 cm, at most {:.2} m)",
-            one.times, one.large, one.metres
-        )
-    });
-    format!("corrections: {}", lists.join(", "))
-}
-
 fn report(probes: &mut Probes, rig: &Rig) {
     for (at, player) in rig.players.iter().enumerate() {
         let stats = player.client.stats();
@@ -332,13 +287,14 @@ fn report(probes: &mut Probes, rig: &Rig) {
             .frames_us
             .iter()
             .fold(0.0f64, |most, us| most.max(*us));
+        let sorted = Sorted::of(rig, at);
         probes.check(
             &format!("a bad link: player {at}"),
             "no correction over 25 cm without a blow, a command that came too late, or somebody close",
-            sorted(rig, at).others.metres < ALLOWED_M && player.ended.is_none(),
+            sorted.others.metres < ALLOWED_M && player.ended.is_none(),
             format!(
-                "{}; wrong predictions: {}; {} snapshots, {} keyframes; a frame took {median:.0} us in the median, {slow:.0} in the slowest 1% and {longest:.0} at most",
-                told(rig, at), player.mismatches(), stats.rebuilt, stats.keyframes,
+                "{sorted}; wrong predictions: {}; {} snapshots, {} keyframes; a frame took {median:.0} us in the median, {slow:.0} in the slowest 1% and {longest:.0} at most",
+                player.mismatches(), stats.rebuilt, stats.keyframes,
             ),
         );
     }

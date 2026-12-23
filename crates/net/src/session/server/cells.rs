@@ -138,6 +138,17 @@ pub struct CellView {
     pub leaving: bool,
 }
 
+/// How much the server keeps for a player's cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The snapshots that the client was sent, in the cell with the most.
+    pub views: usize,
+    /// The crossings that the client has not confirmed.
+    pub crossings: usize,
+    /// The datagrams and messages that wait to go.
+    pub waiting: usize,
+}
+
 /// What the server knows of the host's cells.
 #[derive(Debug)]
 pub(super) struct HostCells {
@@ -374,6 +385,15 @@ impl SeatCells {
                 leaving: cell.ended.is_some(),
             })
             .collect()
+    }
+
+    pub fn kept(&self) -> Kept {
+        let stays = self.set.iter().filter_map(|cell| cell.stay.as_ref());
+        Kept {
+            views: stays.map(|stay| stay.views.len()).max().unwrap_or(0),
+            crossings: self.crossings.listed(u64::MAX).count(),
+            waiting: self.paced.len() + self.behind.len(),
+        }
     }
 
     /// What the host orders for the character when the player is gone.
