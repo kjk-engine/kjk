@@ -784,6 +784,22 @@ impl CellVramLedger {
         self.slots.get(&slot)
     }
 
+    /// The bytes that `slot` alone takes, without the textures that another slot
+    /// uses too.
+    pub fn own_bytes(&self, slot: StreamSlot) -> usize {
+        let Some(entry) = self.slots.get(&slot) else {
+            return 0;
+        };
+        let is_shared = |id| self.asset_owners.get(id).is_some_and(|by| by.len() > 1);
+        let textures = (entry.texture_assets.iter()).filter(|id| !is_shared(id));
+        textures
+            .filter_map(|id| self.asset_bytes.get(id))
+            .sum::<usize>()
+            + entry.area_map_bytes
+            + entry.blas_bytes
+            + entry.mesh_bytes_high_water
+    }
+
     pub fn slot_count(&self) -> usize {
         self.slots.len()
     }

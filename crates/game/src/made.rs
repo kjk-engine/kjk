@@ -86,6 +86,7 @@ use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::{DumpDue, DumpFacts};
+use sim::inventory::Lying;
 use sim::module::ObjectKind;
 use sim::{EntityState, Instances, Kind, SimId, Snapshot, Spawned};
 use vfs::Game;
@@ -363,10 +364,10 @@ pub struct InScene {
     /// name and tint), and those the scene has.
     mines_loading: BTreeMap<u32, (String, Task<Result<Prop, String>>)>,
     mines: BTreeMap<u32, PropDrawn>,
-    /// Items lying on the floor, by item id: loading (with their
-    /// template), and those the scene has.
-    floor_loading: BTreeMap<u32, (String, Task<Result<Prop, String>>)>,
-    floor: BTreeMap<u32, PropDrawn>,
+    /// Items lying on the floor, by item id, each with its place: loading
+    /// (with their template), and those the scene has.
+    floor_loading: BTreeMap<u32, (String, Lying, Task<Result<Prop, String>>)>,
+    floor: BTreeMap<u32, (Lying, PropDrawn)>,
     /// Disguises, by character: the guise each wears in the presented
     /// snapshot, the bodies loading (with their guise), and those the scene
     /// has by character and guise (`None`: not drawn; not tried again).
@@ -715,7 +716,7 @@ impl Made {
     /// (`item::ground_turn`), then to its facing.
     fn load_floor_item(
         &self,
-        (template, lying): (&str, sim::inventory::Lying),
+        (template, lying): (&str, Lying),
         level: &sim::Level,
     ) -> Task<Result<Prop, String>> {
         let installer = self.setup.installer.clone();
@@ -1220,7 +1221,7 @@ fn track_with(
                 "template": drawn.template,
                 "drawn": drawn.models.is_some(),
             })).collect::<Vec<_>>(),
-            "floor": made.here.floor.iter().map(|(id, drawn)| serde_json::json!({
+            "floor": made.here.floor.iter().map(|(id, (_, drawn))| serde_json::json!({
                 "item": id,
                 "template": drawn.template,
                 "drawn": drawn.models.is_some(),
@@ -2028,7 +2029,9 @@ pub fn exploded(
 
 /// Items lying on the floor (`Goods::floor`), each frame the scene has its
 /// root: those the snapshot now has start loading their model, those read
-/// are spawned, those taken or destroyed leave.
+/// are spawned, those taken or destroyed leave. An item that lies in another
+/// place now leaves too, and is spawned there. A script can move it in one tick,
+/// or while nobody sees the scene.
 fn track_floor(
     made: &mut Made,
     (snapshot, level): (&sim::Snapshot, &sim::Level),
@@ -2036,7 +2039,7 @@ fn track_floor(
     (models, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
     let goods = &snapshot.goods;
-    let present: BTreeMap<u32, (&str, sim::inventory::Lying)> = goods
+    let present: BTreeMap<u32, (&str, Lying)> = goods
         .floor
         .iter()
         .filter_map(|(id, lying)| {
@@ -2044,41 +2047,42 @@ fn track_floor(
             Some((*id, (item.template.as_str(), *lying)))
         })
         .collect();
-    let same = |id: &u32, template: &str| {
+    let same = |id: &u32, template: &str, was: &Lying| {
         present
             .get(id)
-            .is_some_and(|(wanted, _)| wanted.eq_ignore_ascii_case(template))
+            .is_some_and(|(wanted, lying)| wanted.eq_ignore_ascii_case(template) && lying == was)
     };
     let gone: Vec<u32> = made
         .here
         .floor
         .iter()
-        .filter(|(id, drawn)| !same(id, &drawn.template))
+        .filter(|(id, (was, drawn))| !same(id, &drawn.template, was))
         .map(|(&id, _)| id)
         .collect();
     for id in gone {
-        leave(made.here.floor.remove(&id), scene, commands);
+        let drawn = made.here.floor.remove(&id).map(|(_, drawn)| drawn);
+        leave(drawn, scene, commands);
     }
     made.here
         .floor_loading
-        .retain(|id, (template, _)| same(id, template));
+        .retain(|id, (template, was, _)| same(id, template, was));
     for (&id, &(template, lying)) in &present {
         if !made.here.floor.contains_key(&id) && !made.here.floor_loading.contains_key(&id) {
             let task = made.load_floor_item((template, lying), level);
             made.here
                 .floor_loading
-                .insert(id, (template.to_string(), task));
+                .insert(id, (template.to_string(), lying, task));
         }
     }
     let done: Vec<u32> = made
         .here
         .floor_loading
         .iter()
-        .filter(|(_, (_, task))| task.is_finished())
+        .filter(|(_, (_, _, task))| task.is_finished())
         .map(|(&id, _)| id)
         .collect();
     for id in done {
-        let Some((template, task)) = made.here.floor_loading.remove(&id) else {
+        let Some((template, lying, task)) = made.here.floor_loading.remove(&id) else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
@@ -2101,11 +2105,14 @@ fn track_floor(
         );
         made.here.floor.insert(
             id,
-            PropDrawn {
-                template,
-                yaw: 0.0,
-                models,
-            },
+            (
+                lying,
+                PropDrawn {
+                    template,
+                    yaw: 0.0,
+                    models,
+                },
+            ),
         );
     }
 }

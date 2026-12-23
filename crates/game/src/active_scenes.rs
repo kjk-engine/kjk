@@ -87,10 +87,10 @@ pub struct CellMember(pub RenderCell);
 /// per-frame animation, `ShownDuring`, `FollowPath`, `own_fx`, RT, and shadow
 /// systems skip dormant cells cleanly without spending CPU or TLAS slots.
 ///
-/// The models and blades of a cell that the player left get it at once, and
-/// its other members in the frames after (`mark_hidden`). A cell that is shown
-/// loses it in one frame. Sparse storage makes that cheap, because the
-/// entities' other components stay where they are.
+/// The models, the blades and, with ray tracing, the rooms of a cell that the
+/// player left get it at once, and its other members in the frames after
+/// (`mark_hidden`). A cell that is shown loses it in one frame. Sparse storage
+/// makes that cheap, because the entities' other components stay where they are.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[component(storage = "SparseSet")]
 pub struct DormantCell;
@@ -177,6 +177,8 @@ pub struct CellSceneEntry {
     pub pixels_pruned: bool,
     /// The bodies of the players' seats among the models of a hidden scene.
     pub bodies: Vec<usize>,
+    /// The cell was the one that is shown, now or before.
+    was_shown: bool,
 }
 
 impl CellSceneEntry {
@@ -202,6 +204,7 @@ impl CellSceneEntry {
             area_data: None,
             pixels_pruned: false,
             bodies: Vec::new(),
+            was_shown: !hidden,
         }
     }
 
@@ -229,6 +232,17 @@ pub struct PendingTeardown {
     /// teardown queue drains this cell synchronously in 1 frame. When `false`,
     /// the active [`TeardownPolicy`] governs whether it is sliced across frames.
     pub immediate: bool,
+}
+
+/// What is left of a cell that was taken down because video memory was short
+/// ([`ActiveScenes::turn_away`]).
+pub struct TurnedAway {
+    /// Its scene, from which it can be spawned again. None for a cell that was
+    /// shown before, because its scene has no pixels any more
+    /// (`forget_scene_textures`) and has the models that the views added.
+    pub scene: Option<Box<LoadedScene>>,
+    /// The bytes that it alone takes on the graphics card. 0 when nobody knows.
+    pub bytes: u64,
 }
 
 /// Separate lightweight revision counter that changes ONLY when the primary
@@ -315,6 +329,9 @@ pub struct ActiveScenes {
     structure_rev: u64,
     next_fallback_slot: u32,
     pending_teardowns: Vec<PendingTeardown>,
+    /// The cells that `CellTeardownQueue` takes down now.
+    draining: usize,
+    turned_away: BTreeMap<RenderCell, TurnedAway>,
     pending_added: Vec<CellAdded>,
     pending_removed: Vec<CellRemoved>,
     pending_primary_changed: Vec<PrimaryCellChanged>,
@@ -359,6 +376,17 @@ impl ActiveScenes {
     pub fn is_hidden(&self, cell: RenderCell) -> bool {
         let entry = self.entry(cell);
         entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
+    }
+
+    /// Whether nobody sees `cell`, with or without its entities. Such a cell may
+    /// be taken down at any time.
+    pub fn is_unseen(&self, cell: RenderCell) -> bool {
+        self.entry(cell).is_some_and(|entry| {
+            matches!(
+                entry.state,
+                CellRenderState::ResidentHidden | CellRenderState::PendingSpawn { hidden: true }
+            )
+        })
     }
 
     /// Whether a scene waits for its entities.
@@ -474,10 +502,16 @@ impl ActiveScenes {
         Ok(self.resident_count().saturating_add(draining_cells) < cap)
     }
 
-    /// Whether another hidden resident cell may be admitted under `max_resident`
-    /// (`HardwareBudget::max_resident_render_cells`).
+    /// [`ActiveScenes::can_admit_hidden_with_draining`] with the cells that are
+    /// taken down now.
     pub fn can_admit_hidden(&self, max_resident: usize) -> Result<bool, OutOfLimits> {
-        self.can_admit_hidden_with_draining(max_resident, 0)
+        let draining = self.pending_teardowns.len() + self.draining;
+        self.can_admit_hidden_with_draining(max_resident, draining)
+    }
+
+    /// `CellTeardownQueue` takes `cells` cells down now.
+    pub fn note_draining(&mut self, cells: usize) {
+        self.draining = cells;
     }
 
     pub fn primary_rev(&self) -> u64 {
@@ -625,6 +659,7 @@ impl ActiveScenes {
             if sim_cell.is_some() {
                 entry.sim_cell = sim_cell;
             }
+            entry.was_shown = true;
             entry.state = match entry.state {
                 CellRenderState::PendingSpawn { .. } => {
                     CellRenderState::PendingSpawn { hidden: false }
@@ -663,29 +698,58 @@ impl ActiveScenes {
         true
     }
 
-    fn enqueue_removal(&mut self, cell: RenderCell, immediate: bool) {
-        if let Some(mut entry) = self.entries.remove(&cell) {
-            let static_handles = entry
-                .area_data
-                .as_mut()
-                .map(|d| std::mem::take(&mut d.static_handles))
-                .unwrap_or_else(Vec::new);
-            self.pending_teardowns.push(PendingTeardown {
-                cell,
-                slot: cell.slot(),
-                root: entry.root,
-                static_handles,
-                immediate,
-            });
-            // Taking a large scene apart takes several milliseconds. Behind a
-            // loading screen its memory is freed at once, for the scene that
-            // comes in.
-            if !immediate {
-                drop_off_thread(entry);
-            }
-            self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
-            self.pending_removed.push(CellRemoved { cell });
+    /// Takes down `cell`, which nobody sees, because video memory is short. It
+    /// alone takes `bytes` there, as far as they are known. The one that mounted
+    /// it hears of it from [`ActiveScenes::take_turned_away`]. Returns whether
+    /// the cell was there and unseen.
+    pub fn turn_away(&mut self, cell: RenderCell, bytes: u64) -> bool {
+        if !self.is_unseen(cell) {
+            return false;
         }
+        let Some(entry) = self.take_out(cell, false) else {
+            return false;
+        };
+        let scene = if entry.was_shown {
+            drop_off_thread(entry);
+            None
+        } else {
+            Arc::into_inner(entry.scene).map(Box::new)
+        };
+        self.turned_away.insert(cell, TurnedAway { scene, bytes });
+        true
+    }
+
+    /// The cells that were turned away since the last call.
+    pub fn take_turned_away(&mut self) -> BTreeMap<RenderCell, TurnedAway> {
+        std::mem::take(&mut self.turned_away)
+    }
+
+    fn enqueue_removal(&mut self, cell: RenderCell, immediate: bool) {
+        // Taking a large scene apart takes several milliseconds. Behind a
+        // loading screen its memory is freed at once, for the scene that comes
+        // in.
+        if let Some(entry) = self.take_out(cell, immediate)
+            && !immediate
+        {
+            drop_off_thread(entry);
+        }
+    }
+
+    /// Removes `cell`, and queues its entities for teardown.
+    fn take_out(&mut self, cell: RenderCell, immediate: bool) -> Option<CellSceneEntry> {
+        let mut entry = self.entries.remove(&cell)?;
+        let area_data = entry.area_data.as_mut();
+        let static_handles = area_data.map(|data| std::mem::take(&mut data.static_handles));
+        self.pending_teardowns.push(PendingTeardown {
+            cell,
+            slot: cell.slot(),
+            root: entry.root,
+            static_handles: static_handles.unwrap_or_default(),
+            immediate,
+        });
+        self.structure_rev = self.structure_rev.wrapping_add(1).max(1);
+        self.pending_removed.push(CellRemoved { cell });
+        Some(entry)
     }
 
     /// Returns `true` when there are queued teardown requests to drain.
@@ -729,6 +793,8 @@ impl ActiveScenes {
         self.entries.clear();
         self.primary = None;
         self.pending_teardowns.clear();
+        self.draining = 0;
+        self.turned_away.clear();
         self.pending_added.clear();
         self.pending_removed.clear();
         self.pending_primary_changed.clear();

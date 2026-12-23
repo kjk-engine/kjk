@@ -1334,9 +1334,7 @@ impl SharedImages {
     ) {
         let key = (name.to_string(), 0, 0);
         if let Some(handle) = self.loaded(&key, images) {
-            let bytes = images
-                .get(handle.id())
-                .map_or(0, crate::vram_pool::image_vram_bytes);
+            let bytes = vram_bytes_in(images, handle.id());
             let pkey = (!bypass_pool)
                 .then(|| {
                     self.pool_key(
@@ -1424,9 +1422,7 @@ impl SharedImages {
             let frame_num = (idx + 1) as u16;
             let key = (name.to_string(), 0, frame_num);
             if let Some(handle) = self.loaded(&key, images) {
-                let bytes = images
-                    .get(handle.id())
-                    .map_or(0, crate::vram_pool::image_vram_bytes);
+                let bytes = vram_bytes_in(images, handle.id());
                 let pkey = (!bypass_pool)
                     .then(|| {
                         self.pool_key(
@@ -1486,6 +1482,12 @@ impl SharedImages {
         }
         Some((handles, fps, recorded))
     }
+}
+
+/// The bytes on the graphics card of the image `id`, which `images` has.
+fn vram_bytes_in(images: &dyn Shelf<Image>, id: AssetId<Image>) -> usize {
+    let own = images.get(id).map(crate::vram_pool::image_vram_bytes);
+    own.or_else(|| images.lent_bytes(id)).unwrap_or(0)
 }
 
 /// Public helper exposing [`frame_image`] for `CellUploadQueue` early flipbook

@@ -10,7 +10,9 @@
 //!    (`AssetTexturePool`).
 //! 3. Departing cells are torn down at once instead of a few entities a frame
 //!    (`cell_streamer::tick_cell_teardown_queue`, `teardown_policy`).
-//! 4. Hidden resident cells are evicted, the one used longest ago first.
+//! 4. Hidden resident cells are evicted, the one used longest ago first. A
+//!    hidden cell whose parts are only partly in the world is taken down by the
+//!    system that places them (`parted_spawn`).
 //!
 //! Only when none of that is left do textures in view lose mip levels, in
 //! the renderer (`bevy::render::texture::GpuImage`). Each texture the
@@ -94,7 +96,7 @@ pub fn free_unseen(
         .unpinned_oldest_first()
         .into_iter()
         .map(RenderCell)
-        .filter(|cell| active.primary_cell() != Some(*cell) && active.is_hidden(*cell))
+        .filter(|cell| active.is_hidden(*cell))
         .collect();
     let take = if pressure == Pressure::Tight {
         1
@@ -102,7 +104,7 @@ pub fn free_unseen(
         hidden.len()
     };
     for cell in hidden.into_iter().take(take) {
-        if active.evict_cell(cell, true) {
+        if active.turn_away(cell, ledger.own_bytes(cell.slot()) as u64) {
             freed.push(Freed::HiddenCell(cell));
         }
     }
@@ -225,6 +227,7 @@ pub(crate) fn enforce_vram_pressure(
     if keys.0.len() > reduced.0.len() {
         keys.0.retain(|id, _| images.contains(*id));
     }
+    video_memory::note_dormant(pool.dormant_bytes());
     let asked = video_memory::take_trim_request();
     let pressure = video_memory::pressure();
     if pressure == Pressure::Normal && !asked {

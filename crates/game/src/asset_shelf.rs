@@ -17,6 +17,11 @@ pub trait Shelf<A: Asset> {
     fn has(&self, id: AssetId<A>) -> bool;
     /// Another handle of an asset that is here.
     fn handle_of(&mut self, id: AssetId<A>) -> Option<Handle<A>>;
+    /// The bytes on the graphics card of an asset for which [`Shelf::has`] is
+    /// true and [`Shelf::get`] finds nothing ([`Kept::lend`]).
+    fn lent_bytes(&self, _id: AssetId<A>) -> Option<usize> {
+        None
+    }
 }
 
 impl<A: Asset> Shelf<A> for Assets<A> {
@@ -51,8 +56,9 @@ pub struct Kept<A: Asset> {
     provider: AssetHandleProvider,
     assets: Group<A>,
     places: HashMap<AssetId<A>, usize>,
-    /// Handles of assets that the world's store has.
-    lent: HashMap<AssetId<A>, Handle<A>>,
+    /// Handles of assets that the world's store has, and their bytes on the
+    /// graphics card.
+    lent: HashMap<AssetId<A>, (Handle<A>, usize)>,
     /// Where each group of assets ends ([`Kept::end_group`]).
     ends: Vec<usize>,
 }
@@ -72,10 +78,11 @@ impl<A: Asset> Kept<A> {
         }
     }
 
-    /// Makes an asset of the world's store known here. [`Shelf::has`] and
-    /// [`Shelf::handle_of`] find it, and [`Shelf::get`] does not.
-    pub fn lend(&mut self, handle: Handle<A>) {
-        self.lent.insert(handle.id(), handle);
+    /// Makes an asset of the world's store known here. It takes `bytes` on the
+    /// graphics card. [`Shelf::has`], [`Shelf::handle_of`] and
+    /// [`Shelf::lent_bytes`] find it, and [`Shelf::get`] does not.
+    pub fn lend(&mut self, handle: Handle<A>, bytes: usize) {
+        self.lent.insert(handle.id(), (handle, bytes));
     }
 
     /// Makes one group of the assets that were put here since the last call.
@@ -126,7 +133,11 @@ impl<A: Asset> Shelf<A> for Kept<A> {
     fn handle_of(&mut self, id: AssetId<A>) -> Option<Handle<A>> {
         match self.places.get(&id) {
             Some(&place) => Some(self.assets[place].0.clone()),
-            None => self.lent.get(&id).cloned(),
+            None => self.lent.get(&id).map(|(handle, _)| handle.clone()),
         }
+    }
+
+    fn lent_bytes(&self, id: AssetId<A>) -> Option<usize> {
+        self.lent.get(&id).map(|&(_, bytes)| bytes)
     }
 }

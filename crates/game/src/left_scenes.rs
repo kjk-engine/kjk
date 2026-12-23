@@ -23,8 +23,8 @@ use bevy::prelude::*;
 
 use crate::active_scenes::{ActiveScenes, RenderCell};
 
-/// On the root of a model that a view shows for a moment under the scene's
-/// root (see the module documentation).
+/// On the root of a model that a view shows for a moment, somewhere under the
+/// scene's root (see the module documentation).
 #[derive(Component)]
 pub struct ForNow;
 

@@ -81,7 +81,7 @@ use crate::atmosphere::{LightBeam, SteamPuff, TrafficStreak};
 use crate::cell_streamer::CellTeardownQueue;
 use crate::fog_grid::FogGridArea;
 use crate::material::OdysseyMaterial;
-use crate::parted_spawn::{SpawnJobs, place_parts};
+use crate::parted_spawn::{SpawnJobs, WAITS_FOR_ROOM, place_parts};
 use crate::rain::{MapParams, RAIN_MAP_PARAMS, RainExposure, RainMapParams, update_rain_map};
 use crate::ray_structures::{
     DeadRaySlots, PrimaryRaySlot, SlotOrigins, probe_gather_rooms_slot_isolation,
@@ -375,6 +375,17 @@ impl Spawns {
         app
     }
 
+    /// Mounts `scene` hidden beside the cell that is shown.
+    fn begin(app: &mut App, key: Option<CellKey>, scene: Box<LoadedScene>) -> RenderCell {
+        app.world_mut()
+            .resource_scope(|world, mut alloc: Mut<StreamSlotAllocator>| {
+                let mut scenes = world.resource_mut::<ActiveScenes>();
+                let cell = scenes.allocate_cell(Some(&mut alloc));
+                scenes.mount_hidden(cell, key, scene, [144_000, 0, 0]);
+                cell
+            })
+    }
+
     /// Mounts `scene` hidden beside the cell that is shown, and runs frames until
     /// it has all its entities. `check` sees the world after each frame. Returns
     /// the cell and the number of frames.
@@ -385,14 +396,7 @@ impl Spawns {
         scene: Box<LoadedScene>,
         mut check: impl FnMut(&mut World) -> Result<(), String>,
     ) -> Result<(RenderCell, u32), String> {
-        let cell = app
-            .world_mut()
-            .resource_scope(|world, mut alloc: Mut<StreamSlotAllocator>| {
-                let mut scenes = world.resource_mut::<ActiveScenes>();
-                let cell = scenes.allocate_cell(Some(&mut alloc));
-                scenes.mount_hidden(cell, key, scene, [144_000, 0, 0]);
-                cell
-            });
+        let cell = Spawns::begin(app, key, scene);
         let most_frames = match self {
             Spawns::AtOnce => 1,
             Spawns::InParts => 60_000,
@@ -2603,6 +2607,198 @@ fn spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform() -> Result<S
     ))
 }
 
+// ---------------------------------------------------------------------------
+// M3-18: Video Memory Runs Short Beside a Hidden Cell
+// ---------------------------------------------------------------------------
+
+/// When video memory runs short in the life of a hidden cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Short {
+    /// Before the first of its parts is in the world.
+    Before,
+    /// With some of its parts in the world.
+    Between,
+    /// When it has all its entities.
+    After,
+    /// After the player was in it and left it.
+    Left,
+}
+
+/// Six rooms with 300 placeables each.
+fn furnished_scene(name: &str) -> Box<LoadedScene> {
+    let (texture, fog) = (format!("{name}_tex"), [0.1, 0.2, 0.3]);
+    let scene = make_synthetic_scene(name, &texture, [90, 90, 90, 255], 6, 300, fog);
+    Box::new(scene)
+}
+
+/// Video memory runs short beside a hidden cell and stays short. The cell goes
+/// after a few frames with all its entities, whatever it had so far. Its scene
+/// comes back, so that it can be spawned again, unless it was shown before. The
+/// loose things of the shown scene stay.
+fn spike_m3_18_a_hidden_cell_goes_when_memory_is_short() -> Result<String, String> {
+    use kjk_game::video_memory;
+    let use_mib = |used: u64| {
+        video_memory::set_test_used(used * MIB);
+        video_memory::track(None, None);
+    };
+    let members = |app: &mut App, cell: RenderCell| {
+        let world = app.world_mut();
+        let mut all = world.query::<&CellMember>();
+        all.iter(world).filter(|member| member.0 == cell).count()
+    };
+    let cases = [
+        (Spawns::AtOnce, Short::Before),
+        (Spawns::InParts, Short::Before),
+        (Spawns::InParts, Short::Between),
+        (Spawns::AtOnce, Short::After),
+        (Spawns::InParts, Short::After),
+        (Spawns::AtOnce, Short::Left),
+    ];
+    let mut said = Vec::new();
+    for (spawns, when) in cases {
+        let _budget = video_memory::install_test_budget(2048 * MIB, false);
+        use_mib(1000);
+        let mut app = spawns.app();
+        app.init_resource::<crate::vram_pressure::ReducedTextures>()
+            .init_resource::<crate::vram_pressure::ReducedKeys>()
+            .add_systems(
+                Update,
+                crate::vram_pressure::enforce_vram_pressure.before(spawn_cells),
+            );
+        let first = set_primary_scene_world(app.world_mut(), furnished_scene("first"));
+        app.update();
+        let cell = match when {
+            Short::Before => {
+                use_mib(1700);
+                Spawns::begin(&mut app, None, furnished_scene("other"))
+            }
+            Short::Between => {
+                let cell = Spawns::begin(&mut app, None, furnished_scene("other"));
+                // Another thread makes the cell first.
+                for _ in 0..60_000 {
+                    if members(&mut app, cell) > 0 {
+                        break;
+                    }
+                    app.update();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                cell
+            }
+            Short::After | Short::Left => {
+                let (cell, _) =
+                    spawns.mount(&mut app, None, furnished_scene("other"), |_| Ok(()))?;
+                cell
+            }
+        };
+        let cell = match when {
+            Short::Left => {
+                let mut scenes = app.world_mut().resource_mut::<ActiveScenes>();
+                scenes.promote_primary(cell, None, true, false);
+                app.update();
+                first
+            }
+            _ => cell,
+        };
+        let had = members(&mut app, cell);
+        let is_whole = app.world().resource::<ActiveScenes>().is_hidden(cell);
+        let as_wanted = match when {
+            Short::Before => had == 0,
+            Short::Between => had > 0 && !is_whole,
+            Short::After | Short::Left => had > 0 && is_whole,
+        };
+        if !as_wanted {
+            return Err(format!(
+                "{when:?}: it had {had} entities, whole: {is_whole}"
+            ));
+        }
+        let loose = app.world_mut().spawn(SceneEntity).id();
+        use_mib(1700);
+        let most = WAITS_FOR_ROOM + 2;
+        let gone = (1..=most).find(|_| {
+            app.update();
+            !app.world().resource::<ActiveScenes>().contains(cell)
+        });
+        app.update();
+        let left = members(&mut app, cell);
+        let turned_away = (app.world_mut().resource_mut::<ActiveScenes>())
+            .take_turned_away()
+            .remove(&cell);
+        let is_loose_there = app.world().get_entity(loose).is_ok();
+        let (scene, bytes) = turned_away.map_or((None, 0), |away| {
+            (away.scene.map(|scene| scene.models.len()), away.bytes)
+        });
+        let result = format!(
+            "{when:?}: {had} entities, gone after {gone:?} frames, {left} left, scene {scene:?}, {bytes} bytes"
+        );
+        let has_scene = scene.is_some_and(|models| models > 1800);
+        let is_right = gone.is_some()
+            && left == 0
+            && has_scene == (when != Short::Left)
+            && (bytes > 0) == (when != Short::Before)
+            && is_loose_there;
+        if !is_right {
+            return Err(format!(
+                "{result}, the shown scene kept its loose entity: {is_loose_there}"
+            ));
+        }
+        said.push(result);
+    }
+    Ok(said.join("; "))
+}
+
+/// The player crosses with ray tracing on. In the same frame, the rooms of the
+/// scene that was left are asleep, so that no ray meets them. The models that a
+/// view showed in it for a moment are gone, also the one on a hook of a body.
+fn spike_m3_19_the_scene_that_was_left_is_asleep_at_once() -> Result<String, String> {
+    use kjk_game::left_scenes::ForNow;
+    let mut app = Spawns::AtOnce.app();
+    app.insert_resource(kjk_game::render_options::RayQueries {
+        offered: true,
+        available: true,
+        traced: true,
+        held: false,
+        metal: false,
+    });
+    let left = set_primary_scene_world(app.world_mut(), furnished_scene("left"));
+    app.update();
+    let (next, _) = Spawns::AtOnce.mount(&mut app, None, furnished_scene("next"), |_| Ok(()))?;
+    let root = (app.world().resource::<ActiveScenes>().root_of(left)).ok_or("no root")?;
+    let world = app.world_mut();
+    let mut models =
+        world.query_filtered::<(Entity, &ChildOf), With<kjk_game::scene::SceneModel>>();
+    let under_root = (models.iter(world)).find(|(_, parent)| parent.parent() == root);
+    let (body, _) = under_root.ok_or("no model under the root")?;
+    let hook = world.spawn(ChildOf(body)).id();
+    let for_now = [root, body, hook].map(|parent| world.spawn((ForNow, ChildOf(parent))).id());
+    let rooms = |app: &mut App| {
+        let world = app.world_mut();
+        let mut rooms = world.query_filtered::<&CellMember, (
+            Without<DormantCell>,
+            With<crate::ray_structures::RayRoom>,
+        )>();
+        let awake = |cell| rooms.iter(world).filter(|member| member.0 == cell).count();
+        [left, next].map(awake)
+    };
+    let before = rooms(&mut app);
+    app.world_mut()
+        .resource_mut::<ActiveScenes>()
+        .promote_primary(next, None, true, false);
+    app.update();
+    let after = rooms(&mut app);
+    let still_there = for_now.map(|model| app.world().get_entity(model).is_ok());
+    let hook_stays = app.world().get_entity(hook).is_ok();
+    sim::probe::check(
+        before[0] > 0
+            && before[1] == 0
+            && after == [0, before[0]]
+            && still_there == [false; 3]
+            && hook_stays,
+        format!(
+            "awake rooms (left, shown): {before:?} before and {after:?} after; models for a moment that stayed under the root, a body and its hook: {still_there:?}; the hook stays: {hook_stays}"
+        ),
+    )
+}
+
 /// Complete Milestone 3 battle-test probe suite (`kjk sim probes --only "world streaming m3"`).
 pub fn probes() -> Checks {
     let tier = HardwareBudget::current().tier;
@@ -2675,6 +2871,18 @@ pub fn probes() -> Checks {
         (
             "M3-17 Seam 1 RenderOrigin frame/epoch & rigid CellRootXform bit-identity",
             spike_m3_17_seam1_render_origin_frame_epoch_and_cell_root_xform(),
+        ),
+        (
+            "M3-18 a hidden cell goes when video memory runs short",
+            spike_m3_18_a_hidden_cell_goes_when_memory_is_short(),
+        ),
+        (
+            "M3-19 the scene that was left is asleep at once",
+            spike_m3_19_the_scene_that_was_left_is_asleep_at_once(),
+        ),
+        (
+            "M3-20 each part of a hidden cell has its own ids",
+            crate::parted_spawn::ids_probe(),
         ),
     ]
 }

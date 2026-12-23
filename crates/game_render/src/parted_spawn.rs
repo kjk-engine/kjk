@@ -8,6 +8,12 @@
 //!
 //! A cell that is shown before that gets all its remaining parts in one frame.
 //! The loading screen is up then.
+//!
+//! **When video memory is short**, a hidden cell waits for [`WAITS_FOR_ROOM`]
+//! frames, in which the game drops textures that nobody uses (`vram_pressure`).
+//! When that is not enough, the cell is turned away with all its parts
+//! (`ActiveScenes::turn_away`). A hidden cell never makes the scene that is shown
+//! look worse, and it never waits half placed.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,6 +41,11 @@ use crate::saber_capsule::{CapsuleMaterial, Looks};
 use crate::spawn::{
     BuiltCell, CellSite, LateSway, ModelAssets, Out, Stores, Sway, build_cell, fill_cutouts,
 };
+
+/// The most frames in a row for which a hidden cell waits for video memory.
+/// `vram_pressure::enforce_vram_pressure` frees memory every eighth frame, and the
+/// driver reports it a few frames later.
+pub(crate) const WAITS_FOR_ROOM: usize = 32;
 
 /// The hidden cell that is spawned in parts now. Without this resource, a
 /// hidden cell is spawned in one frame.
@@ -69,7 +80,11 @@ struct Made {
     images: VecDeque<(Handle<Image>, Image)>,
     steps: VecDeque<Step>,
     parts: usize,
+    /// The bytes that all its parts take on the graphics card.
+    bytes: u64,
     frames: usize,
+    /// For how many frames in a row there was no room for it.
+    waited: usize,
     /// The most time that the parts of one frame took, and that one part took.
     longest: Duration,
     longest_part: Duration,
@@ -108,6 +123,11 @@ impl SpawnJobs {
         self.job.is_some()
     }
 
+    /// Whether `cell` is made or placed now.
+    pub fn works_on(&self, cell: RenderCell) -> bool {
+        self.job.as_ref().is_some_and(|job| job.cell == cell)
+    }
+
     /// Starts to make a cell on another thread. The images that `pool` and
     /// `adopted` have are used again.
     pub fn begin(
@@ -127,12 +147,12 @@ impl SpawnJobs {
                     (loaded.images).find_in_pool((name, texture), images, pool)
                 {
                     aside.register_live(key, handle.id(), bytes);
-                    kept.lend(handle);
+                    kept.lend(handle, bytes);
                 }
             }
         }
         for staged in adopted.into_iter().flat_map(|adopted| adopted.handles) {
-            kept.lend(staged.handle);
+            kept.lend(staged.handle, staged.bytes);
         }
         let scene = loaded.clone();
         self.job = Some(Job {
@@ -209,7 +229,19 @@ impl SpawnJobs {
         let Work::Placing(made) = &mut job.work else {
             return;
         };
-        if hidden && video_memory::pressure() != Pressure::Normal {
+        if hidden && !made.has_room() {
+            if made.waited > WAITS_FOR_ROOM {
+                info!(
+                    target: "video_memory",
+                    "cell {:?} needs {} MiB and does not fit, {} of its {} parts were placed",
+                    job.cell,
+                    made.bytes >> 20,
+                    made.parts - made.images.len() - made.steps.len(),
+                    made.parts,
+                );
+                scenes.turn_away(job.cell, made.bytes);
+                self.job = None;
+            }
             return;
         }
         if let Some(entry) = entry {
@@ -247,13 +279,23 @@ impl Made {
         self.images.is_empty() && self.steps.is_empty()
     }
 
+    /// Whether there is video memory for the hidden cell in this frame. All its
+    /// parts must fit before the first one is placed.
+    fn has_room(&mut self) -> bool {
+        let has_room = match self.frames {
+            0 => video_memory::fits_hidden(self.bytes),
+            _ => video_memory::pressure() == Pressure::Normal,
+        };
+        self.waited = if has_room { 0 } else { self.waited + 1 };
+        has_room
+    }
+
     /// The bytes of the next part that go to the graphics card. None when no
     /// part is left.
     fn next_bytes(&self) -> Option<usize> {
         match self.images.front() {
             Some((_, image)) => Some(image_vram_bytes(image)),
-            None => (self.steps.front())
-                .map(|step| step.meshes.iter().map(|(_, m)| mesh_vram_bytes(m)).sum()),
+            None => self.steps.front().map(Step::bytes),
         }
     }
 
@@ -284,6 +326,11 @@ impl Made {
 }
 
 impl Step {
+    /// Its bytes that go to the graphics card.
+    fn bytes(&self) -> usize {
+        self.meshes.iter().map(|(_, m)| mesh_vram_bytes(m)).sum()
+    }
+
     fn place(mut self, world: &mut World) {
         let mut slots = world.resource_mut::<SwaySlots>();
         let mut danglies = Vec::with_capacity(self.sways.len());
@@ -337,13 +384,20 @@ fn make(
     drop(scene);
     let (steps, loan) = list.into_steps()?;
     let images = VecDeque::from(images.into_assets());
+    let bytes = images
+        .iter()
+        .map(|(_, i)| image_vram_bytes(i))
+        .sum::<usize>()
+        + steps.iter().map(Step::bytes).sum::<usize>();
     Some(Made {
         built,
         pool,
         parts: images.len() + steps.len(),
+        bytes: bytes as u64,
         images,
         steps,
         frames: 0,
+        waited: 0,
         longest: Duration::ZERO,
         longest_part: Duration::ZERO,
         _loan: loan,
@@ -365,16 +419,7 @@ pub(crate) struct PartList {
 impl PartList {
     fn new(assets: &ModelAssets, jobs: &SpawnJobs) -> PartList {
         PartList {
-            ids: Ids {
-                source: jobs.ids.clone(),
-                world: World::new(),
-                left: Vec::new(),
-                ran_out: false,
-                loan: Loan {
-                    ids: Vec::new(),
-                    back: jobs.returned.clone(),
-                },
-            },
+            ids: Ids::new(jobs.ids.clone(), jobs.returned.clone()),
             looks: Looks::default(),
             meshes: Kept::of(&assets.meshes),
             materials: Kept::of(&assets.materials),
@@ -459,6 +504,17 @@ struct Ids {
 const IDS_FOR_A_PART: usize = 8192;
 
 impl Ids {
+    fn new(source: RemoteAllocator, back: Arc<Mutex<Vec<Entity>>>) -> Ids {
+        let ids = Vec::new();
+        Ids {
+            source,
+            world: World::new(),
+            left: Vec::new(),
+            ran_out: false,
+            loan: Loan { ids, back },
+        }
+    }
+
     /// Makes sure that there are ids for the next part.
     fn fill(&mut self) {
         self.count_used();
@@ -484,6 +540,43 @@ impl Ids {
             None => self.ran_out = true,
         }
     }
+}
+
+/// Every part gets its own ids of the game's world. [`Ids`] relies on the order
+/// in which Bevy's allocator returns freed ids, which Bevy does not promise. This
+/// fails when an update of Bevy changes that order.
+#[cfg(feature = "probes")]
+pub(crate) fn ids_probe() -> Result<String, String> {
+    use std::collections::HashSet;
+    let game = World::new();
+    let source = game.entity_allocator().build_remote_allocator();
+    let mut ids = Ids::new(source, Arc::default());
+    let mut given = Vec::new();
+    for count in [1, 100, IDS_FOR_A_PART - 1, 0, 3] {
+        ids.fill();
+        let allocator = ids.world.entity_allocator();
+        given.extend(std::iter::repeat_with(|| allocator.alloc()).take(count));
+    }
+    ids.count_used();
+    let once: HashSet<Entity> = given.iter().copied().collect();
+    let taken: HashSet<Entity> = ids.loan.ids.iter().copied().collect();
+    let again = ids.left.iter().filter(|id| once.contains(id)).count();
+    let is_right = !ids.ran_out && once.len() == given.len() && once.is_subset(&taken);
+    let ran_out = {
+        ids.fill();
+        let allocator = ids.world.entity_allocator();
+        let _ = (0..=ids.left.len()).map(|_| allocator.alloc()).count();
+        ids.count_used();
+        ids.ran_out
+    };
+    sim::probe::check(
+        is_right && again == 0 && ran_out,
+        format!(
+            "{} ids for five parts, {} different ones, {again} would be given again; too few ids are noticed: {ran_out}",
+            given.len(),
+            once.len()
+        ),
+    )
 }
 
 /// Ids that were taken from the game's world. They are returned when this is

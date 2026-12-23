@@ -656,6 +656,13 @@ session in the classic form does not run this code.
   round sees it again without a loading screen. When there is no room for it, it is
   taken down, and its cell is loaded once more. A cell for which a character waits
   takes the place of a hidden scene that nobody waits for.
+- When video memory is short (`game::video_memory`): no hidden scene is spawned, and
+  the hidden scenes are taken down before the shown scene loses any detail. A
+  hidden scene that has only some of its entities goes too, after 32 frames without
+  room. The next try comes after 2 seconds, and only when the bytes of the scene
+  fit. The pause doubles each time, up to 64 seconds, and starts over when the
+  player was in the cell. Until then the player comes into the cell behind the
+  loading screen.
 - What is drawn: only the cell with the player's own character. The level and the
   creatures behind a doorway are not drawn yet, and the sounds and explosions of
   other cells are not played.
@@ -669,6 +676,11 @@ session in the classic form does not run this code.
   and the last try failed, the session ends with a message.
 - A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
   loaded yet. When a character needs such a place, the session ends with a message.
+- Known limits: the client cannot tell the host that the scene of a cell is gone. The
+  host then opens the doorway, and the player sees a loading screen. When the
+  player goes into a cell before its pipelines are made, the surfaces that need them
+  are missing for up to 1.5 seconds. A hidden scene that is made while the player
+  changes the texture size or the texture filter can keep the old setting.
 - What a run writes: `net.json` has under `cells` how often the player came into
   another cell, how many of the scenes were spawned before, and how often there was
   a loading screen. Under `crossings` it has the times of the frames around each

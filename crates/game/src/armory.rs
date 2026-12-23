@@ -372,6 +372,11 @@ fn arm_with(
     armory
         .elsewhere
         .follow(&mut armory.here, primary.scenes(), is_new);
+    if is_new {
+        // A creature that took another weapon while nobody saw it does not draw
+        // it when the player comes back.
+        armory.here.seen.clear();
+    }
     armory.enter(swap.level.resources());
     let current = presented.0.current();
     let objects = Instances::in_snapshot(&swap.level, current);

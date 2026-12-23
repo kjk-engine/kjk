@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use kjk_game::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
 use kjk_game::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress};
 use kjk_game::lifecycle::LoadingScreen;
-use kjk_game::net_cells::{CANNOT_LOAD, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told};
+use kjk_game::net_cells::{
+    CANNOT_LOAD, DOUBLED, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told,
+};
 use kjk_game::stream_loader::StreamPriority;
 use net::session::cells_msg::CellPlace;
 use net::session::client::cells::{CellView, Stage};
@@ -175,6 +177,10 @@ impl Game {
     /// that came in.
     fn frame(&mut self) -> (Vec<String>, Option<Entered>) {
         let views: Vec<CellView> = self.views.values().copied().collect();
+        if let Some(scenes) = &mut self.scenes {
+            // The scene world took them down in the frame before.
+            scenes.take_pending_teardowns();
+        }
         let shows = self.cells.shows(self.home, &self.here);
         let here = (&self.here, self.now);
         let (told, entered) = (self.cells).follow(&views, self.home, here, self.scenes.as_mut());
@@ -216,14 +222,23 @@ impl Game {
         self.frame();
     }
 
-    /// Video memory is short, and the scene of `cell` goes.
-    fn take_down(&mut self, cell: CellId) {
+    /// The scene of `cell` goes. `turn_away` takes it down.
+    fn lose(&mut self, cell: CellId, turn_away: fn(&mut ActiveScenes, RenderCell) -> bool) {
         let scenes = self.scenes.as_mut().expect("it draws");
         let own = |(render, entry): (&RenderCell, &CellSceneEntry)| {
             (entry.sim_cell == Some(cell)).then_some(*render)
         };
         let render = scenes.iter().find_map(own).expect("it is spawned");
-        scenes.evict_cell(render, false);
+        assert!(turn_away(scenes, render));
+    }
+
+    fn take_down(&mut self, cell: CellId) {
+        self.lose(cell, |scenes, render| scenes.evict_cell(render, false));
+    }
+
+    /// Video memory is short, and the scene of `cell` goes.
+    fn turn_away(&mut self, cell: CellId) {
+        self.lose(cell, |scenes, render| scenes.turn_away(render, 1));
     }
 
     /// The cells whose scenes have entities, beside the area that the run loaded
@@ -349,6 +364,60 @@ fn a_scene_that_was_taken_down_is_loaded_again() {
         assert!(game.residents() <= 2, "case {number}");
         game.frame();
         assert!(game.loads().runs.contains_key(&B), "case {number}");
+    }
+}
+
+/// Video memory runs short each time the scene of B is there, and the game turns
+/// it away. The pause before the next try is twice as long each time, up to a
+/// limit. A scene that was never shown needs no second load. One that was shown
+/// is loaded again after the pause, or at once when a character waits for it. The
+/// character can enter the cell at any time. A loading screen covers that.
+#[test]
+fn a_scene_without_room_is_tried_after_a_pause() {
+    let moment = Duration::from_millis(1);
+    for (was_shown, urgent) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut game = Game::playing(true, 3);
+        game.need(B, urgent);
+        game.bring(B);
+        if was_shown {
+            for home in [B, A] {
+                game.home = Some(home);
+                assert!(game.frame().1.is_some());
+            }
+        }
+        game.is_ready(B);
+        // The scene that is loaded again was not shown, so one round is enough.
+        let rounds = if was_shown { 1 } else { DOUBLED + 3 };
+        let mut loads = 1;
+        for number in 0..rounds {
+            game.turn_away(B);
+            assert!(game.frame().0.is_empty());
+            assert!(!game.spawned().contains(&B), "try {number}");
+            let loads_now = was_shown && urgent;
+            assert_eq!(game.loads().runs.contains_key(&B), loads_now);
+            if loads_now {
+                game.finish(B, true);
+                loads += 1;
+            }
+            game.now += PAUSE * 2u32.pow(number.min(DOUBLED)) - moment;
+            game.frame();
+            assert!(!game.spawned().contains(&B), "the pause of try {number}");
+            game.now += moment;
+            game.frame();
+            if was_shown && !urgent {
+                assert!(game.loads().runs.contains_key(&B), "after the pause");
+                game.finish(B, true);
+                loads += 1;
+                game.frame();
+            }
+            assert!(game.spawned().contains(&B), "after the pause of {number}");
+            game.add_entities();
+        }
+        assert_eq!(game.loads().starts, loads, "{was_shown} {urgent}");
+
+        game.turn_away(B);
+        game.home = Some(B);
+        assert!(!game.frame().1.expect("the cell comes in").was_spawned);
     }
 }
 

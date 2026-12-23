@@ -3456,8 +3456,9 @@ pub(crate) fn spawn_cells(
         return;
     }
 
-    // A hidden neighbour waits while video memory is short, so that its
-    // textures do not take the room that freeing just made.
+    // A hidden neighbour is not begun while video memory is short, so that its
+    // textures do not take the room that freeing just made. The one that mounted
+    // it tries again later.
     let short = kjk_game::video_memory::pressure() != kjk_game::video_memory::Pressure::Normal;
     let origin = streaming
         .render_origin
@@ -3475,9 +3476,15 @@ pub(crate) fn spawn_cells(
         let mut jobs = jobs.as_deref_mut().filter(|_| !bypass_pool);
         let placed = jobs.as_deref_mut().and_then(|jobs| jobs.take_placed(cell));
         let mut in_parts = jobs.filter(|jobs| hidden && jobs.takes(cell));
-        let waits = short || in_parts.as_deref().is_some_and(SpawnJobs::is_busy);
-        if hidden && placed.is_none() && waits {
-            continue;
+        if hidden && placed.is_none() {
+            let waits = in_parts.as_deref().is_some_and(SpawnJobs::is_busy);
+            let is_begun = in_parts.as_deref().is_some_and(|jobs| jobs.works_on(cell));
+            if short && !is_begun {
+                scenes.turn_away(cell, 0);
+            }
+            if short || waits {
+                continue;
+            }
         }
         let Some(entry) = scenes.entry(cell) else {
             continue;
@@ -4446,7 +4453,8 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     lives: Option<ResMut<'w, LiveBlades>>,
     /// How many live blades each scene that the player left has.
     left_lives: Local<'s, Left<usize>>,
-    for_now: Query<'w, 's, (Entity, &'static ChildOf), With<ForNow>>,
+    for_now: Query<'w, 's, Entity, With<ForNow>>,
+    parents: Query<'w, 's, &'static ChildOf>,
 }
 
 /// Phase 2 of multi-cell mounting (`B4`): runs ONLY when `ActiveScenes` marks
@@ -4468,7 +4476,13 @@ pub(crate) fn activate_area(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut cameras: Query<&mut Projection, kjk_game::lifecycle_view::SceneCamera>,
     cell_roots: Query<(Entity, &CellSceneRoot)>,
-    cell_members: Query<(Entity, &CellMember, Has<DormantCell>, Has<SceneModel>)>,
+    cell_members: Query<(
+        Entity,
+        &CellMember,
+        Has<DormantCell>,
+        Has<SceneModel>,
+        Has<crate::ray_structures::RayRoom>,
+    )>,
     mut state: ActivateAreaState,
 ) {
     if scenes.has_pending_messages() {
@@ -4498,8 +4512,10 @@ pub(crate) fn activate_area(
             .entity(blade)
             .try_insert((Visibility::Hidden, DormantCell));
     }
-    for (model, parent) in &state.for_now {
-        if hidden_roots.contains(&parent.parent()) {
+    // Some of them are on a hook of a body, and not right under the root.
+    for model in &state.for_now {
+        let mut above = state.parents.iter_ancestors(model);
+        if above.any(|parent| hidden_roots.contains(&parent)) {
             commands.entity(model).try_despawn();
         }
     }
@@ -4528,11 +4544,15 @@ pub(crate) fn activate_area(
         commands.entity(blade).try_insert(Visibility::Inherited);
     }
     // Views find the models by their index in the scene, so those of the scene
-    // that was left must not be found any more. `mark_hidden` marks the rest.
-    for (entity, member, is_dormant, is_model) in &cell_members {
+    // that was left must not be found any more. Its rooms must not cast a shadow
+    // with ray tracing, for which it does not matter that the root is hidden.
+    // `mark_hidden` marks the rest.
+    let is_traced = state.ray_queries.as_deref().is_some_and(|q| q.traced);
+    for (entity, member, is_dormant, is_model, is_ray_room) in &cell_members {
+        let is_found = is_model || (is_traced && is_ray_room);
         if is_dormant && Some(member.0) == primary_cell {
             commands.entity(entity).try_remove::<DormantCell>();
-        } else if is_model && !is_dormant && scenes.is_hidden(member.0) {
+        } else if is_found && !is_dormant && scenes.is_hidden(member.0) {
             commands.entity(entity).try_insert(DormantCell);
         }
     }

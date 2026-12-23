@@ -14,6 +14,11 @@
 //! is taken down, and the cell is loaded once more. A cell for which a character
 //! waits takes the place of a hidden scene that nobody waits for.
 //!
+//! **When video memory is short**, no hidden scene is spawned, and those that are
+//! there are turned away (`ActiveScenes::turn_away`). A scene that was turned away
+//! gets its entities again only after a pause ([`NoRoom`]), when its bytes fit.
+//! Until then the player goes into its cell behind a loading screen.
+//!
 //! **A client that is not ready.** The host keeps a portal closed until the
 //! player's client has the cell behind it. When a character waits there for
 //! [`PATIENCE`], the player sees the loading screen of that module.
@@ -37,7 +42,7 @@ use net::session::client::cells::{CellView, Stage};
 use sim::{CellId, Level};
 use vfs::resolver::Resolver;
 
-use crate::active_scenes::{ActiveScenes, RenderCell};
+use crate::active_scenes::{ActiveScenes, RenderCell, TurnedAway};
 use crate::cell_frames::{CellFrames, Crossing};
 use crate::cell_loader::{DressedScene, LoadedModule, LoadsModules, ModuleLoader};
 use crate::hardware_budget::HardwareBudget;
@@ -47,7 +52,7 @@ use crate::net_join::{Joined, log_built};
 use crate::play::Wear;
 use crate::sim_host::{Lifecycle, Loading, SceneSwap};
 use crate::stream_loader::{StreamPriority, drop_off_thread};
-use crate::video_memory::{Pressure, pressure};
+use crate::video_memory::{self, Pressure};
 
 /// How long a character waits at a closed portal before the player sees the
 /// loading screen.
@@ -58,6 +63,10 @@ pub const TRIES: u32 = 3;
 
 /// The pause before such a scene is loaded again.
 pub const PAUSE: Duration = Duration::from_secs(2);
+
+/// How often the pause of a scene that was turned away is doubled ([`NoRoom`]).
+/// The longest one is 64 seconds.
+pub const DOUBLED: u32 = 5;
 
 /// Why the player cannot go into a cell that is no module.
 pub const CANNOT_LOAD: &str = "this version of the game cannot load the host's place";
@@ -96,6 +105,32 @@ struct Failed {
     why: String,
 }
 
+/// Video memory was too short for a cell's scene, `times` times since the cell
+/// was shown last. The pause is [`PAUSE`] the first time, and twice as long each
+/// time after that, up to [`DOUBLED`] times.
+struct NoRoom {
+    times: u32,
+    until: Instant,
+    /// The bytes that the scene needs, as far as they are known.
+    bytes: u64,
+}
+
+impl NoRoom {
+    fn after(before: Option<NoRoom>, bytes: u64, now: Instant) -> NoRoom {
+        let before = before.map_or((0, 0), |before| (before.times, before.bytes));
+        NoRoom {
+            times: before.0 + 1,
+            until: now + PAUSE * 2u32.pow(before.0.min(DOUBLED)),
+            bytes: if bytes == 0 { before.1 } else { bytes },
+        }
+    }
+
+    /// Whether the scene may be tried again at `now`.
+    fn is_over(&self, now: Instant) -> bool {
+        now >= self.until && video_memory::fits_hidden(self.bytes)
+    }
+}
+
 /// How much the player's character needs a cell.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Need {
@@ -118,6 +153,7 @@ struct Cell {
     made: Vec<String>,
     scene: Scene,
     failed: Option<Failed>,
+    no_room: Option<NoRoom>,
     screen: Option<LoadingScreen>,
     /// What the client was told already.
     told_level: bool,
@@ -139,6 +175,7 @@ impl Cell {
             made: Vec::new(),
             scene: Scene::None,
             failed: None,
+            no_room: None,
             screen: None,
             told_level: false,
             told_scene: false,
@@ -183,6 +220,28 @@ impl Cell {
         matches!(&self.scene, Scene::Spawned(spawned) if scenes.is_hidden(spawned.render))
     }
 
+    /// Its scene was taken down at `now`. `turned_away` is there when video memory
+    /// was short.
+    fn lose_scene(&mut self, turned_away: Option<TurnedAway>, now: Instant) {
+        let lost = std::mem::take(&mut self.scene);
+        let Some(TurnedAway { scene, bytes }) = turned_away else {
+            return;
+        };
+        self.no_room = Some(NoRoom::after(self.no_room.take(), bytes, now));
+        if let (Some(scene), Scene::Spawned(Spawned { seated, .. })) = (scene, lost) {
+            self.scene = Scene::Loaded(DressedScene {
+                scene,
+                bodies: seated.bodies.unwrap_or_default(),
+                wears: seated.wears,
+            });
+        }
+    }
+
+    /// Whether video memory allows another try with its scene at `now`.
+    fn may_have_room(&self, now: Instant) -> bool {
+        self.no_room.as_ref().is_none_or(|room| room.is_over(now))
+    }
+
     /// Takes what the loader made of it. A cell whose scene is gone is loaded
     /// again only for the scene. The client has its level already, and keeps it.
     fn take(&mut self, loaded: Result<LoadedModule, String>, now: Instant) {
@@ -207,7 +266,8 @@ impl Cell {
     }
 
     /// Whether its scene may be loaded at `now`. After [`TRIES`] failures it may
-    /// not, until the character needs the cell more than before.
+    /// not, until the character needs the cell more than before. A scene without
+    /// room in video memory waits only while the character does not need it.
     fn may_load(&mut self, is_home: bool, now: Instant) -> bool {
         let need = match (is_home, self.urgent) {
             (true, _) => Need::Home,
@@ -220,6 +280,7 @@ impl Cell {
         self.need = need;
         let may_again = |failed: &Failed| failed.times < TRIES && now >= failed.last + PAUSE;
         self.failed.as_ref().is_none_or(may_again)
+            && (need > Need::Later || self.may_have_room(now))
     }
 }
 
@@ -445,17 +506,23 @@ impl NetCells {
             for render in self.gone.drain(..) {
                 scenes.evict_cell(render, false);
             }
-            // The game takes hidden scenes down when video memory runs short.
+            let mut turned_away = scenes.take_turned_away();
             for had in self.cells.values_mut() {
-                if matches!(&had.scene, Scene::Spawned(own) if !scenes.contains(own.render)) {
-                    had.scene = Scene::None;
+                if let Scene::Spawned(own) = &had.scene
+                    && !scenes.contains(own.render)
+                {
+                    let turned_away = turned_away.remove(&own.render);
+                    had.lose_scene(turned_away, now);
                 }
+            }
+            if !turned_away.is_empty() {
+                drop_off_thread(turned_away);
             }
         }
         self.adopt_first(home, here);
         self.load(home, now);
         if let Some(scenes) = scenes.as_deref_mut() {
-            self.spawn_waiting(scenes);
+            self.spawn_waiting(scenes, now);
         }
         let told = self.news(views, scenes.as_deref());
         let entered = home
@@ -541,16 +608,16 @@ impl NetCells {
     }
 
     /// Spawns the scenes for which there is room, hidden. Those that a character
-    /// waits for come first. The others are not spawned while video memory is
-    /// short.
-    fn spawn_waiting(&mut self, scenes: &mut ActiveScenes) {
+    /// waits for come first. None is spawned while video memory is short. The
+    /// character then goes into the cell behind a loading screen.
+    fn spawn_waiting(&mut self, scenes: &mut ActiveScenes, now: Instant) {
+        if video_memory::pressure() != Pressure::Normal {
+            return;
+        }
         for urgent in [true, false] {
-            if !urgent && pressure() != Pressure::Normal {
-                return;
-            }
             let waits = |(cell, had): (&CellId, &Cell)| {
                 let waits = had.urgent == urgent && matches!(had.scene, Scene::Loaded(_));
-                waits.then_some(*cell)
+                (waits && had.may_have_room(now)).then_some(*cell)
             };
             let waiting: Vec<CellId> = self.cells.iter().filter_map(waits).collect();
             for cell in waiting {
@@ -610,6 +677,7 @@ impl NetCells {
         if let Some(scenes) = scenes.filter(|_| self.draws) {
             let had = self.cells.get_mut(&home)?;
             was_spawned = had.has_entities(scenes);
+            had.no_room = None;
             let spawned = match std::mem::take(&mut had.scene) {
                 Scene::None => return None,
                 Scene::Loaded(scene) => spawn(scenes, home, scene),
