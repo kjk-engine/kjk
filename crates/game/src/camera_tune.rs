@@ -13,10 +13,20 @@
 //! same presets. Each also has a check box (`camera.melee.same`,
 //! `camera.gun.same`) that makes it use the default camera's settings
 //! instead of its own.
-//! The default camera's page also has Always Face Forward
-//! (`camera.face_forward`, on by default). Off, the character stands
-//! still with its weapons put away while the mouse turns the camera around
-//! it, and turns to face where the camera looks once it moves.
+//! Each camera's page also has Always Face Forward (`camera.face_forward`,
+//! `camera.melee.face_forward`, `camera.gun.face_forward`, each on by
+//! default) and First/Third Person (`camera.enter`, `camera.melee.enter`,
+//! `camera.gun.enter`: `remember`, the default, `first` or `third`).
+//! "Use Default Camera Settings" leaves both the weapon camera's own.
+//! With the option off for the camera in use, the character stands still
+//! while the mouse turns the camera around it, and faces the way it moves
+//! once it moves. Locked on it always faces the enemy. A swing, a shot, a
+//! block, a gun aimed, a Force power or a grenade readied turns it to face where
+//! the camera looks (`CameraTune::stands_free`, `ATTACK_FACING`); moving
+//! and jumping alone never do. A camera
+//! coming into use starts in its First/Third Person: Remember is the view
+//! that camera was last in (`camera.view`, `camera.melee.view`,
+//! `camera.gun.view`), kept for each camera apart (`Enter`).
 //!
 //! The defaults are the camera overhaul's (#942): Camera Glide Steady,
 //! Camera Sway off, Camera Follow Tight and Interaction Stepping on. Always
@@ -97,17 +107,41 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// How the camera moves between the default, melee and guns cameras
 /// (`Glide`): `true`, `steady` or `false`.
 pub(crate) const GLIDE: &str = "camera.glide";
+/// Whether a change between first and third person glides (on unless set
+/// to `false`): into the eyes and out of them, whether the game or the
+/// player changes the view (`play_view::ViewGlide`). Off, it cuts.
+pub(crate) const VIEW_GLIDE: &str = "camera.view_glide";
 /// Whether the camera sways after a turn, as v0.25.0's camera did (`true`):
 /// its place chases the view's, trailing a turn and swinging round after it
 /// stops. Off (`false`, the default, also while unset), it turns with the
 /// view at once, and eases back out after the level pulls it in
 /// (`play_view::follow_camera`).
 pub(crate) const SWAY: &str = "camera.sway";
-/// Whether the watched character always faces where the camera looks
-/// (`true`, the default, also while unset), or, with its weapons put away,
-/// stands still while the camera turns around it until it moves (`false`:
-/// `Orbit::standing`).
+/// Whether the watched character always faces where the camera looks with
+/// its weapons put away (`true`, the default, also while unset), or stands
+/// still while the camera turns around it until it moves (`false`:
+/// `Orbit::standing`). The melee camera (`MELEE_FACE_FORWARD`) and the
+/// guns' camera (`GUN_FACE_FORWARD`) each have their own, whether or not
+/// they use the default camera's settings. Locked on, or with a grenade
+/// readied, the character always faces where the camera looks.
 pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
+/// Always Face Forward while a melee weapon or the fists are readied.
+pub(crate) const MELEE_FACE_FORWARD: &str = "camera.melee.face_forward";
+/// Always Face Forward while a gun is readied.
+pub(crate) const GUN_FACE_FORWARD: &str = "camera.gun.face_forward";
+/// Which view each camera starts in as it comes into use (`Enter`): the
+/// default camera's as the weapons are put away, the melee camera's as a
+/// melee weapon or the fists are readied, the guns' as a gun is. Each is
+/// its own camera's, whether or not it uses the default camera's settings.
+pub(crate) const ENTER: &str = "camera.enter";
+pub(crate) const MELEE_ENTER: &str = "camera.melee.enter";
+pub(crate) const GUN_ENTER: &str = "camera.gun.enter";
+/// The view each camera was in when it was last left or the view last
+/// changed in it (`first` or `third`), for `Enter::Remember`. The default
+/// camera's is the view the game starts in.
+pub(crate) const VIEW: &str = "camera.view";
+pub(crate) const MELEE_VIEW: &str = "camera.melee.view";
+pub(crate) const GUN_VIEW: &str = "camera.gun.view";
 /// The guns' camera preset.
 pub(crate) const GUN: &str = "camera.gun";
 /// Whether the guns use the default camera's settings (`true`) or their
@@ -145,13 +179,15 @@ pub(crate) const MELEE_RANGE_KEY: &str = "camera.melee.range";
 
 /// A camera's four sliders, the preset they are named by, and the check
 /// box that makes it use the default camera's settings instead, with that
-/// check box's default (none for the default camera itself); and a setting
-/// of its own page besides, with its default (the default camera's Always
-/// Face Forward).
+/// check box's default (none for the default camera itself); the settings of
+/// its own page that are its own whatever that check box says, with their
+/// defaults (Always Face Forward, the view it starts in); and where it keeps
+/// the view it was last in.
 pub(crate) struct Profile {
     pub(crate) preset: &'static str,
     same: Option<(&'static str, &'static str)>,
-    own: Option<(&'static str, &'static str)>,
+    own: [(&'static str, &'static str); 2],
+    pub(crate) view: &'static str,
     keys: [&'static str; 4],
     defaults: [&'static str; 4],
 }
@@ -162,7 +198,8 @@ pub(crate) struct Profile {
 pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
     same: None,
-    own: Some((FACE_FORWARD, "true")),
+    own: [(FACE_FORWARD, "true"), (ENTER, "remember")],
+    view: VIEW,
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
 };
@@ -172,7 +209,8 @@ pub(crate) const DEFAULT: Profile = Profile {
 pub(crate) const MELEE: Profile = Profile {
     preset: MELEE_PRESET,
     same: Some((MELEE_SAME, "true")),
-    own: None,
+    own: [(MELEE_FACE_FORWARD, "true"), (MELEE_ENTER, "remember")],
+    view: MELEE_VIEW,
     keys: [
         MELEE_RANGE_KEY,
         "camera.melee.height",
@@ -187,7 +225,8 @@ pub(crate) const MELEE: Profile = Profile {
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,
     same: Some((GUN_SAME, "false")),
-    own: None,
+    own: [(GUN_FACE_FORWARD, "true"), (GUN_ENTER, "remember")],
+    view: GUN_VIEW,
     keys: [
         GUN_RANGE_KEY,
         "camera.gun.height",
@@ -198,6 +237,54 @@ pub(crate) const GUNS: Profile = Profile {
 };
 
 const PROFILES: [&Profile; 3] = [&DEFAULT, &MELEE, &GUNS];
+
+/// The camera in use: the default camera's with the weapons put away (a
+/// grenade readied with them away too), the melee camera's while a melee
+/// weapon or the fists are readied, the guns' while a gun is. It is the
+/// camera whose Always Face Forward and starting view count, whether or not
+/// it uses the default camera's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Default,
+    Melee,
+    Guns,
+}
+
+impl Kind {
+    /// Its profile, which names its settings.
+    pub(crate) fn profile(self) -> &'static Profile {
+        match self {
+            Kind::Default => &DEFAULT,
+            Kind::Melee => &MELEE,
+            Kind::Guns => &GUNS,
+        }
+    }
+}
+
+/// Which view a camera starts in as it comes into use (`ENTER`): the view
+/// it was last in (`Remember`, the default, kept at the profile's `view`),
+/// or always the own eyes (`First`), or always the third-person camera
+/// (`Third`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Enter {
+    #[default]
+    Remember,
+    First,
+    Third,
+}
+
+impl Enter {
+    /// The choice a setting names (`first`, `third`; anything else is
+    /// `Remember`).
+    fn named(name: Option<&str>) -> Enter {
+        match name {
+            Some("first") => Enter::First,
+            Some("third") => Enter::Third,
+            _ => Enter::Remember,
+        }
+    }
+}
 
 /// The guns' preset that an older settings file used for "the camera's
 /// own framing" (`retire_same`).
@@ -268,18 +355,19 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
+/// The camera glide page's settings and their defaults: how the camera
+/// glides between the default, melee and guns cameras, and between first
+/// and third person.
+pub(crate) const GLIDES: [(&str, &str); 2] = [(GLIDE, "steady"), (VIEW_GLIDE, "true")];
+
 /// Every camera setting and its default: how the camera glides between
 /// cameras, how it follows, whether the body fades, and all three cameras.
 /// The camera page's Default button puts all of them back.
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [
-        (GLIDE, "steady"),
-        (TRACKING, "tight"),
-        (SWAY, "false"),
-        (BODY_FADE, "true"),
-    ]
-    .into_iter()
-    .chain(PROFILES.into_iter().flat_map(Profile::defaults))
+    [(TRACKING, "tight"), (SWAY, "false"), (BODY_FADE, "true")]
+        .into_iter()
+        .chain(GLIDES)
+        .chain(PROFILES.into_iter().flat_map(Profile::defaults))
 }
 
 /// The key of the camera defaults a settings file was saved under, and the
@@ -503,13 +591,22 @@ pub struct CameraTune {
     pub gun: Option<Framing>,
     /// How the camera moves between the default, melee and guns cameras.
     pub glide: Glide,
+    /// Whether a change between first and third person glides
+    /// (`VIEW_GLIDE`).
+    pub view_glide: bool,
     pub tracking: Tracking,
     pub body_fade: bool,
     /// Whether the watched character always faces where the camera looks
-    /// (`FACE_FORWARD`, on unless set to `false`); off, it stands still
-    /// while the camera turns around it, with its weapons put away, until
-    /// it moves.
+    /// with its weapons put away (`FACE_FORWARD`, on unless set to
+    /// `false`); off, it stands still while the camera turns around it
+    /// until it moves. The melee and guns cameras have their own
+    /// (`faces_forward`).
     pub face_forward: bool,
+    pub melee_face_forward: bool,
+    pub gun_face_forward: bool,
+    /// The view each camera starts in as it comes into use: the default
+    /// camera's, the melee camera's and the guns' (`enters`).
+    pub enter: [Enter; 3],
     /// Whether the camera sways after a turn (`SWAY`, off unless set to
     /// `true`).
     pub sway: bool,
@@ -531,10 +628,52 @@ impl CameraTune {
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
             glide: Glide::named(value(GLIDE).unwrap_or("steady")),
+            view_glide: value(VIEW_GLIDE).is_none_or(|on| on != "false"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
             face_forward: value(FACE_FORWARD).is_none_or(|on| on != "false"),
+            melee_face_forward: value(MELEE_FACE_FORWARD).is_none_or(|on| on != "false"),
+            gun_face_forward: value(GUN_FACE_FORWARD).is_none_or(|on| on != "false"),
+            enter: [ENTER, MELEE_ENTER, GUN_ENTER].map(|key| Enter::named(value(key))),
             sway: value(SWAY) == Some("true"),
+        }
+    }
+
+    /// Whether the watched character always faces where camera `kind`
+    /// looks (its Always Face Forward).
+    pub fn faces_forward(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Default => self.face_forward,
+            Kind::Melee => self.melee_face_forward,
+            Kind::Guns => self.gun_face_forward,
+        }
+    }
+
+    /// The view camera `kind` starts in as it comes into use.
+    pub fn enters(&self, kind: Kind) -> Enter {
+        self.enter[kind as usize]
+    }
+
+    /// Whether the character may stand while the camera turns around it,
+    /// facing the way it moves, with camera `kind` in use: only with that
+    /// camera's Always Face Forward off. Locked on (`locked`) it always
+    /// faces the enemy, and with a grenade readied or a Force power in use
+    /// (`aimed`) where the camera looks, whatever the option says. A swing
+    /// or a shot faces there too (`Orbit`, `ATTACK_FACING`).
+    pub fn stands_free(&self, kind: Kind, locked: bool, aimed: bool) -> bool {
+        !(self.faces_forward(kind) || locked || aimed)
+    }
+}
+
+impl Enter {
+    /// Whether a camera coming into use starts in the own eyes: always for
+    /// `First`, never for `Third`, and for `Remember` the view the camera
+    /// was last in (`kept`), else the view now (`now`).
+    pub fn first_person(self, kept: Option<bool>, now: bool) -> bool {
+        match self {
+            Enter::First => true,
+            Enter::Third => false,
+            Enter::Remember => kept.unwrap_or(now),
         }
     }
 }
@@ -587,8 +726,11 @@ pub struct Orbit {
     scripted: Option<[f32; 2]>,
     /// The character may stand still while the camera turns around it
     /// (`play_view` says so each frame): the third-person camera has the
-    /// view, the weapons are put away, and Always Face Forward is off
-    /// (`CameraTune::face_forward`).
+    /// view, and the camera in use (the default camera's, the melee
+    /// camera's or the guns') has Always Face Forward off, with no lock-on
+    /// and no grenade readied or Force power in use
+    /// (`CameraTune::stands_free`). A swing or a shot also faces forward
+    /// for a moment (`attacking`).
     pub(crate) may_stand: bool,
     /// The character stands still while the mouse (a pad's right stick, a
     /// run's `ui look`) turns the camera around it, not the character
@@ -620,7 +762,16 @@ pub struct Orbit {
     /// character or of the camera around it: the camera holding its
     /// heading through a hand turns with it (`play_view`).
     pub(crate) turned: Vec2,
+    /// Seconds left in which a swing or a shot keeps the character facing
+    /// where the camera looks while it may stand (`ATTACK_FACING`).
+    attacking: f32,
 }
+
+/// How long after an attack button is let go the character keeps facing
+/// where the camera looks while it may stand (seconds): a swing or a
+/// shot goes where the camera looks, and the swing ends facing there.
+/// Moving and jumping alone still turn it the way it goes.
+const ATTACK_FACING: f32 = 0.6;
 
 /// How fast a run's commands turn the orbit (degrees a second).
 const SCRIPT_TURN: f32 = 120.0;
@@ -846,7 +997,25 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         mouse() + actions.turn + actions.look
     };
     orbit.running = false;
-    if orbit.may_stand {
+    // A swing, a shot, a block or a gun aimed turns the character to face where the
+    // camera looks, as with Always Face Forward on, until a moment after the
+    // buttons are let go; then the camera turns around it again.
+    let attacking = [
+        Action::Attack,
+        Action::AltAttack,
+        Action::Aim,
+        Action::Kick,
+        Action::DuelAltAttack,
+        Action::Block,
+    ]
+    .into_iter()
+    .any(|action| actions.held(action));
+    orbit.attacking = if attacking {
+        ATTACK_FACING
+    } else {
+        (orbit.attacking - time.delta_secs()).max(0.0)
+    };
+    if orbit.may_stand && orbit.attacking <= 0.0 {
         orbit.loose = true;
         orbit.standing = !moving(actions, walking);
         if orbit.standing {
@@ -1024,6 +1193,7 @@ fn orbit_fact(
             "pitch": orbit.pitch,
             "held": orbit.held,
             "may_stand": orbit.may_stand,
+            "attacking": orbit.attacking,
             "standing": orbit.standing,
             "running": orbit.running,
             "walking": orbit.walking,

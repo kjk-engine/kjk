@@ -83,14 +83,46 @@ pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
 pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away. It glides there while Camera Glide is On or Steady, and jumps there while Camera Glide is Off.";
 pub const USE_DEFAULT_CAMERA_ON: &str = "Use Default Camera Settings: On";
 pub const USE_DEFAULT_CAMERA_OFF: &str = "Use Default Camera Settings: Off";
-pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.";
-pub const CAMERA_GLIDE_ON: &str = "Camera Glide: On";
-pub const CAMERA_GLIDE_STEADY: &str = "Camera Glide: Steady";
-pub const CAMERA_GLIDE_OFF: &str = "Camera Glide: Off";
-pub const CAMERA_GLIDE_HELP: &str = "How the camera moves between the Default, Melee and Guns cameras as you draw, swap and put away weapons.\n\nON: The camera glides to a weapon's camera in 0.3 seconds when you ready the weapon. It glides back to the Default Camera in 1.2 seconds when you put the weapon away. It also glides back while your character puts the weapon away for a moment, to throw a grenade, to open a lock with Security, or to set, disarm or recover a mine. This is the camera of version 0.25.\n\nSTEADY: The camera glides to a weapon's camera in half a second. When you put the weapon away, the camera glides back for as long as a single-bladed lightsaber takes to be put away. A swap between a melee weapon and a blaster glides straight from one camera to the other. The camera keeps the weapon's camera while you throw a grenade, open a lock with Security, or set, disarm or recover a mine.\n\nOFF: The camera jumps to the new camera at once.\n\nDefault: Steady.";
+pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.\n\nAlways Face Forward and First/Third Person below the box are always this camera's own.";
+/// The camera page's way to the Camera Glide page, its title and its help.
+pub const CAMERA_GLIDE: &str = "Camera Glide";
+pub const CAMERA_GLIDE_OPTIONS: &str = "Camera Glide Options";
+pub const CAMERA_GLIDE_PAGE_HELP: &str = "How the camera glides: between the Default, Melee and Guns cameras, and between first and third person.";
+pub const CAMERA_GLIDE_ON: &str = "Third Person Glide: On";
+pub const CAMERA_GLIDE_STEADY: &str = "Third Person Glide: Steady";
+pub const CAMERA_GLIDE_OFF: &str = "Third Person Glide: Off";
+pub const VIEW_GLIDE_ON: &str = "First/Third Person Glide: On";
+pub const VIEW_GLIDE_OFF: &str = "First/Third Person Glide: Off";
+pub const VIEW_GLIDE_HELP: &str = "Whether the camera glides or cuts when the view changes between first and third person: when you switch views yourself, or when drawing or putting away a weapon changes it.\n\nON: The camera glides into your character's eyes and back out over a third of a second.\n\nOFF: The view switches immediately.\n\nDefault: On.";
+pub const CAMERA_GLIDE_HELP: &str = "How the third-person camera moves between the Default, Melee and Guns cameras as you draw, swap and put away weapons: their distance, height, shoulder and field of view.\n\nIt does not change how the view switches between first and third person. First/Third Person Glide below sets that.\n\nON: The camera glides to a weapon's camera in 0.3 seconds when you ready the weapon. It glides back to the Default Camera in 1.2 seconds when you put the weapon away. It also glides back while your character puts the weapon away for a moment, to throw a grenade, to open a lock with Security, or to set, disarm or recover a mine. This is the camera of version 0.25.\n\nSTEADY: The camera glides to a weapon's camera in half a second. When you put the weapon away, the camera glides back for as long as a single-bladed lightsaber takes to be put away. A swap between a melee weapon and a blaster glides straight from one camera to the other. The camera keeps the weapon's camera while you throw a grenade, open a lock with Security, or set, disarm or recover a mine.\n\nOFF: The camera jumps to the new camera immediately.\n\nDefault: Steady.";
 pub const FACE_FORWARD_ON: &str = "Always Face Forward: On";
 pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
-pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.\n\nDefault: On.";
+pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks while your weapons are put away.\n\nWhen it is off, your character faces the direction they are moving. This emulates the original KOTOR movement. Attacking, blocking, aiming or using the Force still turns them to face where the camera looks.\n\nWhile you are locked on to an enemy, your character always faces the enemy, whatever this option says.\n\nThis setting is for the Default Camera only. The Melee and Guns cameras each have their own.\n\nDefault: On.";
+pub const MELEE_FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks while a melee weapon is out or your fists are raised.\n\nWhen it is off, your character faces the direction they are moving. This emulates the original KOTOR movement. Attacking, blocking, aiming or using the Force still turns them to face where the camera looks.\n\nWhile you are locked on to an enemy, your character always faces the enemy, whatever this option says.\n\nThis setting is for the Melee Camera only. The Default and Guns cameras each have their own.\n\nDefault: On.";
+pub const GUN_FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks while a gun is out.\n\nWhen it is off, your character faces the direction they are moving. This emulates the original KOTOR movement. Attacking, blocking, aiming or using the Force still turns them to face where the camera looks.\n\nWhile you are locked on to an enemy, your character always faces the enemy, whatever this option says.\n\nThis setting is for the Guns Camera only. The Default and Melee cameras each have their own.\n\nDefault: On.";
+pub const ENTER_REMEMBER: &str = "First/Third Person: Remember";
+pub const ENTER_FIRST: &str = "First/Third Person: First Person";
+pub const ENTER_THIRD: &str = "First/Third Person: Third Person";
+/// Shorter wordings for an option's words, used in turn where the whole
+/// words do not fit its button (a small window): the words' start, and
+/// what may stand for it.
+pub const SHORTER: [(&str, &[&str]); 6] = [
+    ("First/Third Person Glide: ", &["View Glide: "]),
+    (
+        "Third Person Glide: ",
+        &["3rd Person Glide: ", "3rd Glide: "],
+    ),
+    ("Always Face Forward: ", &["Face Forward: "]),
+    (
+        "Use Default Camera Settings: ",
+        &["Use Default Camera: ", "Use Default: "],
+    ),
+    ("First/Third Person: ", &["View: "]),
+    ("Camera: Over the Shoulder", &["Camera: Shoulder"]),
+];
+pub const ENTER_HELP: &str = "Whether you are in first or third person when you put your weapons away.\n\nRemember: the view you were last in with your weapons away.\nFirst Person: always first person.\nThird Person: always third person.\n\nYou can still switch views at any time.\n\nThis setting is for the Default Camera only. The Melee and Guns cameras each have their own.\n\nDefault: Remember.";
+pub const MELEE_ENTER_HELP: &str = "Whether you are in first or third person when you draw a melee weapon or raise your fists.\n\nRemember: the view you were last in with a melee weapon out.\nFirst Person: always first person.\nThird Person: always third person.\n\nYou can still switch views at any time.\n\nThis setting is for the Melee Camera only. The Default and Guns cameras each have their own.\n\nDefault: Remember.";
+pub const GUN_ENTER_HELP: &str = "Whether you are in first or third person when you draw a gun.\n\nRemember: the view you were last in with a gun out.\nFirst Person: always first person.\nThird Person: always third person.\n\nYou can still switch views at any time.\n\nThis setting is for the Guns Camera only. The Default and Melee cameras each have their own.\n\nDefault: Remember.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";

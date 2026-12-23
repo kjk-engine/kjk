@@ -880,6 +880,12 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
+/// First/Third Person Glide's values.
+const VIEW_GLIDE_CHOICES: &[(&str, &str)] = &[
+    ("true", strings::VIEW_GLIDE_ON),
+    ("false", strings::VIEW_GLIDE_OFF),
+];
+
 /// How the camera moves between the default, melee and guns cameras
 /// (`camera_tune::Glide`), Steady while unset. Pressed, it cycles Steady,
 /// On, Off.
@@ -900,6 +906,22 @@ const CAMERA_SWAY: &[(&str, &str)] = &[
 /// weapons put away (`camera_tune::FACE_FORWARD`), on while unset, or
 /// stands still while the camera turns around it until it moves.
 const FACE_FORWARD: &str = "camera.face_forward";
+/// The melee and guns cameras' own Always Face Forward
+/// (`camera_tune::MELEE_FACE_FORWARD`, `GUN_FACE_FORWARD`), which Use
+/// Default Camera Settings leaves alone.
+const MELEE_FACE_FORWARD: &str = "camera.melee.face_forward";
+const GUN_FACE_FORWARD: &str = "camera.gun.face_forward";
+/// Which view each camera starts in as it comes into use
+/// (`camera_tune::ENTER` and the like), its own whatever Use Default Camera
+/// Settings says: a box with arrows.
+const ENTER: &str = "camera.enter";
+const MELEE_ENTER: &str = "camera.melee.enter";
+const GUN_ENTER: &str = "camera.gun.enter";
+const ENTER_CHOICES: &[(&str, &str)] = &[
+    ("remember", strings::ENTER_REMEMBER),
+    ("first", strings::ENTER_FIRST),
+    ("third", strings::ENTER_THIRD),
+];
 const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
     ("true", strings::FACE_FORWARD_ON),
     ("false", strings::FACE_FORWARD_OFF),
@@ -920,6 +942,13 @@ const USE_DEFAULT_OFF: &[(&str, &str)] = &[
 const MELEE_SAME: &str = "camera.melee.same";
 const GUN_SAME: &str = "camera.gun.same";
 
+/// The buttons over the default camera's sliders: Always Face Forward and
+/// First/Third Person.
+const DEFAULT_CAMERA_TOP: &[&str] = &["BTN_SAME", "BTN_VIEW"];
+/// The buttons over the melee and guns cameras' sliders: Always Face
+/// Forward, First/Third Person and Use Default Camera Settings.
+const WEAPON_CAMERA_TOP: &[&str] = &["BTN_FACE", "BTN_VIEW", "BTN_SAME"];
+
 /// The four sliders and their labels on a camera page.
 const CAMERA_SLIDER_TAGS: &[&str] = &[
     "LBL_MUSIC",
@@ -931,6 +960,42 @@ const CAMERA_SLIDER_TAGS: &[&str] = &[
     "LBL_MOVIE",
     "SLI_MOVIE",
 ];
+
+/// What a camera page's frame holds (`Reshape::Framed`): what "Use Default
+/// Camera Settings" governs, the four sliders and the preset, and on the
+/// melee and guns cameras' pages that button itself. Always Face Forward
+/// and First/Third Person stand under the frame, as they are always the
+/// camera's own.
+const DEFAULT_CAMERA_FRAMED: &[&str] = &[
+    "LBL_MUSIC",
+    "SLI_MUSIC",
+    "LBL_VO",
+    "SLI_VO",
+    "LBL_FX",
+    "SLI_FX",
+    "LBL_MOVIE",
+    "SLI_MOVIE",
+    "BTN_ADVANCED",
+];
+/// The rows under the melee and guns cameras' frames: Always Face Forward
+/// and First/Third Person.
+const WEAPON_CAMERA_UNDER: &[&str] = &["BTN_FACE", "BTN_VIEW"];
+const WEAPON_CAMERA_FRAMED: &[&str] = &[
+    "BTN_SAME",
+    "LBL_MUSIC",
+    "SLI_MUSIC",
+    "LBL_VO",
+    "SLI_VO",
+    "LBL_FX",
+    "SLI_FX",
+    "LBL_MOVIE",
+    "SLI_MOVIE",
+    "BTN_ADVANCED",
+];
+
+/// The camera glide page's buttons, stacked where its layout's sliders
+/// were.
+const GLIDE_BUTTONS: &[&str] = &["BTN_GLIDE", "BTN_VIEWGLIDE"];
 
 /// The camera page's buttons, stacked where its layout's sliders were.
 const CAMERA_BUTTONS: &[&str] = &[
@@ -1014,19 +1079,28 @@ enum Reshape {
     Unlinked,
     /// A copy of a control, one button's pitch below it (`copy_below`).
     Below(&'static str, &'static str),
+    /// A frame made to hold just some controls, and others moved under it
+    /// (`frame_over`).
+    Framed(
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    ),
 }
 
 /// Each page's changes to its layout. The camera page has nine buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
-/// camera's page has the "Always Face Forward" button above its sliders
-/// and its preset under them. The melee and guns cameras' pages have the
-/// "Use Default Camera Settings" button above their sliders and their
-/// preset under them. The gameplay page's ways to the camera page and to
+/// camera's page has its sliders and its preset under them in a frame, and
+/// the "Always Face Forward" button and the "First/Third Person" box under
+/// the frame. The melee and guns cameras' pages have the "Use Default
+/// Camera Settings" button over their sliders in the frame too: the frame
+/// holds just what that button governs, and the two rows under it are
+/// always the camera's own. The gameplay page's ways to the camera page and to
 /// the sabers' page are framed buttons, as Mouse Settings is, not check
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 42] = [
+const RESHAPED: [(&str, Reshape); 53] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1038,12 +1112,25 @@ const RESHAPED: [(&str, Reshape); 42] = [
     ),
     ("options_camera", Reshape::Unlinked),
     (
+        "options_camera_glide",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), GLIDE_BUTTONS),
+    ),
+    (
+        "options_camera_glide",
+        Reshape::Raise(GLIDE_BUTTONS, "LBL_MUSIC"),
+    ),
+    ("options_camera_glide", Reshape::Unlinked),
+    (
         "options_camera_default",
-        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), DEFAULT_CAMERA_TOP),
     ),
     (
         "options_camera_default",
-        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+        Reshape::Raise(DEFAULT_CAMERA_TOP, "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
     ),
     (
         "options_camera_default",
@@ -1052,15 +1139,27 @@ const RESHAPED: [(&str, Reshape); 42] = [
     (
         "options_camera_default",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Framed("LBL_BAR4", DEFAULT_CAMERA_FRAMED, DEFAULT_CAMERA_TOP),
     ),
     ("options_camera_default", Reshape::Unlinked),
     (
         "options_camera_melee",
-        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), WEAPON_CAMERA_TOP),
     ),
     (
         "options_camera_melee",
-        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+        Reshape::Raise(WEAPON_CAMERA_TOP, "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
     ),
     (
         "options_camera_melee",
@@ -1069,15 +1168,27 @@ const RESHAPED: [(&str, Reshape); 42] = [
     (
         "options_camera_melee",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Framed("LBL_BAR4", WEAPON_CAMERA_FRAMED, WEAPON_CAMERA_UNDER),
     ),
     ("options_camera_melee", Reshape::Unlinked),
     (
         "options_camera_guns",
-        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), WEAPON_CAMERA_TOP),
     ),
     (
         "options_camera_guns",
-        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+        Reshape::Raise(WEAPON_CAMERA_TOP, "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
     ),
     (
         "options_camera_guns",
@@ -1086,6 +1197,10 @@ const RESHAPED: [(&str, Reshape); 42] = [
     (
         "options_camera_guns",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Framed("LBL_BAR4", WEAPON_CAMERA_FRAMED, WEAPON_CAMERA_UNDER),
     ),
     ("options_camera_guns", Reshape::Unlinked),
     (
@@ -1208,7 +1323,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 17] = [
+const PAGES: [Spec; 18] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1482,7 +1597,10 @@ const PAGES: [Spec; 17] = [
                 "BTN_GUN",
                 OpenAs("options_camera_guns", strings::GUN_CAMERA),
             ),
-            ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
+            (
+                "BTN_GLIDE",
+                OpenAs("options_camera_glide", strings::CAMERA_GLIDE),
+            ),
             ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
             ("BTN_SWAY", Cycle("camera.sway", CAMERA_SWAY)),
             ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
@@ -1499,12 +1617,43 @@ const PAGES: [Spec; 17] = [
             ("BTN_DEFAULTCAM", Ours(strings::DEFAULT_CAMERA_HELP)),
             ("BTN_MELEE", Ours(strings::MELEE_CAMERA_HELP)),
             ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
-            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
+            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_PAGE_HELP)),
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
             ("BTN_SWAY", Ours(strings::CAMERA_SWAY_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
             ("BTN_VIGNETTE", Ours(strings::HEALTH_EFFECTS_HELP)),
+        ],
+    },
+    // Ours, the same layout: how the camera glides between the default,
+    // melee and guns cameras, and between first and third person. The
+    // layout's sliders are hidden here.
+    Spec {
+        name: "options_camera_glide",
+        layout: "optsound",
+        roles: &[
+            ("LBL_TITLE", Text(strings::CAMERA_GLIDE_OPTIONS)),
+            ("LBL_MUSIC", Hidden),
+            ("SLI_MUSIC", Hidden),
+            ("LBL_VO", Hidden),
+            ("SLI_VO", Hidden),
+            ("LBL_FX", Hidden),
+            ("SLI_FX", Hidden),
+            ("LBL_MOVIE", Hidden),
+            ("SLI_MOVIE", Hidden),
+            ("BTN_ADVANCED", Hidden),
+            ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
+            (
+                "BTN_VIEWGLIDE",
+                Cycle("camera.view_glide", VIEW_GLIDE_CHOICES),
+            ),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_GLIDE",
+        help: &[
+            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
+            ("BTN_VIEWGLIDE", Ours(strings::VIEW_GLIDE_HELP)),
         ],
     },
     // Ours, the same layout: the default camera, while the weapons are
@@ -1515,6 +1664,7 @@ const PAGES: [Spec; 17] = [
         roles: &[
             ("LBL_TITLE", Text(strings::DEFAULT_CAMERA_OPTIONS)),
             ("BTN_SAME", Cycle(FACE_FORWARD, FACE_FORWARD_CHOICES)),
+            ("BTN_VIEW", Dial(ENTER, ENTER_CHOICES, "remember")),
             ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
             ("SLI_MUSIC", Slider("camera.range")),
             ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
@@ -1527,9 +1677,10 @@ const PAGES: [Spec; 17] = [
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "BTN_SAME",
+        first: "SLI_MUSIC",
         help: &[
             ("BTN_SAME", Ours(strings::FACE_FORWARD_HELP)),
+            ("BTN_VIEW", Ours(strings::ENTER_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
@@ -1545,6 +1696,8 @@ const PAGES: [Spec; 17] = [
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::MELEE_CAMERA_OPTIONS)),
+            ("BTN_FACE", Cycle(MELEE_FACE_FORWARD, FACE_FORWARD_CHOICES)),
+            ("BTN_VIEW", Dial(MELEE_ENTER, ENTER_CHOICES, "remember")),
             ("BTN_SAME", Cycle(MELEE_SAME, USE_DEFAULT)),
             (
                 "LBL_MUSIC",
@@ -1587,6 +1740,8 @@ const PAGES: [Spec; 17] = [
         ],
         first: "BTN_SAME",
         help: &[
+            ("BTN_FACE", Ours(strings::MELEE_FACE_FORWARD_HELP)),
+            ("BTN_VIEW", Ours(strings::MELEE_ENTER_HELP)),
             ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
@@ -1603,6 +1758,8 @@ const PAGES: [Spec; 17] = [
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::GUN_CAMERA_OPTIONS)),
+            ("BTN_FACE", Cycle(GUN_FACE_FORWARD, FACE_FORWARD_CHOICES)),
+            ("BTN_VIEW", Dial(GUN_ENTER, ENTER_CHOICES, "remember")),
             ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT_OFF)),
             (
                 "LBL_MUSIC",
@@ -1645,6 +1802,8 @@ const PAGES: [Spec; 17] = [
         ],
         first: "BTN_SAME",
         help: &[
+            ("BTN_FACE", Ours(strings::GUN_FACE_FORWARD_HELP)),
+            ("BTN_VIEW", Ours(strings::GUN_ENTER_HELP)),
             ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
@@ -2611,6 +2770,26 @@ fn number(vm: &ViewModel, key: &str) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// An option's words as its button shows them (`ControlState::text`),
+/// with the shorter wordings `strings::SHORTER` has for their start
+/// (`ControlState::shorter`), which a small window shows in turn where
+/// the whole words do not fit.
+fn worded(words: &str) -> ControlState {
+    let shorter = (strings::SHORTER.iter())
+        .filter_map(|(start, short)| Some((words.strip_prefix(start)?, *short)))
+        .flat_map(|(rest, short)| {
+            short
+                .iter()
+                .map(move |start| strings::bytes(&format!("{start}{rest}")))
+        })
+        .collect();
+    ControlState {
+        text: Some(strings::bytes(words)),
+        shorter,
+        ..ControlState::default()
+    }
+}
+
 fn on(vm: &ViewModel, key: &str) -> bool {
     vm.settings.get(key).is_some_and(|value| value == "true")
 }
@@ -2754,28 +2933,18 @@ impl Page {
                 let at = chosen(vm, key, choices);
                 ControlState {
                     selected: at != 0,
-                    text: Some(strings::bytes(choices[at].1)),
-                    ..ControlState::default()
+                    ..worded(choices[at].1)
                 }
             }
             Some(Slider(key)) => ControlState {
                 value: Some(number(vm, key)),
                 ..ControlState::default()
             },
-            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
-                text: Some(strings::bytes(label)),
-                ..ControlState::default()
-            },
-            Some(Cycle(key, choices)) => ControlState {
-                text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
-                ..ControlState::default()
-            },
+            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => worded(label),
+            Some(Cycle(key, choices)) => worded(choices[chosen(vm, key, choices)].1),
             Some(Dial(key, choices, default)) => ControlState {
-                text: Some(strings::bytes(
-                    choices[dialled(vm, key, choices, default)].1,
-                )),
                 arrows: true,
-                ..ControlState::default()
+                ..worded(choices[dialled(vm, key, choices, default)].1)
             },
             Some(List(lines)) => ControlState {
                 list: Some(list_rows(vm, lines)),
@@ -2895,6 +3064,11 @@ impl Screen for Page {
                 }
                 Reshape::Unlinked => crate::screens::unlink(gui),
                 Reshape::Below(from, tag) => crate::screens::copy_below(gui, from, tag),
+                Reshape::Framed(frame, inside, outside) => crate::screens::frame_over(
+                    gui,
+                    (frame, inside, outside),
+                    (RESHAPE_GAP, RESHAPE_GAP),
+                ),
             }
         }
     }

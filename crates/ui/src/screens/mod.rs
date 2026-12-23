@@ -271,6 +271,7 @@ pub const SCREENS: &[Registered] = &[
     page("options_camera_default"),
     page("options_camera_melee"),
     page("options_camera_guns"),
+    page("options_camera_glide"),
     page("options_reticle"),
     page("options_health_fx"),
     page(crate::feedback::PAGE),
@@ -481,6 +482,41 @@ pub(crate) fn shorter_by(gui: &mut fmt_odyssey::gui::Gui, tag: &str, like: &str,
     if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == tag) {
         control.extent.height -= by;
     }
+}
+
+/// `gui`'s frame `frame` made to hold just the controls `inside`, moved
+/// to start `margin` under its top, and the controls `outside` moved under
+/// it, `gap` below its bottom: rows that stand apart from what the frame
+/// holds. Nothing without `frame` and the first of `inside` and `outside`.
+pub(crate) fn frame_over(
+    gui: &mut fmt_odyssey::gui::Gui,
+    (frame, inside, outside): (&str, &[&str], &[&str]),
+    (gap, margin): (i32, i32),
+) {
+    let first = |tags: &[&str]| {
+        tags.first()
+            .and_then(|tag| gui.find(tag))
+            .map(|c| c.extent.top)
+    };
+    let (Some(top), Some(inside_top), Some(outside_top)) = (
+        gui.find(frame).map(|frame| frame.extent.top),
+        first(inside),
+        first(outside),
+    ) else {
+        return;
+    };
+    shift(gui, inside, top + margin - inside_top);
+    let bottom = gui
+        .controls
+        .iter()
+        .filter(|control| inside.contains(&control.tag.as_str()))
+        .map(|control| control.extent.top + control.extent.height + margin)
+        .max()
+        .unwrap_or(top);
+    if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == frame) {
+        control.extent.height = bottom - top;
+    }
+    shift(gui, outside, bottom + gap - outside_top);
 }
 
 /// `gui`'s controls `tags` moved `by` pixels down (up below 0).
