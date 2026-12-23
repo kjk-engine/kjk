@@ -67,19 +67,18 @@ pub(crate) fn add(app: &mut App) {
         );
 }
 
+type PrepassCamera = (
+    Entity,
+    Has<Hdr>,
+    &'static Msaa,
+    Has<DerivedPrepasses>,
+    Has<EyesView>,
+);
+
 fn mark(
     now: Res<EyesNow>,
     mut needs: ResMut<PrepassNeeds>,
-    cameras: Query<
-        (
-            Entity,
-            Has<Hdr>,
-            &Msaa,
-            Has<DerivedPrepasses>,
-            Has<EyesView>,
-        ),
-        SceneCamera,
-    >,
+    cameras: Query<PrepassCamera, SceneCamera>,
     mut commands: Commands,
 ) {
     for (camera, hdr, msaa, derives, marked) in &cameras {

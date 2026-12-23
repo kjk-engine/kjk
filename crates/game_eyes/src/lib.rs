@@ -146,6 +146,7 @@ impl Plugin for EyesPlugin {
 /// Takes the shown area's eyes, the clock and the camera's cuts. `KJK_EYES`
 /// is a multiple of the look file's `adapt`, or `off`, and
 /// `KJK_EYES_DEBUG=1` draws what the eyes measure.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     scene: Option<Res<SceneContent>>,
     (lighting, visual): (Option<Res<LightingMode>>, Option<Res<VisualSettings>>),
