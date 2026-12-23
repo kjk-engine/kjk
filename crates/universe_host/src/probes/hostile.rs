@@ -29,9 +29,9 @@ use net::session::probes::conditions;
 use net::session::server::{MAX_CONTROL_QUEUE, MAX_WAITING_ACTIONS};
 use sim::action::Action;
 use sim::interest::AddedInterest;
-use sim::{CellId, Seat, SimId, SnapshotHash, buttons};
+use sim::{CellId, Seat, SimId, SnapshotHash, TickInput, buttons};
 
-use super::corrections::{ALLOWED_M, Sorted};
+use super::corrections::{ALLOWED_M, Sorted, Worst};
 use super::liar::{Liar, Lies, is_of_one_cell};
 use super::modules::{FOES, group, immortal, module, plain};
 use super::player::Player;
@@ -51,6 +51,11 @@ const WAY: [CellId; 4] = [B, A, B, C];
 const STEP_S: f64 = 10.0;
 /// The hostile player joins again so many ticks after the host removed it.
 const AWAY: u32 = 125;
+/// The seats of the honest and of the hostile player.
+const HONEST: Seat = Seat(0);
+const LIAR: Seat = Seat(1);
+/// A tick, in milliseconds.
+const TICK_MS: u16 = 8;
 /// Each session whose times are compared is played so often. The shortest time
 /// of each tick counts, because the other programs of this computer make some
 /// ticks longer.
@@ -88,6 +93,8 @@ enum Does {
 /// One session.
 #[derive(Debug, Clone, Copy)]
 struct Plan {
+    /// It decides what the liar does, and when the session begins on the
+    /// honest player's bad connection.
     seed: u64,
     seconds: f64,
     does: Does,
@@ -113,8 +120,8 @@ struct Played {
     unread: u32,
     did: BTreeMap<&'static str, u32>,
     actions: BTreeSet<u8>,
-    /// The hash of the world in each tick.
-    hashes: Vec<SnapshotHash>,
+    /// What the players did in each tick, and the hash of the world after it.
+    ticks: Vec<(TickInput, SnapshotHash)>,
     /// What each tick took on the host's thread for the world, and on the one
     /// for the network, in microseconds.
     took: Vec<[f64; 2]>,
@@ -215,7 +222,7 @@ impl Watch {
         let ticks = rig.recording().ticks.iter();
         let all = ticks.flat_map(|tick| tick.input.actions());
         let mut wrong = BTreeSet::new();
-        for (_, action) in all.filter(|(seat, _)| *seat != Seat(0)) {
+        for (_, action) in all.filter(|(seat, _)| *seat != HONEST) {
             let may = match action {
                 // The host orders this.
                 Action::CellReady { cell, ready } => {
@@ -275,6 +282,7 @@ fn play(plan: Plan) -> Played {
     rig.guests[0].liar = plan.lies.map(|lies| Liar::new(plan.seed, lies));
     rig.guests[0].held.buttons = buttons::ATTACK;
     rig.players[0].held.buttons = buttons::ATTACK;
+    rig.run((plan.seed % 125) as f64 * 0.008);
     rig.players[0].log = Some(Vec::new());
     rig.took.clear();
 
@@ -306,7 +314,9 @@ fn play(plan: Plan) -> Played {
     played.judged = rig.judge();
     played.honest = Sorted::of(&rig, 0);
     let ticks = rig.recording().ticks.iter();
-    played.hashes = ticks.map(|tick| tick.universe_hash).collect();
+    played.ticks = ticks
+        .map(|tick| (tick.input.clone(), tick.universe_hash))
+        .collect();
     let took = rig.took.iter();
     played.took = took
         .map(|took| [(took.step_us + took.view_us) as f64, took.serve_us])
@@ -355,6 +365,33 @@ fn all_lies(probes: &mut Probes, seeds: &[u64], seconds: f64, at_once: usize) {
         .filter_map(|(seed, played)| Some((*seed, played?)))
         .collect();
     report(probes, seeds, &ended);
+
+    // What the honest player sees beside a player who does not lie.
+    let count = seeds.len().div_ceil(10).max(3);
+    let without = in_pool(count, at_once, |at| {
+        play(Plan {
+            seed: seeds[0] + at as u64,
+            seconds,
+            does: Does::Goes,
+            lies: None,
+        })
+    });
+    let all = without.len() == count && without.iter().all(Option::is_some);
+    let best = corrections(without.iter().flatten());
+    let honest = corrections(ended.iter().map(|(_, played)| played));
+    probes.check(
+        "a hostile client: the honest player's corrections",
+        "at most a quarter more of them are over 25 cm than beside a player who does not lie, and the largest is at most half as large again, besides those after a break",
+        all && honest.is_like(best),
+        format!("{honest}; in {count} sessions without lies {best}"),
+    );
+}
+
+/// The corrections of the honest player in these sessions, besides those after
+/// a break.
+fn corrections<'a>(played: impl Iterator<Item = &'a Played>) -> Worst {
+    let sorted = played.map(|played| played.honest);
+    (sorted.fold(Sorted::default(), Sorted::with)).while_running()
 }
 
 /// The seeds of the sessions that are not `right`, and what was wrong.
@@ -434,6 +471,43 @@ fn report(probes: &mut Probes, seeds: &[u64], ended: &[(u64, Played)]) {
     );
 }
 
+/// In how many ticks the world was the same without the lies and with them, or
+/// what the lies changed.
+///
+/// They may change when the honest player gets a few bytes. The host repeats a
+/// quiet cell for one player if it looked at the cell in certain ticks for
+/// another. The packet is then longer, the honest player sees the world a
+/// millisecond earlier or later, and a blow can miss. From such a tick on the
+/// worlds are not the same. The commands and the actions of the hostile player
+/// have to be, up to the end.
+fn same_ticks(without: &Played, with: &Played) -> Result<usize, String> {
+    let ticks = || zip(&without.ticks, &with.ticks);
+    let of_liar = |input: &TickInput| {
+        let mut actions = input.actions().to_vec();
+        actions.retain(|(seat, _)| *seat == LIAR);
+        (input.get(LIAR).copied(), actions)
+    };
+    if without.ticks.len() != with.ticks.len() {
+        return Err("another number of ticks".into());
+    }
+    if let Some(at) = ticks().position(|(one, other)| of_liar(&one.0) != of_liar(&other.0)) {
+        return Err(format!(
+            "the hostile player does something else in tick {at}"
+        ));
+    }
+    let same = ticks().take_while(|(one, other)| one == other).count();
+    let Some(((one, _), (other, _))) = ticks().nth(same) else {
+        return Ok(same);
+    };
+    let mut seen_later = other.clone();
+    seen_later.set_view_lag(HONEST, one.view_lag(HONEST));
+    let differs = one.view_lag(HONEST).abs_diff(other.view_lag(HONEST));
+    match (1..=TICK_MS).contains(&differs) && *one == seen_later {
+        true => Ok(same),
+        false => Err(format!("from tick {same} on, {one:?} and {other:?}")),
+    }
+}
+
 /// The lies that the host has to refuse change nothing in the world.
 fn refused(probes: &mut Probes, seeds: &[u64], at_once: usize) {
     let played = in_pool(seeds.len(), at_once, |at| {
@@ -447,17 +521,17 @@ fn refused(probes: &mut Probes, seeds: &[u64], at_once: usize) {
         })
     });
     let mut wrong = Vec::new();
-    let (mut ticks, mut lies) = (0, 0);
+    let (mut ticks, mut same, mut lies) = (0, 0, 0);
     for (seed, pair) in zip(seeds, &played) {
         let Some([without, with]) = pair else {
             wrong.push(format!("seed {seed}: it panicked"));
             continue;
         };
-        ticks += with.hashes.len();
+        ticks += with.ticks.len();
         lies += with.did.values().sum::<u32>();
-        let differs = zip(&without.hashes, &with.hashes).position(|(one, other)| one != other);
-        if differs.is_some() || without.hashes.len() != with.hashes.len() {
-            wrong.push(format!("seed {seed}: from tick {differs:?} on"));
+        match same_ticks(without, with) {
+            Ok(count) => same += count,
+            Err(what) => wrong.push(format!("seed {seed}: {what}")),
         }
         for judged in [&without.judged, &with.judged] {
             if !judged.is_right() {
@@ -467,10 +541,10 @@ fn refused(probes: &mut Probes, seeds: &[u64], at_once: usize) {
     }
     probes.check(
         "a hostile client: lies that the host has to refuse",
-        "the world has the same hash in every tick as in the same session without them",
-        wrong.is_empty() && ticks > 0 && lies > 0,
+        "the world has the same hash in every tick as in the same session without them, at least until the honest player sees it a few milliseconds earlier or later",
+        wrong.is_empty() && lies > 0 && 4 * same >= 3 * ticks,
         format!(
-            "{} pairs of sessions with {ticks} ticks and {lies} lies, wrong: {wrong:?}",
+            "{} pairs of sessions with {ticks} ticks and {lies} lies, {same} ticks compared, wrong: {wrong:?}",
             seeds.len()
         ),
     );

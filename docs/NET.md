@@ -376,8 +376,11 @@ module has the same bytes as before.
   does not know yet, the nearest first. In a fight with 12 creatures at 250 ms, a
   limit of 900 bytes made 70% of the characters next to the player old, by 80
   ticks on average, and the client predicted its character wrongly twice as often
-  as in the classic form. With 3,600 bytes it predicts as well as there. A
-  changed row that does not fit waits. A row that waited for 4 sends, or whose
+  as in the classic form. With 3,600 bytes it predicts as well as there. On a slow
+  link the limit falls to 900 bytes and rises again over 1,800
+  (`cells_rows::OwnLimit`). A link is slow when packets wait on their way or when
+  more than 20% of them are lost in 8 seconds. In the same fight 3,600 bytes need a link of 2
+  Mbit/s for each player. A changed row that does not fit waits. A row that waited for 4 sends, or whose
   state in the client's confirmed snapshot is 1 second old, goes before nearer
   ones. A row whose state there is 2 seconds old always goes. When the list of
   mod component sections differs from the confirmed snapshot's list, every row
@@ -558,20 +561,23 @@ needs (`Server::set_interest`).
   request.
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
-and reorder packets (`universe_host::probes`). `kjk net host-time` measures the
+and reorder packets (`universe_host::probes`). `--only TEXT` plays only those with
+the text in their name. `kjk net host-time` measures the
 step, the search for the cells and the encoding. `kjk net cells` plays the two
 long experiments:
 
 - `--only bad_link --minutes 10`: four players with a round trip of 250 ms, 30 ms
   of jitter and 8% lost packets fight in a module and on board a ship that flies.
   Their corrections are sorted by what caused them, and compared with those of the
-  same fights in the classic form.
+  same fights in the classic form. A client cannot avoid a correction after a blow,
+  so the probe allows as many large ones as the classic form has, and a quarter
+  more.
 - `--only hostile_cells --seed 1..200`: an honest and a hostile player are in a
   session with three cells. The hostile one sends 13 kinds of lies
   (`universe_host::probes::liar`). The probe looks at the times of the host's
   ticks, at what the host keeps in memory, at the hashes of the world, at the
   entities that the hostile player may not know of, and at the corrections of the
-  honest player.
+  honest player. It compares them with sessions in which nobody lies.
 
 ## A client with several active cells (`session::client::cells`)
 `Client` plays in both forms. The caller gets the same `Frame` in both. Only its
@@ -614,8 +620,20 @@ field `cell` says which cell it shows.
   fighter at a portal into the cell of its enemy.
 - What a host can do: a player can join the game of a stranger, so the client does
   not trust the host. Every tick, epoch, cell and length is checked. A tick that
-  is more than 60 seconds ahead is malformed. `cells_probes::liar` plays a host
-  that lies.
+  is more than 60 seconds ahead is malformed, also in a hold or a resume. The bytes
+  of a snapshot are freed when its cell leaves the set, and no thread rebuilds it
+  then. When a thread panics over a snapshot, the client asks for a keyframe.
+  `cells_probes::liar` plays a host that lies, to a client that does everything in
+  its frame and to one that uses threads as the game does.
+- Known limit: the client can predict a crossing that the host then takes back,
+  because a creature stopped the character in the doorway. This lasted 24 to 280
+  ms. An action that the player sends in this time names the new cell. The host
+  drops it, and the player is not told.
+- Known limit: when the origin of the shown cell moves, a frame says so
+  (`Kept::moved`, `Kept::drop_earlier`), but no view of the game reads it. A
+  character would then be drawn between two origins until the next snapshot. No
+  cell of the game has an origin that moves yet. This has to be done before the
+  first ship flies.
 - Memory: each cell has 64 snapshots, and the classic form has 128. After the
   switch the client lets the snapshots of the classic form go. With 75 creatures
   in each cell it needs 73 MB in the classic form, 78 MB with two cells and 143 MB
