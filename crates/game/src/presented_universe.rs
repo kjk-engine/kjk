@@ -9,10 +9,13 @@
 //!   cell into [`crate::sim_host::PresentedSnapshot`] so all existing readers
 //!   keep working untouched while multi-cell systems opt into `PresentedUniverse`.
 //! - **Cross-cell entity interpolation (`B7` / `M4-9`):** when an entity (`SimId`)
-//!   crossed from `cell_a` to `cell_b` (or `CellFrame::rebase_count` changed)
-//!   between bracketed ticks `T0` and `T1`, BOTH endpoints are converted into the
-//!   observer's target cell frame via exact `sim::frame_xform` BEFORE linear
-//!   interpolation — guaranteeing 0.0 snap/teleport on portal crossings!
+//!   crossed from `cell_a` to `cell_b` between bracketed ticks `T0` and `T1`, BOTH
+//!   endpoints are converted into the observer's target cell frame via exact
+//!   `sim::frame_xform` BEFORE linear interpolation — guaranteeing 0.0
+//!   snap/teleport on portal crossings!
+//! - **Moved origins:** when the origin of a cell moved between two ticks
+//!   (`sim::Universe::rebase_frame`), the older snapshots of the cell and the
+//!   [`RenderOrigin`] move the same way, so nothing on the screen jumps.
 //! - **Seamless primary-cell promotion (`M4-9` / `M4-10`):** `promote_primary()`
 //!   updates `RenderOrigin::enter_frame`, `SceneSwap::level`, and increments ONLY
 //!   `SceneSwap::cell_rev` (NEVER `SceneSwap::generation`), preserving Action/JA
@@ -23,7 +26,10 @@ use std::sync::Arc;
 
 use bevy::prelude::Resource;
 use collision::UNIT;
-use sim::{CellFrame, CellId, Level, Presented, SimId, Snapshot, UniverseStep, frame_xform};
+use sim::{
+    CellFrame, CellId, FramePos, Level, Presented, Rebase, RigidXform, SimId, Snapshot,
+    UniverseStep, frame_xform,
+};
 
 use crate::active_scenes::RenderOrigin;
 use crate::sim_host::SceneSwap;
@@ -78,14 +84,14 @@ impl ActiveLevels {
             let Some(xform) = frame_xform(&self.frames, observer_cell, cid) else {
                 continue;
             };
-            let local_m = xform.apply_metres(pos_m, f64::from(UNIT));
+            let local_m = xform.apply_metres(pos_m);
             let start = [local_m[0], local_m[1], local_m[2] + 0.5];
             let end = [local_m[0], local_m[1], local_m[2] - 4.0];
             let door_slice = (!doors.is_empty()).then_some(doors.as_slice());
             let tr = level.line(door_slice, start, end);
             if !tr.start_solid && tr.fraction < 1.0 {
                 let inv = xform.inverse();
-                let hit_obs = inv.apply_metres(tr.end, f64::from(UNIT));
+                let hit_obs = inv.apply_metres(tr.end);
                 best = Some(match best {
                     Some(prev) => prev.max(hit_obs[2]),
                     None => hit_obs[2],
@@ -121,7 +127,7 @@ impl ActiveLevels {
             return false;
         };
         let b_to_a = a_to_b.inverse();
-        let to_in_a = b_to_a.apply_metres(to_m, f64::from(UNIT));
+        let to_in_a = b_to_a.apply_metres(to_m);
         let mid_a = [
             0.5 * (from_m[0] + to_in_a[0]),
             0.5 * (from_m[1] + to_in_a[1]),
@@ -132,7 +138,7 @@ impl ActiveLevels {
         if tr_a.start_solid || tr_a.fraction < 1.0 {
             return false;
         }
-        let mid_b = a_to_b.apply_metres(mid_a, f64::from(UNIT));
+        let mid_b = a_to_b.apply_metres(mid_a);
         let db = (!doors_b.is_empty()).then_some(doors_b.as_slice());
         let tr_b = lvl_b.line(db, mid_b, to_m);
         !tr_b.start_solid && tr_b.fraction >= 1.0
@@ -156,7 +162,15 @@ impl Default for PresentedCellHistory {
 }
 
 impl PresentedCellHistory {
+    /// Adds the cell's next snapshot. All that are kept are measured from the
+    /// origin as it is in `frame`.
     pub fn push(&mut self, snapshot: Arc<Snapshot>, frame: CellFrame) {
+        let way = frame.since(self.frame.moved_steps);
+        if way != RigidXform::IDENTITY {
+            for older in &mut self.snapshots {
+                Arc::make_mut(older).rebase(way);
+            }
+        }
         self.frame = frame;
         self.snapshots.push_back(snapshot);
         while self.snapshots.len() > MAX_CELL_HISTORY {
@@ -200,8 +214,20 @@ impl PresentedUniverse {
     }
 
     /// Ingests one stepped [`UniverseStep`] and updated [`CellFrame`] map into
-    /// per-cell bounded snapshot histories.
-    pub fn push_step(&mut self, step: &UniverseStep, frames: &BTreeMap<CellId, CellFrame>) {
+    /// per-cell bounded snapshot histories. When the origin of the frame that
+    /// `render` is measured in has moved, `render` moves the same way.
+    pub fn push_step(
+        &mut self,
+        step: &UniverseStep,
+        frames: &BTreeMap<CellId, CellFrame>,
+        render: &mut RenderOrigin,
+    ) {
+        if let Some(cell) = render.frame
+            && let (Some(then), Some(now)) = (self.frames.get(&cell), frames.get(&cell))
+            && now.moved_steps != then.moved_steps
+        {
+            render.follow_frame(now.since(then.moved_steps));
+        }
         self.frames = frames.clone();
         self.primary_cell = step.primary_cell;
         for (&cid, snap) in &step.snapshots {
@@ -212,7 +238,7 @@ impl PresentedUniverse {
             self.cells
                 .entry(cid)
                 .or_default()
-                .push(Arc::new(snap.clone()), frame);
+                .push(Arc::clone(snap), frame);
         }
         // Prune histories of cells no longer active in this step.
         self.cells.retain(|cid, _| step.snapshots.contains_key(cid));
@@ -226,29 +252,22 @@ impl PresentedUniverse {
     }
 
     /// Cross-cell entity interpolation (`B7` / `M4-9`):
-    /// Converts BOTH `T0` (in `t0_cell`) and `T1` (in `t1_cell`) into `observer_cell`
-    /// via exact `sim::frame_xform` BEFORE linear interpolation, ensuring zero
-    /// 1-frame snap or teleport across portal crossings or frame rebases!
+    /// Converts BOTH the place `from` and the place `to` into metres of
+    /// `observer_cell` BEFORE linear interpolation, ensuring zero 1-frame snap or
+    /// teleport across portal crossings or moved origins!
     pub fn interpolate_entity_metres(
         &self,
-        t0_cell: CellId,
-        pos0_units: [f32; 3],
-        t1_cell: CellId,
-        pos1_units: [f32; 3],
+        from: FramePos,
+        to: FramePos,
         alpha: f32,
         observer_cell: CellId,
     ) -> Option<[f32; 3]> {
-        let xf0 = frame_xform(&self.frames, t0_cell, observer_cell)?;
-        let xf1 = frame_xform(&self.frames, t1_cell, observer_cell)?;
-        let p0 = xf0.apply_units(pos0_units);
-        let p1 = xf1.apply_units(pos1_units);
-        let a = alpha.clamp(0.0, 1.0);
-        let inv = 1.0 - a;
-        Some([
-            (p0[0] * inv + p1[0] * a) * UNIT,
-            (p0[1] * inv + p1[1] * a) * UNIT,
-            (p0[2] * inv + p1[2] * a) * UNIT,
-        ])
+        let from = from.seen_from(&self.frames, observer_cell)?;
+        let to = to.seen_from(&self.frames, observer_cell)?;
+        let alpha = alpha.clamp(0.0, 1.0);
+        Some(std::array::from_fn(|axis| {
+            from[axis] * (1.0 - alpha) + to[axis] * alpha
+        }))
     }
 
     /// Finds an entity's latest position across ALL active cells, transformed into
@@ -268,7 +287,7 @@ impl PresentedUniverse {
                     let u = xf.apply_units(p.origin);
                     [u[0] * UNIT, u[1] * UNIT, u[2] * UNIT]
                 } else {
-                    xf.apply_metres(ent.position, f64::from(UNIT))
+                    xf.apply_metres(ent.position)
                 };
                 return Some((cid, pos_m));
             }
@@ -298,13 +317,7 @@ impl PresentedUniverse {
         swap.promote_primary_cell(new_level);
 
         if let Some(xf) = frame_xform(&self.frames, new_primary, CellId::ROOT) {
-            // Convert exact 1/256 sim units to integer mm (`1 unit = 25.4 mm`).
-            let mm = [
-                ((xf.delta_units_256[0] as f64 / 256.0) * 25.4).round() as i64,
-                ((xf.delta_units_256[1] as f64 / 256.0) * 25.4).round() as i64,
-                ((xf.delta_units_256[2] as f64 / 256.0) * 25.4).round() as i64,
-            ];
-            origin.enter_frame(Some(new_primary), mm);
+            origin.enter_frame(Some(new_primary), xf.delta_mm);
         }
         true
     }

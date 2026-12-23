@@ -11,10 +11,13 @@
 //!   stays removed, so nothing is duplicated;
 //! - for any other value the last cell that changed it wins.
 //!
-//! The merge refuses nothing. Two cells that each spend the same 100 credits in
-//! one tick both keep the goods, and the party's gold stops at 0. A purchase has
-//! to become one request that the universe accepts or refuses before a released
-//! build steps several cells.
+//! What the party has can be taken once. Two cells can each spend the same 100
+//! credits or use the same medpac in one tick. A script counts by reading a
+//! global and writing it back, so two cells can also count to the same number,
+//! or both give a reward that a global guards. [`Taken`] finds this before the
+//! second cell is merged, and that cell does its tick again with what the first
+//! left (`Universe::merge`). A cell that only reads a global that another one
+//! changes does not.
 //!
 //! The result does not depend on the order the cells stepped in. Each struct
 //! is taken apart field by field, so a new field does not compile until it is
@@ -33,12 +36,13 @@ use sim_world::kv::KvNamespace;
 use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::ActiveSimModes;
 use sim_world::party::PartyState;
-use sim_world::{CampaignIntent, Rules, SharedSections, UniversePartyView};
+use sim_world::{CampaignIntent, CampaignOverlay, Rules, SharedSections, UniversePartyView};
 
 use crate::campaign::CampaignState;
+use crate::cell_world::CellWorld;
 use crate::components::ModComponentTables;
 use crate::fog::Explored;
-use crate::inventory::{Item, Items};
+use crate::inventory::{Item, Items, PARTY};
 use crate::kv::{DeferredModEvents, ModKvStore};
 use crate::module::Adjustments;
 use crate::script::dialogue::{Talk, TalkCampaign};
@@ -48,7 +52,7 @@ use crate::snapshot::Progress;
 use crate::world::drivers::Kept;
 use crate::world::scripts::Scripts;
 use crate::world::sim_v7::ModPauseState;
-use crate::world::{CheatState, Module, NextCell, Personas, Progressed};
+use crate::world::{CheatState, Level, Module, NextCell, Personas, Progressed};
 
 /// An amount that never goes below nothing.
 const AMOUNT: RangeInclusive<i64> = 0..=i32::MAX as i64;
@@ -637,8 +641,6 @@ impl Fold {
             clock: _,
             zero_dt: _,
             lost: _,
-            // Leased to each cell.
-            next_id: _,
             // A mod event waits in the cell it happened in.
             deferred_mod_events: _,
             game_components_all,
@@ -731,6 +733,327 @@ impl Fold {
         let state = &world.resource::<Scripts>().state;
         self.scripts(scripts, state, named, &mut out.scripts);
     }
+}
+
+/// Joins the stacks that the party got in `cell` with equal ones
+/// that it got in the cells merged before, as one cell does when the party gets
+/// something twice.
+pub(crate) fn join_stacks(base: &CampaignState, cell: &CellWorld, out: &mut CampaignState) {
+    let state = cell.sim().script_state();
+    let (base, items) = (&base.scripts.items, &state.items);
+    let Some(library) = cell
+        .sim()
+        .level()
+        .scripts()
+        .filter(|_| base.stamp() != items.stamp())
+    else {
+        return;
+    };
+    let carried = |all: &Items, id: u32| {
+        (all.get(&id)).is_some_and(|item| item.holder == PARTY && item.slot.is_none())
+    };
+    for (id, item) in items.held_by(PARTY) {
+        if carried(items, id) && !carried(base, id) {
+            let facts = state.item_facts(library.items(), &item.template);
+            let most = facts.map_or(1, |facts| facts.stacking);
+            let others = |other| !carried(items, other);
+            (out.scripts.items).add_to(id, PARTY, most, others);
+        }
+    }
+}
+
+/// The items of `base` that `cell` changed, each with whether it only added to
+/// the stack.
+fn changed_items<'a>(
+    base: &'a Items,
+    cell: &'a Items,
+) -> impl Iterator<Item = (u32, bool)> + use<'a> {
+    let same = base.stamp() == cell.stamp();
+    let changed = (base.iter().filter(move |_| !same))
+        .map(|(id, was)| (*id, was, cell.get(id)))
+        .filter(|(_, was, now)| *now != Some(*was));
+    changed.map(|(id, was, now)| {
+        let added = now.is_some_and(|now| {
+            let mut before = now.clone();
+            before.stack = was.stack;
+            now.stack > was.stack && before == *was
+        });
+        (id, added)
+    })
+}
+
+/// Whether a global that was `was` reads as `value`. One that nobody set reads
+/// as 0, false, an empty text or the origin.
+fn same_global<V: PartialEq + Default>(was: Option<&V>, value: &V) -> bool {
+    was.map_or_else(|| *value == V::default(), |was| was == value)
+}
+
+/// The lowercase names of the globals that read differently in `base` and in
+/// `cell`.
+fn changed_globals<'a, V: PartialEq + Default>(
+    base: &'a BTreeMap<String, V>,
+    cell: &'a BTreeMap<String, V>,
+) -> impl Iterator<Item = String> + use<'a, V> {
+    let changed = [(base, cell), (cell, base)]
+        .into_iter()
+        .flat_map(|(one, other)| {
+            (other.iter()).filter(|(name, value)| !same_global(one.get(*name), value))
+        });
+    changed.map(|(name, _)| name.to_ascii_lowercase())
+}
+
+/// The lowercase name of the global that `intent` changes, if it does.
+fn intended_global(base: &CampaignScriptState, intent: &CampaignIntent) -> Option<String> {
+    use crate::script::global;
+    let (name, same) = match intent {
+        CampaignIntent::SetGlobalNumber { name, value } => {
+            (name, same_global(global(&base.numbers, name), value))
+        }
+        CampaignIntent::AddGlobalNumber { name, delta } => (name, *delta == 0),
+        CampaignIntent::SetGlobalBool { name, value } => {
+            (name, same_global(global(&base.booleans, name), value))
+        }
+        CampaignIntent::SetGlobalString { name, value } => {
+            (name, same_global(global(&base.strings, name), value))
+        }
+        CampaignIntent::SetGlobalLocation {
+            name, pos, facing, ..
+        } => {
+            let place = (*pos, *facing);
+            (name, same_global(global(&base.places, name), &place))
+        }
+        _ => return None,
+    };
+    (!same).then(|| name.to_ascii_lowercase())
+}
+
+/// What one cell changed in a tick.
+pub(crate) struct Changes {
+    /// What it asked for.
+    pub intents: Vec<CampaignIntent>,
+    /// Each item with whether the cell only added to its stack.
+    items: Vec<(u32, bool)>,
+    /// By lowercase name. Two globals of different types with the same name
+    /// count as one.
+    globals: BTreeSet<String>,
+}
+
+impl Changes {
+    /// What the cell in `world` changed since it got `base`. This takes its
+    /// intents.
+    pub fn of(base: &CampaignState, world: &mut World) -> Changes {
+        let intents = std::mem::take(&mut *world.resource_mut::<CampaignOverlay>()).intents;
+        let (base, cell) = (&base.scripts, &world.resource::<Scripts>().state);
+        let mut globals: BTreeSet<_> = (intents.iter())
+            .filter_map(|intent| intended_global(base, intent))
+            .collect();
+        globals.extend(changed_globals(&base.numbers, &cell.numbers));
+        globals.extend(changed_globals(&base.booleans, &cell.booleans));
+        globals.extend(changed_globals(&base.strings, &cell.strings));
+        globals.extend(changed_globals(&base.places, &cell.places));
+        Changes {
+            items: changed_items(&base.items, &cell.items).collect(),
+            globals,
+            intents,
+        }
+    }
+}
+
+/// What the cells merged so far in this tick changed.
+#[derive(Default)]
+pub(crate) struct Taken {
+    /// True while every cell that changed the item only added to its stack.
+    items: BTreeMap<u32, bool>,
+    globals: BTreeSet<String>,
+}
+
+impl Taken {
+    /// Adds what one more cell changed.
+    pub fn note(&mut self, changes: &Changes) {
+        for (id, added) in &changes.items {
+            *self.items.entry(*id).or_insert(true) &= added;
+        }
+        self.globals.extend(changes.globals.iter().cloned());
+    }
+
+    /// Whether `cell`, which did `changes`, took what the cells before it
+    /// already took. All of them got the campaign `base`, and those before left
+    /// it as `now`.
+    pub fn again(
+        &self,
+        changes: &Changes,
+        base: &CampaignState,
+        cell: &CellWorld,
+        now: &CampaignState,
+    ) -> bool {
+        let cell = cell.sim().script_state();
+        let (base, now) = (&base.scripts, &now.scripts);
+        let mut amounts = [
+            (base.gold, cell.gold, now.gold),
+            (base.components, cell.components, now.components),
+            (base.chemicals, cell.chemicals, now.chemicals),
+        ]
+        .map(|(was, is, left)| {
+            let [was, is, left] = [was, is, left].map(i64::from);
+            (left < was, left + is - was)
+        });
+        for intent in &changes.intents {
+            let deltas = match intent {
+                CampaignIntent::GoldDelta(gold) => [*gold, 0, 0],
+                CampaignIntent::ResourceDelta {
+                    components,
+                    chemicals,
+                } => [0, *components, *chemicals],
+                _ => continue,
+            };
+            for ((_, after), delta) in amounts.iter_mut().zip(deltas) {
+                *after += i64::from(delta);
+            }
+        }
+        let overdrawn = |(less, after): (bool, i64)| less && after < 0;
+        let taken_twice = |(id, added): &(u32, bool)| {
+            let others = self.items.get(id);
+            others.is_some_and(|only_added| !(*added && *only_added))
+        };
+        amounts.into_iter().any(overdrawn)
+            || changes.items.iter().any(taken_twice)
+            || !changes.globals.is_disjoint(&self.globals)
+    }
+}
+
+/// Applies what a cell in `level` asked for to the campaign. An intent that
+/// concerns the cells themselves comes back.
+pub(crate) fn carry_out(
+    intent: CampaignIntent,
+    level: &Level,
+    campaign: &mut CampaignState,
+) -> Option<CampaignIntent> {
+    let scripts = &mut campaign.scripts;
+    match intent {
+        CampaignIntent::SetGlobalNumber { name, value } => {
+            crate::script::set_global(&mut scripts.numbers, &name, value);
+        }
+        CampaignIntent::AddGlobalNumber { name, delta } => {
+            // M13 (Opus review): clamp to NWScript signed-byte global range `-128..=127`!
+            let cur = crate::script::global(&scripts.numbers, &name)
+                .copied()
+                .unwrap_or(0);
+            let to = cur.saturating_add(delta);
+            let to = to.clamp(i32::from(i8::MIN), i32::from(i8::MAX));
+            crate::script::set_global(&mut scripts.numbers, &name, to);
+        }
+        CampaignIntent::SetGlobalBool { name, value } => {
+            crate::script::set_global(&mut scripts.booleans, &name, value);
+        }
+        CampaignIntent::SetGlobalString { name, value } => {
+            crate::script::set_global(&mut scripts.strings, &name, value);
+        }
+        CampaignIntent::SetGlobalLocation {
+            name,
+            cell,
+            pos,
+            facing,
+        } => {
+            crate::script::set_global(&mut scripts.places, &name, (pos, facing));
+            scripts.place_cells.insert(name.to_ascii_lowercase(), cell);
+        }
+        CampaignIntent::GoldDelta(delta) => {
+            scripts.gold = scripts.gold.saturating_add(delta).max(0);
+        }
+        CampaignIntent::ResourceDelta {
+            components,
+            chemicals,
+        } => {
+            scripts.components = scripts.components.saturating_add(components).max(0);
+            scripts.chemicals = scripts.chemicals.saturating_add(chemicals).max(0);
+        }
+        CampaignIntent::SetCostMultiplier {
+            base_item,
+            multiplier,
+        } => {
+            scripts.cost_multipliers.insert(base_item, multiplier);
+        }
+        CampaignIntent::MarkSeenTemplate(template) => {
+            scripts.seen_templates.insert(template.to_ascii_lowercase());
+        }
+        CampaignIntent::JournalUpdate { tag, state } => {
+            let key = tag.to_ascii_lowercase();
+            scripts.journal.retain(|(tag, _)| tag != &key);
+            scripts.journal.push((key, state));
+        }
+        CampaignIntent::XpAward { holder, delta } => {
+            let entry = scripts.xp.entry(holder).or_insert(0);
+            *entry = entry.saturating_add(delta).max(0);
+        }
+        CampaignIntent::UnlockGalaxyPlanet { planet, selectable } => {
+            scripts.galaxy.available.insert(planet);
+            if selectable {
+                scripts.galaxy.selectable.insert(planet);
+            }
+        }
+        CampaignIntent::SetTransit { module, disabled } => {
+            (scripts.transit).insert(module.to_ascii_lowercase(), disabled);
+        }
+        CampaignIntent::QueueMovie { resref, skippable } => {
+            scripts.movies.push((resref, skippable));
+        }
+        CampaignIntent::SetUnescapable {
+            module,
+            unescapable,
+        } => {
+            let key = module.to_ascii_lowercase();
+            if unescapable {
+                scripts.unescapable.insert(key);
+            } else {
+                scripts.unescapable.remove(&key);
+            }
+        }
+        CampaignIntent::MarkSpawned(module) => {
+            scripts.spawned.insert(module.to_ascii_lowercase());
+        }
+        CampaignIntent::SetCreditsStarted(started) => {
+            scripts.credits_started = started;
+        }
+        CampaignIntent::KvWrite {
+            mod_id,
+            sync,
+            key,
+            value,
+        } => match value {
+            Some(value) => {
+                let _ = campaign.mod_kv.set(&mod_id, sync, &key, value);
+            }
+            None => {
+                let _ = campaign.mod_kv.remove(&mod_id, sync, &key);
+            }
+        },
+        CampaignIntent::RequestPauseNextTick { by, pause } => {
+            campaign.paused_by = by.filter(|_| pause);
+            if !pause {
+                campaign.mod_pause = None;
+            }
+        }
+        CampaignIntent::AdjustReputation {
+            source_faction,
+            target_faction,
+            delta,
+        } => {
+            if let Some(module) = level.module() {
+                crate::module::adjust(
+                    &module.repute,
+                    Arc::make_mut(&mut scripts.reputation),
+                    target_faction,
+                    source_faction,
+                    delta,
+                );
+            }
+        }
+        CampaignIntent::EmitModEvent(_)
+        | CampaignIntent::CrossCellRangedEffect { .. }
+        | CampaignIntent::GameComponentWrite { .. }
+        | CampaignIntent::RequestStartNewModule { .. } => return Some(intent),
+    }
+    None
 }
 
 /// Puts the merged campaign into the cell in `world`. The mod events that wait

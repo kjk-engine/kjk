@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
-use sim_core::{SimId, SimRng};
+use sim_core::wire::{ByteReader, DecodeError, Writer};
+use sim_core::{EntityIds, SimId, SimRng};
 
 use crate::input::Seat;
 use crate::motion::Anim;
@@ -92,25 +93,83 @@ pub struct Placed(pub [f32; 3]);
 
 /// Mines that players' bolts met this step (`combat_action::bolts`,
 /// `combat_action::fire`), detonated in the scripts' step (`world::traps::shot`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct ShotTraps(pub Vec<SimId>);
 
-/// Next entity number allocated for spawned bolts, wanderers, and objects.
-#[derive(Resource)]
-pub struct NextId(pub u32);
+/// Numbers the entities that this world makes, such as shots, wanderers and
+/// objects.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NextId {
+    pub own: EntityIds,
+    /// One past the highest number that a cell of this universe has leased. An
+    /// entity that came from another cell has a number below it. A world alone
+    /// has none.
+    pub shared_end: Option<u32>,
+}
+
+/// Marks a saved `NextId` of a universe with several cells. A world alone
+/// saves only its next number, which is always lower.
+const SHARED_IDS: u32 = 1 << 31;
+
+impl NextId {
+    /// The numbers of a world alone, from `next` on.
+    pub const fn alone(next: u32) -> Self {
+        Self {
+            own: EntityIds::alone(next),
+            shared_end: None,
+        }
+    }
+
+    /// The number of one more entity, or `None` when this world has none left.
+    pub fn take(&mut self) -> Option<SimId> {
+        self.own.take().map(SimId)
+    }
+
+    /// Whether [`Self::take`] has a number. Whoever uses something up to make
+    /// an entity asks first.
+    pub fn any_left(&self) -> bool {
+        self.own.left() > 0
+    }
+
+    /// One past the highest number that an entity in this world can have.
+    pub fn end(&self) -> u32 {
+        self.shared_end.unwrap_or_else(|| self.own.peek())
+    }
+
+    pub fn encode(&self, out: &mut Writer) {
+        match self.shared_end {
+            None => out.u32(self.own.peek()),
+            Some(end) => {
+                out.u32(end | SHARED_IDS);
+                self.own.encode(out);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut ByteReader) -> Result<Self, DecodeError> {
+        let raw = input.u32()?;
+        if raw & SHARED_IDS == 0 {
+            return Ok(Self::alone(raw));
+        }
+        Ok(Self {
+            own: EntityIds::decode(input)?,
+            shared_end: Some(raw ^ SHARED_IDS),
+        })
+    }
+}
 
 /// Torso animation each character showed at the start of the step, for
 /// restarting repeated shot animations (`motion::begin_torso`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct TorsoSent(pub BTreeMap<SimId, Anim>);
 
 /// Pending squad-stim heals queued during `combat.fire` and applied in
 /// `hit.hurt`: `(target_id, hp_hundredths)`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Heals(pub Vec<(SimId, i32)>);
 
 /// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct Spent(pub Vec<(SimId, u16)>);
 
 /// A body's entity number in traces: its `SimId` with the top bit set,

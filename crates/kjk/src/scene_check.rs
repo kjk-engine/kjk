@@ -3447,6 +3447,7 @@ pub fn probes() -> sim::probe::Checks {
         listener: script_ncs::vm::ObjectId(1),
         joined: Vec::new(),
         party: true,
+        runs_on: false,
         locked: false,
         asking: script_ncs::vm::ObjectId::INVALID,
         waits_for: script_ncs::vm::ObjectId::INVALID,

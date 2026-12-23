@@ -552,7 +552,9 @@ fn run(case: &Case) -> Result<Ran, String> {
         Script::None | Script::PickFeat => None,
     };
     if let Some(once) = once {
-        state.pending.push(Pending::new(once, ObjectId(mate.0)));
+        state
+            .pending
+            .push_back(Pending::new(once, ObjectId(mate.0)));
     }
     // In a held case, the player talks in a conversation that holds the
     // whole party. Its line waits on a reply, so it never ends of itself.
@@ -621,7 +623,7 @@ fn run(case: &Case) -> Result<Ran, String> {
             let mut state = world.script_state().clone();
             state
                 .pending
-                .push(Pending::new(PICK_FEAT, ObjectId(mate.0)));
+                .push_back(Pending::new(PICK_FEAT, ObjectId(mate.0)));
             world.set_script_state(state);
         }
         if case.keep_hurt {

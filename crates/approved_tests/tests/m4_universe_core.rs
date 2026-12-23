@@ -1,6 +1,5 @@
 //! Milestone 4 PR 4.1a battle-test spikes:
-//! - `M7`: Exact `CellFrame` `1/256` sim-unit fixed-point `frame_xform` bit-exact round-trip
-//! - `B3`: Campaign Block Leasing across all 4 shared counters with zero collisions
+//! - `M7`: Frame origins in millimetres, the error of a round trip, and what a save and the hash keep
 //! - `S10`: Simultaneous head-on reciprocal avatar crossing in 1 tick (0 lost/duplicate SimIds)
 //! - `S11`: Split-party defeat semantics (defeat ONLY when ALL seats across all active cells are down)
 //! - `S12`: Universe clock & pause authority (1x time increment, lockstep pause across all cells)
@@ -8,13 +7,13 @@
 //! - `S16`: Lag-comp `History` ring rebased across cells via `frame_xform`
 //! - `M4-2`: Blaster bolt crosses portal with exact `Missile::base` rebasing & order-independent `universe_hash`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
 use sim::{
-    CampaignIdAllocator, CampaignIntent, CampaignOverlay, CellFrame, CellId, LeaseCounterKind,
-    Level, PortalSpec, Seat, SimId, StepReason, TickInput, Universe, WorldConfig,
-    derive_cell_rng_streams, frame_xform,
+    CampaignIntent, CampaignOverlay, CellFrame, CellId, CellKind, FrameMotion, Kind, Level,
+    PortalSpec, Seat, SimId, SimRng, StepReason, TickInput, TimeRule, Universe, UniverseHead,
+    WorldConfig, derive_cell_rng_streams, frame_xform,
 };
 
 fn init_plugins() {
@@ -39,53 +38,99 @@ fn two_cell_portal(cell_a: CellId, cell_b: CellId) -> PortalSpec {
     }
 }
 
+/// Places within 1 km of both origins, where the cells lie millimetres, metres
+/// and hundreds of metres apart. Each goes through 100 crossings.
 #[test]
-fn m7_cell_frame_fixed_point_bit_exact_roundtrip() {
-    let mut frames = BTreeMap::new();
-    let root = CellFrame::root(CellId(0));
-    let mut child = CellFrame::at_units(CellId(1), [1200, -640, 96]);
-    child.parent = Some(CellId(0));
-    let mut grandchild = CellFrame::at_units(CellId(2), [-320, 480, -32]);
-    grandchild.parent = Some(CellId(1));
-    // Add fractional 1/256 unit offset (exact power-of-2 in f32!)
-    grandchild.origin_units_256[0] += 128; // +0.5 unit
-    grandchild.origin_units_256[2] -= 64; // -0.25 unit
-    frames.insert(CellId(0), root);
-    frames.insert(CellId(1), child);
-    frames.insert(CellId(2), grandchild);
+fn a_place_moves_less_than_a_twentieth_of_a_millimetre_on_its_way_there_and_back() {
+    const MOST_MM: f64 = 0.05;
+    const MM_PER_UNIT: f64 = 25.4;
+    let mut rng = SimRng::new(7, 1);
+    for reach_mm in [1_i64, 1_000, 250_000] {
+        let mut any = |reach: i64| i64::from(rng.below(2 * reach as u32 + 1)) - reach;
+        for _ in 0..2_000 {
+            let mut child = CellFrame::at_mm(CellId(1), std::array::from_fn(|_| any(reach_mm)));
+            child.parent = Some(CellId(0));
+            let mut grandchild =
+                CellFrame::at_mm(CellId(2), std::array::from_fn(|_| any(reach_mm)));
+            grandchild.parent = Some(CellId(1));
+            let frames = BTreeMap::from(
+                [CellFrame::root(CellId(0)), child, grandchild].map(|frame| (frame.id, frame)),
+            );
+            let there = frame_xform(&frames, CellId(0), CellId(2)).expect("0->2");
+            let back = frame_xform(&frames, CellId(2), CellId(0)).expect("2->0");
+            assert_eq!(there.inverse(), back);
 
-    let xf_0_to_2 = frame_xform(&frames, CellId(0), CellId(2)).expect("0->2");
-    let xf_2_to_0 = frame_xform(&frames, CellId(2), CellId(0)).expect("2->0");
-    assert_eq!(xf_0_to_2.inverse(), xf_2_to_0);
-
-    // Bit-exact round-trip in IEEE-754 f32 JA inches across 100 crossings!
-    let p0 = [12.5_f32, -7.25_f32, 3.75_f32];
-    let mut p = p0;
-    for _ in 0..100 {
-        p = xf_0_to_2.apply_units(p);
-        p = xf_2_to_0.apply_units(p);
+            // The two origins are at most twice `reach_mm` apart.
+            let within = 1_000_000 - 2 * reach_mm;
+            let from: [f32; 3] = std::array::from_fn(|_| (any(within) as f64 / MM_PER_UNIT) as f32);
+            let mut at = from;
+            for _ in 0..100 {
+                at = back.apply_units(there.apply_units(at));
+            }
+            for axis in 0..3 {
+                let off = (f64::from(at[axis]) - f64::from(from[axis])).abs() * MM_PER_UNIT;
+                assert!(off < MOST_MM, "{from:?} came back as {at:?}, {off} mm off");
+            }
+        }
     }
-    assert_eq!(p, p0, "100-crossing round-trip must have 0 ULP drift");
 }
 
+/// A save keeps every field of a frame, and each of them is in the universe's
+/// hash. The cell lies where the player stands, so it stays there when it
+/// follows the player.
 #[test]
-fn b3_campaign_block_leasing_all_four_counters_disjoint() {
-    let mut alloc = CampaignIdAllocator::new(10, 5, 2, 1);
-    for kind in [
-        LeaseCounterKind::EntityId,
-        LeaseCounterKind::ItemId,
-        LeaseCounterKind::EffectId,
-        LeaseCounterKind::DeferredOrder,
-    ] {
-        let a = alloc.lease(CellId(1), kind).expect("lease cell 1");
-        let b = alloc.lease(CellId(2), kind).expect("lease cell 2");
-        assert!(
-            a.end_exclusive <= b.start,
-            "blocks for {kind:?} must be strictly disjoint"
+fn every_field_of_a_frame_is_saved_and_hashed() {
+    init_plugins();
+    let changes: [fn(&mut CellFrame, SimId); 7] = [
+        |_, _| {},
+        |frame, _| frame.origin_mm[2] += 1,
+        |frame, _| frame.kind = CellKind::Transit,
+        |frame, player| {
+            frame.motion = FrameMotion::Anchored {
+                cell: CellId(0),
+                entity: player,
+            };
+        },
+        |frame, _| frame.time = TimeRule::Shared,
+        |frame, _| frame.rebase_count = 3,
+        |frame, _| frame.moved_steps[1] = 2,
+    ];
+    let mut hashes = BTreeSet::new();
+    for change in changes {
+        let mut universe = Universe::new_multi_cell(
+            2,
+            CellId(0),
+            CellFrame::root(CellId(0)),
+            WorldConfig::one_seat(),
+            Level::arena(),
+        )
+        .expect("universe");
+        let step = |universe: &mut Universe, tick| {
+            universe.step(tick, &TickInput::default(), 8, StepReason::Authority)
+        };
+        let first = step(&mut universe, 1);
+        let player = (first.snapshots[&CellId(0)].entities.iter())
+            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .expect("the player has a body");
+        let at = player.position;
+        let mut frame = CellFrame::at_mm(
+            CellId(1),
+            at.map(|metres| (f64::from(metres) * 1_000.0).round() as i64),
         );
-        assert_eq!(a.end_exclusive - a.start, u64::from(sim::LEASE_BLOCK_SIZE));
+        frame.parent = Some(CellId(0));
+        change(&mut frame, player.id);
+        universe
+            .activate_cell(CellId(1), frame, Level::arena(), WorldConfig::one_seat())
+            .expect("cell 1");
+        let kept = UniverseHead::decode(&universe.to_head().encode()).expect("it reads back");
+        assert_eq!(kept.frames[&CellId(1)], frame);
+        let step = step(&mut universe, 2);
+        assert_eq!(universe.frames()[&CellId(1)], frame);
+        assert!(
+            hashes.insert(step.universe_hash.0),
+            "the hash misses a change in {frame:?}"
+        );
     }
-    assert!(alloc.highest_leased_entity_id() < sim::id_space::ENTITY_ID_LIMIT);
 }
 
 #[test]
@@ -215,7 +260,8 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Step 1 tick to record lag-comp history, then place Seat 0 in Cell 0's portal
     // box and move Seat 1 into Cell 1's portal box so BOTH cross head-on in the SAME tick!
@@ -346,7 +392,7 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
         true,
     );
     let rehomed = hist
-        .take_and_rebase(SimId(42), xf, f64::from(UNIT))
+        .take_and_rebase(SimId(42), xf)
         .expect("rehomed history");
     let mut dst_hist = sim::History::new(0);
     dst_hist.insert_rehomed(SimId(42), rehomed);
@@ -383,7 +429,8 @@ fn s11_split_party_defeat_and_s1_ordered_campaign_intent_merge() {
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Move Seat 1 to Cell 1, then down Seat 0 in Cell 0 while Seat 1 stands alive in Cell 1!
     let s1 = u.step(1, &TickInput::default(), 8, StepReason::Authority);
@@ -488,12 +535,13 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
     .expect("universe");
     u.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         WorldConfig::one_seat(),
     )
     .expect("activate cell 1");
-    u.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
 
     // Spawn a blaster bolt inside Cell 0 flying along +X into the portal crossing box [105..140]!
     let bolt_id = u
@@ -533,10 +581,10 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
         .get(bolt_id)
         .expect("bolt must exist in Cell 1");
     let m = bolt_in_c1.missile.expect("missile state present");
-    // Exact M7 rebasing: base [108, 0, 40] - [200, 0, 64] = [-92, 0, -24]!
+    // A multiple of 5 units is a whole number of millimetres, so nothing is rounded.
     assert_eq!(
         m.base,
-        [-92.0, 0.0, -24.0],
+        [-92.0, 0.0, -25.0],
         "Missile::base must rebase bit-exact"
     );
 
@@ -551,12 +599,13 @@ fn m4_2_blaster_bolt_crosses_portal_with_exact_base_rebase_and_deterministic_has
     .expect("universe 2");
     u2.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         WorldConfig::one_seat(),
     )
     .expect("activate cell 1");
-    u2.add_portal(two_cell_portal(CellId(0), CellId(1)));
+    u2.add_portal(two_cell_portal(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     let _ = u2
         .spawn_bolt_in_cell(
             CellId(0),

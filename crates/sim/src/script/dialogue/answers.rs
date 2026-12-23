@@ -374,8 +374,9 @@ impl Step<'_> {
     /// it steps out of), the host's character its listener, every seat
     /// gathered to its owner but those in another player's own. A computer's
     /// screen becomes the host's own instead, used by the body the host acts
-    /// through (`computer_user`), and gathers nobody. The listener before;
-    /// `None` when an end script ended it too.
+    /// through (`computer_user`), and gathers nobody. One that began where
+    /// time never stops only gets the host as its listener. The listener
+    /// before; `None` when an end script ended it too.
     pub(super) fn hand_to_host(&mut self, id: u32, why: &'static str) -> Option<ObjectId> {
         let host = self.host();
         let own: Vec<u32> = self
@@ -400,9 +401,9 @@ impl Step<'_> {
         if computer {
             c.asker = user;
         }
-        c.party = !computer;
+        c.party = !computer && !c.runs_on;
         c.asking = ObjectId::INVALID;
-        if !computer {
+        if c.party {
             self.out.changes.push(crate::script::Change::Gather {
                 around: c.owner,
                 who: crate::script::Gathered::Everyone,

@@ -502,7 +502,7 @@ fn step(world: &mut SimWorld) -> (Snapshot, Vec<Notice>) {
 /// notices.
 fn run_for(world: &mut SimWorld, script: &str, caller: ObjectId) -> (Snapshot, Vec<Notice>) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, caller));
+    state.pending.push_back(Pending::new(script, caller));
     world.set_script_state(state);
     step(world)
 }
@@ -717,8 +717,10 @@ fn conversation_barks_check() -> Result<String, String> {
         });
     state
         .pending
-        .push(Pending::new("probe_bark", crate::script::MODULE));
-    state.pending.push(Pending::new("probe_queued_bark", pc));
+        .push_back(Pending::new("probe_bark", crate::script::MODULE));
+    state
+        .pending
+        .push_back(Pending::new("probe_queued_bark", pc));
     world.set_script_state(state);
     let mut barks = 0;
     for _ in 0..(2100 / MSEC) {

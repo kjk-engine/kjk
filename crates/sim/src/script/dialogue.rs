@@ -208,6 +208,9 @@ pub struct Conversation {
     /// It holds every seat (R1): the game started it, or the host accepted a
     /// request.
     pub party: bool,
+    /// It began in a cell that never stops (`TimeRule::Shared`), such as open
+    /// space. It then stops nobody but the bodies that stand in it.
+    pub runs_on: bool,
     /// A story step happened in it, or it is a cutscene (R6): no Leave.
     pub locked: bool,
     /// The body asking the host in (R5), `INVALID` for none.
@@ -345,13 +348,15 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one.
+/// one) stands in one. One in a cell that never stops (`runs_on`) does not
+/// count.
 fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
-    conversations.iter().any(|c| c.party)
+    let stopping = conversations.iter().filter(|c| !c.runs_on);
+    stopping.clone().any(|c| c.party)
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
-                .all(|body| conversations.iter().any(|c| c.holds(*body)))
+                .all(|body| stopping.clone().any(|c| c.holds(*body)))
 }
 
 /// How long the line `node` lasts (ms): with a `Delay`, that delay; with
@@ -770,6 +775,7 @@ impl Default for Conversation {
             listener: ObjectId::INVALID,
             joined: Vec::new(),
             party: false,
+            runs_on: false,
             locked: false,
             asking: ObjectId::INVALID,
             waits_for: ObjectId::INVALID,

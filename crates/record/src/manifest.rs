@@ -970,6 +970,11 @@ pub struct ModComponentSpec {
     pub sync: ModComponentSync,
     pub mirror: Option<ModComponentMirror>,
     pub lifetime: ModComponentLifetime,
+    /// The bytes of a row at which its places begin, each three little-endian
+    /// `f32` in metres (`[components.<id>].places`). `None` when the mod does
+    /// not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<u16>>,
 }
 
 /// What the game does with a mod action that a player sends while the game
@@ -2823,6 +2828,37 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
     Ok(out)
 }
 
+/// How many bytes of a row one of its places takes.
+const PLACE_BYTES: u16 = 12;
+
+/// Reads `places` of a component: the bytes at which the places of a row begin.
+fn component_places(
+    item: &Item,
+    section: &str,
+    size: ModComponentSize,
+    lifetime: ModComponentLifetime,
+) -> Result<Vec<u16>, String> {
+    let (ModComponentSize::Fixed(bytes) | ModComponentSize::Variable(bytes)) = size;
+    let list = item
+        .as_array()
+        .ok_or_else(|| format!("mod.toml `{section}.places` must be a list of byte offsets"))?;
+    if lifetime == ModComponentLifetime::Game && !list.is_empty() {
+        return Err(format!(
+            "mod.toml `{section}` lasts the whole game, so its rows belong to no area and cannot store places"
+        ));
+    }
+    let fits = |at: &u16| (at.checked_add(PLACE_BYTES)).is_some_and(|end| end <= bytes);
+    let offset = |value: &toml_edit::Value| {
+        let at = value.as_integer().and_then(|at| u16::try_from(at).ok());
+        at.filter(fits).ok_or_else(|| {
+            format!(
+                "mod.toml `{section}.places` has {value}, but a place takes {PLACE_BYTES} bytes of a row of {bytes} bytes"
+            )
+        })
+    };
+    list.iter().map(offset).collect()
+}
+
 fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
     let tbl = item
         .as_table_like()
@@ -2835,7 +2871,10 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync" | "mirror" | "lifetime") {
+            if !matches!(
+                key,
+                "size" | "max" | "sync" | "mirror" | "lifetime" | "places"
+            ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -2939,12 +2978,16 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 })?
             }
         };
+        let places = (sub.get("places"))
+            .map(|item| component_places(item, &section, size, lifetime))
+            .transpose()?;
         out.push(ModComponentSpec {
             id,
             size,
             sync,
             mirror,
             lifetime,
+            places,
         });
     }
     Ok(out)

@@ -11,8 +11,8 @@
 //! - `M4-14`: Simultaneous `StartNewModule` deterministic `(CellId, seq)` tie-break & conversation/trade cleanup
 
 use sim::{
-    CampaignIntent, CampaignOverlay, CellFrame, CellId, Level, LocalOwnerKey, PortalSpec, Seat,
-    SimId, StepReason, TickInput, Universe, WorldConfig,
+    CampaignIntent, CampaignOverlay, CellFrame, CellId, Level, LocalOwnerKey, ModuleTransition,
+    PortalSpec, Seat, SimId, StepReason, TickInput, Universe, WorldConfig,
 };
 
 fn init_plugins() {
@@ -47,12 +47,13 @@ fn two_cell_universe(seats: u8) -> Universe {
     .expect("universe");
     u.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 
@@ -117,16 +118,16 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let mut u = two_cell_universe(1);
     let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
 
-    let npc_id = SimId(7777);
-    assert!(u.spawn_npc_in_cell(
-        CellId(0),
-        npc_id,
-        "SITH_DUELIST",
-        "n_sith_001",
-        [112.0, 8.0, 40.0],
-        8500,
-        1,
-    ));
+    let npc_id = u
+        .spawn_npc_in_cell(
+            CellId(0),
+            "SITH_DUELIST",
+            "n_sith_001",
+            [112.0, 8.0, 40.0],
+            8500,
+            1,
+        )
+        .expect("cell 0 has ids left");
     u.with_cell_script_state_mut(CellId(0), |st| {
         st.locals
             .insert((LocalOwnerKey::Entity(npc_id.0), 1, 3), 42);
@@ -136,7 +137,7 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         st.last.insert((npc_id.0, 2), 99);
         st.uncommandable.insert(npc_id.0);
         st.kept.insert(npc_id.0);
-        st.pending.push(sim::script::Pending::new(
+        st.pending.push_back(sim::script::Pending::new(
             "k_on_death",
             script_ncs::vm::ObjectId(npc_id.0),
         ));
@@ -188,8 +189,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         let snap1 = u.cell_mut(CellId(1)).unwrap().snapshot();
         let npc_snap = snap1.get(npc_id).expect("NPC present in Cell 1 snapshot");
         let origin = npc_snap.player.expect("NPC player state").origin;
-        // Exact M7 rebasing: [112, 8, 40] - [200, 0, 64] = [-88, 8, -24]!
-        assert_eq!(origin, [-88.0, 8.0, -24.0]);
+        // [112, 8, 40] - [200, 0, 65]. Multiples of 5 units are whole millimetres.
+        assert_eq!(origin, [-88.0, 8.0, -25.0]);
         assert_eq!(
             u.cell_instance_tag(CellId(1), npc_id).as_deref(),
             Some("SITH_DUELIST"),
@@ -197,7 +198,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         );
     }
 
-    // M4-4: Move Seat 0 to Cell 1, demote Cell 0 -> Pending with `origin_cell == CellId(0)` cancels cleanly!
+    // Cell 0 is stored. The event that came along from it still waits, because an
+    // arena never runs scripts.
     let seat0_id = u
         .cell_mut(CellId(0))
         .unwrap()
@@ -212,8 +214,8 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
     let _ = u.step(2, &TickInput::default(), 8, StepReason::Authority);
     let st1_after = u.cell_script_state(CellId(1)).unwrap();
     assert!(
-        !st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
-        "M4-4: closures whose origin_cell unloaded must cancel cleanly with 0 VM faults"
+        st1_after.pending.iter().any(|p| p.origin_cell == CellId(0)),
+        "an event outlives the cell it began in"
     );
 }
 
@@ -450,9 +452,14 @@ fn s5_classic_rtwp_party_component_game_lifetime_and_m4_14_start_new_module_tieb
         },
     ));
     u.flush_pending_intents();
+    let first = ModuleTransition {
+        cell: None,
+        module: "tar_m02aa".into(),
+        waypoint: "wp_a".into(),
+    };
     assert_eq!(
-        u.pending_module_transition(),
-        Some(("tar_m02aa", "wp_a")),
+        u.module_transitions(),
+        [first],
         "M4-14: canonical (CellId, seq) tie-break must pick Cell 0's StartNewModule deterministically"
     );
 }
@@ -463,17 +470,16 @@ fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
     let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
 
     // B1: record each cell's leased script ID counters before an intent tick.
-    let (c0_item_before, c0_eff_before, c0_ord_before) = {
-        let s = u.cell(CellId(0)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
+    let counters = |u: &Universe| {
+        [CellId(0), CellId(1)].map(|cell| {
+            let s = u.cell(cell).unwrap().sim().script_state();
+            (s.next_item, s.next_effect, s.next)
+        })
     };
-    let (c1_item_before, c1_eff_before, c1_ord_before) = {
-        let s = u.cell(CellId(1)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
-    assert_ne!(c0_item_before, c1_item_before);
-    assert_ne!(c0_eff_before, c1_eff_before);
-    assert_ne!(c0_ord_before, c1_ord_before);
+    let before = counters(&u);
+    assert_ne!(before[0].0, before[1].0);
+    assert_ne!(before[0].1, before[1].1);
+    assert_ne!(before[0].2, before[1].2);
 
     // Cell 0 directly gains +50 gold while Cell 1 writes a global + tests M13 -128..=127 clamp!
     assert!(
@@ -506,23 +512,10 @@ fn opus_review_regressions_b1_leases_b2_origin_cell_and_m13_global_clamp() {
         Some(127),
         "M13: AddGlobalNumber must clamp to NWScript signed byte max (127)"
     );
-    let (c0_item_after, c0_eff_after, c0_ord_after) = {
-        let s = u.cell(CellId(0)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
-    let (c1_item_after, c1_eff_after, c1_ord_after) = {
-        let s = u.cell(CellId(1)).unwrap().sim().script_state();
-        (s.next_item, s.next_effect, s.next)
-    };
     assert_eq!(
-        (c0_item_after, c0_eff_after, c0_ord_after),
-        (c0_item_before, c0_eff_before, c0_ord_before),
-        "B1: Cell 0 leased script ID counters must not be clobbered by apply_campaign"
-    );
-    assert_eq!(
-        (c1_item_after, c1_eff_after, c1_ord_after),
-        (c1_item_before, c1_eff_before, c1_ord_before),
-        "B1: Cell 1 leased script ID counters must not be clobbered by apply_campaign"
+        counters(&u),
+        before,
+        "B1: a cell's leased script ID counters must not be clobbered by apply_campaign"
     );
 
     // B2: `State::current_cell` must equal CellId(1) inside Cell 1 so deferred closures

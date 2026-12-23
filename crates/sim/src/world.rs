@@ -208,6 +208,9 @@ use jams::Jams;
 mod level;
 mod modes;
 mod movement;
+mod rewind;
+pub use rewind::RewindPoint;
+
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
@@ -398,7 +401,7 @@ use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct CheatState(pub(crate) cheats::Cheats);
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Inputs(TickInput);
 
 /// The conversations as everyone sees them (`Snapshot::talk`): the
@@ -449,27 +452,8 @@ pub(crate) struct Module {
     pub(super) instances: Instances,
     /// Its placements as first installed (`Snapshot::roster`).
     roster: Option<Arc<Vec<crate::reconcile::Origin>>>,
-    /// What reconciling the saved objects did as the world loaded or
-    /// entered the module (`SimWorld::reconciled`): not state.
-    reconciled: Option<crate::reconcile::Report>,
-    /// The saved continuations dropped as the world loaded or entered the
-    /// module, one line each (`reconcile::drop_stale_code`): not state.
-    dropped_code: Vec<String>,
-    /// The names of the stance sets the save named and the level lacks, as
-    /// the world loaded from a save (`SimWorld::stances_gone`). This is not
-    /// state.
-    stances_gone: Vec<String>,
-    /// The lowercase labels of the Force powers and feats the save named
-    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
-    /// This is not state.
-    powers_gone: Vec<String>,
-    feats_gone: Vec<String>,
-    /// Warnings for mod component sections cleared on save load because the
-    /// current profile lacks or resized them (`SimWorld::components_gone`).
-    components_gone: Vec<String>,
-    /// Where the party stood instead of an arrival over no floor, as it
-    /// entered the module (`SimWorld::arrival_fallback`): not state.
-    arrival_fallback: Option<String>,
+    /// What happened as the world loaded or entered the module.
+    arrival: Arrival,
     /// What the party explored of each area's map (`crate::fog`).
     pub(crate) explored: Arc<Vec<crate::fog::Explored>>,
     /// The scripts' visual effects on its doors and placeables
@@ -491,9 +475,33 @@ impl Module {
     }
 }
 
+/// What happened as a world loaded or entered its module, for the host to tell
+/// the players. This is not state.
+#[derive(Default)]
+struct Arrival {
+    /// What reconciling the saved objects did (`SimWorld::reconciled`).
+    reconciled: Option<crate::reconcile::Report>,
+    /// The saved continuations dropped, one line each
+    /// (`reconcile::drop_stale_code`).
+    dropped_code: Vec<String>,
+    /// The names of the stance sets the save named and the level lacks
+    /// (`SimWorld::stances_gone`).
+    stances_gone: Vec<String>,
+    /// The lowercase labels of the Force powers and feats the save named
+    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
+    /// Warnings for mod component sections cleared because the current
+    /// profile lacks or resized them (`SimWorld::components_gone`).
+    components_gone: Vec<String>,
+    /// Where the party stood instead of an arrival over no floor
+    /// (`SimWorld::arrival_fallback`).
+    fallback: Option<String>,
+}
+
 /// Who ran into which entity this step, in move order: a closed door
 /// that opens opens for that creature, its opener (`interact`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Bumped(Vec<(SimId, u32)>);
 
 /// The faces of the navigation mesh under the placeables play made
@@ -513,7 +521,7 @@ pub struct WorkedOut {
 /// The players a script walks this step (a move it queued while they are
 /// held in a conversation, a cinematic's), their minds' commands in place
 /// of their seats' (`minds::think`). Not state.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(super) struct Driven(pub Vec<SimId>);
 
 use sim_world::TorsoSent;
@@ -1889,7 +1897,8 @@ fn wander(
 }
 
 /// Authority only: a new wanderer each time sim time passes a multiple of
-/// `SPAWN_EVERY_MS`, in the placeholder world (a module has none).
+/// `SPAWN_EVERY_MS`, in the placeholder world. A module has none, and open
+/// space neither, because the walls that they turn at stay at the origin.
 fn spawn_wanderers(
     clock: Res<Clock>,
     level: Res<Static>,
@@ -1897,7 +1906,7 @@ fn spawn_wanderers(
     mut next_id: ResMut<NextId>,
     mut commands: Commands,
 ) {
-    if level.0.module.is_some() {
+    if level.0.module.is_some() || level.0.is_open_space() {
         return;
     }
     let before = clock.time_ms - u64::from(clock.msec);
@@ -1905,8 +1914,11 @@ fn spawn_wanderers(
         let rng = &mut streams.authority;
         let position = [rng.range(-ARENA, ARENA), rng.range(-ARENA, ARENA), 0.0];
         let life = LIFE_MS.0 + rng.below(LIFE_MS.1 - LIFE_MS.0);
+        let Some(id) = next_id.take() else {
+            return;
+        };
         commands.spawn((
-            Id(SimId(next_id.0)),
+            Id(id),
             Motion {
                 position,
                 velocity: [0.0; 3],
@@ -1917,7 +1929,6 @@ fn spawn_wanderers(
                 going: None,
             },
         ));
-        next_id.0 += 1;
     }
 }
 

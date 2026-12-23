@@ -21,8 +21,8 @@ fn m4_0a_script_state_split_join_lossless_roundtrip() {
         .insert("LOC_A".into(), ([1.5, -2.25, 0.5], 90.0));
     state.unescapable.insert("end_m01aa".into());
     state.next = 42;
-    state.next_effect = 7;
-    state.next_item = 19;
+    state.next_effect = sim::EffectIds::alone(7);
+    state.next_item = sim::ItemIds::alone(19);
     state.gold = 1250;
     state.components = 30;
     state.chemicals = 15;

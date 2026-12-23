@@ -43,12 +43,14 @@ fn two_cell_universe(seats: u8) -> Universe {
     .expect("universe");
     u.activate_cell(
         CellId(1),
-        CellFrame::at_units(CellId(1), [200, 0, 64]),
+        // Multiples of 5 units are whole millimetres, so crossings are exact.
+        CellFrame::at_units(CellId(1), [200, 0, 65]),
         Level::arena(),
         cfg,
     )
     .expect("activate cell 1");
-    u.add_portal(portal_a_b(CellId(0), CellId(1)));
+    u.add_portal(portal_a_b(CellId(0), CellId(1)))
+        .expect("a portal within the limits");
     u
 }
 
@@ -233,20 +235,18 @@ fn s8_incremental_stash_45_cells_and_50_demote_repromote_cycles() {
     let _ = u.step(1, &TickInput::default(), 8, StepReason::Authority);
 
     // Seed 45 stashed cells directly into IncrementalStash (`S8`)!
-    let base_snap = u.cell_mut(CellId(1)).unwrap().snapshot();
-    let (_, base_cs) = u.cell_mut(CellId(1)).unwrap().split_script_state();
-    let (s_rng, a_rng) = u.cell_streams(CellId(1)).unwrap();
+    let state = u.cell_mut(CellId(1)).unwrap().state();
+    let sources = u.cell(CellId(1)).unwrap().sources();
     for i in 10..55u32 {
         let cid = CellId(i);
         let entry = StashedCellEntry::compress(
             cid,
             CellFrame::at_units(cid, [i as i32 * 100, 0, 0]),
             format!("mod_{i:02}"),
-            &base_snap,
-            &base_cs,
-            s_rng,
-            a_rng,
-        );
+            &state,
+            sources,
+        )
+        .expect("a cell of a normal size");
         u.incremental_stash_mut().insert(entry);
     }
     assert_eq!(u.incremental_stash().len(), 45);

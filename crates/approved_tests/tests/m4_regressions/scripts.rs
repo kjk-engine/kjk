@@ -1,64 +1,25 @@
 //! Scripts in the cells of a universe.
 
-use std::collections::BTreeMap;
-
 use collision::UNIT;
-use fmt_odyssey::ncs::{Const, Op};
-use script_ncs::asm::Asm;
-use script_ncs::catalog::Catalog;
 use script_ncs::vm::ObjectId;
 use sim::combat::sheet::Sheet;
 use sim::inventory::{Held, ItemFacts};
 use sim::module::{ObjectData, ObjectKind, Placement};
-use sim::script::{Library, Pending, Talents};
 use sim::{CellId, Kind, Level, Seat, Universe, WorldConfig, id_space};
 
-use crate::{A, B, C, avatar, edit, library, snapshot, step, universe, with_module};
-
-const FUNCTIONS: &str = "\
-// 0
-object GetArea(object oTarget);
-// 1
-void SignalEvent(object oObject, event evToRun);
-// 2
-event EventUserDefined(int nUserDefinedEventNumber);
-// 3
-int GetUserDefinedEventNumber();
-// 4
-void IncrementGlobalNumber(string sIdentifier, int nAmount);
-";
+use crate::{
+    A, B, C, avatar, edit, library, run_script, scripted, snapshot, step, universe, with_module,
+};
 
 /// The number of the event that `signals` sends.
 const EVENT: i32 = 7;
 
-/// A module with two scripts. `signals` runs
-/// `SignalEvent(GetArea(OBJECT_SELF), EventUserDefined(7))`, and the area's
+/// A module with a script that sends an event to its area. The area's
 /// `OnUserDefined` adds the number of the event it hears to the global `HEARD`.
 fn talkative() -> Level {
-    let call = |routine, args| Op::Action { routine, args };
-    let script = |ops: &[Op]| {
-        let mut asm = Asm::default();
-        for op in ops {
-            asm.op(op.clone());
-        }
-        asm.op(Op::Retn);
-        asm.build()
-    };
-    let signals = script(&[
-        Op::Const(Const::Int(EVENT)),
-        call(2, 1),
-        Op::Const(Const::Object(0)),
-        call(0, 1),
-        call(1, 2),
-    ]);
-    let hears = script(&[
-        call(3, 0),
-        Op::Const(Const::String(b"HEARD".to_vec())),
-        call(4, 2),
-    ]);
-    let scripts = BTreeMap::from([("signals".into(), signals), ("hears".into(), hears)]);
-    let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
-    let library = Library::new(catalog, scripts, Talents::default());
+    let signals = format!("SignalEvent(GetArea(OBJECT_SELF), EventUserDefined({EVENT}));");
+    let hears = r#"IncrementGlobalNumber("HEARD", GetUserDefinedEventNumber());"#;
+    let library = scripted([("signals", &signals), ("hears", hears)]);
     let area_scripts = vec![("OnUserDefined".into(), "hears".into())];
     with_module(&approved_tests::proving_ground(), |module| {
         module.area_scripts = area_scripts;
@@ -68,9 +29,7 @@ fn talkative() -> Level {
 
 fn signal(universe: &mut Universe, cell: CellId) {
     let area = ObjectId(id_space::area_object_id(CellId::ROOT));
-    let mut run = Pending::new("signals", area);
-    run.origin_cell = cell;
-    universe.with_cell_script_state_mut(cell, |state| state.pending.push(run));
+    run_script(universe, cell, "signals", area);
 }
 
 /// An event that a script sends to its area reaches the area's own script, once

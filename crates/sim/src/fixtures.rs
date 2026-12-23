@@ -361,7 +361,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
-    script.next_effect = 3;
+    script.next_effect = sim_core::EffectIds::alone(3);
     script.return_button = (true, 42_000, 42_001);
     script.swung.insert(2, 1_500);
     script.rounds.insert(2, 3_000);
@@ -384,7 +384,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.last.insert((2, 0), 1);
     script.occupants.insert(5, vec![1]);
     script.patterns.insert(2, vec![("HELP".into(), 1)]);
-    script.next_item = 5;
+    script.next_item = sim_core::ItemIds::alone(5);
     script.left.insert(
         LEFT.into(),
         crate::script::Left {
@@ -581,7 +581,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         link_crossings: _,
         shared: _,
         authority: _,
-        next_id: _,
+        ids: _,
         next_cell: _,
         active_sim_modes: _,
         mode_epoch: _,
@@ -597,7 +597,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, ids, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
@@ -690,6 +690,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         place_cells: _,
         location_cells: _,
         current_cell: _,
+        time_runs_on: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,

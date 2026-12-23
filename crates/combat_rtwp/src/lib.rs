@@ -25,12 +25,12 @@ mod sighted;
 mod state;
 
 use combat_api::{
-    ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver, ModeCaps, ModeComponentSpec,
-    ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
+    ComponentLifetime, ComponentPlaces, ComponentSize, ComponentSync, ModeAnimDriver, ModeCaps,
+    ModeComponentSpec, ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
 };
 use combat_rtwp_types::{
     ACTOR_BYTES_V4, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
-    ClassicAction, HUD_BYTES, PARTY_BYTES, tag,
+    ClassicAction, HUD_BYTES, PARTY_BYTES, rebase_actor_row, tag,
 };
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 pub use ecs::ClassicCombatPlugin;
@@ -311,6 +311,7 @@ pub fn description() -> ModeDescription {
             size: ComponentSize::Variable(ACTOR_BYTES_V4 as u16),
             sync: ComponentSync::AuthorityOnly,
             lifetime: ComponentLifetime::Entity,
+            places: ComponentPlaces::Native(rebase_actor_row),
         })
         .with_component(ModeComponentSpec {
             component_id: COMP_HUD_ID.to_string(),
@@ -318,6 +319,7 @@ pub fn description() -> ModeDescription {
             size: ComponentSize::Fixed(HUD_BYTES as u16),
             sync: ComponentSync::AllPeers,
             lifetime: ComponentLifetime::Entity,
+            places: ComponentPlaces::NONE,
         })
         .with_component(ModeComponentSpec {
             component_id: COMP_PARTY_ID.to_string(),
@@ -328,6 +330,7 @@ pub fn description() -> ModeDescription {
             // `door_until_ms`. The row lives on the party member, so when that
             // member walks through a portal into another cell, the row goes along.
             lifetime: ComponentLifetime::Area,
+            places: ComponentPlaces::NONE,
         })
         .with_pause_action_tags(&[
             tag::QUEUE_PUSH,

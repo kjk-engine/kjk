@@ -295,7 +295,9 @@ struct Restore<'a> {
 impl Restore<'_> {
     /// A new id, as the world's next.
     fn next_id(&mut self) -> u32 {
-        self.snapshot.take_id().0
+        (self.snapshot.take_id())
+            .expect("a story has far fewer characters than there are ids")
+            .0
     }
 
     /// The facts of the items `label` wears, by slot.
@@ -1191,7 +1193,7 @@ impl Restore<'_> {
         for companion in companions {
             let mut pending = Pending::new(script, AREA);
             pending.entering = Some(ObjectId(companion));
-            self.state.pending.push(pending);
+            self.state.pending.push_back(pending);
         }
     }
 

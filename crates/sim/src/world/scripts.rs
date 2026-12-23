@@ -89,7 +89,7 @@ pub const DAMAGED_EVERY_MS: u64 = rules::world::timings::DAMAGED_EVERY_MS;
 
 /// Doors the step opened or failed to open (`interact`): the door, who
 /// (a player; none for a creature running into it), and how it went.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, Opening)>);
 
 /// How a door or container's opening went (`Opened`).
@@ -110,16 +110,16 @@ impl Opening {
 
 /// Creatures whose walk ran into a shut door this step (`interact`): who,
 /// the door. Their `OnBlocked` (`GetBlockingDoor`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Blocked(pub Vec<(SimId, SimId)>);
 
 /// Doors players closed this step (`world::uses`): the door, who.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Closed(pub Vec<(SimId, SimId)>);
 
 /// Open doors players used this step (`world::uses`): the door, who (its
 /// `OnClick`, `GetClickingObject`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Clicked(pub Vec<(SimId, SimId)>);
 
 /// What players used this step (`interact`): the object, the player. A
@@ -128,28 +128,28 @@ pub(crate) struct Clicked(pub Vec<(SimId, SimId)>);
 /// container with an `OnUsed` as well as it opens or stays locked
 /// (`uses::use_object`); a locked door with a conversation starts it after
 /// its fail-to-open script, if that left it locked (`door_speaks`).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Used(pub Vec<(SimId, SimId)>);
 
 pub(crate) use sim_world::{SpellAt, SpellsAt};
 
 /// The powers cast this step whose rows have impact scripts (C10): they
 /// run first in the scripts' step (`script::run_due`). Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Casts(pub Vec<script::Cast>);
 
 /// The powers cast this step whose rows a mod gave a shape
 /// (`powers/*.toml`) and no impact script. No script runs for them, so only
 /// the power hooks read them (`crate::hooks::run_power`). A first-party row
 /// is never one of them. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct ShapedCasts(pub Vec<script::Cast>);
 
 /// For each Classic cast in `ShapedCasts`, the cast of the game's own power
 /// with the same shape (`force::own_row`). Its impact script does what the
 /// mod's row does. The power hooks read the mod's row in `ShapedCasts`, so
 /// they do not read these. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct StandIns(pub Vec<script::Cast>);
 
 /// The scripted grips let go this step while their impact's deferred code
@@ -157,50 +157,50 @@ pub(crate) struct StandIns(pub Vec<script::Cast>);
 /// them, so a choke's damage is the grip's while it holds (K1's choke, kill
 /// and wound tick from deferred code, `powers::Cast::squeeze`). Authority
 /// only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct LetGo(pub Vec<(ObjectId, u16, ObjectId)>);
 
 /// The party members whose players ordered a Force power this step
 /// (`world::powers`): each breaks TSL's `FORFEIT_NO_FORCE_POWERS` in the
 /// scripts' step (`script::forfeit`). Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Ordered(pub Vec<SimId>);
 
 /// The items' spells minds used as talents this step (a droid's utility
 /// item: `ActionUseTalentOnObject`), by user, `spells.2da` row and target:
 /// each used in the scripts' step (`script::items::State::item_talent`).
 /// Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct ItemTalents(pub Vec<(crate::snapshot::SimId, u16, crate::snapshot::SimId)>);
 
 /// The feat lines minds chose this step (`combat::picks`), by user, hand,
 /// `feat.2da` row, and whether the engine's chooser chose it rather than a
 /// script's talent: each kept in the scripts' step. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct FeatTalents(pub Vec<(crate::snapshot::SimId, u8, u16, bool)>);
 
 /// The fighters whose minds switched their weapon sets this step (a
 /// creature whose target stands out of its reach switches to its ranged
 /// weapon, `minds::perch`): each switch is done in the scripts' step
 /// (`script::switch_weapons`). Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct WeaponSwaps(pub Vec<crate::snapshot::SimId>);
 
 /// The combat rounds fighters began this step (`minds`: a melee fight
 /// between creatures nobody plays runs as KOTOR's rounds): each joins the
 /// scripts' blows (`script::effects::Strike`) in their step. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Rounds(pub Vec<script::effects::Strike>);
 
 /// The characters whose KOTOR state ended this step in a way that runs
 /// their end-of-round script (`combat::effects::state::ends_round`: the AI
 /// resumes), by `hurt`; raised in the scripts' step. Authority only.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct StatesEnded(pub Vec<SimId>);
 
 /// Live per-move telemetry for scripted `Action::Move` actions under way
 /// (`Report::active_moves`). Empty and zero-cost without `probes`.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct MoveMeter {
     #[cfg(feature = "probes")]
     pub active: BTreeMap<u32, script::MoveStats>,
@@ -248,7 +248,7 @@ impl MoveMeter {
 pub(crate) use sim_world::Spent;
 
 /// The scripts' state, what they did, and what they want of the world.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Scripts {
     pub state: State,
     pub report: Report,
@@ -300,6 +300,21 @@ impl Scripts {
         self.gathered = None;
     }
 
+    /// A copy without the campaign's half of the state, the report and the
+    /// list of things. The first is the universe's, and the other two are no
+    /// state.
+    pub(super) fn without_campaign(&mut self) -> Scripts {
+        let report = std::mem::take(&mut self.report);
+        let things = std::mem::take(&mut self.things);
+        let (campaign, cell) = std::mem::take(&mut self.state).split_campaign_cell();
+        let mut copy = self.clone();
+        copy.state = State::join_campaign_cell(Default::default(), cell.clone());
+        self.state = State::join_campaign_cell(campaign, cell);
+        self.report = report;
+        self.things = things;
+        copy
+    }
+
     /// The items the party holds: its goods and what its members here wear.
     pub(crate) fn party_items(&self) -> BTreeSet<u32> {
         party_items(&self.state, &self.members).collect()
@@ -317,7 +332,7 @@ fn party_items<'a>(state: &'a State, members: &'a [u32]) -> impl Iterator<Item =
 /// All that the players' goods (`State::goods`) and the characters' usable
 /// items (`item_uses::usable`) are worked out from, beside the party's
 /// members and the open containers.
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 struct Gathered {
     /// The items (`Items::stamp`: also the facts known of them).
     items: u64,
@@ -374,7 +389,7 @@ fn raise_by(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.leads = guest_body(view, by);
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -400,7 +415,7 @@ fn raise_with(
         let mut pending = Pending::new(&script, id);
         pending.entering = entering;
         pending.perception = perception;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
     }
 }
 
@@ -999,7 +1014,7 @@ pub(super) fn scripts(
     }
     list.truncate(filled);
     party.sort();
-    let mut picks = answers(&mut scripts.state, &inputs.0, &party);
+    let mut picks = answers(&mut scripts.state, &inputs.0, &party, party_view.as_deref());
     // The companion leading answers for its player where it stands: a
     // conversation a script started with the party leader (Trask's Security
     // tutorial), or one its use started.
@@ -1298,7 +1313,6 @@ pub(super) fn scripts(
         seats: &seat_bodies,
         module,
         instances: &area.instances,
-        next_id: next_id.0,
         now_ms: now,
         intents: &intents,
         picks: &picks,
@@ -1331,7 +1345,10 @@ pub(super) fn scripts(
     }
     // What players did with items: taken from containers (before the
     // containers' scripts hear of it), traded, worn.
-    let mut out = Out::default();
+    let mut out = Out {
+        ids: *next_id,
+        ..Out::default()
+    };
     // Components and chemicals taken are the party's counts, told to all.
     let mut acquired = Vec::new();
     // How each container's inventory was disturbed, for its disturbed
@@ -1654,7 +1671,7 @@ pub(super) fn scripts(
         if let Some(script) = view.hook(ObjectId(thing.0), Hook::UserDefined) {
             let mut pending = Pending::new(&script, ObjectId(thing.0));
             pending.number = damage;
-            state.pending.push(pending);
+            state.pending.push_back(pending);
         }
     }
     for &(door, by, opening) in &opened.0 {
@@ -2051,18 +2068,6 @@ pub(super) fn scripts(
             for intent in out.campaign_intents.drain(..) {
                 overlay.push(intent);
             }
-            // L6 (Opus review): only emit `RequestStartNewModule` onto the multi-cell
-            // overlay when actually running inside a multi-cell Universe so single-cell
-            // play never accumulates stale transition intents.
-            let in_multi_cell = party_view
-                .as_deref()
-                .is_some_and(|pv| pv.entities.values().any(|e| e.cell != pv.local_cell));
-            if in_multi_cell && let Some(nm) = &out.new_module {
-                overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
-                    module: nm.module.clone(),
-                    entry: Some(nm.tag.clone()),
-                });
-            }
         }
         scripts.new_module = out.new_module;
         scripts.lost |= out.lost;
@@ -2115,12 +2120,26 @@ pub(super) fn scripts(
             tag: leaving.tag,
         });
     }
+    // L6 (Opus review): a universe hears who leaves for which module. A cell
+    // alone only shows it in its snapshot, and queues nothing for a universe.
+    if let Some(new) = &scripts.new_module
+        && party_view.as_deref().is_some_and(|view| view.several_cells)
+        && let Some(overlay) = campaign_overlay.as_deref_mut()
+    {
+        overlay.push(sim_world::CampaignIntent::RequestStartNewModule {
+            module: new.module.clone(),
+            entry: Some(new.tag.clone()),
+        });
+    }
     // The ids the made objects took are taken (scripts', and mines the
     // engine laid); their spawn scripts run once they stand in the world.
-    next_id.0 += out.made.len() as u32;
+    *next_id = out.ids;
     for made in &out.made {
         if let Some(script) = Hook::Spawn.of(&made.facts) {
-            scripts.state.pending.push(Pending::new(script, made.id));
+            scripts
+                .state
+                .pending
+                .push_back(Pending::new(script, made.id));
         }
     }
     scripts.made = out.made;
@@ -2909,7 +2928,7 @@ impl SimWorld {
                 if let Some(script) = hook.in_scripts(holder, scripts) {
                     let mut pending = Pending::new(script, caller);
                     pending.entering = entering;
-                    state.pending.push(pending);
+                    state.pending.push_back(pending);
                 }
             };
             queue(Hook::ModuleLoad, MODULE, None);
@@ -2980,7 +2999,11 @@ impl SimWorld {
     /// this world loaded or entered its module (`crate::reconcile`); none
     /// when it did not run.
     pub fn reconciled(&self) -> Option<&crate::reconcile::Report> {
-        self.world.resource::<super::Module>().reconciled.as_ref()
+        self.world
+            .resource::<super::Module>()
+            .arrival
+            .reconciled
+            .as_ref()
     }
 
     /// The module's saved objects reconciled with its data (`report`): its
@@ -3014,7 +3037,10 @@ impl SimWorld {
                 }
             }
         }
-        self.world.resource_mut::<super::Module>().reconciled = Some(report);
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .reconciled = Some(report);
     }
 
     /// The facts of the objects `ids` names, with each one's number and
@@ -3037,11 +3063,14 @@ impl SimWorld {
     /// The saved continuations dropped as this world loaded or entered its
     /// module, one `save-migrate` line each (`reconcile::drop_stale_code`).
     pub fn dropped_code(&self) -> &[String] {
-        &self.world.resource::<super::Module>().dropped_code
+        &self.world.resource::<super::Module>().arrival.dropped_code
     }
 
     pub(crate) fn dropped_code_with(&mut self, lines: Vec<String>) {
-        self.world.resource_mut::<super::Module>().dropped_code = lines;
+        self.world
+            .resource_mut::<super::Module>()
+            .arrival
+            .dropped_code = lines;
     }
 
     /// Where the party stood as it entered its module, its arrival being
@@ -3050,12 +3079,13 @@ impl SimWorld {
     pub fn arrival_fallback(&self) -> Option<&str> {
         self.world
             .resource::<super::Module>()
-            .arrival_fallback
+            .arrival
+            .fallback
             .as_deref()
     }
 
     pub(crate) fn arrival_fallback_with(&mut self, line: Option<String>) {
-        self.world.resource_mut::<super::Module>().arrival_fallback = line;
+        self.world.resource_mut::<super::Module>().arrival.fallback = line;
     }
 }
 
@@ -3087,7 +3117,7 @@ fn come_alive(
     }
     for (id, facts) in placed.iter().filter(|_| spawns) {
         if let Some(script) = Hook::Spawn.of(facts) {
-            state.pending.push(Pending::new(script, ObjectId(*id)));
+            state.pending.push_back(Pending::new(script, ObjectId(*id)));
         }
     }
     let pc_level = state.pc_level();

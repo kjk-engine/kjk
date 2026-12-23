@@ -3,25 +3,42 @@
 //! through a portal, scripts that no longer reach their area, and loads that
 //! were cancelled halfway.
 
+mod anchors;
+mod bodies;
+mod broken;
 mod campaign;
 mod crossing;
+mod ids;
 mod loading;
+mod origins;
+mod places;
 mod scripts;
+mod stops;
+mod threads;
+mod trades;
+mod visitors;
 
 use std::sync::Arc;
 
-use sim::script::Library;
+use script_ncs::catalog::Catalog;
+use script_ncs::compile::compile;
+use script_ncs::vm::ObjectId;
+use sim::combat::missiles::Missile;
+use sim::combat::sheet::Weapon;
+use sim::inventory::Item;
+use sim::script::{Library, Pending};
 use sim::{
-    CellFrame, CellId, Level, Seat, SimId, Snapshot, StepReason, TickInput, Universe, UniverseStep,
-    WorldConfig,
+    CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
+    UniverseHead, UniverseLoadPolicy, UniverseStep, WorldConfig,
 };
 
 const A: CellId = CellId(0);
 const B: CellId = CellId(1);
 const C: CellId = CellId(2);
 
-/// How far each cell lies from the one before it, in sim units.
-const APART: [i32; 3] = [200, 0, 64];
+/// How far each cell lies from the one before it, in sim units. Multiples of 5
+/// are whole millimetres, so a crossing rounds nothing.
+const APART: [i32; 3] = [200, 0, 65];
 
 fn frame(id: CellId, place: usize) -> CellFrame {
     CellFrame::at_units(id, APART.map(|units| units * place as i32))
@@ -36,8 +53,9 @@ fn universe(cells: &[(CellId, Level)], seats: u8) -> Universe {
         ..WorldConfig::one_seat()
     };
     let (first, level) = cells[0].clone();
+    let most = cells.len().max(3) as u8;
     let mut universe =
-        Universe::new_multi_cell(3, first, frame(first, 0), config, level).expect("first cell");
+        Universe::new_multi_cell(most, first, frame(first, 0), config, level).expect("first cell");
     for (place, (id, level)) in cells.iter().enumerate().skip(1) {
         universe
             .activate_cell(*id, frame(*id, place), level.clone(), config)
@@ -58,13 +76,54 @@ fn snapshot(universe: &mut Universe, cell: CellId) -> Snapshot {
     universe.cell_mut(cell).expect("active cell").snapshot()
 }
 
-/// Changes the snapshot of `cell` and puts it back.
+/// Changes the snapshot of `cell` and puts it back. The scripts' state is in no
+/// snapshot, so it stays as it was, with the cell's own counters.
 fn edit(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
     let sim = universe.cell_mut(cell).expect("active cell").sim_mut();
     let mut snapshot = sim.snapshot();
     change(&mut snapshot);
-    let level = sim.level().clone();
+    let (level, scripts) = (sim.level().clone(), sim.script_state().clone());
     sim.restore_from(&snapshot, &level).expect("it restores");
+    sim.set_script_state(scripts);
+}
+
+/// Where the player with the body `id` is, in sim units.
+fn origin(snapshot: &mut Snapshot, id: SimId) -> &mut [f32; 3] {
+    let body = (snapshot.entities.iter_mut()).find(|entity| entity.id == id);
+    let player = body.and_then(|body| body.player.as_mut());
+    &mut player.expect("the player has a body").origin
+}
+
+/// Moves the player with the body `id` to another cell with the same ground,
+/// where it stands in the same place.
+fn move_over(universe: &mut Universe, id: SimId, from: CellId, to: CellId) {
+    let stood = *origin(&mut snapshot(universe, from), id);
+    assert!(universe.rehome_entity(id, from, to));
+    edit(universe, to, |cell| *origin(cell, id) = stood);
+}
+
+fn save(universe: &mut Universe) -> UniverseHead {
+    UniverseHead::decode(&universe.to_head().encode()).expect("it reads back")
+}
+
+/// The universe of a save whose cells have the levels that `level` returns.
+fn load_cells(head: &UniverseHead, level: impl Fn(CellId) -> Level) -> Universe {
+    let policy = UniverseLoadPolicy::default();
+    (Universe::from_head(head, level, policy))
+        .expect("it loads")
+        .universe
+}
+
+/// The universe of a save whose cells all have the level `level`.
+fn load(head: &UniverseHead, level: &Level) -> Universe {
+    load_cells(head, |_| level.clone())
+}
+
+/// Whether two places in metres are less than a millimetre apart on each axis.
+fn close(at: [f32; 3], expected: [f32; 3]) -> bool {
+    at.iter()
+        .zip(expected)
+        .all(|(at, to)| (at - to).abs() < 1e-3)
 }
 
 fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
@@ -75,13 +134,133 @@ fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
 }
 
 /// Puts a commoner of faction 1 into `cell`, close to its origin.
-fn commoner(universe: &mut Universe, cell: CellId, id: SimId) {
-    assert!(universe.spawn_npc_in_cell(cell, id, "COMMONER", "n_common", [8.0, 8.0, 40.0], 500, 1));
+fn commoner(universe: &mut Universe, cell: CellId) -> SimId {
+    (universe.spawn_npc_in_cell(cell, "COMMONER", "n_common", [8.0, 8.0, 40.0], 500, 1))
+        .expect("the cell has ids left")
+}
+
+/// An open doorway from A to B, half way between their origins.
+fn portal() -> PortalSpec {
+    PortalSpec {
+        id: 1,
+        cell_a: A,
+        cell_b: B,
+        a_to_b_min_units: [105.0, -120.0, -64.0],
+        a_to_b_max_units: [140.0, 120.0, 256.0],
+        b_to_a_min_units: [-140.0, -120.0, -129.0],
+        b_to_a_max_units: [-105.0, 120.0, 191.0],
+        band_half_depth_units: 160.0,
+        open: true,
+    }
+}
+
+/// A blaster shot of `owner` at `base` that flies for 5 seconds.
+fn shot(owner: SimId, base: [f32; 3], velocity: [f32; 3]) -> Missile {
+    Missile {
+        owner,
+        weapon: Weapon::plain(12, 1, 6, (20, 2), 1, [0, 0, 0]),
+        cadence_ms: 400,
+        share: 0,
+        base,
+        from_ms: 0,
+        velocity,
+        half_size: 2.0,
+        blockable: true,
+        until_ms: 5_000,
+        lob: None,
+        held: None,
+        scripted: false,
+        power: false,
+    }
 }
 
 /// A script library with nothing in it, with which a cell runs its scripts' step.
 fn library() -> Library {
-    Library::new(Default::default(), Default::default(), Default::default())
+    scripted([])
+}
+
+/// The functions that the scripts of these tests call.
+const FUNCTIONS: &str = "\
+#define ENGINE_NUM_STRUCTURES 4
+#define ENGINE_STRUCTURE_0 effect
+#define ENGINE_STRUCTURE_1 event
+#define ENGINE_STRUCTURE_2 location
+#define ENGINE_STRUCTURE_3 talent
+// 0
+object GetArea(object oTarget);
+// 1
+void SignalEvent(object oObject, event evToRun);
+// 2
+event EventUserDefined(int nUserDefinedEventNumber);
+// 3
+int GetUserDefinedEventNumber();
+// 4
+void IncrementGlobalNumber(string sIdentifier, int nAmount);
+// 5
+void StartNewModule(string sModuleName, string sWayPoint);
+// 6
+void DelayCommand(float fSeconds, action aActionToDelay);
+// 7
+void ActionDoCommand(action aActionToDo);
+// 8
+void ActionWait(float fSeconds);
+// 9
+int GetGlobalNumber(string sIdentifier);
+// 10
+void SetGlobalNumber(string sIdentifier, int nValue);
+// 11
+int GetGlobalBoolean(string sIdentifier);
+// 12
+void SetGlobalBoolean(string sIdentifier, int nValue);
+// 13
+string GetGlobalString(string sIdentifier);
+// 14
+void SetGlobalString(string sIdentifier, string sValue);
+// 15
+void SetGlobalLocation(string sIdentifier, location lValue);
+// 16
+location GetLocation(object oObject);
+// 17
+void GiveGoldToCreature(object oCreature, int nGP);
+";
+
+/// A script library with `scripts`, each by its name and with what its `main`
+/// does.
+fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
+    let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
+    let build = |(name, body): (&str, &str)| {
+        let source = format!("void main() {{ {body} }}");
+        let program = compile(name, source.as_bytes(), &|_| None, &catalog);
+        let program = program.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        (name.to_string(), program)
+    };
+    let scripts = scripts.map(build).into();
+    Library::new(catalog, scripts, Default::default())
+}
+
+/// Runs the script `name` on `caller` in the next step of `cell`.
+fn run_script(universe: &mut Universe, cell: CellId, name: &str, caller: ObjectId) {
+    let mut run = Pending::new(name, caller);
+    run.origin_cell = cell;
+    universe.with_cell_script_state_mut(cell, |state| state.pending.push_back(run));
+}
+
+/// An item with nothing special about it.
+fn item(template: &str, holder: u32, stack: u16) -> Item {
+    Item {
+        template: template.into(),
+        holder,
+        slot: None,
+        stack,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 0,
+        fitted: Vec::new(),
+    }
 }
 
 /// `level` with its module changed by `change`.
@@ -91,15 +270,50 @@ fn with_module(level: &Level, change: impl FnOnce(&mut sim::module::ModuleData))
     level.clone().with_module(data)
 }
 
-/// A mod that declares `components`, each with how long its rows last.
-struct Declares(Vec<(&'static str, sim::hooks::ComponentLifetime)>);
+/// A component of a mod: its name, how long its rows last, and where they store
+/// places.
+type Declared = (
+    &'static str,
+    sim::hooks::ComponentLifetime,
+    sim::hooks::ComponentPlaces,
+);
+
+/// A mod that declares some components.
+struct Declares(Vec<Declared>);
 
 const MOD: &str = "test.cells";
 
 impl Declares {
-    fn level(self) -> Level {
-        Level::arena().with_mods(Some(Arc::new(self)))
+    /// `level` with this mod.
+    fn in_level(self, level: Level) -> Level {
+        level.with_mods(Some(Arc::new(self)))
     }
+}
+
+/// Writes a row of a component of [`MOD`] on `entity`, as a mod in `cell` does.
+fn write_row(
+    universe: &mut Universe,
+    cell: CellId,
+    component: &str,
+    entity: SimId,
+    bytes: Option<Vec<u8>>,
+) {
+    let write = sim::CampaignIntent::GameComponentWrite {
+        mod_id: MOD.into(),
+        component_id: component.into(),
+        entity,
+        bytes,
+    };
+    assert!(universe.queue_cell_intent(cell, write));
+}
+
+/// The rows of a component of [`MOD`] in `cell`. `None` when there is no row.
+fn rows(universe: &mut Universe, cell: CellId, component: &str) -> Option<Vec<(SimId, Vec<u8>)>> {
+    let sections = snapshot(universe, cell).mod_components;
+    let section = sections.iter().find(|one| one.component_id == component);
+    section
+        .map(|section| section.rows.clone())
+        .filter(|rows| !rows.is_empty())
 }
 
 impl sim::hooks::ModHooks for Declares {
@@ -110,11 +324,12 @@ impl sim::hooks::ModHooks for Declares {
     fn hooks(&self) -> sim::hooks::Hooks {
         let mut hooks = sim::hooks::Hooks::default();
         hooks.mod_ids.insert(0, MOD.into());
-        for (index, (name, lifetime)) in (0..).zip(&self.0) {
+        for (index, (name, lifetime, places)) in (0..).zip(&self.0) {
+            (hooks.component_places).insert((0, index), places.clone());
             hooks.components.push(sim::hooks::ComponentDescriptor {
                 mod_id: MOD.into(),
                 component_id: (*name).into(),
-                size: sim::hooks::ComponentSize::Fixed(4),
+                size: sim::hooks::ComponentSize::Variable(512),
                 sync: sim::hooks::ComponentSync::AllPeers,
                 mod_index: 0,
                 local_index: index,

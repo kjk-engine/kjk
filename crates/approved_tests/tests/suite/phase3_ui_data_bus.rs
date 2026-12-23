@@ -277,6 +277,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
         pause_actions: vec![(0, 9)],
         sim_modes: Vec::new(),
         component_lifetimes: Default::default(),
+        component_places: Default::default(),
     };
 
     assert_eq!(

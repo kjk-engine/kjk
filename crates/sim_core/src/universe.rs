@@ -1,24 +1,38 @@
-//! Multi-cell universe coordinate frames, block ID leasing, portals, and per-cell RNG (`PR 4.1a`).
+//! Multi-cell universe coordinate frames, portals, and per-cell RNG (`PR 4.1a`).
 //!
 //! Placed in `sim_core` (`H12`) so `sim_world`, `combat_action`, `combat_rtwp`,
-//! `sim`, and `game` all share one canonical coordinate & lease definition with
+//! `sim`, and `game` all share one canonical coordinate definition with
 //! zero dependency cycles.
 
 use std::collections::BTreeMap;
 
-use crate::{CellId, SimId, SimRng, id_space};
+use crate::{CellId, OutOfLimits, SimId, SimRng, within};
 
-/// Hard M4 ceiling on simultaneously active simulation cells (`Potato <= 1` default
-/// or `2` explicit multi-cell test profile; `Standard`/`High <= 3`).
-pub const MAX_ACTIVE_CELLS_M4: u8 = 3;
+/// The most cells that a universe can step at once. Each universe has its own
+/// limit up to this one (`UniverseMode::MultiCell`), and saves it.
+pub const MAX_ACTIVE_CELLS: u8 = 16;
 
-/// Default deterministic block size for campaign counter leasing (`B3`).
-pub const LEASE_BLOCK_SIZE: u32 = 4_096;
+/// How many cells a new universe steps at once when nobody asks for another
+/// number. It is the same on every machine, because everybody in a session has
+/// to step the same cells.
+pub const DEFAULT_ACTIVE_CELLS: u8 = 3;
 
-/// Resolution factor for [`CellFrame::origin_units_256`]: `1/256` sim unit (JA inch).
-/// `1 unit = 0.0254 m`, so `1/256 unit ≈ 0.0992 mm`, and dividing by `256.0` is an
-/// exact power-of-2 exponent shift in IEEE-754 `f32`/`f64` (`M7`).
-pub const FRAME_UNIT_SCALE: f64 = 256.0;
+/// The step by which a frame's origin moves (`Universe::rebase_frame`). It is
+/// 1,016 m, which is exactly 40,000 sim units (inches).
+pub const FRAME_STEP_MM: i64 = 1_016_000;
+
+/// How far the origin of a cell can be from that of its parent on each axis. It
+/// is 9 billion km, 60 times the way from the Earth to the Sun. An `f64` has
+/// every millimetre up to here, and no sum of 16 frames overflows an `i64`.
+pub const MAX_ORIGIN_MM: i64 = 1 << 53;
+
+/// 127 millimetres are exactly 5 sim units, because an inch is 25.4 mm.
+const MM_PER_5_UNITS: f64 = 127.0;
+
+/// Checks the distance on each axis against `most`.
+fn check_mm(what: &'static str, axes: [i64; 3], most: i64) -> Result<(), OutOfLimits> {
+    (axes.into_iter()).try_for_each(|mm| within(what, mm, -most..=most).map(drop))
+}
 
 /// Active universe simulation mode (`UniverseMode::SingleCell` is the default
 /// for classic KOTOR/TSL campaigns and untagged third-party mods).
@@ -27,24 +41,31 @@ pub enum UniverseMode {
     /// Classic single-cell fast path: zero multi-cell overhead.
     #[default]
     SingleCell,
-    /// Opt-in multi-cell streaming universe with up to `max_active_cells` (`1..=3`)
-    /// simultaneously active cells.
+    /// Opt-in multi-cell streaming universe with up to `max_active_cells`
+    /// (`1..=MAX_ACTIVE_CELLS`) simultaneously active cells.
     MultiCell { max_active_cells: u8 },
 }
 
 impl UniverseMode {
-    /// Creates a clamped `MultiCell` mode (`1..=MAX_ACTIVE_CELLS_M4`).
-    pub const fn multi_cell(max_active_cells: u8) -> Self {
-        let clamped = if max_active_cells == 0 {
-            1
-        } else if max_active_cells > MAX_ACTIVE_CELLS_M4 {
-            MAX_ACTIVE_CELLS_M4
-        } else {
-            max_active_cells
-        };
-        Self::MultiCell {
-            max_active_cells: clamped,
-        }
+    /// A universe with up to `max_active_cells` active cells.
+    pub fn multi_cell(max_active_cells: u8) -> Result<Self, OutOfLimits> {
+        Self::MultiCell { max_active_cells }.checked()
+    }
+
+    /// The mode itself, if its number of cells is from 1 to `MAX_ACTIVE_CELLS`.
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        within(
+            "the limit of active cells",
+            self.max_active_cells(),
+            1..=MAX_ACTIVE_CELLS,
+        )?;
+        Ok(self)
+    }
+
+    /// Whether `active` cells fit into a universe with this mode.
+    pub fn check_active(self, active: usize) -> Result<(), OutOfLimits> {
+        let most = usize::from(self.max_active_cells());
+        within("the number of active cells", active, 1..=most).map(drop)
     }
 
     pub const fn is_multi_cell(self) -> bool {
@@ -59,190 +80,367 @@ impl UniverseMode {
     }
 }
 
-/// Kind of spatial cell frame (Seam 2; space/ship variants reserved for Space Phases 0-8).
+/// Whom a script's `StartNewModule` moves. The numbers are saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
-pub enum CellKind {
+pub enum TransitionRule {
+    /// Everybody in the universe, as in the KOTOR and TSL campaigns.
     #[default]
-    StaticArea = 0,
-    ShipInterior = 1,
-    OrbitSpace = 2,
-    InteriorSubcell = 3,
+    Everybody = 0,
+    /// Everybody in the cell of the script's caller. The others play on.
+    CallersCell = 1,
 }
 
-impl CellKind {
+impl TransitionRule {
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
-            0 => Some(Self::StaticArea),
-            1 => Some(Self::ShipInterior),
-            2 => Some(Self::OrbitSpace),
-            3 => Some(Self::InteriorSubcell),
+            0 => Some(Self::Everybody),
+            1 => Some(Self::CallersCell),
             _ => None,
         }
     }
 }
 
-/// Deterministic Seam 2 cell coordinate frame (`M7`).
-///
-/// Origins are stored in `1/256` sim units (JA inches) so translations round-trip
-/// bit-identically in IEEE-754 `f32` sim coordinates (`pos + dx - dx == pos`).
+/// A module that a script sent players to with `StartNewModule`. It waits until
+/// the host moves them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleTransition {
+    /// It moves everybody in this cell, or with `None` everybody in the
+    /// universe.
+    pub cell: Option<CellId>,
+    pub module: String,
+    /// The tag of the waypoint where they arrive.
+    pub waypoint: String,
+}
+
+/// What kind of place a cell is. The numbers are saved. Number 4 is reserved
+/// for the surface of a planet, which no build has yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum CellKind {
+    /// An area of a KOTOR or TSL module.
+    #[default]
+    Module = 0,
+    /// Open space, where crafts fly.
+    Space = 1,
+    /// The inside of a ship or a station.
+    Interior = 2,
+    /// The way between two places, such as hyperspace or an airlock.
+    Transit = 3,
+}
+
+impl CellKind {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Module),
+            1 => Some(Self::Space),
+            2 => Some(Self::Interior),
+            3 => Some(Self::Transit),
+            _ => None,
+        }
+    }
+
+    /// How time passes in a new cell of this kind.
+    pub const fn time_rule(self) -> TimeRule {
+        match self {
+            Self::Module | Self::Interior => TimeRule::Story,
+            Self::Space | Self::Transit => TimeRule::Shared,
+        }
+    }
+
+    /// Whether the cell has walls and floors that stay where they were built,
+    /// so that its origin cannot move.
+    pub const fn has_static_level(self) -> bool {
+        matches!(self, Self::Module | Self::Interior)
+    }
+}
+
+/// What moves a frame's origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FrameMotion {
+    /// Nothing does.
+    #[default]
+    Fixed,
+    /// The origin follows `entity`, which is in `cell`. The inside of a ship
+    /// follows the ship that flies in a space cell. `cell` is then also the
+    /// frame's parent. When the entity is gone or dead, or its cell is stored,
+    /// the frame stays where it is and becomes `Fixed`.
+    Anchored { cell: CellId, entity: SimId },
+}
+
+/// How time passes in a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum TimeRule {
+    /// The cell stops for its own conversations and cutscenes.
+    #[default]
+    Story = 0,
+    /// The cell never stops for a conversation or a cutscene.
+    Shared = 1,
+}
+
+impl TimeRule {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Story),
+            1 => Some(Self::Shared),
+            _ => None,
+        }
+    }
+}
+
+/// Where a cell's own coordinates lie, seen from its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CellFrame {
     pub id: CellId,
     pub parent: Option<CellId>,
     pub kind: CellKind,
-    /// Frame origin relative to `parent` (or universe root when `parent == None`),
-    /// in `1/256` sim units.
-    pub origin_units_256: [i64; 3],
+    /// Where the frame's origin is in the frame of `parent`, or in the
+    /// universe when it has no parent, in millimetres.
+    pub origin_mm: [i64; 3],
     /// Reserved fixed-point quaternion (`[x, y, z, w]` in Q2.30; identity = `[0, 0, 0, 1 << 30]`).
     pub rot_reserved: [i32; 4],
-    /// Reserved motion descriptor (`0 = static`).
-    pub motion_reserved: u8,
-    /// Monotonic counter incremented on every floating-origin rebase of this frame.
+    pub motion: FrameMotion,
+    pub time: TimeRule,
+    /// How often the origin was moved (`Universe::rebase_frame`).
     pub rebase_count: u32,
+    /// How far the origin was moved in all, in steps of `FRAME_STEP_MM`. A
+    /// place kept from before a move is converted with it ([`FramePos`]).
+    pub moved_steps: [i32; 3],
 }
 
 impl CellFrame {
-    /// Identity root frame for `id` at the origin.
+    /// The frame of a module's area at the universe's origin.
     pub const fn root(id: CellId) -> Self {
+        Self::at_mm(id, [0; 3])
+    }
+
+    /// The frame of a module's area with its origin at `origin_mm`.
+    pub const fn at_mm(id: CellId, origin_mm: [i64; 3]) -> Self {
         Self {
             id,
             parent: None,
-            kind: CellKind::StaticArea,
-            origin_units_256: [0, 0, 0],
+            kind: CellKind::Module,
+            origin_mm,
             rot_reserved: [0, 0, 0, 1 << 30],
-            motion_reserved: 0,
+            motion: FrameMotion::Fixed,
+            time: CellKind::Module.time_rule(),
             rebase_count: 0,
+            moved_steps: [0; 3],
         }
     }
 
-    /// Creates a static cell frame offset from universe root by integer sim units
-    /// (`units * 256`, exact in `f32`).
-    pub const fn at_units(id: CellId, origin_units: [i32; 3]) -> Self {
-        Self {
+    /// The frame of a module's area with its origin at `origin_units`, in sim
+    /// units, to the nearest millimetre. A multiple of 5 units is exact.
+    pub fn at_units(id: CellId, origin_units: [i32; 3]) -> Self {
+        Self::at_mm(
             id,
-            parent: None,
-            kind: CellKind::StaticArea,
-            origin_units_256: [
-                (origin_units[0] as i64) * 256,
-                (origin_units[1] as i64) * 256,
-                (origin_units[2] as i64) * 256,
-            ],
-            rot_reserved: [0, 0, 0, 1 << 30],
-            motion_reserved: 0,
-            rebase_count: 0,
-        }
+            origin_units.map(|units| (f64::from(units) * MM_PER_5_UNITS / 5.0).round() as i64),
+        )
     }
 
-    /// Creates a static cell frame offset from universe root by `metres` (rounded
-    /// to nearest `1/256` sim unit, where `unit_m = collision::UNIT = 0.0254`).
-    pub fn at_metres(id: CellId, origin_m: [f64; 3], unit_m: f64) -> Self {
-        let mut out = Self::root(id);
-        for (dst, &m) in out.origin_units_256.iter_mut().zip(origin_m.iter()) {
-            *dst = (m / unit_m * FRAME_UNIT_SCALE).round() as i64;
-        }
-        out
+    /// This frame as one of another kind, with the time rule of that kind.
+    #[must_use]
+    pub const fn of_kind(mut self, kind: CellKind) -> Self {
+        self.kind = kind;
+        self.time = kind.time_rule();
+        self
     }
 
-    /// Returns this frame's local origin in `f64` sim units.
-    pub fn origin_units_f64(&self) -> [f64; 3] {
-        [
-            self.origin_units_256[0] as f64 / FRAME_UNIT_SCALE,
-            self.origin_units_256[1] as f64 / FRAME_UNIT_SCALE,
-            self.origin_units_256[2] as f64 / FRAME_UNIT_SCALE,
-        ]
+    /// The frame itself, if its origin is within [`MAX_ORIGIN_MM`].
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        check_mm("the origin of a cell in mm", self.origin_mm, MAX_ORIGIN_MM)?;
+        Ok(self)
+    }
+
+    /// Moves the origin by `steps` steps of `FRAME_STEP_MM` and returns the way
+    /// from the old frame to the new one. The frame does not change when one of
+    /// its numbers would no longer be within its limits.
+    pub fn move_origin(&mut self, steps: [i32; 3]) -> Option<RigidXform> {
+        let then = self.moved_steps;
+        let mut moved = *self;
+        for (axis, step) in steps.into_iter().enumerate() {
+            let mm = i64::from(step) * FRAME_STEP_MM;
+            moved.origin_mm[axis] = moved.origin_mm[axis].checked_add(mm)?;
+            moved.moved_steps[axis] = moved.moved_steps[axis].checked_add(step)?;
+        }
+        moved.rebase_count = moved.rebase_count.wrapping_add(1);
+        *self = moved.checked().ok()?;
+        Some(self.since(then))
+    }
+
+    /// The way from this frame as it was when `moved_steps` was `then` to the
+    /// frame as it is now.
+    pub fn since(&self, then: [i32; 3]) -> RigidXform {
+        RigidXform {
+            delta_mm: std::array::from_fn(|axis| {
+                (i64::from(then[axis]) - i64::from(self.moved_steps[axis])) * FRAME_STEP_MM
+            }),
+        }
     }
 }
 
-/// Exact rigid transform converting coordinates from `src` cell frame to `dst` cell frame.
+/// The way from the frame of one cell to that of another. It is the only place
+/// where millimetres become sim units.
+///
+/// The sim keeps places as `f32`, so a place that goes to another frame and
+/// back is rounded twice. It then differs by less than 0.05 mm while it is
+/// within 1,664 m (65,536 units) of both origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RigidXform {
-    /// `world_origin(src) - world_origin(dst)` in `1/256` sim units.
-    pub delta_units_256: [i64; 3],
+    /// The origin of the source frame, seen from the target frame.
+    pub delta_mm: [i64; 3],
 }
 
 impl RigidXform {
-    pub const IDENTITY: Self = Self {
-        delta_units_256: [0, 0, 0],
-    };
+    pub const IDENTITY: Self = Self { delta_mm: [0; 3] };
 
-    /// Inverse transform (`dst -> src`).
+    /// The way of a point that was at `from` and is at `to`, in millimetres.
+    /// There is none when the points are too far apart for an `i64`.
+    pub fn between(from: [i64; 3], to: [i64; 3]) -> Option<Self> {
+        let mut delta_mm = [0; 3];
+        for (axis, delta) in delta_mm.iter_mut().enumerate() {
+            *delta = to[axis].checked_sub(from[axis])?;
+        }
+        Some(Self { delta_mm })
+    }
+
+    /// The way back.
+    #[must_use]
     pub const fn inverse(self) -> Self {
+        let [x, y, z] = self.delta_mm;
         Self {
-            delta_units_256: [
-                -self.delta_units_256[0],
-                -self.delta_units_256[1],
-                -self.delta_units_256[2],
-            ],
+            delta_mm: [-x, -y, -z],
         }
     }
 
-    /// Delta in `f64` sim units (exact power-of-2 division).
-    pub fn delta_units_f64(self) -> [f64; 3] {
-        [
-            self.delta_units_256[0] as f64 / FRAME_UNIT_SCALE,
-            self.delta_units_256[1] as f64 / FRAME_UNIT_SCALE,
-            self.delta_units_256[2] as f64 / FRAME_UNIT_SCALE,
-        ]
+    /// This way, and then the way `next`.
+    #[must_use]
+    pub fn then(self, next: Self) -> Self {
+        Self {
+            delta_mm: std::array::from_fn(|axis| self.delta_mm[axis] + next.delta_mm[axis]),
+        }
     }
 
-    /// Transforms a sim-unit `f32` point from `src` cell frame into `dst` cell frame.
-    ///
-    /// Uses `f64` intermediate addition so exact `1/256`-unit shifts round-trip
-    /// bit-identically through `inv.apply_units(xf.apply_units(p)) == p`.
-    pub fn apply_units(self, pos_units: [f32; 3]) -> [f32; 3] {
-        let d = self.delta_units_f64();
-        [
-            (f64::from(pos_units[0]) + d[0]) as f32,
-            (f64::from(pos_units[1]) + d[1]) as f32,
-            (f64::from(pos_units[2]) + d[2]) as f32,
-        ]
+    /// The step from the source frame to the target frame in sim units.
+    pub fn delta_units(self) -> [f64; 3] {
+        self.delta_mm.map(|mm| mm as f64 * 5.0 / MM_PER_5_UNITS)
     }
 
-    /// Transforms a single Z coordinate (e.g. `MotionState::takeoff_z`) in sim units.
-    pub fn apply_z_units(self, z_units: f32) -> f32 {
-        (f64::from(z_units) + self.delta_units_256[2] as f64 / FRAME_UNIT_SCALE) as f32
+    /// A point in sim units.
+    pub fn apply_units(self, at: [f32; 3]) -> [f32; 3] {
+        Self::moved(at, self.delta_units())
     }
 
-    /// Transforms a metres-space point from `src` cell frame into `dst` cell frame
-    /// (`unit_m = collision::UNIT = 0.0254`).
-    pub fn apply_metres(self, pos_m: [f32; 3], unit_m: f64) -> [f32; 3] {
-        let d = self.delta_units_f64();
-        [
-            (f64::from(pos_m[0]) + d[0] * unit_m) as f32,
-            (f64::from(pos_m[1]) + d[1] * unit_m) as f32,
-            (f64::from(pos_m[2]) + d[2] * unit_m) as f32,
-        ]
+    /// A height in sim units (`MotionState::takeoff_z`).
+    pub fn apply_z_units(self, z: f32) -> f32 {
+        self.apply_units([0.0, 0.0, z])[2]
+    }
+
+    /// A point in metres.
+    pub fn apply_metres(self, at: [f32; 3]) -> [f32; 3] {
+        Self::moved(at, self.delta_mm.map(|mm| mm as f64 / 1000.0))
+    }
+
+    /// Moves a place that is kept in sim units.
+    pub fn move_units(self, at: &mut [f32; 3]) {
+        *at = self.apply_units(*at);
+    }
+
+    /// Moves a place that is kept in metres.
+    pub fn move_metres(self, at: &mut [f32; 3]) {
+        *at = self.apply_metres(*at);
+    }
+
+    fn moved(at: [f32; 3], by: [f64; 3]) -> [f32; 3] {
+        std::array::from_fn(|axis| (f64::from(at[axis]) + by[axis]) as f32)
     }
 }
 
-/// Resolves a cell's cumulative origin relative to universe root in `1/256` sim units.
-/// Returns `None` if `cell` is unknown or its parent chain contains a cycle (`> 16` hops).
-pub fn world_origin_units_256(
+/// A value that stores places of one cell's frame.
+///
+/// Every struct of the sim with such a place either implements this or is
+/// listed in `data/rules/not-places.txt` with the reason why it does not.
+pub trait Rebase {
+    /// Moves every place in this value along `way`, which leads to the frame
+    /// that it belongs to from now on. Directions, speeds and distances stay.
+    fn rebase(&mut self, way: RigidXform);
+}
+
+impl<T: Rebase> Rebase for Option<T> {
+    fn rebase(&mut self, way: RigidXform) {
+        if let Some(value) = self {
+            value.rebase(way);
+        }
+    }
+}
+
+impl<T: Rebase> Rebase for [T] {
+    fn rebase(&mut self, way: RigidXform) {
+        for value in self {
+            value.rebase(way);
+        }
+    }
+}
+
+/// A place in a cell that is still known after the cell's origin has moved. It
+/// is for places that are kept outside of the cell, such as the picture's last
+/// ticks and packets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramePos {
+    pub cell: CellId,
+    /// `CellFrame::moved_steps` of the cell when the place was taken.
+    pub moved_steps: [i32; 3],
+    /// The place in that frame, in metres.
+    pub at: [f32; 3],
+}
+
+impl FramePos {
+    /// The place `at`, in metres, in `frame` as it is now.
+    pub fn new(frame: &CellFrame, at: [f32; 3]) -> Self {
+        Self {
+            cell: frame.id,
+            moved_steps: frame.moved_steps,
+            at,
+        }
+    }
+
+    /// The same place in the frame of `cell` as it is now, in metres.
+    pub fn seen_from(self, frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<[f32; 3]> {
+        let way = (frames.get(&self.cell)?)
+            .since(self.moved_steps)
+            .then(frame_xform(frames, self.cell, cell)?);
+        Some(way.apply_metres(self.at))
+    }
+}
+
+/// The frame of `cell`, then its parent's, and so on. It ends at the first
+/// unknown cell, and after 16 frames, because parents can go in a circle.
+pub fn frame_and_parents(
     frames: &BTreeMap<CellId, CellFrame>,
     cell: CellId,
-) -> Option<[i64; 3]> {
-    let mut acc = [0i64; 3];
-    let mut cur = Some(cell);
-    for _ in 0..16 {
-        let id = cur?;
-        let frame = frames.get(&id)?;
-        for (a, &o) in acc.iter_mut().zip(frame.origin_units_256.iter()) {
-            *a = a.checked_add(o)?;
+) -> impl Iterator<Item = &CellFrame> {
+    std::iter::successors(frames.get(&cell), |frame| frames.get(&frame.parent?)).take(16)
+}
+
+/// Where the origin of `cell` is in the universe, in millimetres. There is no
+/// answer for an unknown cell or for one with 16 parents above it or more, as
+/// in a circle.
+pub fn world_origin_mm(frames: &BTreeMap<CellId, CellFrame>, cell: CellId) -> Option<[i64; 3]> {
+    let mut origin = [0i64; 3];
+    for frame in frame_and_parents(frames, cell) {
+        for (sum, mm) in origin.iter_mut().zip(frame.origin_mm) {
+            *sum = sum.checked_add(mm)?;
         }
-        match frame.parent {
-            Some(parent) => cur = Some(parent),
-            None => return Some(acc),
+        if frame.parent.is_none() {
+            return Some(origin);
         }
     }
     None
 }
 
-/// Pure single source of truth for transforming coordinates from `src` cell frame
-/// into `dst` cell frame (`M7`).
-///
-/// Both simulation (`Universe`) and client presentation (`FrameResolver`) call
-/// this exact function so sim and render can never disagree by even 1 ULP.
+/// The way from the frame of `src` to that of `dst`. The sim and the client's
+/// picture both call it, so they cannot disagree.
 pub fn frame_xform(
     frames: &BTreeMap<CellId, CellFrame>,
     src: CellId,
@@ -251,15 +449,7 @@ pub fn frame_xform(
     if src == dst {
         return Some(RigidXform::IDENTITY);
     }
-    let src_world = world_origin_units_256(frames, src)?;
-    let dst_world = world_origin_units_256(frames, dst)?;
-    Some(RigidXform {
-        delta_units_256: [
-            src_world[0].checked_sub(dst_world[0])?,
-            src_world[1].checked_sub(dst_world[1])?,
-            src_world[2].checked_sub(dst_world[2])?,
-        ],
-    })
+    RigidXform::between(world_origin_mm(frames, dst)?, world_origin_mm(frames, src)?)
 }
 
 /// Bidirectional seam portal connecting two active cells (`PR 4.1a` + `B5`).
@@ -293,42 +483,137 @@ impl PortalSpec {
             self.cell_b
         }
     }
+}
 
-    /// Returns `Some(dst_cell)` when `pos_units` inside `src_cell` lies within this
-    /// open portal's crossing volume.
-    pub fn crossing_target(&self, src_cell: CellId, pos_units: [f32; 3]) -> Option<CellId> {
-        if !self.open {
-            return None;
+/// A portal in a universe. Its boxes stay as they were given. How far each has
+/// moved since stands beside them in whole millimetres, so a box that moves
+/// often is never rounded more than once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Portal {
+    pub spec: PortalSpec,
+    /// How far the box in `cell_a` and the one in `cell_b` have moved.
+    pub moved: [RigidXform; 2],
+}
+
+/// The box of a [`Portal`] in one of its two cells.
+struct PortalSide {
+    min: [f32; 3],
+    max: [f32; 3],
+    moved: RigidXform,
+    /// The cell on the other side.
+    other: CellId,
+}
+
+impl Portal {
+    pub const fn new(spec: PortalSpec) -> Self {
+        Self {
+            spec,
+            moved: [RigidXform::IDENTITY; 2],
         }
-        let (min, max, dst) = if src_cell == self.cell_a {
-            (self.a_to_b_min_units, self.a_to_b_max_units, self.cell_b)
-        } else if src_cell == self.cell_b {
-            (self.b_to_a_min_units, self.b_to_a_max_units, self.cell_a)
-        } else {
-            return None;
-        };
-        if (0..3).all(|i| pos_units[i] >= min[i] && pos_units[i] <= max[i]) {
-            Some(dst)
+    }
+
+    /// The portal itself, if its boxes are within [`MAX_ORIGIN_MM`] of the
+    /// origins of their cells and have not moved further than an origin can.
+    pub fn checked(self) -> Result<Self, OutOfLimits> {
+        let PortalSpec {
+            a_to_b_min_units,
+            a_to_b_max_units,
+            b_to_a_min_units,
+            b_to_a_max_units,
+            band_half_depth_units,
+            ..
+        } = self.spec;
+        let boxes = [
+            a_to_b_min_units,
+            a_to_b_max_units,
+            b_to_a_min_units,
+            b_to_a_max_units,
+            [band_half_depth_units; 3],
+        ];
+        let most = MAX_ORIGIN_MM as f64 * 5.0 / MM_PER_5_UNITS;
+        for units in boxes.into_iter().flatten().map(f64::from) {
+            within("a number of a portal in sim units", units, -most..=most)?;
+        }
+        for moved in self.moved {
+            // From one end to the other, and as far again when the origin of
+            // the cell itself was moved.
+            let most = 4 * MAX_ORIGIN_MM;
+            check_mm("the way of a portal in mm", moved.delta_mm, most)?;
+        }
+        Ok(self)
+    }
+
+    fn side(&self, cell: CellId) -> Option<PortalSide> {
+        let spec = &self.spec;
+        let [a, b] = self.moved;
+        if cell == spec.cell_a {
+            Some(PortalSide {
+                min: spec.a_to_b_min_units,
+                max: spec.a_to_b_max_units,
+                moved: a,
+                other: spec.cell_b,
+            })
+        } else if cell == spec.cell_b {
+            Some(PortalSide {
+                min: spec.b_to_a_min_units,
+                max: spec.b_to_a_max_units,
+                moved: b,
+                other: spec.cell_a,
+            })
         } else {
             None
         }
     }
 
+    /// Whether `at` in `cell` is at most `pad` units outside of the portal's
+    /// box there, and the cell on the other side.
+    fn reached(&self, cell: CellId, at: [f32; 3], pad: f32) -> Option<CellId> {
+        let side = self.side(cell).filter(|_| self.spec.open)?;
+        let at = side.moved.inverse().apply_units(at);
+        let inside =
+            |axis: usize| at[axis] >= side.min[axis] - pad && at[axis] <= side.max[axis] + pad;
+        (0..3).all(inside).then_some(side.other)
+    }
+
+    /// Whether the portal leads into and out of `cell`.
+    pub fn joins(&self, cell: CellId) -> bool {
+        [self.spec.cell_a, self.spec.cell_b].contains(&cell)
+    }
+
+    /// Moves the portal's box in `cell` along `way`. It is in the cell `to`
+    /// from now on, which is another one when the ship with this portal in its
+    /// hull has flown there.
+    pub fn move_box(&mut self, cell: CellId, to: CellId, way: RigidXform) {
+        for (side, moved) in [&mut self.spec.cell_a, &mut self.spec.cell_b]
+            .into_iter()
+            .zip(&mut self.moved)
+        {
+            if *side == cell {
+                *side = to;
+                *moved = moved.then(way);
+            }
+        }
+    }
+
+    /// The middle of the portal's box in `cell` as it is now, in sim units.
+    pub fn middle(&self, cell: CellId) -> Option<[f32; 3]> {
+        let PortalSide {
+            min, max, moved, ..
+        } = self.side(cell)?;
+        Some(moved.apply_units(std::array::from_fn(|axis| 0.5 * (min[axis] + max[axis]))))
+    }
+
+    /// Returns `Some(dst_cell)` when `pos_units` inside `src_cell` lies within this
+    /// open portal's crossing volume.
+    pub fn crossing_target(&self, src_cell: CellId, pos_units: [f32; 3]) -> Option<CellId> {
+        self.reached(src_cell, pos_units, 0.0)
+    }
+
     /// Returns `true` when `pos_units` in `cell` lies within the expanded melee seam band
     /// (`band_half_depth_units` around the crossing box).
     pub fn in_seam_band(&self, cell: CellId, pos_units: [f32; 3]) -> bool {
-        if !self.open {
-            return false;
-        }
-        let (min, max) = if cell == self.cell_a {
-            (self.a_to_b_min_units, self.a_to_b_max_units)
-        } else if cell == self.cell_b {
-            (self.b_to_a_min_units, self.b_to_a_max_units)
-        } else {
-            return false;
-        };
-        let pad = crate::math::fmax(self.band_half_depth_units, 0.0);
-        (0..3).all(|i| pos_units[i] >= min[i] - pad && pos_units[i] <= max[i] + pad)
+        let pad = crate::math::fmax(self.spec.band_half_depth_units, 0.0);
+        self.reached(cell, pos_units, pad).is_some()
     }
 }
 
@@ -342,157 +627,6 @@ pub struct CrossingEntry {
     pub source_cell: CellId,
     pub sim_id: SimId,
     pub portal_id: u32,
-}
-
-/// Which of the 4 campaign-global monotonic counters a block lease covers (`B3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum LeaseCounterKind {
-    EntityId = 0,
-    ItemId = 1,
-    EffectId = 2,
-    DeferredOrder = 3,
-}
-
-/// Deterministic contiguous ID range leased to a single [`CellId`] (`B3`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IdLeaseBlock {
-    pub cell: CellId,
-    pub kind: LeaseCounterKind,
-    pub start: u64,
-    pub end_exclusive: u64,
-}
-
-impl IdLeaseBlock {
-    pub const fn remaining(&self, cursor: u64) -> u64 {
-        self.end_exclusive.saturating_sub(cursor)
-    }
-}
-
-/// Error returned if a campaign counter exhausts its reserved namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LeaseExhausted(pub LeaseCounterKind);
-
-/// Canonical campaign block allocator for all 4 shared monotonic counters (`B3`).
-///
-/// Guarantees globally unique `SimId`s (`< ENTITY_ID_LIMIT`), item IDs, effect
-/// handles, and deferred-order tie-breakers across simultaneously active cells
-/// regardless of parallel stepping order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CampaignIdAllocator {
-    pub block_size: u32,
-    pub next_entity_id: u32,
-    pub next_item_id: u32,
-    pub next_effect_id: u32,
-    pub next_deferred_order: u64,
-    pub lease_log: Vec<IdLeaseBlock>,
-}
-
-impl Default for CampaignIdAllocator {
-    fn default() -> Self {
-        Self::new(0, 0, 0, 0)
-    }
-}
-
-impl CampaignIdAllocator {
-    pub fn new(
-        next_entity_id: u32,
-        next_item_id: u32,
-        next_effect_id: u32,
-        next_deferred_order: u64,
-    ) -> Self {
-        Self {
-            block_size: LEASE_BLOCK_SIZE,
-            next_entity_id,
-            next_item_id,
-            next_effect_id,
-            next_deferred_order,
-            lease_log: Vec::new(),
-        }
-    }
-
-    /// Leases the next deterministic block of `block_size` IDs for `cell` and `kind`.
-    pub fn lease(
-        &mut self,
-        cell: CellId,
-        kind: LeaseCounterKind,
-    ) -> Result<IdLeaseBlock, LeaseExhausted> {
-        let size = u64::from(self.block_size.max(1));
-        let (start, end_exclusive) = match kind {
-            LeaseCounterKind::EntityId => {
-                let start = u64::from(self.next_entity_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                if end > u64::from(id_space::ENTITY_ID_LIMIT) {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_entity_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::ItemId => {
-                let start = u64::from(self.next_item_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                let max_items = u64::from(id_space::ITEM_ID_MAX - id_space::FIRST_ITEM);
-                if end > max_items {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_item_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::EffectId => {
-                let start = u64::from(self.next_effect_id);
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                if end > u64::from(u32::MAX) {
-                    return Err(LeaseExhausted(kind));
-                }
-                self.next_effect_id = end as u32;
-                (start, end)
-            }
-            LeaseCounterKind::DeferredOrder => {
-                let start = self.next_deferred_order;
-                let end = start.checked_add(size).ok_or(LeaseExhausted(kind))?;
-                self.next_deferred_order = end;
-                (start, end)
-            }
-        };
-        let block = IdLeaseBlock {
-            cell,
-            kind,
-            start,
-            end_exclusive,
-        };
-        // L2 (Opus review): keep only the latest active lease block per `(cell, kind)`
-        // so `lease_log` stays O(active_cells * 4) bounded rather than growing unboundedly.
-        self.lease_log
-            .retain(|b| !(b.cell == cell && b.kind == kind));
-        self.lease_log.push(block);
-        Ok(block)
-    }
-
-    /// Returns the most recently leased block for `(cell, kind)`, if any.
-    pub fn latest_lease(&self, cell: CellId, kind: LeaseCounterKind) -> Option<IdLeaseBlock> {
-        self.lease_log
-            .iter()
-            .rev()
-            .find(|b| b.cell == cell && b.kind == kind)
-            .copied()
-    }
-
-    /// Highest entity `SimId` watermark leased so far (`id.0 < highest_leased_entity_id()`).
-    pub const fn highest_leased_entity_id(&self) -> u32 {
-        self.next_entity_id
-    }
-
-    pub const fn next_item_id(&self) -> u32 {
-        self.next_item_id
-    }
-
-    pub const fn next_effect_id(&self) -> u32 {
-        self.next_effect_id
-    }
-
-    pub const fn next_deferred_order(&self) -> u64 {
-        self.next_deferred_order
-    }
 }
 
 /// Derives deterministic independent `(shared, authority)` [`SimRng`] streams for a

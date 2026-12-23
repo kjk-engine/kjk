@@ -236,7 +236,6 @@ fn run_cast_global(
         seats: &[],
         module,
         instances: &instances,
-        next_id: 100,
         now_ms: 1000,
         intents: &intents,
         picks: &picks,

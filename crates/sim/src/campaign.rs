@@ -19,7 +19,7 @@ use sim_world::components::ComponentSection;
 use sim_world::mod_state::{DamageTaken, SeatsHeld};
 use sim_world::modes::{ActiveSimModes, PendingModeSwitch};
 use sim_world::party::PartyState;
-use sim_world::{Clock, NextId, Rules, SharedSections};
+use sim_world::{Clock, Rules, SharedSections};
 
 use crate::combat::damage::Taken;
 use crate::combat::saber::SaberRules;
@@ -39,7 +39,6 @@ use crate::world::{CheatState, Module, NextCell, Personas, Progressed, scripts::
 #[derive(Clone)]
 pub struct CampaignState {
     pub clock: Clock,
-    pub next_id: u32,
     pub next_cell: u32,
     pub seats_held: u8,
     pub personas: Arc<Vec<Persona>>,
@@ -74,7 +73,6 @@ impl CampaignState {
     /// Extracts the universe-global [`CampaignState`] from a live ECS [`World`].
     pub(crate) fn extract_from_world(world: &World) -> Self {
         let clock = *world.resource::<Clock>();
-        let next_id = world.resource::<NextId>().0;
         let next_cell = world.resource::<NextCell>().0;
         let seats_held = world.resource::<SeatsHeld>().0;
         let personas = Arc::clone(&world.resource::<Personas>().0);
@@ -110,7 +108,6 @@ impl CampaignState {
 
         Self {
             clock,
-            next_id,
             next_cell,
             seats_held,
             personas,
@@ -144,8 +141,8 @@ impl CampaignState {
     /// intact.
     pub(crate) fn apply_to_world(&self, world: &mut World) {
         *world.resource_mut::<Clock>() = self.clock;
-        // Preserve each cell's leased `NextId` block (`B3`): never overwrite it with
-        // the campaign-wide high-water mark when syncing campaign state!
+        // Each cell keeps its own counters (`NextId`, and below those of the
+        // scripts), because each numbers what it makes from its own leases.
         world.resource_mut::<NextCell>().0 = self.next_cell;
         world.resource_mut::<SeatsHeld>().0 = self.seats_held;
         world.resource_mut::<Personas>().0 = Arc::clone(&self.personas);
@@ -187,9 +184,6 @@ impl CampaignState {
             .replace_game_sections(&self.game_components_all, &self.game_components_authority);
         {
             let mut scripts = world.resource_mut::<Scripts>();
-            // B1 (Opus review): preserve each cell's leased script ID counters
-            // (`next_item`, `next_effect`, `next`) just like `NextId` so syncing
-            // campaign globals never rewinds a cell's disjoint ID lease!
             let saved_next_item = scripts.state.next_item;
             let saved_next_effect = scripts.state.next_effect;
             let saved_next = scripts.state.next;
