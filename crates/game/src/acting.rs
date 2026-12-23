@@ -1808,6 +1808,177 @@ fn throw_root(ir: &asset_odyssey::model::ModelIr) -> Option<String> {
         .map(|node| ir.nodes[node].name.clone())
 }
 
+/// A body model's scripted clips matched to node indices (`scene::Unbound`),
+/// reusable across every spawned creature that shares that model and clip set.
+pub struct UnboundActs(Vec<(u16, Arc<crate::scene::Unbound>)>);
+
+impl UnboundActs {
+    /// Binds every clip to `nodes`, sharing the single `Arc<[Entity]>` and each
+    /// `Arc<Unbound>` with zero per-clip heap allocations.
+    pub fn bind(&self, nodes: &Arc<[Entity]>) -> Bound {
+        let mut out = Vec::with_capacity(self.0.len());
+        for (animation, unbound) in &self.0 {
+            if let Some(animator) = unbound.bind_shared(nodes) {
+                out.push((*animation, animator));
+            }
+        }
+        out
+    }
+}
+
+/// Matches a body model's loaded clips to its node indices (`scene::unbound_under`).
+/// Upper-body variants restrict binding to `throw_root` without cloning the
+/// `AnimationIr` tracks.
+pub fn unbound(
+    ir: &asset_odyssey::model::ModelIr,
+    clips: &[(u16, Arc<AnimationIr>)],
+) -> UnboundActs {
+    let root = throw_root(ir);
+    let attack = ATTACK..ATTACK + 100;
+    let unarmed = UNARMED..UNARMED + UNARMED_COUNT;
+    let mut out = Vec::with_capacity(clips.len());
+    for (animation, clip) in clips {
+        let swing = (BATON..=BATON + 1).contains(animation);
+        let upper_only = matches!(*animation, THROW | LAUNCH) || swing;
+        let clip = match (swing, *animation == CROUCH) {
+            (true, _) => Arc::new(swing_tracks(clip)),
+            (false, true) => Arc::new(kneel(clip, ir, root.as_deref())),
+            (false, false) => Arc::clone(clip),
+        };
+        if clip.length <= 0.0 {
+            continue;
+        }
+        let root_override = if upper_only { root.as_deref() } else { None };
+        if let Some(bound) = crate::scene::unbound_under(ir, &clip, root_override) {
+            out.push((*animation, Arc::new(bound)));
+        }
+    }
+    if let Some(root) = root.as_deref() {
+        for (animation, clip) in clips {
+            if !(attack.contains(animation) || unarmed.contains(animation)) || clip.length <= 0.0 {
+                continue;
+            }
+            if let Some(bound) = crate::scene::unbound_under(ir, clip, Some(root)) {
+                out.push((animation + UPPER, Arc::new(bound)));
+            }
+        }
+    }
+    UnboundActs(out)
+}
+
+/// Signature of a model's node hierarchy and rest poses for [`BindCache`].
+fn ir_bind_signature(ir: &asset_odyssey::model::ModelIr) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&mut h, &ir.animation_scale.to_bits().to_le_bytes());
+    mix(&mut h, &(ir.nodes.len() as u64).to_le_bytes());
+    for node in &ir.nodes {
+        mix(&mut h, node.name.as_bytes());
+        mix(&mut h, &[0xff, u8::from(node.animated)]);
+        let parent = node.parent.map_or(u32::MAX, |p| p as u32);
+        mix(&mut h, &parent.to_le_bytes());
+        for f in node.translation {
+            mix(&mut h, &f.to_bits().to_le_bytes());
+        }
+        for f in node.rotation {
+            mix(&mut h, &f.to_bits().to_le_bytes());
+        }
+    }
+    h
+}
+
+struct BindCacheEntry {
+    source_clips: Vec<(u16, Arc<AnimationIr>)>,
+    unbound: Arc<UnboundActs>,
+}
+
+/// Per-scene cache of [`UnboundActs`] keyed by model skeleton signature and
+/// exact source clip `Arc` identity, so repeated creatures share their bound
+/// track tables instead of duplicating them.
+#[derive(Default)]
+pub struct BindCache {
+    entries: std::collections::BTreeMap<(String, u64), Vec<BindCacheEntry>>,
+}
+
+impl BindCache {
+    /// The cache key for `ir`, paired with exact clip identity matching.
+    pub fn key(ir: &asset_odyssey::model::ModelIr) -> (String, u64) {
+        (ir.name.to_ascii_lowercase(), ir_bind_signature(ir))
+    }
+
+    /// Whether `key` already has an entry matching `clips` by exact `Arc` identity.
+    pub fn contains(&self, key: &(String, u64), clips: &[(u16, Arc<AnimationIr>)]) -> bool {
+        self.lookup(key, clips).is_some()
+    }
+
+    fn lookup(
+        &self,
+        key: &(String, u64),
+        clips: &[(u16, Arc<AnimationIr>)],
+    ) -> Option<Arc<UnboundActs>> {
+        let bucket = self.entries.get(key)?;
+        bucket.iter().find_map(|entry| {
+            let same = entry.source_clips.len() == clips.len()
+                && entry
+                    .source_clips
+                    .iter()
+                    .zip(clips)
+                    .all(|((a1, c1), (a2, c2))| a1 == a2 && Arc::ptr_eq(c1, c2));
+            same.then(|| Arc::clone(&entry.unbound))
+        })
+    }
+
+    /// Inserts a pre-built [`UnboundActs`] entry (for parallel pre-warming).
+    pub fn insert(
+        &mut self,
+        key: (String, u64),
+        clips: Vec<(u16, Arc<AnimationIr>)>,
+        unbound: Arc<UnboundActs>,
+    ) {
+        if self.contains(&key, &clips) {
+            return;
+        }
+        self.entries.entry(key).or_default().push(BindCacheEntry {
+            source_clips: clips,
+            unbound,
+        });
+    }
+
+    /// Binds `clips` to `placed`'s spawned `nodes`, reusing the cached
+    /// [`UnboundActs`] for matching models.
+    pub fn bind(
+        &mut self,
+        placed: &crate::viewer::Placed,
+        clips: &[(u16, Arc<AnimationIr>)],
+        nodes: &[Entity],
+    ) -> Bound {
+        let key = Self::key(&placed.ir);
+        let acts = match self.lookup(&key, clips) {
+            Some(found) => found,
+            None => {
+                let built = Arc::new(unbound(&placed.ir, clips));
+                self.entries.entry(key).or_default().push(BindCacheEntry {
+                    source_clips: clips.to_vec(),
+                    unbound: Arc::clone(&built),
+                });
+                built
+            }
+        };
+        let shared_nodes: Arc<[Entity]> = Arc::from(nodes);
+        acts.bind(&shared_nodes)
+    }
+
+    /// Drops all cached entries (on area teardown).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// The loaded clips bound to a body's nodes (`scene::animator`); the throw
 /// and the baton's swings to its upper body only (`throw_root`). Each attack is bound twice: whole,
 /// and on the upper body at `UPPER` past its id, for a body that attacks
@@ -1817,37 +1988,8 @@ pub fn bind(
     clips: &[(u16, Arc<AnimationIr>)],
     nodes: &[Entity],
 ) -> Bound {
-    let root = throw_root(&placed.ir);
-    let upper = |clip: &Arc<AnimationIr>| {
-        root.as_ref().map(|root| {
-            Arc::new(AnimationIr {
-                root: Some(root.clone()),
-                ..(**clip).clone()
-            })
-        })
-    };
-    let attack = ATTACK..ATTACK + 100;
-    let unarmed = UNARMED..UNARMED + UNARMED_COUNT;
-    let attacks_upper = (clips.iter())
-        .filter(|(animation, _)| attack.contains(animation) || unarmed.contains(animation))
-        .filter_map(|(animation, clip)| Some((animation + UPPER, upper(clip)?)));
-    let whole = clips.iter().map(|(animation, clip)| {
-        let swing = (BATON..=BATON + 1).contains(animation);
-        let upper_only = matches!(*animation, THROW | LAUNCH) || swing;
-        let clip = match (swing, *animation == CROUCH) {
-            (true, _) => Arc::new(swing_tracks(clip)),
-            (false, true) => Arc::new(kneel(clip, &placed.ir, root.as_deref())),
-            (false, false) => clip.clone(),
-        };
-        let thrown = upper_only.then(|| upper(&clip)).flatten();
-        (*animation, thrown.unwrap_or_else(|| clip.clone()))
-    });
-    whole
-        .chain(attacks_upper)
-        .filter_map(|(animation, clip)| {
-            Some((animation, crate::scene::animator(placed, &clip, nodes)?))
-        })
-        .collect()
+    let shared_nodes: Arc<[Entity]> = Arc::from(nodes);
+    unbound(&placed.ir, clips).bind(&shared_nodes)
 }
 
 /// A character's grenade throw as its body shows it (`THROW`), from its

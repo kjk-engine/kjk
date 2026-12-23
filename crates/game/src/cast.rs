@@ -3967,6 +3967,9 @@ pub struct Cast {
     holdings: Holdings,
     /// Each body model lined up once, by model name (and grip).
     rigs: BTreeMap<String, Arc<BodyRig>>,
+    /// Each body model's scripted clips bound once to node indices, shared
+    /// across creatures with the same skeleton and clip list.
+    acted_cache: acting::BindCache,
     /// The characters posed this frame, how long placing and posing
     /// everyone took, and the part of it their weapons took.
     pub posed: usize,
@@ -4141,6 +4144,7 @@ impl Cast {
             floor_states: None,
             holdings: Holdings::default(),
             rigs: BTreeMap::new(),
+            acted_cache: acting::BindCache::default(),
             posed: 0,
             pose_ms: 0.0,
             arms_ms: 0.0,
@@ -4251,6 +4255,9 @@ impl Cast {
             }
         }
         self.members.clear();
+        if !kept {
+            self.acted_cache.clear();
+        }
         self.ragdolls = Ragdolls::default();
         self.cuts.clear();
         self.small_posed.clear();
@@ -4446,6 +4453,11 @@ impl Cast {
         if session::load_pace_opt_enabled() {
             let mut seen_keys = std::collections::BTreeSet::new();
             let mut missing = Vec::new();
+            let mut missing_acts: Vec<(
+                (String, u64),
+                &crate::viewer::Placed,
+                &[(u16, Arc<AnimationIr>)],
+            )> = Vec::new();
             for entity in snapshot.all_drawn() {
                 if entity.player.is_none() || self.members.contains_key(&entity.id) {
                     continue;
@@ -4456,15 +4468,27 @@ impl Cast {
                 let Some(view) = scene.creature_views.iter().find(|v| v.object == index) else {
                     continue;
                 };
-                if !view.humanoid {
-                    continue;
-                }
                 let Some(placed) = scene.models.get(view.body) else {
                     continue;
                 };
-                let key = placed.ir.name.to_ascii_lowercase();
-                if !self.rigs.contains_key(&key) && seen_keys.insert(key.clone()) {
-                    missing.push((key, placed, view));
+                if view.humanoid {
+                    let key = placed.ir.name.to_ascii_lowercase();
+                    if !self.rigs.contains_key(&key) && seen_keys.insert(key.clone()) {
+                        missing.push((key, placed, view));
+                    }
+                }
+                let act_key = acting::BindCache::key(&placed.ir);
+                let clips = view.clips.acted.as_slice();
+                if !self.acted_cache.contains(&act_key, clips)
+                    && !missing_acts.iter().any(|(k, _, c)| {
+                        *k == act_key
+                            && c.len() == clips.len()
+                            && c.iter()
+                                .zip(clips)
+                                .all(|((a1, c1), (a2, c2))| a1 == a2 && Arc::ptr_eq(c1, c2))
+                    })
+                {
+                    missing_acts.push((act_key, placed, clips));
                 }
             }
             if missing.len() >= 2 {
@@ -4477,6 +4501,18 @@ impl Cast {
                 });
                 for (key, rig) in built {
                     self.rigs.insert(key, rig);
+                }
+            }
+            if missing_acts.len() >= 2 {
+                let built = crate::viewer::par_map(&missing_acts, |(key, placed, clips)| {
+                    (
+                        key.clone(),
+                        clips.to_vec(),
+                        Arc::new(acting::unbound(&placed.ir, clips)),
+                    )
+                });
+                for (key, clips, acts) in built {
+                    self.acted_cache.insert(key, clips, acts);
                 }
             }
         }
@@ -4898,7 +4934,7 @@ impl Cast {
                 let look = rig.map_or(Look::Ja, |rig| {
                     let acted = match (scene.models.get(model), models.get(model)) {
                         (Some(placed), Some(Some((_, nodes)))) => {
-                            acting::bind(placed, &rig.acted, nodes)
+                            self.acted_cache.bind(placed, &rig.acted, nodes)
                         }
                         _ => Vec::new(),
                     };
@@ -4939,12 +4975,14 @@ impl Cast {
                     let rig = BodyRig::new(&placed.ir, &self.rig, hold);
                     let rig = rig.with_acted(view.clips.acted.clone());
                     Arc::new(rig.wearing(view.clips.loose.clone()))
-                });
-            Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
+                })
+                .clone();
+            Look::retargeted(rig, self.acted_cache.bind(placed, &view.clips.acted, nodes))
         } else {
+            let shared_nodes: Arc<[Entity]> = Arc::from(nodes.as_slice());
             let bind = |clip: &Option<Arc<AnimationIr>>| {
                 clip.as_ref()
-                    .and_then(|clip| crate::scene::animator(placed, clip, nodes))
+                    .and_then(|clip| crate::scene::animator_shared(placed, clip, &shared_nodes))
             };
             let CreatureClips {
                 pause,
@@ -4963,7 +5001,7 @@ impl Cast {
                 creature: *creature,
                 shown: None,
                 fading: None,
-                acted: acting::bind(placed, acted, nodes),
+                acted: self.acted_cache.bind(placed, acted, nodes),
                 shows: acting::Shows::default(),
                 flinch: acting::Flinch::default(),
                 attack: acting::Attack::default(),

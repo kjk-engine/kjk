@@ -44,6 +44,7 @@ use game_render::material::OdysseyMaterial;
 use game_render::mesh_shapes::{HeldSkin, Shapes, is_jointed, skin_for_copy};
 use game_render::motion_proxy::MotionProxy;
 use game_render::warmup::StandIn;
+use kjk_game::active_scenes::DormantCell;
 use kjk_game::lifecycle_view::{OverlayCamera, SceneCamera};
 use kjk_game::sim_host::SceneSwap;
 use kjk_game::surface::Surface;
@@ -255,7 +256,12 @@ fn fade(
     target: Res<GlowTarget>,
     mut glows: ResMut<Glows>,
     (swap, mut seen_swap): (Option<Res<SceneSwap>>, Local<Option<u32>>),
-    (children, meshes, copies): (Query<&Children>, SceneMeshes, Query<(), With<MaskCopy>>),
+    (children, meshes, copies, dormant): (
+        Query<&Children>,
+        SceneMeshes,
+        Query<(), With<MaskCopy>>,
+        Query<(), With<DormantCell>>,
+    ),
     (mesh_assets, shapes): (Res<Assets<Mesh>>, Option<Res<Shapes>>),
     (odyssey, mut materials, mut images): (
         Res<Assets<OdysseyMaterial>>,
@@ -275,7 +281,12 @@ fn fade(
             Option<&bevy::mesh::skinning::SkinnedMesh>,
             Option<&HeldSkin>,
         ),
-        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
+        (
+            Without<MaskCopy>,
+            Without<StandIn>,
+            Without<MotionProxy>,
+            Without<DormantCell>,
+        ),
     >,
 ) {
     let glows = &mut *glows;
@@ -359,6 +370,7 @@ fn fade(
                 shapes.as_deref(),
                 &odyssey,
                 &copies,
+                &dormant,
                 &mut materials,
             ),
             &mut commands,
@@ -466,14 +478,20 @@ fn occlude(
             Option<&bevy::mesh::skinning::SkinnedMesh>,
             Option<&HeldSkin>,
         ),
-        (Without<MaskCopy>, Without<StandIn>, Without<MotionProxy>),
+        (
+            Without<MaskCopy>,
+            Without<StandIn>,
+            Without<MotionProxy>,
+            Without<DormantCell>,
+        ),
     >,
-    (children, mesh_assets, shapes, odyssey, copies, materials): (
+    (children, mesh_assets, shapes, odyssey, copies, dormant, materials): (
         &Query<&Children>,
         &Assets<Mesh>,
         Option<&Shapes>,
         &Assets<OdysseyMaterial>,
         &Query<(), With<MaskCopy>>,
+        &Query<(), With<DormantCell>>,
         &mut Assets<GlowMaterial>,
     ),
     commands: &mut Commands,
@@ -485,7 +503,7 @@ fn occlude(
         .flat_map(|root| std::iter::once(root).chain(children.iter_descendants(root)))
         .collect();
     glows.occluders.retain(|mesh, copy| {
-        let kept = copies.contains(*copy) && !targets.contains(mesh);
+        let kept = copies.contains(*copy) && !targets.contains(mesh) && !dormant.contains(*mesh);
         if !kept {
             commands.entity(*copy).try_despawn();
         }
@@ -584,26 +602,134 @@ fn cover(
     }
 }
 
+type ParentComponents<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static Mesh3d>,
+        Option<&'static MeshMaterial3d<OdysseyMaterial>>,
+        Option<&'static bevy::mesh::skinning::SkinnedMesh>,
+        Option<&'static HeldSkin>,
+    ),
+    Without<MaskCopy>,
+>;
+
+#[allow(clippy::too_many_arguments)]
+fn sync_one_copy(
+    commands: &mut Commands,
+    mesh_assets: &Assets<Mesh>,
+    shapes: Option<&Shapes>,
+    odyssey: &Assets<OdysseyMaterial>,
+    parents: &ParentComponents<'_, '_>,
+    (copy_entity, copy_kind, parent, mut copy_mesh, copy_skin): (
+        Entity,
+        &MaskCopy,
+        Option<&ChildOf>,
+        Mut<'_, Mesh3d>,
+        Option<Mut<'_, bevy::mesh::skinning::SkinnedMesh>>,
+    ),
+) {
+    let Some(parent) = parent else {
+        commands.entity(copy_entity).try_despawn();
+        return;
+    };
+    let Ok((parent_mesh, parent_mat, parent_skin, parent_held)) = parents.get(parent.parent())
+    else {
+        commands.entity(copy_entity).try_despawn();
+        return;
+    };
+    let Some(parent_mesh) = parent_mesh else {
+        commands.entity(copy_entity).try_despawn();
+        return;
+    };
+    if let Some(parent_mat) = parent_mat {
+        let eligible = odyssey.get(&parent_mat.0).is_some_and(|made| {
+            made.surface.is_opaque() || (!copy_kind.solid_only && made.surface == Surface::Blend)
+        });
+        if !eligible {
+            commands.entity(copy_entity).try_despawn();
+            return;
+        }
+    }
+    let wanted_skin = skin_for_copy(
+        mesh_assets,
+        shapes,
+        &parent_mesh.0,
+        parent_skin,
+        parent_held,
+    );
+    if wanted_skin.is_none() && is_jointed(mesh_assets, shapes, &parent_mesh.0) == Some(true) {
+        commands.entity(copy_entity).try_despawn();
+        return;
+    }
+    if copy_mesh.0 != parent_mesh.0 {
+        copy_mesh.0 = parent_mesh.0.clone();
+    }
+    match (wanted_skin, copy_skin) {
+        (Some(wanted), Some(mut current)) => {
+            if current.inverse_bindposes != wanted.inverse_bindposes
+                || current.joints != wanted.joints
+            {
+                *current = wanted.clone();
+            }
+        }
+        (Some(wanted), None) => {
+            commands
+                .entity(copy_entity)
+                .try_insert((wanted.clone(), NoFrustumCulling));
+        }
+        (None, Some(_)) => {
+            commands
+                .entity(copy_entity)
+                .try_remove::<bevy::mesh::skinning::SkinnedMesh>();
+        }
+        (None, None) => {}
+    }
+}
+
 /// Keeps existing `MaskCopy` children in sync with their parent's `Mesh3d`,
 /// material eligibility, and effective `SkinnedMesh` when the parent swaps
 /// meshes, materials, or skins (e.g. during dismemberment, uncutting, or
 /// `HeldSkin` transitions), and despawns any orphaned copy whose `ChildOf`
 /// was dropped when its parent despawned in the same command flush.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_copies(
     mut commands: Commands,
-    mesh_assets: Res<Assets<Mesh>>,
-    shapes: Option<Res<Shapes>>,
-    odyssey: Res<Assets<OdysseyMaterial>>,
-    parents: Query<
-        (
-            Option<&Mesh3d>,
-            Option<&MeshMaterial3d<OdysseyMaterial>>,
-            Option<&bevy::mesh::skinning::SkinnedMesh>,
-            Option<&HeldSkin>,
-        ),
-        Without<MaskCopy>,
-    >,
+    (mesh_assets, shapes, odyssey): (
+        Res<Assets<Mesh>>,
+        Option<Res<Shapes>>,
+        Res<Assets<OdysseyMaterial>>,
+    ),
+    (mut mat_events, mut mesh_events): (
+        MessageReader<AssetEvent<OdysseyMaterial>>,
+        MessageReader<AssetEvent<Mesh>>,
+    ),
+    (parents, parent_children, changed_parents): (
+        ParentComponents<'_, '_>,
+        Query<&Children, Without<MaskCopy>>,
+        Query<
+            &Children,
+            (
+                Without<MaskCopy>,
+                Or<(
+                    Changed<Mesh3d>,
+                    Changed<MeshMaterial3d<OdysseyMaterial>>,
+                    Changed<bevy::mesh::skinning::SkinnedMesh>,
+                    Changed<HeldSkin>,
+                )>,
+            ),
+        >,
+    ),
+    (mut removed_mesh, mut removed_mat, mut removed_skin, mut removed_held): (
+        RemovedComponents<Mesh3d>,
+        RemovedComponents<MeshMaterial3d<OdysseyMaterial>>,
+        RemovedComponents<bevy::mesh::skinning::SkinnedMesh>,
+        RemovedComponents<HeldSkin>,
+    ),
+    (orphans, changed_copies): (
+        Query<Entity, (With<MaskCopy>, Without<ChildOf>)>,
+        Query<Entity, (With<MaskCopy>, Or<(Added<MaskCopy>, Changed<ChildOf>)>)>,
+    ),
     mut copies: Query<
         (
             Entity,
@@ -614,66 +740,88 @@ fn sync_copies(
         ),
         With<MaskCopy>,
     >,
+    mut dirty: Local<Vec<Entity>>,
 ) {
-    for (copy_entity, copy_kind, parent, mut copy_mesh, copy_skin) in &mut copies {
-        let Some(parent) = parent else {
-            commands.entity(copy_entity).try_despawn();
-            continue;
-        };
-        let Ok((parent_mesh, parent_mat, parent_skin, parent_held)) = parents.get(parent.parent())
-        else {
-            commands.entity(copy_entity).try_despawn();
-            continue;
-        };
-        let Some(parent_mesh) = parent_mesh else {
-            commands.entity(copy_entity).try_despawn();
-            continue;
-        };
-        if let Some(parent_mat) = parent_mat {
-            let eligible = odyssey.get(&parent_mat.0).is_some_and(|made| {
-                made.surface.is_opaque()
-                    || (!copy_kind.solid_only && made.surface == Surface::Blend)
-            });
-            if !eligible {
-                commands.entity(copy_entity).try_despawn();
-                continue;
-            }
-        }
-        let wanted_skin = skin_for_copy(
-            &mesh_assets,
-            shapes.as_deref(),
-            &parent_mesh.0,
-            parent_skin,
-            parent_held,
-        );
-        if wanted_skin.is_none()
-            && is_jointed(&mesh_assets, shapes.as_deref(), &parent_mesh.0) == Some(true)
-        {
-            commands.entity(copy_entity).try_despawn();
-            continue;
-        }
-        if copy_mesh.0 != parent_mesh.0 {
-            copy_mesh.0 = parent_mesh.0.clone();
-        }
-        match (wanted_skin, copy_skin) {
-            (Some(wanted), Some(mut current)) => {
-                if current.inverse_bindposes != wanted.inverse_bindposes
-                    || current.joints != wanted.joints
-                {
-                    *current = wanted.clone();
+    let mut full_scan = false;
+    for event in mat_events.read() {
+        match *event {
+            AssetEvent::Removed { .. } => full_scan = true,
+            AssetEvent::Modified { id } => {
+                if !odyssey.get(id).is_some_and(|m| m.surface.is_opaque()) {
+                    full_scan = true;
                 }
             }
-            (Some(wanted), None) => {
-                commands
-                    .entity(copy_entity)
-                    .try_insert((wanted.clone(), NoFrustumCulling));
+            _ => {}
+        }
+    }
+    for event in mesh_events.read() {
+        if matches!(*event, AssetEvent::Removed { .. }) {
+            full_scan = true;
+        }
+    }
+    if full_scan {
+        // Drain removal cursors so they do not replay on the next frame.
+        removed_mesh.read().for_each(drop);
+        removed_mat.read().for_each(drop);
+        removed_skin.read().for_each(drop);
+        removed_held.read().for_each(drop);
+        for item in &mut copies {
+            sync_one_copy(
+                &mut commands,
+                &mesh_assets,
+                shapes.as_deref(),
+                &odyssey,
+                &parents,
+                item,
+            );
+        }
+        return;
+    }
+
+    for orphan in &orphans {
+        commands.entity(orphan).try_despawn();
+    }
+
+    dirty.clear();
+    dirty.extend(&changed_copies);
+    for children in &changed_parents {
+        for child in children.iter() {
+            if copies.contains(child) {
+                dirty.push(child);
             }
-            (None, Some(_)) => {
-                commands
-                    .entity(copy_entity)
-                    .try_remove::<bevy::mesh::skinning::SkinnedMesh>();
+        }
+    }
+    for parent in removed_mesh
+        .read()
+        .chain(removed_mat.read())
+        .chain(removed_skin.read())
+        .chain(removed_held.read())
+    {
+        if let Ok(children) = parent_children.get(parent) {
+            for child in children.iter() {
+                if copies.contains(child) {
+                    dirty.push(child);
+                }
             }
-            (None, None) => {}
+        }
+    }
+    if dirty.is_empty() {
+        return;
+    }
+    if dirty.len() > 1 {
+        dirty.sort_unstable();
+        dirty.dedup();
+    }
+    for copy_entity in dirty.drain(..) {
+        if let Ok(item) = copies.get_mut(copy_entity) {
+            sync_one_copy(
+                &mut commands,
+                &mesh_assets,
+                shapes.as_deref(),
+                &odyssey,
+                &parents,
+                item,
+            );
         }
     }
 }
