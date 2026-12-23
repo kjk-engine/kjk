@@ -144,11 +144,11 @@ fn stamp_hash(cell: vec2<i32>, seed: u32, draw: u32) -> vec4<f32> {
 // The stamps at `game` (game X and Y), with the pixel's footprint `across`
 // by `along`. With `colour` false only the heights are read, as the canvas's
 // pass needs.
-fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, debris: f32) -> StampsAt {
-    return stamps_at_time(game, across, along, colour, 0.0, debris);
+fn stamps_at(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, debris: f32, sandy: f32) -> StampsAt {
+    return stamps_at_time(game, across, along, colour, 0.0, debris, sandy);
 }
 
-fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32) -> StampsAt {
+fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: bool, now: f32, debris: f32, sandy: f32) -> StampsAt {
     var water = -1.0;
     var animal_age = 0.0;
     var animal_dz = 0.0;
@@ -242,9 +242,11 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 let edge = textureSampleLevel(stamp_pictures, ground_surface_sampler, uv, slice, lk1.y).a;
                 lip = smoothstep(0.018, 0.32, wider) * (1.0 - smoothstep(0.08, 0.72, edge));
                 lip *= margin * clamp(0.06 + 1.36 * clod * lk1.z + 0.52 * crumbs * lk1.z, 0.0, 1.0) * lk0.w;
-                if dot(ground.hex_look.zw, ground.hex_look.zw) > 0.0001 {
-                    lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
+                // Loose sand (`sandy`, its share here) rises in a softer bank.
+                if sandy > 0.0 {
+                    let soft_lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
                         * (1.0 - smoothstep(0.15, 0.67, edge)) * (0.72 + 0.38 * clod);
+                    lip = mix(lip, soft_lip, sandy);
                 }
                 // The two slopes of the ridge face opposite ways. Read the
                 // direction across the sole in ground coordinates. Only

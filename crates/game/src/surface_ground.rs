@@ -26,6 +26,10 @@
 //! height_m = 0.02
 //! # How deep a boot presses into it, from 0 (not at all) to 1.
 //! soft = 0.9
+//! # Whether it is loose sand (false). A print in loose sand has a soft bank
+//! # around it and stays dry and warm. In a ground file with a `sand_wind`
+//! # where no layer is loose, every print is one in loose sand.
+//! loose = true
 //! # The particles a landing throws and the sound of a step on it, from Jedi
 //! # Academy's kinds: dirt, sand, snow, mud, gravel, grass, stone, metal,
 //! # wood, rug or water.
@@ -85,7 +89,7 @@
 //! mirror = 1.0
 //! # How much paler than the ground a print is, as a share of the ground's
 //! # mean colour (0.2 is 20% brighter). At 0, the default, a print darkens
-//! # the ground. Loose sand (`sand_wind`) does not read it.
+//! # the ground. Loose sand does not read it.
 //! pale = 0.0
 //! ```
 //!
@@ -276,6 +280,7 @@ struct EntryToml {
     hex_turn: Option<f32>,
     height_m: Option<f32>,
     soft: Option<f32>,
+    loose: Option<bool>,
     dust: Option<String>,
     sound: Option<String>,
     print: Option<String>,
@@ -299,6 +304,8 @@ pub struct GroundMaterial {
     pub height_m: Option<f32>,
     /// How deep a boot presses into it, from 0 to 1.
     pub soft: Option<f32>,
+    /// Whether it is loose sand (`ground::Layer::loose`).
+    pub loose: Option<bool>,
     /// The particles a landing on it throws.
     pub dust: Option<collision::Ground>,
     /// The sound of a step on it.
@@ -410,6 +417,7 @@ impl GroundMaterials {
                 hex_turn: e.hex_turn,
                 height_m: e.height_m,
                 soft: e.soft,
+                loose: e.loose,
                 dust: kind(e.dust)?,
                 sound: kind(e.sound)?,
                 print: e.print,

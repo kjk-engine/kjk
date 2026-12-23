@@ -104,7 +104,7 @@
 //! ```
 //!
 //! Any key of the material may be repeated in the layer, and the layer's
-//! value wins. A layer also takes the material's `soft`, `dust`, `sound`
+//! value wins. A layer also takes the material's `soft`, `loose`, `dust`, `sound`
 //! and `print` (the look of a boot's print in it, `mud` by default), or
 //! gives its own.
 //!
@@ -383,6 +383,7 @@ struct LayerToml {
     hex_turn: Option<f32>,
     material: Option<String>,
     soft: Option<f32>,
+    loose: Option<bool>,
     dust: Option<String>,
     sound: Option<String>,
     print: Option<String>,
@@ -442,6 +443,8 @@ pub struct Layer {
     /// How deep a boot presses into it, from 0 to 1, when it or its
     /// material says. The stamps file's `[footprints]` softness wins.
     pub soft: Option<f32>,
+    /// Whether prints in it are prints in loose sand (`Ground::loose_layers`).
+    pub loose: bool,
     /// The particles a landing on it throws and the sound of a step on it,
     /// when it or its material names them.
     pub dust: Option<collision::Ground>,
@@ -713,6 +716,10 @@ impl Ground {
                 if soft.is_some_and(|s| !(0.0..=1.0).contains(&s)) {
                     return Err(format!("layer `{}`: `soft` is from 0 to 1", l.name));
                 }
+                let loose = l.loose.or(material.and_then(|m| m.loose)).unwrap_or(false);
+                if loose && l.kind != Kind::Surface {
+                    return Err(format!("layer `{}`: only a surface is `loose`", l.name));
+                }
                 let print = match l.print.as_ref().or(material.and_then(|m| m.print.as_ref())) {
                     None => 0,
                     Some(name) => match prints.iter().position(|(n, _)| n == name) {
@@ -758,6 +765,7 @@ impl Ground {
                         .unwrap_or(parsed.hex_turn)
                         .clamp(0.0, 1.0),
                     soft,
+                    loose,
                     dust: kind(&l.dust, material.and_then(|m| m.dust))?,
                     sound: kind(&l.sound, material.and_then(|m| m.sound))?,
                     print,
@@ -990,6 +998,17 @@ impl Ground {
                 _ => Ok(None),
             })
             .collect()
+    }
+
+    /// 1 for each layer where a print is one in loose sand. A file with a
+    /// `sand_wind` that marks no layer `loose` is loose sand everywhere, as
+    /// it was before the key.
+    pub fn loose_layers(&self) -> [f32; MAX_LAYERS] {
+        let marked = self.layers.iter().any(|l| l.loose);
+        if !marked && self.sand_wind != [0.0; 2] {
+            return [1.0; MAX_LAYERS];
+        }
+        std::array::from_fn(|i| f32::from(self.layers.get(i).is_some_and(|l| l.loose)))
     }
 
     /// Each layer's weight at `at` (game space) from its measures, in the
@@ -1730,6 +1749,7 @@ impl AreaGround {
                 }
             }
         }
+        params.loose = Vec4::from_array(self.ground.loose_layers());
         params.hex_look = Vec4::new(
             self.ground.hex_turn,
             self.ground.hex_contrast,
@@ -1912,6 +1932,8 @@ pub struct GroundParams {
     /// The map of the distances to lines (`line_map::LineMap::rows`). All 0
     /// without a `[line_map]` table.
     pub lines: [Vec4; 6],
+    /// `Ground::loose_layers`.
+    pub loose: Vec4,
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

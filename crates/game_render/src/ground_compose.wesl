@@ -139,6 +139,23 @@ struct GroundParams {
     // the relief's differences grow in the band, y one more than the layer that
     // fills the cracks with dust, 0 for none.
     lines: array<vec4<f32>, 6>,
+    // 1 for each layer where a print is one in loose sand.
+    loose: vec4<f32>,
+}
+// How much of the ground at the layers' weights `w` is loose sand, from 0 to
+// 1. A cover lies on the ground and does not count.
+fn ground_loose(w: vec4<f32>) -> f32 {
+    if all(ground.loose > vec4<f32>(0.5)) {
+        return 1.0;
+    }
+    if all(ground.loose < vec4<f32>(0.5)) {
+        return 0.0;
+    }
+    var all_layers = dot(w, vec4<f32>(1.0));
+    if ground.cover.x >= 0.0 {
+        all_layers -= w[u32(ground.cover.x)];
+    }
+    return clamp(dot(w, ground.loose) / max(all_layers, 1.0e-4), 0.0, 1.0);
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {

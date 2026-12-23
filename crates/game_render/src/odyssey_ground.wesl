@@ -10,7 +10,7 @@ import kjk::odyssey_helpers::{safe_normalize};
 @if(GROUND_LAYERS) import kjk::ground_compose::{
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
-    ground_surfaces_pbr, ground_value_noise, ground_weights, ground_layer_share, print_look,
+    ground_surfaces_pbr, ground_value_noise, ground_loose, ground_weights, ground_layer_share, print_look,
     ground_crumbs, ground_dusty, ground_line, ground_line_band, ground_lines_on, ground_split
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_drift, sand_facet};
@@ -286,8 +286,10 @@ fn ground_surface_at(
         let relief = ground.blend.w;
         let mud = -(1.0 - mud_height) * relief;
         let rest = -0.5 * relief;
-        var st = stamps_at_time(game, across, along, true, globals.time, debris);
-        let flatten = select(0.85, print_look(st.press_look, 2u).z, sand);
+        // How much of the print here is one in loose sand.
+        let sandy = ground_loose(w);
+        var st = stamps_at_time(game, across, along, true, globals.time, debris, sandy);
+        let flatten = mix(0.85, print_look(st.press_look, 2u).z, sandy);
         let pressed = mud + (rest - mud) * flatten * st.press + st.dz;
         let drawn = ground_hit.w;
         // The boot pressed the mud's grain smooth: inside a print the mud's
@@ -301,31 +303,42 @@ fn ground_surface_at(
         let smooth_mud = st.press - 0.38 * loose - st.boot * (0.32 + 0.14 * grit);
         out.normal = out.normal * (1.0 - 0.85 * smooth_mud) + st.tilt * (1.0 - 0.22 * loose);
         out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
-        // A print in dry dust is paler than the ground, not darker.
-        let pale = select(print_look(st.press_look, 4u).x, 0.0, sand);
-        let dusty = pale > 0.0;
-        if dusty {
-            out.colour *= 1.0 + pale * st.press * smoothstep(0.15, 0.65, grit);
-        } else {
-            out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
-        }
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
-        if sand {
+        var in_sand = out;
+        if sandy > 0.0 {
             // Light scattered from the opposite wall keeps dry impressions
             // warm. Let the raised lip catch direct light on the windward side.
-            let wall_light = dot(st.tilt, -normalize(ground.hex_look.zw));
-            out.normal = mix(out.normal, st.tilt * 0.67, st.boot);
-            out.colour = mix(out.colour, ground_bed, 0.99 * st.boot);
-            out.colour *= 1.0 - 0.32 * hollow + 0.29 * st.rim + 0.34 * wall_light;
-            out.occlusion *= 1.0 - 0.19 * hollow;
-            out.roughness = mix(out.roughness, 0.84, st.boot);
-        } else if !dusty {
-            out.occlusion *= 1.0 - 0.72 * hollow;
-            out.colour *= 1.0 - 0.37 * hollow;
-            out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);
-            out.roughness = mix(out.roughness, 0.59 - 0.24 * grit, st.rim);
-            out.occlusion *= 1.0 - 0.6 * st.around;
-            out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
+            var wall_light = 0.0;
+            if sand {
+                wall_light = dot(st.tilt, -normalize(ground.hex_look.zw));
+            }
+            in_sand.colour = mix(in_sand.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+            in_sand.normal = mix(in_sand.normal, st.tilt * 0.67, st.boot);
+            in_sand.colour = mix(in_sand.colour, ground_bed, 0.99 * st.boot);
+            in_sand.colour *= 1.0 - 0.32 * hollow + 0.29 * st.rim + 0.34 * wall_light;
+            in_sand.occlusion *= 1.0 - 0.19 * hollow;
+            in_sand.roughness = mix(in_sand.roughness, 0.84, st.boot);
+        }
+        if sandy < 1.0 {
+            // A print in dry dust is paler than the ground, not darker.
+            let pale = print_look(st.press_look, 4u).x;
+            if pale > 0.0 {
+                out.colour *= 1.0 + pale * st.press * smoothstep(0.15, 0.65, grit);
+            } else {
+                out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+                out.occlusion *= 1.0 - 0.72 * hollow;
+                out.colour *= 1.0 - 0.37 * hollow;
+                out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);
+                out.roughness = mix(out.roughness, 0.59 - 0.24 * grit, st.rim);
+                out.occlusion *= 1.0 - 0.6 * st.around;
+                out.occlusion *= 1.0 - 0.4 * smoothstep(0.1, 0.45, length(st.tilt)) * st.press;
+            }
+        }
+        if sandy > 0.0 {
+            out.colour = mix(out.colour, in_sand.colour, sandy);
+            out.normal = mix(out.normal, in_sand.normal, sandy);
+            out.occlusion = mix(out.occlusion, in_sand.occlusion, sandy);
+            out.roughness = mix(out.roughness, in_sand.roughness, sandy);
         }
         // The bottom of a deep print holds water, an old one more. Its
         // steep walls do not: there the water would mirror the sky in a

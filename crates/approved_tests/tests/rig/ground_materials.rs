@@ -211,3 +211,31 @@ fn a_surface_s_picture_uses_the_whole_relief_range_unless_it_says() {
     let g = Ground::parse_with(&own, Path::new("x.toml"), Some(&part)).unwrap();
     assert_eq!(g.layers[0].height_m, 0.05);
 }
+
+#[test]
+fn a_layer_is_loose_sand_when_its_material_says_so() {
+    let table = "[[ground]]\nname = \"drift\"\nloose = true\n\n[[ground]]\nname = \"clay\"\n";
+    let table = GroundMaterials::parse(table, Path::new("x.toml")).unwrap();
+    let layer = |material: &str, more: &str| {
+        format!(
+            "[[layers]]\nname = \"{material}\"\nkind = \"surface\"\nmaterial = \"{material}\"\nmap = [0, 0, 0]\nwhen = \"1\"\n{more}"
+        )
+    };
+    let loose = |head: &str, layers: &str| {
+        let text = format!("textures = [\"a\"]\n{head}\n{layers}");
+        Ground::parse_with(&text, Path::new("x.toml"), Some(&table)).map(|g| g.loose_layers())
+    };
+    let wind = "sand_wind = [-3.76, 1.37]";
+    let both = layer("clay", "") + &layer("drift", "");
+    // Only the marked layer is loose sand, with a wind or without one.
+    assert_eq!(loose("", &both).unwrap(), [0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(loose(wind, &both).unwrap(), [0.0, 1.0, 0.0, 0.0]);
+    // The layer's own key wins over its material's.
+    let own = layer("clay", "loose = true\n") + &layer("drift", "loose = false\n");
+    assert_eq!(loose("", &own).unwrap(), [1.0, 0.0, 0.0, 0.0]);
+    // No layer is marked: a wind makes all of it loose sand, as before.
+    assert_eq!(loose(wind, &layer("clay", "")).unwrap(), [1.0; 4]);
+    assert_eq!(loose("", &layer("clay", "")).unwrap(), [0.0; 4]);
+    let cover = layer("clay", "") + "[[layers]]\nname = \"leaves\"\nkind = \"cover\"\nloose = true\nmap = [0, 0, 0]\nwhen = \"1\"\n";
+    assert!(loose("", &cover).unwrap_err().contains("only a surface is `loose`"));
+}
