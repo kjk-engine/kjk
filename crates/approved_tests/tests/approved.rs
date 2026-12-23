@@ -10789,7 +10789,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 28] = [
+const PREPASS_READERS: [(&str, &str); 29] = [
     (
         "hiz.rs",
         "The depth pyramid that the reflections march through reads the depth, only on views with `SsrEnabled`. `ssr::mark` declares `ssr` (`PrepassNeeds`) with full depth for those views.",
@@ -10857,6 +10857,10 @@ const PREPASS_READERS: [(&str, &str); 28] = [
     (
         "gpu_particles.wesl",
         "Soft GPU particles read the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass particles draw without soft depth fade.",
+    ),
+    (
+        "blown_sand.wesl",
+        "The dust of the sand blown off high edges reads the depth to fade near solid surfaces, only when the view has a non-multisampled depth prepass (`DEPTH_PREPASS`, `!MULTISAMPLED`). It declares nothing, and without that prepass the dust draws without the soft fade.",
     ),
     (
         "motion_debug.wesl",
