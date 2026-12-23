@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use vfs::Game;
 
-use crate::{Error, ErrorCode, Paths, Result, fsio};
+use crate::{Error, ErrorCode, Paths, Result, Words, fsio, own};
 
 /// The size limits for unpacking an archive.
 #[derive(Clone, Copy, Debug)]
@@ -156,7 +156,7 @@ pub fn inspect(
     let meta = fs::symlink_metadata(source).map_err(|error| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     })?;
     // The service resolves every link before it checks a path, so a link
@@ -164,7 +164,7 @@ pub fn inspect(
     if meta.file_type().is_symlink() {
         return Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!(
+            own!(
                 "{} turned into a link after kjk checked it, so kjk does not read it.",
                 source.display()
             ),
@@ -199,7 +199,7 @@ pub fn inspect(
             _ => {
                 return Err(Error::new(
                     ErrorCode::ArchiveInvalid,
-                    format!(
+                    own!(
                         "{} is not a .zip, .7z or .kjkmod file or a folder",
                         source.display()
                     ),
@@ -229,7 +229,7 @@ pub fn inspect(
     let manifest = root.join("mod.toml");
     if manifest.is_file() {
         let manifest = record::ModManifest::from_file(&manifest)
-            .map_err(|error| Error::new(ErrorCode::ArchiveInvalid, format!("mod.toml: {error}")))?;
+            .map_err(|error| Error::new(ErrorCode::ArchiveInvalid, own!("mod.toml: {error}")))?;
         found.kind = ModKind::KjkMod;
         found.id = folder_id(&manifest.id)?;
         found.name = manifest.name.clone();
@@ -280,7 +280,7 @@ fn folder_id(id: &str) -> Result<String> {
     if !crate::slug::is_slug(id) || FOUNDATION_NAMES.contains(&id) {
         return Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!(
+            own!(
                 "the mod's ID {id:?} cannot name a folder on every system, or it is the name of a part of the game"
             ),
         ));
@@ -292,7 +292,7 @@ fn inspect_packed(source: &Path) -> Result<Inspection> {
     let invalid = |error: String| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     };
     let opened = record::ModSource::open(source).map_err(|error| invalid(error.to_string()))?;
@@ -336,10 +336,10 @@ pub(crate) struct Budget {
     seen: BTreeMap<String, bool>,
 }
 
-fn denied(name: &str, why: &str) -> Error {
+fn denied(name: &str, why: &'static str) -> Error {
     Error::new(
         ErrorCode::PathDenied,
-        format!("the entry {} {why}", crate::text::quote(name)),
+        own!("the entry {} {why}", crate::text::quote(name); why),
     )
 }
 
@@ -399,7 +399,7 @@ impl Budget {
         }
         self.entries += 1;
         if self.entries > self.limits.files {
-            return Err(too_big(format!(
+            return Err(too_big(own!(
                 "more than {} files and folders",
                 self.limits.files
             )));
@@ -417,9 +417,10 @@ impl Budget {
     }
 
     fn past_bytes(&self) -> Error {
-        too_big(format!(
+        too_big(own!(
             "more than {} bytes in one file or {} bytes in all",
-            self.limits.file_bytes, self.limits.total_bytes
+            self.limits.file_bytes,
+            self.limits.total_bytes
         ))
     }
 
@@ -437,7 +438,7 @@ impl Budget {
         let copied = io::copy(&mut reader.take(room + 1), &mut file).map_err(|error| {
             Error::new(
                 ErrorCode::ArchiveInvalid,
-                format!("{}: {error}", path.display()),
+                own!("{}: {error}", path.display()),
             )
         })?;
         if copied > room {
@@ -448,10 +449,10 @@ impl Budget {
     }
 }
 
-fn too_big(what: String) -> Error {
+fn too_big(what: Words) -> Error {
     Error::new(
         ErrorCode::ArchiveInvalid,
-        format!("the archive or folder has {what}"),
+        Words::from("the archive or folder has ").then(what),
     )
 }
 
@@ -490,7 +491,7 @@ fn unzip(
     let invalid = |error: &dyn std::fmt::Display| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     };
     let file = File::open(source).map_err(|error| invalid(&error))?;
@@ -577,7 +578,7 @@ fn un7z(
         (Some(error), _) => Err(error),
         (None, Err(error)) => Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )),
         (None, Ok(())) => Ok(()),
     }
@@ -608,7 +609,7 @@ fn check_folder(root: &Path, limits: Limits) -> Result<()> {
                 if !target.starts_with(&canonical) {
                     return Err(Error::new(
                         ErrorCode::PathDenied,
-                        format!("{} links outside the mod's folder", path.display()),
+                        own!("{} links outside the mod's folder", path.display()),
                     ));
                 }
                 if target.is_dir() {

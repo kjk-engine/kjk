@@ -18,7 +18,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::scan::{self, Checks};
-use crate::serve::{Out, reply, send, to_value};
+use crate::serve::{Out, reply_to, send, to_value};
 use crate::{Error, ErrorCode, Paths, Result, query, store};
 
 /// The full check, which another thread can run.
@@ -33,6 +33,8 @@ struct Asked {
     /// The request's ID, which its reply names.
     id: Value,
     slug: String,
+    /// Whether an AI reads the reply.
+    ai: bool,
     at: Instant,
 }
 
@@ -56,12 +58,13 @@ impl Checker {
     }
 
     /// Asks for a full check of the profile `slug` for the request `id`.
-    pub(crate) fn ask(&self, id: Value, slug: String) {
+    pub(crate) fn ask(&self, id: Value, slug: String, ai: bool) {
         // The thread ends early only when the reader went away, and then
         // nobody waits for the answer.
         let _ = self.requests.send(Asked {
             id,
             slug,
+            ai,
             at: Instant::now(),
         });
     }
@@ -84,7 +87,8 @@ fn answer_all(paths: &Paths, checks: &dyn Checks, out: &Out, asked: mpsc::Receiv
     let mut done = BTreeMap::new();
     for request in asked {
         let answer = answer(paths, checks, &mut done, &request);
-        if send(out, &reply(&request.id, answer)).is_err() {
+        let reply = reply_to(request.ai, paths, &request.id, answer);
+        if send(out, &reply).is_err() {
             return;
         }
     }

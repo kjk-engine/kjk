@@ -92,7 +92,8 @@ fn write(file: &Path, mode: &str) -> Result<(), String> {
         return mod_manager::fsio::write_atomic(file, profile.to_toml().as_bytes())
             .map_err(|error| error.to_string());
     };
-    let in_ai_tool = access::in_ai_tool(|name| std::env::var(name).ok());
+    // The player presses a key in the game, which needs no terminal.
+    let here = !access::in_ai_tool(|name| std::env::var(name).ok());
     let request = Request {
         commands: vec![ModCommand::CombatMode {
             mode: Some(mode.to_string()),
@@ -102,7 +103,7 @@ fn write(file: &Path, mode: &str) -> Result<(), String> {
             game: None,
         },
         actor: Some(access::PERSON.to_string()),
-        caller: Caller::of_actor_in(access::PERSON, in_ai_tool),
+        caller: Caller::of_actor_in(access::PERSON, here),
         ..Request::default()
     };
     Service::new(paths)

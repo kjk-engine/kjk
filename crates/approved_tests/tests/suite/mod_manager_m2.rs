@@ -138,11 +138,11 @@ fn the_access_mode_decides_what_an_ai_change_does() {
     ] {
         let case = format!("{mode} paused={paused}");
         let kjk = with_alpha(&format!("m2-mode-{mode}-{paused}"));
-        set_access(&kjk, mode);
         if paused {
             // An AI may pause AI changes. Only the player may end the pause.
             access::change(kjk.paths(), Change::Pause, Caller::Ai).expect("an AI pauses");
         }
+        set_access(&kjk, mode);
         let before = rev(&kjk);
         match (by_ai(&kjk, vec![disable("alpha")]), outcome) {
             (Ok(reply), Ok(applied)) => {
@@ -1857,18 +1857,30 @@ fn kjk_sees_when_an_ai_coding_tool_runs_the_command() {
         };
         assert_eq!(access::in_ai_tool(var), seen, "{vars:?}");
     }
-    for (actor, in_tool, caller) in [
-        ("You", false, Caller::Person),
-        ("You", true, Caller::PersonInAiTool),
-        ("kjk Studio", true, Caller::Program),
-        (AI, false, Caller::Ai),
-        (AI, true, Caller::Ai),
+    // The player is the one who types the command only in a terminal, and
+    // only when no AI coding tool is known. An unknown AI program has no
+    // terminal.
+    for (terminals, tool, here) in [
+        (true, None, true),
+        (false, None, false),
+        (true, Some("1"), false),
+        (false, Some("1"), false),
     ] {
+        let var = |name: &str| (name == "CLAUDECODE").then_some(tool?).map(str::to_string);
         assert_eq!(
-            Caller::of_actor_in(actor, in_tool),
-            caller,
-            "{actor} {in_tool}"
+            access::player_is_here(terminals, var),
+            here,
+            "{terminals} {tool:?}"
         );
+    }
+    for (actor, here, caller) in [
+        ("You", true, Caller::Person),
+        ("You", false, Caller::PersonInAiTool),
+        ("kjk Studio", false, Caller::Program),
+        (AI, true, Caller::Ai),
+        (AI, false, Caller::Ai),
+    ] {
+        assert_eq!(Caller::of_actor_in(actor, here), caller, "{actor} {here}");
     }
 }
 
@@ -1894,7 +1906,7 @@ fn the_player_name_in_an_ai_coding_tool_takes_no_player_only_action() {
     for refused in refusals {
         let error = refused.expect_err("refused");
         assert_eq!(
-            (error.code, error.message.as_str()),
+            (error.code, &*error.message),
             (ErrorCode::PersonOnly, access::IN_AI_TOOL)
         );
         assert_one_sentence(&error.message);
@@ -1911,7 +1923,7 @@ fn the_player_name_in_an_ai_coding_tool_takes_no_player_only_action() {
     for commands in [vec![enable("alpha")], vec![ModCommand::Lock { on: false }]] {
         let error = by(&kjk, you, "You", commands).expect_err("refused");
         assert_eq!(
-            (error.code, error.message.as_str()),
+            (error.code, &*error.message),
             (ErrorCode::PersonOnly, access::IN_AI_TOOL)
         );
     }

@@ -56,6 +56,7 @@ impl Maker for Told {
                 image("three bytes", b"Man"),
                 image("four bytes", &[0xff, 0xff, 0xff, 0xfb]),
             ],
+            ..Made::default()
         })
     }
 }
@@ -85,7 +86,7 @@ fn the_tools_answer_with_pictures_and_progress() {
         let found = tools.clone().find(|tool| tool["name"] == name);
         found.unwrap_or_else(|| panic!("no tool {name}")).clone()
     };
-    let reading = [true, true, false, true, true, true, false, false];
+    let reading = [true, true, false, true, false, false, false, false];
     for (name, reads) in MAKING.iter().zip(reading) {
         assert_eq!(tool(name)["annotations"]["readOnlyHint"], reads, "{name}");
     }
@@ -167,7 +168,7 @@ fn the_tools_answer_with_pictures_and_progress() {
     assert!(missing["error"].is_object());
 }
 
-/// An AI that may only read looks at a mod and tries it. It writes nothing.
+/// An AI that may only read finds things and checks a mod. It makes nothing.
 #[test]
 fn an_ai_that_may_only_read_makes_nothing() {
     let kjk = kjk("tools-off");
@@ -181,8 +182,8 @@ fn an_ai_that_may_only_read_makes_nothing() {
             ("find", true),
             ("new", false),
             ("check", true),
-            ("preview", true),
-            ("try", true),
+            ("preview", false),
+            ("try", false),
             ("build", false),
             ("pack", false),
         ] {

@@ -3,17 +3,22 @@
 //! The player picks one of three access modes, which `settings.json` keeps
 //! as `mods.agents`. In `allow` mode an AI's change applies at once. In
 //! `ask` mode it waits as a plan in `<kjk>/mods/pending/` until the player
-//! approves it. In `off` mode an AI may only read. The `Pause AI` switch
-//! (`mods.agents_paused`) refuses every AI change until the player turns it
-//! off again.
+//! approves it. In `off` mode an AI may only read: it may ask about mods, and
+//! it may check one. It may not change a profile, and it may not make, draw,
+//! try, build or pack a mod. The `Pause AI` switch (`mods.agents_paused`)
+//! refuses the same things until the player turns it off again.
 //!
 //! kjk cannot tell a person at the command line from an AI. So every call
 //! through `kjk mod mcp` counts as an AI's, and a command-line call counts as
 //! an AI's unless its actor is "You", "kjk Studio" or "Steam Workshop". AI
 //! coding tools set an environment variable in the commands that they run
-//! ([`AI_TOOL_VARS`]). When kjk sees one, it refuses the actor "You" for the
-//! actions that only the player may take, and for any change to a locked
-//! profile, unlocking included. These limits prevent accidents.
+//! ([`AI_TOOL_VARS`]), but kjk does not know the variable of every tool. So a
+//! command counts as the player's own only when no such variable is set and
+//! when a person types and reads it in a terminal ([`player_is_here`]).
+//! Elsewhere kjk refuses the actor "You" for the actions that only the player
+//! may take, and for any change to a locked profile, unlocking included. The
+//! launcher has no terminal, and it says in its session of `kjk mod serve`
+//! that it is the launcher. These limits prevent accidents.
 //! They are not a sandbox, because an AI that may run any shell command can
 //! change files without kjk.
 
@@ -21,7 +26,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::bus::ModCommand;
-use crate::{Error, ErrorCode, Paths, Result, live, store};
+use crate::{Error, ErrorCode, Paths, Result, Words, live, own, store};
 
 /// Who sends a request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -29,9 +34,9 @@ use crate::{Error, ErrorCode, Paths, Result, live, store};
 pub enum Caller {
     /// The player: the launcher, or a command whose actor is "You".
     Person,
-    /// A command whose actor is "You", run where an AI coding tool runs
-    /// commands. It counts as the player's, except for the actions that only
-    /// the player may take ([`only_person`]).
+    /// A command whose actor is "You", run by an AI coding tool or without a
+    /// terminal ([`player_is_here`]). It counts as the player's, except for
+    /// the actions that only the player may take ([`only_person`]).
     PersonInAiTool,
     /// kjk Studio or the Steam Workshop, which change mods for the player.
     Program,
@@ -58,11 +63,11 @@ impl Caller {
         }
     }
 
-    /// Who sends a request with the actor `actor`, when `in_ai_tool` says
-    /// whether an AI coding tool runs the command ([`in_ai_tool`]).
-    pub fn of_actor_in(actor: &str, in_ai_tool: bool) -> Caller {
+    /// Who sends a request with the actor `actor`, when `here` says whether
+    /// the player types and reads the command ([`player_is_here`]).
+    pub fn of_actor_in(actor: &str, here: bool) -> Caller {
         match Caller::of_actor(actor) {
-            Caller::Person if in_ai_tool => Caller::PersonInAiTool,
+            Caller::Person if !here => Caller::PersonInAiTool,
             caller => caller,
         }
     }
@@ -97,6 +102,14 @@ pub fn in_ai_tool(var: impl Fn(&str) -> Option<String>) -> bool {
     })
 }
 
+/// Whether the player types this command and reads its answer: `terminals`
+/// says whether standard input and standard output are both a terminal, and
+/// `var` reads one environment variable. An AI tool that kjk does not know
+/// reads the answer through a pipe.
+pub fn player_is_here(terminals: bool, var: impl Fn(&str) -> Option<String>) -> bool {
+    terminals && !in_ai_tool(var)
+}
+
 /// The access mode that the player chose for AIs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,7 +119,7 @@ pub enum Mode {
     Allow,
     /// An AI's change waits as a plan for the player's approval.
     Ask,
-    /// An AI may only read.
+    /// An AI may only read and check mods.
     Off,
 }
 
@@ -134,7 +147,7 @@ impl Mode {
         match self {
             Mode::Allow => "Your AI changes mods and tells you.",
             Mode::Ask => "Your AI asks before changing mods.",
-            Mode::Off => "Your AI reads mods only.",
+            Mode::Off => "Your AI only reads and checks mods.",
         }
     }
 }
@@ -167,15 +180,15 @@ impl Access {
         Ok(Access::of_settings(&store::read_settings(paths)?))
     }
 
-    /// Refuses a change by an AI while the player has turned AI access off
-    /// or paused AI changes.
+    /// Refuses the work of an AI that is more than reading, while the player
+    /// has turned AI access off or paused AI changes.
     pub fn allows_ai_changes(self) -> Result<()> {
         if self.mode == Mode::Off {
             return Err(Error::new(
                 ErrorCode::AccessDisabled,
                 "AI access is off, and only you can turn it on, in the launcher's Activity panel or with kjk mod access allow --actor You in a terminal.",
             )
-            .hint("ask the player to turn AI access on, or only read with status, list and issues"));
+            .hint("ask the player to turn AI access on. Until then an AI may read, for example with status, list, issues and guide, and check a mod"));
         }
         if self.paused {
             return Err(Error::new(
@@ -189,18 +202,18 @@ impl Access {
 }
 
 /// The refusal of a command that only the player may run.
-pub fn person_only(message: &str) -> Error {
+pub fn person_only(message: impl Into<Words>) -> Error {
     Error::new(ErrorCode::PersonOnly, message).hint("ask the player to do it")
 }
 
 /// The message of the refusal of the actor "You" for an action that only
-/// the player may take, when an AI coding tool runs the command.
-pub const IN_AI_TOOL: &str = "kjk refuses the actor You for this action when an AI coding tool runs the command, so use the launcher or a terminal of your own.";
+/// the player may take, when somebody else than the player runs the command.
+pub const IN_AI_TOOL: &str = "kjk refuses the actor You for this action when an AI coding tool or another program runs the command, so use the launcher or type the command in a terminal of your own.";
 
 /// Refuses an action that only the player may take, unless `caller` is the
-/// player outside an AI coding tool. `message` says where the player takes
-/// the action.
-pub fn only_person(caller: Caller, message: &str) -> Result<()> {
+/// player at the launcher or at a terminal. `message` says where the player
+/// takes the action.
+pub fn only_person(caller: Caller, message: &'static str) -> Result<()> {
     match caller {
         Caller::Person => Ok(()),
         Caller::PersonInAiTool => Err(in_ai_tool_refusal()),
@@ -208,7 +221,8 @@ pub fn only_person(caller: Caller, message: &str) -> Result<()> {
     }
 }
 
-/// The refusal of the actor "You" when an AI coding tool runs the command.
+/// The refusal of the actor "You" when somebody else than the player runs the
+/// command.
 pub fn in_ai_tool_refusal() -> Error {
     Error::new(ErrorCode::PersonOnly, IN_AI_TOOL).hint(
         "ask the player to do it in the launcher or in a terminal that no AI coding tool started",
@@ -244,7 +258,8 @@ pub fn check_person_only(commands: &[ModCommand], caller: Caller) -> Result<()> 
 pub enum Change {
     /// Picks the access mode. Only the player may do it.
     Mode(Mode),
-    /// Turns Pause AI on. Anyone may do it, an AI too.
+    /// Turns Pause AI on. Anyone may do it. An AI may not do it while AI
+    /// access is off, because the pause would stop nothing more.
     Pause,
     /// Turns Pause AI off. Only the player may do it.
     Resume,
@@ -260,7 +275,7 @@ impl Change {
             "off" => Ok(Change::Mode(Mode::Off)),
             "pause" => Ok(Change::Pause),
             "resume" => Ok(Change::Resume),
-            other => Err(Error::bad(format!(
+            other => Err(Error::bad(own!(
                 "{} is not allow, ask, off, pause or resume",
                 crate::text::quote(other)
             ))),
@@ -279,6 +294,14 @@ pub fn change(paths: &Paths, change: Change, caller: Caller) -> Result<Access> {
     }
     let _lock = store::lock(paths)?;
     let mut settings = store::read_settings(paths)?;
+    let off = Access::of_settings(&settings).mode == Mode::Off;
+    if change == Change::Pause && caller == Caller::Ai && off {
+        return Err(Error::new(
+            ErrorCode::AccessDisabled,
+            "AI access is off, so an AI already changes nothing, and Pause AI would stop nothing more.",
+        )
+        .hint("nothing more is needed to stop AI changes"));
+    }
     let (key, value) = match change {
         Change::Mode(mode) => (MODE_KEY, mode.as_str()),
         Change::Pause => (PAUSED_KEY, "true"),

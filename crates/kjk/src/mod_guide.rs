@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use mod_manager::{Error, Result};
+use mod_manager::{Error, Result, own};
 use rules::{Entry, Kind};
 use serde::Serialize;
 
@@ -111,6 +111,9 @@ pub struct Section {
     pub title: String,
 }
 
+/// The fields of a [`GuideAnswer`] with the text of kjk's own guides.
+pub const KEPT: &[&str] = &["text", "sections"];
+
 /// The answer of `kjk mod guide`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GuideAnswer {
@@ -147,8 +150,8 @@ pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> 
     let topic = TOPICS.iter().find(|topic| topic.name == named);
     let topic = topic.ok_or_else(|| {
         let names: Vec<&str> = topics().collect();
-        Error::bad(format!("kjk has no guide with the name {named}."))
-            .hint(format!("the guides are {}", names.join(", ")))
+        Error::bad(own!("kjk has no guide with the name {named}."))
+            .hint(own!("the guides are {}", names.join(", "); &names.join(", ")))
     })?;
     let section = section.map(str::trim).filter(|section| !section.is_empty());
     let (text, sections) = match topic.source {
@@ -170,8 +173,8 @@ fn how(topic: &str, example: &str) -> String {
 }
 
 fn no_section(topic: &str, section: &str) -> Error {
-    Error::bad(format!("The guide {topic} has no section {section}."))
-        .hint(format!("kjk mod guide {topic} lists the sections"))
+    Error::bad(own!("The guide {topic} has no section {section}."))
+        .hint(own!("kjk mod guide {topic} lists the sections"))
 }
 
 /// The document `text`, or the part of it that `section` names.
@@ -379,7 +382,7 @@ fn rulebook(section: Option<&str>) -> Result<(String, Vec<Section>)> {
     }
     if found.is_empty() {
         return Err(
-            Error::bad(format!("The rules have nothing with the text {wanted}.")).hint(
+            Error::bad(own!("The rules have nothing with the text {wanted}.")).hint(
                 "kjk mod guide rules lists the parts of the rules, and fewer words find more",
             ),
         );

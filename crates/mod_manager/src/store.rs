@@ -10,7 +10,7 @@ use vfs::Game;
 use vfs::profile::{LayerKind, Profile};
 
 use crate::mcp::call_hint;
-use crate::{Error, ErrorCode, Paths, Result, fsio};
+use crate::{Error, ErrorCode, Paths, Result, fsio, own};
 
 /// `<kjk>/mods/state.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ impl Revision {
         fsio::read_json(&file)
             .map_err(|error| Error::io(file.display(), error))?
             .ok_or_else(|| {
-                Error::bad(format!("revision {rev} does not exist"))
+                Error::bad(own!("revision {rev} does not exist"))
                     .hints("kjk mod history", call_hint("history", &[]))
             })
     }
@@ -360,10 +360,7 @@ pub fn new_id(prefix: &str) -> String {
 pub fn read_settings(paths: &Paths) -> Result<serde_json::Map<String, serde_json::Value>> {
     match fs::read(&paths.settings) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-            Error::new(
-                ErrorCode::Io,
-                format!("{}: {error}", paths.settings.display()),
-            )
+            Error::new(ErrorCode::Io, own!("{}: {error}", paths.settings.display()))
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(error) => Err(Error::io(paths.settings.display(), error)),
@@ -416,11 +413,11 @@ pub fn read_profile(paths: &Paths, slug: &str) -> Result<Profile> {
     let text = read_profile_text(paths, slug)?.ok_or_else(|| {
         Error::new(
             ErrorCode::ProfileNotFound,
-            format!("there is no profile {slug:?}"),
+            own!("there is no profile {slug:?}"),
         )
         .hints(PROFILE_LIST, call_hint("profiles", &[]))
     })?;
-    Profile::from_toml(&text).map_err(|error| Error::bad(format!("profile {slug:?}: {error}")))
+    Profile::from_toml(&text).map_err(|error| Error::bad(own!("profile {slug:?}: {error}")))
 }
 
 /// The slug of `game`'s Default profile.

@@ -237,13 +237,15 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 
 - **Pictures.** `preview` and `try` answer with the pictures themselves, so an AI that can see looks at them at once. They are JPEG copies of at most 960 by 960 pixels, and all pictures of an answer together have at most 640 KB. An answer has at most 16 pictures. `only_in_files` is the number of the others. The large pictures are the files that `pictures` lists.
 - **Progress.** kjk sends a progress message every two seconds during longer work, when the client asks for progress.
-- **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`.
+- **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`. That is true for every answer and every error. Outside it, a name of a folder or a file has `_` in the place of each letter that is not a letter from a to z, a digit, `.`, `-`, `_` or `+`.
+- **Success and errors.** Every answer has `ok`. The result has `isError` exactly when `ok` is false.
 
 An AI has these limits:
 
 - It reads mods only in My mods, in the library and in the Downloads folder.
 - It writes only to My mods and the Downloads folder. `pack` writes only files that end in `.kjkmod`, and it replaces only the older package with the same mod ID and version.
 - `build` works only for a mod in My mods, because it runs the Rust code of the mod.
-- When the player turned AI access off or paused it, `new`, `build` and `pack` are refused. `guide`, `find`, `check`, `preview` and `try` still work, because they change nothing of the player's.
+- When the player turned AI access off or paused AIs, an AI may only read. `new`, `preview`, `try`, `build` and `pack` are then refused. `guide`, `find`, `my_mods` and `check` still work.
+- `check` ends after about a minute, as "Checking the mod" says.
 
 In a terminal, the same limits apply to `new`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.

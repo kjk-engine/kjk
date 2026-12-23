@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::import::{Budget, Inspection, Limits, ModKind, PatchOption, walk};
 use crate::mcp::call_hint;
-use crate::{Error, ErrorCode, Paths, Result, fsio};
+use crate::{Error, ErrorCode, Paths, Result, fsio, own};
 
 /// One mod in the library (`entry.json`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,7 +230,7 @@ pub fn place(paths: &Paths, prepared: &Prepared, pending: &[Entry]) -> Result<(E
     let mut digits = 8;
     while taken(&version) {
         if digits > digest.len() {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "the library already has every version name kjk can make for {}",
                 found.id
             )));
@@ -327,12 +327,12 @@ pub fn find(paths: &Paths, key: &str) -> Result<Entry> {
         1 => Ok(matches.remove(0)),
         0 => Err(Error::new(
             ErrorCode::ModNotFound,
-            format!("the library has no mod {key:?}"),
+            own!("the library has no mod {key:?}"),
         )
         .hints("kjk mod library", call_hint("library", &[]))),
         _ => Err(
-            Error::bad(format!("the library has several versions of {key:?}"))
-                .hint(format!("name one as {id}@<version>")),
+            Error::bad(own!("the library has several versions of {key:?}"))
+                .hint(own!("name one as {id}@<version>")),
         ),
     }
 }

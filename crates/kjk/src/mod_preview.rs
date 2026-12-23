@@ -9,7 +9,7 @@ use std::time::Duration;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
 use mod_manager::fsio::WriteFolder;
-use mod_manager::{Error, Result, Service, trials, untrusted};
+use mod_manager::{Error, ErrorCode, Result, Service, own, trials, untrusted};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use vfs::{Discovery, Game};
@@ -151,7 +151,7 @@ pub fn preview(
     waiting: &mut dyn FnMut(),
 ) -> Result<PreviewAnswer> {
     if !(1..=MOST_TURNS).contains(&wish.turn) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "--turn must be from 1 to {MOST_TURNS}, because each thing gets one picture for each side."
         )));
     }
@@ -191,7 +191,7 @@ pub fn preview(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let made = match (made, &ended.failure) {
         (Some(made), _) => made.map_err(|why| not_drawn().quoting(why))?,
-        (None, Some(failure)) => return Err(Error::bad(failure)),
+        (None, Some(failure)) => return Err(Error::bad(failure.clone())),
         (None, None) => return Err(not_drawn()),
     };
     let mut answer = PreviewAnswer {

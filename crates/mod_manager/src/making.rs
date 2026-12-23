@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::access::Access;
 use crate::bus::Service;
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Paths, Result, untrusted};
 
 /// How often the AI hears that long work goes on.
 const SAYS_EVERY: Duration = Duration::from_secs(2);
@@ -40,10 +40,11 @@ pub enum Making {
 }
 
 impl Making {
-    /// Whether the tool writes files of the player's. An AI that may only
-    /// read cannot use such a tool.
-    pub fn writes(self) -> bool {
-        matches!(self, Making::New | Making::Build | Making::Pack)
+    /// Whether the tool only reads the game, the guides and the files of a mod.
+    /// `check` also puts converted files in kjk's store, which is a cache. An
+    /// AI that may only read can use no other tool.
+    pub fn only_reads(self) -> bool {
+        matches!(self, Making::Guide | Making::Find | Making::Check)
     }
 
     /// What kjk does, for the progress messages.
@@ -88,6 +89,17 @@ pub struct Image {
 pub struct Made {
     pub answer: Value,
     pub pictures: Vec<Image>,
+    /// The fields of the answer with text that no mod wrote, such as the text
+    /// of a guide ([`untrusted::for_ai`]).
+    pub kept: &'static [&'static str],
+}
+
+impl Made {
+    /// The same, with the text of mods only in `untrusted_metadata`.
+    pub(crate) fn for_ai(mut self, paths: &Paths) -> Made {
+        self.answer = untrusted::for_ai(self.answer, Some(paths), self.kept);
+        self
+    }
 }
 
 /// The program that has the guides, finds names in the game, and makes, checks, draws, tries, builds and packs mods.
@@ -103,7 +115,7 @@ pub(crate) fn run(
     call: &Call,
     says: &mut dyn FnMut(String),
 ) -> Result<Made> {
-    if call.making.writes() {
+    if !call.making.only_reads() {
         Access::read(&service.paths)?.allows_ai_changes()?;
     }
     let began = Instant::now();
@@ -142,7 +154,7 @@ pub(crate) fn run(
 /// picture itself.
 pub(crate) fn content(pictures: &[Image]) -> impl Iterator<Item = Value> + '_ {
     pictures.iter().enumerate().flat_map(|(nth, picture)| {
-        let shows = crate::untrusted::clean(&picture.shows);
+        let shows = untrusted::clean(&picture.shows);
         [
             json!({ "type": "text", "text": format!("Picture {}: {shows}", nth + 1) }),
             json!({ "type": "image", "data": base64(&picture.bytes), "mimeType": picture.mime }),

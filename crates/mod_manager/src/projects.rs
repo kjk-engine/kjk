@@ -184,7 +184,7 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                     row.id = manifest.id;
                 }
                 Err(error) => {
-                    let why = error.quoted.unwrap_or(error.message);
+                    let why = (error.quoted).unwrap_or_else(|| error.message.to_string());
                     row.untrusted_metadata = untrusted::metadata([("error", json!(why))]);
                 }
             }

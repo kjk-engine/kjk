@@ -38,8 +38,8 @@ use crate::making::{self, Call, Made, Maker, Making};
 use crate::scan::Checks;
 use crate::serve::{self, Out};
 use crate::{
-    Error, ModCommand, Result, ai_error_json, explain, ok_json, pending, projects, query, store,
-    text, untrusted,
+    Error, ModCommand, Result, Words, ai_error_json, explain, ok_json, own, pending, projects,
+    query, store, text, untrusted,
 };
 
 /// The current MCP version, which needs no handshake.
@@ -82,7 +82,8 @@ These limits prevent accidents. They are not a sandbox.";
 pub const MAKING_INSTRUCTIONS: &str = " The tools guide, find, new, check, preview, try, build and pack make a new mod. \
 guide prints the kjk-mods skill and the other guides. Read the skill's section about making a mod first, with the topic skill. \
 find has the names of the things in the player's game. Look a name up with it before you write the name in a file. \
-new writes the files of the mod to a folder in My mods, and you change those files with your own file tools.";
+new writes the files of the mod to a folder in My mods, and you change those files with your own file tools. \
+While the player has turned AI access off or paused AI, only guide, find and check work of these tools.";
 
 /// A JSON-RPC error.
 #[derive(Debug)]
@@ -444,6 +445,7 @@ impl<'a> Server<'a> {
             .filter(|token| token.is_string() || token.is_number())
             .cloned();
         let answer = self.run(tool, &args, token.as_ref());
+        let answer = answer.map(|made| made.for_ai(&self.service.paths));
         Ok(tool_result(era, answer))
     }
 
@@ -499,7 +501,7 @@ impl<'a> Server<'a> {
         };
         Ok(Made {
             answer: answer?,
-            pictures: Vec::new(),
+            ..Made::default()
         })
     }
 
@@ -531,15 +533,14 @@ impl<'a> Server<'a> {
 
 /// A hint to call the tool `tool` with `args`, such as
 /// `call the tool move with "name": "beta", "place": "bottom"`.
-pub(crate) fn call_hint(tool: &str, args: &[(&str, Value)]) -> String {
-    let args: Vec<String> = (args.iter())
-        .map(|(name, value)| format!("\"{name}\": {value}"))
-        .collect();
-    if args.is_empty() {
-        format!("call the tool {tool}")
-    } else {
-        format!("call the tool {tool} with {}", args.join(", "))
+pub(crate) fn call_hint(tool: &str, args: &[(&str, Value)]) -> Words {
+    let mut before = " with ";
+    let mut hint = own!("call the tool {tool}");
+    for (name, value) in args {
+        hint = hint.then(before).then(own!("\"{name}\": {value}"));
+        before = ", ";
     }
+    hint
 }
 
 fn failure(id: &Value, fault: Fault) -> Value {
@@ -555,17 +556,18 @@ fn to_value(value: impl Serialize) -> Result<Value> {
 }
 
 /// The result of a tool call: the answer as JSON text, and as structured
-/// content where the version has it. A refusal is a result with `isError`,
-/// so that the AI reads its `error_code` and `hint`. The hint names tools
-/// and their arguments. Pictures come after the text.
+/// content where the version has it. A result whose `ok` is false has
+/// `isError`, so that the AI reads its `error_code` and `hint`. The hint names
+/// tools and their arguments. Pictures come after the text.
 fn tool_result(era: Era, answer: Result<Made>) -> Value {
-    let (value, pictures, refused) = match answer {
-        Ok(made) => (ok_json(made.answer), made.pictures, false),
+    let (value, pictures) = match answer {
+        Ok(made) => (ok_json(made.answer), made.pictures),
         Err(mut error) => {
             error.hint = error.tool_hint.take().or(error.hint);
-            (ai_error_json(&error), Vec::new(), true)
+            (ai_error_json(&error), Vec::new())
         }
     };
+    let refused = value["ok"] == false;
     let text = json!({ "type": "text", "text": value.to_string() });
     let content: Vec<Value> = [text]
         .into_iter()
@@ -777,7 +779,7 @@ impl Tool {
             Does::Read(_) => !["access", "profile_export"].contains(&self.name),
             Does::Lines { dry_run } => dry_run,
             Does::Change(_) => false,
-            Does::Make(making) => !making.writes(),
+            Does::Make(making) => making.only_reads(),
         };
         json!({
             "name": self.name,
@@ -811,7 +813,7 @@ fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
     let known = tool.all_args();
     for (name, value) in args {
         let Some(arg) = known.iter().find(|arg| arg.name == name) else {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "The tool {} has no argument {}.",
                 tool.name,
                 untrusted::clean(name)
@@ -828,7 +830,7 @@ fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
             Kind::Numbers => each(Value::is_u64),
         };
         if !fits {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "The argument {name} of {} has the wrong type.",
                 tool.name
             )));
@@ -837,18 +839,20 @@ fn check_args(tool: &Tool, args: &Map<String, Value>) -> Result<()> {
             && !arg.choices.is_empty()
             && !arg.choices.contains(&text)
         {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "The argument {name} of {} must be one of: {}.",
                 tool.name,
-                arg.choices.join(", ")
+                arg.choices.join(", ");
+                &arg.choices.join(", ")
             )));
         }
     }
     for arg in known.iter().filter(|arg| arg.required) {
         if !args.contains_key(arg.name) {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "The tool {} needs the argument {}.",
-                tool.name, arg.name
+                tool.name,
+                arg.name
             )));
         }
     }
@@ -890,7 +894,7 @@ fn target(args: &Map<String, Value>) -> Target {
 /// The text argument `name`. `check_args` already refused a call without a
 /// required argument, so the error here is only a guard.
 fn needed(args: &Map<String, Value>, name: &str) -> Result<String> {
-    text_arg(args, name).ok_or_else(|| Error::bad(format!("The tool needs the argument {name}.")))
+    text_arg(args, name).ok_or_else(|| Error::bad(own!("The tool needs the argument {name}.")))
 }
 
 const MOD: Arg = need("name", "The mod's name in the profile, as list shows it.");
@@ -1093,7 +1097,7 @@ static TOOLS: [Tool; 46] = [
     ),
     read(
         "access",
-        "Shows the AI access mode (allow, ask or off) and whether AI changes are paused. With pause, it pauses AI changes. Only the player can change the mode or end the pause.",
+        "Shows the AI access mode (allow, ask or off) and whether AI changes are paused. With pause, it pauses AI changes. Only the player can change the mode or end the pause. While the mode is off or AI is paused, an AI only reads and checks mods.",
         &[flag("pause", "Pause AI changes.")],
         false,
         |server, args, _| {

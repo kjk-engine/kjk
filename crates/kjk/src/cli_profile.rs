@@ -11,6 +11,8 @@ use serde_json::json;
 use vfs::Game;
 use vfs::profile::{CleanManifest, InstallPurity, check_install_purity};
 
+use crate::cli_mod::OutputFormat;
+
 #[derive(clap::Subcommand)]
 pub(crate) enum ProfileCommand {
     /// Validate a profile TOML file, its layer entries, and any rule overlays.
@@ -95,20 +97,21 @@ fn hex32(bytes: &[u8; 32]) -> String {
 }
 
 fn run_check(path: &Path, as_json: bool) -> ExitCode {
+    let format = match as_json {
+        true => OutputFormat::Json,
+        false => OutputFormat::Text,
+    };
+    let said = |text: &str| {
+        crate::cli_manager::report(None, (text, format), &["name", "applied_rule_files"])
+    };
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
         Err(error) => {
             if as_json {
-                outln!(
-                    "{}",
-                    json!({
-                        "status": "error",
-                        "path": path,
-                        "error": error,
-                    })
-                );
+                let report = json!({ "status": "error", "path": path, "error": error });
+                outln!("{}", said(&report.to_string()));
             } else {
-                eprintln!("{error}");
+                eprintln!("{}", said(&error));
             }
             return ExitCode::from(2);
         }
@@ -123,24 +126,22 @@ fn run_check(path: &Path, as_json: bool) -> ExitCode {
         .map(|p| p.display().to_string())
         .collect();
 
-    if as_json {
-        outln!(
-            "{}",
-            json!({
-                "status": "ok",
-                "name": loaded.profile.name,
-                "game": loaded.profile.game.key(),
-                "schema_version": loaded.profile.schema_version,
-                "layers": loaded.profile.layers.len(),
-                "applied_rule_files": applied_files,
-                "applied_rule_count": loaded.applied_rule_count,
-                "edition": edition,
-                "handshake_edition": handshake_edition,
-                "digest": digest,
-            })
-        );
+    let text = if as_json {
+        json!({
+            "status": "ok",
+            "name": loaded.profile.name,
+            "game": loaded.profile.game.key(),
+            "schema_version": loaded.profile.schema_version,
+            "layers": loaded.profile.layers.len(),
+            "applied_rule_files": applied_files,
+            "applied_rule_count": loaded.applied_rule_count,
+            "edition": edition,
+            "handshake_edition": handshake_edition,
+            "digest": digest,
+        })
+        .to_string()
     } else {
-        outln!(
+        format!(
             "profile {} ({}, schema v{}): {} layer(s), {} rule override(s) from {} file(s), edition {}, handshake {}",
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -150,8 +151,9 @@ fn run_check(path: &Path, as_json: bool) -> ExitCode {
             applied_files.len(),
             edition,
             handshake_edition,
-        );
-    }
+        )
+    };
+    outln!("{}", said(&text));
     ExitCode::SUCCESS
 }
 

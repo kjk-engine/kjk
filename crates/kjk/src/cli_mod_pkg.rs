@@ -987,13 +987,18 @@ pub fn exec_test(
 
     let ok = failures.is_empty();
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => crate::mod_reports::checked(json!({
             "schema_version": 1,
             "status": if ok { "ok" } else { "error" },
             "mod_id": manifest.id,
+            "error": (!ok).then(|| {
+                let all = checks.len() + failures.len();
+                format!("{} of {all} tests of the mod failed.", failures.len())
+            }),
+            "hint": (!ok).then_some("read `diagnostics`, which has the reason for each test"),
             "checks": checks,
             "diagnostics": failures,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => {
             if ok {

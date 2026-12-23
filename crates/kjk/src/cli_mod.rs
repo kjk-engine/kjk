@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
+use mod_manager::ErrorCode;
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, collect_rec_files,
     mod_power_shapes, mod_saber_styles, parse_record_file, power_files, scan_static_conflicts,
@@ -396,6 +397,8 @@ pub enum ModCommand {
 
 /// Runs a `kjk mod` command. `profile` is the global `--profile` flag.
 pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
+    // Who asked, and which parts of the report quote the mod.
+    let mut told: (Option<String>, &[&'static str]) = (None, &[]);
     let (code, is_json, output) = match cmd {
         ModCommand::Manage(cmd) => return cli_manager::run(cmd, profile),
         ModCommand::Guide {
@@ -521,7 +524,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 may_build: &may_build,
             };
             let (code, text) = exec_check_among(&path, effective, strict, &discovery, &among);
-            let text = cli_manager::report(None, &path, (&text, effective), &CHECK_TEXT);
+            told.1 = &CHECK_TEXT;
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Build {
@@ -534,11 +537,11 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let dir = match cli_manager::work_paths(actor.clone(), &dir, None) {
                 Ok((dir, _)) => dir,
                 Err(error) => {
-                    return cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, actor, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_build(&dir, effective);
-            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
+            told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Bench {
@@ -587,6 +590,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         }
         ModCommand::Keygen { out, format, json } => {
             let effective = if json { OutputFormat::Json } else { format };
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(effective == OutputFormat::Json, None, error);
+            }
             let (code, text) = crate::cli_mod_pkg::exec_keygen(&out, effective);
             (code, effective == OutputFormat::Json, text)
         }
@@ -604,7 +610,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let (dir, out) = match paths {
                 Ok(paths) => paths,
                 Err(error) => {
-                    return cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, actor, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_pack(
@@ -614,7 +620,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 key.as_deref(),
                 effective,
             );
-            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
+            told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Sign {
@@ -625,6 +631,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             json,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(effective == OutputFormat::Json, None, error);
+            }
             let (code, text) =
                 crate::cli_mod_pkg::exec_sign(&archive, &key, out.as_deref(), effective);
             (code, effective == OutputFormat::Json, text)
@@ -649,6 +658,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         }
     };
 
+    let format = match is_json {
+        true => OutputFormat::Json,
+        false => OutputFormat::Text,
+    };
+    let (actor, quoting) = told;
+    let output = cli_manager::report(actor, (&output, format), quoting);
     if is_json || code == ExitCode::SUCCESS {
         outln!("{output}");
     } else {
@@ -2499,14 +2514,16 @@ pub fn exec_legacy_parity(
         ExitCode::from(2)
     };
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": if ok { "ok" } else { "mismatch" },
             "source": source.to_string_lossy(),
             "against": against.to_string_lossy(),
             "only_source": only_source,
             "files_checked": files_checked,
             "differences": differences,
-        })
+            "error": (!ok).then(|| format!("{} files are different.", differences.len())),
+            "hint": (!ok).then_some("read `differences`, which names each file"),
+        }))
         .to_string(),
         OutputFormat::Text => {
             if ok {
@@ -2549,12 +2566,14 @@ fn parity_error(
     err: &str,
 ) -> (ExitCode, String) {
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": "error",
             "source": source.to_string_lossy(),
             "against": against.to_string_lossy(),
             "error": err,
-        })
+            "error_code": ErrorCode::BadRequest,
+            "hint": "name two folders that kjk can read",
+        }))
         .to_string(),
         OutputFormat::Text => err.to_string(),
     };
@@ -2649,18 +2668,7 @@ pub fn exec_bench(
     let runs = runs.max(1);
     let rewind = rewind.min(ticks);
 
-    let bench_err = |msg: &str| {
-        let out = match format {
-            OutputFormat::Json => json!({
-                "schema_version": 1,
-                "status": "error",
-                "error": msg,
-            })
-            .to_string(),
-            OutputFormat::Text => msg.to_string(),
-        };
-        (ExitCode::from(2), out)
-    };
+    let bench_err = |msg: &str| bench_error(format, ErrorCode::ModInvalid, msg, None);
 
     let mut mod_id: Option<String> = None;
     let mut mod_hooks: Option<session::mod_hooks::ProfileMods> = None;
@@ -2826,12 +2834,12 @@ pub fn exec_bench(
     }
 
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "schema_version": 1,
             "status": "ok",
             "mod_id": mod_id,
             "sections": sections,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => {
             let mut text = String::new();
@@ -2860,14 +2868,28 @@ pub fn exec_bench(
     format: OutputFormat,
 ) -> (ExitCode, String) {
     let msg = "kjk mod bench requires a build with the `probes` feature enabled";
+    let hint = "build kjk with `cargo build --release -p launcher --bin kjk --features probes`";
+    bench_error(format, ErrorCode::BadRequest, msg, Some(hint))
+}
+
+/// The error `message` of `kjk mod bench`, with a hint when the hint for a mod
+/// with a mistake does not fit.
+fn bench_error(
+    format: OutputFormat,
+    code: ErrorCode,
+    message: &str,
+    hint: Option<&str>,
+) -> (ExitCode, String) {
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "schema_version": 1,
             "status": "error",
-            "error": msg,
-        })
+            "error": message,
+            "error_code": code,
+            "hint": hint,
+        }))
         .to_string(),
-        OutputFormat::Text => msg.to_string(),
+        OutputFormat::Text => message.to_string(),
     };
     (ExitCode::from(2), out)
 }

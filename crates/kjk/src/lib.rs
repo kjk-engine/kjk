@@ -1387,6 +1387,12 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
     Ok(cli.bake)
 }
 
+/// Every command of the program with its arguments, for tests that must not
+/// forget a new command.
+pub fn commands() -> clap::Command {
+    on_cli_thread(<Cli as clap::CommandFactory>::command)
+}
+
 /// Parses and dispatches a `kjk` command line through the same command match as
 /// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`. It
