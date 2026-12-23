@@ -378,11 +378,13 @@ fn limits_of_a_cell(probes: &mut Probes) {
     let portals: Vec<Portal> = (0..=MAX_GATES).map(|_| portal(&mut rng)).collect();
     let snapshot_of = |creatures: usize| {
         let mut snapshot = Running::new(1, 4).world.snapshot();
-        let sheet = snapshot
+        let fighter = snapshot
             .entities
             .iter()
-            .find(|entity| entity.sheet.is_some());
-        let creature = *sheet.expect("a creature with a sheet");
+            .find(|entity| entity.fighter.is_some());
+        // The sheet of most creatures is in the module's data only.
+        let mut creature = *fighter.expect("a creature that can fight");
+        creature.sheet = None;
         snapshot.entities = (0..creatures as u32)
             .map(|at| {
                 let mut creature = creature;
@@ -393,34 +395,42 @@ fn limits_of_a_cell(probes: &mut Probes) {
         snapshot
     };
     let (full, over) = (snapshot_of(MAX_CREATURES), snapshot_of(MAX_CREATURES + 1));
-    let with_visitors = |count: usize| {
-        let visitor = Visitor {
-            number: 0,
-            who: None,
-            facts: None,
-        };
-        let mut snapshot = full.clone();
-        snapshot.visitors = Arc::new(Visitors {
-            here: vec![visitor; count],
-            away: Vec::new(),
-        });
-        snapshot
+    let visitors_of = |count: usize| Visitors {
+        here: vec![
+            Visitor {
+                number: 0,
+                who: None,
+                facts: None,
+            };
+            count
+        ],
+        away: Vec::new(),
     };
+    let most = visitors_of(MAX_SENT_VISITORS);
+    let too_many = visitors_of(MAX_SENT_VISITORS + 1);
     let found = [
-        fits(&portals[..MAX_GATES], &with_visitors(MAX_SENT_VISITORS)),
-        fits(&portals, &full),
-        fits(&portals[..MAX_GATES], &over),
-        fits(&portals[..MAX_GATES], &with_visitors(MAX_SENT_VISITORS + 1)),
+        fits(&portals[..MAX_GATES], &most, Some(&full)),
+        fits(&portals, &most, Some(&full)),
+        fits(&portals[..MAX_GATES], &most, Some(&over)),
+        fits(&portals[..MAX_GATES], &too_many, Some(&full)),
+        fits(&portals[..MAX_GATES], &most, None),
+        fits(&portals, &most, None),
+        fits(&portals[..MAX_GATES], &too_many, None),
     ];
+    let portals = Err(TooLarge::Portals(MAX_GATES + 1));
+    let visitors = Err(TooLarge::Visitors(MAX_SENT_VISITORS + 1));
     probes.check(
         "cells: what one cell can have",
-        "a cell with 8 portals, 200 creatures and 256 visitors is taken, one with 9 portals, 201 creatures or 257 visitors is refused",
+        "a cell with 8 portals, 200 creatures and 256 visitors is taken, one with 9 portals, 201 creatures or 257 visitors is refused, and a cell that runs already only for its portals and visitors",
         found
             == [
                 Ok(()),
-                Err(TooLarge::Portals(MAX_GATES + 1)),
+                portals,
                 Err(TooLarge::Creatures(MAX_CREATURES + 1)),
-                Err(TooLarge::Visitors(MAX_SENT_VISITORS + 1)),
+                visitors,
+                Ok(()),
+                portals,
+                visitors,
             ],
         format!("{found:?}"),
     );

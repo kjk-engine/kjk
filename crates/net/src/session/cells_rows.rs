@@ -37,7 +37,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use sim::{Portal, Snapshot};
+use sim::{Portal, Snapshot, Visitors};
 
 use super::cells_msg::MAX_GATES;
 use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta};
@@ -78,14 +78,20 @@ impl fmt::Display for TooLarge {
     }
 }
 
-/// Whether players can be in the cell of `snapshot`, which has `portals`. The
-/// host asks before it makes the cell active, and when somebody comes from
-/// another cell.
-pub fn fits(portals: &[Portal], snapshot: &Snapshot) -> Result<(), TooLarge> {
-    let visitors = snapshot.visitors.here.len();
-    let creatures = (snapshot.entities.iter())
-        .filter(|entity| entity.sheet.is_some())
-        .count();
+/// Whether players can be in a cell with `portals` and `visitors`. The host
+/// asks when one of them changes, and with the cell's first snapshot when it
+/// begins to run. The dead count too. A sheet does not tell a creature from a
+/// thing, because a snapshot has only the sheets that are not in the module's
+/// data.
+pub fn fits(
+    portals: &[Portal],
+    visitors: &Visitors,
+    begins: Option<&Snapshot>,
+) -> Result<(), TooLarge> {
+    let visitors = visitors.here.len();
+    let entities = begins.map_or(&[][..], |snapshot| &snapshot.entities);
+    let fighters = entities.iter().filter(|entity| entity.fighter.is_some());
+    let creatures = fighters.count();
     if portals.len() > MAX_GATES {
         return Err(TooLarge::Portals(portals.len()));
     }

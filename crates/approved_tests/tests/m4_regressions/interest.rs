@@ -4,11 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collision::UNIT;
-use sim::interest::{AddedInterest, Doors, MAX_ALWAYS, MAX_SEEN_CELLS, SeatInterest, Why};
+use sim::interest::{
+    AddedInterest, CellInterest, Doors, MAX_ALWAYS, MAX_SEEN_CELLS, SeatInterest, Why,
+};
 use sim::{CellId, PortalSpec, Seat, SimId, Snapshot, StepReason, Universe, frame_xform};
 
 use crate::waits::{doorway, ready};
-use crate::{A, B, C, arenas, avatar, close, commoner, edit, origin, portal, universe};
+use crate::{
+    A, B, C, arenas, avatar, close, commoner, edit, frame, origin, portal, universe, universe_with,
+};
 
 fn snapshots(universe: &mut Universe) -> BTreeMap<CellId, Arc<Snapshot>> {
     (universe.active_cell_ids().into_iter())
@@ -28,7 +32,7 @@ fn cells(interest: &SeatInterest) -> Vec<(CellId, Why)> {
 
 /// A player is sent the cell of the character, and the cell behind a portal that
 /// is open and at most 30 m away. The character waits for the cell when it stands
-/// in the doorway.
+/// in the doorway or has walked on behind it.
 #[test]
 fn a_player_is_sent_the_cells_near_the_character() {
     // The doorway begins 105 units from the middle of A.
@@ -37,6 +41,7 @@ fn a_player_is_sent_the_cells_near_the_character() {
     for (at, open, expected) in [
         (metres(1.0), true, vec![home, (B, Why::Portal)]),
         (metres(-0.2), true, vec![home, (B, Why::Portal)]),
+        (metres(-4.0), true, vec![home, (B, Why::Portal)]),
         (metres(29.5), true, vec![home, (B, Why::Portal)]),
         (metres(30.5), true, vec![home]),
         (metres(1.0), false, vec![home]),
@@ -58,17 +63,20 @@ fn a_player_is_sent_the_cells_near_the_character() {
         if let Some(behind) = found.cells.get(1) {
             let way = frame_xform(universe.frames(), A, B).expect("known cells");
             assert!(close(units(behind.eye.at), way.apply_units(at)));
-            assert_eq!(behind.waited_for, at == metres(-0.2));
+            assert_eq!(behind.waited_for, at[0] > 105.0);
         }
     }
 }
 
 /// Cells that the host adds. A craft and windows go before portals, nothing
-/// comes twice, and there are never more than 4 cells.
+/// comes twice, and there are never more than 4 cells. Only the cells for which
+/// the character waits in a doorway go before the windows.
 #[test]
 fn a_host_adds_a_craft_and_windows() {
     let ids: Vec<CellId> = (0..7).map(CellId).collect();
-    let mut universe = universe(&arenas(&ids), 1);
+    // Two cells are at the same place behind the same doorway.
+    let place = |id, place| frame(id, if id == CellId(4) { 1 } else { place });
+    let mut universe = universe_with(&arenas(&ids), 1, place);
     for (id, to) in [(1, B), (2, CellId(4))] {
         universe
             .add_portal(PortalSpec {
@@ -79,32 +87,50 @@ fn a_host_adds_a_craft_and_windows() {
             .unwrap();
     }
     let craft = commoner(&mut universe, C);
+    let player = avatar(&mut universe, Seat(0));
     let (d, e) = (CellId(3), CellId(4));
     let home = (A, Why::Body);
     let window = |cell| (cell, Why::Window);
-    for (crafts, windows, expected) in [
+    let near = |cell| (cell, Why::Portal);
+    for (waits, crafts, windows, expected) in [
+        (false, vec![], vec![], vec![home, near(B), near(e)]),
         (
-            vec![],
-            vec![],
-            vec![home, (B, Why::Portal), (e, Why::Portal)],
-        ),
-        (
+            false,
             vec![craft],
             vec![d],
-            vec![home, (C, Why::Craft), window(d), (B, Why::Portal)],
+            vec![home, (C, Why::Craft), window(d), near(B)],
         ),
         (
+            false,
             vec![craft],
             vec![C, A, d, d, CellId(5), CellId(6)],
             vec![home, (C, Why::Craft), window(d), window(CellId(5))],
         ),
         // A craft that is gone has no cell.
         (
+            false,
             vec![SimId(9_999)],
             vec![e],
-            vec![home, window(e), (B, Why::Portal)],
+            vec![home, window(e), near(B)],
+        ),
+        // The character waits for both of them.
+        (
+            true,
+            vec![],
+            vec![C, d, CellId(5)],
+            vec![home, near(B), near(e), window(C)],
+        ),
+        (
+            true,
+            vec![craft],
+            vec![d],
+            vec![home, (C, Why::Craft), near(B), near(e)],
         ),
     ] {
+        let x = if waits { 110.0 } else { 0.0 };
+        edit(&mut universe, A, |cell| {
+            *origin(cell, player) = [x, 0.0, 40.0]
+        });
         let added = AddedInterest {
             crafts: crafts.iter().map(|craft| (Seat(0), *craft)).collect(),
             windows: [(Seat(0), windows)].into(),
@@ -113,6 +139,9 @@ fn a_host_adds_a_craft_and_windows() {
         let found = interest(&mut universe, &added);
         assert_eq!(cells(&found), expected);
         assert!(found.cells.len() <= MAX_SEEN_CELLS);
+        let is_right =
+            |cell: &CellInterest| cell.waited_for == (waits && [B, e].contains(&cell.cell));
+        assert!(found.cells.iter().all(is_right), "{found:?}");
     }
 }
 

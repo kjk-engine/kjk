@@ -990,7 +990,12 @@ fn approach(
 ///   had taken for solid under the way;
 /// - has no drop behind it: a body going on a half width from the top
 ///   meets more solid, or has some under it no lower than a metre under
-///   the edge (a parapet over a pit keeps its wall).
+///   the edge (a parapet over a pit keeps its wall);
+/// - is not thin, unless walkable floor lies straight behind it. A top is
+///   thin where what is under a body a half width behind it lies more than
+///   a step lower. A counter with floor behind it can be jumped. A rail over
+///   a shallow channel, as along the catwalks of the Taris sewers, keeps its
+///   wall, or a jump would come to rest on it.
 pub(crate) fn furniture_top(
     rooms: &Level,
     floor: &dyn Fn([f32; 2], f32, f32) -> bool,
@@ -1064,6 +1069,7 @@ pub(crate) fn furniture_top(
         let reach = HALF_WIDTH * UNIT;
         let past = [p[0] + behind[0] * reach, p[1] + behind[1] * reach];
         let on = rooms.trace(at(p, top), at(past, top), &column, Contents::SOLID);
+        let mut thin = false;
         if on.fraction >= 1.0 {
             let under = rooms.trace(
                 at(past, top),
@@ -1074,6 +1080,9 @@ pub(crate) fn furniture_top(
             if under.fraction >= 1.0 {
                 return None;
             }
+            // A rail or thin barrier drops more than a step right behind its
+            // top (e.g. over a catwalk lip or shallow channel).
+            thin = top - under.end[2] > step;
         }
         // Closed behind: a wall from the top to the roof, or walkable
         // floor again, straight back and to either side of it; or floor
@@ -1129,8 +1138,13 @@ pub(crate) fn furniture_top(
             }
         };
         let [back, one, two] = BEHIND.each_ref().map(behind_it);
-        let closed = (one == Behind::Floor && two == Behind::Floor)
-            || ![back, one, two].contains(&Behind::Open);
+        // A thin top (half-wall, counter, bench) only opens a jumpable slot
+        // when walkable floor also lies straight behind it, never loosening
+        // the surrounding closed-behind check (so an open drop to either side
+        // still keeps the edge wall whole).
+        let closed = ((one == Behind::Floor && two == Behind::Floor)
+            || ![back, one, two].contains(&Behind::Open))
+            && (!thin || back == Behind::Floor);
         closed.then_some(top - UNDER_TOP)
     })
 }

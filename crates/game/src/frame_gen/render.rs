@@ -165,6 +165,7 @@ struct GateResources<'w> {
     ui_open: Option<Res<'w, crate::ui_view::UiOpen>>,
     photo_mode: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     temporal_cut: Option<Res<'w, crate::temporal::TemporalCut>>,
+    gpu_load: Option<Res<'w, crate::gpu_load::GpuLoad>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -182,6 +183,14 @@ fn update_gate(
         .display
         .as_deref()
         .is_some_and(|d| d.frame_gen.enabled());
+    if enabled {
+        let scene_gpu = res
+            .gpu_load
+            .as_deref()
+            .and_then(|load| load.recent_spread(0.5))
+            .map(|spread| f64::from(spread.p50));
+        res.status.set_scene_gpu_ms(scene_gpu);
+    }
     if enabled && !prev.was_enabled {
         res.status.retry();
     }

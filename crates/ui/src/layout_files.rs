@@ -28,7 +28,7 @@ pub const OVERRIDES: &str = "ui.layout_overrides";
 /// layout has unless it says otherwise.
 const FRAME: [i32; 2] = [800, 600];
 
-/// The layout files' folder in the checkout this was built from.
+/// The layout files' folder in the checkout (`catalogue::root`).
 pub fn folder() -> PathBuf {
     crate::catalogue::root().join(LAYOUTS)
 }
@@ -86,7 +86,7 @@ pub fn standalone_text(name: &str) -> Option<Result<(String, String), String>> {
 }
 
 /// Embedded first-party layout TOML text for shipped binaries that lack a
-/// `CARGO_MANIFEST_DIR` checkout on disk.
+/// checkout on disk.
 pub fn embedded_layout(name: &str) -> Option<&'static str> {
     let key = name.trim_start_matches(PREFIX).to_ascii_lowercase();
     match key.as_str() {

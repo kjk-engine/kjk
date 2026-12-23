@@ -1,12 +1,15 @@
 //! What the cells of a universe share: whatever happens in several of them in
 //! one tick must end as it would in one world.
 
+use std::sync::Arc;
+
+use sim::fog::{Explored, of};
 use sim::hooks::{ComponentLifetime, ComponentPlaces};
 use sim::inventory::{Item, PARTY};
 use sim::rng::SimRng;
 use sim::script::State;
 use sim::{
-    CampaignIntent, CellId, Level, Seat, Stash, Stashed, StepReason, TickInput, Universe,
+    CampaignIntent, CellId, Level, Seat, Snapshot, Stash, Stashed, StepReason, TickInput, Universe,
     UniverseHead, UniverseLoadPolicy,
 };
 
@@ -413,5 +416,30 @@ fn the_modules_left_are_in_a_save() {
     for cell in [A, B, C] {
         let stash = snapshot(&mut loaded, cell).stash;
         assert_eq!(stash.bytes(), before.bytes(), "{cell:?}");
+    }
+}
+
+/// Three cells explore maps in one tick. The first cell's module is the last by
+/// name, and the other two cells are of the same module.
+#[test]
+fn maps_that_several_cells_explore_can_be_read_again() {
+    let mut universe = universe(&arenas(&[A, B, C]), 1);
+    let explores = [(A, "tar_m02aa", 0), (B, "danm13", 1), (C, "danm13", 2)];
+    for (cell, module, explored) in explores {
+        edit(&mut universe, cell, |snapshot| {
+            let map = Explored::from_cells(module, [4, 4], |column, _| column == explored);
+            snapshot.explored = Arc::new(vec![map]);
+        });
+    }
+    step(&mut universe, 1);
+    for cell in [A, B, C] {
+        let bytes = snapshot(&mut universe, cell).encode();
+        let read = Snapshot::decode(&bytes).expect("the maps are in order");
+        let columns = |module: &str| {
+            let map = of(&read.explored, module).expect("every cell has it");
+            [0, 1, 2, 3].map(|column| map.explored(column, 0))
+        };
+        assert_eq!(columns("tar_m02aa"), [true, false, false, false]);
+        assert_eq!(columns("danm13"), [false, true, true, false]);
     }
 }

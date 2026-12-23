@@ -1946,6 +1946,58 @@ fn held_actions(probes: &mut crate::probes::Probes) {
     );
 }
 
+/// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`
+/// until released), and timing out into `rejoin_attempt` clears any withheld
+/// `Loaded` bytes so an old epoch's `Loaded` never reaches a new session.
+fn rejoin_withheld_loaded(probes: &mut crate::probes::Probes) {
+    let arena = Level::arena();
+    let ground = pinned::proving_ground();
+    let at = Peer::Local(1);
+    let (mut server, _) = one_seat();
+    let mut now = NetTime(0);
+    let config = ClientConfig {
+        rejoin_us: REJOIN_US,
+        ..ClientConfig::default()
+    };
+    let client = Client::connect(credentials("own"), HOST, 9, now, config);
+    let ok = client.ok().map(|mut client| {
+        client.hold_loaded(true);
+        let levels = (&arena, &ground);
+        exchange((&mut server, &mut client, at), &mut now, levels, 20);
+        // With `hold_loaded(true)`, `try_start` must withhold `Loaded` so
+        // `act` stays queued until `hold_loaded(false)`.
+        client.act(sim::action::Action::TakeAll(11));
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        let held_while_locked = server.actions().is_empty();
+        // Now let the link time out while `withheld` is still set.
+        let mut timed_out = false;
+        for _ in 0..80 {
+            now = now.plus(100_000);
+            while client.poll_transmit(now).is_some() {}
+            while let Some(ev) = client.poll_event() {
+                if matches!(ev, ClientEvent::Rejoining { .. }) {
+                    timed_out = true;
+                }
+            }
+            if timed_out {
+                break;
+            }
+        }
+        // Drain any reconnect handshake packet, then release `hold_loaded`:
+        // no stale `Loaded` packet should be queued.
+        while client.poll_transmit(now).is_some() {}
+        client.hold_loaded(false);
+        let stale_unsent = client.poll_transmit(now);
+        (held_while_locked, timed_out, stale_unsent.is_none())
+    });
+    probes.check(
+        "rejoin: try_start holds Loaded and timeout clears withheld Loaded",
+        "try_start withholds Loaded while hold_loaded is true, and rejoin_attempt clears withheld Loaded on timeout",
+        ok == Some((true, true, true)),
+        format!("{ok:?}"),
+    );
+}
+
 /// An install the host abandons, as it does when the module fails to load,
 /// leaves the world as it was. The host's own player then switches the
 /// party's leader, and the host takes that action at once. Before, the
@@ -2274,6 +2326,7 @@ pub fn seat_probes() -> crate::probes::Probes {
     );
     held_actions(&mut probes);
     abandoned_install_actions(&mut probes);
+    rejoin_withheld_loaded(&mut probes);
 
     // A slow player still builds the level it joined in when the host
     // installs the next one.

@@ -368,13 +368,7 @@ pub(crate) fn run(
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake(args) => {
-            let profile = match crate::cli_profile::load_flag(profile_flag) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            crate::editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args, profile_flag),
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
             game,
@@ -916,6 +910,22 @@ pub(crate) fn run(
                 rounds,
             } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
+            NetVerb::Places {
+                game,
+                modules,
+                characters,
+                seconds,
+                threads,
+                at_real_speed,
+            } => {
+                let plan = universe_host::probes::Plan {
+                    characters,
+                    seconds,
+                    threads,
+                    at_real_speed,
+                };
+                net_cells_verb::places(&discover(), &game, &modules, &plan)
+            }
             NetVerb::Session { only, soak_minutes } => {
                 net_session_verb::session(&discover(), only.as_deref(), soak_minutes)
             }
@@ -1558,6 +1568,31 @@ pub(crate) enum NetVerb {
     HostTime {
         #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
         creatures: Vec<u32>,
+    },
+    /// How long a host takes for a tick when every player is in a module of
+    /// their own
+    Places {
+        /// `k1` or `tsl`
+        #[arg(long, default_value = "k1")]
+        game: String,
+        /// One player plays in each of these modules
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "tar_m02aa,danm13,tat_m17aa,kas_m22aa,manm26aa,korr_m33aa"
+        )]
+        modules: Vec<String>,
+        /// The characters that are alive in each module at least
+        #[arg(long, default_value_t = 40)]
+        characters: usize,
+        #[arg(long, default_value_t = 30.0)]
+        seconds: f64,
+        /// The threads that step the modules, or as many as the game uses
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Each tick begins when it would in a game
+        #[arg(long)]
+        at_real_speed: bool,
     },
     /// What a host's snapshots cost a client, from one of its recordings:
     /// KB/s by baseline age, by entity kind and by record field group

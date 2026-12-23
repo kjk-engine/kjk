@@ -226,11 +226,11 @@ fn a_fight_at_a_doorway_waits_too() {
     }
 }
 
-/// The state of a save: a loaded game still waits, and its clients have nothing
-/// yet. The hash of the universe covers what the clients have, but only when
-/// portals wait.
+/// A save has which cells the clients had. A game that is loaded has no clients
+/// yet, so nobody waits in it until its host asks for that again. The hash of the
+/// universe covers what the clients have, but only when portals wait.
 #[test]
-fn a_loaded_game_waits_for_new_clients() {
+fn a_loaded_game_waits_only_for_its_host() {
     let hash_after = |waits: bool, cell_ready: bool| {
         let mut universe = doorway(waits, 1);
         let step = universe.step(1, &ready(B, cell_ready), 8, StepReason::Authority);
@@ -243,8 +243,19 @@ fn a_loaded_game_waits_for_new_clients() {
     assert!(universe.lets_through(Seat(0), B));
     let head = save(&mut universe);
     assert_eq!(head.waits.ready.len(), 1);
-    let loaded = load(&head, &sim::Level::arena());
-    assert!(loaded.portals_wait() && loaded.ready_cells().is_empty());
+    for has_host in [false, true] {
+        let mut loaded = load(&head, &sim::Level::arena());
+        assert!(!loaded.portals_wait() && loaded.ready_cells().is_empty());
+        if has_host {
+            loaded.set_portals_wait(true);
+        }
+        let player = avatar(&mut loaded, Seat(0));
+        stand(&mut loaded, A, player, IN_DOORWAY);
+        step(&mut loaded, 2);
+        let expected = if has_host { A } else { B };
+        let cell = loaded.seat_cell(Seat(0));
+        assert_eq!(cell, Some(expected), "with a host: {has_host}");
+    }
 
     // Only active cells are ready, so the list cannot grow without an end.
     universe.step(2, &ready(CellId(77), true), 8, StepReason::Authority);

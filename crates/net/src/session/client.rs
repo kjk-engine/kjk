@@ -1029,6 +1029,7 @@ impl Client {
         self.state = State::Ended(last);
         self.rejoin = None;
         self.unsent.clear();
+        self.withheld = None;
         self.events.push_back(ClientEvent::Ended(why));
     }
 
@@ -1047,8 +1048,10 @@ impl Client {
         if now >= until {
             return self.end(Refusal::Timeout);
         }
-        // The actions held for the session that timed out go with it.
+        // The actions and any withheld `Loaded` for the timed-out session go
+        // with it so an old epoch never reaches the new session.
         self.unsent.clear();
+        self.withheld = None;
         self.nonce = next_nonce(&self.config.nonce_key, self.nonce);
         let credentials = Credentials {
             reconnect: self.token,
@@ -1865,7 +1868,9 @@ impl Client {
         let Some(loaded) = self.play_newest(now) else {
             return;
         };
-        if let State::Connected(session) = &mut self.state {
+        if self.hold_loaded {
+            self.withheld = Some(loaded);
+        } else if let State::Connected(session) = &mut self.state {
             tell_loaded(session, &loaded, &mut self.unsent);
         }
         self.events.push_back(ClientEvent::Loaded { epoch });

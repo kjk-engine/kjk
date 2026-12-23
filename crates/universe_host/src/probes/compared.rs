@@ -11,7 +11,8 @@ use sim::{CellId, SimId, Snapshot};
 #[derive(Default)]
 pub struct World {
     pub past: Past,
-    pub newest: Option<(CellState, Arc<Snapshot>)>,
+    pub state: Option<CellState>,
+    pub newest: Option<Arc<Snapshot>>,
 }
 
 /// The snapshots that a client rebuilt, and what was wrong in them.
@@ -76,7 +77,7 @@ impl Compared {
         // In the classic form a session with more than 4 seats does not say
         // which rows are old.
         let from = match world.newest.as_ref() {
-            Some((_, newest)) if newest.seats() > 4 => classic.map_or(0, |last| last + 1),
+            Some(newest) if newest.seats() > 4 => classic.map_or(0, |last| last + 1),
             _ => 0,
         };
         let hidden = &self.hidden;

@@ -1478,10 +1478,7 @@ pub(super) fn command_words(
         ["bake", "keep"] => keep_shown_bake(state)?,
         ["bake", "drop"] => {
             let project = &state.editor.project;
-            let kept = project
-                .folder
-                .join("bakes")
-                .join(project.module.to_ascii_lowercase());
+            let kept = studio_core::project::kept_bake_path(&project.folder, &project.module);
             if !kept.is_dir() {
                 return Err("the project keeps no bake of this level".into());
             }
@@ -2075,9 +2072,35 @@ pub(super) fn start_bake(
             dump.display()
         ));
     }
-    let mut entry = std::fs::read_to_string(light_data.join("bake.toml"))
-        .map(|text| studio_core::levels::bake_entry(&text, &project.module))
-        .map_err(|error| format!("bake.toml: {error}"))?;
+    // The area's light file sets its bake in its `[bake]` table, before
+    // `bake.toml`'s entry for the module. It is read again now, so a light
+    // file changed since the scene was drawn bakes as it is now. A light
+    // file that does not read or parse stops the bake, where the drawing
+    // keeps its last good text.
+    let mut area_data = (*scene.area_data).clone();
+    let _ = area_data.reload();
+    if let Some(why) = area_data.light_problem() {
+        return Err(format!("The bake did not start, because the {why}"));
+    }
+    let light_file = area_data.light_file();
+    let bake_toml = match std::fs::read_to_string(light_data.join("bake.toml")) {
+        Ok(text) => text,
+        Err(_)
+            if light_file
+                .and_then(studio_core::levels::light_file_entry)
+                .is_some() =>
+        {
+            String::new()
+        }
+        Err(error) => return Err(format!("bake.toml: {error}")),
+    };
+    let mut entry = studio_core::levels::module_entry(light_file, &bake_toml, &project.module);
+    if let Some(problem) = entry.problems.first() {
+        return Err(format!(
+            "the bake settings of {}: {problem}",
+            project.module
+        ));
+    }
     // A module whose entry sets no sun takes the sun the project sets for
     // its area, seen from the middle of its floors. A new map's sun lit
     // its characters and none of its bake, and the owner's snowfield came

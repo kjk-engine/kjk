@@ -16,7 +16,7 @@
 //! `KJK_SHADER_DIR` makes kjk read its shaders from a folder instead of the
 //! copies built into the program, so that a change to a shader needs no
 //! build. `KJK_SHADER_DIR=src` names this crate's source folder in the
-//! checkout the program was built from. kjk then also checks those files
+//! checkout (`ui::catalogue::root`). kjk then also checks those files
 //! while it runs, and a shader that changes is compiled again at once,
 //! with every pipeline that uses it. A build with the `disk-shaders`
 //! feature watches the files. Other builds check them every 250 ms, so
@@ -35,6 +35,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
+
+/// This crate's source folder in the checkout (`ui::catalogue::root`).
+fn own_folder() -> PathBuf {
+    ui::catalogue::root().join("crates/game/src")
+}
 
 /// The source of the shader file `$file` of this crate's source folder:
 /// built into the program, or read from disk with `disk-shaders`
@@ -106,7 +111,7 @@ pub fn disk_source(file: &str) -> &'static str {
 /// source folder. A folder that holds only some shaders is said once.
 #[cfg(feature = "disk-shaders")]
 fn disk_path(file: &str) -> PathBuf {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = own_folder();
     let Some(dir) = shader_dir() else {
         return src.join(file);
     };
@@ -203,10 +208,6 @@ pub struct SystemShader {
     /// Its text as built into the program. Empty in a build with
     /// `disk-shaders`, which reads the file instead (`text`).
     pub source: &'static str,
-    /// The file in the system's source folder, on the machine that built
-    /// the program. Empty in a players' build (without `disk-shaders` or
-    /// `probes`), which never reads a path of the machine that built it.
-    pub path: &'static str,
     /// The system's shader folder in the workspace, `crates/<package>/src`.
     /// It is the same in every build and holds no path of the machine that
     /// built the program, so messages can name it.
@@ -224,8 +225,7 @@ pub struct SystemShader {
 /// the program, and fails to compile when the file names a spare slot of
 /// the look-dev build (`main_shader::names_spare_slot`, docs/MAIN-SHADER.md). A build
 /// with that feature does not build the file in, so an edit to it compiles
-/// nothing, and the file is read while kjk runs. Only a build with
-/// `disk-shaders` or `probes` keeps the file's path.
+/// nothing, and the file is read while kjk runs.
 ///
 /// The rendering hub alone names its shaders with
 /// `system_shader!(checked_by_build_script "odyssey.wesl", ..)`, which is
@@ -255,10 +255,6 @@ macro_rules! system_shader {
                 )),
                 #[cfg(feature = "disk-shaders")]
                 source: "",
-                #[cfg(any(feature = "disk-shaders", feature = "probes"))]
-                path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
-                #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
-                path: "",
                 folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
                 clamped: &[$($list),*],
             };
@@ -289,10 +285,6 @@ macro_rules! system_shader {
             )),
             #[cfg(feature = "disk-shaders")]
             source: "",
-            #[cfg(any(feature = "disk-shaders", feature = "probes"))]
-            path: ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/src/", $file),
-            #[cfg(not(any(feature = "disk-shaders", feature = "probes")))]
-            path: "",
             folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
             clamped: &[$($list),*],
         }
@@ -348,7 +340,7 @@ impl SystemShader {
                     "{} was built with the disk-shaders feature and reads its shaders from \
                      disk, but {} cannot be read",
                     self.file,
-                    self.path
+                    self.own_file().display()
                 );
                 self.source.to_owned()
             },
@@ -398,13 +390,18 @@ impl SystemShader {
             .filter(|file| file.is_file())
     }
 
+    /// The shader's file in the system's own folder in the checkout.
+    fn own_file(&self) -> PathBuf {
+        ui::catalogue::root().join(self.folder).join(self.file)
+    }
+
     /// The shader's file in the system's own folder, in a development
     /// build, which holds no copy of the shader. Any other build uses its
     /// copy instead.
     fn in_own_folder(&self) -> Option<PathBuf> {
         self.source
             .is_empty()
-            .then(|| PathBuf::from(self.path))
+            .then(|| self.own_file())
             .filter(|file| file.is_file())
     }
 
@@ -595,11 +592,10 @@ pub fn shader_dir() -> Option<&'static Path> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let Some(dir) = std::env::var_os("KJK_SHADER_DIR") else {
-            return cfg!(feature = "disk-shaders")
-                .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+            return cfg!(feature = "disk-shaders").then(own_folder);
         };
         let dir = if dir == "src" {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+            own_folder()
         } else {
             PathBuf::from(dir)
         };
@@ -1061,9 +1057,9 @@ pub fn unclamped_loops_in<'a>(sources: impl Iterator<Item = (&'a str, &'a str)>)
 /// WESL files missing from `SHADERS`. Bevy 0.20 ignores shader definitions
 /// on a plain WGSL shader, so every kjk shader must be a `.wesl` file.
 pub fn unconverted_shaders() -> Vec<String> {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return vec![format!("{folder}: not readable")];
+    let folder = own_folder();
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return vec![format!("{}: not readable", folder.display())];
     };
     let mut found: Vec<String> = entries
         .flatten()
@@ -1101,12 +1097,10 @@ pub fn spare_slots_named() -> Vec<String> {
 fn unlisted_system_shaders() -> Vec<String> {
     let mut found = Vec::new();
     for (owner, shaders) in system_shaders() {
-        let folders: std::collections::BTreeSet<&Path> = shaders
-            .iter()
-            .filter_map(|shader| Path::new(shader.path).parent())
-            .collect();
+        let folders: std::collections::BTreeSet<&str> =
+            shaders.iter().map(|shader| shader.folder).collect();
         for folder in folders {
-            let Ok(entries) = std::fs::read_dir(folder) else {
+            let Ok(entries) = std::fs::read_dir(ui::catalogue::root().join(folder)) else {
                 continue;
             };
             for name in entries
@@ -1155,11 +1149,11 @@ fn perf_server_reads_back() -> Result<String, String> {
         return sim::probe::check(false, format!("{} not made: {error}", root.display()));
     }
     let own_file = own.join("seed_probe.wesl");
-    let own_path: &'static str = own_file.to_string_lossy().into_owned().leak();
+    // A whole path, which `own_file` takes as it is.
+    let own_folder: &'static str = own.to_string_lossy().into_owned().leak();
     let built_in = SystemShader {
         file: "seed_probe.wesl",
         source: text,
-        path: "",
         folder: "",
         clamped: &[],
     };
@@ -1170,8 +1164,7 @@ fn perf_server_reads_back() -> Result<String, String> {
     let from_own = SystemShader {
         file: "seed_probe.wesl",
         source: "",
-        path: own_path,
-        folder: "",
+        folder: own_folder,
         clamped: &[],
     };
     let (source, read) = from_own.source_in(Some(&dir), true);

@@ -428,9 +428,13 @@ fn composite(
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    (live_views, mut view_cache): (
+        Option<Res<crate::view_cache::LiveViews>>,
+        Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
+    ),
     mut ctx: RenderContext,
 ) {
+    crate::view_cache::prune(&mut view_cache, live_views.as_deref());
     let (extracted, target, composite, id) = view.into_inner();
     let view_key = extracted.retained_view_entity;
     #[cfg(feature = "fsr")]

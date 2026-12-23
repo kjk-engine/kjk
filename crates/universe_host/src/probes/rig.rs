@@ -16,11 +16,13 @@ use net::codec::{CellRebuilt, CellState};
 use net::netem::Conditions;
 use net::probes::Probes;
 use net::session::ClientConfig;
-use net::session::cells_client::{CellClient, Made};
+use net::session::cells_client::{CellClient, Made, Rings};
 use net::session::cells_msg::CellPlace;
+use net::session::cells_rows::MAX_STATE_AGE;
 use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
+use net::wire::frame;
 use sim::combat::sheet::Sheet;
 use sim::interest::AddedInterest;
 use sim::{
@@ -41,9 +43,9 @@ pub const FRAME_US: u64 = 8_000;
 /// A client's commands arrive this many ticks before their tick on a link
 /// without jitter.
 const LEAD: u64 = 3;
-/// How many ticks of its world the host's past has. A row is never sent from an
-/// older state.
-const PAST: u64 = 2_000;
+/// How many ticks of its world the host's past has. A row whose state is older
+/// is a fault.
+const PAST: u64 = 4 * MAX_STATE_AGE;
 /// How near a character comes to the place where it goes, in sim units.
 const NEAR: f32 = 6.0;
 /// The distance between the lanes in which the characters walk, in sim units.
@@ -55,8 +57,8 @@ const UNUSED: u64 = 125;
 /// along x, and all of them on the first cell's side of the doorway.
 const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
 
-/// The place of a cell in the universe: `APART` units along x for each.
-pub const APART: i32 = 200;
+/// How far two neighbours are apart in the universe, in sim units along x.
+const APART: i32 = 200;
 
 /// One cell of a session's universe.
 #[derive(Clone)]
@@ -67,6 +69,19 @@ pub struct Planned {
     /// The tick from which the host can run it. The first cell runs at once.
     pub from: u64,
     pub level: Level,
+    /// Its place in the universe, in sim units along x.
+    pub begins: i32,
+}
+
+impl Planned {
+    /// The cell's frame before its origin moves.
+    fn frame(&self) -> CellFrame {
+        let kind = match self.level.is_open_space() {
+            true => CellKind::Space,
+            false => CellKind::Module,
+        };
+        CellFrame::at_units(self.id, [self.begins, 0, 0]).of_kind(kind)
+    }
 }
 
 /// What a session is made of.
@@ -81,6 +96,8 @@ pub struct Setup {
     pub moves: Vec<(u64, CellId, [i32; 3])>,
     /// What each character begins with.
     pub sheet: Sheet,
+    /// How many cells run at most.
+    pub room: usize,
 }
 
 impl Setup {
@@ -94,6 +111,7 @@ impl Setup {
                 wanderers: *wanderers,
                 from: *from,
                 level: Level::arena(),
+                begins: APART * id as i32,
             })
             .collect();
         let doorways = cells.windows(2).zip(1..);
@@ -107,6 +125,7 @@ impl Setup {
             added: AddedInterest::default(),
             moves: Vec::new(),
             sheet: WorldConfig::one_seat().sheet,
+            room: usize::MAX,
         }
     }
 
@@ -114,7 +133,7 @@ impl Setup {
     /// cell is active. A session with one cell has the universe that a module
     /// of KOTOR has.
     fn universe(&self, change: impl FnOnce(&mut Universe)) -> Universe {
-        let first = self.cells[0].id;
+        let first = &self.cells[0];
         let most = self.cells.len() as u8;
         let config = |planned: &Planned| WorldConfig {
             seats: self.seats,
@@ -123,15 +142,15 @@ impl Setup {
             sheet: self.sheet,
             ..WorldConfig::one_seat()
         };
-        let (begun, level) = (config(&self.cells[0]), self.cells[0].level.clone());
+        let (begun, level) = (config(first), first.level.clone());
         let universe = match most {
             1 => Universe::new_single_cell(begun, level),
-            _ => Universe::new_multi_cell(most, first, place(first, &level), begun, level),
+            _ => Universe::new_multi_cell(most, first.id, first.frame(), begun, level),
         };
         let mut universe = universe.unwrap_or_else(|error| panic!("the first cell: {error}"));
         for planned in &self.cells[1..] {
             let (id, level) = (planned.id, planned.level.clone());
-            (universe.activate_cell(id, place(id, &level), level, config(planned)))
+            (universe.activate_cell(id, planned.frame(), level, config(planned)))
                 .unwrap_or_else(|error| panic!("cell {id:?}: {error}"));
         }
         for portal in &self.portals {
@@ -154,6 +173,8 @@ impl Setup {
             cells: cells.collect(),
             unused: BTreeMap::new(),
             moves: self.moves.clone(),
+            room: self.room,
+            no_room: BTreeSet::new(),
         })
     }
 
@@ -161,19 +182,15 @@ impl Setup {
         let levels = self.cells.iter().map(|cell| (cell.id, cell.level.clone()));
         levels.collect()
     }
+
+    fn frames(&self) -> BTreeMap<CellId, CellFrame> {
+        let frames = self.cells.iter().map(|cell| (cell.id, cell.frame()));
+        frames.collect()
+    }
 }
 
 /// The levels of a universe.
 type Levels = BTreeMap<CellId, Level>;
-
-/// The place of a cell in the universe before its origin moves.
-fn place(id: CellId, level: &Level) -> CellFrame {
-    let kind = match level.is_open_space() {
-        true => CellKind::Space,
-        false => CellKind::Module,
-    };
-    CellFrame::at_units(id, [APART * id.0 as i32, 0, 0]).of_kind(kind)
-}
 
 /// Open space, in which nothing is built.
 pub fn open_space() -> Level {
@@ -207,6 +224,9 @@ struct RigCells {
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
     moves: Vec<(u64, CellId, [i32; 3])>,
+    room: usize,
+    /// The cells for which a character waits and that have no room.
+    no_room: BTreeSet<CellId>,
 }
 
 impl Cells for RigCells {
@@ -230,12 +250,26 @@ impl Cells for RigCells {
         active: &BTreeSet<CellId>,
     ) -> Vec<CellChange> {
         let mut changes = Vec::new();
-        for cell in used.keys().filter(|cell| !active.contains(cell)) {
+        // The cells for which a character waits come first. Without room, a
+        // cell that is only near is stored for them.
+        let (first, others): (Vec<CellId>, Vec<CellId>) = (used.keys())
+            .filter(|cell| !active.contains(cell))
+            .partition(|cell| used[cell].waited_for);
+        let free = self.room.saturating_sub(active.len());
+        self.no_room.clear();
+        if free == 0 && !first.is_empty() {
+            let near = |cell: &&CellId| used.get(cell).is_some_and(|used| used.is_only_near());
+            match active.iter().find(near) {
+                Some(cell) => changes.push(CellChange::Store(*cell)),
+                None => self.no_room.extend(&first),
+            }
+        }
+        for cell in first.iter().chain(&others).take(free) {
             let ready = self.cells.get(cell).filter(|cell| cell.from <= tick);
             changes.extend(ready.map(|planned| {
                 CellChange::Activate(Box::new(NewCell {
                     cell: *cell,
-                    frame: place(*cell, &planned.level),
+                    frame: planned.frame(),
                     level: planned.level.clone(),
                     config: WorldConfig::one_seat(),
                     digest: [0; 32],
@@ -257,6 +291,10 @@ impl Cells for RigCells {
 
     fn failed(&mut self, cell: CellId, _: &str) {
         self.cells.remove(&cell);
+    }
+
+    fn has_no_room(&self, cell: CellId) -> bool {
+        self.no_room.contains(&cell)
     }
 }
 
@@ -413,6 +451,10 @@ pub struct Rig {
     /// Only a session with one cell has it.
     pub mirror: Option<Mirror>,
     past: BTreeMap<CellId, World>,
+    /// Whether the clients' snapshots are compared with the host's worlds. It
+    /// takes longer than the host's own work, so a session that is timed at
+    /// real speed turns it off before anybody joins.
+    pub compares: bool,
     /// Where the cells are.
     frames: BTreeMap<CellId, CellFrame>,
     /// One for each universe of the session, with its levels.
@@ -438,7 +480,7 @@ impl Rig {
         let stage = LevelRequest::Stage(setup.cells[0].level.id());
         let mut server = Server::new(config_of(setup.seats), stage.clone());
         let now = NetTime(1_000_000);
-        let (cells, levels) = (setup.cells(), setup.levels());
+        let (cells, levels, frames) = (setup.cells(), setup.levels(), setup.frames());
         let mirror = (setup.cells.len() == 1).then(|| {
             let mut server = Server::new(config_of(setup.seats), stage);
             let first = universe.cell_mut(universe.primary_cell());
@@ -460,7 +502,8 @@ impl Rig {
             link: setup.link,
             mirror,
             past: BTreeMap::new(),
-            frames: BTreeMap::new(),
+            compares: true,
+            frames,
             recordings: vec![(recording, levels)],
             took: Vec::new(),
             jobs: Vec::new(),
@@ -474,17 +517,37 @@ impl Rig {
     /// Another player joins. Returns its place in `guests`.
     pub fn join(&mut self) -> usize {
         let number = self.next_number();
+        let mut client = CellClient::connect(self.now, number.into());
+        if self.is_crowd() {
+            client.rings = Rings::SHORT;
+        }
         self.guests.push(Guest {
-            client: CellClient::connect(self.now, number.into()),
+            client,
             line: Line::new(number, self.link),
             goal: None,
             held: Command::default(),
             watched: Vec::new(),
             classic_at: None,
             frame_at: self.now,
-            seen: Compared::new(if self.server.seats() > 16 { 8 } else { 1 }),
+            seen: Compared::new(self.compares_every()),
         });
         self.guests.len() - 1
+    }
+
+    /// Whether so many can play that their snapshots need much memory.
+    fn is_crowd(&self) -> bool {
+        self.server.seats() > 16
+    }
+
+    /// One of so many snapshots of a client is compared.
+    fn compares_every(&self) -> u32 {
+        if !self.compares {
+            u32::MAX
+        } else if self.is_crowd() {
+            8
+        } else {
+            1
+        }
     }
 
     /// Another player joins with the game's client. Returns its place in
@@ -492,7 +555,8 @@ impl Rig {
     pub fn join_player(&mut self, config: ClientConfig) -> usize {
         let number = self.next_number();
         let levels = self.recordings.last().expect("a universe").1.clone();
-        let player = Player::connect(self.now, number, self.link, levels, config);
+        let mut player = Player::connect(self.now, number, self.link, levels, config);
+        player.seen = Compared::new(self.compares_every());
         self.players.push(player);
         self.players.len() - 1
     }
@@ -629,17 +693,17 @@ impl Rig {
             }
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
-                let level = &self.recordings.last().expect("a universe").1[cell];
-                let frame = self.frames.entry(*cell);
-                let frame = frame.or_insert_with(|| place(*cell, level));
-                let bytes = sim::cell_frame_bytes(frame).into();
-                let before = world.newest.as_ref().map(|(state, _)| state);
-                let state = CellState::stepped(snapshot, bytes, before);
+                world.newest = Some(snapshot.clone());
+                if !self.compares {
+                    continue;
+                }
+                let bytes = sim::cell_frame_bytes(&self.frames[cell]).into();
+                let state = CellState::stepped(snapshot, bytes, world.state.as_ref());
                 world.past.add(state.clone(), (**snapshot).clone());
                 if tick.tick.is_multiple_of(PAST / 4) {
                     world.past.forget(tick.tick.saturating_sub(PAST), tick.tick);
                 }
-                world.newest = Some((state, snapshot.clone()));
+                world.state = Some(state);
             }
             let players = self.server.stats().connections.len();
             for entry in &stepped.step.crossings {
@@ -666,7 +730,7 @@ impl Rig {
 
     /// Runs the session until `is_so`, but not longer than `seconds`. Returns
     /// after how many seconds it was so.
-    pub fn until(&mut self, seconds: f64, is_so: impl Fn(&Rig) -> bool) -> Option<f64> {
+    pub fn until(&mut self, seconds: f64, mut is_so: impl FnMut(&Rig) -> bool) -> Option<f64> {
         let begun = self.now;
         while self.now.since(begun) < (seconds * 1e6) as u64 {
             self.turn();
@@ -675,6 +739,17 @@ impl Rig {
             }
         }
         None
+    }
+
+    /// The player of `guest` leaves the game, so its seat is free at once.
+    pub fn leave(&mut self, guest: usize) {
+        let client = &mut self.guests[guest].client;
+        let seat = client.seat.expect("it plays");
+        client.send_frame(frame::DISCONNECT, &[]);
+        self.wait_for("the player who leaves is gone", |rig| {
+            rig.connection(seat.0).is_none()
+        });
+        self.guests[guest].line.cut = true;
     }
 
     /// Lets `players` players join, and waits until each of them plays.
@@ -770,7 +845,7 @@ impl Rig {
         }
         self.recordings.push((recording, levels));
         self.past.clear();
-        self.frames.clear();
+        self.frames = setup.frames();
         let cells = setup.cells();
         let (now, server) = (self.now, &mut self.server);
         self.host = UniverseHost::start(now, server, universe, cells, setup.added);
@@ -792,7 +867,7 @@ impl Rig {
 
     /// The newest world of `cell` on the host.
     pub fn world(&self, cell: CellId) -> Option<&Arc<Snapshot>> {
-        Some(&self.past.get(&cell)?.newest.as_ref()?.1)
+        self.past.get(&cell)?.newest.as_ref()
     }
 
     /// What the server knows of the connection of `seat`.
@@ -818,7 +893,7 @@ impl Rig {
     pub fn home(&self, seat: u8) -> Option<CellId> {
         let tick = self.host.tick();
         let mut worlds = self.past.iter().filter_map(|(cell, world)| {
-            let (_, newest) = world.newest.as_ref()?;
+            let newest = world.newest.as_ref()?;
             (newest.tick == tick && newest.body(Seat(seat)).is_some()).then_some(*cell)
         });
         worlds.next()

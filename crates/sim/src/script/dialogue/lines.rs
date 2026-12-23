@@ -232,6 +232,9 @@ impl Step<'_> {
             c.until_ms = now + length;
             c.auto = false;
             c.marks.clear();
+            if is_computer(dlg) {
+                c.asking = ObjectId::INVALID;
+            }
             c.camera = 0;
             c.waits_for = ObjectId::INVALID;
             c.locked |= story_line(library, dlg, entry);

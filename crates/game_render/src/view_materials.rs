@@ -41,7 +41,9 @@ impl ViewMaterial for OdysseyMaterial {
     }
 
     fn fadeable(&self) -> Self {
-        let mut faded = self.clone();
+        // A lasting copy, so it takes the material's own look, also while
+        // a creature made in play is drawn with a substitute (`substitute`).
+        let mut faded = self.own_look();
         if faded.surface.is_opaque() {
             faded.surface = Surface::Blend;
         }

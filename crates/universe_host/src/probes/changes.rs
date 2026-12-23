@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use net::probes::Probes;
 use sim::interest::AddedInterest;
+use sim::inventory::{Terms, Trade};
 use sim::{
     CampaignIntent, Level, Seat, SimId, StepReason, TransitionRule, Universe, UniverseLoadPolicy,
 };
@@ -13,6 +14,7 @@ use sim::{
 use super::Session;
 use super::rig::{Rig, Setup, open_space};
 use super::sessions::{A, B, C, bad_link, hides, name_beside_rows, names_beside_rows, two_and_one};
+use super::waits::hides_notices;
 use crate::host::HostEvent;
 
 /// Every session of this file with its name.
@@ -162,22 +164,61 @@ fn group_move(probes: &mut Probes) {
     rig.change(|universe| starts_module(universe, TransitionRule::CallersCell));
     rig.run(4.0);
     let went_on = rig.host.tick() - begun;
-    let refused: Vec<String> = rig
-        .host_events
-        .iter()
-        .map(|event| format!("{event:?}"))
-        .collect();
-    let expected = matches!(&rig.host_events[..], [HostEvent::Refused { module, why }]
-        if module == "m_next" && why.movers == [Seat(0)] && why.stay == [Seat(1)]);
+    let refused = |rig: &Rig| {
+        let is_refused = |event: &HostEvent| {
+            matches!(event, HostEvent::Refused { module, why }
+                if module == "m_next" && why.movers == [Seat(0)] && why.stay == [Seat(1)])
+        };
+        let all = rig.host_events.iter().all(is_refused);
+        all.then_some(rig.host_events.len())
+    };
+    let once = refused(&rig) == Some(1);
     let waits = (rig.guests.iter()).flat_map(|guest| guest.client.cells.cells.values());
     let longest = waits.map(|cell| cell.longest_wait_us).max().unwrap_or(0) as f64 / 1e3;
+
+    // Nobody hears of the request again. A trade that begins now goes on.
+    let trades = |universe: &mut Universe| {
+        universe.with_cell_script_state_mut(A, |state| state.trades.len())
+    };
+    rig.change(|universe| {
+        let trade = Trade {
+            store: 0,
+            terms: Terms {
+                markup: 100,
+                markdown: 100,
+                sells: true,
+                buys: true,
+            },
+        };
+        universe.with_cell_script_state_mut(A, |state| state.trades.insert(0, trade));
+    });
     rig.walk(1, A);
+    let there = rig.host.tick();
+    rig.run(2.0);
+    let forgotten =
+        refused(&rig) == Some(1) && rig.host.tick() > there + 200 && rig.change(trades) == Some(1);
+
+    // The script asks again, before and after the other player is gone.
+    rig.walk(1, B);
+    rig.change(|universe| starts_module(universe, TransitionRule::CallersCell));
+    rig.run(1.0);
+    let again = refused(&rig) == Some(2);
+    rig.guests[1].line.cut = true;
+    rig.wait_for("the other player is gone", |rig| {
+        rig.connection(1).is_none()
+    });
+    rig.run(1.0);
+    let still = refused(&rig) == Some(2);
+    rig.change(|universe| starts_module(universe, TransitionRule::CallersCell));
+    rig.run(1.0);
+    let goes = matches!(rig.host_events.last(), Some(HostEvent::NewModule { .. }));
+    let events = std::mem::take(&mut rig.host_events);
     rig.end(
         probes,
         "a script starts a module for a group",
-        "the host gets a clear error once, all players stay, and nobody waits longer than 200 ms for a snapshot",
-        expected && (498..=502).contains(&went_on) && longest < 200.0,
-        &format!("{refused:?}; {went_on} ticks in 4 s; the longest wait for a snapshot {longest:.0} ms"),
+        "the host gets a clear error for each request, all players stay, nobody waits longer than 200 ms for a snapshot, and only a request that is made when the other player is gone moves the group",
+        once && (498..=502).contains(&went_on) && longest < 200.0 && forgotten && again && still && goes,
+        &format!("{went_on} ticks in 4 s; the longest wait for a snapshot {longest:.0} ms; once: {once}, forgotten: {forgotten}, again: {again}, nothing when the other player left: {still}, a new module after that: {goes}; {events:?}"),
     );
 }
 
@@ -253,11 +294,12 @@ fn hidden_in_one(probes: &mut Probes) {
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
     let moves = rig.guests[0].along().is_some();
     let named = names_beside_rows(&rig, A, &secret);
+    let quiet = hides_notices(&mut rig, A, &secret);
     rig.end(
         probes,
         "a hidden player in a session with one cell",
-        "the other character and a creature are in no part of any snapshot, and neither are the other's commands",
-        secret.len() == 2 && kept_back == secret && !commands && moves && named,
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's world names them beside their rows: {named}", others.len(), mine.len()),
+        "the other character and a creature are in no part of any snapshot, and neither are the other's commands, and none of their sounds and explosions is sent",
+        secret.len() == 2 && kept_back == secret && !commands && moves && named && quiet,
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's world names them beside their rows: {named}; only the other player hears them: {quiet}", others.len(), mine.len()),
     );
 }

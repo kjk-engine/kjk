@@ -1,4 +1,4 @@
-//! Four measurements that the network format for several cells rests on.
+//! Five measurements that the network format for several cells rests on.
 //!
 //! `kjk net crafts` counts the bytes of a battle with many ships.
 //! `kjk net pilot` times the correction of a client that predicts in one
@@ -6,6 +6,7 @@
 //! `kjk net snapshot-time` times each
 //! step from a world's snapshot to the world that a client restores.
 //! `kjk net host-time` times what a host with two cells does in a session.
+//! `kjk net places` times a host whose players are all in different modules.
 //!
 //! The ships are made here, because the sim has none yet. The corrections are
 //! timed in worlds from recordings, so they are real modules with creatures
@@ -1091,6 +1092,72 @@ pub fn host_time(creatures: &[u32]) -> ExitCode {
         good &= eight <= one * MOST_TIMES || eight - one <= MOST_MORE_US;
     }
     finish("net-host-time", good, json!({ "rows": told }))
+}
+
+// ----------------------------------------------------------------- places
+
+/// The slowest 1% of the ticks take less than a tick may last.
+const MOST_TICK_US: f64 = 8_000.0;
+
+/// Plays a session with one player in each of `modules`, and reports what the
+/// host takes for a tick.
+pub fn places(
+    discovery: &vfs::Discovery,
+    game: &str,
+    modules: &[String],
+    plan: &universe_host::probes::Plan,
+) -> ExitCode {
+    let planned = || -> Result<Vec<Level>, String> {
+        let installer = Installers::default().get(discovery, game)?;
+        let seats = modules.len() as u8;
+        let level = |module: &String| {
+            let request = installer.request(module, None, seats).with_players(1);
+            Ok(installer.prepare(&request, false)?.plan.level)
+        };
+        modules.iter().map(level).collect()
+    };
+    let levels = match planned() {
+        Ok(levels) => levels,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let took = universe_host::probes::places(&levels, plan);
+    outln!("module      alive  fighting  entities");
+    for (module, place) in modules.iter().zip(&took.places) {
+        outln!(
+            "{module:10}  {:5}  {:8}  {:8}",
+            place.alive,
+            place.fighting,
+            place.entities
+        );
+    }
+    let rows = [
+        ("step", took.step),
+        ("interest", took.interest),
+        ("step and interest", took.tick),
+        ("encoding of a send", took.encode),
+    ];
+    outln!("{} ticks, microseconds, median (slowest 1%)", took.ticks);
+    for (name, [median, slow]) in rows {
+        outln!("{name:18}  {median:6.0} ({slow:.0})");
+    }
+    outln!(
+        "the slowest tick took {:.0}, {} ticks took over {MOST_TICK_US}, the session was {:.1} ms behind at most",
+        took.slowest,
+        took.over_8_ms,
+        took.behind.as_secs_f64() * 1e3
+    );
+    for fault in &took.faults {
+        outln!("fault: {fault}");
+    }
+    let good = took.tick[1] < MOST_TICK_US && took.faults.is_empty();
+    let told = json!({
+        "modules": modules, "ticks": took.ticks, "tick_us": took.tick,
+        "slowest_us": took.slowest, "over_8_ms": took.over_8_ms, "faults": took.faults,
+    });
+    finish("net-places", good, told)
 }
 
 fn finish(kind: &str, good: bool, told: Value) -> ExitCode {

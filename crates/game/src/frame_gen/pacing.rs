@@ -45,60 +45,125 @@ pub(crate) fn vrr_cap_fps(refresh_hz: f64) -> u32 {
     cap.floor().max(1.0) as u32
 }
 
+/// Inputs for one real+FG frame pair fed into [`TrimmedPacer::sample_paced`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PacerSample {
+    /// Wall clock when the pacer observed the GPU submission complete.
+    pub completed: Instant,
+    /// True when the GPU timeline semaphore had already reached its target
+    /// value before the pacer finished presenting the previous job, meaning
+    /// the pacer's own sleeps masked the true GPU completion time.
+    pub already_done: bool,
+    /// Measured CPU/render real-frame period excluding presenter handoff and
+    /// slot-retire waits, when available.
+    pub unthrottled_period: Option<Duration>,
+    /// Latest measured total GPU work time (scene + FG), when available.
+    pub gpu_period: Option<Duration>,
+    /// Active real-frame limit period (e.g. `1 / real_cap_fps`), when set.
+    pub frame_limit_period: Option<Duration>,
+    pub reset: bool,
+    pub safety_margin_ms: f64,
+    pub variance_factor: f64,
+}
+
 /// Twelve-sample trimmed-mean estimator for the real-frame GPU completion
 /// period. Drops the single smallest and single largest samples once at least
 /// 4 samples exist so an isolated spike never stretches the next 10 pacing
 /// intervals.
 pub(crate) struct TrimmedPacer {
     previous: Option<Instant>,
+    prev_already_done: bool,
     history: [f64; 12],
     len: usize,
     cursor: usize,
+    resets: u64,
 }
 
 impl TrimmedPacer {
     pub(crate) fn new() -> Self {
         Self {
             previous: None,
+            prev_already_done: false,
             history: [0.0; 12],
             len: 0,
             cursor: 0,
+            resets: 0,
         }
     }
 
+    /// Starts the measuring over. `resets` counts it when there was
+    /// something measured to throw away, so a run of frames without
+    /// generation counts once.
     pub(crate) fn reset(&mut self) {
+        if self.previous.is_some() || self.len > 0 {
+            self.resets = self.resets.saturating_add(1);
+        }
         self.previous = None;
+        self.prev_already_done = false;
         self.len = 0;
         self.cursor = 0;
     }
 
-    /// Records the GPU completion instant of a real+FG frame pair and returns
-    /// the target half-period `(interval, mean_real_period)` for pacing the
-    /// interpolated and real presents evenly.
-    pub(crate) fn sample(
-        &mut self,
-        completed: Instant,
-        reset: bool,
-        safety_margin_ms: f64,
-        variance_factor: f64,
-    ) -> (Duration, Duration) {
-        if reset {
+    pub(crate) fn resets(&self) -> u64 {
+        self.resets
+    }
+
+    /// Records the completion of a real+FG frame pair and returns the target
+    /// half-period `(interval, mean_real_period)` for pacing the interpolated
+    /// and real presents evenly without locking onto the pacer's own sleeps.
+    pub(crate) fn sample_paced(&mut self, input: PacerSample) -> (Duration, Duration) {
+        if input.reset {
             self.reset();
-            self.previous = Some(completed);
+            self.previous = Some(input.completed);
+            self.prev_already_done = input.already_done;
             return (Duration::ZERO, Duration::ZERO);
         }
-        let Some(prev) = self.previous.replace(completed) else {
+        let Some(prev) = self.previous.replace(input.completed) else {
+            self.prev_already_done = input.already_done;
             return (Duration::ZERO, Duration::ZERO);
         };
-        let dt_ms = completed.saturating_duration_since(prev).as_secs_f64() * 1000.0;
-        if !dt_ms.is_finite() || dt_ms <= 0.1 || dt_ms > 100.0 {
-            self.len = 0;
-            self.cursor = 0;
+        let prev_already = self.prev_already_done;
+        self.prev_already_done = input.already_done;
+
+        let raw_ms = input
+            .completed
+            .saturating_duration_since(prev)
+            .as_secs_f64()
+            * 1000.0;
+        let work_ms = match (input.unthrottled_period, input.gpu_period) {
+            (Some(u), Some(g)) => Some(u.max(g).as_secs_f64() * 1000.0),
+            (Some(u), None) => Some(u.as_secs_f64() * 1000.0),
+            (None, Some(g)) => Some(g.as_secs_f64() * 1000.0),
+            (None, None) => None,
+        };
+
+        // When the GPU had already finished before the pacer finished its
+        // previous sleeps (`already_done`), `raw_ms` measures our own pacing
+        // sleeps instead of engine/GPU work. Feed the unthrottled engine/GPU
+        // work period instead so a transient spike cannot lock the pacer into
+        // a self-sustaining low framerate.
+        let sample_ms = if input.already_done {
+            work_ms.map(|w| w.min(raw_ms))
+        } else if prev_already {
+            Some(work_ms.map_or(raw_ms, |w| raw_ms.max(w)))
+        } else {
+            Some(raw_ms)
+        };
+
+        if let Some(dt_ms) = sample_ms {
+            if !dt_ms.is_finite() || dt_ms <= 0.1 || dt_ms > 100.0 {
+                self.len = 0;
+                self.cursor = 0;
+                self.resets = self.resets.saturating_add(1);
+                return (Duration::ZERO, Duration::ZERO);
+            }
+            self.history[self.cursor] = dt_ms;
+            self.cursor = (self.cursor + 1) % self.history.len();
+            self.len = (self.len + 1).min(self.history.len());
+        }
+        if self.len == 0 {
             return (Duration::ZERO, Duration::ZERO);
         }
-        self.history[self.cursor] = dt_ms;
-        self.cursor = (self.cursor + 1) % self.history.len();
-        self.len = (self.len + 1).min(self.history.len());
 
         let mut buf = [0.0f64; 12];
         buf[..self.len].copy_from_slice(&self.history[..self.len]);
@@ -123,7 +188,25 @@ impl TrimmedPacer {
         } else {
             0.0
         };
-        let half_ms = (mean_ms * 0.5 - stddev_ms * variance_factor - safety_margin_ms).max(0.0);
+        let mut half_ms =
+            (mean_ms * 0.5 - stddev_ms * input.variance_factor - input.safety_margin_ms).max(0.0);
+        // Ceiling: when the GPU was already done before our sleeps finished,
+        // never hold the interval above half of the slowest actual engine/GPU
+        // work so recovery after a transient stall is immediate.
+        if input.already_done
+            && let Some(work_ms) = work_ms
+            && work_ms.is_finite()
+            && work_ms > 0.0
+        {
+            half_ms = half_ms.min(work_ms * 0.5);
+        }
+        // Floor: never pace faster than half of the active real-frame limit.
+        if let Some(limit) = input.frame_limit_period {
+            let floor_ms = (limit.as_secs_f64() * 500.0 - input.safety_margin_ms).max(0.0);
+            if floor_ms.is_finite() {
+                half_ms = half_ms.max(floor_ms);
+            }
+        }
         (
             Duration::from_secs_f64(half_ms / 1000.0),
             Duration::from_secs_f64(mean_ms / 1000.0),
@@ -424,4 +507,145 @@ impl Drop for HighResWaiter {
             }
         }
     }
+}
+
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::probe::check;
+
+    let stall_recovery = || {
+        let mut pacer = TrimmedPacer::new();
+        let mut t = Instant::now();
+        let normal_real = Duration::from_secs_f64(1.0 / 82.5);
+        let gpu = Duration::from_millis(2);
+        let limit = Some(normal_real);
+        for i in 0..12 {
+            t += normal_real;
+            let _ = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done: false,
+                unthrottled_period: Some(normal_real),
+                gpu_period: Some(gpu),
+                frame_limit_period: limit,
+                reset: i == 0,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        }
+        let resets_before = pacer.resets();
+        let stall = Duration::from_millis(60);
+        let mut interval = Duration::ZERO;
+        for _ in 0..4 {
+            t += stall;
+            (interval, _) = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done: false,
+                unthrottled_period: Some(stall),
+                gpu_period: Some(stall),
+                frame_limit_period: limit,
+                reset: false,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        }
+        let peak_ms = interval.as_secs_f64() * 1000.0;
+        for _ in 0..15 {
+            let sleep_pair = interval * 2;
+            let elapsed = sleep_pair.max(normal_real);
+            let already_done = sleep_pair > normal_real;
+            t += elapsed;
+            (interval, _) = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done,
+                unthrottled_period: Some(normal_real),
+                gpu_period: Some(gpu),
+                frame_limit_period: limit,
+                reset: false,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        }
+        let recovered_ms = interval.as_secs_f64() * 1000.0;
+        let resets_after = pacer.resets();
+        check(
+            peak_ms > 10.0 && (5.7..=6.2).contains(&recovered_ms) && resets_after == resets_before,
+            format!(
+                "peak {peak_ms:.2} ms -> recovered {recovered_ms:.2} ms, resets {resets_before} -> {resets_after}"
+            ),
+        )
+    };
+
+    let gpu_bottleneck = || {
+        let mut pacer = TrimmedPacer::new();
+        let mut t = Instant::now();
+        let slow_gpu = Duration::from_millis(25);
+        let fast_cpu = Duration::from_millis(6);
+        let limit = Some(Duration::from_secs_f64(1.0 / 82.5));
+        let mut interval = Duration::ZERO;
+        for i in 0..16 {
+            t += slow_gpu;
+            (interval, _) = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done: false,
+                unthrottled_period: Some(fast_cpu),
+                gpu_period: Some(slow_gpu),
+                frame_limit_period: limit,
+                reset: i == 0,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        }
+        let interval_ms = interval.as_secs_f64() * 1000.0;
+        check(
+            (12.0..=12.6).contains(&interval_ms),
+            format!("25 ms GPU bottleneck paced at {interval_ms:.2} ms half-frame"),
+        )
+    };
+
+    let counted_resets = || {
+        let mut pacer = TrimmedPacer::new();
+        let mut t = Instant::now();
+        let mut frame = |pacer: &mut TrimmedPacer, reset| {
+            t += Duration::from_millis(12);
+            let _ = pacer.sample_paced(PacerSample {
+                completed: t,
+                already_done: false,
+                unthrottled_period: None,
+                gpu_period: None,
+                frame_limit_period: None,
+                reset,
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+            });
+        };
+        frame(&mut pacer, true);
+        frame(&mut pacer, false);
+        let first = pacer.resets();
+        // Ten frames shown without generation, as in a menu.
+        for _ in 0..10 {
+            pacer.reset();
+        }
+        let menu = pacer.resets();
+        frame(&mut pacer, false);
+        // A camera cut: the presenter resets, and the sample says so too.
+        pacer.reset();
+        frame(&mut pacer, true);
+        let cut = pacer.resets();
+        check(
+            [first, menu, cut] == [0, 1, 2],
+            format!("{first} resets at the start, {menu} after a menu, {cut} after a camera cut"),
+        )
+    };
+
+    vec![
+        ("pacer counts each reset once", counted_resets()),
+        (
+            "pacer recovers from 60 ms stall without reset or self-sleep lock",
+            stall_recovery(),
+        ),
+        (
+            "pacer tracks sustained 25 ms GPU bottleneck accurately",
+            gpu_bottleneck(),
+        ),
+    ]
 }

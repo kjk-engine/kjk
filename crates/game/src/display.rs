@@ -455,6 +455,9 @@ fn pace(
     }
     #[cfg(not(feature = "fsr"))]
     let _ = &monitors;
+    if let Some(fg) = fg_status.as_deref() {
+        fg.set_real_frame_limit_fps(rate);
+    }
     crate::latency::simulation_end(fg_generating, rate);
     let Some(fps) = rate else {
         *next = None;

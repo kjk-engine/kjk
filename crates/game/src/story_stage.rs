@@ -550,6 +550,7 @@ fn stand_in_requests(
             crate::party_calls::seat_name(sim::Seat(1)).into_bytes(),
             owner,
         )],
+        computers: Vec::new(),
         accept: shown(Action::AcceptCall),
         end: shown(Action::EndCall),
         waiting: None,

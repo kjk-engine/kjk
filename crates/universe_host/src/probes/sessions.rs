@@ -16,6 +16,7 @@ use sim::{CellId, Seat, SimId, Universe};
 
 use super::Session;
 use super::rig::{Rig, Setup, change_world};
+use super::waits::hides_notices;
 
 pub const A: CellId = CellId(0);
 pub const B: CellId = CellId(1);
@@ -204,12 +205,13 @@ fn hidden(probes: &mut Probes) {
     let kept_back: BTreeSet<SimId> = others.difference(&mine).copied().collect();
     let commands = rig.guests[0].client.saw_commands_of(Seat(1));
     let named = [A, B].map(|cell| names_beside_rows(&rig, cell, &secret));
+    let quiet = hides_notices(&mut rig, A, &secret);
     rig.end(
         probes,
         "6 hidden entities",
-        "their ids are in no row, no other part and no crossing of any snapshot, and no command of a hidden character is sent",
-        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2],
-        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}", others.len(), mine.len()),
+        "their ids are in no row, no other part and no crossing of any snapshot, no command of a hidden character is sent, and none of their sounds and explosions",
+        secret.len() == 6 && kept_back == secret && !commands && named == [true; 2] && quiet,
+        &format!("the other player sees {} entities, this one {}; commands of the hidden character: {commands}; the host's worlds name them beside their rows: {named:?}; only the other player hears them: {quiet}", others.len(), mine.len()),
     );
 }
 
@@ -225,19 +227,31 @@ fn joins_late(probes: &mut Probes) {
     let classic = rig.guests[third].client.had_classic();
     rig.wait_live(2, B);
     rig.walk(2, B);
-    // It leaves, and another player gets its seat.
-    rig.guests[third].line.cut = true;
-    rig.wait_for("the third player is gone", |rig| {
-        rig.connection(2).is_none()
-    });
-    let ready = rig.host.tick();
-    rig.run(1.0);
+    // It leaves in the second cell, and another player gets its seat. Neither
+    // cell is ready for the character of that player before its client has it.
+    rig.leave(third);
+    let asked = rig.recording().ticks.len();
+    let next = rig.join();
+    rig.guests.swap(third, next);
+    rig.wait_live(2, B);
+    rig.wait_live(2, A);
+    let same_seat = rig.guests[third].client.seat == Some(Seat(2));
+    let ready: Vec<_> = (rig.recording().ticks[asked..].iter())
+        .flat_map(|tick| tick.input.actions())
+        .filter_map(|(seat, action)| match action {
+            Action::CellReady { cell, ready } if *seat == Seat(2) => Some((*cell, *ready)),
+            _ => None,
+        })
+        .collect();
+    let in_order = ready.starts_with(&[(B, false), (A, false), (B, true)]);
+    let home = rig.home(2);
+    rig.walk(2, A);
     rig.end(
         probes,
         "a player joins later",
-        "begins in the cell form with a keyframe, and plays",
-        !classic,
-        &format!("had the cell of its character after {took:.2} s; a snapshot of the classic form: {classic}; {ready}"),
+        "begins in the cell form with a keyframe, and plays; the next player in the seat does the same, and its character waits for its own client",
+        !classic && same_seat && in_order && home == Some(B),
+        &format!("had the cell of its character after {took:.2} s; a snapshot of the classic form: {classic}; the next player has the same seat: {same_seat}, begins in {home:?}, and its cells were ready as {ready:?}"),
     );
 }
 
