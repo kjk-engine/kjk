@@ -30,6 +30,7 @@ pub mod dialogue;
 pub mod dialogue_probes;
 pub mod effects;
 mod engine;
+pub use engine::legacy_local_owner_hash;
 mod force;
 #[cfg(feature = "probes")]
 pub(crate) use force::random_destination;
@@ -96,8 +97,8 @@ use script_ncs::catalog::Catalog;
 use script_ncs::vm::{self, Deferred, ObjectId, Program, Routines};
 
 pub use state::{
-    Delayed, DoorMine, Hints, Left, Pending, Perceived, SkillUse, State, StealthXp, TrapState,
-    UseKind, Watch, Watched, global, set_global,
+    CampaignScriptState, CellScriptState, Delayed, DoorMine, Galaxy, Hints, Left, Pending,
+    Perceived, SkillUse, State, StealthXp, TrapState, UseKind, Watch, Watched, global, set_global,
 };
 
 /// `GetNearestCreature`'s criteria (`CREATURE_TYPE_*`).
@@ -2688,6 +2689,10 @@ pub struct View<'a> {
     /// Whether the active level's navigation mesh carries off-mesh links
     /// (enabling height-aware move arrival on stacked storeys, Finding 22).
     pub has_nav_links: bool,
+    /// Cell identity of the executing world (`CellId::ROOT` in `SingleCell`).
+    pub cell_id: crate::CellId,
+    /// Frozen Step 1 universe entity/party read view (`None` in `SingleCell` fast path).
+    pub party_view: Option<&'a sim_world::UniversePartyView>,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -2877,6 +2882,8 @@ pub struct Out {
     pub worn_before: BTreeMap<u32, Vec<items::Worn>>,
     /// Objects scripts made this step, in id order from `View::next_id`.
     pub made: Vec<Made>,
+    /// Semantic campaign-level mutations emitted during Step 2 for Step 3 merge (`B1`/`S1`).
+    pub campaign_intents: Vec<sim_world::CampaignIntent>,
     /// Objects the executable deletes at once rather than as the step
     /// ends, so no script or conversation finds them for the rest of it
     /// (TSL's `RemoveNPCFromPartyToBase`: `CSWPartyTable::KillNPCObject`

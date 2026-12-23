@@ -96,7 +96,7 @@ use crate::head_look::{
 };
 use crate::holdings::Holdings;
 use crate::ragdolls::{self, Doll, Dying, Lengths, Ragdolls};
-use crate::scene::{Animator, SceneModel, game_to_bevy};
+use crate::scene::{Animator, SceneModel};
 use crate::stance;
 use crate::transforms::{Staged, Transforms};
 use crate::viewer::{CreatureClips, CreatureView, LoadedScene};
@@ -5434,6 +5434,7 @@ impl Cast {
         ms: f64,
         (eye, sees, zoom): (Vec3, Option<&Frustum>, Option<f32>),
         me: Option<SimId>,
+        origin: Option<&crate::scene::RenderOrigin>,
     ) -> Vec<SimId> {
         self.camera = sees.map(|_| eye);
         let mut near: Vec<(f32, SimId, Vec3, f32)> = self
@@ -5453,7 +5454,7 @@ impl Cast {
         // the view.
         let seen = |at: Vec3, radius: f32| {
             sees.is_none_or(|sees| {
-                let middle = game_to_bevy() * (at + Vec3::Z);
+                let middle = crate::scene::to_bevy_world(at + Vec3::Z, origin);
                 let sphere = Sphere {
                     center: middle.into(),
                     radius,

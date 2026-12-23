@@ -429,16 +429,22 @@ impl Restore<'_> {
                 .into_iter()
                 .zip([&kept.module_locals, &kept.area_locals])
             {
-                self.locals(owner, locals);
+                self.locals_for_owner(owner, locals);
             }
         }
     }
 
     /// `locals` under `owner` in the scripts' state.
     fn locals(&mut self, owner: u32, locals: &Locals) {
+        self.locals_for_owner(sim::LocalOwnerKey::Entity(owner), locals);
+    }
+
+    fn locals_for_owner(&mut self, owner: sim::LocalOwnerKey, locals: &Locals) {
         for &(kind, index, value) in locals {
             if let Ok(index) = i32::try_from(index) {
-                self.state.locals.insert((owner, kind, index), value);
+                self.state
+                    .locals
+                    .insert((owner.clone(), kind, index), value);
             }
         }
     }
@@ -1009,7 +1015,9 @@ impl Restore<'_> {
                 continue;
             };
             let id = self.snapshot.entities[at].id.0;
-            self.state.locals.insert((id, *kind, index), *value);
+            self.state
+                .locals
+                .insert((sim::LocalOwnerKey::Entity(id), *kind, index), *value);
         }
         let leader = self.leader_id();
         for (key, items) in kept.contents.iter().chain(&kept.stores) {
@@ -1294,7 +1302,9 @@ impl Restore<'_> {
                 continue;
             };
             if let Some(id) = self.left_holder(&mut left, module, "local's object", key) {
-                self.state.locals.insert((id, *kind, index), *value);
+                self.state
+                    .locals
+                    .insert((sim::LocalOwnerKey::Entity(id), *kind, index), *value);
             }
         }
         self.left_made(&mut left, module, kept);

@@ -295,6 +295,9 @@ fn lossless_mod_event_bus_bounded_waves_deferral_and_rollback() {
         emitter_mod_index: 0,
         emitter_priority: 0,
         sequence: 0,
+        tick: 0,
+        cell: sim::CellId::ROOT,
+        actors: [None, None],
         topic: "chain.1".to_string(),
         payload: vec![1],
     });

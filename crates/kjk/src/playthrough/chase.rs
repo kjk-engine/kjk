@@ -686,7 +686,7 @@ pub(super) type Round = (
     String,
     BTreeMap<String, i32>,
     BTreeMap<String, bool>,
-    BTreeMap<(u32, u8, i32), i32>,
+    BTreeMap<(sim::LocalOwnerKey, u8, i32), i32>,
     i32,
     Vec<(sim::SimId, i32)>,
 );

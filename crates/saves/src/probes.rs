@@ -410,7 +410,9 @@ fn roster_save(save: &sim::Save) -> Result<sim::Save, String> {
         made(9_002, ObjectKind::Placeable, 1, sim::ObjectState::GONE),
         dead,
     ]);
-    save.script.locals.insert((9_001, 1, 5), 7);
+    save.script
+        .locals
+        .insert((sim::LocalOwnerKey::Entity(9_001), 1, 5), 7);
     Ok(save)
 }
 
@@ -1088,7 +1090,13 @@ fn restores_left_and_here(save: &sim::Save) -> Result<String, String> {
     };
     let gate = object(&left_gate);
     let placed_at = left.placed()[left_gate.index as usize].position;
-    let local = gate.and_then(|gate| world.script_state().locals.get(&(gate.id.0, 1, 5)).copied());
+    let local = gate.and_then(|gate| {
+        world
+            .script_state()
+            .locals
+            .get(&(sim::LocalOwnerKey::Entity(gate.id.0), 1, 5))
+            .copied()
+    });
     let gate = gate.map(|gate| {
         let state = gate.object.unwrap_or(sim::ObjectState::GONE);
         (state.state, state.lock, gate.position == placed_at)

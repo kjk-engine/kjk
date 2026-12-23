@@ -381,6 +381,7 @@ fn dummy_scene_swap(
     SceneSwap {
         generation,
         session_generation,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,

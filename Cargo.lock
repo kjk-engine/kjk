@@ -7550,6 +7550,7 @@ dependencies = [
  "combat_api",
  "combat_rules",
  "fmt_odyssey",
+ "lz4_flex",
  "rules",
  "script_ncs",
  "sim_core",
