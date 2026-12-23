@@ -476,10 +476,10 @@ fn report(probes: &mut Probes, seeds: &[u64], ended: &[(u64, Played)]) {
 ///
 /// They may change when the honest player gets a few bytes. The host repeats a
 /// quiet cell for one player if it looked at the cell in certain ticks for
-/// another. The packet is then longer, the honest player sees the world a
-/// millisecond earlier or later, and a blow can miss. From such a tick on the
-/// worlds are not the same. The commands and the actions of the hostile player
-/// have to be, up to the end.
+/// another. The packet is then longer, and the honest player sees the world a
+/// few milliseconds earlier or later. It can steer another way in the same tick,
+/// and a blow can miss. From such a tick on the worlds are not the same. The
+/// commands and the actions of the hostile player have to be, up to the end.
 fn same_ticks(without: &Played, with: &Played) -> Result<usize, String> {
     let ticks = || zip(&without.ticks, &with.ticks);
     let of_liar = |input: &TickInput| {
@@ -501,6 +501,9 @@ fn same_ticks(without: &Played, with: &Played) -> Result<usize, String> {
     };
     let mut seen_later = other.clone();
     seen_later.set_view_lag(HONEST, one.view_lag(HONEST));
+    if let Some(steered) = one.get(HONEST) {
+        seen_later.insert(HONEST, *steered);
+    }
     let differs = one.view_lag(HONEST).abs_diff(other.view_lag(HONEST));
     match (1..=TICK_MS).contains(&differs) && *one == seen_later {
         true => Ok(same),
