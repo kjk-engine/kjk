@@ -40,7 +40,7 @@ use crate::hooks::{
 };
 use crate::input::{Command, Seat, TickInput};
 use crate::inventory::{Catalog as Catalogue, ItemFacts, ItemSpell};
-use crate::math;
+use crate::math::{self, DetFloat as _};
 use crate::module::{Body, ModuleData, ObjectData, ObjectKind, Placement, Repute};
 use crate::motion::{AnimTable, MotionState};
 use crate::probe::{Checks, check};
@@ -1152,7 +1152,7 @@ fn sent_on_its_way() -> Found {
         let mut slides = false;
         bed.alter(near, |body, _| slides = slide::sliding(body));
         if !slides {
-            crept_m = crept_m.max(apart(at, *lies.get_or_insert(at)));
+            crept_m = crept_m.fmax(apart(at, *lies.get_or_insert(at)));
         }
         down_ms += bed.msec;
         let blocked = fighter.mind.walker.map(|walker| walker.since_ms);

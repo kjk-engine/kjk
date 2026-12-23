@@ -3250,6 +3250,9 @@ names.
   bantha or a rancor, does not play them.
 - A pushed creature lies where its slide ended. A script's walk, and the walk
   to an enemy in Classic combat, wait until the creature is up again.
+- A creature that is up again no longer shows an attack for that. It raises its
+  weapon again at that moment, and its drawing took this for an attack. In
+  real-time combat this is still so.
 - Real-time combat is not changed.
 - These differences from the original games remain.
   - A slide is always up to 5 m long. In K1 the slide is shorter when the

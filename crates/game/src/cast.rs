@@ -10658,7 +10658,7 @@ fn place<T: Transforms>(
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
             clips.flinch.follow(at.fighter.as_ref(), false, true);
-            clips.attack.follow(at.fighter.as_ref());
+            clips.attack.follow(at.fighter.as_ref(), odyssey_native);
             clips.throw.follow(at.fighter.as_ref(), figure.launcher);
             // Its scripted clips show and sound as a retargeted body's do,
             // whether or not a conversation holds the world.
