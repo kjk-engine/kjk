@@ -305,7 +305,7 @@ fn ground_surface_at(
         let pale = select(print_look(st.press_look, 4u).x, 0.0, sand);
         let dusty = pale > 0.0;
         if dusty {
-            out.colour = mix(out.colour, ground_bed * (1.0 + pale), st.press * (0.45 + 0.4 * grit));
+            out.colour *= 1.0 + pale * st.press * smoothstep(0.15, 0.65, grit);
         } else {
             out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
         }
