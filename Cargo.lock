@@ -4076,7 +4076,6 @@ dependencies = [
  "game",
  "game_render",
  "serde_json",
- "sim",
  "vfs",
 ]
 
@@ -5020,7 +5019,6 @@ dependencies = [
  "level_data",
  "map_build",
  "notify",
- "record",
  "resvg",
  "rfd",
  "script_ncs",
@@ -6873,7 +6871,6 @@ dependencies = [
  "rules",
  "script_ncs",
  "serde",
- "serde_json",
  "toml_edit",
  "vfs",
 ]
@@ -7481,7 +7478,6 @@ dependencies = [
  "fmt_odyssey",
  "level_data",
  "lz4_flex",
- "miniz_oxide 0.9.1",
  "record",
  "rules",
  "script_host",
@@ -7896,16 +7892,13 @@ name = "studio_core"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
- "blake3",
  "collision",
  "collision_odyssey",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
- "map_build",
  "record",
  "script_ncs",
- "serde",
  "store",
  "toml_edit",
  "vfs",
@@ -8587,7 +8580,6 @@ dependencies = [
  "asset_odyssey",
  "fmt_odyssey",
  "image",
- "rules",
  "serde_json",
  "ui",
  "vfs",

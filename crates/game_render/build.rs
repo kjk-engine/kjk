@@ -1,6 +1,8 @@
 //! The rendering hub's build script. It writes the main shader's modules as
 //! `SystemShader`s from the one list of them (`main_shader::MODULES`), so
-//! that the hub keeps no second list. In a players' build it also refuses a
+//! that the hub keeps no second list. It writes each module's text there too,
+//! and not the path of its file, so that worktrees can use one compiled copy
+//! of the hub (docs/BUILD.md). In a players' build it also refuses a
 //! shader of the hub that names a spare slot of the look-dev build, as the
 //! game's build script does for the game's own shaders.
 
@@ -17,11 +19,21 @@ fn main() {
         "pub const MAIN_MODULES: [SystemShader; {}] = [",
         main_shader::MODULES.len()
     );
+    // A look-dev build reads its shaders from disk, so that a shader edit
+    // builds nothing. In any other build, `refuse_spare_slots_in_folder`
+    // below asks cargo to run this script again after a shader edit.
+    let from_disk = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some();
     for file in main_shader::MODULES {
+        let source = if from_disk {
+            String::new()
+        } else {
+            let path = format!("src/{file}");
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+        };
         let _ = writeln!(
             out,
-            "    SystemShader {{\n        clamped: MAIN_CLAMPED,\n        \
-             ..kjk_game::system_shader!(checked_by_build_script {file:?})\n    }},"
+            "    SystemShader {{ file: {file:?}, source: {source:?}, \
+             folder: \"crates/game_render/src\", clamped: MAIN_CLAMPED }},"
         );
     }
     out.push_str("];\n");
@@ -43,10 +55,8 @@ fn main() {
     .expect("the scan's mark written");
 
     // A players' build refuses a shader that names a spare slot of the
-    // look-dev build (docs/MAIN-SHADER.md, "Spare slots"). A look-dev build
-    // reads its shaders from disk and checks nothing here, so that a shader
-    // edit builds nothing.
-    if std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_none() {
+    // look-dev build (docs/MAIN-SHADER.md, "Spare slots").
+    if !from_disk {
         main_shader::refuse_spare_slots_in_folder("src");
     }
 }
