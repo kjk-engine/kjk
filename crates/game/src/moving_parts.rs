@@ -61,9 +61,11 @@ const JUMP_S: f64 = 0.5;
 
 pub const PART: MeshVertexAttribute =
     MeshVertexAttribute::new("MovingPart", 988_540_943, VertexFormat::Uint32);
-/// After Bevy's own locations. A moving part has none of the other
-/// attributes that take this one (`dangly`, `cloth_wind`).
-const PART_LOCATION: u32 = 8;
+/// A location of its own, after those of `dangly` and `cloth_wind`. Bevy
+/// tells the pipelines of one material key apart by their vertex layout, not
+/// by their shader. A moving part laid out as a danglymesh would share its
+/// pipeline, and the first of the two would choose the shader of both.
+const PART_LOCATION: u32 = 10;
 
 /// `shared/<name>.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
