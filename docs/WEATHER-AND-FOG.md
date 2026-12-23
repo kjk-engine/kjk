@@ -218,7 +218,9 @@ Every frame, the rain's intensity moves toward what the area's weather roll give
 |---|---|---|
 | `air` | `plain` | What is in the air: `plain`, `rain`, `mist`, `dust`, `sand`, `snow` or `ash`. It sets the colour the air gives to light. |
 | `chance_rain`, `chance_snow`, `chance_lightning` | the area file's | The chances, from 0 to 100, in each roll of the area's weather. A look file with rain has a 100% chance of rain unless it says otherwise. |
-| `wind` | the rain's, else the area file's | The wind, two numbers in metres a second. The rain, the runoff, the game's own rain and snow, and the fog grid's drifting air all take it. |
+| `wind` | the rain's, else the area file's | The wind, two numbers in metres a second. The rain, the runoff, the game's own rain and snow, the fog grid's drifting air, the cloth that moves in the wind and the blown sand all take it. |
+| `gust_length` | 16 | How long a gust is, in metres. A gust crosses the area with the wind at 6.5 metres a second, and moves the cloth and the blown sand when it passes. |
+| `gust_calm` | 0.45 | How much the edges of the cloth still move between two gusts, from 0 to 1. |
 | `rain` | `[rain]`'s `rain_intensity`, else 0.6 | How hard it rains when it rains, from 0 to 1. |
 | `rise` | 6 | How many seconds the rain takes to rise or die away. |
 | `height_floor`, `height_scale` | `height_fog_floor_y`, 0 | The fog grid's air halves every `height_scale` metres above `height_floor` (Bevy's Y). A scale of 0 keeps it the same at every height. |
@@ -282,3 +284,23 @@ These environment variables are not settings. `docs/RUN.md` lists them with the 
 - `KJK_WEATHER_ROLL_S=30` rolls the weather of an area with a profile every 30 seconds instead of every 300, to watch it change.
 - `KJK_FOG_GRID=off`, `KJK_FOG_BEAMS=off` and `KJK_SKY_HAZE=off` turn the fog grid, the beams' shadow maps and the sky haze off in every area, so a benchmark can measure what each costs. The perf server can change them while kjk runs.
 - `KJK_FOG_GRID_DEBUG`, `KJK_RAIN_DEBUG`, `KJK_RAIN_RUNOFF_DEBUG` and `KJK_FOG_BEAMS_DUMP` draw or write debug views.
+
+## Sand blown off high edges
+
+The `[blown_sand]` table lets the wind tear thin veils of sand off high edges, such as the corners of roofs and towers. The game finds the edges from the shape of the area while it loads. An edge counts when a flat top lies before it, the ground lies well below it, and nothing keeps the wind from it. Corners and the highest edges come first. No sand comes off a material that has a `[built.wind]` table, because that is cloth.
+
+A place blows when one of the wind's gusts crosses it, and only in some of the gusts. The sand takes its light from the area's suns, and a place in the shade is dark. It is drawn under Enhanced lighting only. An area needs a wind for it. Without the table nothing is worked out or drawn.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `strength` | 1 | How dense the sand is, from 0 to 4. |
+| `colour` | 0.80 0.60 0.34 | The sand's colour, as stored levels from 0 to 1. |
+| `places` | 16 | The most places that the game finds by itself, up to 64. |
+| `apart_m` | 14 | The least distance between two places, in metres. |
+| `least_height_m` | 5 | How far below an edge the next surface lies at least, in metres. |
+| `share` | 0.4 | How often a place blows when a gust crosses it, from 0 to 1. |
+| `reach_m` | 6 | How far the sand flies, in metres. |
+
+`[[blown_sand.place]]` adds a place by hand. `from` and `to` are the two ends of its edge, and `strength` (1) is its own density. `[[blown_sand.keep_free]]` keeps a part of the area free of the places that the game finds. It has a middle, `at`, and a `radius` (5) in metres.
+
+`KJK_BLOWN_SAND=on` lets every place blow all the time, and `KJK_BLOWN_SAND=off` hides them all.
