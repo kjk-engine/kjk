@@ -10,8 +10,7 @@
 //!   ties and edges. They are 0 where the cloth is held.
 //! - Its texture belongs to a `[[built]]` entry with a `[built.wind]` table
 //!   (`surface_built`).
-//! - The area has a wind: the `sand_wind` of its ground file, or else the
-//!   `WindPower` of its ARE (`wind`).
+//! - The area has a wind (`area_wind`).
 //!
 //! The movement only depends on the vertex, the animation clock and the
 //! wind, so the depth prepass and the main pass place each vertex alike,
@@ -41,7 +40,8 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use console::AnimationTime;
 
-use crate::dangly::{SLOT_BYTES, SWAY, WIND_CLOCK_SLOT};
+use crate::area_wind::AreaWind;
+use crate::dangly::{SLOT_BYTES, SWAY, WIND_CLOCK_SLOT, WIND_SLOTS};
 use crate::scene::{SceneContent, game_to_bevy};
 
 /// The names of the two attributes in a `.glb`.
@@ -180,7 +180,7 @@ pub fn enabled() -> bool {
 #[derive(Component)]
 pub struct InWind;
 
-/// What the shader reads (`cloth_wind.wesl`), in one slot of the sway list.
+/// What the shader reads (`cloth_wind.wesl`), in two slots of the sway list.
 /// The vertex stage has no buffer slot left on Metal for a list of its own
 /// (`material::OdysseyBound`).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -192,26 +192,22 @@ pub struct WindClock {
     force: f32,
     /// The wind over the world, in metres a second.
     wind: Vec3,
+    /// How long a gust is in metres, and how much blows between two.
+    gusts: Vec2,
 }
 
+const CLOCK_BYTES: usize = WIND_SLOTS as usize * SLOT_BYTES;
+
 impl WindClock {
-    fn bytes(&self) -> [u8; SLOT_BYTES] {
-        let mut out = [0; SLOT_BYTES];
-        let numbers = [self.now, self.was, self.force, self.wind.x, self.wind.y, self.wind.z];
+    fn bytes(&self) -> [u8; CLOCK_BYTES] {
+        let mut out = [0; CLOCK_BYTES];
+        let (wind, gusts) = (self.wind, self.gusts);
+        let numbers = [self.now, self.was, self.force, wind.x, wind.y, wind.z, gusts.x, gusts.y];
         for (to, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
             *to = value.to_ne_bytes();
         }
         out
     }
-}
-
-/// The wind that blows over the area, in game space and metres a second.
-fn area_wind(scene: &SceneContent) -> Vec2 {
-    let sand = (scene.0.ground.as_ref()).map_or(Vec2::ZERO, |g| Vec2::from_array(g.ground.sand_wind));
-    if sand != Vec2::ZERO {
-        return sand;
-    }
-    Vec2::ONE.normalize() * scene.0.weather.area.wind.clamp(0, 2) as f32
 }
 
 /// The clock, one frame on. It stands still while no such cloth is in the
@@ -226,12 +222,13 @@ fn tick(
         return;
     };
     let now = crate::scene::animation_seconds(&time, &held);
-    let wind = area_wind(&scene);
+    let area = AreaWind::of(&scene.0);
     let next = WindClock {
         now,
         was: if clock.force > 0.0 { clock.now } else { now },
-        force: (wind.length() / FULL_WIND).min(1.0),
-        wind: game_to_bevy() * wind.extend(0.0),
+        force: (area.wind.length() / FULL_WIND).min(1.0),
+        wind: game_to_bevy() * area.wind.extend(0.0),
+        gusts: Vec2::new(area.gust_length_m, area.gust_calm),
     };
     clock.set_if_neq(next);
 }
