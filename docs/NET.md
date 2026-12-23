@@ -557,7 +557,19 @@ needs (`Server::set_interest`).
 
 `kjk net probes` plays whole sessions with this loop over links that lose, delay
 and reorder packets (`universe_host::probes`). `kjk net host-time` measures the
-step, the search for the cells and the encoding.
+step, the search for the cells and the encoding. `kjk net cells` plays the two
+long experiments:
+
+- `--only bad_link --minutes 10`: four players with a round trip of 250 ms, 30 ms
+  of jitter and 8% lost packets fight in a module and on board a ship that flies.
+  Their corrections are sorted by what caused them, and compared with those of the
+  same fights in the classic form.
+- `--only hostile_cells --seed 1..200`: an honest and a hostile player are in a
+  session with three cells. The hostile one sends 13 kinds of lies
+  (`universe_host::probes::liar`). The probe looks at the times of the host's
+  ticks, at what the host keeps in memory, at the hashes of the world, at the
+  entities that the hostile player may not know of, and at the corrections of the
+  honest player.
 
 ## A client with several active cells (`session::client::cells`)
 `Client` plays in both forms. The caller gets the same `Frame` in both. Only its
@@ -601,6 +613,45 @@ field `cell` says which cell it shows.
   not trust the host. Every tick, epoch, cell and length is checked. A tick that
   is more than 60 seconds ahead is malformed. `cells_probes::liar` plays a host
   that lies.
+- Memory: each cell has 64 snapshots, and the classic form has 128. After the
+  switch the client lets the snapshots of the classic form go. With 75 creatures
+  in each cell it needs 73 MB in the classic form, 78 MB with two cells and 143 MB
+  with four. `kjk net client-time` measures the work of a frame.
+
+## The cells in a joined game (`game::net_cells`)
+The game of a joined player loads the cells that the client names, spawns their
+scenes hidden, and shows the scene of the cell with the player's character. A
+session in the classic form does not run this code.
+
+- Loading (`game::cell_loader`): each module is loaded on the workers of the
+  `StreamLoader`. A cell for which a character waits is loaded first. The main
+  thread only takes what is ready.
+- Which scenes: the hardware tier allows 1 to 3 scenes with entities
+  (`HardwareBudget::max_resident_render_cells`). The scene of a cell that has no
+  room is loaded, and is spawned at the crossing behind the loading screen.
+- A crossing puts the other scene in and starts the views over, as a module change
+  does. The scene that was left is taken down, because the views put their own
+  models into it. When its cell stays in the set, it is loaded once more.
+- What is drawn: only the cell with the player's own character. The level and the
+  creatures behind a doorway are not drawn yet, and the sounds and explosions of
+  other cells are not played.
+- The loading screen: when a cell for which the character waits is not ready after
+  4 seconds, the player sees the loading screen of its module. The same happens
+  when the character is in a cell whose scene is not there.
+- A place that is no module (`CellPlace::Record`, `CellPlace::Space`) cannot be
+  loaded yet. When a character needs such a place, the session ends with a message.
+- What a run writes: `net.json` has under `cells` how often the player came into
+  another cell, how many of the scenes were spawned before, how often there was a
+  loading screen, and the longest work of the main thread for a frame: once for
+  the second after each crossing, and once for all other frames. `rebuilt.txt`
+  has a line `cell <cell> <epoch> <tick> <check>` for each snapshot of a cell.
+
+`kjk net host-cells` is a host without a picture for such a game. It runs two
+modules as two cells and makes a doorway between them, because no module has one.
+`cargo xtask duo --cells` starts it with two headless games. Each player walks
+through the doorway and back three times. The second one has a slow disk and a bad
+link. The run compares the players' snapshots with the host's worlds, and it
+measures the work of each tick in the replay of the host's recording.
 
 ## Mod component bandwidth and limits
 
@@ -656,5 +707,9 @@ kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trac
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo
 #   host + player as processes: rebuilds, replay, installs, avatars, net-feel.md
 cargo xtask duo --stage duel   # two Jedi facing off, fighting
+cargo xtask duo --cells [--modules korr_m33ab,tat_m17aa] [--rounds 3]   # two games walk through a doorway between two modules
+kjk net cells [--only bad_link --minutes 10 | --only hostile_cells --seed 1..200]   # the long experiments with several cells
+kjk net client-time | kjk net host-time   # the work of a client's frame, and of a host's tick, with several cells
+kjk net pilot SPACE.kjkr INTERIOR.kjkr --ping 250 --count 300   # the time of one correction, with recordings of two modules
 cargo xtask refusals [--old-build PATH]   # each refusal, as processes
 ```
