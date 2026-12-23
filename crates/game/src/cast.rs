@@ -4453,11 +4453,6 @@ impl Cast {
         if session::load_pace_opt_enabled() {
             let mut seen_keys = std::collections::BTreeSet::new();
             let mut missing = Vec::new();
-            let mut missing_acts: Vec<(
-                (String, u64),
-                &crate::viewer::Placed,
-                &[(u16, Arc<AnimationIr>)],
-            )> = Vec::new();
             for entity in snapshot.all_drawn() {
                 if entity.player.is_none() || self.members.contains_key(&entity.id) {
                     continue;
@@ -4468,27 +4463,15 @@ impl Cast {
                 let Some(view) = scene.creature_views.iter().find(|v| v.object == index) else {
                     continue;
                 };
+                if !view.humanoid {
+                    continue;
+                }
                 let Some(placed) = scene.models.get(view.body) else {
                     continue;
                 };
-                if view.humanoid {
-                    let key = placed.ir.name.to_ascii_lowercase();
-                    if !self.rigs.contains_key(&key) && seen_keys.insert(key.clone()) {
-                        missing.push((key, placed, view));
-                    }
-                }
-                let act_key = acting::BindCache::key(&placed.ir);
-                let clips = view.clips.acted.as_slice();
-                if !self.acted_cache.contains(&act_key, clips)
-                    && !missing_acts.iter().any(|(k, _, c)| {
-                        *k == act_key
-                            && c.len() == clips.len()
-                            && c.iter()
-                                .zip(clips)
-                                .all(|((a1, c1), (a2, c2))| a1 == a2 && Arc::ptr_eq(c1, c2))
-                    })
-                {
-                    missing_acts.push((act_key, placed, clips));
+                let key = placed.ir.name.to_ascii_lowercase();
+                if !self.rigs.contains_key(&key) && seen_keys.insert(key.clone()) {
+                    missing.push((key, placed, view));
                 }
             }
             if missing.len() >= 2 {
@@ -4501,18 +4484,6 @@ impl Cast {
                 });
                 for (key, rig) in built {
                     self.rigs.insert(key, rig);
-                }
-            }
-            if missing_acts.len() >= 2 {
-                let built = crate::viewer::par_map(&missing_acts, |(key, placed, clips)| {
-                    (
-                        key.clone(),
-                        clips.to_vec(),
-                        Arc::new(acting::unbound(&placed.ir, clips)),
-                    )
-                });
-                for (key, clips, acts) in built {
-                    self.acted_cache.insert(key, clips, acts);
                 }
             }
         }

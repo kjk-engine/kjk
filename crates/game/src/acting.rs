@@ -1911,11 +1911,6 @@ impl BindCache {
         (ir.name.to_ascii_lowercase(), ir_bind_signature(ir))
     }
 
-    /// Whether `key` already has an entry matching `clips` by exact `Arc` identity.
-    pub fn contains(&self, key: &(String, u64), clips: &[(u16, Arc<AnimationIr>)]) -> bool {
-        self.lookup(key, clips).is_some()
-    }
-
     fn lookup(
         &self,
         key: &(String, u64),
@@ -1931,22 +1926,6 @@ impl BindCache {
                     .all(|((a1, c1), (a2, c2))| a1 == a2 && Arc::ptr_eq(c1, c2));
             same.then(|| Arc::clone(&entry.unbound))
         })
-    }
-
-    /// Inserts a pre-built [`UnboundActs`] entry (for parallel pre-warming).
-    pub fn insert(
-        &mut self,
-        key: (String, u64),
-        clips: Vec<(u16, Arc<AnimationIr>)>,
-        unbound: Arc<UnboundActs>,
-    ) {
-        if self.contains(&key, &clips) {
-            return;
-        }
-        self.entries.entry(key).or_default().push(BindCacheEntry {
-            source_clips: clips,
-            unbound,
-        });
     }
 
     /// Binds `clips` to `placed`'s spawned `nodes`, reusing the cached

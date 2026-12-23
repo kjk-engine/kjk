@@ -34,8 +34,10 @@
 //! the player looked at before fades out over the same time, while the new
 //! one fades in.
 
+use bevy::asset::AssetEventSystems;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureFormat};
 
@@ -184,7 +186,7 @@ impl Plugin for TargetGlowPlugin {
                 PostUpdate,
                 (
                     fade.after(kjk_game::target_view::TargetViewProjected),
-                    sync_copies.after(fade),
+                    sync_copies.after(fade).after(AssetEventSystems),
                     follow
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::camera::CameraUpdateSystems),
@@ -690,8 +692,13 @@ fn sync_one_copy(
 /// Keeps existing `MaskCopy` children in sync with their parent's `Mesh3d`,
 /// material eligibility, and effective `SkinnedMesh` when the parent swaps
 /// meshes, materials, or skins (e.g. during dismemberment, uncutting, or
-/// `HeldSkin` transitions), and despawns any orphaned copy whose `ChildOf`
-/// was dropped when its parent despawned in the same command flush.
+/// `HeldSkin` transitions). It despawns a copy whose parent is gone, and one
+/// that lost its mesh because the mesh got joint data in place (`match_skins`),
+/// so that `fade` makes it again.
+///
+/// It looks at every copy only when a mesh or a material is gone, or when a
+/// see-through material has a new `Surface`. Effects change such materials in
+/// most frames of a large fight, but not their surface.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_copies(
     mut commands: Commands,
@@ -727,7 +734,7 @@ fn sync_copies(
         RemovedComponents<HeldSkin>,
     ),
     (orphans, changed_copies): (
-        Query<Entity, (With<MaskCopy>, Without<ChildOf>)>,
+        Query<Entity, (With<MaskCopy>, Or<(Without<ChildOf>, Without<Mesh3d>)>)>,
         Query<Entity, (With<MaskCopy>, Or<(Added<MaskCopy>, Changed<ChildOf>)>)>,
     ),
     mut copies: Query<
@@ -740,14 +747,23 @@ fn sync_copies(
         ),
         With<MaskCopy>,
     >,
-    mut dirty: Local<Vec<Entity>>,
+    (mut dirty, mut see_through): (
+        Local<Vec<Entity>>,
+        Local<HashMap<AssetId<OdysseyMaterial>, Option<Surface>>>,
+    ),
 ) {
     let mut full_scan = false;
     for event in mat_events.read() {
         match *event {
-            AssetEvent::Removed { .. } => full_scan = true,
+            AssetEvent::Removed { id } => {
+                see_through.remove(&id);
+                full_scan = true;
+            }
             AssetEvent::Modified { id } => {
-                if !odyssey.get(id).is_some_and(|m| m.surface.is_opaque()) {
+                let surface = odyssey.get(id).map(|made| made.surface);
+                if surface.is_some_and(Surface::is_opaque) {
+                    see_through.remove(&id);
+                } else if see_through.insert(id, surface) != Some(surface) {
                     full_scan = true;
                 }
             }
@@ -1154,7 +1170,7 @@ fn sync_copies_probe() -> Result<String, String> {
         .world_mut()
         .spawn((
             Mesh3d(rigid.clone()),
-            MeshMaterial3d(mat),
+            MeshMaterial3d(mat.clone()),
             MaskCopy { solid_only: true },
         ))
         .id();
@@ -1195,16 +1211,51 @@ fn sync_copies_probe() -> Result<String, String> {
         ));
     }
 
-    // Parent changes to an additive material: copy must be despawned.
-    app.world_mut()
-        .entity_mut(parent)
-        .insert(MeshMaterial3d(additive));
-    app.update();
-    if app.world().get_entity(copy).is_ok() {
-        return Err("copy survived after parent switched to an additive material".into());
+    // Each of these must despawn a copy with the same parts as the first one: the
+    // parent gets an additive material, the material changes in place from one
+    // surface to another, and the copy loses its mesh.
+    let copy_of = |app: &mut App, material: &Handle<OdysseyMaterial>| {
+        let world = app.world_mut();
+        let parts = (Mesh3d(rigid.clone()), MeshMaterial3d(material.clone()));
+        let parent = world.spawn(parts).id();
+        let parts = (Mesh3d(rigid.clone()), MeshMaterial3d(mat.clone()));
+        let copy = (world.spawn((parts, MaskCopy { solid_only: true }, ChildOf(parent)))).id();
+        app.update();
+        (parent, copy)
+    };
+    let [opaque, changing] = [(); 2].map(|()| {
+        let surface = Surface::Opaque;
+        let made = OdysseyMaterial::new(Vec4::ONE, None, None, None, surface, &lighting, &area);
+        (app.world_mut().resource_mut::<Assets<OdysseyMaterial>>()).add(made)
+    });
+    let swaps = |world: &mut World, parent: Entity, _: Entity| {
+        (world.entity_mut(parent)).insert(MeshMaterial3d(additive.clone()));
+    };
+    let becomes = |world: &mut World, _: Entity, _: Entity| {
+        let mut materials = world.resource_mut::<Assets<OdysseyMaterial>>();
+        materials.get_mut(&changing).expect("it is held").surface = Surface::Additive;
+    };
+    let loses = |world: &mut World, _: Entity, copy: Entity| {
+        world.entity_mut(copy).remove::<Mesh3d>();
+    };
+    type Change<'a> = &'a dyn Fn(&mut World, Entity, Entity);
+    let changes: [(&str, &Handle<OdysseyMaterial>, Change); 3] = [
+        ("its parent got an additive material", &opaque, &swaps),
+        ("its parent's material became additive", &changing, &becomes),
+        ("it lost its mesh", &opaque, &loses),
+    ];
+    for (what, material, change) in changes {
+        let (parent, copy) = copy_of(&mut app, material);
+        if app.world().get_entity(copy).is_err() {
+            return Err(format!("a copy was gone before {what}"));
+        }
+        change(app.world_mut(), parent, copy);
+        // The event of a changed asset arrives after the systems of its frame.
+        app.update();
+        app.update();
+        if app.world().get_entity(copy).is_ok() {
+            return Err(format!("a copy was left after {what}"));
+        }
     }
-    Ok(
-        "MaskCopy synced jointed+HeldSkin, reverted to rigid, dropped orphan and additive copy"
-            .into(),
-    )
+    Ok("a copy follows its parent's mesh and skin, and goes with its parent, its mesh or the surface".into())
 }
