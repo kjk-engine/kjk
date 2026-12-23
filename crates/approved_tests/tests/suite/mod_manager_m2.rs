@@ -2481,9 +2481,13 @@ impl Served {
     }
 
     pub(crate) fn send(&mut self, line: &Value) {
+        self.send_raw(format!("{line}\n").as_bytes());
+    }
+
+    pub(crate) fn send_raw(&mut self, bytes: &[u8]) {
         use std::io::Write as _;
         let input = self.input.as_mut().expect("the input is open");
-        writeln!(input, "{line}").expect("sends a line");
+        input.write_all(bytes).expect("sends");
     }
 
     /// Every message so far.

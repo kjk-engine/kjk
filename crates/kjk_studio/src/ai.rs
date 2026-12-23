@@ -25,10 +25,9 @@ use bevy_egui::EguiPrimaryContextPass;
 use kjk_game::scene::FlyCamera;
 use mod_manager::access::{Access, person_only};
 use mod_manager::making::Made;
-use mod_manager::studio::client::Connection;
 use mod_manager::studio::pipe::NoPipe;
-use mod_manager::studio::server::{Ask, Server, Wants};
-use mod_manager::studio::{self, tool};
+use mod_manager::studio::server::{Ask, SECOND_START, Server, Wants};
+use mod_manager::studio::{self, client, tool};
 use mod_manager::untrusted::{self, metadata};
 use mod_manager::{Error, ErrorCode, pictures};
 use serde_json::{Map, Value, json};
@@ -45,10 +44,10 @@ use crate::ui::UiState;
 /// How long Studio waits before it tries to open the pipe again.
 const AGAIN: Duration = Duration::from_secs(2);
 
-/// How often a second start looks for the pipe of the Studio that has the link
+/// How long a second start looks for the pipe of the Studio that has the link
 /// folder, and how long it waits in between. That Studio opens its pipe within
 /// a few milliseconds, so 10 seconds are enough on a slow computer too.
-const LOOKS: usize = 200;
+const LOOKS_FOR: Duration = Duration::from_secs(10);
 const LOOKS_EVERY: Duration = Duration::from_millis(50);
 
 /// How long a picture may take. The view of a large level settles in a few
@@ -300,7 +299,8 @@ fn without_project(
                     ask.opened(IS_OPEN);
                     continue;
                 };
-                let opened = open_mod(folder.clone());
+                let opened = is_mod(folder).and_then(|()| open_mod(folder.clone()));
+                ai.log.push(handed_over(folder, &opened));
                 let done = opened.is_ok();
                 ask.opened(&opened.map_or_else(|why| why, |()| OPENS.to_string()));
                 // The project is there in the next frame.
@@ -360,18 +360,39 @@ const OPENS: &str = "kjk Studio is open already, and it opens the mod.";
 /// What a second start of Studio without a mod says.
 const IS_OPEN: &str = "kjk Studio is open already.";
 
-/// Hands a second start to the Studio that uses the link folder `link`, with
-/// the mod in `folder` when the player opened one. The answer is what that
-/// Studio says. A Studio that loads its project answers after that. Without an
-/// answer, that Studio is gone, or its pipe is not open yet.
-fn hand_to_running(link: &Path, folder: Option<&Path>) -> Option<String> {
-    let mut running = Connection::open(link, crate::NAME)?;
-    let asked = match folder {
-        Some(folder) => json!({ "folder": folder }),
-        None => json!({}),
+/// Refuses a folder that a second start of Studio hands over when it has no
+/// `mod.toml`.
+///
+/// AI access can be off, and every program of the player's account can hand a
+/// folder over. So Studio opens nothing here that is not a mod, and it writes
+/// each folder into the Agent log ([`handed_over`]).
+fn is_mod(folder: &Path) -> Result<(), String> {
+    if folder.join("mod.toml").is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "kjk Studio does not open {}, because the folder has no mod.toml.",
+        folder.display()
+    ))
+}
+
+/// The line of the Agent log about a folder that a second start of Studio
+/// handed over.
+fn handed_over(folder: &Path, opened: &Result<(), String>) -> Entry {
+    let did = if opened.is_ok() {
+        "opened"
+    } else {
+        "did not open"
     };
-    let answer = running.ask(studio::OPEN, asked, &mut |_| {}).ok()?;
-    Some(answer["says"].as_str().unwrap_or("").to_string())
+    Entry {
+        n: 0,
+        who: SECOND_START.to_string(),
+        id: None,
+        line: format!("ui file open {}", folder.display()),
+        ok: opened.is_ok(),
+        answer: opened.clone().err().unwrap_or_else(|| "ok".to_string()),
+        says: format!("{SECOND_START} {did} {}", folder.display()),
+    }
 }
 
 /// The folder of the mod that `studio_open` names.
@@ -403,13 +424,17 @@ impl Ai {
         if headless && !on {
             return Ok(ai);
         }
-        for _ in 0..LOOKS {
+        let began = Instant::now();
+        loop {
             ai.open_pipe();
             let (true, Some(folder), Some(link)) = (ai.taken, &second, agent::link_folder()) else {
                 break;
             };
-            if let Some(says) = hand_to_running(&link, folder.as_deref()) {
+            if let Some(says) = client::hand_over(&link, folder.as_deref()) {
                 return Err(says);
+            }
+            if began.elapsed() > LOOKS_FOR {
+                break;
             }
             std::thread::sleep(LOOKS_EVERY);
         }

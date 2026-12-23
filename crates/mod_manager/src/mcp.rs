@@ -33,6 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::access::{self, Caller};
 use crate::bus::{Request, Service, Target};
 use crate::import::Progress;
+use crate::lines::{self, Lines};
 use crate::live::{self, ClientFlag};
 use crate::making::{self, Call, Made, Maker, Making};
 use crate::patch;
@@ -118,6 +119,16 @@ impl Fault {
         Fault::new(PARSE_ERROR, format!("The line is not JSON: {why}"))
     }
 
+    /// A message that is too long, or no text.
+    pub(crate) fn unreadable(says: String) -> Fault {
+        Fault::new(PARSE_ERROR, says)
+    }
+
+    /// A request that kjk Studio's pipe does not take on this connection.
+    pub(crate) fn not_here(why: &str) -> Fault {
+        Fault::new(INVALID_REQUEST, why)
+    }
+
     pub(crate) fn no_method(method: &str) -> Fault {
         let method = untrusted::clean(method);
         Fault::new(METHOD_NOT_FOUND, format!("kjk has no method {method}."))
@@ -180,8 +191,12 @@ pub fn serve(
 ) -> io::Result<()> {
     let mut server = Server::new(service, checks, version, out.clone()).with_maker(maker);
     server.studio = Some(Relay::start(&service.paths, out.clone()));
-    for line in input.lines() {
-        let line = line?;
+    for line in Lines(input) {
+        let line = line.inspect_err(|why| {
+            if let Some(says) = lines::unreadable(why) {
+                let _ = serve::send(&out, &failure(&Value::Null, Fault::unreadable(says)));
+            }
+        })?;
         if line.trim().is_empty() {
             continue;
         }

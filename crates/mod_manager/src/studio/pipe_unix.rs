@@ -22,6 +22,13 @@ fn account() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// `stream` with the limits of the pipe for each read and write.
+fn limited(stream: Stream) -> io::Result<Stream> {
+    stream.set_read_timeout(Some(super::SLICE))?;
+    stream.set_write_timeout(Some(super::WRITE))?;
+    Ok(stream)
+}
+
 fn fits(path: &Path) -> bool {
     path.as_os_str().len() <= PATH_BYTES
 }
@@ -104,7 +111,9 @@ impl Listener {
     }
 
     pub fn accept(&self) -> io::Result<Stream> {
-        self.listener.accept().map(|(stream, _)| stream)
+        self.listener
+            .accept()
+            .and_then(|(stream, _)| limited(stream))
     }
 }
 
@@ -117,7 +126,7 @@ fn open_own(path: &Path) -> io::Result<Stream> {
             path.display()
         )));
     }
-    UnixStream::connect(path)
+    UnixStream::connect(path).and_then(limited)
 }
 
 pub fn connect(folder: &Path, named: Option<&Path>) -> io::Result<Stream> {

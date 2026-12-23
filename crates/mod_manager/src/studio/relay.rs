@@ -25,8 +25,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How often the AI hears that Studio still starts.
 const SAYS_EVERY: Duration = Duration::from_secs(2);
 
-/// How long Studio may take to start. It loads a whole level first.
-const START: Duration = Duration::from_secs(180);
+/// How long Studio may take until its pipe is open. It opens the pipe before
+/// it loads anything, and then it says how far it is.
+const START: Duration = Duration::from_secs(60);
 
 /// The pipe to Studio, while Studio is open.
 #[derive(Default)]
@@ -178,27 +179,25 @@ impl Relay {
         line.look(&self.shared.folder, client);
         self.shared.tell(&line);
         if line.connection.is_none() {
-            let answer = match name {
-                "studio_status" => json!({ "open": false }),
-                "studio_open" => self.start_studio(paths, client, args, &mut line, says)?,
-                _ => {
-                    return Err(closed("kjk Studio is closed.").hint(
-                        "ask the player to open kjk Studio, or call the tool studio_open when the player asks for it",
-                    ));
-                }
+            return match name {
+                "studio_status" => Ok(Called::Closed(Made {
+                    answer: json!({ "open": false }),
+                    pictures: Vec::new(),
+                })),
+                "studio_open" => (self.start_studio(paths, client, args, &mut line, says))
+                    .map(Called::Studio),
+                _ => Err(closed("kjk Studio is closed.").hint(
+                    "ask the player to open kjk Studio, or call the tool studio_open when the player asks for it",
+                )),
             };
-            return Ok(Called::Closed(Made {
-                answer,
-                pictures: Vec::new(),
-            }));
         }
         let answer = pass(&mut line, client, (name, args), says);
         self.shared.tell(&line);
         answer.map(Called::Studio)
     }
 
-    /// Starts Studio with the mod that `args` names, and answers what Studio
-    /// then shows.
+    /// Starts Studio with the mod that `args` names. The result is the one of
+    /// `studio_status` when Studio has loaded the mod.
     fn start_studio(
         &self,
         paths: &Paths,
@@ -215,6 +214,9 @@ impl Relay {
         let began = Instant::now();
         let mut said = began;
         while began.elapsed() < START {
+            // A Studio that ended can have handed the mod to another one, so
+            // the pipe is looked for once more after that.
+            let ended = matches!(studio.try_wait(), Ok(Some(_)) | Err(_));
             line.look(&self.shared.folder, client);
             if line.connection.is_some() {
                 self.shared.tell(line);
@@ -224,13 +226,10 @@ impl Relay {
                 if status.is_ok() || line.connection.is_some() {
                     // The player closes Studio, and nobody else waits for it.
                     std::thread::spawn(move || studio.wait());
-                    let shown = status?.get("structuredContent").cloned();
-                    return Ok(shown.unwrap_or(json!({})));
+                    return status;
                 }
             }
-            if let Ok(Some(ended)) = studio.try_wait()
-                && !ended.success()
-            {
+            if ended {
                 return Err(closed("kjk Studio stopped while it opened the mod.")
                     .hint("ask the player to open the mod in kjk Studio, which shows the reason"));
             }
@@ -258,7 +257,7 @@ fn pass(
     let params = json!({
         "name": name,
         "arguments": args,
-        "_meta": { "progressToken": 1, mcp::META_CLIENT: { "name": client, "version": "" } },
+        "_meta": { mcp::META_CLIENT: { "name": client, "version": "" } },
     });
     let answer = open.ask("tools/call", params, &mut |message| {
         says(message.to_string())

@@ -1,11 +1,11 @@
 //! The pipe on Windows: a named pipe that only the player's own account can
 //! open, and only from this computer.
 //!
-//! One end of such a pipe cannot read and write at the same time. Both ends
-//! take turns instead: a request, then its progress and its answer.
+//! Both ends open the pipe for overlapped I/O. This is the way in which Windows
+//! ends a read or a write that waits too long.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -15,8 +15,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    LocalFree,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY,
+    ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -27,15 +27,128 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
+    SECURITY_IDENTIFICATION, WriteFile,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, WaitForSingleObject,
+};
 
-pub type Stream = File;
+/// One end of an open pipe.
+#[derive(Debug)]
+pub struct Stream(File);
+
+impl Stream {
+    pub fn try_clone(&self) -> io::Result<Stream> {
+        self.0.try_clone().map(Stream)
+    }
+
+    /// Runs the overlapped call `begin` and waits for its end, for `limit` at
+    /// most. The answer is how many bytes it moved.
+    ///
+    /// The memory that `begin` hands to Windows is free again when this
+    /// returns, because a call that took too long is stopped first.
+    fn finish(
+        &self,
+        limit: Option<Duration>,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<usize> {
+        // SAFETY: the event has no name and no security attributes.
+        let event = unsafe { CreateEventW(null_mut(), 1, 0, null_mut()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the handle is open, and nothing else has it.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let mut work = OVERLAPPED {
+            hEvent: event.as_raw_handle(),
+            ..OVERLAPPED::default()
+        };
+        let pipe = self.0.as_raw_handle();
+        if begin(pipe, &raw mut work) == 0 {
+            let why = io::Error::last_os_error();
+            if why.raw_os_error() != Some(ERROR_IO_PENDING.cast_signed()) {
+                return Err(why);
+            }
+        }
+        let limit = limit.map_or(INFINITE, |limit| {
+            u32::try_from(limit.as_millis()).unwrap_or(INFINITE)
+        });
+        let mut moved = 0;
+        // SAFETY: `work` and `moved` stay where they are until the call is
+        // over, which `GetOverlappedResult` waits for.
+        let ended = unsafe {
+            if WaitForSingleObject(event.as_raw_handle(), limit) != 0 {
+                CancelIoEx(pipe, &raw const work);
+            }
+            GetOverlappedResult(pipe, &raw const work, &raw mut moved, 1)
+        };
+        if ended == 0 {
+            let why = io::Error::last_os_error();
+            return Err(match why.raw_os_error() {
+                Some(code) if code == ERROR_OPERATION_ABORTED.cast_signed() => {
+                    ErrorKind::TimedOut.into()
+                }
+                _ => why,
+            });
+        }
+        Ok(usize::try_from(moved).unwrap_or(0))
+    }
+}
+
+/// The length of a buffer as Windows takes it.
+fn length(bytes: usize) -> u32 {
+    u32::try_from(bytes).unwrap_or(u32::MAX)
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.finish(Some(super::SLICE), |pipe, work| {
+            // SAFETY: `finish` returns after the call is over, so `buffer`
+            // is there for the whole call.
+            unsafe {
+                ReadFile(
+                    pipe,
+                    buffer.as_mut_ptr(),
+                    length(buffer.len()),
+                    null_mut(),
+                    work,
+                )
+            }
+        });
+        match read {
+            // The other end closed the pipe.
+            Err(why) if why.raw_os_error() == Some(ERROR_BROKEN_PIPE.cast_signed()) => Ok(0),
+            read => read,
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.finish(Some(super::WRITE), |pipe, work| {
+            // SAFETY: as for the read.
+            unsafe {
+                WriteFile(
+                    pipe,
+                    buffer.as_ptr(),
+                    length(buffer.len()),
+                    null_mut(),
+                    work,
+                )
+            }
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// The size of the pipe's two buffers, in bytes.
 const BUFFER: u32 = 64 * 1024;
@@ -182,7 +295,7 @@ impl Listener {
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | flags,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | flags,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 BUFFER,
@@ -207,17 +320,23 @@ impl Listener {
             Some(instance) => instance,
             None => self.instance(0)?,
         };
-        // SAFETY: the handle is an instance of a named pipe, and the call
-        // waits.
-        let connected = unsafe { ConnectNamedPipe(instance.as_raw_handle(), null_mut()) };
-        // SAFETY: reads the error of the call above.
-        if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-            return Err(io::Error::last_os_error());
+        let stream = Stream(File::from(instance));
+        let connected = stream.finish(None, |pipe, work| {
+            // SAFETY: the handle is an instance of a named pipe, and `finish`
+            // returns after the call is over.
+            unsafe { ConnectNamedPipe(pipe, work) }
+        });
+        match connected {
+            // A program opened the pipe before Studio waited for one.
+            Err(why) if why.raw_os_error() == Some(ERROR_PIPE_CONNECTED.cast_signed()) => {}
+            connected => {
+                connected?;
+            }
         }
         // The next instance is there before this one is handed out, so that
         // another program always finds the pipe.
         self.keep(self.instance(0).ok());
-        Ok(File::from(instance))
+        Ok(stream)
     }
 }
 
@@ -256,10 +375,11 @@ pub fn connect(folder: &Path, named: Option<&Path>) -> io::Result<Stream> {
     let began = Instant::now();
     loop {
         let opened = (OpenOptions::new().read(true).write(true))
+            .custom_flags(FILE_FLAG_OVERLAPPED)
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(&name);
         match opened {
-            Ok(pipe) if is_own(&pipe)? => return Ok(pipe),
+            Ok(pipe) if is_own(&pipe)? => return Ok(Stream(pipe)),
             Ok(_) => {
                 return Err(io::Error::other(
                     "another account made a pipe with the name of kjk Studio's",

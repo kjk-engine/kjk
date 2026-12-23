@@ -66,6 +66,7 @@ use crate::access::{self, Caller};
 use crate::bus::{ModCommand, Request, Service, Target};
 use crate::checker::{Checker, SharedChecks};
 use crate::import;
+use crate::lines::{self, Lines};
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
 use crate::{
@@ -605,8 +606,12 @@ pub fn serve(
         flag: None,
     };
     let served = (|| {
-        for line in input.lines() {
-            let line = line?;
+        for line in Lines(input) {
+            let line = line.inspect_err(|why| {
+                if let Some(says) = lines::unreadable(why) {
+                    let _ = send(&out, &reply(&Value::Null, Err(Error::bad(says))));
+                }
+            })?;
             if line.trim().is_empty() {
                 continue;
             }
