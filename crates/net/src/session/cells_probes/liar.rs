@@ -625,6 +625,9 @@ fn crossing_without_a_word(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
             for _ in 0..5 {
                 host.exchange();
             }
+            // A thread that ends after the last frame shows its state in the next.
+            host.client.wait_for_threads(host.now);
+            host.exchange();
             let newest = host.client.authority();
             let has_body = newest.is_some_and(|newest| newest.body(Seat(0)).is_some());
             let is_last = newest.is_some_and(|newest| newest.tick == last);
