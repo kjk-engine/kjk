@@ -936,11 +936,7 @@ cone = 0.2
 [[kind]]
 texture = "lta_dor01"
 on = "room"
-form = "faint"
-colour = [1.0, 1.0, 1.0]
-reach = 2.0
-strength = 0.4
-cone = 0.2
+lamp = false
 
 [[kind]]
 texture = "lta_flr01i"
@@ -1511,6 +1507,11 @@ lamp = false
 
 [[kind]]
 texture = "lta_dor02"
+on = "placeable"
+lamp = false
+
+[[kind]]
+texture = "lta_dor01"
 on = "placeable"
 lamp = false
 
