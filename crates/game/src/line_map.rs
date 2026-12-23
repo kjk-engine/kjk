@@ -6,7 +6,7 @@
 //! [line_map]
 //! # The picture, next to the file. Red and green are the way to the nearest
 //! # point of a line along game X and Y, from -reach_m to reach_m. Blue is the
-//! # distance to it, from 0 to far_m. Alpha is the line's strength.
+//! # distance to it, from 0 to far_m. Alpha is the line's strength, from 0 to 2.
 //! picture = "lines.png"
 //! # The game X and Y of the picture's first row and column, and its size.
 //! corner = [100, 40]
@@ -16,16 +16,21 @@
 //! # A crack of full strength: its width, its depth as a share of the
 //! # relief, and how much of its length dust fills.
 //! width_m = 0.045
-//! depth = 0.8
+//! depth = 0.5
 //! fill = 0.5
 //! # The colour of its floor.
 //! floor = [0.10, 0.06, 0.03]
-//! # The ground beside it: how wide the band is, and its colour's factors.
-//! band_m = 0.3
-//! band = [0.9, 0.8, 0.7]
+//! # The ground beside it: how wide the band is, its colour's factors, and
+//! # how many times the differences in its relief grow, so its plates lift.
+//! band_m = 0.4
+//! band = [1.1, 1.1, 1.15]
+//! lift = 1.7
 //! # The ground further than middle_m from every line, and its factors.
 //! middle_m = 0.6
-//! middle = [1.1, 1.1, 1.15]
+//! middle = [1.0, 1.0, 1.0]
+//! # The layer whose share of the ground also fills the cracks with dust
+//! # (none when left out).
+//! dust_layer = "worn"
 //! ```
 //!
 //! A distance alone is over 0 on both sides of a line, so blending it
@@ -59,6 +64,13 @@ pub(crate) struct LineMapToml {
     band: [f32; 3],
     middle_m: f32,
     middle: [f32; 3],
+    #[serde(default = "default_lift")]
+    lift: f32,
+    dust_layer: Option<String>,
+}
+
+fn default_lift() -> f32 {
+    1.0
 }
 
 /// A ground file's `[line_map]`.
@@ -66,18 +78,24 @@ pub(crate) struct LineMapToml {
 pub struct LineMap {
     size: UVec2,
     texels: Arc<Vec<u8>>,
-    rows: [Vec4; 5],
+    rows: [Vec4; 6],
 }
 
 impl LineMap {
-    /// The table `table` of the ground file in `folder`.
-    pub(crate) fn read(table: LineMapToml, folder: &Path) -> Result<LineMap, String> {
+    /// The table `table` of the ground file in `folder`, whose layers are
+    /// named `layers`.
+    pub(crate) fn read(
+        table: LineMapToml,
+        folder: &Path,
+        layers: &[&str],
+    ) -> Result<LineMap, String> {
         let numbers = [
             ("reach_m", table.reach_m),
             ("far_m", table.far_m),
             ("width_m", table.width_m),
             ("band_m", table.band_m),
             ("middle_m", table.middle_m),
+            ("lift", table.lift),
             ("size_m", table.size_m[0].min(table.size_m[1])),
         ];
         for (name, v) in numbers {
@@ -90,6 +108,15 @@ impl LineMap {
                 return Err(format!("`[line_map]`: `{name}` is from 0 to 1"));
             }
         }
+        let dust_layer = match &table.dust_layer {
+            None => 0,
+            Some(name) => {
+                1 + layers
+                    .iter()
+                    .position(|l| l == name)
+                    .ok_or_else(|| format!("`[line_map]`: no layer is named `{name}`"))?
+            }
+        };
         let file = folder.join(&table.picture);
         let picture = image::open(&file)
             .map_err(|e| format!("`[line_map]`: {}: {e}", file.display()))?
@@ -112,12 +139,13 @@ impl LineMap {
                 colour(table.floor, table.reach_m),
                 colour(table.band, table.far_m),
                 colour(table.middle, table.middle_m),
+                Vec4::new(table.lift, dust_layer as f32, 0.0, 0.0),
             ],
         })
     }
 
     /// `GroundParams::lines`.
-    pub fn rows(&self) -> [Vec4; 5] {
+    pub fn rows(&self) -> [Vec4; 6] {
         self.rows
     }
 

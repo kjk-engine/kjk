@@ -127,6 +127,31 @@
 //! `plants` or the vars, because the flora chooses its plants before the
 //! ground knows where they stand, and ranks its light another way.
 //!
+//! A file may name a map of the distances to lines that covers the whole
+//! area (`line_map`). The ground draws a long crack along each line, which
+//! no tiled picture can hold, and may colour and lift the ground beside it:
+//!
+//! ```toml
+//! [line_map]
+//! picture = "lines.png"
+//! corner = [100, 40]
+//! size_m = [162, 165]
+//! reach_m = 0.32
+//! far_m = 2.55
+//! width_m = 0.045
+//! depth = 0.5
+//! fill = 0.4
+//! floor = [0.17, 0.11, 0.06]
+//! band_m = 0.4
+//! band = [1.1, 1.1, 1.15]
+//! lift = 1.7
+//! middle_m = 0.6
+//! middle = [1.0, 1.0, 1.0]
+//! dust_layer = "worn"
+//! ```
+//!
+//! `line_map` explains each key.
+//!
 //! The ground canvas (`GroundCanvasFrame`) holds the floor's relief seen from
 //! above around the camera, in levels whose texel doubles from one to the
 //! next, drawn on the graphics card as the camera moves
@@ -751,7 +776,9 @@ impl Ground {
         let line_map = parsed
             .line_map
             .map(|table| {
-                crate::line_map::LineMap::read(table, file.parent().unwrap_or(Path::new("")))
+                let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+                let folder = file.parent().unwrap_or(Path::new(""));
+                crate::line_map::LineMap::read(table, folder, &names)
             })
             .transpose()?;
         let sand_rise = parsed
@@ -1859,7 +1886,7 @@ pub struct GroundParams {
     pub sand_sun: Vec4,
     /// The map of the distances to lines (`line_map::LineMap::rows`). All 0
     /// without a `[line_map]` table.
-    pub lines: [Vec4; 5],
+    pub lines: [Vec4; 6],
 }
 
 /// Where the canvas's levels lie (`GroundCanvas` in `odyssey_ground.wesl`).

@@ -208,3 +208,53 @@ fn covers_faces_nobody_walks_on() {
     let before = GroundMask::build(&ground, &walk, &[], None, &[], &[]).unwrap();
     assert_eq!(before.width, 8 + 2 * MARGIN_CELLS as usize);
 }
+
+const LINE_MAP: &str = r#"
+[line_map]
+picture = "lines.png"
+corner = [100, 40]
+size_m = [162, 165]
+reach_m = 0.32
+far_m = 2.55
+width_m = 0.04
+depth = 0.5
+fill = 0.4
+floor = [0.2, 0.12, 0.06]
+band_m = 0.4
+band = [1.1, 1.1, 1.15]
+middle_m = 0.6
+middle = [1.0, 1.0, 1.0]
+dust_layer = "leaves"
+"#;
+
+#[test]
+fn reads_a_line_map_and_says_what_is_wrong_with_one() {
+    let dir = std::env::temp_dir().join(format!("kjk-line-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(4, 2, image::Rgba([128, 128, 255, 0]))
+        .save(dir.join("lines.png"))
+        .unwrap();
+    let parse =
+        |table: &str| Ground::parse(&format!("{FILE}{table}"), &dir.join("tat_m17aa.toml"));
+
+    let map = parse(LINE_MAP).unwrap().line_map.unwrap();
+    let rows = map.rows();
+    assert_eq!(rows[0].to_array(), [100.0, 40.0, 1.0 / 162.0, 1.0 / 165.0]);
+    assert_eq!(rows[1].to_array(), [0.04, 0.5, 0.4, 0.4]);
+    // No `lift` leaves the relief as it is, and the dusty layer is the second.
+    assert_eq!(rows[5].to_array(), [1.0, 2.0, 0.0, 0.0]);
+    let picture = map.image();
+    assert_eq!((picture.width(), picture.height()), (4, 2));
+
+    let why = |from: &str, to: &str| parse(&LINE_MAP.replace(from, to)).unwrap_err();
+    assert!(why("lines.png", "gone.png").contains("gone.png"));
+    assert!(why("depth = 0.5", "depth = 1.5").contains("`depth` is from 0 to 1"));
+    assert!(why("width_m = 0.04", "width_m = 0").contains("`width_m` is over 0"));
+    assert!(why("\"leaves\"", "\"snow\"").contains("no layer is named `snow`"));
+
+    // Without the table the shaders' rows stay 0, which turns the map off.
+    assert!(parse("").unwrap().line_map.is_none());
+    let none = kjk_game::ground::GroundParams::default().lines;
+    assert!(none.iter().all(|row| row.to_array() == [0.0; 4]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
