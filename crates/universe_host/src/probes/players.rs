@@ -1,8 +1,11 @@
 //! Sessions with the game's own client: how it takes cells into the player's
 //! set, keeps them, and gives them up.
 
+use collision::UNIT;
+use net::netem::Conditions;
 use net::probes::Probes;
 use net::session::client::cells::Stage;
+use net::session::probes::conditions;
 use net::session::{ClientConfig, ClientEvent};
 use sim::action::Action;
 use sim::interest::AddedInterest;
@@ -10,9 +13,10 @@ use sim::{CellId, Kind, Seat, SimRng};
 
 use super::Session;
 use super::drawn::Seen;
-use super::player::Player;
-use super::rig::Rig;
+use super::player::{Frame, Player};
+use super::rig::{Rig, Setup, begins};
 use super::sessions::{A, B, C, DOOR, two_and_one};
+use super::times::times;
 
 /// Every session of this file with its name.
 pub const SESSIONS: &[Session] = &[
@@ -21,6 +25,7 @@ pub const SESSIONS: &[Session] = &[
     ("the game's client over a break and a cut", breaks),
     ("the game's client gets another module", installs),
     ("1,000 crossings with lost cells", crossings),
+    ("two players on their own", on_their_own),
 ];
 
 /// Waits until the client of each player has these cells, and no others, and
@@ -207,7 +212,7 @@ fn installs(probes: &mut Probes) {
 
 /// Each player looks from now on at everything in the first two cells besides
 /// its own character.
-fn watch_others(rig: &mut Rig) {
+pub fn watch_others(rig: &mut Rig) {
     let worlds = [A, B].map(|cell| rig.world(cell).cloned());
     for player in &mut rig.players {
         let own = Kind::Avatar(player.client.seat().expect("it plays"));
@@ -251,8 +256,7 @@ fn crossings(probes: &mut Probes) {
     });
     let lost = seen(&mut rig);
     let crossings = rig.crossings;
-    // The link itself loses up to 120 ms in a row.
-    let smooth = good.iter().all(|seen| seen.jump_m < 0.15);
+    let smooth = good.iter().all(Seen::is_smooth);
     rig.end(
         probes,
         "1,000 crossings with lost cells",
@@ -260,6 +264,83 @@ fn crossings(probes: &mut Probes) {
         crossings >= 1300 && smooth,
         &format!("{crossings} crossings; without lost cells: {good:.3?}; with one cell lost for 0.1 to 0.6 s again and again: {lost:.3?}"),
     );
+}
+
+/// Two players walk to and fro through five cells, each on its own. The second
+/// one has a slow disk, and a slow link that loses packets.
+fn on_their_own(probes: &mut Probes) {
+    const SECONDS: u32 = 90;
+    /// The players stay for so many ticks at each end, until the cells that they
+    /// came through have left their sets.
+    const REST: u32 = 750;
+    /// The first one gets a snapshot every 16 ms, and up to 10 ms of jitter.
+    const MOST_FRAMES: usize = 4;
+    let good = conditions(40, 5, 0, 0);
+    let mut rig = Rig::new(Setup::row(2, good, &[(40, 0); 5]), |_| {});
+    rig.gather_players(1, &Player::config());
+    rig.link = Conditions {
+        rate_bps: Some(1_000_000),
+        ..conditions(125, 10, 5, 1)
+    };
+    rig.gather_players(1, &Player::config());
+    rig.players[1].load_us = 500_000;
+    for player in &mut rig.players {
+        player.log = Some(Vec::new());
+        player.frames_us.clear();
+    }
+    rig.took.clear();
+    let (last, begun) = (CellId(4), rig.host.tick());
+    let (mut goals, mut rested) = ([last; 2], [0; 2]);
+    let (mut homes, mut crossings, mut waited) = ([A; 2], [0; 2], [0; 2]);
+    for _ in 0..SECONDS * 125 {
+        rig.run(0.008);
+        for (at, seat) in [0, 1].into_iter().enumerate() {
+            let home = rig.home(seat).expect("its character is in a cell");
+            crossings[at] += u32::from(home != homes[at]);
+            homes[at] = home;
+            if home == goals[at] {
+                rested[at] += 1;
+            }
+            if rested[at] == REST {
+                rested[at] = 0;
+                goals[at] = if home == A { last } else { A };
+            }
+            let goal = begins(goals[at]);
+            *rig.goal_of(seat) = Some(goal);
+            // Who is in the next doorway and still in the old cell waits there.
+            let body = rig.world(home).and_then(|world| world.body(Seat(seat)));
+            let along = body.map_or(0.0, |body| body.position[0] / UNIT);
+            let is_there = along * (goal - begins(home)).signum() >= 105.0;
+            waited[at] += u32::from(is_there);
+        }
+    }
+    let made = rig.host.tick() - begun;
+    let late = rig.players[0]
+        .log
+        .as_deref()
+        .map_or(0, longest_without_news);
+    let slow = [0, 1].map(|at| times(rig.players[at].frames_us.iter().copied())[1]);
+    let left = rig.players.iter().any(|player| player.ended.is_some());
+    let took = rig.times();
+    rig.end(
+        probes,
+        "two players on their own, one with a slow disk and a slow link",
+        "the host makes 125 ticks in a second, the first player gets every snapshot in time and never waits, and the second one waits in front of a doorway and stays in the game",
+        made.abs_diff(u64::from(SECONDS) * 125) <= 1
+            && late <= MOST_FRAMES
+            && waited[0] == 0
+            && waited[1] > 0
+            && crossings.iter().all(|times| *times >= 20)
+            && !left,
+        &format!("{made} ticks in {SECONDS} s, {took}; went through a doorway {crossings:?} times and waited there for {waited:?} ticks; at most {late} frames of the first player without a newer snapshot; the slowest 1% of their frames took {slow:.0?} us"),
+    );
+}
+
+/// The most frames in a row in which the client's newest snapshot stayed the
+/// same.
+fn longest_without_news(log: &[Frame]) -> usize {
+    let same = log.chunk_by(|one, next| one.host == next.host);
+    same.map(<[Frame]>::len).max().unwrap_or(0)
 }
 
 /// Everybody walks through the doorway and back until there were `crossings`.
@@ -281,7 +362,7 @@ pub fn cross(rig: &mut Rig, crossings: u32, mut each: impl FnMut(&mut [Player]))
 }
 
 /// What the players saw since the last call.
-fn seen(rig: &mut Rig) -> Vec<Seen> {
+pub fn seen(rig: &mut Rig) -> Vec<Seen> {
     let players = rig.players.iter_mut();
     players
         .map(|player| std::mem::take(&mut player.drawn.seen))

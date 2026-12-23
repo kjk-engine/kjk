@@ -35,18 +35,23 @@ pub fn creature(name: &str, appearance: u16, faction: u8, at: [f32; 3]) -> Objec
     }
 }
 
-/// `count` creatures that attack the players and cannot die. They stand in rows
-/// of 4, 2 m apart, from `at` on.
-pub fn foes(name: &str, count: u8, [x, y, z]: [f32; 3]) -> Vec<ObjectData> {
-    let foe = |n: u8| {
+/// The faction of creatures that attack the players (`module`).
+pub const FOES: u8 = factions::HOSTILE_1;
+/// The faction of creatures that attack nobody.
+pub const NEUTRAL: u8 = factions::NEUTRAL;
+
+/// `count` creatures of `faction` that cannot die. They stand in rows of 4, 2 m
+/// apart, from `at` on.
+pub fn group(name: &str, count: u8, faction: u8, [x, y, z]: [f32; 3]) -> Vec<ObjectData> {
+    let one = |n: u8| {
         let [right, far] = [f32::from(n / 4), f32::from(n % 4)].map(|steps| steps * 2.0);
         let at = [x + right, y + far, z];
-        let mut foe = creature(&format!("{name} {n}"), 41, factions::HOSTILE_1, at);
-        let sheet = foe.sheet.as_mut().expect("a creature that fights");
+        let mut one = creature(&format!("{name} {n}"), 41, faction, at);
+        let sheet = one.sheet.as_mut().expect("a creature that fights");
         sheet.flags |= flags::IMMORTAL;
-        foe
+        one
     };
-    (0..count).map(foe).collect()
+    (0..count).map(one).collect()
 }
 
 /// What a player has whose character fights and cannot die.
@@ -59,7 +64,7 @@ pub fn immortal() -> Sheet {
 
 /// `level` as the module `name` with these creatures. They find their way on the
 /// floor between the corners `low` and `high`, at the height `z`. Those of the
-/// first hostile faction attack the players. All of it is in metres.
+/// faction `FOES` attack the players. All of it is in metres.
 pub fn module(
     level: Level,
     name: &str,
@@ -78,7 +83,7 @@ pub fn module(
             yaw: 0.0,
         },
         placements: creatures.into_iter().map(Placement::Own).collect(),
-        repute: Repute::at_war([factions::PLAYER, factions::HOSTILE_1]),
+        repute: Repute::at_war([factions::PLAYER, FOES]),
         ..ModuleData::clone(ground)
     })
 }

@@ -84,6 +84,13 @@ pub struct Seen {
     pub jump_m: f64,
 }
 
+impl Seen {
+    /// Nothing jumped. The link itself can lose up to 120 ms in a row.
+    pub fn is_smooth(&self) -> bool {
+        self.frames > 0 && self.jump_m < 0.15
+    }
+}
+
 /// How well a player saw its own character, which its client moves ahead of the
 /// host.
 #[derive(Debug, Default)]

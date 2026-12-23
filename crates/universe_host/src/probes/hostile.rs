@@ -33,7 +33,7 @@ use sim::{CellId, Seat, SimId, SnapshotHash, buttons};
 
 use super::corrections::{ALLOWED_M, Sorted};
 use super::liar::{Liar, Lies, is_of_one_cell};
-use super::modules::{foes, immortal, module, plain};
+use super::modules::{FOES, group, immortal, module, plain};
 use super::player::Player;
 use super::players::wait_ready;
 use super::rig::{Judged, Rig, Setup, begins};
@@ -124,7 +124,7 @@ fn setup() -> Setup {
     let creatures = [("raider", 4), ("guard", 4), ("ghost", 6)];
     for (cell, (name, count)) in setup.cells.iter_mut().zip(creatures) {
         let floor = ([-8.0, -8.0], [8.0, 8.0], 0.0);
-        let creatures = foes(name, count, [-1.0, -3.0, 0.0]);
+        let creatures = group(name, count, FOES, [-1.0, -3.0, 0.0]);
         cell.level = module(plain(0.0), &format!("m_{name}"), floor, creatures);
     }
     setup.sheet = immortal();

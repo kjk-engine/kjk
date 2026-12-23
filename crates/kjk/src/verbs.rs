@@ -911,6 +911,7 @@ pub(crate) fn run(
                 rounds,
             } => net_cells_verb::snapshot_time(&discover(), &recording, &entities, rounds),
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
+            NetVerb::ClientTime { creatures } => net_cells_verb::client_time(&creatures),
             NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
             NetVerb::Places {
                 game,
@@ -1572,6 +1573,12 @@ pub(crate) enum NetVerb {
     /// player and to eight, by the number of creatures
     HostTime {
         #[arg(long, value_delimiter = ',', default_value = "6,50,190")]
+        creatures: Vec<u32>,
+    },
+    /// How long the game's client takes for a frame with one cell, with two and
+    /// with four, by the number of creatures in each of them
+    ClientTime {
+        #[arg(long, value_delimiter = ',', default_value = "4,75,150")]
         creatures: Vec<u32>,
     },
     /// A host without a picture, whose players walk through a doorway from one

@@ -28,17 +28,14 @@ use sim::{CellId, Command, Seat, Snapshot, buttons};
 
 use super::corrections::{ALLOWED_M, Corrections, Sorted};
 use super::craft;
-use super::modules::{foes, immortal, module, plain};
+use super::modules::FOES;
 use super::player::Player;
 use super::players::wait_ready;
-use super::rig::{Rig, Setup, Ship, begins, change_world};
+use super::rig::{Rig, Setup, begins};
 use super::sessions::{A, B, DOOR};
+use super::ship::{Flight, clear, fly, module_and_ship};
 use super::times::times;
 
-/// How high the ship's hull hangs over the module's floor when it is docked, in
-/// metres. Whatever is less than 15 m above the floor behind the doorway goes
-/// through it (`Portal::passed`), and a hull would go into its own ship.
-const HEIGHT: f32 = 16.0;
 /// The player who flies.
 const PILOT: u8 = 3;
 const PLAYERS: u8 = 4;
@@ -57,65 +54,7 @@ const GO_S: f64 = 120.0;
 
 /// Who is in the module and in the ship.
 fn setup() -> Setup {
-    // Where the creatures walk ends before the doorway, so they do not follow
-    // the players into the other cell.
-    let floor = |[left, right]: [f32; 2], z| ([left, -15.0], [right, 15.0], z);
-    let raiders = foes("raider", 12, [-9.0, -3.0, 0.0]);
-    let guards = foes("guard", 8, [6.0, 0.0, -HEIGHT]);
-    let mut setup = Setup::row(PLAYERS, conditions(125, 30, 8, 3), &[(0, 0); 2]);
-    setup.cells[0].level = module(plain(0.0), "m_sand", floor([-15.0, 0.0], 0.0), raiders);
-    let on_board = floor([1.0, 16.0], -HEIGHT);
-    setup.cells[1].level = module(plain(-HEIGHT), "m_ship", on_board, guards);
-    setup.cells[1].ship = Some(Ship {
-        height: HEIGHT,
-        hull: None,
-    });
-    // The doorway is at the feet of a character on both sides.
-    let portal = &mut setup.portals[0];
-    for corner in [&mut portal.b_to_a_min_units, &mut portal.b_to_a_max_units] {
-        corner[2] -= HEIGHT / collision::UNIT;
-    }
-    setup.sheet = immortal();
-    setup
-}
-
-/// What the ship does from now on.
-#[derive(Clone, Copy)]
-enum Flight {
-    /// It flies upwards, in metres per second.
-    Up(f32),
-    /// It hangs where it began.
-    Docked,
-}
-
-fn fly(rig: &mut Rig, flight: Flight) {
-    let dock = begins(B);
-    rig.change(|universe| {
-        change_world(universe, A, |world| {
-            let now = world.time_ms;
-            let mut ships = (world.entities.iter_mut()).filter_map(|one| one.missile.as_mut());
-            let hull = ships.next().expect("the ship is there");
-            let (base, up) = match flight {
-                Flight::Up(speed) => (hull.at(now), speed),
-                Flight::Docked => ([dock, 0.0, HEIGHT / collision::UNIT], 0.0),
-            };
-            (hull.base, hull.from_ms) = (base, now);
-            hull.velocity = [0.0, 0.0, up / collision::UNIT];
-        });
-        // A recording begins with the worlds as snapshots. Those lack where the
-        // characters stood before, which the host needs for the blows of
-        // players with a slow link. The ship's inside has to forget it too.
-        change_world(universe, B, |_| {});
-    });
-}
-
-/// How far from the doorway a character in `cell` is clear of it, in sim units
-/// along x. A fight at the doorway takes characters from one cell into the
-/// other, and up to 8 m behind it they still go through (`Portal::passed`).
-/// Nothing closes the doorway of a ship that leaves, so somebody there would
-/// come out under its floor.
-fn clear(cell: CellId) -> f32 {
-    if cell == A { -330.0 } else { 330.0 }
+    module_and_ship(PLAYERS, conditions(125, 30, 8, 3), FOES)
 }
 
 /// The players who fight.

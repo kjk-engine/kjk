@@ -17,6 +17,7 @@ mod player;
 mod players;
 mod rig;
 mod sessions;
+mod ship;
 mod times;
 mod visitors;
 mod waits;
@@ -30,7 +31,7 @@ use net::probes::{Group, Probes};
 pub use bad_link::bad_link;
 pub use hostile::hostile_cells;
 pub use places::{Plan, places};
-pub use times::{ClientTime, HostTime, PLAYERS, client_time, host_time};
+pub use times::{ClientTime, HostTime, PLAYERS, client_after, client_time, host_time};
 
 /// One session: its name, and what plays and checks it.
 pub type Session = (&'static str, fn(&mut Probes));
@@ -53,6 +54,7 @@ pub fn sessions() -> Vec<Session> {
         waits::SESSIONS,
         players::SESSIONS,
         ahead::SESSIONS,
+        ship::SESSIONS,
         visitors::SESSIONS,
     ]
     .concat()

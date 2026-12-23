@@ -1051,6 +1051,34 @@ pub fn host_time(creatures: &[u32]) -> ExitCode {
     finish("net-host-time", good, json!({ "rows": told }))
 }
 
+/// The slowest 1% of a client's frames take less than this, in microseconds.
+const MOST_FRAME_US: f64 = 2_000.0;
+
+/// Plays a session with one, two and four cells for each number of creatures,
+/// and reports what the game's client takes for a frame.
+pub fn client_time(creatures: &[u32]) -> ExitCode {
+    outln!("microseconds of work on the thread that draws, for each frame");
+    outln!("creatures in each cell  cells  frames  median  slowest 1%  longest");
+    let sessions = creatures.iter().flat_map(|count| [1, 2, 4].map(|cells| (*count, cells)));
+    let took = sessions.map(|(creatures, cells)| {
+        let one = universe_host::probes::client_time(creatures, cells);
+        let [median, slow] = one.took;
+        let (frames, longest) = (one.frames, one.longest);
+        outln!("{creatures:22}  {cells:5}  {frames:6}  {median:6.0}  {slow:10.0}  {longest:7.0}");
+        one
+    });
+    let took: Vec<_> = took.collect();
+    let told = took.iter().map(|one| {
+        json!({
+            "creatures": one.creatures, "cells": one.cells, "frames": one.frames,
+            "frame_us": one.took, "longest_us": one.longest,
+        })
+    });
+    let told: Vec<Value> = told.collect();
+    let good = took.iter().all(|one| one.took[1] < MOST_FRAME_US);
+    finish("net-client-time", good, json!({ "rows": told }))
+}
+
 // ----------------------------------------------------------------- places
 
 /// The slowest 1% of the ticks take less than a tick may last.

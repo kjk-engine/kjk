@@ -1,10 +1,12 @@
 //! What a host with several cells takes for its step, for the search for what
 //! each player needs and for the encoding, by the number of creatures and of
-//! players (`kjk net host-time`).
+//! players (`kjk net host-time`). What the game's client takes for a frame, by
+//! the number of creatures and of cells (`kjk net client-time`).
 
-use net::session::ClientConfig;
 use net::session::client::RebaseOn;
 use net::session::probes::conditions;
+use net::session::{Client, ClientConfig};
+use sim::{CellId, Seat};
 
 use super::player::Player;
 use super::rig::{Rig, Setup};
@@ -69,12 +71,14 @@ pub struct ClientTime {
     pub longest: f64,
 }
 
-/// Plays a session with six players and one or two cells. Everybody walks to
-/// and fro, with two cells through the doorway. One of the players has the
-/// game's client. It rewinds and rebuilds on other threads, as it does in the
-/// game, and their work does not count.
-pub fn client_time(creatures: u32, cells: usize) -> ClientTime {
-    let setup = Setup::row(6, conditions(40, 5, 0, 0), &vec![(creatures, 0); cells]);
+/// Plays a session with six players. Everybody walks to and fro, with several
+/// cells through a doorway. One of the players has the game's client, and all
+/// cells are in its set. With one cell the session is in the classic form.
+/// Returns that player as it is at the end.
+fn walk(creatures: u32, cells: usize, rebase_on: RebaseOn) -> Player {
+    let mut setup = Setup::row(6, conditions(40, 5, 0, 0), &vec![(creatures, 0); cells]);
+    let others: Vec<CellId> = setup.cells[1..].iter().map(|cell| cell.id).collect();
+    setup.added.windows = [(Seat(5), others.clone())].into();
     let mut rig = Rig::new(setup, |_| {});
     rig.gather(5);
     rig.gather_players(
@@ -82,12 +86,12 @@ pub fn client_time(creatures: u32, cells: usize) -> ClientTime {
         &ClientConfig {
             audit: false,
             keep: true,
-            rebase_on: RebaseOn::Thread,
+            rebase_on,
             ..Player::config()
         },
     );
-    if cells > 1 {
-        rig.wait_live(5, B);
+    for cell in others {
+        rig.wait_live(5, cell);
     }
     rig.run(1.0);
     rig.players[0].frames_us.clear();
@@ -98,7 +102,20 @@ pub fn client_time(creatures: u32, cells: usize) -> ClientTime {
         }
         rig.run(1.0);
     }
-    let frames = &rig.players[0].frames_us;
+    rig.players.remove(0)
+}
+
+/// The game's client at the end of a session with so many creatures in each of
+/// its cells.
+pub fn client_after(creatures: u32, cells: usize) -> Client {
+    walk(creatures, cells, RebaseOn::Caller).client
+}
+
+/// How long the game's client works for its frames in such a session. It rewinds
+/// and rebuilds on other threads, as it does in the game, and their work does
+/// not count.
+pub fn client_time(creatures: u32, cells: usize) -> ClientTime {
+    let frames = walk(creatures, cells, RebaseOn::Thread).frames_us;
     ClientTime {
         creatures,
         cells,
