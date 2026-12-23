@@ -161,6 +161,9 @@ pub struct Sky {
     pub lights: Vec<Light>,
     /// The level a surface that sees the whole sky shows of it.
     pub soft_light: Option<[f64; 3]>,
+    /// The colour of the area's fog under this sky. Without it the fog keeps
+    /// the area's own.
+    pub fog_colour: Option<[f64; 3]>,
     /// Half the width of each light as the bake sees it, in radians.
     pub shadow_width: Option<f64>,
     /// Whether the sky is calculated (`draw = "calculated"`) and drawn in
@@ -197,6 +200,7 @@ impl Default for Sky {
         Sky {
             lights: Vec::new(),
             soft_light: None,
+            fog_colour: None,
             shadow_width: None,
             calculated: false,
             replaces: Vec::new(),
@@ -232,6 +236,7 @@ impl Sky {
             "sun",
             "moon",
             "soft_light",
+            "fog_colour",
             "shadow_width",
             "draw",
             "replaces",
@@ -271,6 +276,12 @@ impl Sky {
                 Some(colour(item).ok_or("`soft_light` is not three numbers of 0 or more")?)
             }
         };
+        let fog_colour = match table.get("fog_colour") {
+            None => None,
+            Some(item) => {
+                Some(colour(item).ok_or("`fog_colour` is not three numbers of 0 or more")?)
+            }
+        };
         let calculated = match table.get("draw").map(|item| item.as_str()) {
             None | Some(Some("original")) => false,
             Some(Some("calculated")) => true,
@@ -279,6 +290,7 @@ impl Sky {
         let mut sky = Sky {
             lights,
             soft_light,
+            fog_colour,
             shadow_width,
             calculated,
             replaces: names(table, "replaces")?,

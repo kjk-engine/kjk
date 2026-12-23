@@ -623,6 +623,9 @@ pub(crate) fn step(
         profile.fog_far.at(air_r, level),
         profile.fog_colour.at(air_r, level),
     );
+    let colour = (sky.as_ref())
+        .and_then(|sky| sky.file()?.fog_colour)
+        .map_or(colour, |own| Vec3::from_array(own.map(|part| part as f32)));
     let shift = fog.map_or(Vec3::ZERO, |f| colour - Vec3::from(f.color));
     let params = RainMapParams {
         weather: Vec4::new(

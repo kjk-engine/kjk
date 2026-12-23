@@ -9,6 +9,7 @@ The latest mod in the load order that has the file wins, with its whole file. kj
 ```toml
 like = "desert"                      # a preset of this mod's sky/presets.toml
 soft_light = [0.166, 0.137, 0.115]   # what a surface that sees the whole sky shows of it
+fog_colour = [0.80, 0.63, 0.44]      # the colour of the area's fog under this sky; without it the area's own
 shadow_width = 0.01                  # half the width of each sun for the bake, in radians
 
 [[sun]]
