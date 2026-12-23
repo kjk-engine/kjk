@@ -89,12 +89,13 @@ pub const NO_SLOT: u32 = u32::MAX;
 
 const SLOTS: u32 = 1 << 17;
 
-/// The slot after the last of them holds the clock of the cloth that moves
-/// in the wind (`cloth_wind`).
+/// The slots after the last of them hold the clock of the cloth that moves
+/// in the wind (`cloth_wind`), and the wind's gusts.
 pub(crate) const WIND_CLOCK_SLOT: u32 = SLOTS;
+pub(crate) const WIND_SLOTS: u32 = 2;
 
 /// The list of the moving parts of shared models follows (`moving_parts`).
-pub(crate) const MOVING_FIRST_SLOT: u32 = WIND_CLOCK_SLOT + 1;
+pub(crate) const MOVING_FIRST_SLOT: u32 = WIND_CLOCK_SLOT + WIND_SLOTS;
 
 static UPLOADED: AtomicU64 = AtomicU64::new(0);
 
