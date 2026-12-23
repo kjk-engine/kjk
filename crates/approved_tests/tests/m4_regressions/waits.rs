@@ -181,7 +181,7 @@ fn one_cell_never_waits() {
         let mut universe = one.expect("the cell");
         universe.set_portals_wait(waits);
         let step = universe.step(1, input, 8, StepReason::Authority);
-        (step.universe_hash, crate::snapshot(&mut universe, A))
+        (step.universe_hash(), crate::snapshot(&mut universe, A))
     };
     let expected = run(false, &TickInput::default());
     for waits in [false, true] {
@@ -234,7 +234,7 @@ fn a_loaded_game_waits_only_for_its_host() {
     let hash_after = |waits: bool, cell_ready: bool| {
         let mut universe = doorway(waits, 1);
         let step = universe.step(1, &ready(B, cell_ready), 8, StepReason::Authority);
-        (universe, step.universe_hash)
+        (universe, step.universe_hash())
     };
     assert_eq!(hash_after(false, true).1, hash_after(false, false).1);
     assert_ne!(hash_after(true, true).1, hash_after(true, false).1);

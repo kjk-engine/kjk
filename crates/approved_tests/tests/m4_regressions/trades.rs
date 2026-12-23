@@ -282,7 +282,7 @@ impl Market {
             let (cell, tick) = (trader.cell, self.tick);
             assert_eq!(after, ledger, "{cell:?}, tick {tick}, {deals:?}, {got:?}");
         }
-        (got, step.universe_hash)
+        (got, step.universe_hash())
     }
 }
 

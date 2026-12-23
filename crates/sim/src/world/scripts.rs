@@ -299,12 +299,14 @@ impl Scripts {
     pub(super) fn without_campaign(&mut self) -> Scripts {
         let report = std::mem::take(&mut self.report);
         let things = std::mem::take(&mut self.things);
+        let gathered = std::mem::take(&mut self.gathered);
         let (campaign, cell) = std::mem::take(&mut self.state).split_campaign_cell();
         let mut copy = self.clone();
         copy.state = State::join_campaign_cell(Default::default(), cell.clone());
         self.state = State::join_campaign_cell(campaign, cell);
         self.report = report;
         self.things = things;
+        self.gathered = gathered;
         copy
     }
 
