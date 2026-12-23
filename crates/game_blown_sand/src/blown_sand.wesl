@@ -50,6 +50,8 @@ const DUST_OPACITY: f32 = 0.026;
 // How much more of the light behind it the dust takes away than it gives
 // back. Without it, thin dust in front of a blue sky looks pink.
 const SWALLOWS: f32 = 2.0;
+// The same for a grain. Without it, far grains turn pink before a blue sky.
+const GRAIN_SWALLOWS: f32 = 1.7;
 const GRAIN_OPACITY: f32 = 0.85;
 // A grain's width in metres, and the least it is drawn at in pixels.
 const GRAIN_M: f32 = 0.006;
@@ -211,7 +213,7 @@ fn vertex(@location(0) corner: vec3<f32>) -> Varyings {
     let pixel = 2.0 * far / (view.clip_from_view[1][1] * view.viewport.w);
     // A grain is never drawn smaller than about a pixel. So from afar fewer
     // of them are drawn, or they would pile up into white smoke.
-    if grain && own.z > pow(min(FULL_PIXEL_M / pixel, 1.0), 1.4) {
+    if grain && own.z > pow(min(FULL_PIXEL_M / pixel, 1.0), 0.65) {
         return out;
     }
     let step = place(f, age + 0.03) - at;
@@ -282,6 +284,6 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if sand.soft.w < 0.5 {
         colour = encode_22(min(colour, vec3<f32>(1.0)));
     }
-    let taken = select(min(cover * SWALLOWS, 1.0), cover, in.at.z > 0.5);
+    let taken = min(cover * select(SWALLOWS, GRAIN_SWALLOWS, in.at.z > 0.5), 1.0);
     return vec4<f32>(colour * cover, taken);
 }
