@@ -8,7 +8,7 @@ use mod_manager::{Error, Result, own};
 use rules::{Entry, Kind};
 use serde::Serialize;
 
-use crate::mod_templates;
+use crate::mod_templates::{self, Lesson};
 
 /// The longest document that a guide prints whole, in bytes. A longer one
 /// needs a section.
@@ -178,7 +178,7 @@ pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> 
 /// How to read one section of the guide `topic`.
 fn how(topic: &str, example: &str) -> String {
     format!(
-        "This guide is long, so kjk prints one section at a time. `kjk mod guide {topic} {example}` prints the section {example}."
+        "This guide is long, so kjk prints one section at a time. `kjk mod guide {topic} {example}` prints section {example}."
     )
 }
 
@@ -298,28 +298,38 @@ const SOURCE: &str = " in kjk's source code";
 /// How the documents name a thing that a player does not have, and the note
 /// that a guide has after such a name.
 const NOT_FOR_PLAYERS: [(&str, &str); 6] = [
-    ("`docs/", SOURCE),
-    ("`crates/", SOURCE),
-    ("`samples/", SOURCE),
-    ("`skills/", SOURCE),
-    ("`data/", SOURCE),
-    ("`kjk gui ", " (only in a developer's build of kjk)"),
+    ("docs/", SOURCE),
+    ("crates/", SOURCE),
+    ("samples/", SOURCE),
+    ("skills/", SOURCE),
+    ("data/", SOURCE),
+    ("kjk gui ", " (only in a developer's build of kjk)"),
 ];
 
 /// `text` with a note after each name of a thing that a player does not have.
+/// Blocks of code stay as they are.
 fn with_notes(text: &str) -> String {
+    const CODE: &str = "```";
+    let parts = text.split(CODE).enumerate();
+    let noted = parts.map(|(number, part)| match number % 2 {
+        0 => prose_with_notes(part),
+        _ => part.to_string(),
+    });
+    noted.collect::<Vec<_>>().join(CODE)
+}
+
+/// [`with_notes`] for a text without blocks of code.
+fn prose_with_notes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let first = |rest: &str| {
-        let named =
-            (NOT_FOR_PLAYERS.iter()).filter_map(|(name, note)| Some((rest.find(name)?, *note)));
-        named.min_by_key(|(at, _)| *at)
+        let ends = NOT_FOR_PLAYERS.iter().flat_map(|(name, note)| {
+            let places = rest.match_indices(name);
+            places.filter_map(|(at, _)| Some((at, name_end(rest, at, name)?, *note)))
+        });
+        ends.min_by_key(|(at, ..)| *at)
     };
-    while let Some((at, note)) = first(rest) {
-        let Some(end) = rest[at + 1..].find('`') else {
-            break;
-        };
-        let end = at + 1 + end + 1;
+    while let Some((_, end, note)) = first(rest) {
         out.push_str(&rest[..end]);
         if !rest[end..].starts_with(note) {
             out.push_str(note);
@@ -327,6 +337,23 @@ fn with_notes(text: &str) -> String {
         rest = &rest[end..];
     }
     out + rest
+}
+
+/// Where the name ends that starts with `start` at the byte `at` of `text`. A
+/// name between backticks ends after the second one. Any other name is a path
+/// without spaces. The answer is `None` in the middle of a word or a path.
+fn name_end(text: &str, at: usize, start: &str) -> Option<usize> {
+    let before = text[..at].chars().next_back();
+    if before == Some('`') {
+        return Some(at + text[at..].find('`')? + 1);
+    }
+    let in_path = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    if before.is_some_and(in_path) || !start.ends_with('/') {
+        return None;
+    }
+    let path = text[at..].split(|c| !in_path(c)).next()?;
+    let path = path.trim_end_matches('.');
+    (path.len() > start.len()).then_some(at + path.len())
 }
 
 /// The name of the file at the path `file`.
@@ -347,36 +374,36 @@ fn topic_of(target: &str) -> Option<&'static str> {
 
 /// The list of the lessons about the templates, or the lesson that `section`
 /// names. A lesson has the name of its template. It also has a number in the
-/// list, and the words of its heading find it too.
+/// list, and the words of its heading and of its line in the list find it too.
 fn templates(section: Option<&str>) -> Result<(String, Vec<Section>)> {
     let lessons = || mod_templates::lessons().zip(1..);
-    let title = |lesson: &str| {
-        let line = lesson.lines().next().unwrap_or("");
-        line.trim_start_matches("# ").to_string()
-    };
     if let Some(section) = section {
         let wanted = section.to_lowercase();
         let named = |name: &str, number: usize| name == wanted || number.to_string() == wanted;
+        let has_words = |lesson: &Lesson| {
+            let heading = lesson.text.lines().next().unwrap_or("");
+            [heading, &lesson.about]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&wanted))
+        };
         let found = lessons()
-            .find(|((name, _), number)| named(name, *number))
-            .or_else(|| {
-                lessons().find(|((_, lesson), _)| title(lesson).to_lowercase().contains(&wanted))
-            });
-        let ((_, lesson), _) = found.ok_or_else(|| no_section("templates", section))?;
-        let text = mod_templates::lesson_text(lesson, false);
+            .find(|(lesson, number)| named(lesson.name, *number))
+            .or_else(|| lessons().find(|(lesson, _)| has_words(lesson)));
+        let (lesson, _) = found.ok_or_else(|| no_section("templates", section))?;
+        let text = mod_templates::lesson_text(lesson.text, false);
         return Ok((for_players(&text), Vec::new()));
     }
     let sections: Vec<Section> = mod_templates::lessons()
-        .map(|(name, lesson)| Section {
-            section: name.to_string(),
-            title: title(lesson),
+        .map(|lesson| Section {
+            section: lesson.name.to_string(),
+            title: lesson.about,
         })
         .collect();
     let mut text = String::from(
         "`kjk mod new` makes a new mod from a template. kjk has a lesson about each template. It says what the files do, what to change first and how to see the result. `kjk mod guide templates saber` prints the lesson about the template `saber`. The file `TEMPLATE.md` in the folder of a new mod has the same text.\n\n",
     );
     for Section { section, title } in &sections {
-        let _ = writeln!(text, "- `{section}`: {title}");
+        let _ = writeln!(text, "- `{section}`: {title}.");
     }
     Ok((text, sections))
 }

@@ -459,19 +459,22 @@ impl Waiting {
         let launcher_open = live::launcher_open(paths);
         let why = match (&plan.reason, &plan.saves) {
             (Reason::SavesNeedMod, Some(saves)) => {
-                let some = if saves.count == 1 { "save" } else { "saves" };
+                let (some, need) = match saves.count {
+                    1 => ("save", "needs"),
+                    _ => ("saves", "need"),
+                };
                 // The AI reads this sentence, so it names only mods whose
                 // names can be nothing else.
                 let names = match saves.mods.iter().all(|name| untrusted::plain(name)) {
                     true => saves.mods.join(" and "),
                     false => "the mods that the change takes away".to_string(),
                 };
-                own!("{} {some} need {names}", saves.count; &names)
+                own!("{} {some} {need} {names}", saves.count; &names)
             }
             _ => "You asked to approve AI changes first".into(),
         };
         let message = why.then(own!(
-            ", so the change waits for your approval in the launcher's Mods tab or with kjk mod approve {} --actor You.",
+            ", so the change waits for your approval on the launcher's Mods page or with kjk mod approve {} --actor You.",
             plan.id
         ));
         Waiting {

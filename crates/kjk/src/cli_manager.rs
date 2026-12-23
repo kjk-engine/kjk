@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use mod_manager::bus::unnamed;
+use mod_manager::bus::{mode_name, unnamed};
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, DigestCache, Health, Issue};
 use mod_manager::projects::{self, Project};
@@ -281,7 +281,7 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Search the file names shipped by the mods of a profile. Case does not
+    /// Search the names of the files in the mods of a profile. Case does not
     /// matter.
     Files {
         query: String,
@@ -295,17 +295,17 @@ pub enum ManageCommand {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Take back the newest change.
+    /// Undo the newest change.
     Undo {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Apply the newest taken-back change again.
+    /// Redo the change that was undone last.
     Redo {
         #[command(flatten)]
         flags: Flags,
     },
-    /// Put every profile back as it was at a revision.
+    /// Restore every profile to its state at a revision.
     Restore {
         rev: u64,
         #[command(flatten)]
@@ -783,9 +783,14 @@ fn caller(flags: &Flags) -> Caller {
 /// The profiles that use a mod, as text.
 fn used_by(profiles: &[String]) -> String {
     match profiles {
-        [] => "used by no profile".to_string(),
+        [] => "not in a profile".to_string(),
         profiles => format!("used by {}", profiles.join(", ")),
     }
+}
+
+/// The name of the game with the key `key`.
+fn game_named(key: &'static str) -> &'static str {
+    vfs::Game::from_key(key).map_or(key, issues::game_name)
 }
 
 /// `count` and `noun`, with the noun in the plural unless the count is 1.
@@ -907,7 +912,10 @@ fn setup_lines(setup: &Setup) -> Vec<String> {
         }
     )];
     if let Some(mode) = &setup.game.combat_mode {
-        lines.push(format!("Combat mode: {}", untrusted::clean(mode)));
+        lines.push(format!(
+            "Combat mode: {}",
+            untrusted::clean(mode_name(mode))
+        ));
     }
     lines.push(format!(
         "Override folder: {}, {}",
@@ -1046,10 +1054,11 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     .iter()
                     .map(|game| match (&game.active, &game.name, &game.health) {
                         (Some(slug), Some(name), Some(health)) => {
-                            let line = format!("{}: {name} ({slug}). {}", game.game, health.line);
+                            let game_name = game_named(game.game);
+                            let line = format!("{game_name}: {name} ({slug}). {}", health.line);
                             with_check_note(line, health, game.game)
                         }
-                        _ => format!("{}: no active profile", game.game),
+                        _ => format!("{}: no active profile", game_named(game.game)),
                     })
                     .collect();
                 lines.push(format!("The newest revision is {}.", status.rev));
@@ -1066,7 +1075,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     "{} ({}), {}, revision {}. {}{}",
                     listing.name,
                     listing.profile,
-                    listing.game,
+                    game_named(listing.game),
                     listing.rev,
                     listing.health.line,
                     if listing.locked {
@@ -1225,7 +1234,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                     return "My mods is empty.".to_string();
                 }
                 let lines = mods.iter().map(|one| {
-                    let game = one.game.unwrap_or("broken mod.toml");
+                    let game = one.game.map_or("broken mod.toml", game_named);
                     let used = used_by(&one.used_by);
                     format!("{}  {game}  {used}  {}", one.id, one.folder.display())
                 });
@@ -1242,16 +1251,20 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 service().and_then(|s| query::library(&s.paths, unused)),
                 |rows| {
                     if rows.is_empty() {
-                        return "The library is empty.".to_string();
+                        let nothing = match unused {
+                            true => "The library has no unused mods.",
+                            false => "The library is empty.",
+                        };
+                        return nothing.to_string();
                     }
                     rows.iter()
                         .map(|row| {
                             format!(
-                                "{}  {}  {}  {:.1} MB  {}",
+                                "{}  {}  {}  {}  {}",
                                 row.entry.key(),
                                 untrusted::clean(&row.entry.name),
                                 row.entry.layer_kind,
-                                row.entry.bytes as f64 / 1e6,
+                                text::size(row.entry.bytes),
                                 used_by(&row.used_by)
                             )
                         })
@@ -1534,7 +1547,7 @@ pub(crate) fn run_profile(cmd: ProfileManage, profile: Option<&Path>) -> ExitCod
                             if row.active { "*" } else { " " },
                             row.slug,
                             row.name,
-                            row.game,
+                            game_named(row.game),
                             counted(row.mods, "mod"),
                             if row.locked { ", locked" } else { "" }
                         )
@@ -1571,7 +1584,7 @@ pub(crate) fn run_profile(cmd: ProfileManage, profile: Option<&Path>) -> ExitCod
                 format!(
                     "Exported {} ({}) to {}. {} total, {} outside the library.",
                     exported.profile,
-                    exported.game,
+                    game_named(exported.game),
                     exported.path,
                     counted(exported.mods, "mod"),
                     exported.local_mods
@@ -1640,7 +1653,7 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
         )
         .hints(
             "kjk installs shows the game folders that kjk finds",
-            "ask the player to choose the game's folder in kjk's setup",
+            "ask the player to choose the game's folder in the launcher's Settings → Games",
         ));
     }
     let failed = |error: String| Error::new(ErrorCode::Io, error);

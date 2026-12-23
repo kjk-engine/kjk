@@ -14,6 +14,7 @@ use kjk_game::viewer::ResolverSource;
 use mod_manager::untrusted;
 use record::RecordId;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use vfs::{Discovery, Game};
 
 use crate::by_hand::{parse_global, parse_item};
@@ -27,8 +28,8 @@ use crate::{speed_try, talk_run};
 pub const JOB: &str = "job.json";
 pub const PLAN: &str = "plan.json";
 
-/// The name of the picture that shows an item in the hand from nearby.
-pub const NEARBY: &str = "hand";
+/// The name of the close-up picture of the item in the hand.
+pub const CLOSE_UP: &str = "hand";
 
 /// The item in what a picture shows, when its template has no ordinary name.
 const ITEM: &str = "The item";
@@ -90,6 +91,10 @@ pub struct Job {
     /// Whether a person plays in a window. There are no pictures then.
     #[serde(default)]
     pub window: bool,
+    /// Whether an MCP client asks. It has arguments, and the command line has
+    /// options.
+    #[serde(default)]
+    pub mcp: bool,
     #[serde(default, flatten)]
     pub wish: TrialWish,
 }
@@ -314,21 +319,41 @@ impl Trial<'_> {
         } else {
             Subject::Fight
         };
-        // What the flags of the command could show too.
-        let others = (items.map(|item| format!("--give {}", item.template)))
-            .chain(powers.map(|power| format!("--power {power}")))
-            .chain(talkers.map(|(tag, _)| format!("--talk {tag}")))
-            .chain(modules.iter().map(|module| format!("--module {module}")))
+        // What the caller could ask for too.
+        let asked = |name, value| self.asked(name, value);
+        let others = (items.map(|item| asked("give", json!([item.template]))))
+            .chain(powers.map(|power| asked("power", json!(power))))
+            .chain(talkers.map(|(tag, _)| asked("talk", json!(tag))))
+            .chain(modules.iter().map(|module| asked("module", json!(module))))
             .filter(|_| !matches!(first, Subject::Area(_)))
-            .chain((menus && !matches!(first, Subject::Menus)).then(|| "--menus".into()))
+            .chain((menus && !matches!(first, Subject::Menus)).then(|| asked("menus", json!(true))))
             .collect::<Vec<_>>();
         if !others.is_empty() {
+            let what = match self.job.mcp {
+                true => "arguments",
+                false => "options",
+            };
             self.plan.notes.push(format!(
-                "The mod has more to try. Use one of these options to see it: {}.",
+                "The mod has more to try. Use one of these {what} to see it: {}.",
                 others.join(", ")
             ));
         }
         Ok(first)
+    }
+
+    /// How the caller asks for `value` with the wish `name`: with an option
+    /// such as `--talk zaalbar`, or over MCP with an argument such as
+    /// `"talk": "zaalbar"`.
+    fn asked(&self, name: &str, value: Value) -> String {
+        if self.job.mcp {
+            return format!("\"{name}\": {value}");
+        }
+        let words = match &value {
+            Value::Array(values) => values.iter().filter_map(Value::as_str).collect(),
+            one => Vec::from_iter(one.as_str()),
+        };
+        let option = format!("--{name}");
+        [vec![option.as_str()], words].concat().join(" ")
     }
 
     /// The labels of the rows that the mod adds to the table of Force powers
@@ -381,7 +406,11 @@ impl Trial<'_> {
         own.map(|(_, module)| module)
             .or_else(|| self.modules().into_iter().next())
             .ok_or_else(|| {
-                format!("The mod puts nobody with the tag {tag} into an area. Name the module of the area with --module.")
+                let module = match self.job.mcp {
+                    true => "the argument module",
+                    false => "--module",
+                };
+                format!("The mod puts nobody with the tag {tag} into an area. Name the module of the area with {module}.")
             })
     }
 
@@ -515,8 +544,8 @@ impl Trial<'_> {
             )
             .from(
                 HAND,
-                NEARBY,
-                format!("The {hands} with {item}, from nearby"),
+                CLOSE_UP,
+                format!("Close-up of the {hands} with {item}"),
             );
         let shows = format!("A fight with {item}");
         let mut portraits = args.clone();
@@ -564,7 +593,7 @@ impl Trial<'_> {
             .from(FRONT, "front", format!("{item}, from the front"))
             .from(SIDE, "side", format!("{item}, from the side"))
             .from(BACK, "back", format!("{item}, from behind"))
-            .from(FACE, "face", format!("{item}, from nearby"));
+            .from(FACE, "face", format!("Close-up of {item}"));
         equip_screen(&mut script, slots);
         self.game_run(args, script);
     }
@@ -696,7 +725,7 @@ impl Trial<'_> {
                 let nth = nth + 1;
                 script.shot(
                     &format!("replies-{nth}"),
-                    format!("The replies that the player can choose, number {nth}"),
+                    format!("The replies that the player can choose in step {nth}"),
                 );
             }
             script.run(format!("ui keys tap Digit{answer}; wait 1s"));
@@ -844,7 +873,7 @@ impl Trial<'_> {
         self.strikes(&mut script, "The fight");
         script
             .run("ui open character; wait 10f")
-            .shot("character", "The character's numbers");
+            .shot("character", "The character sheet");
         self.game_run(args, script);
     }
 }
@@ -885,7 +914,7 @@ const CLASSIC_ATTACK: &str = "spawn g_sithtroop01; await /rtwp/paused == true 10
 const SCREENS: [(&str, &str); 5] = [
     ("equip", "The equipment"),
     ("inventory", "The inventory"),
-    ("character", "The character's numbers"),
+    ("character", "The character sheet"),
     ("journal", "The journal"),
     ("options", "The options"),
 ];

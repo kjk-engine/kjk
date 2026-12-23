@@ -488,7 +488,7 @@ fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<St
             (last, first)
         };
         facts.push(format!(
-            "kjk loads {} after {}. When both mods ship the same file, the game uses the copy of {}.",
+            "kjk loads {} after {}. When both mods include the same file, the game uses {}'s copy.",
             later.name, earlier.name, later.name
         ));
     }

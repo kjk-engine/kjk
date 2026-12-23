@@ -63,6 +63,17 @@ fn planned(
     window: bool,
     wish: &TrialWish,
 ) -> Result<Plan, String> {
+    let job = Job {
+        mod_dir: PathBuf::new(),
+        window,
+        mcp: false,
+        wish: wish.clone(),
+    };
+    planned_job(discovery, files, job)
+}
+
+/// The plan for `job` with the mod of `files`.
+fn planned_job(discovery: &Discovery, files: &Files, job: Job) -> Result<Plan, String> {
     // Tests run at the same time, so each plan has folders of its own.
     static PLANS: AtomicUsize = AtomicUsize::new(0);
     let n = PLANS.fetch_add(1, Ordering::Relaxed);
@@ -76,8 +87,7 @@ fn planned(
     let profile = LoadedProfile::from_file(&profile).expect("loads the profile");
     let job = Job {
         mod_dir: own,
-        window,
-        wish: wish.clone(),
+        ..job
     };
     plan(&job, &profile, discovery)
 }
@@ -308,6 +318,26 @@ fn a_trial_shows_what_the_mod_adds() {
     colours.insert("ui/tokens.json".into(), b"{}".to_vec());
     let more = notes(&colours, &nothing);
     assert!(more.contains("--power my_power, --menus."), "{more}");
+    // An AI program calls a tool, which has arguments and no options.
+    let mcp = |wish: &TrialWish| {
+        let job = Job {
+            mod_dir: PathBuf::new(),
+            window: false,
+            mcp: true,
+            wish: wish.clone(),
+        };
+        planned_job(&classic, &colours, job)
+    };
+    let more = mcp(&nothing).expect("a plan").notes.join(" ");
+    let arguments =
+        r#"these arguments to see it: "give": ["my_robe"], "power": "my_power", "menus": true."#;
+    assert!(more.contains(arguments), "{more}");
+    let stranger = TrialWish {
+        talk: Some("nobody".into()),
+        ..TrialWish::default()
+    };
+    let refused = mcp(&stranger).expect_err("nobody has the tag");
+    assert!(refused.contains("with the argument module."), "{refused}");
     assert_eq!(notes(&whole, &give(&["my_saber"])), "");
     for (files, words) in [
         (&music, "has no music"),
@@ -721,10 +751,10 @@ fn an_item_has_a_button_in_the_equipment_screen() {
     }
 }
 
-/// The mod's card in the launcher shows an item in the hand from nearby, and
+/// The mod's card in the launcher shows the close-up of an item in the hand, and
 /// anything else as in the trial's first picture.
 #[test]
-fn the_card_shows_the_item_from_nearby() {
+fn the_card_shows_the_close_up_of_an_item() {
     for (names, want) in [
         (&["front", "side", "hand", "equipment"][..], Some("hand")),
         (&["front", "side"], Some("front")),

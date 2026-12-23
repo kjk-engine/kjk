@@ -12,6 +12,8 @@ use map_build::copied::CopiedRoomError;
 use mod_assets::Converted;
 use mod_manager::ErrorCode;
 use mod_manager::fsio::WriteFolder;
+use mod_manager::issues::count;
+use mod_manager::text::size;
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
@@ -19,6 +21,10 @@ use record::trust::{
 };
 use serde_json::{Value, json};
 use vfs::Discovery;
+use vfs::kjkm::{
+    KjkmError, MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_ENTRY_UNCOMPRESSED, MAX_PATH_BYTES,
+    MAX_TOTAL_UNCOMPRESSED,
+};
 
 use crate::cli_mod::{Among, OutputFormat, exec_check_among};
 
@@ -237,9 +243,6 @@ pub fn exec_pack_with_discovery(
             return diag_error(format, "KJK-W001", err, hint);
         }
     };
-    if matches!(format, OutputFormat::Text) {
-        eprintln!("{}", pack_limits_text());
-    }
     let converted = match convert_all(dir, manifest.game) {
         Ok(converted) => converted,
         Err((code, err, hint)) => return diag_error(format, code, err, hint),
@@ -251,14 +254,7 @@ pub fn exec_pack_with_discovery(
         .and_then(|files| KjkmArchive::pack_entries(&files, compression.into()));
     let mut bytes = match packed {
         Ok(b) => b,
-        Err(err) => {
-            return diag_error(
-                format,
-                "KJK-M002",
-                err.to_string(),
-                "Ensure all entry paths are lowercase ASCII without Windows reserved names or symlinks escaping the mod folder.",
-            );
-        }
+        Err(err) => return diag_error(format, "KJK-M002", err.to_string(), &pack_hint(&err)),
     };
     let mut signed_pubkey: Option<String> = None;
     if let Some(kp) = key_path {
@@ -289,12 +285,11 @@ pub fn exec_pack_with_discovery(
     let parsed = match KjkmArchive::from_bytes(Arc::from(bytes.as_slice())) {
         Ok(a) => Arc::new(a),
         Err(err) => {
-            return diag_error(
-                format,
-                "KJK-P001",
-                err.to_string(),
-                "Packed archive failed self-verification.",
-            );
+            let hint = match err {
+                KjkmError::LimitExceeded(_) => pack_limits_text(),
+                _ => "Packed archive failed self-verification.".to_string(),
+            };
+            return diag_error(format, "KJK-P001", err.to_string(), &hint);
         }
     };
     if let Err(err) = folder.write(name, &bytes) {
@@ -343,11 +338,11 @@ pub fn exec_pack_with_discovery(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Packed {} v{} ({} entries, {} bytes) -> {}{}\nmod_digest = {digest}{}{}",
+            "Packed {} v{} ({}, {}) into {}.{}\nmod_digest = {digest}{}{}",
             manifest.id,
             manifest.version,
-            parsed.entries().len(),
-            bytes.len(),
+            count(parsed.entries().len(), "file"),
+            size(bytes.len() as u64),
             target.display(),
             left_out_text(&converted),
             signed_pubkey
@@ -407,10 +402,7 @@ fn convert_all(
 /// The files for the package of the mod folder `dir`. The files that kjk
 /// `converted` take the place of the models and pictures that they were made
 /// from, so a packed mod loads without converting anything.
-fn package_files(
-    dir: &Path,
-    converted: &Converted,
-) -> Result<Vec<(String, Vec<u8>)>, vfs::kjkm::KjkmError> {
+fn package_files(dir: &Path, converted: &Converted) -> Result<Vec<(String, Vec<u8>)>, KjkmError> {
     let mut files = KjkmArchive::dir_files(dir)?;
     files.retain(|(rel, _)| {
         let consumed = |source: &String| source.eq_ignore_ascii_case(rel);
@@ -485,7 +477,7 @@ pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
         OutputFormat::Text => {
             let models = (!names.is_empty()).then(|| {
                 format!(
-                    "converted {} to {}. kjk keeps these files outside the mod's folder and uses them when it loads the mod",
+                    "Converted {} to {}. kjk keeps these files outside the mod's folder and uses them when it loads the mod.",
                     converted.sources.join(", "),
                     names.join(", ")
                 )
@@ -537,22 +529,27 @@ fn check_redistributable_mod_archives(
     })
 }
 
-/// The hard limits of a packed mod, which `kjk mod pack` names before it
-/// starts.
-fn pack_limits_text() -> String {
-    const MIB: u64 = 1024 * 1024;
+/// The limits of a packed mod. `kjk mod pack --help` shows them, and so does
+/// the error about a mod that goes beyond one of them.
+pub fn pack_limits_text() -> String {
     format!(
-        "A packed mod may be at most {} MiB packed and {} MiB unpacked. \
-         One file in it may be at most {} MiB. \
-         It may hold at most {} files, and a file's path may be at most {} bytes long. \
-         Co-op lobby sync sends redistributable mods up to {} MiB.",
-        vfs::kjkm::MAX_ARCHIVE_BYTES as u64 / MIB,
-        vfs::kjkm::MAX_TOTAL_UNCOMPRESSED / MIB,
-        vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64 / MIB,
-        vfs::kjkm::MAX_ENTRIES,
-        vfs::kjkm::MAX_PATH_BYTES,
-        net::mod_sync::MAX_SYNC_ARCHIVE_BYTES / MIB,
+        "A packed mod can have at most {}. \
+         Its files can have at most {} together before kjk packs them, and one file can have at most {}. \
+         The mod can have at most {MAX_ENTRIES} files, and the path of a file can have at most {MAX_PATH_BYTES} bytes. \
+         In co-op, kjk sends a mod of at most {} to the other players, and only when the mod is redistributable.",
+        size(MAX_ARCHIVE_BYTES as u64),
+        size(MAX_TOTAL_UNCOMPRESSED),
+        size(MAX_ENTRY_UNCOMPRESSED as u64),
+        size(net::mod_sync::MAX_SYNC_ARCHIVE_BYTES),
     )
+}
+
+/// The hint for a mod whose files do not fit into a package.
+fn pack_hint(error: &KjkmError) -> String {
+    match error {
+        KjkmError::LimitExceeded(_) => pack_limits_text(),
+        _ => "Ensure all entry paths are lowercase ASCII without Windows reserved names or symlinks escaping the mod folder.".to_string(),
+    }
 }
 
 /// Advisory co-op sync warnings for a packed redistributable mod:

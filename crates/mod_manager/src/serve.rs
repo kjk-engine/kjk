@@ -114,7 +114,7 @@ pub fn start_error_line(error: &Error) -> String {
 ///   second line of its card. A path on this computer goes in `path`, and
 ///   the error text of a mod's file or installer goes in `error`, so the
 ///   title and the body never show them.
-/// - `file_search`: the `files` request searches the file names shipped by
+/// - `file_search`: the `files` request searches the names of the files in
 ///   the mods of a profile.
 /// - `ignore_warnings`: the commands `ignore` and `unignore` hide or show
 ///   any `M2xx` warning for a set of mods until one of them changes.

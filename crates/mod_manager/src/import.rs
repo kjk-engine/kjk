@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use vfs::Game;
 
-use crate::{Error, ErrorCode, Paths, Result, Words, fsio, own};
+use crate::{Error, ErrorCode, Paths, Result, Words, fsio, own, text};
 
 /// The size limits for unpacking an archive.
 #[derive(Clone, Copy, Debug)]
@@ -192,7 +192,7 @@ pub fn inspect(
             Some("rar") => {
                 return Err(Error::new(
                     ErrorCode::ArchiveInvalid,
-                    "kjk cannot read RAR archives yet. Unpack the archive with another program, and then add the folder.",
+                    "kjk cannot read RAR archives. Unpack the archive with another program, and then add the unpacked folder.",
                 ));
             }
             _ => {
@@ -283,7 +283,7 @@ fn folder_id(id: &str) -> Result<String> {
         return Err(Error::new(
             ErrorCode::ArchiveInvalid,
             own!(
-                "the mod's ID {id:?} cannot name a folder on every system, or it is the name of a part of the game"
+                "The mod's ID \"{id}\" cannot name a folder on every system, or kjk uses it as the name of a part of the game."
             ),
         ));
     }
@@ -402,7 +402,7 @@ impl Budget {
         self.entries += 1;
         if self.entries > self.limits.files {
             return Err(too_big(own!(
-                "more than {} files and folders",
+                "The archive or folder has more than {} files and folders.",
                 self.limits.files
             )));
         }
@@ -419,10 +419,14 @@ impl Budget {
     }
 
     fn past_bytes(&self) -> Error {
+        let (one, all) = (
+            text::size(self.limits.file_bytes),
+            text::size(self.limits.total_bytes),
+        );
         too_big(own!(
-            "more than {} bytes in one file or {} bytes in all",
-            self.limits.file_bytes,
-            self.limits.total_bytes
+            "The archive or folder is too large. One file can have at most {one}, and all files together can have at most {all}.";
+            &one,
+            &all
         ))
     }
 
@@ -452,10 +456,7 @@ impl Budget {
 }
 
 fn too_big(what: Words) -> Error {
-    Error::new(
-        ErrorCode::ArchiveInvalid,
-        Words::from("the archive or folder has ").then(what),
-    )
+    Error::new(ErrorCode::ArchiveInvalid, what)
 }
 
 /// How often a long unpack reports its progress, at most.

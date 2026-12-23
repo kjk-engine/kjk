@@ -335,7 +335,7 @@ struct Cli {
     /// resolution put back (when a display setting stops the game starting)
     #[arg(long, global = true)]
     reset_display: bool,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    /// Use this profile (`profiles/<name>.toml`) with its mods and its rules
     #[arg(long, global = true)]
     profile: Option<std::path::PathBuf>,
     /// Load a single area's baked lightmaps from this folder in place of mod

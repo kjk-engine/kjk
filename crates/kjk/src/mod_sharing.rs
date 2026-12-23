@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
 use mod_manager::mod_folder::{FOLDERS, document};
+use mod_manager::text::size;
 use record::ModManifest;
 use serde_json::{Value, json};
 use vfs::Discovery;
@@ -203,19 +204,18 @@ fn has_part(text: &str, version: &str) -> bool {
 /// Why the mod with `files` does not fit into one package, when it is too
 /// large. A folder has no such limit.
 fn too_large(files: &BTreeMap<String, PathBuf>) -> Option<String> {
-    const MIB: u64 = 1024 * 1024;
-    let size = |path: &PathBuf| path.metadata().map_or(0, |data| data.len());
-    let sizes = || files.iter().map(|(name, path)| (name, size(path)));
+    let bytes = |path: &PathBuf| path.metadata().map_or(0, |data| data.len());
+    let sizes = || files.iter().map(|(name, path)| (name, bytes(path)));
     let most = kjkm::MAX_ENTRY_UNCOMPRESSED as u64;
     let all: u64 = sizes().map(|(_, bytes)| bytes).sum();
     let why = if let Some((name, _)) = sizes().find(|(_, bytes)| *bytes > most) {
-        format!("{name} is larger than {} MiB", most / MIB)
+        format!("{name} is larger than {}", size(most))
     } else if files.len() > kjkm::MAX_ENTRIES {
         format!("it has more than {} files", kjkm::MAX_ENTRIES)
     } else if all > kjkm::MAX_TOTAL_UNCOMPRESSED {
         format!(
-            "its files have more than {} MiB together",
-            kjkm::MAX_TOTAL_UNCOMPRESSED / MIB
+            "its files have more than {} together",
+            size(kjkm::MAX_TOTAL_UNCOMPRESSED)
         )
     } else {
         return None;

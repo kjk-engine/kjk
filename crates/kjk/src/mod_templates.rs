@@ -12,6 +12,7 @@ use serde::Serialize;
 use vfs::Game;
 
 use mod_manager::fsio::WriteFolder;
+use mod_manager::issues::{count, game_name};
 use mod_manager::mod_folder::{self, About, Repository};
 pub use mod_manager::projects::TEMPLATE_FILE;
 
@@ -42,7 +43,8 @@ pub enum ModTemplate {
     Look,
     /// A new picture on the game's things
     Texture,
-    /// Other numbers in the rules, such as how fast the player runs
+    /// Changes to the numbers of the game's rules, such as how fast the player
+    /// runs
     Rules,
     /// Changes to the game's tables and files. The example is a Force power
     Records,
@@ -54,9 +56,9 @@ pub enum ModTemplate {
     Area,
     /// Code in WebAssembly that changes how the game works
     Code,
-    /// Other music
+    /// New music in the main menu
     Music,
-    /// Other colours in the menus
+    /// New colours in the menus
     Ui,
     /// The older, shorter version of `rules`
     #[value(name = "tier1-rules")]
@@ -74,11 +76,12 @@ pub enum ModTemplate {
 /// Which kind of mod the templates `item`, `saber` and `conversation` make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum TemplateKind {
-    /// `item` makes a sword. This is its usual kind
+    /// `item` makes a sword. This is the default for `item`
     Sword,
     /// `item` makes a blaster pistol
     Pistol,
-    /// `saber` makes a lightsaber with one long blade. This is its usual kind
+    /// `saber` makes a lightsaber with one long blade. This is the default for
+    /// `saber`
     Single,
     /// `saber` makes a double-bladed lightsaber
     Double,
@@ -324,16 +327,29 @@ fn character_files(lines: Content, more: impl IntoIterator<Item = File>) -> Vec<
     files
 }
 
-/// The lesson about each template, or about one of its kinds, with its name for
-/// `kjk mod guide templates`. The three oldest templates have one lesson.
-pub fn lessons() -> impl Iterator<Item = (&'static str, &'static str)> {
+/// A lesson about a template, or about one of its kinds.
+pub struct Lesson {
+    /// Its name for `kjk mod guide templates`.
+    pub name: &'static str,
+    /// What the template makes, in a few words.
+    pub about: String,
+    pub text: &'static str,
+}
+
+/// The lesson about each template, and about each kind that has a lesson of its
+/// own. The three oldest templates have one text.
+pub fn lessons() -> impl Iterator<Item = Lesson> {
     let kinds = [None, Some(TemplateKind::Merchant)];
     ModTemplate::all().iter().flat_map(move |template| {
         let own = kinds.into_iter().filter(|kind| {
             let kinds = template.kinds();
             kind.is_none_or(|kind| kinds.contains(&kind))
         });
-        own.map(|kind| (template.lesson_name(kind), template.lesson(kind)))
+        own.map(|kind| Lesson {
+            name: template.lesson_name(kind),
+            about: template.about(kind),
+            text: template.lesson(kind),
+        })
     })
 }
 
@@ -375,6 +391,17 @@ impl ModTemplate {
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
             ModTemplate::Studio => "studio",
         }
+    }
+
+    /// What the template, or its kind `kind`, makes. The help of `kjk mod new`
+    /// has the same text about a template.
+    fn about(self, kind: Option<TemplateKind>) -> String {
+        if kind == Some(TemplateKind::Merchant) {
+            return "A merchant with a conversation and a shop".to_string();
+        }
+        let value = clap::ValueEnum::to_possible_value(&self);
+        let help = value.and_then(|value| value.get_help().map(ToString::to_string));
+        help.unwrap_or_else(String::new)
     }
 
     /// Whether the template can make a mod for `game`. kjk changes only
@@ -870,13 +897,16 @@ impl NewlyMade {
     }
 
     pub fn said(&self) -> String {
-        let count = self.files.len();
+        let id = match self.name == self.id {
+            true => String::new(),
+            false => format!(" with the ID {}", self.id),
+        };
         format!(
-            "created {} ({}, game {}, id {}) with {count} file(s) at {}",
-            self.template,
+            "Created the mod \"{}\"{id} for {} from the template {}. Its {} are in {}.",
             self.name,
-            self.game,
-            self.id,
+            Game::from_key(self.game).map_or(self.game, game_name),
+            self.template,
+            count(self.files.len(), "file"),
             self.path.display()
         )
     }
@@ -890,7 +920,7 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
         .ok_or_else(|| format!("unknown game {:?}. Use k1, tsl or ja", new.game))?;
     if !template.supports(game) {
         return Err(format!(
-            "template `{}` is not supported for Jedi Academy (`ja`); only `rules` and `tier1-rules` support `--game ja`",
+            "The template `{}` cannot make a mod for Jedi Academy. Use the template `rules`, because a mod for Jedi Academy can change only the numbers of the rules.",
             template.as_str()
         ));
     }
@@ -906,10 +936,10 @@ pub fn make(new: &NewMod, taken: &dyn Fn(Game, &str) -> Taken) -> Result<NewlyMa
     let was_there = dir.exists();
     if was_there {
         let mut entries = std::fs::read_dir(dir)
-            .map_err(|why| format!("reading target directory {}: {why}", dir.display()))?;
+            .map_err(|why| format!("kjk cannot read the folder {}: {why}", dir.display()))?;
         if entries.next().is_some() {
             return Err(format!(
-                "target directory {} already contains files",
+                "The folder {} already contains files. Name a folder that is new or empty.",
                 dir.display()
             ));
         }
@@ -1099,13 +1129,9 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
         listed.push((path.clone(), filled(&fill, what)));
         files.push((path, bytes));
     }
-    let template = wish.template.as_str();
-    let kind = (wish.kind).map(|kind| format!(" with the kind `{}`", kind.as_str()));
-    let made = format!(
-        "The mod started from the template `{template}` of kjk{}. {}",
-        kind.unwrap_or_else(String::new),
-        filled(&fill, spec.more)
-    );
+    let kind = wish.kind.map(TemplateKind::as_str);
+    let made = mod_folder::made_from(wish.template.as_str(), kind);
+    let made = format!("{made} {}", filled(&fill, spec.more));
     let about = About {
         name: wish.name.to_string(),
         description,

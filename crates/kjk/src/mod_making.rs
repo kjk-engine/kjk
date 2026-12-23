@@ -165,13 +165,13 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
     let (added, note) = match (in_my_mods, wish.add) {
         (false, _) => (
             None,
-            note("The mod is not in My mods, so kjk added it to no profile."),
+            note("The mod is not in My mods, so kjk did not add it to a profile."),
         ),
         (_, false) => (None, None),
         _ if made.game == vfs::Game::JediAcademy.key() => (
             None,
             note(
-                "The mod manager has no profiles for Jedi Academy, so kjk added the mod to no profile.",
+                "The mod manager has no profiles for Jedi Academy, so kjk did not add the mod to a profile.",
             ),
         ),
         _ => match add(service, &dir, &made, wish, who) {
@@ -214,8 +214,8 @@ pub struct InitAnswer {
 impl InitAnswer {
     pub fn said(&self) -> String {
         let added = match self.added.as_slice() {
-            [] => format!("{} has every file already.", self.id),
-            added => format!("added {} to {}", added.join(", "), self.path.display()),
+            [] => format!("{} already has every file.", self.id),
+            added => format!("Added {} to {}.", added.join(", "), self.path.display()),
         };
         format!("{added}\n{}", self.git.said())
     }
@@ -223,22 +223,23 @@ impl InitAnswer {
 
 /// Adds the files to the mod `named` that every mod has and that are not there
 /// ([`mod_manager::mod_folder::complete`]). `git` starts a git repository too.
-/// kjk manages the mods in the library itself, so it adds nothing to them.
+/// kjk manages the mods in the library itself, so it adds nothing to them
+/// ([`mod_manager::Paths::may_complete`]).
 pub fn init_mod(service: &Service, named: &Path, git: bool, who: &Who) -> Result<InitAnswer> {
     let mut dir = mod_folder(service, named, who)?;
     if who.caller == Caller::Ai {
         Access::read(&service.paths)?.allows_ai_changes()?;
         dir = service.check_ai_target(&dir)?;
     }
-    if !service.paths.is_own(&dir) {
+    if !service.paths.may_complete(&dir) {
         return Err(Error::new(
             ErrorCode::PathDenied,
             own!(
-                "{} is in the library, and kjk does not change it.",
+                "{} is in a folder that kjk manages, so kjk does not change it.",
                 dir.display()
             ),
         )
-        .hint("name the folder of a mod that you make"));
+        .hint("name a mod in My mods, in the Downloads folder or in a folder of your own"));
     }
     let manifest = read_manifest(&dir)?;
     let about = About::of(&dir, &manifest);
@@ -251,11 +252,11 @@ pub fn init_mod(service: &Service, named: &Path, git: bool, who: &Who) -> Result
     })
 }
 
-/// Why kjk added a new mod to no profile, in kjk's own words.
+/// Why kjk did not add a new mod to a profile, in kjk's own words.
 fn no_profile(why: &Words) -> String {
     match why.is_own() {
-        true => format!("kjk added the mod to no profile: {why}."),
-        false => "kjk added the mod to no profile, because it did not find one.".to_string(),
+        true => format!("kjk did not add the mod to a profile, because {why}."),
+        false => "kjk did not add the mod to a profile, because it did not find one.".to_string(),
     }
 }
 
@@ -289,7 +290,7 @@ pub fn mod_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf>
     if !dir.join("mod.toml").is_file() {
         return Err(Error::new(
             ErrorCode::ModNotFound,
-            own!("{} has no mod.toml, so it is no mod.", dir.display()),
+            own!("{} has no mod.toml, so it is not a kjk mod.", dir.display()),
         ));
     }
     Ok(dir)
@@ -465,8 +466,9 @@ pub fn trial_profile(
         profile
     } else if !manifest.requires_mods.is_empty() {
         return Err(
-            Error::bad("The mod needs other mods, and this trial has only the mod itself.").hint(
-                "add the other mods and this mod to the profile, and use --in-profile, which is in_profile in MCP",
+            Error::bad("The mod needs other mods, and this trial has only the mod itself.").hints(
+                "add the other mods and this mod to the profile, and use --in-profile",
+                "add the other mods and this mod to the profile, and call this tool again with \"in_profile\": true",
             ),
         );
     } else {

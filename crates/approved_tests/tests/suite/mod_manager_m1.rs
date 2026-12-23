@@ -292,9 +292,21 @@ fn undo_and_redo_walk_the_history() {
     let restored = kjk.run(vec![ModCommand::Restore { rev: 2 }]);
     assert!(restored.changed);
     assert_eq!(kjk.profile(), disabled);
-    let history = query::history(kjk.paths(), 3).expect("reads the history");
+    let history = query::history(kjk.paths(), 6).expect("reads the history");
     assert_eq!(history[0].rev, restored.rev);
     assert_eq!(history[0].actor, DEFAULT_ACTOR);
+    // The launcher shows these sentences too, so both programs use the same.
+    let said: Vec<&str> = history.iter().map(|one| &one.summary[..]).collect();
+    assert_eq!(said[0], "Restored the profiles to revision 2.");
+    assert_eq!(
+        said[2..],
+        [
+            "Undid a change.",
+            "Undid a change.",
+            "Redid a change.",
+            "Undid a change."
+        ]
+    );
 
     // Restoring the state that already is changes nothing.
     let same = kjk.run(vec![ModCommand::Restore { rev: restored.rev }]);
@@ -957,13 +969,20 @@ fn the_importer_refuses_unsafe_archives_and_folders() {
             archive("evil.zip", &[("../escape.txt", b"x")]),
             Limits::default(),
             ErrorCode::PathDenied,
+            "",
         ),
         (
             archive("big.zip", &[("override/a.2da", &[0u8; 4096])]),
-            tiny(100, 1024),
+            tiny(100, 1536),
             ErrorCode::ArchiveInvalid,
+            "One file can have at most 1.5 KB, and all files together can have at most 8 GB.",
         ),
-        (rar, Limits::default(), ErrorCode::ArchiveInvalid),
+        (
+            rar,
+            Limits::default(),
+            ErrorCode::ArchiveInvalid,
+            "then add the unpacked folder.",
+        ),
         (
             archive(
                 "case.zip",
@@ -971,16 +990,19 @@ fn the_importer_refuses_unsafe_archives_and_folders() {
             ),
             Limits::default(),
             ErrorCode::PathDenied,
+            "",
         ),
         (
             archive("shape.zip", &[("override", b"a"), ("override/a.2da", b"b")]),
             Limits::default(),
             ErrorCode::PathDenied,
+            "",
         ),
         (
             archive("device.zip", &[("override/con.2da", b"a")]),
             Limits::default(),
             ErrorCode::PathDenied,
+            "",
         ),
         (
             archive(
@@ -989,20 +1011,39 @@ fn the_importer_refuses_unsafe_archives_and_folders() {
             ),
             tiny(2, 1024),
             ErrorCode::ArchiveInvalid,
+            "The archive or folder has more than 2 files and folders.",
         ),
-        (folder, tiny(2, 1024), ErrorCode::ArchiveInvalid),
+        (
+            folder,
+            tiny(2, 1024),
+            ErrorCode::ArchiveInvalid,
+            "The archive or folder has more than 2 files and folders.",
+        ),
         (
             manifest_folder,
             Limits::default(),
             ErrorCode::ArchiveInvalid,
+            "The mod's ID \"con\" cannot name a folder on every system",
         ),
     ];
-    for (source, limits, code) in cases {
+    for (source, limits, code, words) in cases {
         let error = import::inspect(&paths, &source, limits, &mut |_| {}).expect_err("refused");
         assert_eq!(error.code, code, "{}", source.display());
+        assert!(error.message.contains(words), "{}", error.message);
     }
     assert!(!temp.0.join("escape.txt").exists());
     assert_eq!(entries_in(&paths.staging()), 0);
+    // A person reads a size in the unit that suits it.
+    for (bytes, shown) in [
+        (1, "1 byte"),
+        (300, "300 bytes"),
+        (2150, "2.1 KB"),
+        ((1 << 20) - 1, "1 MB"),
+        (128 << 20, "128 MB"),
+        (8 << 30, "8 GB"),
+    ] {
+        assert_eq!(text::size(bytes), shown);
+    }
 }
 
 /// Review finding 5: a 7z archive of a few kilobytes that unpacks to 64 MiB

@@ -101,6 +101,11 @@ pub enum FindKind {
     Places,
 }
 
+/// The kind with the name `name` as a part of a sentence, such as `base items`.
+fn things(name: &str) -> String {
+    name.replace('-', " ")
+}
+
 impl FindKind {
     /// Every kind.
     pub fn all() -> &'static [FindKind] {
@@ -111,6 +116,11 @@ impl FindKind {
     pub fn name(self) -> String {
         let value = clap::ValueEnum::to_possible_value(&self);
         value.map_or_else(String::new, |value| value.get_name().to_string())
+    }
+
+    /// The kind as a part of a sentence, such as `base items`.
+    fn things(self) -> String {
+        things(&self.name())
     }
 
     /// Whether the kind is about what stands in one area.
@@ -228,7 +238,7 @@ impl FindAnswer {
             } else {
                 format!(" with the text {}", self.text)
             };
-            lines.push(format!("The {place} has no {}{text}.", self.kind));
+            lines.push(format!("The {place} has no {}{text}.", things(&self.kind)));
         }
         if self.more > 0 {
             lines.push(format!(
@@ -258,12 +268,18 @@ pub fn find_in(discovery: &Discovery, paths: &Paths, wish: &FindWish) -> Result<
         (None, true) => {
             return Err(Error::bad(own!(
                 "To find {}, kjk needs the module of the area.",
-                wish.kind.name()
+                wish.kind.things()
             ))
-            .hint(own!(
-                "find the module by its area's name first, such as kjk mod find modules \"upper city\" --game {}, and then add --module",
-                game.key()
-            )));
+            .hints(
+                own!(
+                    "find the module by its area's name first, such as kjk mod find modules \"upper city\" --game {}, and then add --module",
+                    game.key()
+                ),
+                own!(
+                    "call the tool find with \"kind\": \"modules\", \"text\": \"upper city\", \"game\": \"{}\" to find the module by its area's name, and then call this tool again with \"module\"",
+                    game.key()
+                ),
+            ));
         }
     };
     if discovery.get(game).is_none() {
@@ -740,7 +756,7 @@ impl<'a> Look<'a> {
 
     fn ir(&self, module: &str) -> std::result::Result<ModuleIr, String> {
         ModuleIr::build(module, &self.source())
-            .map_err(|refusal| format!("kjk cannot read the module {module}: {refusal:?}"))
+            .map_err(|refusal| format!("kjk cannot read the module {module}, because {refusal}."))
     }
 
     /// The module of the search, with its ground.

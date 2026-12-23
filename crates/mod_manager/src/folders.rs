@@ -251,7 +251,7 @@ fn check_place(paths: &Paths, from: &Path, to: &Path) -> Result<()> {
     let (real_from, real_to) = (real(from)?, real(to)?);
     if is_in(&real_to, &real_from) || is_in(&real_from, &real_to) {
         return Err(Error::bad(own!(
-            "The new library folder {} cannot be inside the old one or around it.",
+            "The new library folder {} cannot be inside the old library folder or contain it.",
             to.display()
         )));
     }

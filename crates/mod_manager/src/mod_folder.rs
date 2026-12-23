@@ -56,15 +56,25 @@ const MANIFEST: (&str, &str) = (
 /// How a player installs a mod for KOTOR or KOTOR II.
 const INSTALL: &str = "\
 1. Download the mod as a `.zip` file. On GitHub, click **Code** and then **Download ZIP**.
-2. Open the **Mods** tab of the kjk launcher and click **Add**.
+2. Open **Mods** in the kjk launcher and click **Add**.
 3. Choose the `.zip` file. You do not have to unpack it, but the unpacked folder works too.";
 
 /// How a player installs a mod for Jedi Academy, for which the launcher has no
 /// list of mods.
 const INSTALL_JA: &str = "\
 1. Download the mod as a `.zip` file and unpack it. On GitHub, click **Code** and then **Download ZIP**.
-2. Name the folder of the mod in a profile for Jedi Academy. `kjk mod guide records` describes profiles.
-3. Start the game with `kjk --profile <file>`.";
+2. Make a text file with the name `my-profile.toml` beside the folder of the mod. Write these lines into it, with the name of the mod's folder after `path`:
+
+   ```toml
+   name = \"My profile\"
+   game = \"ja\"
+   [[layers]]
+   name = \"mod\"
+   kind = \"mod_folder\"
+   path = \"the-folder-of-the-mod\"
+   ```
+
+3. Start the game with `kjk --profile my-profile.toml`.";
 
 /// What the files that [`complete`] writes say about a mod.
 #[derive(Clone, Debug)]
@@ -98,7 +108,7 @@ impl About {
             .map(|module| (module.clone(), "Code that the game runs.".to_string()));
         let description = manifest.description.clone();
         let made = match template_of(dir) {
-            Some(template) => format!("The mod started from the template `{template}` of kjk."),
+            Some(template) => made_from(&template, None),
             None if dir.join(STUDIO_FILE).is_file() => {
                 "The mod was made with kjk Studio, the level editor of kjk.".to_string()
             }
@@ -114,7 +124,7 @@ impl About {
             made,
             files: folders.chain(modules).collect(),
             try_with: String::new(),
-            first: "The first version with a list of changes.",
+            first: "Added this list of changes.",
         }
     }
 
@@ -171,35 +181,61 @@ impl About {
             let folder = file.split('/').next();
             folder.is_some_and(|name| name.ends_with("wasm") && file.contains('/'))
         };
-        let build = (
-            "kjk mod build .".to_string(),
-            "`build` builds the code.",
-            self.files.iter().any(has_code),
-        );
+        let build = ("kjk mod build .".to_string(), "`build` builds the code.");
         let check = (
             "kjk mod check .".to_string(),
             "`check` finds mistakes, and it names the file and the line.",
-            true,
         );
-        let trial = (
-            format!("kjk mod try . {}", self.try_with)
-                .trim_end()
-                .to_string(),
-            "`try` starts a test game with the mod and takes pictures.",
-            self.game != Game::JediAcademy,
-        );
-        let steps: Vec<_> = [build, check, trial]
-            .into_iter()
-            .filter(|it| it.2)
-            .collect();
-        let commands: Vec<&str> = steps.iter().map(|step| step.0.as_str()).collect();
-        let said: Vec<&str> = steps.iter().map(|step| step.1).collect();
+        let steps = [
+            (self.files.iter().any(has_code)).then_some(build),
+            Some(check),
+            self.trial(),
+        ];
+        let (commands, said): (Vec<String>, Vec<&str>) = steps.into_iter().flatten().unzip();
         format!(
             "Change the files of the mod, and write each change into `CHANGELOG.md`. These commands run in the folder of the mod:\n\n```sh\n{}\n```\n\n{} `kjk mod guide` describes every kind of file that a mod can have.",
             commands.join("\n"),
             said.join(" ")
         )
     }
+
+    /// The command that shows the mod or lets a person hear it, and what the
+    /// command does. kjk has none for a mod for Jedi Academy.
+    fn trial(&self) -> Option<(String, &'static str)> {
+        let only = |folders: &[&str]| {
+            let folder = |file: &str| file.split('/').next().map(str::to_string);
+            let mut files = self.files.iter().map(|(file, _)| folder(file));
+            !self.files.is_empty()
+                && files.all(|name| name.is_some_and(|name| folders.contains(&name.as_str())))
+        };
+        if self.game == Game::JediAcademy {
+            return None;
+        }
+        if only(&["models", "textures"]) {
+            return Some((
+                "kjk mod preview .".to_string(),
+                "`preview` draws the models and the textures of the mod.",
+            ));
+        }
+        if only(&["streammusic"]) {
+            return Some((
+                "kjk mod try . --window".to_string(),
+                "`try` starts a test game with the mod. This opens the game in a window, so that you can hear the music.",
+            ));
+        }
+        let command = format!("kjk mod try . {}", self.try_with);
+        Some((
+            command.trim_end().to_string(),
+            "`try` starts a test game with the mod and takes pictures.",
+        ))
+    }
+}
+
+/// How a mod from the template `template` was made, for its README. `kind` is
+/// the kind of mod, for a template that makes several.
+pub fn made_from(template: &str, kind: Option<&str>) -> String {
+    let kind = kind.map_or_else(String::new, |kind| format!(" (`{kind}`)"));
+    format!("The mod was made from kjk's template `{template}`{kind}.")
 }
 
 /// `text` with `value(PLACE)` for each `{{PLACE}}` in it. A place without a
@@ -244,9 +280,9 @@ impl Repository {
                 "kjk started a git repository in the folder. Nothing is committed yet."
             }
             Repository::Inside => {
-                "The folder is in a git repository already, so kjk started no other one."
+                "The folder is already in a git repository, so kjk did not start another one."
             }
-            Repository::NotWanted => "kjk started no git repository.",
+            Repository::NotWanted => "kjk did not start a git repository.",
         }
     }
 }

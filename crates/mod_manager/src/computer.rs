@@ -4,8 +4,8 @@
 //! ([`crate::setup`]).
 //!
 //! The kjk program knows more places to look than this crate does, such as
-//! the folders that the player chose in kjk's setup. It passes its own
-//! function in [`crate::Paths::games`].
+//! the folders that the player chose in the launcher's Settings → Games. It
+//! passes its own function in [`crate::Paths::games`].
 
 use vfs::profile::JediAcademy;
 use vfs::{Game, Install};

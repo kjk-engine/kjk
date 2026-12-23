@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use mod_manager::issues::count;
 use mod_manager::{Error, ErrorCode, Paths, Result, untrusted};
 use serde_json::{Value, json};
 
@@ -76,8 +77,8 @@ pub fn not_whole(path: &Path, kind: &str, left: &[String]) -> Value {
         "kind": kind,
         "path": path.to_string_lossy(),
         "error": format!(
-            "A check for an AI ends after {AI_CHECK_SECONDS} seconds. This check did not look at {} files, so the mod can still have mistakes.",
-            left.len()
+            "A check for an AI ends after {AI_CHECK_SECONDS} seconds. This check did not look at {}, so the mod can still have mistakes.",
+            count(left.len(), "file")
         ),
         "error_code": ErrorCode::ModNotChecked,
         "hint": "check the mod again. kjk keeps the models and pictures that it converted, so the next check gets further. A check that the player runs in a terminal has no time limit",

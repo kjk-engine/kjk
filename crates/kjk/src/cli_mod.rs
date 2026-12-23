@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
 use mod_manager::ErrorCode;
+use mod_manager::issues::{count, game_name};
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, collect_rec_files,
     mod_power_shapes, mod_saber_styles, parse_record_file, power_files, scan_static_conflicts,
@@ -95,8 +96,8 @@ pub enum ModCommand {
         /// Target game key (`k1`, `tsl`, or `ja`).
         #[arg(long, default_value = "k1")]
         game: String,
-        /// The mod's ID, with small letters, digits and the signs . _ -. The
-        /// default is the name of the folder.
+        /// The mod's ID. It can have lowercase letters, digits, dots,
+        /// underscores and hyphens. The default is the name of the folder.
         #[arg(long)]
         id: Option<String>,
         /// The name that players see. The default is the mod's ID.
@@ -109,8 +110,8 @@ pub enum ModCommand {
         /// Leave the profile as it is.
         #[arg(long)]
         no_add: bool,
-        /// Start no git repository in the new folder. kjk also starts none
-        /// when the folder is in a repository already.
+        /// Do not start a git repository in the new folder. When the folder is
+        /// already in a git repository, kjk does not start another one.
         #[arg(long)]
         no_git: bool,
         /// Refuse the command when the mods changed after this revision, which
@@ -126,8 +127,7 @@ pub enum ModCommand {
         /// Who runs the command, for the history of the mods. The new mod
         /// does not have this name. The default is the KJK_ACTOR variable, or
         /// "Command line". In an AI coding tool it is "An AI". Unless it is
-        /// "You", the folder must be in the Downloads folder, in kjk's mods
-        /// folder or in My mods.
+        /// "You", the folder must be in My mods or in the Downloads folder.
         #[arg(long)]
         actor: Option<String>,
     },
@@ -139,7 +139,7 @@ pub enum ModCommand {
         /// mods. The default is the folder that you are in.
         #[arg(default_value = ".")]
         dir: PathBuf,
-        /// Start no git repository.
+        /// Do not start a git repository.
         #[arg(long)]
         no_git: bool,
         /// Print one JSON object.
@@ -150,9 +150,11 @@ pub enum ModCommand {
         #[arg(long)]
         actor: Option<String>,
     },
-    /// Validate a Tier-1 mod folder (`mod.toml`) or staging profile (`profiles/*.toml`).
+    /// Checks a mod or a profile for errors and warnings.
     Check {
-        /// Path to a mod folder, `mod.toml`, or staging profile `.toml`.
+        /// A mod folder, its `mod.toml`, the ID of a mod in My mods, or a
+        /// profile. Name a profile by the path of its `.toml` file or by its
+        /// slug, such as default-k1.
         path: PathBuf,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -160,7 +162,8 @@ pub enum ModCommand {
         /// Shorthand for `--format json`.
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
-        /// Treat record field conflicts and mod capability warnings as errors (exit 2).
+        /// Treat warnings as errors, such as two mods that change the same
+        /// field of a record. The command then ends with the exit code 2.
         #[arg(long)]
         strict: bool,
     },
@@ -271,7 +274,7 @@ pub enum ModCommand {
     /// pictures by itself when it loads the mod.
     Build {
         /// Mod folder containing `mod.toml`. A bare name that is no folder
-        /// here names a project in My mods, as in `kjk mod check`.
+        /// here is the ID of a mod in My mods, as in `kjk mod check`.
         dir: PathBuf,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -359,9 +362,10 @@ pub enum ModCommand {
     /// Pack a mod folder into one `.kjkmod` file, and sign it when you name a
     /// key. This is optional, because players can install the folder itself or
     /// a .zip file of it.
+    #[command(after_help = crate::cli_mod_pkg::pack_limits_text())]
     Pack {
         /// Mod folder containing `mod.toml`. A bare name that is no folder
-        /// here names a project in My mods, as in `kjk mod check`.
+        /// here is the ID of a mod in My mods, as in `kjk mod check`.
         dir: PathBuf,
         /// Output `.kjkmod` file path. The default is `dist/<id>-<version>.kjkmod`
         /// in the mod's folder, and the folder `dist` is not part of the mod.
@@ -546,6 +550,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                     true => crate::mod_try::Window::UntilClosed,
                     false => crate::mod_try::Window::None,
                 },
+                mcp: false,
                 out,
             };
             return cli_manager::try_mod(&wish, actor, json);
@@ -743,7 +748,7 @@ pub fn exec_new(
     }
 }
 
-/// Validates a Tier-1 mod directory/`mod.toml` or staging profile `.toml`.
+/// Checks a mod folder, its `mod.toml`, or the `.toml` file of a profile.
 pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
     let discovery = kjk_game::discover();
     exec_check_with_discovery(path, format, strict, &discovery)
@@ -791,7 +796,7 @@ pub fn exec_check_among(
             path,
             "unknown",
             format,
-            &format!("path does not exist: {}", path.display()),
+            &format!("The path {} does not exist.", path.display()),
         );
     }
 
@@ -1071,20 +1076,12 @@ fn check_single_mod(
         Ok(check) => check,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    let mut skipped_checks = Vec::new();
-    if scripts.compiled.is_none() {
-        skipped_checks.push(scripts.said(manifest.game));
-    }
-    if ja_check.checked.is_none()
-        && let Some(line) = ja_check.said()
-    {
-        skipped_checks.push(line);
-    }
-    if map_check.kotor_checked.is_none()
-        && let Some(line) = map_check.said(manifest.game)
-    {
-        skipped_checks.push(line);
-    }
+    let installs = InstallChecks {
+        scripts: &scripts,
+        ja: &ja_check,
+        rooms: &map_check,
+    };
+    let mut skipped_checks = installs.skipped(manifest.game.key());
     skipped_checks.extend(not_checked.map(str::to_string));
 
     let sharing = crate::mod_sharing::checked(&manifest, mod_dir, discovery, among.rooms);
@@ -1109,16 +1106,10 @@ fn check_single_mod(
         indices[0].as_ref(),
         stock.as_ref(),
     );
-    let impact_label = match sim_impact {
-        record::ModSimImpact::SimAffecting => "sim-affecting",
-        record::ModSimImpact::ClientOnly => "client-only",
+    let changes = match sim_impact {
+        record::ModSimImpact::SimAffecting => "affects saves and co-op",
+        record::ModSimImpact::ClientOnly => "graphics and sound only",
     };
-    let ja_clause = ja_check
-        .said()
-        .map_or_else(String::new, |line| format!(", {line}"));
-    let map_clause = map_check
-        .said(manifest.game)
-        .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
         OutputFormat::Json => mod_reports::checked(json!({
@@ -1154,29 +1145,23 @@ fn check_single_mod(
             "error": error_of(&errors),
         }))
         .to_string(),
-        OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
-            if ok { "ok" } else { "error" },
-            manifest.id,
-            manifest.version,
-            manifest.game.key(),
-            manifest.tier,
-            manifest.engine_api,
-            impact_label,
-            rule_changes,
-            rule_files.len(),
-            record_count,
-            rec_files.len(),
-            power_count,
-            style_count,
-            wasm_hooks.len(),
-            text_count,
-            level.files,
-            ja_clause,
-            map_clause,
-            scripts.said(manifest.game),
-            warnings.len(),
-        ),
+        OutputFormat::Text => {
+            let (id, version) = (&manifest.id, &manifest.version);
+            let what = format!("{id} v{version} ({}, {changes})", game_name(manifest.game));
+            let found = [
+                (rule_changes, "rule change"),
+                (record_count, "record change"),
+                (power_count, "Force power"),
+                (style_count, "lightsaber style"),
+                (wasm_hooks.len(), "WASM hook"),
+                (view_wasm_modules.len(), "view WASM module"),
+                (ui_layouts, "menu layout"),
+                (text_count, "text line"),
+                (level.files, "level file"),
+            ];
+            let found = found.into_iter().chain(installs.counts());
+            summary_line(ok, &what, found, warnings.len())
+        }
     };
     if format == OutputFormat::Json {
         return (code, out);
@@ -1186,6 +1171,7 @@ fn check_single_mod(
     let more = (error_of(&errors).into_iter())
         .chain(found)
         .chain(notes)
+        .chain(installs.notes(manifest.game))
         .chain(not_checked.map(str::to_string))
         .chain(sharing.skipped);
     let lines: Vec<String> = std::iter::once(out).chain(more).collect();
@@ -1532,20 +1518,12 @@ fn check_profile(
         Ok(check) => check,
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    let mut skipped_checks = Vec::new();
-    if scripts.compiled.is_none() {
-        skipped_checks.push(scripts.said(loaded.profile.game));
-    }
-    if ja_check.checked.is_none()
-        && let Some(line) = ja_check.said()
-    {
-        skipped_checks.push(line);
-    }
-    if map_check.kotor_checked.is_none()
-        && let Some(line) = map_check.said(loaded.profile.game)
-    {
-        skipped_checks.push(line);
-    }
+    let installs = InstallChecks {
+        scripts: &scripts,
+        ja: &ja_check,
+        rooms: &map_check,
+    };
+    let skipped_checks = installs.skipped(game.key());
 
     let missing = crate::cli_mod_wasm::missing(&mods, may_build);
     let ok = missing.is_empty() && (!strict || (conflicts.is_empty() && warnings.is_empty()));
@@ -1560,12 +1538,6 @@ fn check_profile(
         .iter()
         .map(|m| m.manifest.id.as_str())
         .collect();
-    let ja_clause = ja_check
-        .said()
-        .map_or_else(String::new, |line| format!(", {line}"));
-    let map_clause = map_check
-        .said(loaded.profile.game)
-        .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
         OutputFormat::Json => mod_reports::checked(json!({
             "status": if ok { "ok" } else { "error" },
@@ -1596,42 +1568,40 @@ fn check_profile(
             "edition": format!("{:016x}", loaded.rules.edition()),
         }))
         .to_string(),
-        OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
-            if ok { "ok" } else { "error" },
-            loaded.profile.name,
-            loaded.profile.game.key(),
-            loaded.profile.layers.len(),
-            solved_ids.len(),
-            loaded.applied_rule_count,
-            record_patches_total,
-            conflicts.len(),
-            power_count,
-            style_count,
-            wasm_hooks.len(),
-            text_count,
-            level_files,
-            level_changes.len(),
-            ja_clause,
-            map_clause,
-            scripts.said(loaded.profile.game),
-            warnings.len(),
-        ),
+        OutputFormat::Text => {
+            let what = format!("the profile {} ({})", loaded.profile.name, game_name(game));
+            let layers = loaded.profile.layers.iter();
+            let found = [
+                (
+                    layers.filter(|layer| !layer.kind.is_foundation()).count(),
+                    "mod",
+                ),
+                (loaded.applied_rule_count, "rule change"),
+                (record_patches_total, "record change"),
+                (conflicts.len(), "record conflict"),
+                (power_count, "Force power"),
+                (style_count, "lightsaber style"),
+                (wasm_hooks.len(), "WASM hook"),
+                (view_wasm_modules.len(), "view WASM module"),
+                (ui_layouts, "menu layout"),
+                (text_count, "text line"),
+                (level_files, "level file"),
+                (level_changes.len(), "level replacement"),
+            ];
+            let found = found.into_iter().chain(installs.counts());
+            summary_line(ok, &what, found, warnings.len())
+        }
     };
-    let mut out = out;
-    if matches!(format, OutputFormat::Text) {
-        if !level_changes.is_empty() {
-            let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
-            out = format!("{out}\n{}", lines.join("\n"));
-        }
-        if let Some(error) = error_of(&missing) {
-            out = format!("{out}\n{error}");
-        }
-        if !warnings.is_empty() {
-            out = format!("{out}\n{}", warning_lines(&warnings));
-        }
+    if format == OutputFormat::Json {
+        return (code, out);
     }
-    (code, out)
+    let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
+    let more = (level_changes.iter().map(ToString::to_string))
+        .chain(error_of(&missing))
+        .chain(found)
+        .chain(installs.notes(game));
+    let lines: Vec<String> = std::iter::once(out).chain(more).collect();
+    (code, lines.join("\n"))
 }
 
 /// Validates `ui/tokens.json` and `ui/*.toml` layout files across `mods`
@@ -1873,15 +1843,15 @@ impl ScriptCheck {
         }
     }
 
-    /// The check's result for the summary line.
-    fn said(&self, game: Game) -> String {
-        match self.compiled {
-            Some(count) => format!("{count} script(s) compiled"),
-            None => format!(
+    /// Why the scripts were not compiled, or `None` when they were. `game` is
+    /// the name or the key of the game in the text.
+    fn skipped_text(&self, game: &str) -> Option<String> {
+        self.compiled.is_none().then(|| {
+            format!(
                 "scripts not compiled, because {}",
-                self.not_compiled.replace("{game}", game.key())
-            ),
-        }
+                self.not_compiled.replace("{game}", game)
+            )
+        })
     }
 }
 
@@ -1904,15 +1874,14 @@ impl JaCheck {
         }
     }
 
-    fn said(&self) -> Option<String> {
-        match self.checked {
-            Some(0) => None,
-            Some(count) => Some(format!("{count} Jedi Academy asset(s) checked")),
-            None => Some(format!(
+    /// Why the assets were not checked, or `None` when they were.
+    fn skipped_text(&self) -> Option<String> {
+        self.checked.is_none().then(|| {
+            format!(
                 "Jedi Academy asset checks skipped, because {}",
                 self.not_checked
-            )),
-        }
+            )
+        })
     }
 }
 
@@ -1933,16 +1902,69 @@ impl MapRoomCheck {
         }
     }
 
-    fn said(&self, game: Game) -> Option<String> {
-        match self.kotor_checked {
-            Some(0) => None,
-            Some(count) => Some(format!("{count} KOTOR map room(s) checked")),
-            None => Some(format!(
+    /// Why the rooms were not checked, or `None` when they were. `game` is the
+    /// name or the key of the game in the text.
+    fn skipped_text(&self, game: &str) -> Option<String> {
+        self.kotor_checked.is_none().then(|| {
+            format!(
                 "KOTOR map room checks skipped, because {}",
-                self.not_checked.replace("{game}", game.key())
-            )),
-        }
+                self.not_checked.replace("{game}", game)
+            )
+        })
     }
+}
+
+/// The checks that need an installed game.
+struct InstallChecks<'a> {
+    scripts: &'a ScriptCheck,
+    ja: &'a JaCheck,
+    rooms: &'a MapRoomCheck,
+}
+
+impl InstallChecks<'_> {
+    /// Why some of the checks were skipped. `game` is the name or the key of
+    /// the game in the texts.
+    fn skipped(&self, game: &str) -> Vec<String> {
+        [
+            self.scripts.skipped_text(game),
+            self.ja.skipped_text(),
+            self.rooms.skipped_text(game),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The skipped checks as lines of the text output.
+    fn notes(&self, game: Game) -> impl Iterator<Item = String> {
+        (self.skipped(game_name(game)).into_iter()).map(|skipped| format!("note: {skipped}"))
+    }
+
+    /// How many things the checks looked at, for [`summary_line`].
+    fn counts(&self) -> [(usize, &'static str); 3] {
+        [
+            (self.scripts.compiled.unwrap_or(0), "compiled script"),
+            (self.ja.checked.unwrap_or(0), "checked Jedi Academy asset"),
+            (self.rooms.kotor_checked.unwrap_or(0), "checked KOTOR room"),
+        ]
+    }
+}
+
+/// The line that says what a check found in `what`. It names only the things
+/// of `found` that are there, and always the number of warnings.
+fn summary_line<'a>(
+    ok: bool,
+    what: &str,
+    found: impl Iterator<Item = (usize, &'a str)>,
+    warnings: usize,
+) -> String {
+    let counts: Vec<String> = found
+        .filter(|(number, _)| *number > 0)
+        .chain([(warnings, "warning")])
+        .map(|(number, thing)| count(number, thing))
+        .collect();
+    let answer = if ok { "OK" } else { "Error" };
+    format!("{answer}: {what}: {}.", counts.join(", "))
 }
 
 /// Validates every mod's level files (`areas/`, `lighting/`, `bakes/`,

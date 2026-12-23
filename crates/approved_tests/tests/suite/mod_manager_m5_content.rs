@@ -751,7 +751,7 @@ fn a_letter_that_the_game_cannot_show_is_found() {
         match (want, found.as_slice()) {
             (None, []) => {}
             (Some(words), [found]) => {
-                let start = format!("ours/{talk}: line 22: the text has the letter ");
+                let start = format!("ours/{talk}: line 22: the text has the character ");
                 assert!(found.starts_with(&start), "{text}: {found}");
                 assert!(found.contains(words), "{text}: {found}");
             }
