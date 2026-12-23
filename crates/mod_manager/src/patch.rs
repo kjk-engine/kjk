@@ -116,7 +116,7 @@ impl PatchFile {
             .collect();
         doc.insert("fields", Item::ArrayOfTables(fields));
         format!(
-            "# kjk mod patch wrote this file. It says for each field which mod's value the\n# patch has, and what the two mods had then. kjk compares them with the mods, and\n# it tells you when the patch no longer fits.\n{doc}"
+            "# kjk mod patch wrote this file. It lists for each field which mod's value the\n# patch uses, and the values that both mods had when the patch was made. kjk\n# compares them with the mods, and it warns you when the patch no longer fits.\n{doc}"
         )
     }
 
@@ -160,9 +160,20 @@ impl Loaded {
         &self.manifest.id
     }
 
+    fn has_id(&self, id: &str) -> bool {
+        self.id().eq_ignore_ascii_case(id)
+    }
+
     /// The name of the mod in the profile, for a text.
     fn name(&self) -> String {
         untrusted::clean(&self.layer)
+    }
+
+    /// Whether the mod has the name `name` in the profile.
+    fn has_name(&self, name: &str) -> bool {
+        [&self.layer, &self.name()]
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(name))
     }
 
     /// The title that the mod gives itself, or else its ID.
@@ -309,9 +320,16 @@ impl Mods {
             .collect()
     }
 
-    /// The mod `name` of `profile`, which the game must load.
+    /// The mod `name` of `profile`, which the game must load. The README of a
+    /// patch names its two mods by their IDs, because each profile can have
+    /// another name for a mod. So `name` can be an ID too.
     fn loaded(&self, profile: &Profile, name: &str) -> Result<&Loaded> {
-        let layer = &profile.layers[find_layer(profile, name)?];
+        let by_id = || {
+            let found = self.0.iter().find(|each| each.has_id(name))?;
+            (profile.layers.iter()).position(|layer| layer.name == found.layer)
+        };
+        let place = find_layer(profile, name).or_else(|error| by_id().ok_or(error))?;
+        let layer = &profile.layers[place];
         let name = untrusted::clean(&layer.name);
         if layer.kind.is_foundation() {
             return Err(Error::bad(own!(
@@ -329,7 +347,7 @@ impl Mods {
         }
         Err(if layer.enabled {
             Error::bad(own!(
-                "The game loads no records of {name}. The mod has no mod.toml, or kjk pauses the mod, or kjk cannot read its mod.toml. A patch works only with the .rec.toml files of mods that the game loads."
+                "The game loads no records of {name}. The mod has no mod.toml, or it is paused, or kjk cannot read its mod.toml. A patch works only with the .rec.toml files of mods that the game loads."
             ))
             .hints("kjk mod issues", call_hint("issues", &[]))
         } else {
@@ -387,17 +405,23 @@ enum Use {
 /// another mod.
 fn unfitting(patch: &Loaded, mods: [&Loaded; 2], changed: usize, use_: Use) -> Issue {
     let [one, other] = mods.map(Loaded::name);
+    let (matches, values) = match changed {
+        1 => ("matches", "value"),
+        _ => ("match", "values"),
+    };
     let mut body = format!(
-        "{one} or {other} changed after kjk made the patch, and {} of the patch no longer {} them. The game still uses the values of the patch.",
+        "{one} or {other} changed after kjk made the patch, and {} of the patch no longer {matches} them. The game still uses the patch's {values}.",
         count(changed, "value"),
-        if changed == 1 { "matches" } else { "match" },
     );
     body.push_str(match use_ {
         Use::Again => "",
         Use::Nothing => {
-            " The two mods leave no value of the patch to choose, so the patch is not needed."
+            " The two mods no longer conflict on any field of the patch, so the patch is not needed."
         }
-        Use::Replaced { .. } => " The profile has a later patch of the two mods.",
+        Use::Replaced { needed: false } => " The profile has a newer patch for the two mods.",
+        Use::Replaced { needed: true } => {
+            " The profile has a newer patch for the two mods, and another mod still needs this older patch. Update or remove that mod before you remove this patch."
+        }
     });
     let layers = [patch, mods[0], mods[1]].map(|each| each.layer.clone());
     let mut issue = Issue::new(
@@ -480,12 +504,17 @@ impl PatchView {
                 ));
             }
             if let Some(from) = field["taken"].as_str() {
-                lines.push(format!("    The patch has the value of {from}."));
+                lines.push(match field["old_value"].as_str() {
+                    Some(old) => format!(
+                        "    The patch uses the older value {old} of {from}. Add --again to update the patch."
+                    ),
+                    None => format!("    The patch uses {from}'s value."),
+                });
             }
             let known = [Some(one), Some(other), self.patch.as_deref()];
             if let Some(third) = used.filter(|_| !known.contains(&used)) {
                 lines.push(format!(
-                    "    {third} also changes it and loads later, so the game uses what {third} does."
+                    "    {third} also changes this field and loads later, so the game uses {third}'s change."
                 ));
             }
             if let Some(why) = field["why_not"].as_str() {
@@ -497,11 +526,15 @@ impl PatchView {
                 "The list has only the first {FIELDS_SHOWN} fields."
             ));
         }
-        lines.push(format!(
-            "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
-            quote(one),
-            quote(other)
-        ));
+        let mut fields = fields.into_iter().flatten();
+        lines.push(match fields.any(|field| field["can_choose"] == true) {
+            true => format!(
+                "Run kjk mod patch {} {} --take <field>=<mod> to choose a value.",
+                quote(one),
+                quote(other)
+            ),
+            false => "A patch cannot choose between these values. Change the load order of the two mods with kjk mod move instead.".to_string(),
+        });
         lines.join("\n")
     }
 }
@@ -523,15 +556,23 @@ impl Pair<'_> {
     }
 
     /// The fields as an answer shows them. `values` and `files` have what each
-    /// of the two mods has, in the order of the mods.
+    /// of the two mods has, in the order of the mods. `old_value` is the value
+    /// of the patch when the mod that it came from has another one now.
     fn fields(&self) -> Value {
         let patch = self.patch();
         let row = |each: &Difference| {
             let name = each.name();
             let taken = patch.and_then(|(_, patch)| {
-                let from = &patch.mods[patch.takes(&name)?.from];
-                Some(self.all.by_id(from)?.name())
+                let taken = patch.takes(&name)?;
+                let from = self.place(&patch.mods[taken.from])?;
+                let had = &taken.values[taken.from];
+                let old = (*had != written(&each.sets[from])).then(|| match had.as_str() {
+                    "" => "(none)",
+                    had => had,
+                });
+                Some((self.mods[from].name(), old))
             });
+            let (taken, old_value) = taken.unzip();
             json!({
                 "field": name,
                 "record": each.record.to_string(),
@@ -540,6 +581,7 @@ impl Pair<'_> {
                 "files": each.sets.each_ref().map(|set| set.file.as_str()),
                 "used": self.all.last_with(each),
                 "taken": taken,
+                "old_value": old_value.flatten(),
                 "can_choose": each.no_choice.is_none(),
                 "why_not": each.no_choice.map(NoChoice::text),
             })
@@ -548,6 +590,11 @@ impl Pair<'_> {
             .take(FIELDS_SHOWN)
             .map(row)
             .collect()
+    }
+
+    /// Which of the two mods has the ID `id`.
+    fn place(&self, id: &str) -> Option<usize> {
+        self.mods.iter().position(|each| each.id() == id)
     }
 
     /// The two mods as the command `patch` names them.
@@ -617,24 +664,19 @@ impl Pair<'_> {
                 let taken = patch
                     .takes(&each.name())
                     .filter(|_| each.no_choice.is_none());
-                let from = taken.and_then(|taken| {
-                    (self.mods.iter()).position(|each| each.id() == patch.mods[taken.from])
-                });
+                let from = taken.and_then(|taken| self.place(&patch.mods[taken.from]));
                 chosen.extend(from.map(|from| (place, from)));
             }
         }
         let mut wishes = Vec::new();
         for (name, from) in take {
             let from = (self.mods.iter())
-                .position(|each| {
-                    [&each.layer, &each.name()]
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(from))
-                })
+                .position(|each| each.has_name(from))
+                .or_else(|| self.mods.iter().position(|each| each.has_id(from)))
                 .ok_or_else(|| {
                     let [one, other] = self.names();
                     Error::bad(own!(
-                        "A patch of {one} and {other} cannot take a value of {}.",
+                        "A patch for {one} and {other} cannot take a value from {}.",
                         quote(&untrusted::clean(from))
                     ))
                 })?;
@@ -693,10 +735,10 @@ impl Pair<'_> {
         let [one, other] = self.mods.map(Loaded::title);
         let description = match empty {
             false => format!(
-                "{one} and {other} set the same fields to different values. This mod has the values that you chose."
+                "{one} and {other} set the same fields to different values. This patch sets the values that its maker chose."
             ),
             true => format!(
-                "{one} and {other} leave no value to choose. This mod changes nothing, and it is here because another mod needs it."
+                "{one} and {other} no longer set the same fields to different values. This patch changes nothing. It is still here because another mod needs it."
             ),
         };
         // The values are the work of the two mods, so the patch may go to
@@ -833,8 +875,41 @@ impl NewPatch {
 /// What the documents of the patch in `folder` say.
 fn about(folder: &Path) -> Result<About> {
     let mut about = About::at(folder)?;
-    about.made = "Two mods set the same fields to different values. The maker of this mod chose the value of each field.".into();
-    about.first = "The mod has the values that its maker chose.";
+    let Some(patch) = PatchFile::of(&ModSource::Dir(folder.to_path_buf())) else {
+        return Ok(about);
+    };
+    let [one, other] = &patch.mods;
+    (about.made, about.first) = match patch.taken.is_empty() {
+        false => (
+            "Two mods set the same fields to different values. The maker of this patch chose the value of each field.".into(),
+            "Chose the value of each field.",
+        ),
+        true => (
+            "The two mods no longer set the same fields to different values, so this patch changes nothing. It is still here because another mod needs it.".into(),
+            "Removed every value, because the two mods no longer conflict. Another mod still needs this patch.",
+        ),
+    };
+    about.install = format!(
+        "This patch needs the mods `{one}` and `{other}`. Add both of them to the same profile."
+    );
+    about.change = Some(format!(
+        "Do not change the values by hand, because `{PATCH_FILE}` must agree with them. Add both mods and this patch to a profile of kjk, and use the command `kjk mod patch`:
+
+```sh
+kjk mod patch {one} {other}
+kjk mod patch {one} {other} --take <field>=<mod>
+kjk mod patch {one} {other} --again
+```
+
+The first command shows the fields and their values. `--take` uses the value of one mod for a field, such as `--take <field>={one}`. `--again` makes the patch again with the same choices and the values that the two mods have now. After `--take` and `--again`, the new version of the patch is in a new folder in My mods, and the profile uses it. These commands run in that folder:
+
+```sh
+kjk mod check .
+kjk mod try . --in-profile
+```
+
+`check` finds mistakes. `try` starts a test game with the mods of the profile and takes pictures. Write each change into `CHANGELOG.md`."
+    ));
     let what = "The two mods, and whose value each field has.";
     about.files.push((PATCH_FILE.into(), what.into()));
     Ok(about)
@@ -962,7 +1037,7 @@ pub(crate) fn make(
     let needed = |patch: &Loaded| again && loaded.needs(patch.id());
     if chosen.is_empty() && !older.is_some_and(needed) {
         let error = Error::bad(own!(
-            "{one} and {other} have the same values now for every field of the patch, so the patch is not needed."
+            "{one} and {other} no longer conflict on any field of the patch, so the patch is not needed."
         ));
         let Some(patch) = older else {
             return Err(error);
@@ -1085,7 +1160,10 @@ pub fn unfitting_in_profiles(paths: &Paths, folder: &Path) -> Vec<String> {
             let layer = profile.layers.iter().find(uses)?;
             let found = issues::loaded(&profile, paths).unfitting();
             let issue = (found.iter()).find(|issue| issue.mods.first() == Some(&layer.name))?;
-            let said = format!("In the profile {slug}, {} {}", issue.title, issue.body);
+            let mut said = format!("In the profile {slug}: {} {}", issue.title, issue.body);
+            if let Some(command) = issue.fixes.first().and_then(|fix| fix.commands.first()) {
+                said.push_str(&format!(" Run kjk mod {command} --profile {slug}."));
+            }
             Some(untrusted::clean(&said))
         })
         .collect()

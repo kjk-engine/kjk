@@ -134,6 +134,7 @@ pub fn explain(
     }
     let named_files = if file.is_some() { 1 } else { issue.files.len() };
     let facts = facts(
+        issue.code,
         &profile,
         &layers,
         &Compared {
@@ -478,7 +479,7 @@ struct Compared<'a> {
 
 /// Plain sentences from the facts. They say what loads later and whether
 /// the copies differ. They never say which copy is right.
-fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<String> {
+fn facts(code: &str, profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<String> {
     let mut facts = Vec::new();
     let total = profile.layers.len();
     for layer in layers {
@@ -489,14 +490,23 @@ fn facts(profile: &Profile, layers: &[LayerFact], compared: &Compared) -> Vec<St
             if layer.enabled { "on" } else { "off" }
         ));
     }
-    if let [first, .., last] = layers {
+    if let ("M210", [patch, one, other]) = (code, layers) {
+        facts.push(format!(
+            "The patch {} is for {} and {}. One of these two mods changed after kjk made the patch.",
+            patch.name, one.name, other.name
+        ));
+    } else if let [first, .., last] = layers {
         let (earlier, later) = if first.position < last.position {
             (first, last)
         } else {
             (last, first)
         };
+        let (same, used) = match code {
+            "M201" => ("set the same field of a record", "value"),
+            _ => ("include the same file", "copy"),
+        };
         facts.push(format!(
-            "kjk loads {} after {}. When both mods ship the same file, the game uses the copy of {}.",
+            "kjk loads {} after {}. When both mods {same}, the game uses {}'s {used}.",
             later.name, earlier.name, later.name
         ));
     }

@@ -186,7 +186,9 @@ pub enum ManageCommand {
     /// .rec.toml files (the issue M201). With --take, make a small mod in My
     /// mods with the values that you choose, and load it after both mods.
     Patch {
+        /// The name or the ID of a mod in the profile.
         first: String,
+        /// The name or the ID of the other mod.
         second: String,
         /// Take the value of a mod for a field: `--take <field>=<mod>`. The
         /// name of a record chooses all of its fields. Repeat it for more
@@ -194,8 +196,8 @@ pub enum ManageCommand {
         /// choices.
         #[arg(long, value_name = "FIELD=MOD")]
         take: Vec<String>,
-        /// Make the patch of the profile again, with the same choices and the
-        /// values that the two mods have now.
+        /// Make the patch again, with the same choices and the values that the
+        /// two mods have now. The profile must have a patch for the two mods.
         #[arg(long)]
         again: bool,
         #[command(flatten)]
@@ -1375,7 +1377,7 @@ pub(crate) fn run(cmd: ManageCommand, profile: Option<&Path>) -> ExitCode {
                 let mut lines = vec![format!("{}: {}", found.code, found.mods.join(", "))];
                 lines.extend(found.facts.iter().cloned());
                 lines.push(
-                    "Run it with --json for each copy of the files and the patchers' edits."
+                    "Run this command with --json to see each field that two mods set, each copy of a file and each edit of a patcher."
                         .to_string(),
                 );
                 lines.join("\n")

@@ -132,10 +132,10 @@ impl NoChoice {
     pub fn text(self) -> &'static str {
         match self {
             NoChoice::Removed => {
-                "One of the two mods removes this record, and a patch cannot take back a removal."
+                "One of the two mods removes this record, and a patch cannot undo a removal."
             }
             NoChoice::List => {
-                "The two mods change the entries of a list, and a patch cannot choose between such changes."
+                "Both mods add or remove entries of this list, and a patch cannot choose between these changes."
             }
             NoChoice::Kind => {
                 "One of the two mods sets the whole field to one value, and the other mod sets only a part of it. A patch cannot choose between them."

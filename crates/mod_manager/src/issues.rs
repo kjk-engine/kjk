@@ -714,10 +714,11 @@ pub fn read_offline(profile: &Profile, paths: &Paths) -> Offline {
             ),
             vec![earlier.clone(), later.clone()],
         );
-        let mut body = format!("The game uses the values of {later}, because it loads later.");
+        let values = one_or_many(changed.values.len(), "value", "values");
+        let mut body = format!("The game uses {later}'s {values}, because that mod loads later.");
         if can_move {
             issue = issue.fix(
-                format!("Use the values of {earlier}"),
+                format!("Use {earlier}'s {values}"),
                 &[format!("move {} after {}", quote(&earlier), quote(&later))],
             );
         } else {

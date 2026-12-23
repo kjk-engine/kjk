@@ -70,7 +70,8 @@ const INSTALL_JA: &str = "\
 #[derive(Clone, Debug)]
 pub struct About {
     pub name: String,
-    /// What the mod does, in one or two sentences.
+    /// What the mod does, in one or two sentences. It is empty when its maker
+    /// did not say it.
     pub description: String,
     pub game: Game,
     pub version: String,
@@ -81,6 +82,11 @@ pub struct About {
     /// The options with which `kjk mod try` shows the mod, such as
     /// `--give my_sword`. They can be empty.
     pub try_with: String,
+    /// What a player also does to install the mod. It can be empty.
+    pub install: String,
+    /// How another person changes the mod, when the general answer is wrong
+    /// for it.
+    pub change: Option<String>,
     /// The line of `CHANGELOG.md` about the version.
     pub first: &'static str,
 }
@@ -96,21 +102,20 @@ impl About {
         let modules = (manifest.wasm.iter().map(|section| &section.module))
             .chain(manifest.view_wasm.iter().map(|section| &section.module))
             .map(|module| (module.clone(), "Code that the game runs.".to_string()));
-        let description = manifest.description.clone();
         let made = match template_of(dir) {
             Some(template) => format!("The mod started from the template `{template}` of kjk."),
             None => "The mod has these files:".to_string(),
         };
         About {
             name: manifest.name.clone(),
-            description: description
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| format!("A mod for {}.", game_name(manifest.game))),
+            description: manifest.description.clone().unwrap_or_default(),
             game: manifest.game,
             version: manifest.version.clone(),
             made,
             files: folders.chain(modules).collect(),
             try_with: String::new(),
+            install: String::new(),
+            change: None,
             first: "The first version with a list of changes.",
         }
     }
@@ -143,16 +148,24 @@ impl About {
     fn value(&self, place: &str) -> Option<String> {
         Some(match place {
             "NAME" => self.name.clone(),
-            "DESCRIPTION" => self.description.clone(),
+            // The next paragraph starts right after this place, so that a mod
+            // without a description has no empty one.
+            "DESCRIPTION" => match self.description.trim() {
+                "" => String::new(),
+                text => format!("{text}\n\n"),
+            },
             "GAME_NAME" => game_name(self.game).to_string(),
             "VERSION" => self.version.clone(),
             "MADE" => self.made.clone(),
             "FIRST" => self.first.to_string(),
-            "INSTALL" => match self.game {
-                Game::JediAcademy => INSTALL_JA,
-                _ => INSTALL,
+            "INSTALL" => {
+                let steps = match self.game {
+                    Game::JediAcademy => INSTALL_JA,
+                    _ => INSTALL,
+                };
+                let parts = [steps, &self.install].map(str::trim);
+                parts.join("\n\n").trim_end().to_string()
             }
-            .to_string(),
             "FILES" => {
                 let last = (MANIFEST.0.to_string(), MANIFEST.1.to_string());
                 let rows = self.files.iter().chain([&last]);
@@ -161,13 +174,13 @@ impl About {
                     .collect();
                 rows.join("\n")
             }
-            "CHANGE" => self.change(),
+            "CHANGE" => self.change.clone().unwrap_or_else(|| self.how_to_change()),
             _ => return None,
         })
     }
 
     /// How another person changes the mod.
-    fn change(&self) -> String {
+    fn how_to_change(&self) -> String {
         let has_code = |(file, _): &(String, String)| {
             let folder = file.split('/').next();
             folder.is_some_and(|name| name.ends_with("wasm") && file.contains('/'))
@@ -195,8 +208,13 @@ impl About {
             .collect();
         let commands: Vec<&str> = steps.iter().map(|step| step.0.as_str()).collect();
         let said: Vec<&str> = steps.iter().map(|step| step.1).collect();
+        // kjk Studio opens no mod for Jedi Academy.
+        let how = match self.game {
+            Game::JediAcademy => "Change the files of the mod in a text editor.",
+            _ => "Open the folder of the mod in kjk Studio, or change its files in a text editor.",
+        };
         format!(
-            "Change the files of the mod, and write each change into `CHANGELOG.md`. These commands run in the folder of the mod:\n\n```sh\n{}\n```\n\n{} `kjk mod guide` describes every kind of file that a mod can have.",
+            "{how} Write each change into `CHANGELOG.md`. These commands run in the folder of the mod:\n\n```sh\n{}\n```\n\n{} `kjk mod guide` describes every kind of file that a mod can have.",
             commands.join("\n"),
             said.join(" ")
         )

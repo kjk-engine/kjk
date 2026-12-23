@@ -14,15 +14,20 @@ use mod_manager::{Error, Result as Done};
 use studio_core::import::{ImportReport, import_old_project, import_override_export};
 use studio_core::project::Project;
 
-/// Puts a new mod into `folder`. `files` writes the files of the mod.
-fn write<T>(folder: &Path, files: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+/// Puts a new mod into `folder`. `files` writes the files of the mod, and
+/// `first` is the line of its changelog.
+fn write<T>(
+    folder: &Path,
+    first: &'static str,
+    files: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     if crate::project_exists(folder) {
-        return Err(format!("{} has a mod already.", folder.display()));
+        return Err(format!("{} already has a mod.", folder.display()));
     }
     let written = files()?;
-    complete(folder).map_err(|why| {
+    complete(folder, first).map_err(|why| {
         format!(
-            "The new mod is in {}, but kjk could not add its README, its changelog and its git repository. {}",
+            "The new mod is in {}, but kjk could not add the README, the changelog and the git repository. {}",
             folder.display(),
             why.full()
         )
@@ -32,9 +37,9 @@ fn write<T>(folder: &Path, files: impl FnOnce() -> Result<T, String>) -> Result<
 
 /// Adds the documents, the settings for git and the empty git repository of a
 /// new mod to its folder.
-fn complete(folder: &Path) -> Done<()> {
+fn complete(folder: &Path, first: &'static str) -> Done<()> {
     let about = About {
-        first: "The first version.",
+        first,
         ..About::at(folder)?
     };
     let folder = WriteFolder::at(folder).map_err(|why| Error::io(folder.display(), why))?;
@@ -43,7 +48,9 @@ fn complete(folder: &Path) -> Done<()> {
 
 /// Writes the new mod `project` into its folder.
 pub(crate) fn save(project: &Project) -> Result<(), String> {
-    write(&project.folder, || crate::save_whole(project))
+    write(&project.folder, "The first version.", || {
+        crate::save_whole(project)
+    })
 }
 
 /// Makes a mod from `old`, the folder of an old kjk-editor project or a folder
@@ -59,11 +66,14 @@ pub(crate) fn import(
         None => {
             let name = id.or_else(|| old.file_name()?.to_str());
             studio_core::projects_folder(|var| std::env::var(var).ok())
-                .ok_or("Studio has no folder for new mods. Set KJK_HOME or KJK_STUDIO_PROJECTS.")?
+                .ok_or(
+                    "kjk Studio has no folder for new mods. Set KJK_HOME or KJK_STUDIO_PROJECTS.",
+                )?
                 .join(name.unwrap_or("imported-mod"))
         }
     };
-    let report = write(&folder, || {
+    let moved = "Moved the mod into a folder for kjk Studio.";
+    let report = write(&folder, moved, || {
         if old.join("project.toml").is_file() {
             import_old_project(old, &folder, id)
         } else {

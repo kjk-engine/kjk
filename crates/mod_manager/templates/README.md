@@ -1,8 +1,6 @@
 # {{NAME}}
 
-{{DESCRIPTION}}
-
-This is a mod for {{GAME_NAME}}. It runs in [kjk](https://kjkengine.com), a free engine that plays the game from your own copy of it.
+{{DESCRIPTION}}This is a mod for {{GAME_NAME}}. It runs in [kjk](https://kjkengine.com), a free engine that plays the game from your own copy of it.
 
 ## Install
 

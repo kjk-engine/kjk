@@ -266,10 +266,7 @@ pub fn patch(mods: Vec<String>, take: &[String], again: bool) -> Result<ModComma
             let (field, from) = (by_name.or_else(|| word.rsplit_once('=')))
                 .filter(|(field, from)| !field.is_empty() && !from.is_empty())
                 .ok_or_else(|| {
-                    Error::bad(own!(
-                        "--take needs <field>=<mod>, and {} is something else",
-                        quote(word)
-                    ))
+                    Error::bad(own!("--take expects <field>=<mod>, not {}.", quote(word)))
                 })?;
             Ok((field.to_string(), from.to_string()))
         })

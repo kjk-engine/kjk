@@ -1114,6 +1114,8 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
         made: made.trim_end().to_string(),
         files: listed,
         try_with: filled(&fill, spec.try_with),
+        install: String::new(),
+        change: None,
         first: "The first version.",
     };
     Ok(Scaffold {
