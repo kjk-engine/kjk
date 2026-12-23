@@ -2,18 +2,20 @@
 //! and kjk Studio. A small stand-in takes the place of Studio here, so that
 //! these tests need no graphics card.
 
-use std::io::BufReader;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use mod_manager::lines::LINE_BYTES;
 use mod_manager::making::{Image, Made};
 use mod_manager::mcp;
-use mod_manager::studio::client::{Connection, Lost};
-use mod_manager::studio::pipe::NoPipe;
-use mod_manager::studio::server::{Ask, Server, Wants};
+use mod_manager::studio::client::{Connection, Lost, hand_over};
+use mod_manager::studio::pipe::{self, Listener, NoPipe, Stream};
+use mod_manager::studio::server::{Ask, GREETING, PROGRAMS, Server, Wants};
 use mod_manager::studio::{self, link_folder};
+use mod_manager::{Error, ErrorCode};
 use serde_json::{Value, json};
 
 use crate::mod_manager_m1::{Kjk, Temp, kjk, write_files};
@@ -49,8 +51,8 @@ fn made(answer: Value) -> mod_manager::Result<Made> {
 
 /// Answers each request like a Studio: `studio_status` and `studio_run` say
 /// who asked, `studio_shot` sends a picture, and `studio_run` with the line
-/// `wait` gets no answer.
-fn stand_in(asked: &Receiver<Ask>) {
+/// `wait` gets no answer. With `refuses`, `studio_status` is an error.
+fn stand_in(asked: &Receiver<Ask>, refuses: bool) {
     let mut waiting = Vec::new();
     for ask in asked {
         match &ask.wants {
@@ -69,6 +71,10 @@ fn stand_in(asked: &Receiver<Ask>) {
             Wants::Call { args, .. } if args.get("lines") == Some(&json!(["wait"])) => {
                 waiting.push(ask);
             }
+            Wants::Call { tool, .. } if refuses && tool == "studio_status" => {
+                let why = "This Studio refuses.";
+                ask.answer(Err(Error::new(ErrorCode::StudioAiOff, why)));
+            }
             Wants::Call { tool, args } => {
                 ask.answer(made(
                     json!({ "client": ask.client, "tool": tool, "args": args }),
@@ -82,9 +88,10 @@ fn stand_in(asked: &Receiver<Ask>) {
 /// is a link folder.
 const STAND_IN: &str = "KJK_TEST_STUDIO";
 
-/// The variable with which that Studio stops at its first request, as one does
-/// that cannot load its mod.
-const STOPS: &str = "KJK_TEST_STUDIO_STOPS";
+/// What goes wrong in that Studio. With `stops`, it stops at its first
+/// request, as one does that cannot load its mod. With `refuses`, it answers
+/// `studio_status` with an error.
+const FAULT: &str = "KJK_TEST_STUDIO_FAULT";
 
 /// This is no test of its own. [`StandIn`] starts it in a second process, and
 /// it answers there until that process is stopped.
@@ -93,11 +100,12 @@ fn a_studio_for_the_other_tests() {
     if let Some(folder) = std::env::var_os(STAND_IN) {
         let (_server, asked) =
             Server::open(Path::new(&folder), "test", tools()).expect("opens the pipe");
-        if std::env::var_os(STOPS).is_some() {
+        let fault = std::env::var(FAULT).unwrap_or_else(|_| String::new());
+        if fault == "stops" {
             let _ = asked.recv();
             std::process::exit(3);
         }
-        stand_in(&asked);
+        stand_in(&asked, fault == "refuses");
     }
 }
 
@@ -283,6 +291,194 @@ fn a_request_without_an_answer_ends() {
     assert!(matches!(run(&mut connection, "undo"), Err(Lost::Closed)));
 }
 
+/// The open pipe of the Studio of `link`, before the first message.
+fn raw(link: &Path) -> Stream {
+    soon("pipe", || pipe::connect(link, None).ok())
+}
+
+/// Sends `message` as one line and reads the next line of the answer.
+fn ask_raw(stream: &mut Stream, message: &Value) -> Value {
+    writeln!(stream, "{message}").expect("sends");
+    next_line(stream)
+}
+
+fn next_line(stream: &Stream) -> Value {
+    let mut lines = BufReader::new(stream.try_clone().expect("a second end"));
+    let mut line = String::new();
+    // One read of the pipe ends after a quarter of a second.
+    soon("line", || lines.read_line(&mut line).is_ok().then_some(()));
+    serde_json::from_str(&line).unwrap_or_else(|why| panic!("{why}: {line:?}"))
+}
+
+/// A program that opens the pipe and says nothing loses its place after ten
+/// seconds, and so does one that sends half a message. Until then, a second
+/// start of Studio still finds a free place. An AI that said who it is keeps
+/// its place, however long it is quiet.
+#[test]
+fn silent_programs_lose_their_places() {
+    let kjk = kjk("m6-pipe-silent");
+    let link = link_of(&kjk);
+    let (server, asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+    std::thread::spawn(move || stand_in(&asked, false));
+    let mut quiet = connect(&link, CLAUDE);
+    let began = Instant::now();
+    let silent: Vec<Stream> = (1..PROGRAMS)
+        .map(|nth| {
+            let mut stream = raw(&link);
+            if nth % 2 == 0 {
+                stream.write_all(b"{\"jsonrpc\"").expect("sends");
+            }
+            stream
+        })
+        .collect();
+    // The server takes the connections one after the other.
+    soon("a full pipe", || {
+        Connection::open(&link, "Codex").is_none().then_some(())
+    });
+    let folder = Path::new("/mods/my-mod");
+    let says = hand_over(&link, Some(folder)).expect("a place for the second start");
+    assert_eq!(says, format!("opens {:?}", Some(folder)));
+    assert_eq!(server.clients(), [CLAUDE], "a second start is no AI");
+    assert!(began.elapsed() < GREETING, "{:?}", began.elapsed());
+    let codex = within(20, "free place", || Connection::open(&link, "Codex"));
+    assert!(began.elapsed() >= GREETING, "{:?}", began.elapsed());
+    assert!(run(&mut quiet, "undo").is_ok());
+    drop((silent, codex));
+}
+
+/// A connection uses the tools or hands over a mod. It cannot do both, and
+/// `kjk mod mcp` hands over nothing.
+#[test]
+fn a_connection_that_uses_the_tools_hands_over_nothing() {
+    let kjk = kjk("m6-pipe-kinds");
+    let link = link_of(&kjk);
+    let (_server, asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+    std::thread::spawn(move || stand_in(&asked, false));
+    let mut claude = connect(&link, CLAUDE);
+    match claude.ask(studio::OPEN, json!({ "folder": "/mods/x" }), &mut |_| {}) {
+        Err(Lost::Refused(why)) => assert!(why.contains("cannot hand over"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(run(&mut claude, "undo").is_ok());
+
+    let mut second = raw(&link);
+    let request = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let opened = ask_raw(&mut second, &request(studio::OPEN, json!({})));
+    assert_eq!(opened["result"]["says"], "opens None", "{opened}");
+    let undo = json!({ "name": "studio_undo", "arguments": {} });
+    for (method, params) in [
+        ("initialize", json!({ "clientInfo": { "name": "Codex" } })),
+        ("tools/call", undo),
+    ] {
+        let refused = ask_raw(&mut second, &request(method, params));
+        let why = refused["error"]["message"].as_str().unwrap_or("");
+        assert!(why.contains("cannot use the tools"), "{refused}");
+    }
+
+    let mut app = App::start(&kjk, "2025-11-25");
+    assert!(app.studios_tools().contains(&"studio_shot".to_string()));
+    assert_eq!(app.ask(studio::OPEN, json!({})), Value::Null);
+}
+
+/// A message without an end does not fill the memory. The one who reads it
+/// says why, and the connection ends.
+#[test]
+fn a_message_has_at_most_16_mb() {
+    let kjk = kjk("m6-pipe-long");
+    let link = link_of(&kjk);
+    let long = vec![b' '; LINE_BYTES + 1];
+    let is_told = |answer: &Value| answer.to_string().contains("longer than 16 MB");
+    {
+        let (_server, _asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+        let mut stream = raw(&link);
+        stream.write_all(&long).expect("sends");
+        let answer = next_line(&stream);
+        assert!(is_told(&answer), "{answer}");
+    }
+
+    // The same from Studio's side of the pipe.
+    let listener = Listener::open(&link).expect("opens the pipe");
+    let studio = std::thread::spawn({
+        let long = long.clone();
+        move || {
+            let mut stream = listener.accept().expect("a program");
+            let _ = stream.write_all(&long);
+            next_line(&stream)
+        }
+    });
+    assert!(Connection::open(&link, CLAUDE).is_none());
+    assert_eq!(studio.join().expect("ends")["method"], "initialize");
+
+    // The input of the two servers of kjk.
+    type Runs = fn(&mod_manager::Service, std::io::PipeReader, mod_manager::serve::Out);
+    let serve: Runs = |service, input, out| {
+        let ended = mod_manager::serve::serve(service, None, "test", BufReader::new(input), out);
+        assert!(ended.is_err());
+    };
+    let mcp: Runs = |service, input, out| {
+        let ended = mcp::serve(service, None, None, "test", BufReader::new(input), out);
+        assert!(ended.is_err());
+    };
+    for server in [serve, mcp] {
+        let mut served = Served::run(&kjk, server);
+        served.send_raw(&long);
+        soon("answer about the long message", || {
+            served.lines().iter().any(is_told).then_some(())
+        });
+    }
+}
+
+/// A Studio that hangs does not stop `kjk mod mcp` for ever.
+#[test]
+fn a_studio_that_hangs_is_closed_for_the_ai_app() {
+    let kjk = kjk("m6-pipe-hangs");
+    let listener = Listener::open(&link_of(&kjk)).expect("opens the pipe");
+    let mut app = App::start(&kjk, "2025-11-25");
+    // The listener accepts nobody, and the system still opens the connection.
+    assert_eq!(app.studios_tools(), studio::ALWAYS);
+    drop(listener);
+    let status = app.call("studio_status", json!({}));
+    assert_eq!(status["structuredContent"]["open"], false, "{status}");
+}
+
+/// A Studio that hangs in the middle of a call does not stop the AI for ever
+/// either. A Studio that works says every two seconds how far it is, so this
+/// one is closed for the AI after 30 seconds of silence.
+#[test]
+fn a_call_ends_when_studio_says_nothing_more() {
+    let kjk = kjk("m6-pipe-quiet");
+    let link = link_of(&kjk);
+    let listener = Listener::open(&link).expect("opens the pipe");
+    let studio = std::thread::spawn(move || {
+        let mut stream = listener.accept().expect("a program");
+        let greeting = next_line(&stream);
+        let hello = json!({ "jsonrpc": "2.0", "id": greeting["id"], "result": {} });
+        writeln!(stream, "{hello}").expect("answers");
+        // It takes the call, and then it hangs.
+        (next_line(&stream), stream)
+    });
+    let mut claude = connect(&link, CLAUDE);
+    let began = Instant::now();
+    let ended = run(&mut claude, "undo");
+    assert!(matches!(ended, Err(Lost::Closed)), "{ended:?}");
+    assert!(began.elapsed() < Duration::from_secs(60));
+    let (call, _stream) = studio.join().expect("the Studio that hangs");
+    assert_eq!(call["method"], "tools/call");
+}
+
+/// The folder is free for the next Studio as soon as this one closes its pipe,
+/// also while programs are connected.
+#[test]
+fn a_closed_pipe_frees_the_folder() {
+    let kjk = kjk("m6-pipe-free");
+    let link = link_of(&kjk);
+    for _ in 0..3 {
+        let (server, _asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+        let _open = [raw(&link), raw(&link)];
+        drop(server);
+    }
+}
+
 /// Studio's tools join the list of `kjk mod mcp` when Studio opens. After a
 /// crash, the call that waits ends within a second, the tools leave the list,
 /// and the next Studio opens its pipe in the same folder.
@@ -456,8 +652,13 @@ fn studio_open_starts_the_program_of_the_launcher() {
         std::fs::write(paths.root.join("launcher.json"), launcher.to_string())
             .expect("writes the launcher's file");
     };
-    program("broken", "exit 3");
-    refused("my-mod", "STUDIO_CLOSED", "stopped while it opened");
+    // A Studio that ends well before it opens its pipe is no open Studio.
+    for (name, does) in [("broken", "exit 3"), ("quits", "exit 0")] {
+        program(name, does);
+        let began = Instant::now();
+        refused("my-mod", "STUDIO_CLOSED", "stopped while it opened");
+        assert!(began.elapsed() < Duration::from_secs(20), "{name}");
+    }
     let test = std::env::current_exe().expect("this program");
     // macOS takes this variable away from a shell, and the test needs it.
     let libraries = "DYLD_FALLBACK_LIBRARY_PATH";
@@ -474,8 +675,20 @@ fn studio_open_starts_the_program_of_the_launcher() {
     };
     // The pipe is open while Studio loads the mod, and it closes when that
     // fails.
-    stand_in("stops", &format!("{STOPS}=1"));
+    stand_in("stops", &format!("{FAULT}=stops"));
     refused("my-mod", "STUDIO_CLOSED", "stopped while it opened");
+    let stop = || {
+        let pid = std::fs::read_to_string(kjk.temp.0.join("pid")).expect("the process");
+        let ended = Command::new("kill").arg(pid.trim()).status();
+        assert!(ended.expect("runs kill").success());
+        soon("closed pipe", || {
+            Listener::open(&link).is_ok().then_some(())
+        });
+    };
+    // The AI hears why Studio refuses its status.
+    stand_in("refuses", &format!("{FAULT}=refuses"));
+    refused("my-mod", "STUDIO_AI_OFF", "This Studio refuses.");
+    stop();
     stand_in("studio", "");
     let opened = app.call("studio_open", json!({ "mod": "my-mod" }));
     assert_eq!(
@@ -485,8 +698,6 @@ fn studio_open_starts_the_program_of_the_launcher() {
     assert_eq!(opened["structuredContent"]["client"], CLAUDE);
     let folder = paths.projects.join("my-mod");
     let started = std::fs::read_to_string(started).expect("the starts");
-    assert_eq!(started, format!("{}\n", folder.display()).repeat(3));
-    let pid = std::fs::read_to_string(kjk.temp.0.join("pid")).expect("the process");
-    let ended = Command::new("kill").arg(pid.trim()).status();
-    assert!(ended.expect("runs kill").success());
+    assert_eq!(started, format!("{}\n", folder.display()).repeat(5));
+    stop();
 }

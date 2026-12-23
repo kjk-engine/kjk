@@ -11,7 +11,7 @@
 //! write to the user's own folder can reach the inbox. Nothing listens on the
 //! network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,12 @@ use kjk_game::scene::{FlyCamera, game_to_bevy};
 use mod_manager::studio;
 use serde_json::{Value, json};
 use studio_core::Target;
-use studio_core::agent_link::{SET_ASIDE, inboxes, set_aside};
+use studio_core::agent_link::{self, SET_ASIDE, inboxes, set_aside};
 use studio_core::bus::{Command, CommandSource};
+use studio_core::table::Effect;
+use studio_core::tools::words_of;
 
-use crate::run::{self, Desk, Entry, INBOX, Log};
+use crate::run::{self, Desk, Entry, INBOX, Log, No};
 use crate::state::{self, EditorState};
 
 /// How often Studio writes the state and reads the inbox.
@@ -207,13 +209,39 @@ pub(crate) fn write_off(folder: &Path, place: Option<&Path>, log: &Log) {
     }
 }
 
+/// The most that a line of the inbox may change, as a line of `studio_run`.
+const MOST: Effect = Effect::Writes;
+
 /// The link folder while AI access is on.
 pub(crate) struct Link {
     pub(crate) folder: PathBuf,
     written: String,
     last: Instant,
-    /// The line at which the open batch of the inbox stopped.
-    stopped: Option<String>,
+    /// The file of the inbox whose lines run.
+    file: Option<Inbox>,
+    /// How often Studio tried to take each file that it could not take yet.
+    blocked: BTreeMap<PathBuf, u32>,
+}
+
+/// After how many tries Studio says that it cannot take a file of the inbox.
+/// It tries 4 times a second. The program that writes the file can still have
+/// it open at the first try.
+const STUCK: u32 = 8;
+
+/// What the Agent log says about a file of the inbox that is no text.
+const NO_TEXT: &str =
+    "This file is not UTF-8 text, so none of its lines ran. Write the lines again as UTF-8.";
+
+/// The lines of one file of the inbox that did not run yet. Some stay while
+/// Studio opens the project that one of the lines asked for.
+struct Inbox {
+    id: Option<String>,
+    lines: VecDeque<String>,
+    /// The project that the lines are for ([`EditorState::session`]).
+    session: u64,
+    /// The line that made Studio leave the project, and whether a batch was
+    /// open then.
+    left: Option<(String, bool)>,
 }
 
 impl Link {
@@ -226,108 +254,202 @@ impl Link {
         let named = |error: std::io::Error| format!("{}: {error}", folder.display());
         std::fs::create_dir_all(&folder).map_err(named)?;
         std::fs::write(folder.join("README.md"), README).map_err(named)?;
-        if set_aside(&folder, false)? {
+        if set_aside(&folder)? {
             log.note("inbox", SET_ASIDE);
         }
         Ok(Link {
             folder,
             written: String::new(),
             last: Instant::now() - EVERY,
-            stopped: None,
+            file: None,
+            blocked: BTreeMap::new(),
         })
     }
 
     /// Runs the commands of the inbox and writes the state, at most every
     /// [`EVERY`].
-    pub(crate) fn tick(
-        &mut self,
-        desk: &mut Desk,
-        log: &mut Log,
-        character: Option<&crate::character::CharacterState>,
-        place: Option<&Path>,
-    ) {
-        if self.last.elapsed() < EVERY {
+    pub(crate) fn tick(&mut self, desk: &mut Desk, log: &mut Log, place: Option<&Path>) {
+        // Studio leaves the project at the end of this frame, so the next
+        // lines wait for what is open then.
+        if self.last.elapsed() < EVERY || desk.ui.file.leaves() {
             return;
         }
         self.last = Instant::now();
         self.run_inbox(desk, log);
-        self.write_state(desk, log, character, place);
+        self.write_state(desk, log, place);
     }
 
     /// Runs the files of the inbox in the order of their names. Two programs
     /// that write at once each write a file of their own.
     fn run_inbox(&mut self, desk: &mut Desk, log: &mut Log) {
+        if let Some(file) = self.file.take() {
+            self.run_file(desk, log, file);
+        }
         for inbox in inboxes(&self.folder) {
-            self.run_file(desk, log, &inbox);
             // `ui link off` ends AI access, so the lines after it do not run.
-            if desk.ui.ai_wanted == Some(false) {
-                break;
+            if desk.ui.file.leaves() || desk.ui.ai_wanted == Some(false) {
+                return;
+            }
+            let name =
+                (inbox.file_name()).map_or_else(String::new, |name| name.display().to_string());
+            match self.take(&inbox) {
+                Ok(text) => {
+                    self.blocked.remove(&inbox);
+                    match text {
+                        Ok(text) => {
+                            self.run_file(desk, log, Inbox::of(&text, desk.state.session));
+                        }
+                        Err(why) => log.push(entry(None, &name, Err(why))),
+                    }
+                }
+                // The file is still there, so Studio tries again.
+                Err(why) => {
+                    let tries = self.blocked.entry(inbox.clone()).or_insert(0);
+                    *tries += 1;
+                    if *tries == STUCK {
+                        log.note(&name, &format!("kjk Studio cannot take this file: {why}"));
+                    }
+                }
             }
         }
     }
 
-    fn run_file(&mut self, desk: &mut Desk, log: &mut Log, inbox: &Path) {
-        // Taken first, so lines that a program writes meanwhile wait for the
-        // next turn.
-        let taken = self.folder.join("inbox.taken");
-        if std::fs::rename(inbox, &taken).is_err() {
-            return;
-        }
-        let text = std::fs::read_to_string(&taken).unwrap_or_else(|_| String::new());
+    /// Takes the file `inbox` out of the link folder, and answers with its
+    /// text, or with why it has none.
+    ///
+    /// It is renamed first, so lines that a program writes meanwhile wait for
+    /// the next turn.
+    fn take(&self, inbox: &Path) -> Result<Result<String, String>, String> {
+        let taken = agent_link::taken(&self.folder)?;
+        std::fs::rename(inbox, &taken).map_err(|why| why.to_string())?;
+        let read = std::fs::read(&taken).map_err(|why| why.to_string());
         let _ = std::fs::remove_file(&taken);
-        let (id, lines) = batch_of(&text);
-        for line in lines {
-            self.run_line(desk, log, id.as_deref(), line);
+        Ok(read.and_then(|bytes| String::from_utf8(bytes).map_err(|_| NO_TEXT.to_string())))
+    }
+
+    /// Runs the lines of `file`. The ones that come after a line that leaves
+    /// the project wait here for the project that opens.
+    fn run_file(&mut self, desk: &mut Desk, log: &mut Log, mut file: Inbox) {
+        if let Some((left, batch)) = file.left.take() {
+            // Studio did not open what the lines after it are for.
+            let failed = match &desk.ui.file.left {
+                _ if desk.state.session != file.session => None,
+                Some(Ok(())) => None,
+                Some(Err(why)) => Some(why.clone()),
+                None => Some(run::asks_player().message),
+            };
+            if let Some(why) = failed {
+                // The first answer to the line was that Studio opens it.
+                log.push(entry(file.id.as_deref(), &left, Err(why.clone())));
+                return file.stops(log, &left, &why);
+            }
+            file.session = desk.state.session;
+            if batch {
+                let _ = dispatch(desk, Command::BeginBatch);
+            }
+        }
+        while let Some(line) = file.lines.pop_front() {
+            let done = run_line(desk, log, file.id.as_deref(), &line);
             if desk.ui.ai_wanted == Some(false) {
                 break;
+            }
+            let batch = desk.state.bus.agent.batch_start.is_some();
+            match done {
+                _ if desk.ui.file.leaves() => {
+                    file.left = Some((line, batch));
+                    self.file = Some(file);
+                    break;
+                }
+                Err(why) if leaves_project(&line) => {
+                    file.stops(log, &line, &why);
+                    break;
+                }
+                _ => {}
             }
         }
         // A batch left open closes with the file.
         if desk.state.bus.agent.batch_start.is_some() {
-            let _ = self.end(desk);
+            let _ = end(desk);
+        }
+    }
+}
+
+impl Inbox {
+    /// The lines of `text`, for the project that is open as `session`.
+    fn of(text: &str, session: u64) -> Inbox {
+        let (id, lines) = batch_of(text);
+        Inbox {
+            id,
+            lines,
+            session,
+            left: None,
         }
     }
 
-    /// Runs one line. `begin` and `end` are the inbox's own: every call
-    /// through MCP is one undo step by itself.
-    fn run_line(&mut self, desk: &mut Desk, log: &mut Log, id: Option<&str>, line: &str) {
-        let owned = run::words_of(line);
-        let words: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let done = match (words.as_slice(), &self.stopped) {
-            (["end"], _) => self.end(desk),
-            (_, Some(failed)) => Err(format!("did not run, because `{failed}` failed")),
-            (["begin"], _) => dispatch(desk, Command::BeginBatch),
-            _ => {
-                let open = desk.state.bus.agent.batch_start.is_some();
-                if run::line(desk, log, (INBOX, id), line).is_err() && open {
-                    self.stopped = Some(line.to_string());
-                }
-                return;
+    /// Drops the lines that are left, because they are for the project that
+    /// `line` did not open, and says so in `log`.
+    fn stops(self, log: &mut Log, line: &str, why: &str) {
+        for left in self.lines {
+            let why = format!("did not run, because `{line}` did not open another project: {why}");
+            log.push(entry(self.id.as_deref(), &left, Err(why)));
+        }
+    }
+}
+
+/// Whether `line` opens another level or project.
+fn leaves_project(line: &str) -> bool {
+    let words = words_of(line);
+    matches!(words.as_slice(), [ui, file, ..] if ui == "ui" && file == "file")
+}
+
+/// Runs one line of the inbox. `begin` and `end` are the inbox's own: every
+/// call through MCP is one undo step by itself.
+fn run_line(desk: &mut Desk, log: &mut Log, id: Option<&str>, line: &str) -> Result<(), String> {
+    let owned = words_of(line);
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let done = match (words.as_slice(), &desk.state.bus.agent.stopped) {
+        (["end"], _) => {
+            // The batch ends also when the player has paused AIs since.
+            let allowed = run::permit(desk.state, &words, MOST);
+            end(desk).and_then(|says| allowed.map(|_| says).map_err(|why| No::from(why).shown()))
+        }
+        (_, Some(why)) => Err(format!("did not run, because the batch stopped: {why}")),
+        (["begin"], _) => match run::permit(desk.state, &words, MOST) {
+            Ok(_) => dispatch(desk, Command::BeginBatch),
+            Err(why) => Err(No::from(why).shown()),
+        },
+        _ => {
+            let done = run::line(desk, log, (INBOX, id), line, MOST).map_err(|no| no.shown());
+            if let Err(why) = &done {
+                desk.state.bus.agent.record_error(why);
             }
-        };
-        let ok = done.is_ok();
-        log.push(Entry {
-            n: 0,
-            who: INBOX.to_string(),
-            id: id.map(str::to_string),
-            line: line.to_string(),
-            ok,
-            answer: done.map_or_else(|why| why, |says| format!("ok: {says}")),
-            says: format!("{INBOX} ran {line}"),
-        });
-    }
-
-    /// Joins the edits since `begin` into one undo step.
-    fn end(&mut self, desk: &mut Desk) -> Result<String, String> {
-        let done = dispatch(desk, Command::EndBatch);
-        desk.state.sync_drafts_from_editor();
-        match self.stopped.take() {
-            None => done,
-            Some(line) => Err(format!(
-                "the batch stopped at `{line}`, and the lines after it did not run"
-            )),
+            return done.map(|_| ());
         }
+    };
+    let ended = done.as_ref().map(|_| ()).map_err(String::clone);
+    log.push(entry(id, line, done));
+    ended
+}
+
+/// The line of the Agent log about `line` of the inbox.
+fn entry(id: Option<&str>, line: &str, done: Result<String, String>) -> Entry {
+    let ran = if done.is_ok() { "ran" } else { "could not run" };
+    Entry {
+        n: 0,
+        who: INBOX.to_string(),
+        id: id.map(str::to_string),
+        line: line.to_string(),
+        ok: done.is_ok(),
+        answer: done.map_or_else(|why| why, |says| format!("ok: {says}")),
+        says: format!("{INBOX} {ran} {line}"),
     }
+}
+
+/// Joins the edits since `begin` into one undo step.
+fn end(desk: &mut Desk) -> Result<String, String> {
+    let done = dispatch(desk, Command::EndBatch);
+    desk.state.sync_drafts_from_editor();
+    done
 }
 
 /// The longest id of a batch, in characters.
@@ -335,24 +457,46 @@ const ID: usize = 64;
 
 /// The id of a file of the inbox, when its first line is `id <text>`, and its
 /// command lines.
-fn batch_of(text: &str) -> (Option<String>, Vec<&str>) {
-    let mut lines: Vec<&str> = (text.lines().map(str::trim))
+fn batch_of(text: &str) -> (Option<String>, VecDeque<String>) {
+    // Some programs on Windows begin a UTF-8 file with this mark.
+    let text = text.trim_start_matches('\u{feff}');
+    let mut lines: VecDeque<String> = (text.lines().map(str::trim))
         .filter(|line| !line.is_empty())
+        .map(str::to_string)
         .collect();
-    let id = (lines.first())
+    let id = (lines.front())
         .and_then(|line| line.strip_prefix("id "))
         .map(|id| id.trim().chars().take(ID).collect());
     if id.is_some() {
-        lines.remove(0);
+        lines.pop_front();
     }
     (id, lines)
 }
 
 fn dispatch(desk: &mut Desk, command: Command) -> Result<String, String> {
-    let state = &mut *desk.state;
-    (state.bus)
-        .dispatch(&mut state.editor, CommandSource::AgentLink, command)
-        .map(|outcome| outcome.message)
+    run::as_actor(desk.state, INBOX, |state| {
+        (state.bus)
+            .dispatch(&mut state.editor, CommandSource::AgentLink, command)
+            .map(|outcome| outcome.message)
+    })
+}
+
+/// The lamps of the game's rooms that Studio found so far, each with the
+/// command that places it.
+pub(crate) fn lamps(state: &EditorState) -> Vec<Value> {
+    (state.lamp_library.found.iter())
+        .map(|lamp| {
+            let mesh = if lamp.mesh.is_empty() {
+                "-"
+            } else {
+                &lamp.mesh
+            };
+            json!({
+                "add_command": format!("edit add lamp {} {mesh}", lamp.model),
+                "texture": lamp.texture,
+            })
+        })
+        .collect()
 }
 
 /// Every name that a command can add or set, by what it is, and how many
@@ -370,19 +514,7 @@ pub(crate) fn catalog(state: &EditorState) -> (Value, usize) {
             None => serde_json::json!({"model": room.model, "area": room.area}),
         })
         .collect();
-    let lamps: Vec<serde_json::Value> = (state.lamp_library.found.iter())
-        .map(|lamp| {
-            let mesh = if lamp.mesh.is_empty() {
-                "-"
-            } else {
-                &lamp.mesh
-            };
-            serde_json::json!({
-                "add_command": format!("edit add lamp {} {mesh}", lamp.model),
-                "texture": lamp.texture,
-            })
-        })
-        .collect();
+    let lamps = lamps(state);
     // Templates, each with the name the game shows for it. One only
     // another level has says which level: adding it copies it into the
     // project.
@@ -575,17 +707,11 @@ pub(crate) fn last_try(state: &EditorState) -> Option<Value> {
 }
 
 impl Link {
-    fn write_state(
-        &mut self,
-        desk: &Desk,
-        log: &Log,
-        char_state: Option<&crate::character::CharacterState>,
-        place: Option<&Path>,
-    ) {
+    fn write_state(&mut self, desk: &Desk, log: &Log, place: Option<&Path>) {
         let state = &*desk.state;
         let project = &state.editor.project;
         let selected = state.editor.selected;
-        let character_json = char_state.map(|cs| {
+        let character_json = desk.stage.character.as_deref().map(|cs| {
             let reload_history: Vec<serde_json::Value> = cs
                 .reload_history_ms
                 .iter()
@@ -647,7 +773,7 @@ impl Link {
                 .collect::<Vec<_>>(),
             "select_command": selected.and_then(|target| select_command(state, target)),
             "details": selected.map(|target| state::describe(state, target)),
-            "camera": camera(desk.cameras),
+            "camera": camera(&desk.stage.cameras),
             "last_change_by": state.editor.last_by(),
             "messages": state.messages,
             "script_errors": state.script_errors,

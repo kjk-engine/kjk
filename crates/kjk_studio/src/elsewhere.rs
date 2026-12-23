@@ -10,7 +10,8 @@
 //! have either: its items, its conversation, the creatures of an encounter,
 //! and the compiled scripts of all of them. The items, conversations and
 //! creatures become the project's own, so an undo takes them out again.
-//! The scripts are written to the project's folder as the game has them.
+//! The scripts wait in the project as the game has them. A save writes them
+//! to the project's folder.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,11 +102,8 @@ pub(crate) struct Import {
     /// The edits that make it and what it names the project's own, to be
     /// applied before the object is added.
     pub edits: Vec<Edit>,
-    /// The compiled scripts to write to the project's folder: each name
-    /// and its bytes.
-    pub scripts: Vec<(String, Vec<u8>)>,
-    /// How many items, conversations and creatures come with it.
-    pub with: (usize, usize, usize),
+    /// How many items, conversations, creatures and scripts come with it.
+    pub with: (usize, usize, usize, usize),
 }
 
 /// Every resource a GFF names, lowercase, once each.
@@ -161,8 +159,7 @@ pub(crate) fn import(
         gff: top.clone(),
         module: module.clone(),
         edits: Vec::new(),
-        scripts: Vec::new(),
-        with: (0, 0, 0),
+        with: (0, 0, 0, 0),
     };
     if as_template {
         import.edits.push(Edit::ImportTemplate {
@@ -191,16 +188,14 @@ pub(crate) fn import(
                 // is, and what the template's own level has.
                 //
                 // The project keeps a conversation among its conversations
-                // and a script as a file of its folder, which
-                // `write_scripts` leaves alone when it is there. Only an
-                // item or a creature is a template, and the templates are
-                // kept by name alone, so one is not copied over a template
-                // of its name. Every kind was held against the templates,
-                // so a conversation or a script named like one of them was
-                // not copied.
+                // and a script among its scripts. Only an item or a creature
+                // is a template, and the templates are kept by name alone, so
+                // one is not copied over a template of its name. Every kind
+                // was held against the templates, so a conversation or a
+                // script named like one of them was not copied.
                 let had = match kind {
                     ResType::DLG => project.conversations.contains_key(&name),
-                    ResType::NCS => false,
+                    ResType::NCS => state.has_own_script(&name),
                     _ => project.templates.contains_key(&name),
                 };
                 if had
@@ -212,7 +207,11 @@ pub(crate) fn import(
                 }
                 if kind == ResType::NCS {
                     if let Some(bytes) = source.read(&name, kind) {
-                        import.scripts.push((name.clone(), bytes));
+                        import.with.3 += 1;
+                        import.edits.push(Edit::BringScript {
+                            name: name.clone(),
+                            bytes,
+                        });
                     }
                     continue;
                 }
@@ -252,37 +251,4 @@ pub(crate) fn import(
         }
     }
     Some(Ok(import))
-}
-
-/// Why an import's scripts cannot be written, if one of their names is no
-/// script's name (`write_scripts`). It is asked before the import's edits
-/// are made.
-pub(crate) fn script_problem(import: &Import) -> Option<String> {
-    let named = |(name, _): &(String, Vec<u8>)| studio_core::checks::script_problem(name);
-    import.scripts.iter().find_map(named)
-}
-
-/// Writes an import's compiled scripts to the project's folder. A script
-/// the folder has already is left as it is. The scripts' names come from
-/// the files of another level, which a mod may have brought. When one of
-/// them is no script's name, nothing is written.
-pub(crate) fn write_scripts(state: &EditorState, import: &Import) -> Result<usize, String> {
-    let folder = state.editor.project.override_dir();
-    if let Some(problem) = script_problem(import) {
-        return Err(problem);
-    }
-    if import.scripts.is_empty() {
-        return Ok(0);
-    }
-    std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let mut written = 0;
-    for (name, bytes) in &import.scripts {
-        let path = folder.join(format!("{name}.ncs"));
-        if path.exists() {
-            continue;
-        }
-        std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        written += 1;
-    }
-    Ok(written)
 }

@@ -36,6 +36,7 @@ pub mod fsio;
 pub mod import;
 pub mod issues;
 pub mod library;
+pub mod lines;
 pub mod live;
 pub mod making;
 pub mod mcp;

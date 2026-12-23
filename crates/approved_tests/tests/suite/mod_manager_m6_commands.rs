@@ -21,7 +21,7 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
 }
 
-type Line = Vec<String>;
+pub(crate) type Line = Vec<String>;
 
 fn words(text: &str) -> Line {
     text.split_whitespace().map(str::to_string).collect()
@@ -61,7 +61,7 @@ fn lines_with(lines: &[Line], ways: &[Line]) -> Vec<Line> {
 }
 
 /// Each row of the table with its example lines.
-fn examples(character: bool) -> Vec<(&'static Row, Vec<Line>)> {
+pub(crate) fn examples(character: bool) -> Vec<(&'static Row, Vec<Line>)> {
     table::rows(character)
         .map(|row| (row, lines_of(&table::parts(row.usage))))
         .collect()
@@ -84,6 +84,8 @@ fn the_table_finds_its_own_commands() {
             assert!(known.effect >= row.effect, "{line:?}: {:?}", known.effect);
             let players = row.effect == Effect::Player;
             assert_eq!(agent_link::refusal(&line).is_some(), players, "{line:?}");
+            let listed = table::for_the_player().any(|own| own.usage == row.usage);
+            assert_eq!(listed, players, "{line:?}");
         }
     }
     for line in ["", "sing", "move 1 2", "delete all", "select", "save as x"] {
@@ -159,51 +161,199 @@ fn in_table(pattern: &[Piece]) -> bool {
     })
 }
 
-/// The patterns of the commands in the function `name` of a file. A match
-/// inside an arm belongs to the command of the arm. A match on `rest` comes
-/// after the name of a conversation, which a line has before those words.
-struct Arms<'a> {
-    name: &'a str,
-    inside: bool,
-    /// Each arm of a match: the ways to write its pattern.
-    found: Vec<Vec<Vec<Piece>>>,
-}
+/// A piece of a pattern, with the names that the code uses for the words
+/// there.
+type Named = (Vec<String>, Piece);
 
-fn slices(pat: &syn::Pat) -> Vec<Vec<Piece>> {
+fn slices(pat: &syn::Pat) -> Vec<Vec<Named>> {
     match pat {
-        syn::Pat::Slice(slice) => vec![slice.elems.iter().map(piece).collect()],
+        syn::Pat::Slice(slice) => {
+            let named = |pat: &syn::Pat| (names_in(pat), piece(pat));
+            vec![slice.elems.iter().map(named).collect()]
+        }
         syn::Pat::Or(or) => or.cases.iter().flat_map(slices).collect(),
         syn::Pat::Paren(paren) => slices(&paren.pat),
         _ => Vec::new(),
     }
 }
 
-impl<'ast> Visit<'ast> for Arms<'_> {
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.inside = item.sig.ident == self.name;
-        syn::visit::visit_item_fn(self, item);
-        self.inside = false;
+/// The names that a pattern makes.
+fn names_in(pat: &syn::Pat) -> Vec<String> {
+    struct Names(Vec<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat_ident(&mut self, ident: &'ast syn::PatIdent) {
+            self.0.push(ident.ident.to_string());
+        }
     }
+    let mut names = Names(Vec::new());
+    names.visit_pat(pat);
+    names.0
+}
 
-    fn visit_expr_match(&mut self, found: &'ast syn::ExprMatch) {
-        let mut arms: Vec<_> = found.arms.iter().map(|arm| slices(&arm.pat)).collect();
-        if matches!(&*found.expr, syn::Expr::Path(on) if on.path.is_ident("rest")) {
-            for pattern in arms.iter_mut().flatten() {
-                pattern.insert(0, Piece::Any);
-            }
-        }
-        if self.inside && arms.iter().any(|arm| !arm.is_empty()) {
-            self.found
-                .extend(arms.into_iter().filter(|arm| !arm.is_empty()));
-        } else {
-            syn::visit::visit_expr_match(self, found);
-        }
+/// The name whose words an expression reads: `on` in `*on`, and `rest` in
+/// `rest.iter().map(number).collect()?`.
+fn read_from(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+        syn::Expr::Unary(unary) => read_from(&unary.expr),
+        syn::Expr::Reference(reference) => read_from(&reference.expr),
+        syn::Expr::Paren(paren) => read_from(&paren.expr),
+        syn::Expr::Try(tried) => read_from(&tried.expr),
+        syn::Expr::MethodCall(call) => read_from(&call.receiver),
+        _ => None,
     }
 }
 
-/// Where Studio runs its commands: the file, the function, and the word that
+/// Whether an arm only says what is wrong with the words.
+fn refuses(body: &syn::Expr) -> bool {
+    match body {
+        syn::Expr::Return(back) => back.expr.as_deref().is_some_and(refuses),
+        syn::Expr::Call(call) => {
+            matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident("Err"))
+        }
+        syn::Expr::Block(block) => match &block.block.stmts[..] {
+            [syn::Stmt::Expr(only, _)] => refuses(only),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The lines that `line` stands for when the words with the name `name` are
+/// also what `pat` takes.
+fn narrowed(line: &[Named], name: &str, pat: &syn::Pat) -> Vec<Vec<Named>> {
+    let Some(at) = line
+        .iter()
+        .position(|(names, _)| names.iter().any(|own| own == name))
+    else {
+        return vec![line.to_vec()];
+    };
+    let with = |pieces: Vec<Named>| [&line[..at], &pieces[..], &line[at + 1..]].concat();
+    match pat {
+        syn::Pat::Or(or) => (or.cases.iter())
+            .flat_map(|case| narrowed(line, name, case))
+            .collect(),
+        syn::Pat::Paren(paren) => narrowed(line, name, &paren.pat),
+        syn::Pat::Ident(syn::PatIdent {
+            subpat: Some((_, inner)),
+            ..
+        }) => narrowed(line, name, inner),
+        syn::Pat::Lit(_) => vec![with(vec![(line[at].0.clone(), piece(pat))])],
+        syn::Pat::Slice(_) => slices(pat).into_iter().map(with).collect(),
+        _ => vec![line.to_vec()],
+    }
+}
+
+/// The patterns of the commands in the function `name` of a file. A match on
+/// words that an outer pattern has a name for narrows that pattern, so the
+/// commands `sun add` and `sun colour` are found inside `["sun", field, rest
+/// @ ..]`.
+struct Arms<'a> {
+    name: &'a str,
+    inside: bool,
+    /// The patterns of the arm that the visit is in.
+    open: Vec<Vec<Named>>,
+    /// Whether a match in this arm narrowed its patterns.
+    narrower: bool,
+    /// Each pattern, and whether no match narrows it.
+    found: Vec<(Vec<Piece>, bool)>,
+}
+
+impl Arms<'_> {
+    fn has_name(&self, name: &str) -> bool {
+        (self.open.iter().flatten()).any(|(names, _)| names.iter().any(|own| own == name))
+    }
+
+    /// The patterns of `open` with one arm of a match on `on`. A match can be
+    /// on several names at once.
+    fn narrow(&self, on: &[Option<String>], pat: &syn::Pat) -> Vec<Vec<Named>> {
+        let parts: Vec<&syn::Pat> = match pat {
+            syn::Pat::Tuple(tuple) => tuple.elems.iter().collect(),
+            pat => vec![pat],
+        };
+        if parts.len() != on.len() {
+            return self.open.clone();
+        }
+        (on.iter().zip(parts)).fold(self.open.clone(), |lines, (name, pat)| match name {
+            Some(name) => (lines.iter())
+                .flat_map(|line| narrowed(line, name, pat))
+                .collect(),
+            None => lines,
+        })
+    }
+}
+
+impl<'ast> Visit<'ast> for Arms<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let outside = self.inside;
+        self.inside = item.sig.ident == self.name;
+        syn::visit::visit_item_fn(self, item);
+        self.inside = outside;
+        self.open.clear();
+    }
+
+    /// The words in a closure are not the words of the line.
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        syn::visit::visit_local(self, local);
+        let Some(init) = local.init.as_ref().filter(|_| self.inside) else {
+            return;
+        };
+        if self.open.is_empty() {
+            self.open = slices(&local.pat);
+            return;
+        }
+        // A name can stand for the same words in another form, or for
+        // something new.
+        let made = names_in(&local.pat);
+        let from = read_from(&init.expr).filter(|_| made.len() == 1);
+        for (names, _) in self.open.iter_mut().flatten() {
+            let same = from.as_ref().is_some_and(|from| names.contains(from));
+            names.retain(|name| !made.contains(name));
+            if same {
+                names.extend(made.iter().cloned());
+            }
+        }
+    }
+
+    fn visit_expr_match(&mut self, found: &'ast syn::ExprMatch) {
+        let on: Vec<Option<String>> = match &*found.expr {
+            syn::Expr::Tuple(tuple) => tuple.elems.iter().map(read_from).collect(),
+            on => vec![read_from(on)],
+        };
+        let first = self.open.is_empty();
+        let narrows = on.iter().flatten().any(|name| self.has_name(name));
+        if !self.inside || !(first || narrows) {
+            syn::visit::visit_expr_match(self, found);
+            return;
+        }
+        let before = self.open.clone();
+        let mut any = narrows;
+        for arm in &found.arms {
+            if narrows && refuses(&arm.body) {
+                continue;
+            }
+            self.open = match first {
+                true => slices(&arm.pat),
+                false => self.narrow(&on, &arm.pat),
+            };
+            let lines = self.open.clone();
+            any |= !lines.is_empty();
+            self.narrower = false;
+            self.visit_expr(&arm.body);
+            let last = !self.narrower;
+            let pieces = |line: Vec<Named>| line.into_iter().map(|(_, piece)| piece).collect();
+            (self.found).extend(lines.into_iter().map(|line| (pieces(line), last)));
+            self.open.clone_from(&before);
+        }
+        self.narrower = any;
+    }
+}
+
+/// Where Studio runs its commands: the file, the function, and the words that
 /// an outer function took away.
-const RUNS: [(&str, &str, &str); 11] = [
+const RUNS: [(&str, &str, &str); 12] = [
     ("kjk_studio/src/run.rs", "execute", ""),
     ("kjk_studio/src/state/commands.rs", "command_words", ""),
     ("kjk_studio/src/state/commands.rs", "try_bus_command", ""),
@@ -218,12 +368,13 @@ const RUNS: [(&str, &str, &str); 11] = [
     ("kjk_studio/src/keys.rs", "command", "keys"),
     ("kjk_studio/src/ui.rs", "ui_command", "ui"),
     ("kjk_studio/src/file.rs", "command", "ui"),
+    ("kjk_studio/src/file.rs", "other_level", "ui file"),
     ("kjk_studio/src/character.rs", "handle_command", ""),
 ];
 
 /// Patterns of the code that are no command: they answer how a command is
 /// written, or they pass words on to a function that matches them.
-const NO_COMMAND: [&str; 3] = ["panel ..", "ground ..", "floor .."];
+const NO_COMMAND: [&str; 4] = ["panel ..", "ground ..", "floor ..", "_ .."];
 
 fn shown(pattern: &[Piece]) -> String {
     let words: Vec<String> = (pattern.iter())
@@ -236,24 +387,72 @@ fn shown(pattern: &[Piece]) -> String {
     words.join(" ")
 }
 
-fn arms_of(file: &str, function: &str, before: &str) -> Vec<Vec<Vec<Piece>>> {
-    let code = syn::parse_file(&read(&format!("crates/{file}"))).expect("Rust code");
+fn arms_of(code: &str, function: &str, before: &str) -> Vec<(Vec<Piece>, bool)> {
+    let code = syn::parse_file(code).expect("Rust code");
     let mut arms = Arms {
         name: function,
         inside: false,
+        open: Vec::new(),
+        narrower: false,
         found: Vec::new(),
     };
     arms.visit_file(&code);
-    assert!(
-        !arms.found.is_empty(),
-        "{file} has no commands in {function}"
-    );
-    for pattern in arms.found.iter_mut().flatten() {
-        if !before.is_empty() {
-            pattern.insert(0, Piece::OneOf(vec![before.to_string()]));
-        }
+    assert!(!arms.found.is_empty(), "no commands in {function}");
+    for (pattern, _) in &mut arms.found {
+        pattern.splice(
+            0..0,
+            words(before)
+                .into_iter()
+                .map(|word| Piece::OneOf(vec![word])),
+        );
     }
     arms.found
+}
+
+/// The next test finds a command that only a match inside another match has,
+/// and each of the ways to write a pattern.
+#[test]
+fn the_patterns_of_the_code_are_whole() {
+    let code = r#"
+        fn command(words: &[&str]) {
+            match words {
+                ["sun", field, rest @ ..] => {
+                    let numbers: Vec<f32> = rest.iter().map(number).collect()?;
+                    match (*field, numbers.as_slice()) {
+                        ("add", []) => {}
+                        ("height" | "width", [value]) => {}
+                        _ => return Err("no".into()),
+                    }
+                }
+                ["one"] | ["two", "three"] => {}
+                ["lamp", rest @ ..] => {
+                    let (mesh, rest) = match rest {
+                        [mesh] => (mesh, rest),
+                        rest => ("", rest),
+                    };
+                    match rest {
+                        ["hidden"] => {}
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }"#;
+    let found: Vec<String> = (arms_of(code, "command", "").iter())
+        .map(|(pattern, last)| format!("{}{}", shown(pattern), if *last { "" } else { " +" }))
+        .collect();
+    let wanted = [
+        "sun add",
+        "sun height _",
+        "sun width _",
+        "sun _ .. +",
+        "one",
+        "two three",
+        "lamp _",
+        "lamp ..",
+        "lamp .. +",
+    ];
+    assert_eq!(found, wanted);
 }
 
 /// The table and the code have the same commands. A command that somebody adds
@@ -264,13 +463,13 @@ fn the_table_has_every_command_of_the_code() {
         .filter(|(_, _, before)| !before.is_empty())
         .map(|(_, _, before)| format!("{before} .."))
         .collect();
-    let arms: Vec<_> = (RUNS.into_iter())
-        .flat_map(|(file, function, before)| arms_of(file, function, before))
-        .filter(|arm| {
-            (arm.iter()).all(|pattern| {
-                let shown = shown(pattern);
-                !passed_on.contains(&shown) && !NO_COMMAND.contains(&&*shown)
-            })
+    let patterns: Vec<_> = (RUNS.into_iter())
+        .flat_map(|(file, function, before)| {
+            arms_of(&read(&format!("crates/{file}")), function, before)
+        })
+        .filter(|(pattern, _)| {
+            let shown = shown(pattern);
+            !passed_on.contains(&shown) && !NO_COMMAND.contains(&&*shown)
         })
         .collect();
     let rows = examples(true);
@@ -282,18 +481,18 @@ fn the_table_has_every_command_of_the_code() {
         }
         for line in lines {
             let line = as_words(line);
-            if !arms.iter().flatten().any(|pattern| fits(pattern, &line)) {
+            let runs = |(pattern, last): &(Vec<Piece>, bool)| *last && fits(pattern, &line);
+            if !patterns.iter().any(runs) {
                 wrong.push(format!("the code has no command {}", line.join(" ")));
             }
         }
     }
-    for arm in &arms {
+    for (pattern, _) in &patterns {
         let fits_a_row = (rows.iter())
             .flat_map(|(_, lines)| lines)
-            .any(|line| arm.iter().any(|pattern| fits(pattern, &as_words(line))));
-        if !fits_a_row && !arm.iter().any(|pattern| in_table(pattern)) {
-            let arm: Vec<String> = arm.iter().map(|pattern| shown(pattern)).collect();
-            wrong.push(format!("the table has no command {}", arm.join(" or ")));
+            .any(|line| fits(pattern, &as_words(line)));
+        if !fits_a_row && !in_table(pattern) {
+            wrong.push(format!("the table has no command {}", shown(pattern)));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -470,8 +669,32 @@ fn a_typed_tool_makes_command_lines() {
     }
 }
 
+/// The highest effect that each tool may have. A tool that only shows
+/// something changes nothing in the project, and no tool does what only the
+/// player does.
+#[test]
+fn each_tool_has_a_highest_effect() {
+    for (tool, most) in [
+        ("studio_status", Effect::Reads),
+        ("studio_query", Effect::Reads),
+        ("studio_shot", Effect::View),
+        ("studio_open", Effect::View),
+        ("studio_select", Effect::View),
+        ("studio_camera", Effect::View),
+        ("studio_undo", Effect::Edits),
+        ("studio_move", Effect::Edits),
+        ("studio_add", Effect::Edits),
+        ("studio_delete", Effect::Edits),
+        ("studio_save", Effect::Writes),
+        ("studio_run", Effect::Writes),
+    ] {
+        assert_eq!(tools::most(tool), most, "{tool}");
+    }
+}
+
 /// Studio takes every file of the inbox in the order of their names. The files
-/// that were written while AI access was off are renamed and never run.
+/// that were written while AI access was off are renamed and never run. A
+/// folder or a link with the name of such a file is no file with lines.
 #[test]
 fn the_inbox_has_every_file_in_order() {
     let temp = Temp::new("m6-inbox");
@@ -486,7 +709,11 @@ fn the_inbox_has_every_file_in_order() {
         files.iter().filter_map(name).collect()
     };
     write(&["inbox-old-1.txt", "inbox.tmp", "live.json", "my-inbox.txt"]);
-    assert!(!agent_link::set_aside(folder, false).expect("nothing waits"));
+    std::fs::create_dir(folder.join("inbox-0.txt")).expect("makes a folder");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder.join("live.json"), folder.join("inbox-00.txt"))
+        .expect("makes a link");
+    assert!(!agent_link::set_aside(folder).expect("nothing waits"));
     write(&[
         "inbox.txt",
         "inbox-10-2.txt",
@@ -501,17 +728,17 @@ fn the_inbox_has_every_file_in_order() {
     ];
     assert_eq!(names(agent_link::inboxes(folder)), waiting);
 
-    assert!(!agent_link::set_aside(folder, true).expect("keeps them"));
-    assert_eq!(names(agent_link::inboxes(folder)), waiting);
-    assert!(agent_link::set_aside(folder, false).expect("sets them aside"));
+    assert!(agent_link::set_aside(folder).expect("sets them aside"));
     assert_eq!(names(agent_link::inboxes(folder)), Vec::<String>::new());
     let mut left: Vec<PathBuf> = (std::fs::read_dir(folder).expect("reads").flatten())
         .map(|entry| entry.path())
+        .filter(|path| !path.ends_with("inbox-00.txt"))
         .collect();
     left.sort();
     assert_eq!(
         names(left),
         [
+            "inbox-0.txt",
             "inbox-old-10-1.txt",
             "inbox-old-10-2.txt",
             "inbox-old-9.txt",
@@ -521,6 +748,30 @@ fn the_inbox_has_every_file_in_order() {
             "my-inbox.txt",
         ]
     );
+}
+
+/// Studio moves a file of the inbox to `inbox.taken` before it runs the lines.
+/// What an earlier Studio left there is removed. A folder with that name gets
+/// another name, so the inbox goes on, and what is in the folder stays.
+#[test]
+fn something_with_the_name_inbox_taken_does_not_stop_the_inbox() {
+    let temp = Temp::new("m6-inbox-taken");
+    let folder = temp.0.as_path();
+    let taken = || agent_link::taken(folder).expect("a free name");
+    let free = folder.join("inbox.taken");
+    assert_eq!(taken(), free);
+    std::fs::write(&free, "save\n").expect("writes");
+    assert_eq!(taken(), free);
+    assert!(!free.exists());
+    for n in 1..=2 {
+        std::fs::create_dir(&free).expect("makes a folder");
+        std::fs::write(free.join("mine.txt"), format!("{n}")).expect("writes");
+        assert_eq!(taken(), free);
+        assert!(!free.exists());
+        let kept = folder.join(format!("inbox.taken-{n}")).join("mine.txt");
+        let kept = std::fs::read_to_string(kept).expect("the folder's file");
+        assert_eq!(kept, format!("{n}"));
+    }
 }
 
 /// A question becomes the command line that answers it.
@@ -545,8 +796,76 @@ fn a_question_makes_a_command_line() {
     for (what, of, wanted) in [
         ("details", None, "needs the argument of"),
         ("objects", Some("x"), "takes no argument of"),
+        ("floor", Some("4 5"), "needs the argument of"),
+        ("floor_heights", Some("1 2 3"), "needs the argument of"),
+        ("distance", Some("a b"), "needs the argument of"),
     ] {
         let why = line(what, of).expect_err(what);
         assert!(why.contains(wanted), "{why}");
+    }
+}
+
+/// A question stays the same question, whatever `of` says. A text of several
+/// words made other commands before, such as `conversation x delete entry 0`.
+#[test]
+fn a_question_is_no_other_command() {
+    let texts = [
+        "a b",
+        "x delete entry 0",
+        "k_hbas text entry 0 hello",
+        "x end",
+        "1 2",
+        "1 2 3",
+        "a to b",
+        "a to b; delete",
+        "x\" delete \"y",
+        "x\nsave",
+        "x\rsave",
+        "\"",
+        "list",
+        "edit undo",
+        "x\u{2028}save",
+    ];
+    let mut ran = 0;
+    for query in QUERIES.iter().filter(|query| !query.of.is_empty()) {
+        for of in texts {
+            let Ok(line) = query.line(Some(of)) else {
+                continue;
+            };
+            ran += 1;
+            let words = tools::words_of(&line);
+            let known = table::find(&as_words(&words), false).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(known.effect, Effect::Reads, "{} {of:?}: {line}", query.what);
+            assert_eq!(
+                known.row.usage, query.usage,
+                "{} {of:?}: {line}",
+                query.what
+            );
+            // The whole text is in the line. A name with spaces is one word.
+            let said: String = words.concat();
+            assert!(said.contains(&of.replace(char::is_whitespace, "")) || said.contains(of));
+        }
+    }
+    assert!(ran > 20, "only {ran} questions made a line");
+}
+
+/// A text that a tool puts into a line comes out as the same one word, or the
+/// tool refuses it.
+#[test]
+fn a_word_of_a_tool_stays_one_word() {
+    for text in ["", "a", "a b", "é ü", "a\tb", " a ", "a\\", "a b\\", "edit"] {
+        let line = format!("select {}", tools::word(text).expect(text));
+        assert_eq!(tools::words_of(&line), ["select", text]);
+    }
+    for text in ["\"", "a\" b", "a\nb", "a\rb"] {
+        assert!(tools::word(text).is_err(), "{text:?}");
+    }
+    let add = TOOLS.iter().find(|tool| tool.name == "studio_add");
+    let args = |template: &str| object(json!({ "kind": "placeable", "template": template }));
+    let lines = |template: &str| add.expect("studio_add").lines(&args(template));
+    let made = lines("a 1 2 3").expect("a line");
+    assert_eq!(made, ["add placeable \"a 1 2 3\""]);
+    for template in ["a\" 1 2 3", "a\nundo"] {
+        assert!(lines(template).is_err(), "{template:?}");
     }
 }

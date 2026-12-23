@@ -382,7 +382,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 .collect::<Vec<_>>(),
             "project_journal": project.templates.contains_key(studio_core::journal::NAME),
             "project_quests": project_quests,
-            "project_scripts": state.project_scripts,
+            "project_scripts": state.own_scripts(),
             "script_errors": state.script_errors,
             "nav_links": project.area_file.links.iter().map(|link| serde_json::json!({
                 "kind": format!("{:?}", link.kind),
@@ -530,7 +530,8 @@ pub(super) fn listen_command(state: &mut EditorState, words: &[&str]) -> Result<
                 }
                 _ => "Nothing is playing".to_string(),
             };
-            state.say(said);
+            state.say(said.clone());
+            state.answer = Some(said);
             Ok(())
         }
         _ => Err(

@@ -407,6 +407,17 @@ impl<'a> Save<'a> {
         self.file(path, |had| had == bytes, |_| Ok(bytes.to_vec()));
     }
 
+    /// Plans the file `path` with `bytes`, if the mod does not have the file. A
+    /// file that another program made stays as it is. Studio does not count it
+    /// as a file of its own, so that no later save deletes it.
+    pub fn new_bytes(&mut self, path: &Path, bytes: &[u8]) {
+        let of_another = self.known.seen(path).is_none() && matches!(self.now(path), Now::File(..));
+        match of_another {
+            true => self.keep(path),
+            false => self.bytes(path, bytes),
+        }
+    }
+
     /// Plans the TOML file `path` with the content `value`.
     pub fn toml<T: Text>(&mut self, path: &Path, value: &T) {
         let text = value.text();

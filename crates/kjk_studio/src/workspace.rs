@@ -91,12 +91,7 @@ impl Workspace for SceneWorkspace {
         // inspector field commits on lost_focus() before the target swaps (finding 54).
         crate::details::details(root, state, ui_state, camera_request, cameras);
         crate::outliner::outliner(root, state, ui_state, camera_request, cameras);
-        if let Some((target, add, frame)) = ui_state.pending_select.take() {
-            state.editor.select(Some(target), add && !frame);
-            if frame {
-                crate::ui::frame_selection(state, camera_request, cameras);
-            }
-        }
+        crate::ui::take_select(state, ui_state, camera_request, cameras);
         crate::assets::assets(root, state, ui_state, cameras);
         crate::viewport::viewport(root, state, ui_state, cameras, looking);
         crate::conversations::conversation_window(ctx, state, ui_state);

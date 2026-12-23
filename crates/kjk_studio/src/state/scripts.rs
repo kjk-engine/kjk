@@ -638,7 +638,7 @@ pub(crate) fn set_blocks(
         let series = own_series(&state.editor.project.name);
         let taken = |name: &str| {
             outside_series(name, "kjb_", series)
-                || state.project_scripts.contains(name)
+                || state.has_own_script(name)
                 || state.drafts.contains_key(name)
                 || state.setup.scripts.binary_search(&name.to_string()).is_ok()
         };
@@ -762,7 +762,7 @@ pub(crate) fn set_check(
         let prefix = if payment { "kjp_" } else { "kjc_" };
         checks::fresh_name(payment, |candidate| {
             outside_series(candidate, prefix, series)
-                || state.project_scripts.contains(candidate)
+                || state.has_own_script(candidate)
                 || state.drafts.contains_key(candidate)
                 || state
                     .setup
@@ -1634,7 +1634,7 @@ pub(super) fn new_script(
 /// A new script of the project, `name`, with the text `text`, opened in
 /// the viewer. The next save writes and compiles it.
 pub(super) fn add_script(state: &mut EditorState, name: &str, text: String) -> Result<(), String> {
-    if state.project_scripts.contains(name) || state.drafts.contains_key(name) {
+    if state.has_own_script(name) || state.drafts.contains_key(name) {
         return Err(format!("the project has a script {name} already"));
     }
     if let Some(problem) = crate::script_edit::name_problem(name) {
@@ -1652,7 +1652,7 @@ pub(super) fn add_script(state: &mut EditorState, name: &str, text: String) -> R
 /// number (`kje_vessk_b30`).
 pub(super) fn quest_script_name(state: &EditorState, tag: &str, id: u32) -> Result<String, String> {
     let taken = |name: &str| {
-        state.project_scripts.contains(name)
+        state.has_own_script(name)
             || state.drafts.contains_key(name)
             || state.setup.scripts.binary_search(&name.to_string()).is_ok()
     };

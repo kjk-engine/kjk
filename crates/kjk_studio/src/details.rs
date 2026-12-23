@@ -773,7 +773,7 @@ pub(crate) fn behaviour(
                 .or_insert_with(|| script.clone());
             let known = typed.is_empty()
                 || state.setup.scripts.binary_search(typed).is_ok()
-                || state.project_scripts.contains(typed.as_str())
+                || state.has_own_script(typed)
                 || state.drafts.contains_key(typed.as_str());
             if !known {
                 ui.visuals_mut().override_text_color = Some(crate::theme::ERROR);

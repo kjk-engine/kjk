@@ -110,13 +110,6 @@ pub struct CommandBus {
 }
 
 impl CommandBus {
-    pub fn new(keep_inbox: bool) -> CommandBus {
-        CommandBus {
-            agent: AgentLinkState::new(keep_inbox),
-            script_batch_start: None,
-        }
-    }
-
     /// Dispatches `command` without an install template reader.
     pub fn dispatch(
         &mut self,
@@ -172,39 +165,6 @@ impl CommandBus {
             return Ok(None);
         };
         self.dispatch(editor, CommandSource::Script, cmd).map(Some)
-    }
-
-    /// Parses and runs a line of an AI through the command bus,
-    /// enforcing [`AgentLinkState::allow_command`] before execution
-    /// (finding 47).
-    pub fn run_agent_line(
-        &mut self,
-        editor: &mut Editor,
-        line: &str,
-    ) -> Result<Option<CommandOutcome>, String> {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return Ok(None);
-        }
-        let words: Vec<&str> = trimmed.split_whitespace().collect();
-        let stripped = match words.first().copied() {
-            Some("edit") => &words[1..],
-            _ => &words[..],
-        };
-        if let Err(err) = self.agent.allow_command(stripped) {
-            self.agent.record_error(&err);
-            return Err(err);
-        }
-        let cmd = match parse_line(trimmed) {
-            Ok(Some(cmd)) => cmd,
-            Ok(None) => return Ok(None),
-            Err(err) => {
-                self.agent.record_error(&err);
-                return Err(err);
-            }
-        };
-        self.dispatch(editor, CommandSource::AgentLink, cmd)
-            .map(Some)
     }
 
     fn execute(

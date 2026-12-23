@@ -7,10 +7,17 @@
 //! The Studio that has the pipe keeps a lock on the file `studio.lock` in the
 //! link folder. The system takes the lock back when that Studio ends or
 //! crashes, so a socket file that stayed behind never stops the next Studio.
+//!
+//! No end of the pipe waits for ever for the other one. A read of a [`Stream`]
+//! waits for [`SLICE`] at most, and a write for [`WRITE`]. A [`Reader`] reads
+//! until its own limit.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 #[path = "pipe_unix.rs"]
@@ -23,6 +30,13 @@ pub use system::Stream;
 
 /// The file in the link folder that the Studio with the pipe keeps locked.
 const LOCK: &str = "studio.lock";
+
+/// How long one read of a [`Stream`] waits. Then it ends with the error
+/// `TimedOut`, and the reader looks whether it still has to wait.
+const SLICE: Duration = Duration::from_millis(250);
+
+/// How long one write waits for a program that does not read.
+const WRITE: Duration = Duration::from_secs(10);
 
 /// Why this Studio has no pipe.
 #[derive(Debug)]
@@ -65,6 +79,44 @@ impl Listener {
     /// Waits for the next program that opens the pipe.
     pub fn accept(&self) -> io::Result<Stream> {
         self.pipe.accept()
+    }
+}
+
+/// Reads from the pipe until a limit, or until this end of the pipe closes.
+pub struct Reader {
+    stream: Stream,
+    /// When the wait for the other end is over. Without it, the other end may
+    /// be quiet for as long as it likes.
+    pub until: Option<Instant>,
+    closing: Arc<AtomicBool>,
+}
+
+impl Reader {
+    /// A reader of `stream` that also ends when `closing` becomes true.
+    pub fn new(stream: Stream, closing: Arc<AtomicBool>) -> Reader {
+        Reader {
+            stream,
+            until: None,
+            closing,
+        }
+    }
+}
+
+impl Read for Reader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.stream.read(buffer) {
+                // Unix says `WouldBlock` for a read that waited long enough.
+                Err(why) if [ErrorKind::TimedOut, ErrorKind::WouldBlock].contains(&why.kind()) => {}
+                read => return read,
+            }
+            if self.closing.load(Ordering::Relaxed) {
+                return Err(ErrorKind::ConnectionAborted.into());
+            }
+            if self.until.is_some_and(|until| Instant::now() >= until) {
+                return Err(ErrorKind::TimedOut.into());
+            }
+        }
     }
 }
 

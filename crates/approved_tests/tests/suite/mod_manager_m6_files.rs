@@ -467,6 +467,106 @@ fn a_script_of_studio_is_one_file_that_the_mod_declares() {
     assert_eq!(after["override/k_test.nss"], new.as_bytes());
 }
 
+const DOOR: &str = "override/k_door.ncs";
+
+/// The project of `folder` in an editor, with the compiled script `K_Door`
+/// that came along with an object from another level.
+fn with_door(folder: &Path) -> Editor {
+    let mut editor = Editor::new(open(folder).expect("opens the mod"));
+    bring_door(&mut editor);
+    editor
+}
+
+fn bring_door(editor: &mut Editor) {
+    let door = Edit::BringScript {
+        name: "K_Door".to_string(),
+        bytes: b"theirs".to_vec(),
+    };
+    editor.apply(door).expect("brings the script");
+}
+
+/// A script that came along from another level follows the rules of every other
+/// file that Studio writes.
+#[test]
+fn a_script_from_another_level_follows_the_rules_for_files() {
+    let door = |folder: &Path| fs::read(folder.join(DOOR)).ok();
+    let undo_and_save = |editor: &mut Editor| {
+        assert!(editor.undo());
+        save(&editor.project)
+    };
+
+    // It gets a name in small letters, and the mod declares `assets`.
+    let temp = Temp::new("files-brought");
+    let folder = by_hand(&temp);
+    let without = with(MANIFEST, &[("assets = true\n", "")]);
+    fs::write(folder.join("mod.toml"), without).expect("writes the mod.toml");
+    let mut editor = with_door(&folder);
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    assert!(files(&folder).contains_key(DOOR));
+    assert!(read(&folder, "mod.toml").contains("assets = true"));
+
+    // After an undo, the next save deletes it. An object that needs it and that
+    // comes before that save brings it again.
+    assert!(!editor.project.script_goes("k_door"));
+    assert!(editor.undo());
+    assert!(editor.project.script_goes("K_Door"));
+    bring_door(&mut editor);
+    assert!(!editor.project.script_goes("k_door"));
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    assert_eq!(door(&folder), Some(b"theirs".to_vec()));
+    assert_eq!(undo_and_save(&mut editor), (Vec::new(), Vec::new()));
+    assert_eq!(door(&folder), None);
+
+    // Another program deletes it. It stays deleted, and the player is told once.
+    assert!(editor.redo());
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    fs::remove_file(folder.join(DOOR)).expect("another program deletes the script");
+    let (left, notes) = save(&editor.project);
+    assert_eq!(left, NONE);
+    one_line(&notes, &[DOOR, "Studio did not write the file again"]);
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    assert_eq!(door(&folder), None);
+
+    // Another program changes it. It stays, also after an undo.
+    let temp = Temp::new("files-brought-changed");
+    let folder = by_hand(&temp);
+    let mut editor = with_door(&folder);
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    fs::write(folder.join(DOOR), "mine").expect("another program writes");
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    let (left, _) = undo_and_save(&mut editor);
+    one_line(&left, &[DOOR, "Another program changed the file"]);
+    assert_eq!(door(&folder), Some(b"mine".to_vec()));
+
+    // Another program makes a script with the name first. Studio never deletes
+    // it, and it keeps the capital letters in its name.
+    let capital = "override/K_DOOR.ncs";
+    let temp = Temp::new("files-brought-there");
+    let folder = by_hand(&temp);
+    let mut editor = with_door(&folder);
+    fs::write(folder.join(capital), "mine").expect("another program writes");
+    assert_eq!(save(&editor.project), (Vec::new(), Vec::new()));
+    assert_eq!(undo_and_save(&mut editor), (Vec::new(), Vec::new()));
+    assert_eq!(files(&folder)[capital], b"mine");
+}
+
+/// A script that came along from another level does not go through a link.
+#[cfg(unix)]
+#[test]
+fn a_script_from_another_level_never_goes_through_a_link() {
+    let temp = Temp::new("files-brought-link");
+    let folder = by_hand(&temp);
+    let elsewhere = temp.0.join("elsewhere");
+    fs::write(&elsewhere, "mine").expect("writes the script");
+    std::os::unix::fs::symlink(&elsewhere, folder.join(DOOR)).expect("makes the link");
+    let mut editor = with_door(&folder);
+    let left = editor.save().expect("saves the rest");
+    one_line(&left, &[&format!("{DOOR} is a link")]);
+    assert!(editor.unsaved());
+    assert!(folder.join(DOOR).is_symlink());
+    assert_eq!(fs::read(&elsewhere).ok(), Some(b"mine".to_vec()));
+}
+
 /// A person can write into Studio's own file too.
 #[test]
 fn a_save_keeps_the_comments_in_the_project_file() {

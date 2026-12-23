@@ -9,15 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// The state of the batch that an AI has open (finding 46: `keep_inbox` lives in state,
-/// never in a process-wide environment variable; finding 47: batch tracking
-/// uses `Editor::state_id` and enforces the stopped-batch guard ahead of
-/// `camera` and `begin`).
+/// The state of the batch that an AI has open through the inbox (finding 47:
+/// batch tracking uses `Editor::state_id`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentLinkState {
-    /// Whether the lines that wait in the inbox still run when AI access is
-    /// turned on.
-    pub keep_inbox: bool,
     /// `Editor::state_id()` recorded at `begin`, if a batch is open.
     pub batch_start: Option<u64>,
     /// First error encountered in the current batch, which blocks all
@@ -26,14 +21,6 @@ pub struct AgentLinkState {
 }
 
 impl AgentLinkState {
-    pub fn new(keep_inbox: bool) -> AgentLinkState {
-        AgentLinkState {
-            keep_inbox,
-            batch_start: None,
-            stopped: None,
-        }
-    }
-
     /// Starts a command batch at `state_id`. Refuses nested `begin` and
     /// refuses any command if a batch has already stopped on an error
     /// (finding 47).
@@ -45,29 +32,6 @@ impl AgentLinkState {
             return Err("A batch is already open; end it before starting another.".into());
         }
         self.batch_start = Some(state_id);
-        Ok(())
-    }
-
-    /// Checks whether `words` (without a leading `edit`) may run right now.
-    /// Enforces the stopped-batch guard BEFORE `camera` and `begin`
-    /// (finding 47), refuses nested `begin`, and checks `refusal(words)`.
-    pub fn allow_command(&self, words: &[&str]) -> Result<(), String> {
-        if matches!(words, ["end"]) {
-            return Ok(());
-        }
-        if self.batch_start.is_some()
-            && let Some(err) = &self.stopped
-        {
-            return Err(format!(
-                "Skipped because an earlier command in this batch failed: {err}"
-            ));
-        }
-        if matches!(words, ["begin"]) && self.batch_start.is_some() {
-            return Err("A batch is already open; end it before starting another.".into());
-        }
-        if let Some(why) = refusal(words) {
-            return Err(why.to_string());
-        }
         Ok(())
     }
 
@@ -138,30 +102,56 @@ pub fn inboxes(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The files of `folder` with a name that `wanted` takes.
+/// The files of `folder` with a name that `wanted` takes. A folder or a link
+/// with such a name is no file with lines, so Studio leaves it alone.
 fn files(folder: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter(|entry| entry.file_name().to_str().is_some_and(&wanted))
         .map(|entry| entry.path())
         .collect()
 }
 
+/// The free name `inbox.taken` of `folder`. Studio moves a file of the inbox
+/// there before it runs the lines.
+///
+/// A leftover file with that name is removed. The Studio that wrote it stopped
+/// while it ran those lines, and a rename onto it fails on Windows. A folder
+/// with that name gets another name, because Studio does not know what is in
+/// it. Studio could take no new lines while either one is there.
+pub fn taken(folder: &Path) -> Result<PathBuf, String> {
+    let taken = folder.join("inbox.taken");
+    let is_folder = std::fs::symlink_metadata(&taken).is_ok_and(|there| there.is_dir());
+    let freed = if is_folder {
+        let mut other = folder.join("inbox.taken-1");
+        let mut n = 1;
+        while other.exists() {
+            n += 1;
+            other = folder.join(format!("inbox.taken-{n}"));
+        }
+        std::fs::rename(&taken, other)
+    } else {
+        std::fs::remove_file(&taken)
+    };
+    match freed {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {why}", taken.display()))
+        }
+        _ => Ok(taken),
+    }
+}
+
 /// Readies the link folder `folder` as AI access is turned on. Whether lines
 /// were set aside.
 ///
-/// A leftover `inbox.taken` is removed. The Studio that wrote it stopped while
-/// it ran those lines, and a rename onto that file fails on Windows, so Studio
-/// could take no new lines.
-///
-/// Unless `keep_inbox` is true, the files of the inbox were written while AI
-/// access was off, and their lines do not run. `inbox.txt` is renamed to
-/// `inbox-old.txt`, and `inbox-5.txt` to `inbox-old-5.txt`. The files that
-/// were renamed the time before are removed.
-pub fn set_aside(folder: &Path, keep_inbox: bool) -> Result<bool, String> {
-    let _ = std::fs::remove_file(folder.join("inbox.taken"));
+/// The files of the inbox were written while AI access was off, so their lines
+/// do not run. `inbox.txt` is renamed to `inbox-old.txt`, and `inbox-5.txt` to
+/// `inbox-old-5.txt`. The files that were renamed the time before are removed.
+pub fn set_aside(folder: &Path) -> Result<bool, String> {
+    taken(folder)?;
     let waiting = inboxes(folder);
-    if keep_inbox || waiting.is_empty() {
+    if waiting.is_empty() {
         return Ok(false);
     }
     for old in files(folder, |name| name.starts_with(OLD)) {

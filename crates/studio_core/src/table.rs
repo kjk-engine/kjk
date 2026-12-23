@@ -185,11 +185,11 @@ pub static GROUPS: &[Group] = &[
             ),
             reads(
                 "lamps list",
-                "Lists the lamps of the game's rooms that `add lamp` can place.",
+                "Lists the lamps of the game's rooms that `add lamp` can place (`lamps.json`).",
             ),
             reads(
                 "effects list [<text...>]",
-                "Lists the effects of Jedi Academy whose names have the text.",
+                "Lists the effects of Jedi Academy, or the ones whose names have the text (`effects.json`).",
             ),
             reads(
                 "item find <text...>",
@@ -852,7 +852,7 @@ pub static GROUPS: &[Group] = &[
                 "Removes every property of an item.",
             ),
             edit(
-                "quest new <tag> [<name...>]",
+                "quest new <tag> <name...>",
                 "made a quest",
                 "Makes a quest.",
             ),
@@ -1201,13 +1201,13 @@ pub static GROUPS: &[Group] = &[
                 Effect::View,
                 "ui file open [<project>]",
                 "opened another project",
-                "Opens another project of My mods, or shows the list of the projects.",
+                "Opens another project of My mods, by its name or its folder, or shows the list of the projects.",
             ),
             row(
                 Effect::View,
                 "ui file level <module>",
                 "opened another level",
-                "Opens another level of the project.",
+                "Opens another level of the project. A level of the game that the project does not have yet is added to the project and written to the mod's folder. When the player chose Ask first, an AI only opens the levels that the project has.",
             ),
             writes(
                 "ui file new <name>",
@@ -1387,8 +1387,16 @@ pub static GROUPS: &[Group] = &[
                     "Picks the place where the character stands.",
                 ),
                 view(
-                    "character <part> <value...>",
-                    "Changes a part of the character: `mannequin`, `appearance`, `body`, `body_tex`, `head`, `head_tex`, `armor`, `headgear`, `rhand`, `lhand`, `hook` or `compare`.",
+                    "character <part:mannequin|appearance|body|body_tex|head|head_tex|armor|headgear|rhand|lhand> <value>",
+                    "Changes a part of the character.",
+                ),
+                view(
+                    "character compare <switch:on|off>",
+                    "Shows the character of the original game next to this one.",
+                ),
+                view(
+                    "character hook <node> <model>",
+                    "Puts a model on a node of the character.",
                 ),
                 view(
                     "clip <name> [<how...>]",
@@ -1407,12 +1415,21 @@ pub static GROUPS: &[Group] = &[
                     "Changes how the eyelids move.",
                 ),
                 view(
-                    "physics <what> [<value>]",
-                    "Turns the cloth on, off or back, and adds wind or a push.",
+                    "physics <what:on|off|reset>",
+                    "Turns the movement of the cloth on or off, or starts it again.",
+                ),
+                view("physics wind <force:n>", "Adds wind."),
+                view(
+                    "physics impulse <push:spin|hop|shake>",
+                    "Moves the character once, so that the cloth swings.",
                 ),
                 view(
-                    "debug <what> [<value...>]",
-                    "Shows the bones, the wires, the cloth or one channel of the picture. `off` stops it.",
+                    "debug <what:off|wireframe|bones|dangly|capsules>",
+                    "Shows the wires, the bones, the cloth or the shapes that the cloth touches. `off` stops it.",
+                ),
+                view(
+                    "debug channel <channel:albedo|normal|roughness|metalness|cavity|coat>",
+                    "Shows one channel of the picture.",
                 ),
             ],
         )
@@ -1567,6 +1584,12 @@ pub fn rows(character: bool) -> impl Iterator<Item = &'static Row> {
         .iter()
         .filter(move |group| character || !group.character)
         .flat_map(|group| group.rows)
+}
+
+/// The commands that only the player runs. Studio refuses them from an AI in
+/// every mode.
+pub fn for_the_player() -> impl Iterator<Item = &'static Row> {
+    rows(false).filter(|row| row.effect == Effect::Player)
 }
 
 /// A line that is a command of the table.

@@ -2,6 +2,7 @@
 
 use bevy_egui::egui;
 use mod_manager::access::{Access, Mode};
+use studio_core::table;
 
 use crate::ai::Ai;
 use crate::theme;
@@ -12,17 +13,12 @@ const ALLOWED: [&str; 4] = [
     "Change the level, the scripts, the conversations, the items and the quests of the open project. Undo takes a change back.",
     "Take pictures of the view.",
     "Save, bake, test, and start the game. When you chose Ask first in the launcher, only you do these.",
-    "Open another level or project, make a new map, and close Studio. When there are unsaved changes, Studio asks you first.",
+    "Open another mod of My mods or another level, make a new map, and close Studio. When there are unsaved changes, Studio asks you first. When you chose Ask first in the launcher, only you add a level or a map to the project.",
 ];
 
-/// What only the player does.
-const REFUSED: [&str; 5] = [
-    "Answer Studio's question about unsaved changes.",
-    "Take or throw away the copy that Studio offers after a crash.",
-    "Change the keyboard shortcuts.",
-    "Turn AI access on.",
-    "Use files outside the kjk folder and the folder of the open project.",
-];
+/// The files that an AI uses.
+const FILES: &str =
+    "An AI uses only files in the kjk folder and in the folder of the open project.";
 
 /// The box that turns AI access on and off. It answers what the player chose.
 pub(crate) fn access_box(ui: &mut egui::Ui, on: bool) -> Option<bool> {
@@ -55,13 +51,13 @@ fn mode_text(access: Access) -> &'static str {
     }
 }
 
-fn list(ui: &mut egui::Ui, title: &str, lines: &[&str]) {
+fn list<'a>(ui: &mut egui::Ui, title: &str, lines: impl IntoIterator<Item = &'a str>) {
     ui.add_space(8.0);
     theme::section(ui, title);
     for line in lines {
         ui.horizontal_top(|ui| {
             ui.label("•");
-            ui.label(*line);
+            ui.label(line);
         });
     }
 }
@@ -102,8 +98,14 @@ fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
     if let Some(why) = &ai.no_pipe {
         ui.colored_label(theme::WARN, why);
     }
-    list(ui, "An AI may", &ALLOWED);
-    list(ui, "Only you can", &REFUSED);
+    list(ui, "An AI may", ALLOWED);
+    list(
+        ui,
+        "Commands that only you can run",
+        table::for_the_player().map(|row| row.text),
+    );
+    ui.add_space(8.0);
+    ui.label(FILES);
     ui.add_space(8.0);
     theme::section(ui, "Without an AI app");
     ui.label("You can also paste a description of your selection into any chat with an AI.");

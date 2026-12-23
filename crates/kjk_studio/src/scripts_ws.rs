@@ -2,7 +2,7 @@
 //! compiler errors, and headless try-script / debugger runs.
 
 #![allow(clippy::too_many_arguments)]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bevy_egui::egui;
 use studio_core::Target;
@@ -20,10 +20,8 @@ pub(crate) fn scripts_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state:
     egui::containers::menu::MenuButton::new("Scripts")
         .config(config)
         .ui(ui, |ui| {
-            let mut names: Vec<String> = state.project_scripts.iter().cloned().collect();
+            let mut names = state.own_scripts();
             names.extend(state.drafts.keys().cloned());
-            names.sort();
-            names.dedup();
             if names.is_empty() {
                 ui.label("No project scripts yet.");
             }
@@ -103,7 +101,7 @@ pub(crate) fn script_viewer(ui: &mut egui::Ui, state: &mut EditorState, ui_state
             crate::script_view::read(
                 &state.setup.resolver,
                 state.setup.catalog.as_ref(),
-                &state.editor.project.override_dir(),
+                &state.editor.project,
                 &name,
             )
         });
@@ -865,7 +863,7 @@ pub(crate) fn show_workspace(root: &mut egui::Ui, state: &mut EditorState, ui_st
                 }
             });
             ui.separator();
-            let mut names: BTreeSet<String> = state.project_scripts.clone();
+            let mut names = state.own_scripts();
             names.extend(state.drafts.keys().cloned());
             if names.is_empty() {
                 ui.label(

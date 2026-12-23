@@ -204,68 +204,147 @@ fn step_lines(section: &str, name: &str) -> String {
     run.strip_prefix("|\n").unwrap_or(run).to_string()
 }
 
-/// The draft has each Studio package with the name that the kjk Launcher looks
-/// for, and `SHA256SUMS` lists it. The launcher refuses a package that is not
-/// listed there. This runs the steps of the workflow on empty packages.
+/// A draft release that the workflow made of empty packages.
 #[cfg(unix)]
-#[test]
-fn the_draft_lists_the_studio_packages_with_their_checksums() {
-    use std::process::Command;
+struct Draft {
+    /// The files that `SHA256SUMS` lists.
+    listed: Vec<String>,
+    /// What the workflow gave `gh release create`, one word on each line.
+    created: String,
+    /// The warnings of the workflow.
+    said: String,
+}
+
+/// Runs the steps of the job `release` after the jobs before it made every
+/// artifact without `missing`. `studio` is how the Studio job ended.
+#[cfg(unix)]
+fn draft(missing: &[&str], studio: &str) -> Draft {
     let release_yml =
         std::fs::read_to_string(xtask::repo_root().join(".github/workflows/release.yml"))
             .expect("release.yml");
     let release_job = job_section(&release_yml, "release", None);
-    let temp = std::env::temp_dir().join(format!("kjk-draft-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp);
-    let systems = [
+    let temp = temp_dir("draft");
+    for (artifact, system, ending) in [
         ("macos-arm64", "macos-aarch64", "tar.gz"),
         ("windows-x86_64", "windows-x86_64", "zip"),
         ("linux-x86_64", "linux-x86_64", "tar.gz"),
-    ];
-    let mut wanted = Vec::new();
-    for (artifact, system, ending) in systems {
+    ] {
         for (folder, file) in [
-            (format!("sim-{artifact}"), None),
+            (format!("sim-{artifact}"), "hash.txt".to_string()),
             (
                 artifact.to_string(),
-                Some(format!("kjk-v0.27.0-{system}.{ending}")),
+                format!("kjk-v0.27.0-{system}.{ending}"),
             ),
             (
                 format!("studio-{artifact}"),
-                Some(format!("kjk-studio-{system}-v0.27.0.{ending}")),
+                format!("kjk-studio-{system}-v0.27.0.{ending}"),
             ),
         ] {
+            if missing.contains(&&*folder) {
+                continue;
+            }
             let folder = temp.join("artifacts").join(folder);
             std::fs::create_dir_all(&folder).expect("makes a folder");
-            if let Some(file) = file {
-                std::fs::write(folder.join(&file), &file).expect("writes a package");
-                wanted.push(file);
-            }
+            std::fs::write(folder.join(&file), &file).expect("writes a package");
         }
     }
     // macOS can have the same program with another name.
     let sums = "command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 \"$@\"; }";
+    let gh = "gh() { printf '%s\\n' \"$@\" > created; }";
     let script = format!(
-        "set -e\n{sums}\n{}\ncd packages\n{}\n",
+        "set -e\n{sums}\n{gh}\n{}\n(cd packages\n{})\n{}\n",
         step_lines(release_job, "packages whose sim test passed"),
         step_lines(release_job, "checksums"),
+        step_lines(release_job, "draft"),
     );
-    let ran = Command::new("bash")
+    let ran = std::process::Command::new("bash")
         .args(["-c", &script])
         .current_dir(&temp)
+        .env("STUDIO_RESULT", studio)
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REF_NAME", "v0.27.0")
+        .env("GITHUB_REPOSITORY", "owner/repository")
         .output()
         .expect("runs bash");
-    let said = String::from_utf8_lossy(&ran.stderr);
-    assert!(ran.status.success(), "{said}");
-    let sums = std::fs::read_to_string(temp.join("packages/SHA256SUMS")).expect("SHA256SUMS");
-    let mut listed: Vec<&str> = (sums.lines())
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .filter(|name| *name != "SHA256SUMS")
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let error = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{missing:?}: {said}{error}");
+    let read = |file: &str| std::fs::read_to_string(temp.join(file)).expect(file);
+    let mut listed: Vec<String> = (read("packages/SHA256SUMS").lines())
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_string))
         .collect();
     listed.sort_unstable();
-    wanted.sort_unstable();
-    assert_eq!(listed, wanted);
+    let created = read("created");
     let _ = std::fs::remove_dir_all(&temp);
+    Draft {
+        listed,
+        created,
+        said,
+    }
+}
+
+/// The draft has each Studio package with the name that the kjk Launcher looks
+/// for, and `SHA256SUMS` lists it. The launcher refuses a package that is not
+/// listed there. A package that is missing, or whose sim test failed, does not
+/// stop the others, and the draft names it.
+#[cfg(unix)]
+#[test]
+fn the_draft_lists_the_studio_packages_with_their_checksums() {
+    const PLAYERS: [&str; 3] = [
+        "kjk-v0.27.0-linux-x86_64.tar.gz",
+        "kjk-v0.27.0-macos-aarch64.tar.gz",
+        "kjk-v0.27.0-windows-x86_64.zip",
+    ];
+    const STUDIOS: [&str; 3] = [
+        "kjk-studio-linux-x86_64-v0.27.0.tar.gz",
+        "kjk-studio-macos-aarch64-v0.27.0.tar.gz",
+        "kjk-studio-windows-x86_64-v0.27.0.zip",
+    ];
+    let every: Vec<&str> = STUDIOS.into_iter().chain(PLAYERS).collect();
+    let no_studio = [
+        "studio-macos-arm64",
+        "studio-windows-x86_64",
+        "studio-linux-x86_64",
+    ];
+    let linux = "The Linux (x86-64) Studio package is not here yet.";
+    let windows = "The Windows (x86-64) build is not here yet.";
+    let windows_studio = "The Windows (x86-64) Studio package is not here yet.";
+    for (missing, studio, gone, notes) in [
+        (&[][..], "success", &[][..], &[][..]),
+        (&["studio-linux-x86_64"], "failure", &STUDIOS[..1], &[linux]),
+        (
+            &["sim-windows-x86_64"],
+            "success",
+            &[PLAYERS[2], STUDIOS[2]],
+            &[windows, windows_studio],
+        ),
+        // Nobody asked for Studio, so nothing is missing.
+        (&no_studio, "skipped", &STUDIOS, &[]),
+    ] {
+        let draft = draft(missing, studio);
+        let mut wanted = every.clone();
+        wanted.retain(|file| !gone.contains(file));
+        assert_eq!(draft.listed, wanted, "{missing:?}");
+        let files: Vec<&str> = (draft.created.lines())
+            .filter_map(|word| word.strip_prefix("packages/"))
+            .collect();
+        assert_eq!(files.len(), wanted.len() + 1, "{missing:?}: {files:?}");
+        assert!(files.contains(&"SHA256SUMS"), "{missing:?}: {files:?}");
+        for note in [linux, windows, windows_studio] {
+            let named = draft.created.contains(note);
+            assert_eq!(
+                named,
+                notes.contains(&note),
+                "{missing:?}: {}",
+                draft.created
+            );
+        }
+        let warned = draft
+            .said
+            .contains("Studio package: it is not on the draft");
+        let studio_gone = notes.iter().any(|note| note.contains("Studio"));
+        assert_eq!(warned, studio_gone, "{missing:?}: {}", draft.said);
+    }
 }
 
 #[test]

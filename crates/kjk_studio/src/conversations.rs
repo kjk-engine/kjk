@@ -176,7 +176,7 @@ fn condition_checks(state: &EditorState, script: &str) -> String {
     let view = crate::script_view::read(
         &state.setup.resolver,
         state.setup.catalog.as_ref(),
-        &state.editor.project.override_dir(),
+        &state.editor.project,
         script,
     );
     if view.listing.is_none() {
@@ -860,7 +860,7 @@ pub(crate) fn conversation_window(
                             }
                             let script = link.active.script.clone();
                             if !script.is_empty() && ui.small_button("Edit").on_hover_text("Open condition script (creates a new StartingConditional if needed).").clicked() {
-                                let known = state.project_scripts.contains(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
+                                let known = state.has_own_script(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
                                 command.push(if known { format!("script edit {script}") } else { format!("script new {script} conditional") });
                             }
                         });

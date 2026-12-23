@@ -77,6 +77,21 @@ pub static TOOLS: [Tool; 8] = [
     },
 ];
 
+/// The most that the tool `name` may change. Studio compares it with what a
+/// line of the tool changes ([`crate::table::Known::effect`]) before the line
+/// runs, so a tool that only answers questions never changes the project. The
+/// lines of the inbox may do as much as the lines of `studio_run`.
+pub fn most(name: &str) -> Effect {
+    match name {
+        "studio_run" => Effect::Writes,
+        // These two change what the window shows, and nothing in the project.
+        "studio_open" | "studio_shot" => Effect::View,
+        _ => (TOOLS.iter())
+            .find(|tool| tool.name == name)
+            .map_or(Effect::Reads, Tool::effect),
+    }
+}
+
 /// What each argument of a typed tool is.
 const ABOUT: [(&str, &str); 16] = [
     (
@@ -322,7 +337,7 @@ fn write(parts: &[Part], args: &Map<String, Value>, words: &mut Vec<String>) -> 
                 let value = args
                     .get(*name)
                     .ok_or_else(|| format!("The argument {name} is missing."))?;
-                words.push(quoted(&text_of(name, takes, value)?));
+                words.push(word(&text_of(name, takes, value)?)?);
             }
             Part::Rest(name) => {
                 if let Some(value) = args.get(*name) {
@@ -357,7 +372,7 @@ fn text_of(name: &str, takes: &Takes, value: &Value) -> Result<String, String> {
             .ok_or_else(|| format!("The argument {name} takes one of {}.", words.join(", "))),
         Takes::Text => (value.as_str())
             .map(str::trim)
-            .filter(|text| !text.is_empty() && !text.contains(['"', '\n', '\r']))
+            .filter(|text| !text.is_empty() && is_one_line(text))
             .map(str::to_string)
             .ok_or_else(|| {
                 format!("The argument {name} takes a text on one line, without quotation marks.")
@@ -365,13 +380,60 @@ fn text_of(name: &str, takes: &Takes, value: &Value) -> Result<String, String> {
     }
 }
 
-/// A word of a command line, in quotation marks when it has a space.
-pub fn quoted(word: &str) -> String {
-    if word.contains(char::is_whitespace) || word.is_empty() {
-        format!("\"{word}\"")
-    } else {
-        word.to_string()
+/// Whether a command line can have `text` between quotation marks. Any other
+/// text could end the word and begin new ones.
+fn is_one_line(text: &str) -> bool {
+    !text.contains(['"', '\n', '\r'])
+}
+
+/// `text` as exactly one word of a command line, in quotation marks when it
+/// has a space. A text that cannot be one word is refused.
+pub fn word(text: &str) -> Result<String, String> {
+    if !is_one_line(text) {
+        return Err(
+            "A command cannot name anything that has a quotation mark or a line break in its name."
+                .into(),
+        );
     }
+    Ok(if text.contains(char::is_whitespace) || text.is_empty() {
+        format!("\"{text}\"")
+    } else {
+        text.to_string()
+    })
+}
+
+/// The words of a command line. A part between double quotes is one word,
+/// spaces and all, so a value can have a space in it. The word `edit` in
+/// front, which `--cmds` needs, is left out.
+pub fn words_of(line: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    if words.len() > 1 && words[0] == "edit" {
+        words.remove(0);
+    }
+    words
 }
 
 /// What `studio_query` can answer.
@@ -445,34 +507,37 @@ impl Query {
     /// The command line that answers the question about `of`.
     pub fn line(&self, of: Option<&str>) -> Result<String, String> {
         let of = of.map(str::trim).filter(|of| !of.is_empty());
+        if self.of.is_empty() && of.is_some() {
+            return Err(format!("The question {} takes no argument of.", self.what));
+        }
+        let Some(row) = table::rows(false).find(|row| row.usage == self.usage) else {
+            return Ok(String::new());
+        };
         let parts = table::parts(self.usage);
-        let needs = parts
-            .iter()
-            .any(|part| matches!(part, Part::Value(..) | Part::Rest(_)));
-        if needs && of.is_none() {
+        let own = |part: &Part| match part {
+            Part::Word(word) => Some(*word),
+            _ => None,
+        };
+        let mut words: Vec<&str> = parts.iter().map_while(own).collect();
+        if let Some(of) = of {
+            let mut after: Vec<&str> = parts.iter().rev().map_while(own).collect();
+            after.reverse();
+            // `of` stands in the place of all values. A question about one
+            // name takes the whole text as that name.
+            match &parts[words.len()..parts.len() - after.len()] {
+                [Part::Value(..)] => words.push(of),
+                _ => words.extend(of.split_whitespace()),
+            }
+            words.append(&mut after);
+        }
+        // The line is this question and no other command, whatever `of` says.
+        if row.fit(&words).is_none() || of.is_some_and(|of| !is_one_line(of)) {
             return Err(format!(
                 "The question {} needs the argument of: {}.",
                 self.what, self.of
             ));
         }
-        if self.of.is_empty() && of.is_some() {
-            return Err(format!("The question {} takes no argument of.", self.what));
-        }
-        // `of` stands in the place of all values, with the words between them.
-        let is_word = |part: &&Part| matches!(part, Part::Word(_));
-        let word = |part: &Part| match part {
-            Part::Word(word) => Some((*word).to_string()),
-            _ => None,
-        };
-        let before = parts.iter().take_while(is_word).filter_map(word);
-        let mut words: Vec<String> = before.collect();
-        if words.len() < parts.len() {
-            words.extend(of.map(str::to_string));
-            let mut after: Vec<String> =
-                (parts.iter().rev().take_while(is_word).filter_map(word)).collect();
-            after.reverse();
-            words.append(&mut after);
-        }
-        Ok(words.join(" "))
+        let words: Result<Vec<String>, String> = words.into_iter().map(word).collect();
+        Ok(words?.join(" "))
     }
 }

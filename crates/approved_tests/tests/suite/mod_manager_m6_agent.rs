@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mod_manager::studio::client::{Connection, Lost};
+use mod_manager::studio::client::{Connection, Lost, hand_over};
 use mod_manager::studio::{self, PREFIX};
 use serde_json::{Value, json};
 
@@ -18,17 +18,22 @@ use crate::studio_editor::studio_bin;
 /// A kjk Studio without a window.
 pub(crate) struct Studio {
     child: Child,
-    link: PathBuf,
+    pub(crate) link: PathBuf,
     pub(crate) projects: PathBuf,
 }
 
 impl Studio {
     /// Starts Studio on the kjk folder with `args`. AI access is on.
-    fn start(kjk: &Kjk, args: &[&str]) -> Studio {
+    pub(crate) fn start(kjk: &Kjk, args: &[&str]) -> Studio {
         Studio::start_as(&studio_bin(), kjk, args, &[])
     }
 
-    fn start_as(program: &Path, kjk: &Kjk, args: &[&str], env: &[(&str, &Path)]) -> Studio {
+    pub(crate) fn start_as(
+        program: &Path,
+        kjk: &Kjk,
+        args: &[&str],
+        env: &[(&str, &Path)],
+    ) -> Studio {
         let paths = kjk.paths();
         let root = &paths.root;
         let log = (std::fs::OpenOptions::new().create(true).append(true))
@@ -72,11 +77,18 @@ impl Studio {
         }
     }
 
-    fn live(&self) -> Value {
+    pub(crate) fn live(&self) -> Value {
         soon("live.json", || {
             let text = std::fs::read_to_string(self.link.join("live.json")).ok()?;
             serde_json::from_str(&text).ok()
         })
+    }
+
+    /// Puts the file `name` into the inbox.
+    pub(crate) fn inbox(&self, name: &str, bytes: &[u8]) {
+        let fresh = self.link.join("inbox.tmp");
+        std::fs::write(&fresh, bytes).expect("writes");
+        std::fs::rename(fresh, self.link.join(name)).expect("renames");
     }
 
     /// Whether Studio ended by itself.
@@ -161,7 +173,7 @@ pub(crate) fn call(connection: &mut Connection, tool: &str, args: Value) -> Valu
 }
 
 /// The names of the collision boxes in the answer about the level's objects.
-fn names(objects: &Value) -> Vec<&str> {
+pub(crate) fn names(objects: &Value) -> Vec<&str> {
     let answer = &objects["untrusted_metadata"]["answer"];
     let all = answer.as_array().unwrap_or_else(|| panic!("{objects}"));
     all.iter()
@@ -297,9 +309,7 @@ fn an_ai_works_in_studio() {
         ("inbox-1.txt", "id first one\nbegin\nnudge 0 0 1\nend\n"),
         ("inbox.txt", "turn 90\n"),
     ] {
-        let fresh = studio.link.join("inbox.tmp");
-        std::fs::write(&fresh, text).expect("writes");
-        std::fs::rename(fresh, studio.link.join(name)).expect("renames");
+        studio.inbox(name, text.as_bytes());
     }
     let live = soon("the answers of the inbox", || {
         let live = studio.live();
@@ -337,12 +347,13 @@ fn an_ai_works_in_studio() {
 
     // A folder that a second start hands over waits for the player, because
     // the project has unsaved changes.
-    let folder = studio.projects.join("demo");
-    let open = json!({ "folder": folder });
-    let says = codex
-        .ask(studio::OPEN, open, &mut |_| {})
-        .expect("an answer");
-    assert!(says["says"].is_string(), "{says}");
+    let other = studio.projects.join("other");
+    copy(&studio.projects.join("demo"), &other);
+    let says = hand_over(&studio.link, Some(&other)).expect("an answer");
+    assert!(says.contains("has unsaved changes"), "{says}");
+    let status = until("studio_status", &json!({}), "asks_player", json!(true));
+    assert_eq!(status["project"]["unsaved"], true, "{status}");
+    assert_eq!(status["untrusted_metadata"]["project"], "demo", "{status}");
 
     // The player turns AI access off. This is the command of the menu.
     let off = json!({ "lines": ["ui link off"] });
@@ -353,19 +364,24 @@ fn an_ai_works_in_studio() {
     assert_eq!(studio.live()["ai_access"], false);
 }
 
-/// Studio closes for an AI, and a call that waits for a picture ends at once.
+/// Studio closes for an AI, and a call that still takes pictures ends at once.
 #[test]
 fn a_call_ends_when_studio_closes() {
+    const PICTURES: usize = 400;
     let kjk = kjk("m6-agent-close");
     let mut studio = Studio::start(&kjk, &["k1", "course", "--project", "demo"]);
     let mut waits = studio.connect(CLAUDE);
     let mut closes = studio.connect("Codex");
     let waiting = std::thread::spawn(move || {
-        let shot = json!({ "name": "studio_shot", "arguments": {} });
-        let answer = waits.ask("tools/call", shot, &mut |_| {});
+        let lines = vec!["shot view a.png"; PICTURES];
+        let shots = json!({ "name": "studio_run", "arguments": { "lines": lines } });
+        let answer = waits.ask("tools/call", shots, &mut |_| {});
         (answer, Instant::now())
     });
-    std::thread::sleep(Duration::from_millis(50));
+    // The first picture is there, so the call runs. It has hundreds to go.
+    soon("the first picture", || {
+        studio.link.join("a.png").is_file().then_some(())
+    });
     let quit = json!({ "name": "studio_run", "arguments": { "lines": ["ui quit"] } });
     let _ = closes.ask("tools/call", quit, &mut |_| {});
     let asked = Instant::now();
@@ -374,9 +390,9 @@ fn a_call_ends_when_studio_closes() {
     match answer {
         Err(Lost::Closed) => {}
         Ok(answer) => {
-            // The picture was ready before Studio closed, or Studio said that
-            // it closes.
-            assert!(answer["structuredContent"]["ok"].is_boolean(), "{answer}");
+            // Studio said that it closes.
+            let answer = &answer["structuredContent"];
+            assert_eq!(answer["ok"], false, "{answer}");
         }
         Err(other) => panic!("{other:?}"),
     }
@@ -385,7 +401,7 @@ fn a_call_ends_when_studio_closes() {
 }
 
 /// A Studio with the project `first`. The project `second` is a copy of it.
-fn with_two_projects(kjk: &Kjk) -> (Studio, Connection) {
+pub(crate) fn with_two_projects(kjk: &Kjk) -> (Studio, Connection) {
     let mut studio = Studio::start(kjk, &["k1", "course", "--project", "first"]);
     let mut claude = studio.connect(CLAUDE);
     let saved = call(
@@ -402,7 +418,7 @@ fn with_two_projects(kjk: &Kjk) -> (Studio, Connection) {
 }
 
 /// Waits until Studio shows the project `name`, and answers its status.
-fn shows(claude: &mut Connection, name: &str) -> Value {
+pub(crate) fn shows(claude: &mut Connection, name: &str) -> Value {
     soon(name, || {
         let status = call(claude, "studio_status", json!({}));
         let folder = status["untrusted_metadata"]["folder"].as_str()?;
@@ -434,40 +450,7 @@ fn two_starts_at_the_same_time_are_one_studio() {
     shows(&mut claude, names[ended]);
 }
 
-/// A second start of Studio hands its folder to the Studio that runs. The
-/// project opens at once when nothing is unsaved, and otherwise the player
-/// answers first.
-#[test]
-fn a_second_start_hands_its_folder_to_the_studio_that_runs() {
-    let kjk = kjk("m6-agent-second");
-    let (studio, mut claude) = with_two_projects(&kjk);
-    let second = studio.projects.join("second");
-    let says = claude.ask(studio::OPEN, json!({ "folder": second }), &mut |_| {});
-    assert!(says.is_ok(), "{says:?}");
-    let status = shows(&mut claude, "second");
-    assert_eq!(status["ai_access"], true, "{status}");
-    // Unsaved changes stay until the player answers.
-    let added = call(
-        &mut claude,
-        "studio_run",
-        json!({ "lines": ["add box 3 2 0.5 1 1 1"] }),
-    );
-    assert_eq!(added["ok"], true, "{added}");
-    let first = json!({ "folder": studio.projects.join("first") });
-    let says = claude
-        .ask(studio::OPEN, first, &mut |_| {})
-        .expect("an answer");
-    let status = call(&mut claude, "studio_status", json!({}));
-    assert_eq!(status["asks_player"], true, "{says} {status}");
-    assert!(
-        status["untrusted_metadata"]["folder"]
-            .as_str()
-            .expect("a folder")
-            .ends_with("second")
-    );
-}
-
-fn copy(from: &Path, to: &Path) {
+pub(crate) fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("makes a folder");
     for entry in std::fs::read_dir(from).expect("reads a folder").flatten() {
         let (path, to) = (entry.path(), to.join(entry.file_name()));

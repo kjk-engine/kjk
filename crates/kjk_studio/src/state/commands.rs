@@ -198,10 +198,6 @@ pub(crate) fn add_object(
             .is_some_and(|made| made.restype == restype);
     // A template only another level of the game has is copied into the
     // project with what it names (`elsewhere`).
-    //
-    // Its scripts' names are checked here, and their files are written
-    // once the edits are made. They were written first, so an add that
-    // was refused left them in the project's folder.
     let mut edits = Vec::new();
     let mut read = None;
     let mut copied = None;
@@ -209,9 +205,6 @@ pub(crate) fn add_object(
         let mut import = crate::elsewhere::import(state, &template, restype, !whole).ok_or(
             format!("the game has no {} template {template}", kind_name(kind)),
         )??;
-        if let Some(problem) = crate::elsewhere::script_problem(&import) {
-            return Err(problem);
-        }
         edits = std::mem::take(&mut import.edits);
         read = Some(import.gff.clone());
         copied = Some(import);
@@ -241,33 +234,14 @@ pub(crate) fn add_object(
     if state.editor.changes() == before {
         return Ok(());
     }
-    let mut unwritten = None;
     if let Some(import) = copied {
-        let (items, conversations, creatures) = import.with;
-        match crate::elsewhere::write_scripts(state, &import) {
-            Ok(scripts) => {
-                // The project's scripts are listed again, and what was
-                // read of them counts as old (`script_round`). They were
-                // not, so the copied scripts were missing where a script
-                // is picked and counted as unknown where one is named.
-                if scripts > 0 {
-                    state.project_scripts =
-                        crate::script_edit::project_scripts(&state.editor.project.override_dir());
-                    state.script_round = state.script_round.wrapping_add(1);
-                }
-                state.say(format!(
-                    "Imported \"{template}\" from {} ({items} items, {conversations} \
-                     conversations, {creatures} creatures, {scripts} scripts).",
-                    import.module
-                ));
-            }
-            Err(why) => {
-                unwritten = Some(format!(
-                    "Imported \"{template}\" from {}, but failed to write its scripts: {why}",
-                    import.module
-                ));
-            }
-        }
+        let (items, conversations, creatures, scripts) = import.with;
+        state.sync_brought_scripts();
+        state.say(format!(
+            "Imported \"{template}\" from {} ({items} items, {conversations} conversations, \
+             {creatures} creatures, {scripts} scripts).",
+            import.module
+        ));
     }
     // A door added near a doorway of the layout stands in it.
     if kind == Kind::Door
@@ -285,7 +259,7 @@ pub(crate) fn add_object(
     if imported && let Some(added) = state.editor.selection().last().copied() {
         state.editor.select(Some(added), false);
     }
-    unwritten.map_or(Ok(()), Err)
+    Ok(())
 }
 
 /// A text of several lines that a field of the window sets: an item's
@@ -470,6 +444,23 @@ pub(crate) fn command(
         state.refusal = Some((std::time::Instant::now(), why.clone()));
     }
     done
+}
+
+/// The effects of Jedi Academy whose names have `text`.
+pub(crate) fn effects_named(state: &EditorState, text: &str) -> Vec<String> {
+    let text = text.to_ascii_lowercase();
+    (state.setup.effects.iter())
+        .filter(|path| path.contains(text.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Looks for the lamps of the game's rooms, for `lamp_library.found`.
+pub(crate) fn find_lamps(state: &mut EditorState) {
+    let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
+    state.lamp_library.start(&state.setup.resolver, rooms);
+    let game = state.setup.game.key();
+    state.lamp_library.finish(&state.setup.resolver, game);
 }
 
 /// Undoes the last edit through `CommandBus`, syncing script drafts and marking
@@ -1048,11 +1039,7 @@ pub(super) fn command_words(
         }
         ["listen", rest @ ..] => listen_command(state, rest)?,
         ["effects", "list", rest @ ..] => {
-            let filter = rest.join(" ").to_ascii_lowercase();
-            let found: Vec<String> = (state.setup.effects.iter())
-                .filter(|path| path.contains(filter.as_str()))
-                .cloned()
-                .collect();
+            let found = effects_named(state, &rest.join(" "));
             state.say(format!("{} effects", found.len()));
             for path in found {
                 state.say(path);
@@ -1102,10 +1089,7 @@ pub(super) fn command_words(
             state.apply(Edit::SetLamp(at, lamp));
         }
         ["lamps", "list"] => {
-            let rooms = state.setup.rooms.iter().map(|room| room.model.clone());
-            state.lamp_library.start(&state.setup.resolver, rooms);
-            let game = state.setup.game.key();
-            state.lamp_library.finish(&state.setup.resolver, game);
+            find_lamps(state);
             let lines: Vec<String> = (state.lamp_library.found.iter())
                 .map(|lamp| {
                     let mesh = if lamp.mesh.is_empty() {

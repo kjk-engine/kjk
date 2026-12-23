@@ -276,6 +276,7 @@ pub(crate) fn save(state: &mut EditorState) -> Result<(), String> {
     let started = std::time::Instant::now();
     let saved = save_timed(state);
     state.timings.save_ms = started.elapsed().as_secs_f32() * 1000.0;
+    state.saves += 1;
     saved
 }
 
@@ -468,15 +469,17 @@ pub(crate) fn surface_near(scene: &LoadedScene, at: [f32; 3]) -> Option<(String,
 /// A new panel takes that surface's texture and how often it repeats, and
 /// lies along the surface: flat on a floor or under a ceiling, upright
 /// against a wall, with its middle at the point. A panel the level has
-/// takes the texture and how often it repeats, and stays as it lies.
+/// takes the texture and how often it repeats, and stays as it lies. The answer
+/// says what the panel matches.
 pub(crate) fn match_surface(
     state: &mut EditorState,
     scene: &LoadedScene,
     wanted: PanelMatch,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let none = || format!("No textured surface within {MATCH_REACH} m to match.");
     let tiles = studio_core::area::TILES;
-    match wanted {
+    state.refused = None;
+    let (texture, tile) = match wanted {
         PanelMatch::New(at) => {
             let (texture, tile, facing) = surface_near(scene, at).ok_or_else(none)?;
             let name = free_area_name(
@@ -504,9 +507,7 @@ pub(crate) fn match_surface(
                 panel.position[2] -= tall * 0.5;
             }
             state.apply(Edit::AddPanel(panel));
-            state.say(format!(
-                "Panel matched to {texture}, repeating every {tile:.2} m."
-            ));
+            (texture, tile)
         }
         PanelMatch::Of(index) => {
             let mut panel = (state.editor.project.area_file.panels.get(index).cloned())
@@ -518,12 +519,15 @@ pub(crate) fn match_surface(
             panel.texture = texture.clone();
             panel.tile = tile;
             state.apply(Edit::SetPanel(index, panel));
-            state.say(format!(
-                "Panel matched to {texture}, repeating every {tile:.2} m."
-            ));
+            (texture, tile)
         }
+    };
+    match state.refused.take() {
+        Some(why) => Err(why),
+        None => Ok(format!(
+            "Panel matched to {texture}, repeating every {tile:.2} m."
+        )),
     }
-    Ok(())
 }
 
 /// The selected panel: its index and a clone of the panel.

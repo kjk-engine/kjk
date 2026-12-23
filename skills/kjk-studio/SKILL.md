@@ -44,7 +44,7 @@ KJK_HOME=/tmp/kjk-studio-run KJK_EDITOR_LINK=1 \
   kjk-studio k1 ebo_m12aa --headless
 ```
 
-`KJK_EDITOR_LINK=worker1` starts a Studio with a pipe and a link folder of its own (`studio/editor-link-worker1`). Set the same variable for the `kjk mod mcp` that uses it.
+Only the value `1` turns AI access on, and only in a Studio without a window. `KJK_EDITOR_LINK=worker1` starts a Studio with a pipe and a link folder of its own (`studio/editor-link-worker1`), and AI access is off there. Add `--cmds "edit ui link on; wait 3600s"` to turn it on for a run of one hour. Without the `wait`, Studio ends when it has turned AI access on. Set the same variable for the `kjk mod mcp` that uses this Studio.
 
 ### 2. Change the Project with the MCP Tools
 
@@ -154,7 +154,7 @@ Preview characters, armor, headgear, weapons, clips, facial/speech rigs, and liv
 
 ```sh
 # Launch persistent headless Character Preview with auto-watch and AI access
-KJK_HOME=/tmp/kjk-char-run KJK_EDITOR_LINK=char \
+KJK_HOME=/tmp/kjk-char-run KJK_EDITOR_LINK=1 \
   kjk-studio character k1 --mod ./my-char-mod --appearance 4 --stage neutral --watch --headless --viewer
 
 # Or preview on a canonical mannequin with custom equipment attached to hooks

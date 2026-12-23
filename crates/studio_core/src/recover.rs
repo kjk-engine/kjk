@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use level_data::area::Fixture;
 use level_data::kinds::{KindKey, LightKind};
@@ -163,6 +164,33 @@ pub fn discard(slot: &mut Option<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// What `read` reads from each file of `folder` with the extension
+/// `extension`, by the file's name in lowercase. A folder that does not exist
+/// has no files.
+fn files_of<T>(
+    folder: &Path,
+    extension: &str,
+    read: impl Fn(&Path) -> std::io::Result<T>,
+) -> Result<BTreeMap<String, T>, String> {
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let mut found = BTreeMap::new();
+    if !folder.is_dir() {
+        return Ok(found);
+    }
+    let entries = std::fs::read_dir(folder).map_err(|error| failed(folder, error))?;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let is_one = path.is_file()
+            && (path.extension()).is_some_and(|had| had.eq_ignore_ascii_case(extension));
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            && is_one
+        {
+            let content = read(&path).map_err(|error| failed(&path, error))?;
+            found.insert(stem.to_ascii_lowercase(), content);
+        }
+    }
+    Ok(found)
+}
+
 /// Loads a recovery copy from `recovery_folder` for `expected_module`,
 /// restores `project.folder` to `project_folder`, loads unsaved script
 /// drafts, and populates `kind_originals` from `shipped_kind` for every
@@ -185,33 +213,13 @@ pub fn take(
         ));
     }
     let mut project = Project::open_on(recovery_folder, Some(&recorded_level))?;
+    // The copy has no other compiled scripts than those that wait for a save.
+    let brought = files_of(&project.override_dir(), "ncs", |path| std::fs::read(path))?;
+    project.brought = Arc::new(brought);
     project.folder = project_folder.to_path_buf();
 
-    let mut drafts = BTreeMap::new();
     let drafts_dir = recovery_folder.join(DRAFTS_DIR);
-    if drafts_dir.is_dir() {
-        let entries = std::fs::read_dir(&drafts_dir)
-            .map_err(|err| format!("{}: {err}", drafts_dir.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if !path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("nss"))
-            {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let text = std::fs::read_to_string(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            drafts.insert(stem.to_ascii_lowercase(), text);
-        }
-    }
+    let drafts = files_of(&drafts_dir, "nss", |path| std::fs::read_to_string(path))?;
 
     // Finding 45: always populate kind_originals from shipped_kind(), never
     // from the recovered project.kinds values.
