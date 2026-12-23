@@ -574,7 +574,7 @@ fn run(case: &Case, end_at: Option<u64>) -> Result<Ran, String> {
             let mut state = world.script_state().clone();
             state
                 .pending
-                .push(Pending::new(END_FIGHT, ObjectId(enemy.0)));
+                .push_back(Pending::new(END_FIGHT, ObjectId(enemy.0)));
             world.set_script_state(state);
         }
         let mut input = TickInput::default();

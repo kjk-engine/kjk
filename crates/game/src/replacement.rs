@@ -71,15 +71,18 @@
 //! bakes it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use asset_odyssey::model::{Matrix, MeshIr, ModelIr, invert_rigid};
+use asset_odyssey::model::{DanglyIr, Matrix, MeshIr, ModelIr, SkinIr, invert_rigid};
 use bevy::log::{info, warn};
 
 use crate::area_data::AreaData;
 use crate::cloth_wind::ClothWind;
+use crate::level_data::FileRevision;
 use crate::moving_parts::Moves;
 use crate::shared_model::{Group, Stand};
+use crate::viewer::LruCache;
 
 /// The most triangles one replacement file may hold.
 pub const MOST_TRIANGLES: usize = 2_000_000;
@@ -88,9 +91,21 @@ pub const MOST_TRIANGLES: usize = 2_000_000;
 /// triangles that share no corners, at 144 bytes each, and the file's JSON.
 pub(crate) const MOST_BYTES: u64 = MOST_TRIANGLES as u64 * 160;
 
-/// A built replacement, by when each of the files it was built from last
-/// changed.
-type Built = (Vec<Option<std::time::SystemTime>>, Option<Drawn>);
+/// A built replacement, by the revision of each of the files it was built
+/// from.
+type Built = (Vec<FileRevision>, Option<Drawn>);
+
+/// The most built replacements that the cache keeps, and the most bytes that
+/// their meshes take. The replacement used longest ago leaves first, so a
+/// long session that visits many areas does not keep every area's
+/// replacements. One remastered area's rooms take several hundred megabytes,
+/// and a room that does not stay is built again at each question about it.
+const CACHE_MOST: (usize, usize) = (4096, 1 << 30);
+
+/// The replacements built so far, by their files' names, their model's name
+/// and the print of its meshes (`model_print`).
+static CACHE: LazyLock<Mutex<LruCache<String, Built>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(CACHE_MOST.0, CACHE_MOST.1)));
 
 /// A replacement's meshes, and by the same index the generated trunks among
 /// them, their lighter versions, how the wind moves them and how they move by
@@ -146,6 +161,7 @@ fn lighter_of(g: &crate::model_glb::GlbMesh) -> Result<Option<(String, f32)>, St
 /// A tree trunk that a generator made, as its mesh's extras (`kjk_trunk`)
 /// and its corners (`_KJK_RISE_M`) describe it. The bark reads its texture
 /// coordinates by these (`surface_bark::shaped`).
+/// The bake gives a trunk's lightmap a finer texel than a room's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trunk {
     /// The length in metres of the trunk's ring at 1.3 m over its foot.
@@ -157,12 +173,10 @@ pub struct Trunk {
     /// when the file gave none.
     pub rise_m: Vec<f32>,
     /// Where the trunk's roots and buttresses run into the ground, as the
-    /// generator gave them (`root_tips`), in the mesh's own space. The floor
-    /// bake starts a painted root at each (`floor_pieces`).
+    /// generator gave them (`root_tips`), in the mesh's own space.
     pub root_tips: Vec<RootTip>,
     /// Where the trunk stands, as the generator gave it, or none when the
-    /// file gave no foot. The rock shaping keeps KOTOR's rock around it
-    /// (`wall_shape::Hold`).
+    /// file gave no foot.
     pub foot: Option<TrunkFoot>,
 }
 
@@ -201,14 +215,23 @@ impl Trunk {
         }
         let girth_m = facts["girth_m"].as_f64().unwrap_or(0.0) as f32;
         if girth_m.is_nan() || girth_m <= 0.05 || girth_m >= 100.0 {
-            return Err(format!("{}: kjk_trunk needs a girth_m from 0.05 to 100 metres", g.name));
+            return Err(format!(
+                "the trunk {} needs a girth (girth_m) from 0.05 to 100 metres in its kjk_trunk facts",
+                g.name
+            ));
         }
         let v_per_m = facts["v_per_m"].as_f64().unwrap_or(1.0) as f32;
         if v_per_m.is_nan() || v_per_m <= 0.001 || v_per_m >= 1000.0 {
-            return Err(format!("{}: kjk_trunk's v_per_m is from 0.001 to 1000", g.name));
+            return Err(format!(
+                "the trunk {} needs a v_per_m from 0.001 to 1000 in its kjk_trunk facts",
+                g.name
+            ));
         }
         if g.rise_m.iter().any(|rise| !rise.is_finite()) {
-            return Err(format!("{}: a corner's height over the ground is not a number", g.name));
+            return Err(format!(
+                "a corner of the mesh {} has a height over the ground (_KJK_RISE_M) that is not a number",
+                g.name
+            ));
         }
         let rise_m = if g.rise_m.len() == g.positions.len() {
             g.rise_m.clone()
@@ -219,15 +242,25 @@ impl Trunk {
         for tip in facts["root_tips"].as_array().into_iter().flatten() {
             let three = |key: &str| -> Option<[f32; 3]> {
                 let list = tip[key].as_array()?;
-                let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+                let n = |i: usize| {
+                    list.get(i)
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|v| v as f32)
+                };
                 Some([n(0)?, n(1)?, n(2).unwrap_or(0.0)])
             };
             let (Some(pos), Some(dir)) = (three("pos"), three("dir")) else {
-                return Err(format!("{}: a root tip needs a pos and a dir", g.name));
+                return Err(format!(
+                    "a root tip of the trunk {} has no place (pos) or no way (dir)",
+                    g.name
+                ));
             };
             let width_m = tip["width_m"].as_f64().unwrap_or(0.0) as f32;
             if pos.iter().chain(&dir).any(|v| !v.is_finite()) || !(0.005..=5.0).contains(&width_m) {
-                return Err(format!("{}: a root tip's numbers are out of range (width_m from 0.005 to 5)", g.name));
+                return Err(format!(
+                    "a root tip of the trunk {} has a number out of range. Its width (width_m) is from 0.005 to 5 metres",
+                    g.name
+                ));
             }
             root_tips.push(RootTip {
                 pos: transform_point(to_mesh, pos),
@@ -237,14 +270,22 @@ impl Trunk {
         }
         let three = |key: &str| -> Option<[f32; 3]> {
             let list = facts[key].as_array()?;
-            let n = |i: usize| list.get(i).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+            let n = |i: usize| {
+                list.get(i)
+                    .and_then(serde_json::Value::as_f64)
+                    .map(|v| v as f32)
+            };
             Some([n(0)?, n(1)?, n(2)?])
         };
         let foot = match (three("foot"), three("axis")) {
             (Some(at), Some(axis)) => {
                 let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
                 let fork_m = facts["fork_m"].as_f64().unwrap_or(0.0) as f32;
-                if at.iter().chain(&axis).chain([&fork_m]).any(|v| !v.is_finite())
+                if at
+                    .iter()
+                    .chain(&axis)
+                    .chain([&fork_m])
+                    .any(|v| !v.is_finite())
                     || !(0.5..=2.0).contains(&length)
                     || !(0.0..=100.0).contains(&fork_m)
                 {
@@ -261,14 +302,21 @@ impl Trunk {
             }
             _ => None,
         };
-        Ok(Some(Trunk { girth_m, v_per_m, rise_m, root_tips, foot }))
+        Ok(Some(Trunk {
+            girth_m,
+            v_per_m,
+            rise_m,
+            root_tips,
+            foot,
+        }))
     }
 }
 
 /// The meshes the room or model `ir` is drawn with, when a mod replaces it:
 /// its own meshes with the files' in their place, and the files' added
 /// meshes after them. `None` draws the model's own. A result is kept until
-/// one of its files changes, so the loader thread can build it first.
+/// one of its files changes, so the loader thread can build it first. Two
+/// loads of the same model share it.
 pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
     built(area_data, ir, is_room, true).map(|drawn| drawn.meshes)
 }
@@ -369,18 +417,27 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     if files.is_empty() {
         return None;
     }
-    static CACHE: OnceLock<Mutex<HashMap<String, Built>>> = OnceLock::new();
     let labels: Vec<String> = files.iter().map(|file| file.label()).collect();
-    let mut key = format!("{}|{}|{with_parts}", labels.join(";"), ir.name.to_ascii_lowercase());
-    let mut stamps: Vec<_> = files.iter().map(|file| file.modified()).collect();
+    // Two models of the same name, such as a game's own and a mod's
+    // override, fit a file differently, so the key holds the print of the
+    // model's meshes. Each load gives a model another `ModelIr::id`, so the
+    // key leaves that out. A model made in code has no identity, shares no
+    // cache, and is fitted each time.
+    let mut key = format!(
+        "{}|{}|{with_parts}|{:016x}",
+        labels.join(";"),
+        ir.name.to_ascii_lowercase(),
+        model_print(ir)
+    );
+    let mut stamps: Vec<FileRevision> = files.iter().map(|file| file.revision()).collect();
     if files.iter().any(|file| is_placements(file)) {
         for shared in area_data.shared_models() {
             key = format!("{key}|{}", shared.label());
-            stamps.push(shared.modified());
+            stamps.push(shared.revision());
         }
     }
-    let cache = CACHE.get_or_init(Default::default);
-    if let Ok(cache) = cache.lock()
+    if ir.id != 0
+        && let Ok(mut cache) = CACHE.lock()
         && let Some((when, hit)) = cache.get(&key)
         && *when == stamps
     {
@@ -429,7 +486,7 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
         match read {
             Ok(true) => fitted.push(label.as_str()),
             Ok(false) => {}
-            Err(why) => warn!("replacement: {label}: {why}, so it is left out"),
+            Err(why) => warn!("replacement: the file {label} is left out, because {why}."),
         }
     }
     let result = fit.done().inspect(|drawn| {
@@ -443,10 +500,126 @@ fn built(area_data: &AreaData, ir: &ModelIr, is_room: bool, with_parts: bool) ->
     if result.is_none() && tried {
         warn!("replacement: no file of the {kind} {} fits, so the original is drawn", ir.name);
     }
-    if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, (stamps, result.clone()));
+    if ir.id != 0
+        && let Ok(mut cache) = CACHE.lock()
+    {
+        let bytes = result.as_ref().map_or(0, drawn_byte_size);
+        cache.insert(key, (stamps, result.clone()), bytes);
     }
     result
+}
+
+/// About how many bytes the meshes, their lighter versions and the trunks of
+/// a replacement take.
+fn drawn_byte_size(drawn: &Drawn) -> usize {
+    let lighter = drawn.lighter.iter().flatten().map(|level| &level.mesh);
+    let meshes: usize = (drawn.meshes.iter().chain(lighter))
+        .map(crate::viewer::mesh_byte_size)
+        .sum();
+    let trunks: usize = (drawn.trunks.iter().flatten())
+        .map(|trunk| size_of_val(trunk.rise_m.as_slice()) + size_of_val(trunk.root_tips.as_slice()))
+        .sum();
+    meshes + trunks
+}
+
+/// A print of the meshes of model `ir` and of where their nodes stand. A
+/// replacement copies what it does not replace from the model, so every part
+/// of a mesh counts.
+fn model_print(ir: &ModelIr) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for mesh in &ir.meshes {
+        if let Some(node) = ir.nodes.get(mesh.node) {
+            print_numbers(&mut hasher, node.world.as_flattened());
+        }
+        print_mesh(&mut hasher, mesh);
+    }
+    hasher.finish()
+}
+
+/// Adds the bits of `numbers`, and how many they are, to a print.
+fn print_numbers(hasher: &mut DefaultHasher, numbers: &[f32]) {
+    numbers.len().hash(hasher);
+    for number in numbers {
+        hasher.write_u32(number.to_bits());
+    }
+}
+
+/// Adds every part of `mesh` to a print. It names each field, so that a new
+/// field of a mesh does not compile until it is added here.
+fn print_mesh(hasher: &mut DefaultHasher, mesh: &MeshIr) {
+    let MeshIr {
+        node,
+        positions,
+        normals,
+        uv1,
+        uv2,
+        indices,
+        texture,
+        lightmap,
+        transparency_hint,
+        skinned,
+        shadow,
+        self_illum,
+        alpha,
+        ambient,
+        diffuse,
+        uv_scroll,
+        skin,
+        dangly,
+        referenced,
+    } = mesh;
+    (node, indices, texture, lightmap, transparency_hint).hash(hasher);
+    (skinned, shadow, referenced).hash(hasher);
+    (uv_scroll.is_some(), skin.is_some(), dangly.is_some()).hash(hasher);
+    for numbers in [
+        positions.as_flattened(),
+        normals.as_flattened(),
+        uv1.as_flattened(),
+        uv2.as_flattened(),
+        &[*alpha],
+        self_illum,
+        ambient,
+        diffuse,
+        uv_scroll.as_ref().map_or(&[], |scroll| scroll.as_slice()),
+    ] {
+        print_numbers(hasher, numbers);
+    }
+    if let Some(SkinIr {
+        joints,
+        inverse_binds,
+        rest_inverse_binds,
+        vertex_joints,
+        vertex_weights,
+    }) = skin
+    {
+        (joints, vertex_joints).hash(hasher);
+        print_numbers(hasher, inverse_binds.as_flattened().as_flattened());
+        print_numbers(hasher, rest_inverse_binds.as_flattened().as_flattened());
+        print_numbers(hasher, vertex_weights.as_flattened());
+    }
+    if let Some(DanglyIr {
+        displacement,
+        tightness,
+        period,
+        constraints,
+        rest,
+    }) = dangly
+    {
+        print_numbers(hasher, &[*displacement, *tightness, *period]);
+        print_numbers(hasher, constraints);
+        print_numbers(hasher, rest.as_flattened());
+    }
+}
+
+/// Whether `name` can name a texture or a lightmap that a replacement adds.
+/// The bake writes a lightmap to a file of that name, so the name holds
+/// only letters, digits, `_` and `-`, and at most 64 of them.
+pub fn safe_map_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 /// A lightmap that a room's replacement gives its added meshes and that no
@@ -465,6 +638,20 @@ pub struct NewLightmap {
     /// place of (same node and texture), when that mesh had one, such as a
     /// tree's trunk. A bake starts the new lightmap from its light.
     pub stands_for: Option<String>,
+}
+
+impl NewLightmap {
+    /// The colour the new lightmap shows until a bake lights it: the mean
+    /// of the lightmap it stands for (`stands_for`, given decoded as
+    /// `stood_for`), else the light its mesh showed (`shown`). The game's
+    /// stored picture and the bake's starting texels both take it.
+    pub fn fallback(&self, stood_for: Option<&asset_odyssey::texture::TextureIr>) -> [f32; 3] {
+        (self.stands_for.as_ref())
+            .and(stood_for)
+            .and_then(crate::stored_fill::StoredTexels::of)
+            .map_or(self.shown, |texels| texels.mean())
+            .map(|v| v.clamp(0.0, 1.0))
+    }
 }
 
 /// The new lightmaps of the meshes `drawn` that replace room `ir`'s.
@@ -490,7 +677,11 @@ pub fn new_lightmaps(ir: &ModelIr, drawn: &[MeshIr]) -> Vec<NewLightmap> {
             .find(|stock| stock.node == mesh.node && stock.texture == mesh.texture)
             .and_then(|stock| stock.lightmap.as_deref())
             .map(str::to_ascii_lowercase);
-        out.push(NewLightmap { name, shown, stands_for });
+        out.push(NewLightmap {
+            name,
+            shown,
+            stands_for,
+        });
     }
     out
 }
@@ -586,7 +777,10 @@ impl<'a> Fit<'a> {
 
     /// The name of the node of mesh `mesh`.
     fn node_name(&self, mesh: &MeshIr) -> &str {
-        self.ir.nodes.get(mesh.node).map_or("", |node| node.name.as_str())
+        self.ir
+            .nodes
+            .get(mesh.node)
+            .map_or("", |node| node.name.as_str())
     }
 
     /// Fits the meshes of one file, named `label`, on what the files before
@@ -653,6 +847,35 @@ fn same_shape(a: &MeshIr, b: &MeshIr) -> bool {
         && near(a.uv2.as_flattened(), b.uv2.as_flattened())
 }
 
+/// Refuses an added mesh `g` whose maps cannot be used: a texture or a
+/// lightmap with a name that is not safe (`safe_map_name`), a texture
+/// without a texture coordinate for every corner, or a lightmap without a
+/// lightmap coordinate for every corner.
+fn check_added(g: &crate::model_glb::GlbMesh, texture: &str, lightmap: &str) -> Result<(), String> {
+    let n = g.positions.len();
+    for (kind, name, coordinates) in [
+        ("texture", texture, g.uv1.len()),
+        ("lightmap", lightmap, g.uv2.len()),
+    ] {
+        if name.is_empty() {
+            continue;
+        }
+        if !safe_map_name(name) {
+            return Err(format!(
+                "the added mesh {} names the {kind} {name:?}. A map's name may hold only letters, digits, _ and -, and at most 64 of them",
+                g.name
+            ));
+        }
+        if coordinates != n {
+            return Err(format!(
+                "the added mesh {} has a {kind}, but only {coordinates} of its {n} corners have coordinates for it",
+                g.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Fits the meshes `glb` of a file to the model `ir`: each mesh with
 /// `kjk_index` takes the place of its mesh in `own`, and each with
 /// `kjk_add` goes on the end of `added`, with its lighter versions
@@ -699,7 +922,10 @@ fn fit_meshes(
         let g = &g;
         let n = g.positions.len();
         if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
-            return Err(format!("{}: bad indices", g.name));
+            return Err(format!(
+                "the mesh {} has a triangle list that is not whole or that names a corner it does not have",
+                g.name
+            ));
         }
         let is_add = g.extras["kjk_add"].as_bool() == Some(true);
         let hides = !is_add && g.indices.is_empty();
@@ -711,13 +937,23 @@ fn fit_meshes(
             g.extras["kjk_index"].as_u64()
         }
         .map(|i| i as usize)
-        .ok_or_else(|| format!("{}: no kjk_index or template", g.name))?;
+        .ok_or_else(|| {
+            format!(
+                "the mesh {} names no mesh of the model to replace (kjk_index) or to copy (template)",
+                g.name
+            )
+        })?;
         let template = (stand.is_some().then_some(&neutral))
             .or_else(|| ir.meshes.get(slot))
-            .ok_or_else(|| format!("{}: mesh {slot} out of range", g.name))?;
+            .ok_or_else(|| {
+                format!(
+                    "the mesh {} names mesh {slot}, which the model does not have",
+                    g.name
+                )
+            })?;
         if template.skin.is_some() || template.dangly.is_some() || template.referenced {
             return Err(format!(
-                "{}: mesh {slot} is skinned, dangly or referenced",
+                "the mesh {} names mesh {slot}, which is skinned, dangly or referenced, so it cannot be replaced",
                 g.name
             ));
         }
@@ -730,7 +966,7 @@ fn fit_meshes(
             && (opt(texture) != template.texture || opt(lightmap) != template.lightmap)
         {
             return Err(format!(
-                "{}: material {} does not match mesh {slot}",
+                "the mesh {} has the material {}, which is not the texture and lightmap of mesh {slot}",
                 g.name, g.material
             ));
         }
@@ -765,12 +1001,18 @@ fn fit_meshes(
             uv(&g.uv2)
         };
         if template.lightmap.is_some() && !is_add && !hides && g.uv2.len() != n {
-            return Err(format!("{}: lightmapped mesh without UV2", g.name));
+            return Err(format!(
+                "the mesh {} has a lightmap, but not every corner has a lightmap coordinate (a second UV set)",
+                g.name
+            ));
+        }
+        if is_add {
+            check_added(g, texture, lightmap)?;
         }
         mesh.indices = g.indices.clone();
         if is_add {
             mesh.texture = opt(&texture.to_ascii_lowercase());
-            mesh.lightmap = opt(lightmap);
+            mesh.lightmap = opt(lightmap).map(|name| name.to_ascii_lowercase());
             mesh.self_illum = [0.0; 3];
             if stand.is_some() {
                 mesh.alpha = g.extras["alpha"].as_f64().unwrap_or(1.0) as f32;

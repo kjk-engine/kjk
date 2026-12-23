@@ -20,21 +20,12 @@ pub(crate) fn kind_restype(kind: Kind) -> ResType {
 /// Returns the project's kept bake directory (`<project>/bakes/<module>`) if it
 /// contains at least one baked lightmap file.
 pub(crate) fn kept_bake_dir(folder: &Path, module: &str) -> Option<PathBuf> {
-    let dir = folder.join("bakes").join(module.to_ascii_lowercase());
-    let entries = std::fs::read_dir(&dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-        {
-            let lower = name.to_ascii_lowercase();
-            if !lower.ends_with(".dir.png") && (lower.ends_with(".klm") || lower.ends_with(".png"))
-            {
-                return Some(dir);
-            }
-        }
-    }
-    None
+    let dir = studio_core::project::kept_bake_path(folder, module);
+    let lit = std::fs::read_dir(&dir).ok()?.flatten().any(|entry| {
+        let name = entry.file_name();
+        entry.path().is_file() && name.to_str().is_some_and(level_data::is_baked_lightmap)
+    });
+    lit.then_some(dir)
 }
 
 /// Metadata path storing what a project's kept bake was made from. Kept inside
@@ -811,16 +802,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // A bake asked for starts from the scene's lights, before the editor's
     // markers join the scene.
     if let Some(label) = state.bake_request.take() {
-        match start_bake(state, &scene, label) {
-            Ok(job) => state.bake_job = Some(job),
-            // The notes for the bake go with it. They stayed until the
-            // next bake wrote over them.
-            Err(why) => {
-                state.bake_from = None;
-                state.bake_renew = false;
-                state.say(format!("Failed to start bake: {why}"));
-            }
-        }
+        begin_bake(state, &scene, label);
     }
 
     // Each room's level, measured once, from the stored lightmaps.
@@ -886,7 +868,12 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
                     collision::nav::DEFAULT_WALK_RADIUS_M,
                 )
             } else {
-                collision::nav::NavMesh::build(&floor, radius)
+                collision::nav::NavMesh::build_unmeasured(
+                    &floor,
+                    radius,
+                    collision::nav::DEFAULT_WALK_RADIUS_M,
+                    collision::nav::SEAM_RISE,
+                )
             };
             if ja {
                 asset_ja::level_collision::mark_joined(&mut nav, &built.collision.level);
@@ -1120,6 +1107,8 @@ pub(crate) fn redraw(
     // is starts from that scene's lights. Drawing the area again first would
     // give the same lights, and took 0.8 seconds on tat_m18aa.
     if state.bake_request.is_some()
+        && !state.force_redraw
+        && !state.reload_asked
         && state.released.is_none()
         && state.quiet >= SETTLE_FRAMES
         && !state.dragging
@@ -1129,22 +1118,13 @@ pub(crate) fn redraw(
         && state.draw_failed.is_none()
         && state.built == state.editor.changes()
         && state.drawn_exact
-        && !state.reload_asked
-        && !state.force_redraw
         && state.shown_collision == state.show_collision
         && state.shown_viewer == state.viewer
         && state.shown_nav == state.show_nav
         && state.shown_lights == (state.light_view, state.bake.clone(), state.show_lights)
     {
         let label = state.bake_request.take().expect("checked above");
-        match start_bake(&state, shown, label) {
-            Ok(job) => state.bake_job = Some(job),
-            Err(why) => {
-                state.bake_from = None;
-                state.bake_renew = false;
-                state.say(format!("Failed to start bake: {why}"));
-            }
-        }
+        begin_bake(&mut state, shown, label);
     }
     let asked = state.bake_request.is_some();
     // The Room levels window measures the rooms when a scene is drawn.
@@ -1212,9 +1192,8 @@ pub(crate) fn redraw(
     // spawned as a new scene.
     let baked = kjk_game::light_mode::Mode::Baked;
     let bake_only = shown.is_some()
-        && !forced
         && state.released.is_none()
-        && !others_stale_but_lights(&state, measure, asked)
+        && !others_stale_but_lights(&state, forced, measure, asked)
         && state.built == state.editor.changes()
         && state.shown_lights.0 == baked
         && state.light_view == baked
@@ -1297,10 +1276,12 @@ pub(crate) fn redraw(
 }
 
 /// Whether something other than the light asks for the scene to be drawn
-/// again: a measure of the rooms, a drawing asked for, a reload, or another
-/// view of the collision, the navigation mesh or the editor's viewer.
-fn others_stale_but_lights(state: &EditorState, measure: bool, asked: bool) -> bool {
-    measure
+/// again: a forced drawing, a measure of the rooms, a drawing asked for, a
+/// reload, or another view of the collision, the navigation mesh or the editor's
+/// viewer.
+fn others_stale_but_lights(state: &EditorState, forced: bool, measure: bool, asked: bool) -> bool {
+    forced
+        || measure
         || asked
         || state.reload_asked
         || state.shown_collision != state.show_collision
@@ -1347,7 +1328,7 @@ fn apply_reload(
     use kjk_game::area_data::System;
     let surroundings = |data: Option<&kjk_game::area_data::AreaData>| {
         data.and_then(kjk_game::area_data::AreaData::surroundings_file)
-            .map(|file| (file.label(), file.modified()))
+            .map(|file| (file.label(), file.revision()))
     };
     let surroundings_moved = surroundings(state.area_data.as_deref()) != surroundings(Some(&data));
     let mut wear_alone = false;
@@ -2258,39 +2239,13 @@ pub(super) fn forget_bake(state: &EditorState) {
     }
 }
 
-/// Copies a bake's lightmap files into `<project>/bakes/<module>/`.
+/// Copies the bake that is shown into `<project>/bakes/<module>/`, in place
+/// of the bake kept there before (`studio_core::project::keep_bake`).
 pub(super) fn keep_shown_bake(state: &mut EditorState) -> Result<(), String> {
     let shown = (state.bake.clone())
         .ok_or("No bake previewed. Run a bake or choose one in Lighting first.")?;
     let project = &state.editor.project;
-    let kept = project
-        .folder
-        .join("bakes")
-        .join(project.module.to_ascii_lowercase());
-    if shown == kept {
-        return Err("Active bake is already saved in this project.".into());
-    }
-    std::fs::create_dir_all(&kept).map_err(|err| format!("creating {}: {err}", kept.display()))?;
-    let mut count = 0usize;
-    let entries =
-        std::fs::read_dir(&shown).map_err(|err| format!("reading {}: {err}", shown.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".klm") || lower.ends_with(".png") || lower.ends_with(".toml") {
-            let dest = kept.join(name);
-            std::fs::copy(&path, &dest).map_err(|err| {
-                format!("copying {} to {}: {err}", path.display(), dest.display())
-            })?;
-            count += 1;
-        }
-    }
+    let (kept, count) = studio_core::project::keep_bake(&shown, &project.folder, &project.module)?;
     let _ = crate::write_atomic(
         &made_from_path(&project.folder, &project.module),
         light_digest(state).as_bytes(),
@@ -2643,4 +2598,18 @@ pub(crate) fn pick(
         return smallest.map(|(_, target)| target);
     }
     best.map(|(_, target)| target)
+}
+
+/// Starts the bake `label` from `scene`'s lights (`start_bake`). A bake that
+/// fails to start takes its notes with it, which would otherwise stay until
+/// the next bake wrote over them.
+fn begin_bake(state: &mut EditorState, scene: &LoadedScene, label: String) {
+    match start_bake(state, scene, label) {
+        Ok(job) => state.bake_job = Some(job),
+        Err(why) => {
+            state.bake_from = None;
+            state.bake_renew = false;
+            state.say(format!("Failed to start bake: {why}"));
+        }
+    }
 }

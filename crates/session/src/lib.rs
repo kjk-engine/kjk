@@ -38,6 +38,7 @@ pub mod portraits;
 pub mod recording_source;
 pub mod rows;
 mod sheets;
+mod sim_bounds;
 pub mod view_rig;
 pub mod workshop;
 
@@ -345,6 +346,11 @@ pub struct Facts {
     /// (`BmpResRef`), resolved without probing presentation `TPC` art (`Seam 10`).
     /// The render host (`Installer::loading_screen`) still checks `load_<module>.tpc` first.
     pub load_screen: Option<String>,
+    /// The creature templates play may make in the module (`made_templates`).
+    /// The render host reads these creatures behind the loading screen, so
+    /// that it can compile the pipelines they draw with before play makes
+    /// any of them (`made::Forecast`).
+    pub made: Vec<String>,
 }
 
 /// Default byte budget for `AreaCache` when constructed via `Default`
@@ -526,6 +532,7 @@ pub struct AreaCache {
     build_count: AtomicU64,
     imported: Option<Arc<imported::Imported>>,
     bakes: Option<Bakes>,
+    sim_bounds: sim_bounds::SimBoundsCache,
 }
 
 impl Default for AreaCache {
@@ -639,6 +646,7 @@ impl AreaCache {
             build_count: AtomicU64::new(0),
             imported: None,
             bakes: None,
+            sim_bounds: sim_bounds::SimBoundsCache::default(),
         }
     }
 
@@ -692,6 +700,7 @@ impl AreaCache {
         if let Ok(mut areas) = self.areas.lock() {
             areas.retain(|c| Arc::strong_count(&c.area.collision) > 1);
         }
+        self.sim_bounds.clear();
     }
 
     /// A cache whose plans take `imported` (the import step's products for
@@ -1079,7 +1088,7 @@ impl AreaCache {
             return Err(PlanError::Cancelled);
         }
         let module = request.module.as_str();
-        let ir = ModuleIr::build(module, source)
+        let ir = ModuleIr::build_for_sim(module, source)
             .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
         if rules::task_budget::is_cancelled() {
             return Err(PlanError::Cancelled);
@@ -1164,7 +1173,7 @@ pub fn placements(
     request: &Request,
 ) -> Result<(sim::module::ModuleData, usize), PlanError> {
     let module = request.module.as_str();
-    let ir = ModuleIr::build(module, source)
+    let ir = ModuleIr::build_for_sim(module, source)
         .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
     let area = entry_area(&ir, module)?;
     let talk = source.talk();
@@ -1267,7 +1276,7 @@ pub fn plan_with_additions(
     }
     let started = Instant::now();
     let module = request.module.as_str();
-    let ir = ModuleIr::build(module, source)
+    let ir = ModuleIr::build_for_sim(module, source)
         .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
     if rules::task_budget::is_cancelled() {
         return Err(PlanError::Cancelled);
@@ -1282,8 +1291,14 @@ pub fn plan_with_additions(
     let (mut data, overridden) =
         objects::module_data(&request.game, &ir, area, &links, talk.as_deref())
             .map_err(PlanError::Data)?;
-    doors::fill(source, &mut data, &ir.areas[area]);
-    let mut tables = sheets::Tables::new(source);
+    let bounds_ctx = cache.map(|c| sim_bounds::SimBoundsCtx {
+        cache: &c.sim_bounds,
+        bakes: c.bakes.as_ref(),
+        game: request.game.as_str(),
+        module,
+    });
+    doors::fill(source, &mut data, &ir.areas[area], bounds_ctx);
+    let mut tables = sheets::Tables::with_bounds(source, bounds_ctx);
     // The creature templates the module's creatures and the party and
     // scripts are made from. With the import step's products only the
     // module's own templates are read, and those that name an item the
@@ -1352,7 +1367,7 @@ pub fn plan_with_additions(
     }
     let run_scripts = || {
         let started = Instant::now();
-        let mut tables = sheets::Tables::new(source);
+        let mut tables = sheets::Tables::with_bounds(source, bounds_ctx);
         // The placeable templates scripts may make: the module's own
         // (a party's backpack, Kashyyyk's lift basket); the install's
         // shared ones its scripts name join once the library says which.
@@ -1377,7 +1392,12 @@ pub fn plan_with_additions(
         // (the galaxy map's travel), and the area's minigame's hooks.
         let minigame = area_ir.minigame.as_ref().map(|game| {
             let per_player_hp = encounters::per_player_hp(&changes);
-            minigame::rules(source, game, per_player_hp)
+            match bounds_ctx {
+                Some(ctx) => ctx.minigame(module, per_player_hp.to_bits(), || {
+                    minigame::rules(source, game, per_player_hp)
+                }),
+                None => minigame::rules(source, game, per_player_hp),
+            }
         });
         let made = || creatures.iter().chain(placeables.iter());
         let hooked: Vec<String> = made()
@@ -1412,6 +1432,7 @@ pub fn plan_with_additions(
                 (&spoken, &carried),
                 voices,
                 bakes.map(|bakes| (bakes, request)),
+                bounds_ctx,
             )
         };
         let mut library = gather(hooked.clone());
@@ -1532,12 +1553,20 @@ pub fn plan_with_additions(
     // join the library (a companion's party AI).
     let started = Instant::now();
     let gathered_stored = library.as_ref().is_some_and(|library| library.stored);
+    // The creature templates that the gathered scripts and conversations
+    // name, for `Facts::made`.
+    let mut named_creatures: Vec<String> = Vec::new();
     let library = library.map(
         |library::Library {
              library,
              strings: named,
              ..
          }| {
+            named_creatures = named
+                .iter()
+                .filter(|name| source.exists(name, ResType::UTC))
+                .cloned()
+                .collect();
             let items = match imported {
                 Some(imported) => {
                     let mine =
@@ -1640,6 +1669,7 @@ pub fn plan_with_additions(
         cached,
         gathered_stored,
         load_screen: load_screen(source, ir.areas[area].load_screen),
+        made: made_templates(&data, named_creatures, own(ResType::UTC)),
     };
     let mut level = Level::new(&request.module, built.collision, anims)
         .with_module(data)
@@ -1674,6 +1704,95 @@ pub fn plan_with_additions(
     })
 }
 
+/// The creature templates play may make in `data`'s module (`Facts::made`),
+/// in the order the render host reads them. The templates that the module's
+/// encounters make come first. The templates that its scripts and
+/// conversations name (`named`) come next, and the module's own templates
+/// (`own`) come last. Each template is listed once, in lower case. A
+/// template of a creature that the area places from the start is left out,
+/// because the scene draws that creature already.
+fn made_templates(
+    data: &sim::module::ModuleData,
+    named: Vec<String>,
+    own: Vec<String>,
+) -> Vec<String> {
+    let mut seen: BTreeSet<String> = data
+        .objects()
+        .filter(|object| object.kind == sim::module::ObjectKind::Creature)
+        .map(|object| object.template.to_ascii_lowercase())
+        .collect();
+    let encountered: Vec<String> = data
+        .objects()
+        .filter_map(|object| object.encounter.clone())
+        .flat_map(|encounter| encounter.creatures)
+        .map(|creature| creature.template)
+        .collect();
+    encountered
+        .into_iter()
+        .chain(named)
+        .chain(own)
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect()
+}
+
+/// The creature templates a plan lists for the render host to foresee
+/// (`made_templates`). The proving ground gets a placed creature
+/// `probe_foe` and an encounter that makes `enc_a` and `enc_b`. The
+/// scripts name `P_Mira`, `probe_foe` and `enc_b`, and the module carries
+/// `own_c`, `Enc_A` and `p_mira`. The list must be `enc_a`, `enc_b`,
+/// `p_mira`, `own_c`: the encounter's templates first, each template once,
+/// in lower case, and without the placed creature. For `kjk sim probes`.
+pub fn made_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use sim::module::{ObjectData, ObjectKind, Placement};
+    use sim::spawner::{Creature, Encounter};
+    let ground = sim::determinism::proving_ground();
+    let Some(module) = ground.module() else {
+        return vec![("made templates", Err("the ground has no module".into()))];
+    };
+    let mut data = (**module).clone();
+    let at = data.entry.position;
+    let foe = ObjectData::creature(
+        "probe_foe",
+        "probe_foe",
+        at,
+        sim::combat::Sheet::dev_soldier(),
+    );
+    let creature = |template: &str| Creature {
+        template: template.to_string(),
+        cr: 1.0,
+        single: false,
+        guaranteed: 0,
+    };
+    let mut encounter = foe.clone();
+    encounter.kind = ObjectKind::Encounter;
+    encounter.template = "probe_encounter".into();
+    encounter.encounter = Some(Box::new(Encounter {
+        active: true,
+        reset: false,
+        reset_time_s: 60,
+        respawns: 0,
+        spawn_option: 1,
+        max_creatures: 2,
+        rec_creatures: 2,
+        player_only: true,
+        difficulty: 0,
+        creatures: vec![creature("enc_a"), creature("enc_b")],
+        points: Vec::new(),
+    }));
+    data.placements.push(Placement::Own(foe));
+    data.placements.push(Placement::Own(encounter));
+    let names = |names: [&str; 3]| names.map(str::to_string).to_vec();
+    let made = made_templates(
+        &data,
+        names(["P_Mira", "probe_foe", "enc_b"]),
+        names(["own_c", "Enc_A", "p_mira"]),
+    );
+    let what = format!("{made:?}");
+    let ok = made == ["enc_a", "enc_b", "p_mira", "own_c"];
+    vec![("made templates", if ok { Ok(what) } else { Err(what) })]
+}
+
 /// How far a plan has got (0 to 1) when it has read the module's objects
 /// and tables, built the area's collision, and built the navigation mesh.
 /// An area that needs no building skips the last two. The shares follow
@@ -1682,8 +1801,7 @@ pub fn plan_with_additions(
 const PLAN_READ: f32 = 0.05;
 const PLAN_COLLISION: f32 = 0.45;
 const PLAN_NAV: f32 = 0.65;
-const PLAN_MARK: f32 = 0.82;
-const PLAN_CLEARANCE: f32 = 0.88;
+const PLAN_MARK: f32 = 0.88;
 /// How far it has got once the area is built and kept.
 const PLAN_BUILT: f32 = 0.92;
 
@@ -1707,27 +1825,24 @@ fn build_area(
         &surfaces,
         clip.as_ref(),
         &request.collision.options(),
+        &|built| progress(PLAN_READ + (PLAN_COLLISION - PLAN_READ) * built),
     );
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_COLLISION);
     let walkable = area_additions::edit_nav_faces(built.nav_faces(), additions);
-    let mut nav = collision::nav::NavMesh::build_with_walk_radius(
+    let mut nav = collision::nav::NavMesh::build_unmeasured(
         &walkable,
         sim::walk::CLEARANCE * collision::UNIT,
         rules::walking::walkmesh::RADIUS_M,
+        collision::nav::SEAM_RISE,
     );
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
     progress(PLAN_NAV);
-    nav.mark(&built.level);
-    if rules::task_budget::is_tainted_or_cancelled() {
-        return Err(PlanError::Cancelled);
-    }
-    progress(PLAN_MARK);
-    nav.compute_clearance(&|idx| {
+    nav.mark_measured(&built.level, collision::nav::SEAM_RISE, &|idx| {
         area.instances
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
@@ -1735,7 +1850,7 @@ fn build_area(
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);
     }
-    progress(PLAN_CLEARANCE);
+    progress(PLAN_MARK);
     nav.add_obstacles(&built.unwalkable_faces(&surfaces));
     if rules::task_budget::is_tainted_or_cancelled() {
         return Err(PlanError::Cancelled);

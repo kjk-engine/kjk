@@ -43,8 +43,8 @@ use kjk_game::hud_api::{
 };
 use kjk_game::hud_api::{
     Actions, AimAssistApply, AimAssistTune, AimLock, AimLockTarget as Lock, Device, InHand,
-    OwnSeat, PlayView as View, PresentedDoors, PresentedSnapshot, SceneCamera, SceneSwap,
-    camera_turn, game_to_bevy, weapon_armed,
+    OwnSeat, PlayView as View, PresentedDoors, PresentedSnapshot, RenderOrigin, SceneCamera,
+    SceneSwap, camera_turn, game_to_bevy, to_bevy_world, to_game_world, weapon_armed,
 };
 
 /// How long the hip's help takes to come in fully on an enemy once found
@@ -256,6 +256,7 @@ pub(crate) struct Scene<'w, 's> {
     actions: Option<Res<'w, Actions>>,
     tune: Option<Res<'w, AimAssistTune>>,
     view: Option<Res<'w, View>>,
+    origin: Option<Res<'w, RenderOrigin>>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
     time: Res<'w, Time>,
 }
@@ -415,7 +416,11 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let range = tier.range;
     let (place, _) = scene.cameras.single().ok()?;
     let to_game = game_to_bevy().inverse();
-    let camera = (to_game * place.translation(), to_game * *place.forward());
+    let origin_ref = scene.origin.as_deref();
+    let camera = (
+        to_game_world(place.translation(), origin_ref),
+        to_game * *place.forward(),
+    );
     let eye = Vec3::from_array(sim::combat::mind::crosshair(player)) * collision::UNIT + my_lag;
     let states = scene
         .doors
@@ -440,7 +445,8 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         if distance > range {
             continue;
         }
-        let Some(to_chest) = camera_turn(chest.to_array(), Some(eye), &scene.cameras) else {
+        let Some(to_chest) = camera_turn(chest.to_array(), Some(eye), &scene.cameras, origin_ref)
+        else {
             continue;
         };
         if to_chest.length() > tier.outer_cone {
@@ -449,7 +455,8 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         // The point aimed at: toward the head by the bias, or the head
         // itself when the reticle is already on it (the pull toward the
         // critical zone).
-        let to_head = camera_turn(head.to_array(), Some(eye), &scene.cameras).unwrap_or(to_chest);
+        let to_head =
+            camera_turn(head.to_array(), Some(eye), &scene.cameras, origin_ref).unwrap_or(to_chest);
         let on_head = HEAD_RADIUS.atan2(eye.distance(head).max(0.1)).to_degrees();
         let biased = chest.lerp(head, tune.head_bias);
         let point = if raised {
@@ -483,7 +490,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         } else if point == head {
             to_head
         } else {
-            camera_turn(point.to_array(), Some(eye), &scene.cameras).unwrap_or(to_chest)
+            camera_turn(point.to_array(), Some(eye), &scene.cameras, origin_ref).unwrap_or(to_chest)
         };
         let score =
             ANGLE_WEIGHT * to.length() / tier.outer_cone + DISTANCE_WEIGHT * distance / range;
@@ -536,7 +543,12 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
 /// snap's inner cone (yellow) as well,
 /// the line of sight to the point aimed at (green), and the enemy's body
 /// round that point (red).
-pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizmos: Gizmos) {
+pub(crate) fn draw(
+    aim: Res<AimLock>,
+    tune: Option<Res<AimAssistTune>>,
+    origin: Option<Res<RenderOrigin>>,
+    mut gizmos: Gizmos,
+) {
     let Some(tune) = tune.filter(|tune| tune.debug && tune.on) else {
         return;
     };
@@ -544,7 +556,8 @@ pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizm
         return;
     };
     let to_bevy = game_to_bevy();
-    let at = |p: Vec3| to_bevy * p;
+    let origin_ref = origin.as_deref();
+    let at = |p: Vec3| to_bevy_world(p, origin_ref);
     let forward = forward.normalize_or_zero();
     if forward == Vec3::ZERO {
         return;

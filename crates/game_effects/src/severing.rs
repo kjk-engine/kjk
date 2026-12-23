@@ -621,6 +621,7 @@ pub struct SeverAuxParams<'w> {
     pub images: ResMut<'w, Assets<Image>>,
     pub view: Option<ResMut<'w, kjk_game::play_view::View>>,
     pub rebound: ResMut<'w, ReboundWeapons>,
+    pub origin: Option<Res<'w, kjk_game::scene::RenderOrigin>>,
 }
 
 #[derive(Default)]
@@ -876,7 +877,7 @@ pub fn apply(
         }
 
         // Precompute Game-Z-up world matrices of body nodes.
-        let to_game = kjk_game::scene::game_to_bevy().inverse();
+        let origin_ref = aux.origin.as_deref();
         // Set when a `+` piece still weights a bone with no `+` sibling.
         let unposed = std::cell::Cell::new(false);
         let mut hooked_rehung: HashMap<Entity, bool> = HashMap::new();
@@ -895,17 +896,20 @@ pub fn apply(
             {
                 continue;
             }
+            // The cut halves are lasting copies of the material, so they
+            // take its own look, also while a creature made in play is
+            // drawn with a substitute (`game_render::substitute`).
             let is_opaque_body = matches!(
-                odyssey_mat.surface,
+                odyssey_mat.own_surface(),
                 kjk_game::surface::Surface::Opaque
                     | kjk_game::surface::Surface::OpaqueEnvMasked
                     | kjk_game::surface::Surface::Cutout
             );
             let base_mat_for_cap = (shared_cap_mat.is_none()
                 || (is_saber && shared_collar_mat.is_none()))
-            .then(|| odyssey_mat.clone());
+            .then(|| odyssey_mat.own_look());
             let base_mat_for_slice = (!fx.sever_fx.sliced_mats.contains_key(&material.0.id()))
-                .then(|| odyssey_mat.clone());
+                .then(|| odyssey_mat.own_look());
             // Lazily create ONE shared `wound_cap` + ONE shared `wound_collar` material for this cut.
             let cap_mat_handle = shared_cap_mat
                 .get_or_insert_with(|| {
@@ -948,7 +952,7 @@ pub fn apply(
                                 .unwrap_or_else(|| {
                                     materials
                                         .get(&material.0)
-                                        .cloned()
+                                        .map(OdysseyMaterial::own_look)
                                         .expect("material present")
                                 })
                                 .sliced_body();
@@ -1102,7 +1106,7 @@ pub fn apply(
                         cloth_count += 1;
                         let local_slot = (slot_val.saturating_sub(*first_slot) / 2) as usize;
                         if let Some(&bw) = bevy_world_pts.get(local_slot) {
-                            let gw = to_game * bw;
+                            let gw = kjk_game::scene::to_game_world(bw, origin_ref);
                             // Un-skin live cloth vertex back to rest space so the planar
                             // slicer sees its exact billowed cloth shape!
                             if let (Some(sk), Some(bp)) = (skin, inv_bind_opt) {
@@ -2294,16 +2298,18 @@ pub fn smoulder(
     mut smoulders: ResMut<Smoulders>,
     mut bursts: Option<ResMut<kjk_game::fight_effects::Bursts>>,
     mut blasters: Option<ResMut<BlasterShots>>,
+    origin: Option<Res<kjk_game::scene::RenderOrigin>>,
     globals: Query<&GlobalTransform>,
 ) {
     let now = kjk_game::sim_host::view_ms(&presented.0);
-    let to_game = kjk_game::scene::game_to_bevy().inverse();
+    let origin_ref = origin.as_deref();
     if let Some(bursts) = bursts.as_deref_mut() {
         smoulders.wisps.retain_mut(|wound| {
             let Ok(node) = globals.get(wound.node) else {
                 return false;
             };
-            let at = to_game * node.transform_point(wound.local) / collision::UNIT;
+            let at = kjk_game::scene::to_game_world(node.transform_point(wound.local), origin_ref)
+                / collision::UNIT;
             while wound.next_ms <= now.min(wound.until_ms) {
                 bursts.0.push(kjk_game::fight_effects::Burst {
                     effect: SMOULDER,
@@ -2563,6 +2569,7 @@ fn uncut_rehung_probe() -> Result<String, String> {
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,
@@ -2771,6 +2778,7 @@ fn uncut_dead_hook_probe() -> Result<String, String> {
     world.insert_resource(kjk_game::sim_host::SceneSwap {
         generation: 1,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: sim::Level::arena(),
         scene: true,

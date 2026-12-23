@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::creature;
 use asset_odyssey::hooks;
-use asset_odyssey::model::{Matrix, ModelIr};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use asset_odyssey::module::{AreaGrass, AreaWeather, Kind, Missing, ModuleIr, Source};
 use asset_odyssey::texture::TextureIr;
 use asset_odyssey::weather::Fall;
@@ -832,7 +832,7 @@ pub struct BladeSpec {
     /// their own textures (`weapons::kotor_blades`). It grows and shrinks
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
-    pub meshes: Vec<asset_odyssey::model::MeshIr>,
+    pub meshes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -1027,7 +1027,7 @@ struct LruNode<K, V> {
 
 /// O(1) lookup, promotion, insertion and eviction LRU cache with optional byte
 /// cap and non-reordering `peek()` for speculative background reads.
-struct LruCache<K, V> {
+pub(crate) struct LruCache<K, V> {
     index: HashMap<K, usize>,
     slots: Vec<Option<LruNode<K, V>>>,
     free: Vec<usize>,
@@ -1085,7 +1085,7 @@ impl ViewerCacheStats {
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    fn new(max_entries: usize, max_bytes: usize) -> Self {
+    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             index: HashMap::new(),
             slots: Vec::new(),
@@ -1169,7 +1169,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         Some(node)
     }
 
-    fn get(&mut self, key: &K) -> Option<&V> {
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
         let Some(&idx) = self.index.get(key) else {
             self.misses += 1;
             return None;
@@ -1209,7 +1209,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.total_bytes = 0;
     }
 
-    fn insert(&mut self, key: K, value: V, bytes: usize) {
+    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some(&idx) = self.index.get(&key) {
             self.detach(idx);
             if let Some(node) = self.slots[idx].as_mut() {
@@ -1608,21 +1608,19 @@ pub fn strip_texture_pixels(tex: &mut TextureIr) {
     tex.frame_mips.shrink_to_fit();
 }
 
+/// Approximate heap byte footprint of a [`MeshIr`] for LRU budgeting.
+pub(crate) fn mesh_byte_size(mesh: &MeshIr) -> usize {
+    mesh.positions.len() * 12
+        + mesh.normals.len() * 12
+        + mesh.uv1.len() * 8
+        + mesh.uv2.len() * 8
+        + mesh.indices.len() * 4
+        + 256
+}
+
 /// Approximate heap byte footprint of a [`ModelIr`] for LRU budgeting.
 fn model_ir_byte_size(ir: &ModelIr) -> usize {
-    let mesh_bytes: usize = ir
-        .meshes
-        .iter()
-        .chain(&ir.folded)
-        .map(|m| {
-            m.positions.len() * 12
-                + m.normals.len() * 12
-                + m.uv1.len() * 8
-                + m.uv2.len() * 8
-                + m.indices.len() * 4
-                + 256
-        })
-        .sum();
+    let mesh_bytes: usize = ir.meshes.iter().chain(&ir.folded).map(mesh_byte_size).sum();
     let anim_bytes: usize = ir
         .animations
         .iter()
@@ -1659,9 +1657,26 @@ fn texture_with_key(resolver: &Resolver, name: &str) -> Option<(TextureIr, Optio
     Some(((*arc).clone(), key))
 }
 
+/// The texture `name` when it is still in the decoded texture cache, with the
+/// cache key it was found under. It never reads the disk, so the main thread
+/// can call it in the middle of play.
+pub fn cached_texture(resolver: &Resolver, name: &str) -> Option<(Arc<TextureIr>, TextureKey)> {
+    let key = resolver.texture_cache_key(name)?;
+    let hit = TEXTURES.lock().ok()?.peek(&key).cloned()?;
+    Some((hit, key))
+}
+
 /// Zero-copy cached texture lookup returning `Arc<TextureIr>`.
 pub fn texture_arc(resolver: &Resolver, name: &str) -> Option<Arc<TextureIr>> {
     texture_arc_with_key(resolver, name).map(|(arc, _)| arc)
+}
+
+/// Decodes the texture `name` like [`texture_arc`], and returns the files it
+/// came from. It reads the disk when the decoded texture cache does not have
+/// the texture, so only a background thread should call it.
+pub fn decoded_texture(resolver: &Resolver, name: &str) -> Option<(Arc<TextureIr>, TextureKey)> {
+    let (texture, key) = texture_arc_with_key(resolver, name)?;
+    Some((texture, key?))
 }
 
 fn texture_arc_with_key(
@@ -2119,11 +2134,30 @@ fn judge(
     }
 }
 
+/// Whether the set in `folder` may have been made with the mods' rooms and
+/// cannot say so: it was stamped before kjk listed the replaced rooms, or
+/// without any. A mod's own bake, one given with `--bake` and one that
+/// `KJK_DETAIL_BAKES` names count. A bake of the lighting download is never
+/// made with a mod's rooms.
+fn made_before_replaced_rooms(
+    folder: &BakeFolder,
+    stamp: &crate::bake_fingerprint::Fingerprint,
+    current: &crate::bake_fingerprint::Current,
+) -> bool {
+    let lists_none = (stamp.exact.as_ref()).is_none_or(|exact| exact.replaced.is_empty());
+    let downloaded = (folder.source.dir_path())
+        .is_some_and(|dir| DOWNLOAD_PATHS.iter().any(|path| path == dir));
+    lists_none
+        && !downloaded
+        && !current.replaced.is_empty()
+        && stamp.rooms != current.print.rooms
+}
+
 /// Judges candidate bake sources against `resolver`'s files for `area` and
 /// returns the accepted `Used` entries in list order.
 fn resolve_used_bakes(
     resolver: &Resolver,
-    area: &asset_odyssey::module::AreaIr,
+    (area, area_data): (&asset_odyssey::module::AreaIr, &crate::area_data::AreaData),
     candidates: Vec<Arc<BakeFolder>>,
 ) -> Vec<Used> {
     use crate::bake_fingerprint::Verdict;
@@ -2145,7 +2179,7 @@ fn resolve_used_bakes(
         BTreeMap::new();
     if !stamped.is_empty() {
         let started = std::time::Instant::now();
-        let current = crate::bake_fingerprint::current(resolver, area);
+        let current = crate::bake_fingerprint::current_drawn(resolver, area, area_data);
         let name = current.print.area.as_str();
         bevy::log::info!(
             "{name}: the game's files have the fingerprint rooms {} placeables {} (computed in {:.0} ms)",
@@ -2153,8 +2187,22 @@ fn resolve_used_bakes(
             current.print.placeables,
             started.elapsed().as_secs_f64() * 1000.0
         );
+        // The game's files without the mods' rooms, for the bakes stamped
+        // before kjk listed the replaced rooms.
+        let plain = std::cell::OnceCell::new();
         let judged: Vec<(usize, Arc<BakeFolder>, Judged)> = (stamped.iter())
-            .map(|(index, folder, stamp)| (*index, Arc::clone(folder), judge(stamp, &current)))
+            .map(|(index, folder, stamp)| {
+                let current = if made_before_replaced_rooms(folder, stamp, &current) {
+                    bevy::log::info!(
+                        "{name}: the bake in {} does not say which rooms the mods replaced in it, so the game takes it as made with the mods' rooms",
+                        folder.source.label()
+                    );
+                    plain.get_or_init(|| crate::bake_fingerprint::current(resolver, area))
+                } else {
+                    &current
+                };
+                (*index, Arc::clone(folder), judge(stamp, current))
+            })
             .collect();
         let verdicts: Vec<(usize, Verdict)> = (judged.iter())
             .map(|(index, _, judged)| (*index, judged.verdict.clone()))
@@ -4659,14 +4707,16 @@ pub fn module_hanging_inputs(
         }
     }
     for new in new_room_lightmaps(&area_data, &rooms, &models) {
-        lightmaps
-            .entry(new.name.clone())
-            .or_insert_with(|| new_lightmap_picture(&new));
+        if !lightmaps.contains_key(&new.name) {
+            let stood_for = (new.stands_for.as_deref()).and_then(|name| lightmaps.get(name));
+            let picture = new_lightmap_picture(&new, stood_for);
+            lightmaps.insert(new.name.clone(), picture);
+        }
         lm_names.insert(new.name);
     }
     let bake_candidates =
         candidate_bakes_for(&ir.name, &area.resref, level_data, None, true, false);
-    let used = resolve_used_bakes(&resolver, area, bake_candidates);
+    let used = resolve_used_bakes(&resolver, (area, &area_data), bake_candidates);
     let _ = baked_lightmaps(&used, &area_data, &lm_names, &mut lightmaps);
 
     let floor_tex = area_data
@@ -4844,6 +4894,9 @@ fn new_room_lightmaps(
     models: &[Placed],
 ) -> Vec<crate::replacement::NewLightmap> {
     let mut out: Vec<crate::replacement::NewLightmap> = Vec::new();
+    if !area_data.has_replacements() {
+        return out;
+    }
     for placed in rooms.iter().filter_map(|room| models.get(room.model?)) {
         for new in crate::replacement::room_new_lightmaps(area_data, &placed.ir) {
             if !out.iter().any(|known| known.name == new.name) {
@@ -4854,11 +4907,66 @@ fn new_room_lightmaps(
     out
 }
 
-/// The stored picture of a new lightmap (`new_room_lightmaps`): the light
-/// its mesh showed before, which a bake replaces.
-fn new_lightmap_picture(new: &crate::replacement::NewLightmap) -> TextureIr {
+/// Adds the textures to `textures` that the replacements of `models` draw
+/// with and the models' own meshes do not name (`replacement::draw_meshes`),
+/// such as the texture of a mesh a replacement adds. `rooms` say which models
+/// are rooms.
+fn add_replacement_textures(
+    resolver: &Resolver,
+    (area_data, rooms, models): (&crate::area_data::AreaData, &[RoomView], &[Placed]),
+    textures: &mut BTreeMap<String, TextureIr>,
+) {
+    if !area_data.has_replacements() {
+        return;
+    }
+    let mut names = BTreeSet::new();
+    let room_models: BTreeSet<usize> = rooms.iter().filter_map(|room| room.model).collect();
+    for (index, placed) in models.iter().enumerate() {
+        let is_room = room_models.contains(&index);
+        let Some(drawn) = crate::replacement::draw_meshes(area_data, &placed.ir, is_room) else {
+            continue;
+        };
+        let own: BTreeSet<&str> = (placed.ir.meshes.iter())
+            .filter_map(|mesh| mesh.texture.as_deref())
+            .collect();
+        names.extend(
+            (drawn.iter())
+                .filter_map(|mesh| mesh.texture.as_deref())
+                .filter(|name| !own.contains(name) && !textures.contains_key(*name))
+                .map(str::to_string),
+        );
+    }
+    for name in names {
+        if let Some(texture) = texture(resolver, &name) {
+            textures.insert(name, texture);
+        }
+    }
+}
+
+/// The textures that `models`, none of them a room, are drawn with, by name,
+/// and the names of the models' own textures that are missing. The
+/// replacements that the mods of `area_data` have for `models` are built
+/// here, in the loading task, so that the frame that spawns the models finds
+/// them built.
+pub(crate) fn drawn_textures(
+    resolver: &Resolver,
+    area_data: &crate::area_data::AreaData,
+    models: &[Placed],
+) -> (BTreeMap<String, TextureIr>, Vec<String>) {
+    let (mut found, missing) = textures(resolver, models);
+    add_replacement_textures(resolver, (area_data, &[], models), &mut found);
+    (found, missing)
+}
+
+/// The stored picture of a new lightmap (`new_room_lightmaps`), in its
+/// fallback colour (`NewLightmap::fallback`), which a bake replaces.
+/// `stood_for` is the lightmap it stands for, when that is loaded.
+fn new_lightmap_picture(
+    new: &crate::replacement::NewLightmap,
+    stood_for: Option<&TextureIr>,
+) -> TextureIr {
     const SIDE: u32 = 4;
-    let [r, g, b] = new.shown.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let [r, g, b] = new.fallback(stood_for).map(|v| (v * 255.0).round() as u8);
     TextureIr {
         width: SIDE,
         height: SIDE,
@@ -5671,7 +5779,7 @@ pub fn module_scene_with(
         lightmaps,
         classic,
     );
-    let used = resolve_used_bakes(resolver, area, candidates);
+    let used = resolve_used_bakes(resolver, (area, &area_data), candidates);
     let has_accepted_bake = takes_bake(&used, &area.resref);
     let (lighting_mode, area_baked) = crate::light_mode::resolve_mode(
         crate::light_mode::chosen(),
@@ -6337,11 +6445,20 @@ pub fn module_scene_with(
             textures.insert(name.clone(), texture);
         }
     }
+    add_replacement_textures(resolver, (&area_data, &rooms, &models), &mut textures);
     let mut lm_names = room_lightmaps(&rooms, &models);
     for new in new_room_lightmaps(&area_data, &rooms, &models) {
-        textures
-            .entry(new.name.clone())
-            .or_insert_with(|| new_lightmap_picture(&new));
+        if !textures.contains_key(&new.name) {
+            let stood_for = (new.stands_for.as_deref())
+                .and_then(|name| {
+                    textures
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                })
+                .map(|(_, texture)| texture);
+            let picture = new_lightmap_picture(&new, stood_for);
+            textures.insert(new.name.clone(), picture);
+        }
         lm_names.insert(new.name);
     }
     let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &area_data, &lm_names, &mut textures);

@@ -79,6 +79,7 @@ impl Plugin for EffectsPlugin {
             // before the warm-up reads the new meshes.
             spawn_laid_out
                 .after(kjk_game::scene::SceneSpawn)
+                .after(game_render::cell_streamer::CellsTornDown)
                 .before(kjk_game::pipelines::WarmupStart)
                 .run_if(kjk_game::scene::primary_scene_changed),
         );

@@ -833,7 +833,7 @@ impl Plugin for WeatherAndFogPlugin {
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 WeatherWanted,
             >::default())
-            .configure_sets(Update, WeatherFollowed.after(crate::spawn::spawn_scene))
+            .configure_sets(Update, WeatherFollowed.after(crate::cell_streamer::CellsTornDown))
             .add_systems(
                 Update,
                 follow_weather_wanted

@@ -148,7 +148,7 @@ pub(crate) fn tried(
     );
     let mut state = world.script_state().clone();
     state.pending.clear();
-    state.pending.push(sim::script::Pending::new(
+    state.pending.push_back(sim::script::Pending::new(
         &script,
         script_ncs::vm::ObjectId(caller.0),
     ));

@@ -75,8 +75,8 @@ import kjk::odyssey_shadows::{
     SUN_RAY_SOURCE, characters_only, light_visibility, near_casters, no_casters, untagged_owner
 };
 import kjk::odyssey_probes::{
-    probe_has_light, probe_hybrid_meta, probe_indirect_linear, probe_is_hybrid, probe_light,
-    probe_light_above
+    probe_has_light, probe_hybrid_meta, probe_indirect_linear, probe_is_character, probe_is_hybrid,
+    probe_light, probe_light_above
 };
 import kjk::odyssey_ambient::{
     LIGHTMAP_OCCLUDED, ambient_open, apply_dark_room_lift, dark_room_light, room_light_kept
@@ -87,7 +87,7 @@ import kjk::odyssey_fight_lights::{
 };
 import kjk::odyssey_fitted_lights::{FITTED_BOUNCE};
 @if(FITTED_LIGHTS || RT_DIRECT_SHADING) import kjk::odyssey_fitted_lights::{
-    fitted_lights, fitted_room_scale, fitted_visibility
+    character_lamp_limit, fitted_lights, fitted_room_scale, fitted_visibility
 };
 import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
 @if(HAS_PAINT_COAT || WET_SURFACE) import kjk::odyssey_brdf::{
@@ -2156,6 +2156,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 char_gain = fitted_room_scale(char_room);
             }
             let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
+            if probe_is_character(owner) {
+                char_gain = char_gain * character_lamp_limit(fitted_res.brightest * char_gain);
+            }
             fight = fight + fitted_res.lit * (params.diffuse.rgb * char_gain);
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec * char_gain;
@@ -2166,7 +2169,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // Phase 3 Hybrid Character Lighting: linear indirect 3D probes +
             // live direct fitted lights & twin suns with zero wraparound.
             let hybrid_meta = probe_hybrid_meta(owner);
-            let direct_scale = hybrid_meta.x;
+            var direct_scale = hybrid_meta.x;
             let sun1_vis = hybrid_meta.y;
             let sun2_vis = hybrid_meta.z;
             let model_room = min(u32(hybrid_meta.w + 0.5), VIS_ROOMS);
@@ -2198,6 +2201,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 pbr.roughness,
                 pbr.f0,
             );
+            if probe_is_character(owner) {
+                direct_scale = direct_scale * character_lamp_limit(fitted_res.brightest * direct_scale);
+            }
             let fitted_direct = fitted_res.lit * direct_scale;
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec * direct_scale;
@@ -2207,7 +2213,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let s1_face = select(1.0, max(0.0, dot(normal, probe_list.sun_way.xyz)), has_normal);
                 var s1_shadow = 1.0;
                 if near.caster_mask != 0u && s1_face > 0.0 {
-                    s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                    s1_shadow = fitted_visibility(position, surface_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 0u);
                 }
                 sun_direct = sun_direct + probe_list.sun_colour.rgb * (s1_face * sun1_vis * s1_shadow);
                 if pbr_on && has_normal {
@@ -2218,7 +2224,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let s2_face = select(1.0, max(0.0, dot(normal, probe_list.sun2_way.xyz)), has_normal);
                 var s2_shadow = 1.0;
                 if near.caster_mask != 0u && s2_face > 0.0 {
-                    s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                    s2_shadow = fitted_visibility(position, surface_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false, 1u);
                 }
                 sun_direct = sun_direct + probe_list.sun2_colour.rgb * (s2_face * sun2_vis * s2_shadow);
                 if pbr_on && has_normal {

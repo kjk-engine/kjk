@@ -951,6 +951,11 @@ pub struct ModComponentSpec {
     pub sync: ModComponentSync,
     pub mirror: Option<ModComponentMirror>,
     pub lifetime: ModComponentLifetime,
+    /// The bytes of a row at which its places begin, each three little-endian
+    /// `f32` in metres (`[components.<id>].places`). `None` when the mod does
+    /// not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<u16>>,
 }
 
 /// What the game does with a mod action that a player sends while the game
@@ -1366,6 +1371,29 @@ pub struct ModManifest {
     pub presentation: Option<PresentationSection>,
     /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
     pub settings: Vec<ModSettingSpec>,
+    /// Optional `[streaming]` section declaring multi-cell compatibility (`PR 4.0b` / `H8`).
+    pub streaming: StreamingSection,
+}
+
+/// Optional `[streaming]` section in `mod.toml` (`PR 4.0b` / `H8`).
+///
+/// Defaults to `multi_cell = false` so untagged third-party mods safely keep a
+/// campaign in `UniverseMode::SingleCell` unless they opt in explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StreamingSection {
+    pub multi_cell: bool,
+}
+
+/// Built-in engine combat modes that are natively multi-cell compatible (`H8`).
+pub const BUILTIN_MULTI_CELL_MODES: &[&str] = &["combat_action", "combat_rtwp"];
+
+/// Returns `true` when `mod_id` is explicitly cleared for `UniverseMode::MultiCell`
+/// (either a built-in multi-cell engine mode or a mod declaring `[streaming] multi_cell = true`).
+pub fn is_multi_cell_allowed(mod_id: &str, streaming: Option<&StreamingSection>) -> bool {
+    BUILTIN_MULTI_CELL_MODES
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(mod_id))
+        || streaming.is_some_and(|s| s.multi_cell)
 }
 
 /// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
@@ -1480,6 +1508,7 @@ impl ModManifest {
                     | "client"
                     | "presentation"
                     | "settings"
+                    | "streaming"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1920,6 +1949,31 @@ impl ModManifest {
             Some(item) => settings_section(item)?,
         };
 
+        let streaming = match doc.get("streaming") {
+            None => StreamingSection::default(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "`[streaming]` must be a table".to_string())?;
+                let mut section = StreamingSection::default();
+                for (k, v) in tbl.iter() {
+                    match k {
+                        "multi_cell" => {
+                            section.multi_cell = v.as_bool().ok_or_else(|| {
+                                "`[streaming].multi_cell` must be a bool".to_string()
+                            })?;
+                        }
+                        other => {
+                            return Err(format!(
+                                "unknown key {other:?} in `[streaming]` section of mod.toml"
+                            ));
+                        }
+                    }
+                }
+                section
+            }
+        };
+
         Ok(ModManifest {
             id,
             name,
@@ -1954,6 +2008,7 @@ impl ModManifest {
             client_hud_slots,
             presentation,
             settings,
+            streaming,
         })
     }
 
@@ -2670,6 +2725,37 @@ fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, Strin
     Ok(out)
 }
 
+/// How many bytes of a row one of its places takes.
+const PLACE_BYTES: u16 = 12;
+
+/// Reads `places` of a component: the bytes at which the places of a row begin.
+fn component_places(
+    item: &Item,
+    section: &str,
+    size: ModComponentSize,
+    lifetime: ModComponentLifetime,
+) -> Result<Vec<u16>, String> {
+    let (ModComponentSize::Fixed(bytes) | ModComponentSize::Variable(bytes)) = size;
+    let list = item
+        .as_array()
+        .ok_or_else(|| format!("mod.toml `{section}.places` must be a list of byte offsets"))?;
+    if lifetime == ModComponentLifetime::Game && !list.is_empty() {
+        return Err(format!(
+            "mod.toml `{section}` lasts the whole game, so its rows belong to no area and cannot store places"
+        ));
+    }
+    let fits = |at: &u16| (at.checked_add(PLACE_BYTES)).is_some_and(|end| end <= bytes);
+    let offset = |value: &toml_edit::Value| {
+        let at = value.as_integer().and_then(|at| u16::try_from(at).ok());
+        at.filter(fits).ok_or_else(|| {
+            format!(
+                "mod.toml `{section}.places` has {value}, but a place takes {PLACE_BYTES} bytes of a row of {bytes} bytes"
+            )
+        })
+    };
+    list.iter().map(offset).collect()
+}
+
 fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
     let tbl = item
         .as_table_like()
@@ -2682,7 +2768,10 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync" | "mirror" | "lifetime") {
+            if !matches!(
+                key,
+                "size" | "max" | "sync" | "mirror" | "lifetime" | "places"
+            ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -2786,12 +2875,16 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 })?
             }
         };
+        let places = (sub.get("places"))
+            .map(|item| component_places(item, &section, size, lifetime))
+            .transpose()?;
         out.push(ModComponentSpec {
             id,
             size,
             sync,
             mirror,
             lifetime,
+            places,
         });
     }
     Ok(out)

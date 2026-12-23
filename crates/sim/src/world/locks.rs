@@ -167,7 +167,7 @@ pub const IMPOSSIBLE_DC: u8 = rules::interaction::security::IMPOSSIBLE_DC;
 
 /// What the step's keys did, for the scripts: each object unlocked and
 /// who unlocked it; whether a key was used up (the goods change).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Locks {
     pub unlocked: Vec<(SimId, SimId)>,
     pub used_items: bool,
@@ -178,6 +178,7 @@ pub(crate) struct Locks {
 
 /// A locked object that failed to open for a seat's player (`seat`), every
 /// player there is (`seats`) hearing it.
+#[derive(Clone)]
 struct Refusal {
     object: SimId,
     seat: Seat,

@@ -571,12 +571,25 @@ pub struct SceneSwap {
     /// Monotonic session counter: increments ONLY on a true session reset
     /// (new game, save reload, menu return), NOT on ordinary module transitions.
     pub session_generation: u32,
+    /// Seamless primary-cell promotion counter (`PR 4.3a` / `M4-9` / `M4-10`):
+    /// increments when primary cell changes across an open portal seam WITHOUT
+    /// incrementing `generation`, preserving camera rig, lock-on, FX, severing,
+    /// and Classic RTwP HUD state.
+    pub cell_rev: u64,
     pub body: Option<Vec<usize>>,
     pub level: Level,
     pub scene: bool,
     /// Module archive resolver already opened off-thread by `Installer::prepare`,
     /// handed straight to `dialogue_view` to avoid main-thread archive opens.
     pub resolver: Option<Arc<vfs::resolver::Resolver>>,
+}
+
+impl SceneSwap {
+    /// Seamlessly updates `level` and bumps `cell_rev` without incrementing `generation`.
+    pub fn promote_primary_cell(&mut self, level: Level) {
+        self.level = level;
+        self.cell_rev = self.cell_rev.wrapping_add(1);
+    }
 }
 
 /// The loading screen's state, for the view that draws it
@@ -1692,14 +1705,26 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             Presented::shared(last.clone()),
             vec![last.clone()],
         ));
+        // The first module's resolver, as a later area change hands in its
+        // own. Without it, the video memory pressure system could not read a
+        // texture of the first area again, and dialogue would open the
+        // module's archives on the main thread at its first line.
+        let resolver = (lifecycle.as_ref())
+            .zip(world.level().module())
+            .and_then(|(lifecycle, module)| lifecycle.installer.resolver(&module.name).ok())
+            .map(Arc::new);
         app.insert_resource(SceneSwap {
             generation: 0,
             session_generation: 1,
+            cell_rev: 0,
             body: None,
             level: world.level().clone(),
             scene: false,
-            resolver: None,
+            resolver,
         });
+        app.init_resource::<crate::presented_universe::PresentedUniverse>();
+        app.init_resource::<crate::presented_universe::ActiveLevels>();
+        app.init_resource::<crate::stream_policy::StreamPolicy>();
         app.get_resource_or_insert_with(States::default)
             .0
             .extend(states.0);
@@ -3943,9 +3968,14 @@ fn advance(
                     };
                     set_primary_scene_commands(&mut commands, Box::new(scene));
                 }
+                commands.insert_resource(crate::made::Forecast::new(
+                    authority.world.level().name(),
+                    prepared.plan.facts.made,
+                ));
                 *swap = SceneSwap {
                     generation: authority.generation,
                     session_generation: authority.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: authority.world.level().clone(),
                     scene,
@@ -4677,7 +4707,10 @@ fn advance(
         && let Some(lifecycle) = &authority.lifecycle
     {
         let is_replay = matches!(authority.source, Source::Replay { .. });
-        let want_scene = lifecycle.body.is_some();
+        // Under video memory pressure, the next area's scene is not built
+        // ahead: its textures would only be freed again (`video_memory`).
+        let want_scene = lifecycle.body.is_some()
+            && crate::video_memory::pressure() == crate::video_memory::Pressure::Normal;
         let installer = lifecycle.installer.clone();
         let seat = authority.seat;
         let cam_angles = last_cam

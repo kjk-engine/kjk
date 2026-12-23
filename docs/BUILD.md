@@ -200,11 +200,25 @@ that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
 (`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
-crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+crate's `ico` and `bmp` formats. `embed-resource`, which builds that icon into
+`kjk.exe`, is a dependency on Windows only. It turns on features of `memchr` and
+`toml_datetime` that the tests build without, so on Windows the tests still
+compile the game a second time. The plain `cargo test --release -p
 approved_tests` does not build the game at all.
 
-A new worktree's `target/` starts as a copy of the shared build seed,
-before its first `cargo` command. The build seed is one build folder made
+There are two ways to make the first build in a new worktree fast. Use one
+of them and not both, because the cache cannot use crates that were compiled
+against the seed's copies of the dependencies.
+
+- **A compiler cache.** With `kache` as cargo's `rustc-wrapper`, the first
+  build in a new worktree took 20 and 43 seconds on an M-series MacBook with
+  other builds running (2026-12-22). The cache also stores our own crates and
+  the crates that `cargo clippy` checked. The next section names the one rule
+  that our crates must follow for this.
+- **The build seed**, on a machine without a compiler cache.
+
+With the seed, a new worktree's `target/` starts as a copy of the shared build
+seed, before its first `cargo` command. The build seed is one build folder made
 from `origin/main`, kept in `~/Library/Caches/kjk-seed/target`. On macOS
 the copy is a clone (APFS copy-on-write). It takes about a second and no
 disk. Cargo then rebuilds our crates alone (80 s), never Bevy and the
@@ -230,6 +244,29 @@ in, so a clone never reuses it, and it is most of a build folder's size.
 Worktrees keep their own `target/`: one shared by all (`CARGO_TARGET_DIR`)
 makes parallel builds wait on its lock and rebuilds our crates at every
 switch of branch.
+
+### Compiled crates that worktrees use together
+
+A compiler cache such as `kache` or `sccache` can take a crate that one
+worktree compiled and use it in another worktree. This works only when the
+crate does not read the path of its checkout while it compiles. When it
+does, the crate and every crate that depends on it are compiled again in
+each worktree.
+
+So a library crate must not use `env!("CARGO_MANIFEST_DIR")` anywhere:
+
+- To find a file of the checkout while the program runs, use
+  `ui::catalogue::root()`.
+- To build a file's text into the program, write its path from the source
+  file that names it, `include_str!("grass.wgsl")`. The compiler tells the
+  cache every variable that the crate reads, so
+  `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))` also ties the
+  crate to its checkout, even though only the text is built in.
+- A build script that writes Rust source writes the text of a data file
+  into it, and not the file's path.
+
+Programs, build scripts and tests may build in the path, because no other
+crate depends on them.
 
 ### A build for look work
 

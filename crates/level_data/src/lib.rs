@@ -127,26 +127,45 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const FOLDERS: [&str; 5] = ["areas", "maps", "lighting", "bakes", "ja"];
 
 /// The files with a fixed name that a bake folder may hold.
-pub const BAKE_NAMES: [&str; 8] = [
+pub const BAKE_NAMES: [&str; 11] = [
     "fill.txt",
     "floor.txt",
     "unlit.txt",
     "indirect.txt",
     "sky.txt",
-    "props.txt",
+    "stored.txt",
     "placeables.txt",
+    "props.txt",
+    "probes-hybrid.txt",
     "probes-hybrid.bin",
+    "fingerprint.txt",
 ];
 
+/// The ending of a picture that says where a lightmap's light comes from.
+const DIRECTION_ENDING: &str = ".dir.png";
+
 /// The endings of the other files a bake folder may hold. Each such file
-/// has a name before its ending, such as `m13aa_01a.klm`.
-pub const BAKE_ENDINGS: [&str; 2] = [".klm", ".dir.png"];
+/// has a name before its ending, such as `m13aa_01a.klm`. `.dir.png` stands
+/// before `.png`, because a file has the first ending that fits it.
+pub const BAKE_ENDINGS: [&str; 3] = [DIRECTION_ENDING, ".klm", ".png"];
+
+/// The ending in `BAKE_ENDINGS` of `file`, a name in lower case. `None` for
+/// a file with another ending, or with no name before it.
+fn bake_ending(file: &str) -> Option<&'static str> {
+    let end = BAKE_ENDINGS.into_iter().find(|end| file.ends_with(end))?;
+    (file.len() > end.len()).then_some(end)
+}
 
 /// Whether `file`, a name inside a bake folder, is one a bake folder may
-/// hold.
-fn is_bake_file(file: &str) -> bool {
-    let named = |end: &&str| file.strip_suffix(end).is_some_and(|stem| !stem.is_empty());
-    BAKE_NAMES.contains(&file) || BAKE_ENDINGS.iter().any(named)
+/// hold. These are the files of a bake that the game reads.
+pub fn is_bake_file(file: &str) -> bool {
+    let file = file.to_ascii_lowercase();
+    BAKE_NAMES.contains(&file.as_str()) || bake_ending(&file).is_some()
+}
+
+/// Whether `file`, a name inside a bake folder, is a baked lightmap.
+pub fn is_baked_lightmap(file: &str) -> bool {
+    bake_ending(&file.to_ascii_lowercase()).is_some_and(|end| end != DIRECTION_ENDING)
 }
 
 /// A capability a mod declares under `[capabilities]` for its level files

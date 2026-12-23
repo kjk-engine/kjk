@@ -15,7 +15,7 @@ use super::*;
 /// closed this step, or the world was just made. Not in the snapshot: a
 /// world made from one looks once, and finds no one shut in unless the
 /// snapshot already held them so.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(super) struct DoorShut(pub bool);
 
 impl Default for DoorShut {

@@ -31,7 +31,7 @@ pub struct GlbMesh {
     pub uv2: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// Each corner's height in metres over the ground under it, which a
-    /// tree generator writes on its trunks (`_KJK_RISE_M`, `surface_bark`).
+    /// tree generator writes on its trunks (`_KJK_RISE_M`).
     /// Empty when the file has none.
     pub rise_m: Vec<f32>,
 }
@@ -163,7 +163,7 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
         "children": (1..nodes.len()).collect::<Vec<_>>()
     });
     let doc = json!({
-        "asset": {"version": "2.0", "generator": "kjk remaster_glb", "extras": asset_extras},
+        "asset": {"version": "2.0", "generator": "kjk", "extras": asset_extras},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": nodes,
@@ -194,27 +194,65 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
     bytes
         .get(at..at + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .ok_or_else(|| "glb: truncated".to_string())
+        .ok_or_else(|| "the file ends before the data it says it holds".to_string())
+}
+
+/// The refusal of a file whose values do not all lie in its buffer.
+const PAST_THE_END: &str = "the file has an accessor that reaches past the end of its buffer";
+
+/// The number `key` of `of`, or `without` when it has none. It is refused when
+/// this machine cannot address it.
+fn place(of: &Value, key: &str, without: usize) -> Result<usize, String> {
+    match of[key].as_u64() {
+        Some(number) => usize::try_from(number).map_err(|_| PAST_THE_END.to_string()),
+        None => Ok(without),
+    }
 }
 
 /// Reads accessor `index` as rows of `width` numbers (floats or integers).
+/// The whole accessor is checked against the buffer first, so a damaged file
+/// is refused before memory is reserved for the number of rows it names.
 fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<Vec<f64>, String> {
     let acc = &doc["accessors"][index];
-    let count = acc["count"].as_u64().ok_or("glb: accessor without count")? as usize;
+    let count = acc["count"]
+        .as_u64()
+        .ok_or("the file has an accessor without a count of its values")?;
     let ctype = acc["componentType"].as_u64().unwrap_or(5126);
-    let view =
-        &doc["bufferViews"][acc["bufferView"].as_u64().ok_or("glb: sparse accessor")? as usize];
+    let view = &doc["bufferViews"][acc["bufferView"]
+        .as_u64()
+        .ok_or("the file has a sparse accessor, which kjk does not read")?
+        as usize];
     let size = match ctype {
         5126 | 5125 => 4,
         5123 | 5122 => 2,
         5121 | 5120 => 1,
-        other => return Err(format!("glb: component type {other}")),
+        other => {
+            return Err(format!(
+                "the file has values of the component type {other}, which kjk does not read"
+            ));
+        }
     };
-    let base = view["byteOffset"].as_u64().unwrap_or(0) as usize
-        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let stride = view["byteStride"]
-        .as_u64()
-        .map_or(size * width, |s| s as usize);
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let count = usize::try_from(count).map_err(|_| PAST_THE_END.to_string())?;
+    let row_size = size * width;
+    let stride = place(view, "byteStride", row_size)?;
+    if stride < row_size {
+        return Err(format!(
+            "the file has an accessor whose rows of {row_size} bytes lie {stride} bytes apart, so they overlap"
+        ));
+    }
+    let base = place(view, "byteOffset", 0)?
+        .checked_add(place(acc, "byteOffset", 0)?)
+        .ok_or(PAST_THE_END)?;
+    let end = (count - 1)
+        .checked_mul(stride)
+        .and_then(|last| last.checked_add(base)?.checked_add(row_size))
+        .ok_or(PAST_THE_END)?;
+    if end > bin.len() {
+        return Err(PAST_THE_END.into());
+    }
     // The value that stands for 1 in an accessor of whole numbers that hold
     // fractions (`KHR_mesh_quantization`).
     let whole = match ctype {
@@ -229,9 +267,7 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
     for row in 0..count {
         for k in 0..width {
             let at = base + row * stride + k * size;
-            let b = bin
-                .get(at..at + size)
-                .ok_or("glb: accessor out of buffer")?;
+            let b = &bin[at..at + size];
             let value = match ctype {
                 5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
@@ -300,20 +336,23 @@ fn take_corners(meshes: &mut [GlbMesh], of: Vec<(usize, Vec<usize>)>) -> Result<
 /// except where they place quantized positions.
 pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     if u32_at(bytes, 0)? != GLB_MAGIC {
-        return Err("glb: bad magic".into());
+        return Err("the file is not a binary glTF file (.glb)".into());
     }
     let json_len = u32_at(bytes, 12)? as usize;
     if u32_at(bytes, 16)? != CHUNK_JSON {
-        return Err("glb: first chunk is not JSON".into());
+        return Err("the first chunk of the file is not its JSON description".into());
     }
-    let text = bytes.get(20..20 + json_len).ok_or("glb: truncated JSON")?;
-    let doc: Value = serde_json::from_slice(text).map_err(|e| format!("glb: {e}"))?;
+    let text = bytes
+        .get(20..20 + json_len)
+        .ok_or("the file ends inside its JSON description")?;
+    let doc: Value = serde_json::from_slice(text)
+        .map_err(|e| format!("the JSON description of the file does not read: {e}"))?;
     let bin_at = 20 + json_len;
     let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
         let len = u32_at(bytes, bin_at)? as usize;
         bytes
             .get(bin_at + 8..bin_at + 8 + len)
-            .ok_or("glb: truncated BIN")?
+            .ok_or("the file ends inside its binary chunk")?
     } else {
         &[]
     };
@@ -346,7 +385,7 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             .unwrap_or_else(String::new);
         for prim in mesh["primitives"].as_array().into_iter().flatten() {
             if prim["mode"].as_u64().unwrap_or(4) != 4 {
-                return Err(format!("glb: {name}: not a triangle list"));
+                return Err(format!("the mesh {name} is not a list of triangles"));
             }
             let attrs = &prim["attributes"];
             // A lighter version may name its corners among its full mesh's
@@ -355,7 +394,7 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             let mut pos = match (attrs["POSITION"].as_u64(), &corners) {
                 (Some(i), _) => read_accessor(&doc, bin, i as usize, 3)?,
                 (None, Some(_)) => Vec::new(),
-                (None, None) => return Err("glb: no POSITION".into()),
+                (None, None) => return Err("a mesh of the file has no corner positions (POSITION)".into()),
             };
             if let Some(i) = attrs["POSITION"].as_u64()
                 && doc["accessors"][i as usize]["normalized"].as_bool() == Some(true)
@@ -411,7 +450,10 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
                 uv1: vec2(opt("TEXCOORD_0", 2)?),
                 uv2: vec2(opt("TEXCOORD_1", 2)?),
                 indices,
-                rise_m: opt("_KJK_RISE_M", 1)?.into_iter().map(|v| v as f32).collect(),
+                rise_m: opt("_KJK_RISE_M", 1)?
+                    .into_iter()
+                    .map(|v| v as f32)
+                    .collect(),
             });
         }
     }
@@ -461,13 +503,17 @@ pub fn material_name(texture: Option<&str>, lightmap: Option<&str>) -> String {
     format!("{}|{}", texture.unwrap_or(""), lightmap.unwrap_or(""))
 }
 
-/// Builds the export `.glb` and its manifest for one room: every drawable
-/// mesh in model space, plus a `WALKMESH` mesh from the room's walkable
-/// faces (given in world space, moved into model space by `offset`).
+/// Builds the export `.glb` and its manifest for one room, or for a model
+/// when `is_room` is false: every drawable mesh in model space, plus a
+/// `WALKMESH` mesh from the room's walkable faces (given in world space,
+/// moved into model space by `offset`). The manifest's `tri_cap` is the
+/// most triangles a replacement of it may hold
+/// (`replacement::MOST_TRIANGLES`).
 pub fn export_room(
     ir: &ModelIr,
     walk_world: &[[[f32; 3]; 3]],
     offset: [f32; 3],
+    is_room: bool,
 ) -> (Vec<u8>, Value) {
     let mut meshes = Vec::new();
     let mut manifest = Vec::new();

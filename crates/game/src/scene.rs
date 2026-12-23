@@ -34,8 +34,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 pub use crate::active_scenes::{
-    ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle, CellRemoved,
-    CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
+    ActiveFrameResolver, ActiveScenes, CellAdded, CellAreaData, CellMember, CellModelHandle,
+    CellRemoved, CellRenderState, CellRootXform, CellSceneEntry, CellSceneRoot, CellStaticHandle,
     DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
     FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
     PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
@@ -1109,6 +1109,7 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     pub look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+
     /// The area's remaster data. Everything spawned in the area later is
     /// drawn with its replacements too (`replacement`).
     pub area_data: std::sync::Mutex<Option<Arc<crate::area_data::AreaData>>>,
@@ -1289,9 +1290,21 @@ impl SharedImages {
         if let Some(handle) = self.loaded(&key, images) {
             return handle;
         }
-        let handle = images.add(material_image(&build()));
+        let texture = build();
+        let handle = images.add(material_image(&texture));
         self.remember(key, handle.id());
+        self.note_unpooled(name, &texture, variant, handle.id());
         handle
+    }
+
+    /// Records the pool key of the image `id` of texture `name`, which was
+    /// made or handed out without the texture pool
+    /// (`vram_pool::record_unpooled_image`).
+    fn note_unpooled(&self, name: &str, texture: &TextureIr, variant: u8, id: AssetId<Image>) {
+        let builder = crate::vram_pool::ImageBuilder::Material;
+        if let Some(key) = self.pool_key(name, texture, variant, 0, builder) {
+            crate::vram_pool::record_unpooled_image(id, key);
+        }
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, AssetId<Image>>> {
@@ -1429,6 +1442,14 @@ impl SharedImages {
                     )
                 })
                 .flatten();
+            // The image may have been made outside the pool (`image`), so
+            // the pool may not know it. Its key is kept only then.
+            let known = pool
+                .as_deref()
+                .is_some_and(|pool| pool.key_of(handle.id()).is_some());
+            if let Some(pkey) = pkey.as_ref().filter(|_| !known) {
+                crate::vram_pool::record_unpooled_image(handle.id(), pkey.clone());
+            }
             return (handle, bytes, pkey);
         }
         let pool_key = if bypass_pool {
@@ -1464,6 +1485,9 @@ impl SharedImages {
         let bytes = crate::vram_pool::image_vram_bytes(&img);
         let handle = images.add(img);
         self.remember(key, handle.id());
+        if !bypass_pool {
+            self.note_unpooled(name, texture, 0, handle.id());
+        }
         (handle, bytes, None)
     }
 
@@ -2287,7 +2311,7 @@ pub fn find_controlled(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn cull_rooms(
     scene: PrimaryScene,
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
     cameras: Query<(Ref<Transform>, &bevy::camera::primitives::Frustum), With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
@@ -2313,9 +2337,11 @@ pub fn cull_rooms(
     }
     let default_origin = RenderOrigin::default();
     let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let default_frames = ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     let root_xf = scene
         .entry()
-        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref))
         .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
     // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even
@@ -2472,7 +2498,7 @@ pub fn add_cut_culling(app: &mut App) {
 /// frame later.
 fn cull_rooms_at_cut(
     scene: PrimaryScene,
-    origin: Option<Res<RenderOrigin>>,
+    (origin, frames): (Option<Res<RenderOrigin>>, Option<Res<ActiveFrameResolver>>),
     cameras: Query<&Transform, With<FlyCamera>>,
     mut rooms: Query<(&RoomOf, &mut Visibility, Option<&CellMember>), Without<DormantCell>>,
     mut culling: ResMut<Culling>,
@@ -2489,9 +2515,11 @@ fn cull_rooms_at_cut(
     }
     let default_origin = RenderOrigin::default();
     let origin_ref = origin.as_deref().unwrap_or(&default_origin);
+    let default_frames = ActiveFrameResolver::default();
+    let frames_ref = frames.as_deref().unwrap_or(&default_frames);
     let root_xf = scene
         .entry()
-        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, &FlatFrames))
+        .and_then(|entry| cell_root_xform(entry.frame, entry.origin_mm, origin_ref, frames_ref))
         .unwrap_or(CellRootXform::IDENTITY);
     // Module-local game-space eye (exact `f32` relative to the primary cell's
     // rigid Bevy root) so `RoomView.floor` and `Culling.bounds` match even

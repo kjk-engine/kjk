@@ -237,7 +237,7 @@ fn run(world: &mut SimWorld, script: &str) {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new(script, crate::script::MODULE));
+        .push_back(Pending::new(script, crate::script::MODULE));
     world.set_script_state(state);
     step(world);
 }

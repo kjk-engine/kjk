@@ -19,6 +19,12 @@
 //! `docs/LIFECYCLE.md`.
 
 pub mod action;
+mod anchor;
+pub mod campaign;
+mod campaign_merge;
+mod cell_index;
+mod cell_pool;
+pub mod cell_world;
 pub mod combat;
 pub mod components;
 pub mod creation;
@@ -55,6 +61,7 @@ pub mod persona;
 #[cfg(feature = "probes")]
 pub mod probe;
 mod rate;
+mod rebase;
 pub mod reconcile;
 #[cfg(feature = "probes")]
 pub mod reconcile_probes;
@@ -81,11 +88,18 @@ pub mod timing;
 pub mod trace;
 pub mod transition;
 pub mod traps;
+pub mod universe;
+mod universe_crossing;
+pub mod universe_io;
+pub mod universe_stash;
+pub mod visitors;
 pub mod visuals;
 pub mod walk;
 mod wire;
 mod world;
 
+pub use campaign::CampaignState;
+pub use cell_world::{CellSources, CellState, CellWorld};
 pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{
@@ -110,7 +124,18 @@ pub use sim_core::cold_cx::{
     LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,
 };
 pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
-pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
+pub use sim_core::{
+    CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CrossingEntry, DEFAULT_ACTIVE_CELLS,
+    DecodeError, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion, FramePos, ID_BLOCK, IdKind,
+    IdSpan, IdsExhausted, ItemIds, LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM,
+    ModuleTransition, OutOfLimits, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng,
+    SnapshotHash, TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams,
+    frame_xform, id_space, within,
+};
+pub use sim_world::{
+    ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
+    PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
+};
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
     Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
@@ -119,6 +144,14 @@ pub use snapshot::{
     room_key, sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
+pub use universe::{StashedCell, Universe, UniverseStep};
+pub use universe_io::{
+    CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
+    UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,
+    UniverseRecordedTick, UniverseRecording,
+};
+pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::academy_surrender_probes;
@@ -256,9 +289,10 @@ pub use world::{
     set_default_stage_plugins,
 };
 pub use world::{
-    BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
-    SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
-    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle, step,
+    BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, RewindPoint,
+    SHOT, SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body,
+    bulk_of, hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle,
+    step,
 };
 #[cfg(feature = "probes")]
 pub use world::{

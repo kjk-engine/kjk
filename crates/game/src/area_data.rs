@@ -26,10 +26,14 @@
 //! they are.
 //!
 //! A reload keeps the last good state of a system whose fresh files do
-//! not parse (`Part::problem`), so a file saved half-written or with a
-//! typo leaves the area as it was. The refusal is reported once for each
+//! not parse (`Part::problem`), so a light file saved half-written or with
+//! a typo leaves the area as it was. The refusal is reported once for each
 //! version of the broken file (`Changed::refused`), and it stays listed
-//! (`AreaData::refused`) until the file parses again.
+//! (`AreaData::refused`) until the file parses again. The replacements'
+//! part reads only which files there are and their revisions. A broken
+//! replacement file is found when a room or a model is drawn with it
+//! (`replacement`). That file is then left out, and a room or a model that
+//! no file fits is drawn as it is without mods.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -57,7 +61,7 @@ pub enum System {
 }
 
 impl System {
-    /// Its name, as the reload commands answer it.
+    /// Its name, for the log.
     pub fn name(self) -> &'static str {
         match self {
             System::Flora => "flora",
@@ -148,6 +152,14 @@ impl AreaData {
     /// mods of `level_data`'s profile.
     pub fn load(level_data: &LevelData, area: &str) -> AreaData {
         let area = area.trim().to_ascii_lowercase();
+        // With no mod there is nothing to read, and the area is drawn as
+        // kjk draws it without mods.
+        if level_data.mods.is_empty() {
+            return AreaData {
+                area,
+                ..AreaData::default()
+            };
+        }
         let mods: Arc<[ModSource]> = level_data.mods.clone().into();
         let mut data = AreaData {
             flora: FloraPart::read(&mods, &area),
@@ -180,6 +192,10 @@ impl AreaData {
         if let Some(why) = data.sky_conflict() {
             bevy::log::error!("area data: {}: {why}", data.area);
         }
+        let light_file = match data.lights.text.is_some() {
+            true => "a light file",
+            false => "no light file",
+        };
         bevy::log::info!(
             "area data: {} from {} mods: flora {}, look {}, sky {}, lights {}, {} replacements, ground {}, water {}",
             data.area,
@@ -517,9 +533,28 @@ impl AreaData {
         self.walls.floor_bake.as_deref()
     }
 
+    /// Why the area's light file cannot be used, when it does not read or
+    /// parse: as the area loaded, or as it was read again (`reload`) while
+    /// its last good text is kept.
+    pub fn light_problem(&self) -> Option<&str> {
+        (self
+            .refused
+            .get(&System::Lights)
+            .map(|(_, why)| why.as_str()))
+        .or(self.lights.problem.as_deref())
+    }
+
+    /// Whether any mod replaces a room or a model.
+    pub fn has_replacements(&self) -> bool {
+        !self.replacements.files.is_empty()
+    }
+
     /// The file that replaces room (`is_room`) or model `name`
     /// (`replacement`), when a mod has one.
     pub fn replacement_file(&self, name: &str, is_room: bool) -> Option<&ModFileRef> {
+        if !self.has_replacements() {
+            return None;
+        }
         let folder = if is_room { "rooms" } else { "models" };
         let key = format!("{folder}/{}.glb", name.trim().to_ascii_lowercase());
         self.replacements.files.get(&key)
@@ -634,11 +669,21 @@ impl AreaData {
         })
     }
 
+    /// Whether a mod has a file or a part for room `name` (`replacement`).
+    pub fn replaces_room(&self, name: &str) -> bool {
+        self.replacement_file(name, true).is_some()
+            || self.room_placements(name).is_some()
+            || !self.room_parts(name).is_empty()
+    }
+
     /// The parts of room `name` (`rooms/<room>/<part>.glb`, or `.toml` for
     /// one that places shared models, `replacement`),
     /// in the order of their names. For each part name the latest mod that
     /// has one wins.
     pub fn room_parts(&self, name: &str) -> Vec<&ModFileRef> {
+        if !self.has_replacements() {
+            return Vec::new();
+        }
         let prefix = format!("rooms/{}/", name.trim().to_ascii_lowercase());
         (self.replacements.files.range(prefix.clone()..))
             .take_while(|(key, _)| key.starts_with(&prefix))
@@ -712,17 +757,11 @@ fn text_of(file: &ModFileRef) -> Result<String, String> {
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".into()))
 }
 
-/// A print of a file by its place, size and time: for pictures and models,
-/// which are too big to read for a print.
+/// A print of a file by its place and its revision (`ModFileRef::revision`):
+/// for pictures and models, which are too big to read for a print.
 fn stamp(file: &ModFileRef, hasher: &mut DefaultHasher) {
     file.label().hash(hasher);
-    file.modified().hash(hasher);
-    if let ModSource::Dir(root) = &file.source {
-        std::fs::metadata(root.join(&file.path))
-            .map(|meta| meta.len())
-            .ok()
-            .hash(hasher);
-    }
+    file.revision().hash(hasher);
 }
 
 /// A print of a file on disk by its place, size and time.

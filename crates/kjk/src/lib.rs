@@ -1910,13 +1910,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => {
-            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
-                Ok(loaded) => loaded,
-                Err(code) => return code,
-            };
-            editor_tools::detail_bake(args, profile.as_deref())
-        }
+        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),

@@ -171,6 +171,7 @@ fn dummy_conversation(owner: SimId, listener: SimId, party: bool) -> Conversatio
         listener: ObjectId(listener.0),
         joined: Vec::new(),
         party,
+        runs_on: false,
         locked: false,
         asking: ObjectId::INVALID,
         waits_for: ObjectId::INVALID,

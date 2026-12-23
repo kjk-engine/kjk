@@ -9,7 +9,7 @@
 use bevy::math::{IVec3, Vec3};
 
 use super::super::{Point, Stored};
-use super::{BOUNCE_RINGS, Gpu, PLACE_CELL, PLACE_REACH, SMOOTH_RINGS, float_bytes, word_bytes};
+use super::{BOUNCE_RINGS, Gpu, PLACE_REACH, Places, float_bytes, word_bytes};
 
 /// A texel that does not count has no slot.
 const NONE: u32 = u32::MAX;
@@ -23,7 +23,8 @@ const _: () = assert!(FILL_ROUNDS.is_multiple_of(2));
 /// a dynamic offset to be aligned to.
 const OPS_STRIDE: u64 = 256;
 
-/// What a smoothing takes (`Ops::which` in the shader).
+/// What a smoothing takes (`Ops::which` in the shader, whose numbers are
+/// the variants' in this order).
 #[derive(Clone, Copy)]
 pub(super) enum Smooth {
     /// The light field a gathered.
@@ -32,6 +33,13 @@ pub(super) enum Smooth {
     BAndGlow,
     /// The light field b gathered, times the sky's bounce gain.
     BTimesGain,
+}
+
+/// One of the two light fields, a and b.
+#[derive(Clone, Copy)]
+pub(super) enum Field {
+    A,
+    B,
 }
 
 /// The passes, their buffers and the table of cells.
@@ -80,40 +88,36 @@ fn cell_hash(cell: IVec3) -> u32 {
         ^ (cell.z as u32).wrapping_mul(83_492_791)
 }
 
-fn cells(points: &[Point], counts: &[bool]) -> Cells {
-    let mut by_cell: super::super::FastMap<IVec3, Vec<u32>> = super::super::FastMap::default();
-    for (index, point) in points.iter().enumerate().filter(|(i, _)| counts[*i]) {
-        by_cell
-            .entry((point.at / PLACE_CELL).floor().as_ivec3())
-            .or_default()
-            .push(index as u32);
-    }
+/// The table of the cells of `places`, the index the smoothing on the
+/// main processor uses too.
+fn cells(points: &[Point], places: &Places) -> Cells {
+    let by_cell = &places.cells;
     let size = (by_cell.len() * 2).next_power_of_two().max(2);
     let mask = (size - 1) as u32;
     let mut keys = vec![[0i32; 4]; size];
     let mut starts = vec![0u32; size];
     let mut items = Vec::with_capacity(points.len());
-    for (cell, texels) in by_cell {
+    for (&cell, texels) in by_cell {
         let mut h = cell_hash(cell) & mask;
         while keys[h as usize][3] != 0 {
             h = (h + 1) & mask;
         }
         keys[h as usize] = [cell.x, cell.y, cell.z, texels.len() as i32];
         starts[h as usize] = items.len() as u32;
-        items.extend(texels);
+        items.extend(texels.iter().copied());
     }
     Cells { keys, starts, items, mask }
 }
 
 impl FieldPasses {
     /// Sets up the passes for the texels `points`, whose fields are laid
-    /// out as `map_words` says (`gpu.rs`). `places` and `results` are the
-    /// bounce pass's buffers, and `field_a` and `field_b` the fields it
-    /// reads.
+    /// out as `map_words` says (`gpu.rs`), with the cells of the counted
+    /// texels `near` (`Places`). `places` and `results` are the bounce
+    /// pass's buffers, and `field_a` and `field_b` the fields it reads.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         gpu: std::rc::Rc<Gpu>,
-        (maps, points, counts): (&[Stored], &[Point], &[bool]),
+        (maps, points, counts, near): (&[Stored], &[Point], &[bool], &Places),
         (map_words, field_size): (&[u32], usize),
         (places, results, map_buffer): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer),
         (field_a, field_b): (&wgpu::Buffer, &wgpu::Buffer),
@@ -125,11 +129,15 @@ impl FieldPasses {
                 let map = &maps[point.map];
                 let near = (point.size / map.scale as f32 * 0.5).max(0.01);
                 let reach = |rings: i64| (rings as f32 * point.size / 4.0).clamp(1e-3, PLACE_REACH);
-                let slot = if counts { map_words[4 * point.map] + point.texel as u32 } else { NONE };
-                [near, reach(BOUNCE_RINGS), reach(SMOOTH_RINGS), f32::from_bits(slot)]
+                let slot = if counts {
+                    map_words[4 * point.map] + point.texel as u32
+                } else {
+                    NONE
+                };
+                [near, reach(BOUNCE_RINGS), 0.0, f32::from_bits(slot)]
             })
             .collect();
-        let cells = cells(points, counts);
+        let cells = cells(points, near);
         let device = &gpu.device;
         let info = gpu.storage("detail_bake_texel_info", &float_bytes(&info));
         let keys: Vec<u8> = cells.keys.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
@@ -161,26 +169,27 @@ impl FieldPasses {
         // Each pass's `Ops`, `OPS_STRIDE` bytes apart.
         let map_count = (map_words.len() / 4) as u32;
         let mut ops = vec![0u8; (OPS_STRIDE * u64::from(OPS_COUNT)) as usize];
-        let mut put = |at: u32, which: u32, gain: f32, same: u32| {
+        // `same` makes a scatter put field b's light into field a as well.
+        let mut put = |at: u32, which: Smooth, gain: f32, same: bool| {
             let words = [
                 count as u32,
                 field_size as u32,
                 map_count,
-                which,
+                which as u32,
                 gain.to_bits(),
-                same,
+                u32::from(same),
                 cells.mask,
                 0,
             ];
             let start = (OPS_STRIDE * u64::from(at)) as usize;
             ops[start..start + 32].copy_from_slice(&word_bytes(&words));
         };
-        put(OPS_SCATTER, 0, 1.0, 0);
-        put(OPS_SCATTER_SAME, 0, 1.0, 1);
-        put(OPS_FILL, 0, 1.0, 0);
-        put(OPS_SMOOTH_A, 0, 1.0, 0);
-        put(OPS_SMOOTH_B, 1, 1.0, 0);
-        put(OPS_SMOOTH_GAIN, 2, sky_bounce_gain, 0);
+        put(OPS_SCATTER, Smooth::A, 1.0, false);
+        put(OPS_SCATTER_SAME, Smooth::A, 1.0, true);
+        put(OPS_FILL, Smooth::A, 1.0, false);
+        put(OPS_SMOOTH_A, Smooth::A, 1.0, false);
+        put(OPS_SMOOTH_B, Smooth::BAndGlow, 1.0, false);
+        put(OPS_SMOOTH_GAIN, Smooth::BTimesGain, sky_bounce_gain, false);
         let ops = gpu.buffer("detail_bake_ops", &ops, wgpu::BufferUsages::UNIFORM);
 
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
@@ -364,9 +373,12 @@ impl FieldPasses {
         Ok(())
     }
 
-    /// The smoothed bounce of field a or field b, one value for each texel.
-    pub(super) fn read(&self, b: bool) -> Result<Vec<Vec3>, String> {
-        let values = self.gpu.read(if b { &self.acc_b } else { &self.acc_a })?;
+    /// The smoothed bounce of `field`, one value for each texel.
+    pub(super) fn read(&self, field: Field) -> Result<Vec<Vec3>, String> {
+        let values = self.gpu.read(match field {
+            Field::A => &self.acc_a,
+            Field::B => &self.acc_b,
+        })?;
         Ok(values.iter().take(self.count).map(|v| Vec3::new(v[0], v[1], v[2])).collect())
     }
 }

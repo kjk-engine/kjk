@@ -687,7 +687,7 @@ fn run(world: &mut SimWorld, script: &str) {
 
 fn run_as(world: &mut SimWorld, script: &str, caller: ObjectId) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, caller));
+    state.pending.push_back(Pending::new(script, caller));
     world.set_script_state(state);
 }
 

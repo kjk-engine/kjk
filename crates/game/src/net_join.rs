@@ -706,6 +706,7 @@ pub fn install(
     app.insert_resource(SceneSwap {
         generation: 0,
         session_generation: 1,
+        cell_rev: 0,
         body: None,
         level: level.clone(),
         scene: false,
@@ -1037,6 +1038,7 @@ pub(crate) fn advance(
                 *swap = SceneSwap {
                     generation: 1,
                     session_generation: joined.session_generation,
+                    cell_rev: swap.cell_rev,
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
@@ -1161,6 +1163,12 @@ pub(crate) fn advance(
             Ok(prepared) => {
                 joined.level = prepared.plan.level.clone();
                 log_built(&joined.level);
+                // The creatures that play may make in the new area, as the
+                // host's area change sets them (`sim_host`).
+                commands.insert_resource(crate::made::Forecast::new(
+                    joined.level.name(),
+                    prepared.plan.facts.made.clone(),
+                ));
                 let mut client = joined.joining.client();
                 // Held back until the new area is drawn (`unseen` above).
                 client.hold_loaded(picture.is_some());
@@ -1184,6 +1192,7 @@ pub(crate) fn advance(
                 *swap = SceneSwap {
                     generation: joined.generation,
                     session_generation: joined.session_generation,
+                    cell_rev: swap.cell_rev,
                     body,
                     level: joined.level.clone(),
                     scene,

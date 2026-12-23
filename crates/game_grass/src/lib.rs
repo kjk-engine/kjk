@@ -387,6 +387,11 @@ impl Plugin for GrassPlugin {
         .insert_resource(hanging_debug::initial_view())
         .add_systems(
             Update,
+            game_render::vram_pressure::rebind_material::<GrassMaterial>
+                .after(game_render::vram_pressure::rebind_replaced),
+        )
+        .add_systems(
+            Update,
             // Before the warm-up, which reads the patches' meshes.
             // It also runs when the lighting changes between Classic
             // and Enhanced, and does nothing in other frames.
@@ -672,6 +677,15 @@ impl AsBindGroup for GrassMaterial {
             });
         }
         entries
+    }
+}
+
+impl game_render::vram_pressure::SamplesImages for GrassMaterial {
+    fn samples_any(&self, ids: &[AssetId<Image>]) -> bool {
+        [&self.art, &self.lightmap]
+            .into_iter()
+            .flatten()
+            .any(|image| ids.contains(&image.id()))
     }
 }
 

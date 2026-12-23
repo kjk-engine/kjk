@@ -880,6 +880,7 @@ fn redo_built(
     if !uploads.is_changed() || uploads.is_added() {
         return;
     }
+    let pruned = (scenes.primary_entry()).is_some_and(|entry| entry.pixels_pruned);
     let Some(loaded) = scenes.bypass_change_detection().primary_mut() else {
         return;
     };
@@ -911,6 +912,12 @@ fn redo_built(
     fresh.report(crate::material_maps::wear_maps(&loaded.textures));
     let before = held.as_ref().map_or_else(Vec::new, |held| held.spawned());
     let respawn = before != fresh.spawned();
+    if respawn && pruned {
+        warn!(
+            "built: the area cannot be spawned again, as its textures were let go of, so its built materials are kept as they were"
+        );
+        return;
+    }
     places.renew(Some(&fresh), sandy(loaded), &mut images, &mut buffers);
     loaded.builds.insert(fresh);
     if respawn {

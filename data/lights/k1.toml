@@ -1025,10 +1025,7 @@ tint = true
 [[kind]]
 texture = "lts_light01"
 on = "room"
-form = "faint"
-colour = [0.533, 1.0, 0.933]
-reach = 2.0
-strength = 0.4
+lamp = false
 
 [[kind]]
 texture = "lts_light05"

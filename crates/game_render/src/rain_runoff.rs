@@ -1441,7 +1441,7 @@ impl Plugin for RainRunoffPlugin {
                 Update,
                 spawn_runoff
                     .after(crate::rain::update_rain_map)
-                    .after(crate::spawn::spawn_scene)
+                    .after(crate::cell_streamer::CellsTornDown)
                     .before(crate::warmup::start)
                     .run_if(primary_scene_changed),
             )

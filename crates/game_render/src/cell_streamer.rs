@@ -153,6 +153,11 @@ impl CellUploadQueue {
         self.active.is_some()
     }
 
+    /// The bytes of the textures staged so far, while a stage is active.
+    pub fn staged_bytes(&self) -> Option<usize> {
+        self.active.as_ref().map(|active| active.staged_bytes)
+    }
+
     /// Returns `(warm_id, staged_count, total_textures, completed)` for probes.
     pub fn status(&self) -> Option<(u64, usize, usize, bool)> {
         self.active.as_ref().map(|a| {
@@ -312,6 +317,13 @@ impl CellUploadQueue {
         if loading_active || minimized {
             return;
         }
+        // With a video memory budget to keep to, nothing is staged unless
+        // the authority has room to spare (`video_memory::can_stage_texture`).
+        // The authority's own rounds drop a stage under pressure
+        // (`vram_pressure::free_unseen`).
+        if !kjk_game::video_memory::can_stage_texture(0) {
+            return;
+        }
 
         let cur_aniso = current_anisotropy();
         let cur_blocks = BLOCKS_ON_GPU.load(Ordering::Relaxed);
@@ -396,11 +408,12 @@ impl CellUploadQueue {
             return;
         }
 
-        // Check soft VRAM budget watermark (85%): drain dormant pool first,
-        // then pause staging if still over watermark.
+        // Without a video memory budget, check the soft VRAM budget watermark
+        // (85%): drain dormant pool first, then pause staging if still over
+        // watermark.
         let soft_budget = gpu_class.effective_soft_vram_budget(budget);
         let watermark = (soft_budget as u128 * 85 / 100) as usize;
-        if ledger.total_tracked_vram_bytes(pool) >= watermark {
+        if !kjk_game::video_memory::active() && ledger.total_tracked_vram_bytes(pool) >= watermark {
             pool.evict_all_dormant();
             if ledger.total_tracked_vram_bytes(pool) >= watermark {
                 return;
@@ -558,6 +571,15 @@ impl CellUploadQueue {
                         // Do not exceed `max_bytes` in this frame; continue next frame.
                         return UnitAction::StopFrame;
                     }
+                    // A texture the card has no room for is not staged: it
+                    // would only be made smaller or refused. The room was
+                    // read at the start of the frame, so the textures staged
+                    // earlier in this frame count against it too.
+                    if !kjk_game::video_memory::can_stage_texture(
+                        frame_bytes.saturating_add(est_bytes) as u64,
+                    ) {
+                        return UnitAction::StopFrame;
+                    }
 
                     let img = if frame_step == 0 {
                         material_image(tex)
@@ -571,6 +593,7 @@ impl CellUploadQueue {
                     };
                     let bytes = image_vram_bytes(&img);
                     let handle = images.add(img);
+                    kjk_game::video_memory::note_pending(handle.id(), bytes);
                     pool.register_live(pkey.clone(), handle.id(), bytes);
                     UnitAction::Uploaded(
                         Box::new(StagedTextureHandle {
@@ -926,6 +949,7 @@ fn finish_cell_vram_release(
     gpu_class: Option<&GpuStreamingClass>,
     bypass_pool: bool,
     dead_slots: Option<&mut crate::ray_structures::DeadRaySlots>,
+    reduced: Option<&crate::vram_pressure::ReducedTextures>,
 ) {
     if let Some(ledger) = ledger
         && slot != StreamSlot(0)
@@ -942,7 +966,9 @@ fn finish_cell_vram_release(
         return;
     }
     let budget = HardwareBudget::current();
-    let dormant_budget = gpu_class.map_or(0, |gpu| gpu.effective_dormant_pool_bytes(budget));
+    let dormant_budget = kjk_game::video_memory::dormant_allowance(
+        gpu_class.map_or(0, |gpu| gpu.effective_dormant_pool_bytes(budget)),
+    );
     let has_headroom = budget.has_memory_headroom();
     if dormant_budget > 0 && has_headroom && !static_handles.is_empty() {
         let mut live_ids: std::collections::BTreeSet<AssetId<Image>> =
@@ -957,6 +983,9 @@ fn finish_cell_vram_release(
         let offered = static_handles
             .into_iter()
             .filter(|(_, id, _)| !live_ids.contains(id))
+            // A texture made smaller to fit stays out of the pool, so that
+            // the next area that shares it makes it again at full size.
+            .filter(|(_, id, _)| reduced.is_none_or(|reduced| !reduced.0.contains_key(id)))
             .filter_map(|(pk, id, bytes)| {
                 let h = images.get_strong_handle(id)?;
                 Some((pk, h, bytes))
@@ -968,6 +997,13 @@ fn finish_cell_vram_release(
     }
     pool.prune_dead_live(images);
 }
+
+/// Set once the entities of the areas that leave are asked to go
+/// (`tick_cell_teardown_queue`). An area change also sweeps the loose
+/// entities of the scene, so whatever spawns those for the new area runs
+/// after this.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CellsTornDown;
 
 /// Consumes `ActiveScenes::take_pending_teardowns()` and advances
 /// [`CellTeardownQueue`] according to [`kjk_game::scene::TeardownPolicy`].
@@ -995,6 +1031,7 @@ pub(crate) fn tick_cell_teardown_queue(
     gpu_class: Option<Res<GpuStreamingClass>>,
     keep_pixels: Option<Res<KeepSceneTexturePixels>>,
     mut facts: Option<ResMut<console::DumpFacts>>,
+    reduced: Option<Res<crate::vram_pressure::ReducedTextures>>,
 ) {
     let pending = if active.has_pending_teardowns() {
         active.bypass_change_detection().take_pending_teardowns()
@@ -1061,10 +1098,13 @@ pub(crate) fn tick_cell_teardown_queue(
         return;
     }
 
-    let policy = policy
-        .as_deref()
-        .copied()
-        .unwrap_or(kjk_game::scene::TeardownPolicy::Immediate);
+    let policy = crate::vram_pressure::teardown_policy(
+        policy
+            .as_deref()
+            .copied()
+            .unwrap_or(kjk_game::scene::TeardownPolicy::Immediate),
+        kjk_game::video_memory::pressure(),
+    );
     let started = Instant::now();
     let mut despawned_this_frame = 0usize;
     let mut hit_slice_cap = false;
@@ -1089,6 +1129,7 @@ pub(crate) fn tick_cell_teardown_queue(
                 gpu_class.as_deref(),
                 keep_pixels.is_some(),
                 dead_slots.as_deref_mut(),
+                reduced.as_deref(),
             );
             queue.metrics.cells_completed += 1;
         } else {
@@ -1154,6 +1195,7 @@ pub(crate) fn tick_cell_teardown_queue(
             gpu_class.as_deref(),
             keep_pixels.is_some(),
             dead_slots.as_deref_mut(),
+            reduced.as_deref(),
         );
         queue.metrics.cells_completed += 1;
     }

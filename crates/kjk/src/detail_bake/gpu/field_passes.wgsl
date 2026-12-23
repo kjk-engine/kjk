@@ -29,16 +29,15 @@ struct Ops {
     same: u32,
     // The size of the cells' table, less one.
     cell_mask: u32,
-    // 1 when `smooth` reaches as far as the shadows' smoothing, 0 as far as
-    // a bounce's.
-    shadow_reach: u32,
+    // Not read. It keeps the struct 32 bytes long.
+    unused: u32,
 }
 
 @group(0) @binding(0) var<uniform> ops: Ops;
 @group(0) @binding(1) var<storage, read> points: array<Point>;
 // Each texel's own facts: how far off its plane a neighbour may lie, how
-// far a bounce's smoothing and the shadows' smoothing reach, and its slot
-// in the fields as bits (`NONE` where it does not count).
+// far a bounce's smoothing reaches, nothing, and its slot in the fields as
+// bits (`NONE` where it does not count).
 @group(0) @binding(2) var<storage, read> texel_info: array<vec4<f32>>;
 // The light each field starts from: the lamps' direct light, or the sun's
 // and the sky's.
@@ -192,10 +191,7 @@ fn smooth_bounce(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_work
         let at = points[i].at.xyz;
         let normal = points[i].normal.xyz;
         let near = info.x;
-        var reach = info.y;
-        if ops.shadow_reach == 1u {
-            reach = info.z;
-        }
+        let reach = info.y;
         let low = vec3<i32>(floor((at - vec3<f32>(reach)) / PLACE_CELL));
         let high = vec3<i32>(floor((at + vec3<f32>(reach)) / PLACE_CELL));
         var sum = vec3<f32>(0.0);

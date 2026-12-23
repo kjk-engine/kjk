@@ -275,6 +275,12 @@ pub(super) fn take_away(
         if corpse.waits.iter().any(deferred) {
             continue;
         }
+        // Remains that could not be numbered, with the credits in them, wait
+        // for the next step.
+        let numbered = out.ids.any_left() && state.next_item.left() > 0;
+        if corpse.bag.is_some() && !numbered {
+            continue;
+        }
         state.corpses.remove(&id);
         let died_ms = corpse.died_ms;
         match corpse.bag {
@@ -365,7 +371,9 @@ fn leave(
     let Some(mut facts) = bag_facts(view.module, &template) else {
         return;
     };
-    let made = ObjectId(view.next_id + out.made.len() as u32);
+    let Some(made) = out.number() else {
+        return;
+    };
     for item in state.items.ids_held_by(id) {
         let Some(mut held) = state.items.get_mut(&item) else {
             continue;

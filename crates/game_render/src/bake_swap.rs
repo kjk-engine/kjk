@@ -11,8 +11,12 @@
 //!
 //! The swap is refused, and the scene is spawned again, when the new scene
 //! differs from the shown one in more than its light: another area, other
-//! lightmaps, or other placeables or room meshes lit by the bake.
+//! models or textures, other lightmaps, lightmaps of another size or format,
+//! another treatment of the surfaces with no lightmap (`dark_unlit`), other
+//! placeables or room meshes lit by the bake, or a changed lightmap that is
+//! not one of the area's stored lightmaps, such as a baked prop's or panel's.
 
+use asset_odyssey::texture::{Encoding, TextureIr};
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use kjk_game::scene::ActiveScenes;
@@ -87,12 +91,14 @@ pub fn swap_baked_light(
         }
     }
     // The new scene in the shown one's place, with the shown images, which
-    // the spawned materials use.
+    // the spawned materials use. Neither the primary scene's revision nor its
+    // content's moves, so no system spawns it again.
     let mut scenes = world.resource_mut::<ActiveScenes>();
-    if let Some(shown) = scenes.primary_mut() {
-        std::mem::swap(&mut shown.images, &mut new.images);
-        *shown = new;
-    }
+    let Some(entry) = scenes.bypass_change_detection().primary_entry_mut() else {
+        return Err(("no scene is shown".into(), Box::new(new)));
+    };
+    std::mem::swap(&mut entry.scene.images, &mut new.images);
+    *entry.scene = new;
     world
         .resource_mut::<kjk_game::light_probes::ProbesSwapped>()
         .0 += 1;
@@ -110,6 +116,20 @@ fn is_lightmap(scene: &LoadedScene, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let base = lower.strip_suffix(DIR_LIGHTMAP_SUFFIX).unwrap_or(&lower);
     scene.stored_lightmaps.contains_key(base)
+}
+
+/// What a texture must have in common with the one whose place it takes: its
+/// width and height, its encoding, its number of mips and frames, and whether
+/// it is a cube map.
+fn kind(texture: &TextureIr) -> (u32, u32, Encoding, usize, usize, bool) {
+    (
+        texture.width,
+        texture.height,
+        texture.encoding,
+        texture.mips.len(),
+        texture.frames,
+        texture.cube,
+    )
 }
 
 /// The bake's light of part `part` of placeable `model` in `scene`.
@@ -156,10 +176,12 @@ fn fits(range: &LitRange, light: &[[f32; 3]]) -> Option<usize> {
 /// vertices, or why the light of `new` cannot be put in place of the shown
 /// scene's.
 fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
-    let shown = world
+    let Some(shown) = world
         .get_resource::<ActiveScenes>()
-        .and_then(ActiveScenes::primary)
-        .ok_or("no scene is shown")?;
+        .and_then(|scenes| scenes.primary())
+    else {
+        return Err("no scene is shown".into());
+    };
     if shown.name != new.name || shown.models.len() != new.models.len() {
         return Err("the shown scene is of another area or has other models".into());
     }
@@ -169,14 +191,55 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
     if shown.indirect_bake != new.indirect_bake {
         return Err("one bake leaves the suns' direct light out and the other does not".into());
     }
+    if shown.dark_unlit != new.dark_unlit {
+        return Err(
+            "the new bake treats the surfaces with no lightmap otherwise (unlit.txt)".into(),
+        );
+    }
+    let model =
+        |placed: &kjk_game::viewer::Placed| (placed.ir.name.clone(), placed.ir.meshes.len());
+    if !(shown.models.iter().map(model)).eq(new.models.iter().map(model)) {
+        return Err("the new scene has other models".into());
+    }
+    if !shown.textures.keys().eq(new.textures.keys()) {
+        return Err("the new scene has other textures".into());
+    }
+    // A lightmap of a model that is not one of the area's stored lightmaps,
+    // such as a baked prop's or panel's (`project_props`), keeps its shown
+    // image. It must not have changed.
+    let others: std::collections::BTreeSet<&str> = (new.models.iter())
+        .flat_map(|placed| placed.ir.meshes.iter())
+        .filter_map(|mesh| mesh.lightmap.as_deref())
+        .filter(|name| !is_lightmap(new, name))
+        .collect();
+    let others_changed = (others.into_iter())
+        .flat_map(|name| [name.to_string(), format!("{name}{DIR_LIGHTMAP_SUFFIX}")])
+        .any(|name| {
+            let (before, after) = (shown.textures.get(&name), new.textures.get(&name));
+            before.map(|texture| &texture.mips) != after.map(|texture| &texture.mips)
+        });
+    if others_changed {
+        return Err("a lightmap that is not one of the area's stored lightmaps changed, such as a baked prop's".into());
+    }
     let names = |scene: &LoadedScene| -> Vec<String> {
         (scene.textures.keys())
             .filter(|name| is_lightmap(scene, name))
             .cloned()
             .collect()
     };
-    if names(shown) != names(new) {
+    let lightmaps = names(new);
+    if names(shown) != lightmaps {
         return Err("the new bake has other lightmaps".into());
+    }
+    // The spawned meshes and materials were made for the shown lightmaps'
+    // size and format, so only a picture of the same kind can take a
+    // lightmap's place.
+    if let Some(name) = (lightmaps.iter())
+        .find(|name| kind(&shown.textures[name.as_str()]) != kind(&new.textures[name.as_str()]))
+    {
+        return Err(format!(
+            "the lightmap {name} has another size or format in the new bake"
+        ));
     }
     let lit = |scene: &LoadedScene| -> Vec<(usize, Vec<Option<usize>>)> {
         (scene.probes.placeables.iter())
@@ -233,6 +296,7 @@ fn check(world: &World, new: &LoadedScene) -> Result<NewLight, String> {
                 .filter(|(_, light)| light.is_some())
                 .map(|(part, _)| (*model, part))
         })
+        .filter(|at| !meshes.refused.contains(at))
         .collect();
     if shown_corners != new_corners {
         return Err("other room meshes take a light per corner from the new lightmaps".into());

@@ -459,7 +459,19 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
+    (
+        talking,
+        world_held,
+        made_walls,
+        rules,
+        rulebook,
+        hooks,
+        modes,
+        inputs,
+        personas,
+        party_view,
+        portal_neighbors,
+    ): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -469,6 +481,8 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Option<Res<sim_world::UniversePartyView>>,
+        Option<Res<sim_world::PortalNeighborView>>,
     ),
     (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
@@ -1288,12 +1302,16 @@ pub(super) fn think(
         let mine = faction_of(fighter, &me);
         let me_now = crate::combat::effects::sheet_now_with_rules(me, fighter, now, rulebook);
         // What its powers cost it where it stands (hundredths; TSL's
-        // adjustments, `ModuleData::power_cost`).
+        // adjustments, `ModuleData::power_cost`). None for one the items it
+        // wears bar: the cast would do nothing, so it chooses another.
         let party = super::in_party(avatar, fighter);
         let place = crate::math::scale(ps.origin, collision::UNIT);
         let library = level.0.scripts().map(|library| &**library);
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
+            if module.power_barred(row, me_now.gear.force_items) {
+                return None;
+            }
             module
                 .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
@@ -1632,12 +1650,32 @@ pub(super) fn think(
             .or(unmanned(avatar).then_some(super::LEADER_SEAT))
             .filter(|seat| led(*seat) != Some(id.0))
             .and_then(|seat| {
-                seen.iter().find(|entry| match led(seat) {
-                    Some(body) => entry.id == body,
-                    None => entry.seat == Some(seat),
-                })
-            })
-            .map(|entry| entry.ps);
+                seen.iter()
+                    .find(|entry| match led(seat) {
+                        Some(body) => entry.id == body,
+                        None => entry.seat == Some(seat),
+                    })
+                    .map(|entry| entry.ps)
+                    .or_else(|| {
+                        // Portal-aware companion follow (`PR 4.1b` / `H4` / `M4-10`):
+                        // when the leader crossed into an adjacent active cell, route
+                        // toward the connecting portal entry point so followers cross seamlessly.
+                        let pv = party_view.as_deref()?;
+                        let pn = portal_neighbors.as_deref()?;
+                        let leader_cell = match led(seat) {
+                            Some(body) => pv.entities.get(&body).map(|e| e.cell),
+                            None => pv.seat_cells.get(&seat).copied(),
+                        }?;
+                        let nbr = pn
+                            .neighbors
+                            .iter()
+                            .find(|n| n.neighbor_cell == leader_cell)?;
+                        let mut virtual_ps = *ps;
+                        virtual_ps.origin = nbr.portal_entry_units;
+                        virtual_ps.velocity = [0.0; 3];
+                        Some(virtual_ps)
+                    })
+            });
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });

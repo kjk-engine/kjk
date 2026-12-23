@@ -59,7 +59,8 @@ impl FxLooks for FxMaterials<'_, '_> {
             let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
                 continue;
             };
-            let Some(mut faded) = self.materials.get(&handle.0).cloned() else {
+            let Some(mut faded) = self.materials.get(&handle.0).map(OdysseyMaterial::own_look)
+            else {
                 continue;
             };
             faded.params.tint.w *= alpha;
@@ -97,7 +98,7 @@ impl FxLooks for FxMaterials<'_, '_> {
             };
             if first
                 && !keyed.contains(&handle.0.id())
-                && let Some(material) = self.materials.get(&handle.0).cloned()
+                && let Some(material) = self.materials.get(&handle.0).map(OdysseyMaterial::own_look)
             {
                 let copy = self.materials.add(material);
                 if let Some(moving) = self.moving.as_deref_mut() {
@@ -110,8 +111,7 @@ impl FxLooks for FxMaterials<'_, '_> {
             } else if (self.materials.get(&handle.0)).is_some_and(|material| !material.sided)
                 && let Some(mut material) = self.materials.get_mut(&handle.0)
             {
-                material.culled = false;
-                material.sided = true;
+                material.draw_both_sides();
             }
         }
         if all { SidesSet::All } else { SidesSet::Partly }
@@ -258,7 +258,7 @@ pub(crate) fn own_materials(
             let Ok(mut handle) = mesh_materials.get_mut(entity) else {
                 continue;
             };
-            let mut copy = materials.get(&handle.0).cloned()?;
+            let mut copy = materials.get(&handle.0).map(OdysseyMaterial::own_look)?;
             // A mesh that was spawned without its glow, since it takes the
             // area's light instead (`sky_file::Sky::no_glow`, the bake's light
             // of `room_flat_light`), does not get the glow back from a clip.
