@@ -57,6 +57,7 @@ pub mod mod_reports;
 pub mod mod_scene;
 mod mod_template_art;
 pub mod mod_templates;
+pub mod mod_time;
 pub mod mod_tools;
 pub mod mod_trial;
 pub mod mod_try;

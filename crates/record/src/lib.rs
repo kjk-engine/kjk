@@ -11,6 +11,7 @@ mod db;
 pub mod engine;
 mod id;
 mod level;
+pub mod limits;
 mod manifest;
 mod patch;
 pub mod pkg;

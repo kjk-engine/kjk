@@ -20,6 +20,7 @@ use crate::mod_preview::{self, PreviewWish};
 use crate::mod_reports::{self, CHECK_TEXT};
 use crate::mod_scene::Picture;
 use crate::mod_templates::{ModTemplate, TemplateKind};
+use crate::mod_time::check_time;
 use crate::mod_trial::TrialWish;
 use crate::mod_try::{self, TryWish, Window};
 
@@ -140,7 +141,8 @@ impl Maker for Tools {
             Making::Check => {
                 let args: FolderArgs = read(call)?;
                 let dir = mod_making::mod_folder(service, &args.dir, &who)?;
-                mod_reports::for_ai(mod_making::check_report(service, &dir), &CHECK_TEXT)
+                let check = || mod_making::check_report(service, &dir);
+                mod_reports::for_ai(check_time(true).during(check), &CHECK_TEXT)
             }
             Making::Preview => {
                 let args: PreviewArgs = read(call)?;

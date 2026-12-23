@@ -104,6 +104,12 @@ kjk mod check kylo-saber
 
 `kjk mod check` reads every file of the mod. When the game is on the computer, the check also opens the game with only this mod and looks at what the game makes of it. Each message names the file, and the line when the file is a text file. An error means that the game cannot load the mod. A warning means that the mod loads but that something in it does not work. `--strict` makes the check fail when there is a warning.
 
+In a terminal, a line shows how far a long check is. A check that an AI runs ends after about a minute. Its answer then has the code `MOD_NOT_CHECKED` and the names of the files that kjk did not look at. kjk keeps the models and pictures that it converted, so the next check gets further.
+
+The check builds the Rust code of a mod only when you type the command in a terminal yourself, because a build runs the code of the mod on your computer. In a script or for an AI, the check says that the module is missing or older than the code. `kjk mod build` always builds it.
+
+These limits protect your computer from a mod with files that are far too large. One `.nss` file may have at most 1 MB, and one `.toml` or `.json` file at most 4 MB. All these files of one mod may have at most 16 MB together. Every file must be in the mod's folder, so the check refuses a link to a place outside it. It also refuses a link to a file that the mod has already.
+
 The check finds these mistakes in the content of a mod:
 
 - A `.kjkmdl.toml` file names a mesh or an animation that its `.glb` does not have.

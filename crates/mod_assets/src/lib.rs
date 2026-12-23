@@ -28,6 +28,7 @@ use fmt_odyssey::texture::file_sets_additive_blending;
 pub use odyssey_mdl::mod_source::is_whole_model;
 use odyssey_mdl::mod_source::{self, Made, ModelFiles, Refusal};
 use store::{Key, Store};
+use vfs::check_time::CheckTime;
 use vfs::{DirIndex, Game};
 
 pub mod memory;
@@ -380,7 +381,11 @@ pub fn convert(sources: &Sources, game: Game, store: &Store) -> Converted {
         .convert
         .split_at(sources.convert.len().min(MAX_SOURCES));
     let mut out = Converted::default();
-    for (source, result) in sources.iter().zip(convert_all(sources, target, store)) {
+    // A source without a result is one that the check has no time for.
+    let results = convert_all(sources, target, store);
+    for (source, result) in
+        (sources.iter().zip(results)).filter_map(|(source, result)| Some((source, result?)))
+    {
         match result {
             Ok(None) => {}
             Ok(Some(done)) => {
@@ -411,15 +416,24 @@ struct Done {
 type Outcome = Result<Option<Done>, Failure>;
 
 /// Converts each of `sources`, several at the same time. The results are in
-/// the order of the sources.
-fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Outcome> {
+/// the order of the sources. A check whose time is over ([`CheckTime`]) leaves
+/// the other sources out, and they have no result.
+fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Option<Outcome>> {
+    let time = CheckTime::now();
+    let done = AtomicUsize::new(0);
     let guarded = |source: &Source| {
+        if time.leaves_out(&source.file) {
+            return None;
+        }
         let work = || with_memory(source, |memory| convert_with(source, game, store, memory));
-        catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+        let outcome = catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|payload| {
             let why = panic_message(&*payload);
             let why = format!("kjk stopped with an internal error: {why}");
             Err(Failure::new(&source.file, why))
-        })
+        });
+        let so_far = done.fetch_add(1, Ordering::Relaxed) + 1;
+        time.done(so_far, sources.len(), "models and pictures");
+        Some(outcome)
     };
     let cores = std::thread::available_parallelism().map_or(1, |count| count.get());
     let workers = sources.len().min(cores).min(MAX_WORKERS);
@@ -433,7 +447,7 @@ fn convert_all(sources: &[Source], game: GameTarget, store: &Store) -> Vec<Outco
             .map_while(|at| Some((at, guarded(sources.get(at)?))))
             .collect::<Vec<_>>()
     };
-    let by_place: BTreeMap<usize, Outcome> = std::thread::scope(|scope| {
+    let by_place: BTreeMap<usize, Option<Outcome>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         (threads.into_iter())
             .flat_map(|thread| thread.join().expect("each source is guarded"))

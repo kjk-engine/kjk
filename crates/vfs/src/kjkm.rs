@@ -772,6 +772,18 @@ impl KjkmArchive {
     /// The files of the mod folder `dir` that [`KjkmArchive::pack_dir`]
     /// packs, each with its path in the mod.
     pub fn dir_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, KjkmError> {
+        let read = |(name, path): (String, PathBuf)| {
+            validate_kjkm_path(&name)?;
+            let data = fs::read(path)?;
+            Ok((name, data))
+        };
+        Self::dir_paths(dir)?.into_iter().map(read).collect()
+    }
+
+    /// The files of the mod folder `dir` that belong to the mod. Each has its
+    /// path in the mod, in lowercase letters, and its place on the disk. A
+    /// link to a place outside the mod, and links that form a loop, are errors.
+    pub fn dir_paths(dir: &Path) -> Result<Vec<(String, PathBuf)>, KjkmError> {
         let root = dir.canonicalize()?;
         if !root.is_dir() {
             return Err(KjkmError::InvalidFormat(format!(
@@ -780,7 +792,13 @@ impl KjkmArchive {
             )));
         }
         let mut files = Vec::new();
-        collect_dir_files(&root, &root, &mut files)?;
+        collect_dir_files(
+            &root,
+            &root,
+            &mut Vec::new(),
+            &mut BTreeSet::new(),
+            &mut files,
+        )?;
         Ok(files)
     }
 
@@ -808,14 +826,6 @@ impl KjkmArchive {
     }
 }
 
-fn collect_dir_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<(String, Vec<u8>)>,
-) -> Result<(), KjkmError> {
-    collect_dir_files_in(root, dir, &mut Vec::new(), &mut BTreeSet::new(), out)
-}
-
 /// The deepest folder `pack_dir` enters below the mod's folder.
 pub const MAX_PACK_DEPTH: usize = 64;
 
@@ -826,24 +836,17 @@ pub const MAX_PACK_DEPTH: usize = 64;
 /// error. A folder already packed through another link is skipped, so its
 /// files are packed once. A folder deeper than [`MAX_PACK_DEPTH`] also ends
 /// the walk with an error.
-fn collect_dir_files_in(
+fn collect_dir_files(
     root: &Path,
     dir: &Path,
     through: &mut Vec<PathBuf>,
     packed: &mut BTreeSet<PathBuf>,
-    out: &mut Vec<(String, Vec<u8>)>,
+    out: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), KjkmError> {
     if through.len() > MAX_PACK_DEPTH {
         return Err(KjkmError::InvalidPath {
             path: dir.display().to_string(),
             reason: format!("the folder is more than {MAX_PACK_DEPTH} folders deep"),
-        });
-    }
-    if through.iter().any(|on_path| on_path == dir) {
-        return Err(KjkmError::InvalidPath {
-            path: dir.display().to_string(),
-            reason: "a link leads back to this folder, which holds it, so the links form a loop"
-                .to_string(),
         });
     }
     if !packed.insert(dir.to_path_buf()) {
@@ -856,13 +859,13 @@ fn collect_dir_files_in(
 }
 
 /// Collects the files and folders directly inside `dir` for
-/// [`collect_dir_files_in`].
+/// [`collect_dir_files`].
 fn collect_entries(
     root: &Path,
     dir: &Path,
     through: &mut Vec<PathBuf>,
     packed: &mut BTreeSet<PathBuf>,
-    out: &mut Vec<(String, Vec<u8>)>,
+    out: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), KjkmError> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -885,15 +888,29 @@ fn collect_entries(
         if crate::not_part_of_mod(&rel) || build_output {
             continue;
         }
-        let resolved = path.canonicalize()?;
+        let resolved = path
+            .canonicalize()
+            .map_err(|error| KjkmError::InvalidPath {
+                path: path.display().to_string(),
+                reason: format!(
+                    "kjk cannot open it, and a link that leads nowhere is one cause: {error}"
+                ),
+            })?;
         if !resolved.starts_with(root) {
             return Err(KjkmError::InvalidPath {
                 path: path.display().to_string(),
-                reason: "symlink escapes mod root".to_string(),
+                reason: "it is a link to a place outside the mod's folder".to_string(),
             });
         }
         if resolved.is_dir() {
-            collect_dir_files_in(root, &resolved, through, packed, out)?;
+            if through.contains(&resolved) {
+                return Err(KjkmError::InvalidPath {
+                    path: path.display().to_string(),
+                    reason: "it is a link to a folder that it is in, so the links form a loop"
+                        .to_string(),
+                });
+            }
+            collect_dir_files(root, &resolved, through, packed, out)?;
         } else if resolved.is_file() {
             let rel = resolved
                 .strip_prefix(root)
@@ -913,9 +930,7 @@ fn collect_entries(
             if crate::not_part_of_mod(&rel_str) {
                 continue;
             }
-            validate_kjkm_path(&rel_str)?;
-            let data = fs::read(&resolved)?;
-            out.push((rel_str, data));
+            out.push((rel_str, resolved));
         }
     }
     Ok(())

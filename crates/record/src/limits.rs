@@ -1,0 +1,100 @@
+//! The limits for the text files of a mod.
+//!
+//! kjk needs far more memory to read a text file than the file has bytes. A
+//! script needs about 160 times as much, and a `.toml` file about 60 times. A
+//! mod can come from anybody, so a mod with a larger file than these limits is
+//! refused before kjk reads it. The largest script of the two games, KOTOR
+//! II's `k_inc_force.nss`, has 325 KB, and the largest `.toml` file of kjk's
+//! own rules has 114 KB.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use vfs::kjkm::{KjkmArchive, KjkmError};
+
+const MB: u64 = 1_000_000;
+
+/// The kinds of text files that have a limit, each with the most bytes of one
+/// file.
+pub const TEXT_FILES: [(&str, u64); 3] = [("nss", MB), ("toml", 4 * MB), ("json", 4 * MB)];
+
+/// The most bytes of all the files of [`TEXT_FILES`] in one mod.
+pub const MAX_TEXT_BYTES: u64 = 16 * MB;
+
+/// Checks the files of the mod at `root`, a folder or a packed mod, before
+/// anything reads them. The error names a link to a place outside the folder,
+/// a file that a link puts in the mod twice, or a text file that is larger than
+/// its limit.
+pub fn check_files(root: &Path) -> Result<(), String> {
+    let files = sizes(root).map_err(|error| match error {
+        KjkmError::InvalidPath { path, reason } => format!("{path}: {reason}"),
+        other => format!("{}: {other}", root.display()),
+    })?;
+    let mut names = BTreeSet::new();
+    if let Some((twice, _)) = files.iter().find(|(name, _)| !names.insert(name)) {
+        return Err(format!(
+            "{twice}: a link in the mod leads to this file, so a package would have it twice. Put a copy of the file in the place of the link"
+        ));
+    }
+    text_files_checked(files.iter().map(|(name, bytes)| (name.as_str(), *bytes)))
+}
+
+/// The files of the mod at `root`, each with its path in the mod and its
+/// number of bytes.
+fn sizes(root: &Path) -> Result<Vec<(String, u64)>, KjkmError> {
+    if root.is_dir() {
+        let size = |(name, path): (String, PathBuf)| Ok((name, path.metadata()?.len()));
+        return KjkmArchive::dir_paths(root)?
+            .into_iter()
+            .map(size)
+            .collect();
+    }
+    let archive = KjkmArchive::open(root)?;
+    let entries = archive.entries().iter();
+    Ok(entries
+        .map(|entry| (entry.path.clone(), u64::from(entry.uncompressed_len)))
+        .collect())
+}
+
+/// Checks `files`, each with its path in the mod and its number of bytes,
+/// against [`TEXT_FILES`] and [`MAX_TEXT_BYTES`].
+pub fn text_files_checked<'a>(
+    files: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Result<(), String> {
+    let mut all = 0;
+    for (name, bytes) in files {
+        let kind = |(ending, _): &&(&str, u64)| {
+            let found = Path::new(name).extension();
+            found.is_some_and(|found| found.eq_ignore_ascii_case(ending))
+        };
+        let Some((ending, most)) = TEXT_FILES.iter().find(kind) else {
+            continue;
+        };
+        if bytes > *most {
+            return Err(format!(
+                "{name}: the file has {}, and kjk reads a .{ending} file of at most {}. Make the file smaller, or split it into several files",
+                in_mb(bytes),
+                in_mb(*most)
+            ));
+        }
+        all += bytes;
+        if all > MAX_TEXT_BYTES {
+            return Err(format!(
+                "{name}: with this file, the .nss, .toml and .json files of the mod have {} together, and kjk reads at most {}. Make them smaller, or make two mods",
+                in_mb(all),
+                in_mb(MAX_TEXT_BYTES)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `bytes` as megabytes with one decimal, rounded up, so that a file that is
+/// one byte too large does not seem to have the size of the limit.
+fn in_mb(bytes: u64) -> String {
+    let tenths = bytes.div_ceil(MB / 10);
+    match tenths % 10 {
+        0 => format!("{} MB", tenths / 10),
+        rest => format!("{}.{rest} MB", tenths / 10),
+    }
+}

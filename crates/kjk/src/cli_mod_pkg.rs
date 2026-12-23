@@ -162,6 +162,9 @@ pub fn exec_pack_with_discovery(
     format: OutputFormat,
     discovery: &Discovery,
 ) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
     let manifest_path = dir.join("mod.toml");
     let manifest = match record::ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
@@ -442,6 +445,9 @@ fn left_out_text(converted: &Converted) -> String {
 /// ahead of time, and builds its WASM modules. A mod without any of them
 /// needs no build step, and the answer says so.
 pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
     let manifest = match record::ModManifest::from_file(&dir.join("mod.toml")) {
         Ok(manifest) => manifest,
         Err(err) => {

@@ -910,6 +910,42 @@ fn gff_field_label_validation_and_offline_patch_checks() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The work for one record does not grow with the number of the other records.
+/// Each field used to look at the fields of every record, and a mod with
+/// 40,000 records took 43 seconds. Now it takes less than 2 seconds.
+#[test]
+fn many_records_merge_in_a_short_time() {
+    let root = make_temp_root("many-records");
+    let index = build_synthetic_install(&root.join("install"));
+    let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High).expect("base");
+    let records: String = (0..40_000)
+        .map(|at| {
+            format!(
+                "[[records]]\nrecord = \"k1:override/uti/it_{at:06}\"\n[records.fields]\nBaseItem = 10\nCost = {at}\n"
+            )
+        })
+        .collect();
+    let patches = parse_record_toml(&records, "many.rec.toml").expect("the records");
+    let begun = std::time::Instant::now();
+    let db = RecordDB::build_from_patches(
+        Game::Kotor1,
+        &index,
+        &base,
+        &[],
+        &[("ours".into(), patches)],
+    )
+    .expect("merges the records");
+    let took = begun.elapsed();
+    assert!(took.as_secs() < 20, "{took:?}");
+    assert!(db.conflicts().is_empty());
+    let last = RecordId::parse("k1:override/uti/it_039999").expect("an id");
+    let origin = db
+        .provenance(&last, "cost")
+        .expect("where the field is from");
+    assert_eq!(origin.mod_id, "ours");
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
     approved_tests::init_stage_plugins();

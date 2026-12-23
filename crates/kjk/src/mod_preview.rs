@@ -156,6 +156,9 @@ pub fn preview(
         )));
     }
     let found = mod_making::find_mod(service, &wish.dir, who)?;
+    record::limits::check_files(&found.dir).map_err(|why| {
+        Error::new(ErrorCode::ModInvalid, "kjk cannot draw the mod.").quoting(why)
+    })?;
     let out = (wish.out.as_ref())
         .map(|out| mod_making::out_folder(service, out, who))
         .transpose()?;

@@ -1985,8 +1985,10 @@ impl ModManifest {
 
     /// Reads and validates a `mod.toml` manifest file on disk.
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let src = fs::read_to_string(path)
-            .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+        let failed = |err: &dyn fmt::Display| format!("failed reading {}: {err}", path.display());
+        let bytes = path.metadata().map_err(|err| failed(&err))?.len();
+        crate::limits::text_files_checked([("mod.toml", bytes)]).map_err(|err| failed(&err))?;
+        let src = fs::read_to_string(path).map_err(|err| failed(&err))?;
         Self::from_toml(&src).map_err(|err| format!("{}: {err}", path.display()))
     }
 }

@@ -32,6 +32,7 @@ use mod_manager::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use vfs::check_time::CheckTime;
 
 use crate::cli_mod::OutputFormat;
 use crate::mod_find::{self, FindAnswer, FindWish};
@@ -738,6 +739,11 @@ pub(crate) fn refused(json: bool, actor: Option<String>, error: Error) -> ExitCo
 /// ([`access::AI_TOOL_VARS`]).
 fn in_ai_tool() -> bool {
     access::in_ai_tool(|name| std::env::var(name).ok())
+}
+
+/// The time of a `kjk mod check` that this command runs.
+pub(crate) fn check_time() -> CheckTime {
+    crate::mod_time::check_time(who(None).reads_as_ai(in_ai_tool()))
 }
 
 /// Whether the player types this command in a terminal

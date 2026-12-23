@@ -2,6 +2,7 @@
 //! up without caring about case. Installs are only ever read.
 
 pub mod archive;
+pub mod check_time;
 pub mod chitin;
 mod dir_index;
 mod discover;

@@ -23,6 +23,8 @@ mod mod_manager_m5_content;
 mod mod_manager_m5_find;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_guide;
+#[cfg(feature = "rig")]
+mod mod_manager_m5_limits;
 mod mod_manager_m5_models;
 #[cfg(feature = "rig")]
 mod mod_manager_m5_preview;

@@ -5,13 +5,16 @@
 //! after an error `error_code`, `message` and `hint`. The report for an AI has
 //! the text of the mod in `untrusted_metadata` ([`for_ai`]).
 
+use std::path::Path;
+
 use mod_manager::{Error, ErrorCode, Paths, Result, untrusted};
 use serde_json::{Value, json};
 
 use crate::cli_mod::OutputFormat;
+use crate::mod_time::AI_CHECK_SECONDS;
 
 /// The parts of the report of `kjk mod check` that quote the mod.
-pub const CHECK_TEXT: [&str; 9] = [
+pub const CHECK_TEXT: [&str; 10] = [
     "name",
     "version",
     "warnings",
@@ -21,6 +24,7 @@ pub const CHECK_TEXT: [&str; 9] = [
     "wasm_hooks",
     "view_wasm_modules",
     "conflicts",
+    "not_checked",
 ];
 
 /// The parts of the reports of `kjk mod build` and `kjk mod pack` that quote
@@ -58,6 +62,40 @@ pub fn one_line_each(error: &str) -> String {
         said.push(format!("{file}line {number}: {reason}"));
     }
     said.join("\n")
+}
+
+/// The most files that [`not_whole`] names.
+const MOST_NAMED: usize = 200;
+
+/// The report of a check of `path` that ended before it looked at the files
+/// `left`. `kind` says whether `path` is a mod or a profile.
+pub fn not_whole(path: &Path, kind: &str, left: &[String]) -> Value {
+    checked(json!({
+        "status": "error",
+        "kind": kind,
+        "path": path.to_string_lossy(),
+        "error": format!(
+            "A check for an AI ends after {AI_CHECK_SECONDS} seconds. This check did not look at {} files, so the mod can still have mistakes.",
+            left.len()
+        ),
+        "error_code": ErrorCode::ModNotChecked,
+        "hint": "check the mod again. kjk keeps the models and pictures that it converted, so the next check gets further. A check that the player runs in a terminal has no time limit",
+        "not_checked": left.iter().take(MOST_NAMED).collect::<Vec<_>>(),
+        "not_checked_count": left.len(),
+    }))
+}
+
+/// The report `report` of [`not_whole`] as text.
+pub fn not_whole_text(report: &Value) -> String {
+    let said = |field: &str| report[field].as_str().unwrap_or("").to_string();
+    let files = report["not_checked"].as_array().into_iter().flatten();
+    let files: Vec<&str> = files.filter_map(Value::as_str).collect();
+    format!(
+        "{}\nNot checked: {}\nTry: {}",
+        said("message"),
+        files.join(", "),
+        said("hint")
+    )
 }
 
 /// The report `report` of a command, with `ok` and the fields of an error.

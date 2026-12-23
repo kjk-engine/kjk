@@ -17,6 +17,7 @@ use record::{
 use rules::RuleBook;
 use serde_json::json;
 use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::check_time::CheckTime;
 use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
@@ -523,7 +524,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 paths: paths.as_ref(),
                 may_build: &may_build,
             };
-            let (code, text) = exec_check_among(&path, effective, strict, &discovery, &among);
+            let time = cli_manager::check_time();
+            let check = || exec_check_among(&path, effective, strict, &discovery, &among);
+            let (code, text) = time.during(check);
             told.1 = &CHECK_TEXT;
             (code, effective == OutputFormat::Json, text)
         }
@@ -759,10 +762,61 @@ pub fn exec_check_among(
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict, discovery, among)
+        if let Err(err) = record::limits::check_files(mod_dir) {
+            return check_error(path, "mod", format, &err);
+        }
+        let checked = check_single_mod(path, mod_dir, format, strict, discovery, among);
+        in_time(checked, path, "mod", format)
     } else {
-        check_profile(path, format, strict, discovery, among.may_build)
+        if let Err(err) = profile_files_checked(path) {
+            return check_error(path, "profile", format, &err);
+        }
+        let checked = check_profile(path, format, strict, discovery, among.may_build);
+        in_time(checked, path, "profile", format)
     }
+}
+
+/// Checks the files of every mod that is on in the profile `path`
+/// ([`record::limits::check_files`]). A profile that kjk cannot read passes,
+/// because [`check_profile`] says what is wrong with it. So does a mod that is
+/// not there, and a folder that has only files of the game.
+fn profile_files_checked(path: &Path) -> Result<(), String> {
+    let Ok(profile) = Profile::from_file(path) else {
+        return Ok(());
+    };
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let mods = (profile.layers.iter())
+        .filter(|layer| layer.enabled)
+        .filter_map(|layer| Some((layer, resolve_profile_path(base, layer.path.as_deref()?))))
+        .filter(|(layer, root)| match layer.kind {
+            LayerKind::ModFolder => root.join("mod.toml").is_file(),
+            LayerKind::KjkMod => root.is_file(),
+            _ => false,
+        });
+    for (layer, root) in mods {
+        record::limits::check_files(&root).map_err(|err| format!("{}: {err}", layer.name))?;
+    }
+    Ok(())
+}
+
+/// The report `checked`, or the answer that the check left files out, when its
+/// time ended before it looked at every file ([`CheckTime`]).
+fn in_time(
+    checked: (ExitCode, String),
+    path: &Path,
+    kind: &str,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let left = CheckTime::now().left_out();
+    if left.is_empty() {
+        return checked;
+    }
+    let report = mod_reports::not_whole(path, kind, &left);
+    let out = match format {
+        OutputFormat::Json => report.to_string(),
+        OutputFormat::Text => mod_reports::not_whole_text(&report),
+    };
+    (ExitCode::from(2), out)
 }
 
 fn check_single_mod(

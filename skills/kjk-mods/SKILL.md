@@ -120,7 +120,9 @@ In `add`, a plain name with no folder in it, such as `tslrcm` or `tslrcm@1.8.6`,
 The commands that make files accept fewer places.
 - `new` with a mod ID, such as `kylo-saber`, makes the mod in My mods and turns it on in the active profile. With an absolute path in the Downloads folder, `new` makes the mod there and adds it to no profile.
 - `pack` writes a new `.kjkmod` file in My mods or in the Downloads folder. It replaces no file, except an older package with the same mod ID and version.
-- `build` works only on a mod in My mods, because it writes into the mod's folder and runs the mod's code.
+- `build` works only on a mod in My mods, because it writes into the mod's folder and runs the mod's code. No other command runs that code. When the module of a mod with Rust code is missing or old, `check`, `try` and `pack` say so.
+
+Every file of a mod must be in the mod's folder. `check` and `pack` refuse a mod with a link to a place outside it, or with a link to a file that the mod has already. One `.nss` file may have at most 1 MB, and one `.toml` or `.json` file at most 4 MB. All these files of one mod may have at most 16 MB together.
 
 ## A good change
 
@@ -139,7 +141,7 @@ You can make a new mod for the player with the tools `guide`, `find`, `new`, `ch
 2. **Read the mod.** Read `README.md` in that folder first. It explains every file and says what to change. Then read the `.toml` files. Their comments list the values that you can use. A command in these files, such as `kjk mod guide records 5`, prints a part of a guide. The section "Guides" below lists them.
 3. **Look up the names.** A file of the mod names things of the game, such as an item, an area or a sound. Look up each name with `find` before you write it. The section "Names from the game" below shows how.
 4. **Change the files.** Write only inside the mod's folder.
-5. **Run `check`.** `ok` must be true. Read every line of `warnings` too, because a warning names something that does not work in the game. A line names the file, and the line in it when the file is a text file.
+5. **Run `check`.** `ok` must be true. A check for an AI ends after about a minute. When the mod has many large pictures, `ok` is then false with the code `MOD_NOT_CHECKED`, and `untrusted_metadata.not_checked` names the files that kjk did not look at. Run `check` again, and it goes on with them. Read every line of `warnings` too, because a warning names something that does not work in the game. A line names the file, and the line in it when the file is a text file.
 6. **Run `preview` and look at every picture.** This takes a few seconds.
 7. **Run `try` and look at every picture.** This takes about half a minute. Read `log` too. A line with `names_mod` is about your mod. When the trial did not work, `ok` is false and `failure` says why.
 8. **Repeat steps 3 to 7** until the pictures show what the player asked for. A change needs no other command, because the profile uses the mod's folder itself.
@@ -363,6 +365,7 @@ An issue has `fixes`. Each fix is a list of `kjk mod` commands that kjk wrote. T
 | `PATH_DENIED` | The path is outside the folders that you may name. | Ask the player to move the file into the Downloads folder. |
 | `MOD_NOT_FOUND` | No mod or library entry has that name. | Run `list`, `my_mods` or `library`, and use the exact name. |
 | `MOD_INVALID` | A file of the mod has a mistake, so `check`, `build`, `pack` or `try` failed. `pack` refuses every mod that has an error in `check`. | Read `untrusted_metadata.error`, or `untrusted_metadata.issues` after `try`. Correct the file that it names, and run `check` again. |
+| `MOD_NOT_CHECKED` | The time of `check` ended before kjk looked at every file. The mod can still have mistakes. | Run `check` again. kjk keeps the files that it converted, so the next check gets further. |
 | `TRIAL_FAILED` | The game or a script of the mod failed in `try`. | Read `failure`, and `log` and `last_message` in `untrusted_metadata`. Correct the mod, and try it again. |
 | `PROFILE_NOT_FOUND` | No profile has that slug. | Run `kjk profile list --json`. |
 | `PROFILE_EXISTS` | A profile already has that name. | Pick another name. |
