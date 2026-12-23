@@ -60,6 +60,8 @@ Two parts of the far view's file (`distance/<area>.toml`) move the air over the 
 
 The hot air moves the vertices of the far land and its landmarks. Nothing else in the picture can bend. A landmark's model needs edges of about 10 m, or only its corners waver.
 
+An area whose look file has a `[heat]` table (`docs/WEATHER-AND-FOG.md`) does not use the `strength` and `speed` of `[haze.shimmer]`. The hot air of the whole picture makes the far land waver in their place. The strip of `mirage` stays, because it bends nothing.
+
 In kjk Studio, Distance > Far haze opens a window with these numbers and the haze on far rock. The scene shows each change at once. `distance set drift.strength 0.5`, `distance show`, `distance save` and `distance revert` do the same from the agent link and `--cmds`.
 
 ## A town that sees its neighbour's land

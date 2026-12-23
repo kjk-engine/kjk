@@ -574,7 +574,14 @@ fn follow(
     let sky_m = fog
         .and_then(|fog| fog.haze)
         .map_or([300.0, 2500.0], |haze| haze.sky_m);
-    let air = (fog.and_then(|fog| fog.haze)).map(|haze| (haze.drift, haze.shimmer));
+    let air = (fog.and_then(|fog| fog.haze)).map(|haze| {
+        let mut shimmer = haze.shimmer;
+        if (scene.0.look.as_deref()).is_some_and(|look| look.heat().is_some()) {
+            // The strip under far things bends nothing, so it stays.
+            shimmer.strength = 0.0;
+        }
+        (haze.drift, shimmer)
+    });
     let params = LandParams {
         way1,
         sun1,

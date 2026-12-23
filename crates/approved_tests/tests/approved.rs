@@ -10906,6 +10906,10 @@ const PREPASS_READERS: [(&str, &str); 29] = [
         "draw.rs",
         "The fires (`game_fires`) read full depth, so that smoke and flames stop at what is nearer. `draw::mark` declares `fires` (`PrepassNeeds`) for them while the area has fires.",
     ),
+    (
+        "pass.rs",
+        "The hot air (`game_heat`) reads full depth, so that far things waver and near ones stay still. `pass::mark` declares `heat` (`PrepassNeeds`) for it while the area has heat.",
+    ),
 ];
 
 const PREPASS_READS: [&str; 6] = [

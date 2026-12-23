@@ -13,12 +13,14 @@ import kjk::gusts::gust_at;
 struct Heat {
     // xy the map's low corner in game space, zw its size in metres.
     map: vec4<f32>,
-    // x the strength, y the hot air's height, z a wave's width, w its rise.
+    // x the strength, y the hot air's height, z a wave's width, w how fast it rises.
     waves: vec4<f32>,
-    // xy the wind in game space, z a gust's length, w what a calm leaves.
+    // xy the wind in game space, z a gust's length.
     wind: vec4<f32>,
     // x the clock, y where the bending starts, z 1 for the debug view.
     more: vec4<f32>,
+    // x the steepest view that hot ground mirrors, in radians.
+    mirage: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -32,16 +34,24 @@ const SHELLS: i32 = 11;
 const SHELL_RATIO: f32 = 1.5;
 // The sky counts as this far away, in metres.
 const FARTHEST: f32 = 700.0;
-// How far a wave of full heat turns the view, in radians.
-const TURN: f32 = 0.036;
+// How far a wave of full heat turns the view, in radians. This is taste: real
+// hot air turns it far less.
+const TURN: f32 = 0.04;
 // It never turns the view farther than about this.
-const MOST: f32 = 0.006;
+const MOST: f32 = 0.003;
 // How much higher than wide a wave's turn is, and how much wider than high
 // the wave is itself.
 const SIDEWAYS: f32 = 0.45;
 const WIDER: f32 = 2.6;
 // How much of the wind carries the waves.
 const CARRIED: f32 = 0.05;
+// How much more steeply than a mirror hot air bends a flat view up again.
+const LIFTS: f32 = 1.2;
+// How much of a mirage's ground is mirrored light.
+const MIRRORS: f32 = 0.5;
+// How much heat stands between two plumes.
+const BETWEEN: f32 = 0.35;
+const MIRROR_STEPS: i32 = 14;
 
 fn hash3(cell: vec3<i32>) -> vec2<f32> {
     var h = bitcast<vec3<u32>>(cell) * vec3<u32>(1664525u, 747796405u, 2654435769u);
@@ -96,7 +106,7 @@ fn reach_at(at: vec2<f32>) -> f32 {
 // How far the hot air moves what is seen along `way` at `reach` metres: to
 // the right and up, in radians. z is the heat it is seen through.
 fn bend(way: vec3<f32>, reach: f32) -> vec3<f32> {
-    let eye = vec3<f32>(view.world_position.x, -view.world_position.z, view.world_position.y);
+    let eye = eye_at();
     let seconds = heat.more.x;
     let start = heat.more.y;
     let blows = heat.wind.xy / max(length(heat.wind.xy), 0.001);
@@ -109,7 +119,7 @@ fn bend(way: vec3<f32>, reach: f32) -> vec3<f32> {
             break;
         }
         let at = eye + way * far;
-        let ground = textureSampleLevel(map_tex, smooth_sampler, (at.xy - heat.map.xy) / heat.map.zw, 0.0).xy;
+        let ground = ground_at(at.xy);
         let over = max(at.z - ground.x, 0.0);
         let lever = 1.0 - far / reach;
         var hot = ground.y * exp(-over / heat.waves.y) * lever * smoothstep(start, start * 3.0, far);
@@ -117,8 +127,11 @@ fn bend(way: vec3<f32>, reach: f32) -> vec3<f32> {
             continue;
         }
         let along = dot(at.xy, blows);
-        let gust = gust_at(along, dot(at.xy, vec2<f32>(blows.y, -blows.x)), seconds, heat.wind.z);
-        hot *= mix(heat.wind.w, 1.0, gust);
+        // Hot air rises in plumes, which cross the area with the wind as its
+        // gusts do, but not at the same places. A gust itself does not change
+        // the bending much.
+        let plume = gust_at(along + 977.0 * heat.wind.z, dot(at.xy, vec2<f32>(blows.y, -blows.x)), seconds, heat.wind.z);
+        hot *= mix(BETWEEN, 1.0, plume);
         // Far waves are larger, or they would be lost between two pixels.
         let grows = sqrt(far / 20.0);
         let wide = heat.waves.z * grows;
@@ -131,7 +144,9 @@ fn bend(way: vec3<f32>, reach: f32) -> vec3<f32> {
         let large = noise3(vec3<f32>(q.x + shift, q.y, up + lean));
         let small = noise3(vec3<f32>(q * 2.1 + lean, up * 1.9 + shift - 0.5 * seconds));
         let turn = large + 0.18 * small;
-        let thick = sqrt(far * (SHELL_RATIO - 1.0) / 10.0);
+        // Bends that have nothing to do with each other add up as the root of
+        // the way. With the logarithm, more shells give the same sum.
+        let thick = sqrt(far * log(SHELL_RATIO) / 10.0);
         moved += turn * vec2<f32>(SIDEWAYS, 1.0) * hot * thick;
         through += hot * thick;
     }
@@ -169,6 +184,116 @@ fn picture_at(at: vec2<f32>) -> vec4<f32> {
     return clamp(sharp, least, most);
 }
 
+fn eye_at() -> vec3<f32> {
+    return vec3<f32>(view.world_position.x, -view.world_position.z, view.world_position.y);
+}
+
+fn ground_at(at: vec2<f32>) -> vec2<f32> {
+    return textureSampleLevel(map_tex, smooth_sampler, (at - heat.map.xy) / heat.map.zw, 0.0).xy;
+}
+
+// Where a place in game space stands on the picture. z is below 0 behind the
+// eye.
+fn share_of(at: vec3<f32>) -> vec3<f32> {
+    let clip = view.clip_from_world * vec4<f32>(at.x, at.z, -at.y, 1.0);
+    let ndc = clip.xy / max(clip.w, 0.001);
+    return vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, clip.w);
+}
+
+// The mirage at a share of the picture: far, flat and hot ground mirrors what
+// stands behind it. w is how much of it covers the ground.
+fn mirage_at(share: vec2<f32>) -> vec4<f32> {
+    let none = vec4<f32>(0.0);
+    let way = way_at(share);
+    let long = length(way);
+    let dir = way / long;
+    let deep = scene_z(share) * long;
+    let steepest = heat.mirage.x;
+    if dir.z >= 0.0 || -dir.z >= steepest || deep > 6000.0 {
+        return none;
+    }
+    let eye = eye_at();
+    let at = eye + dir * deep;
+    // How the ground rises along the view, from the picture's next points
+    // toward the eye.
+    let near_share = share + vec2<f32>(0.0, 2.0 / view.main_pass_viewport.w);
+    let near = eye + way_at(near_share) * scene_z(near_share);
+    let run = max(length(at.xy - near.xy), 0.001);
+    let slope = abs(at.z - near.z) / run;
+    // A crest has nothing close behind it, and no mirage lies on it. The
+    // ground just before a mirage lies as high as the mirage. A sliver
+    // of ground behind a dune's crest would only sparkle.
+    let below = share + vec2<f32>(0.0, 5.0 / 1080.0);
+    let before = eye + way_at(below) * scene_z(below);
+    let strip = (1.0 - smoothstep(0.25, 0.7, abs(before.z - at.z)))
+        * smoothstep(0.45, 0.7, scene_z(below) * long / deep)
+        * (1.0 - smoothstep(1.3, 1.8, scene_z(share - vec2<f32>(0.0, 3.0 / 1080.0)) * long / deep));
+    let ground = ground_at(at.xy);
+    let past = max(heat.map.xy - at.xy, at.xy - heat.map.xy - heat.map.zw);
+    let outside = smoothstep(0.0, 40.0, max(past.x, past.y));
+    let on_ground = max(1.0 - smoothstep(0.15, 0.4, abs(at.z - ground.x)), outside);
+    // On the map the ground's slope is that over some metres, or every bump
+    // would cut a hole into the mirage.
+    let flat = dir.xy / max(length(dir.xy), 0.001) * 5.0;
+    let rises = abs(ground_at(at.xy + flat).x - ground_at(at.xy - flat).x) / 10.0;
+    let level = mix((1.0 - smoothstep(0.02, 0.05, rises)) * (1.0 - smoothstep(0.06, 0.16, slope)), 1.0 - smoothstep(0.012, 0.03, slope), outside);
+    // Only a view that grazes the ground at less than the critical angle is
+    // turned up again. Cooler ground has a smaller one.
+    let critical = steepest * sqrt(mix(ground.y, 1.0, outside));
+    var much = strip * on_ground * level * (1.0 - smoothstep(0.7, 1.0, -dir.z / max(critical, 1e-5)));
+    if much < 0.01 {
+        return none;
+    }
+    // It lies in long, low patches that come, join and go. A gust stirs the
+    // air and breaks them up.
+    let seconds = heat.more.x;
+    let side = atan2(dir.y, dir.x) * 13.0;
+    let depth = log2(deep) * 4.0;
+    let patches = noise3(vec3<f32>(side, depth, seconds * 0.07)).x
+        + 0.3 * noise3(vec3<f32>(side * 2.3 + depth, depth * 1.9, seconds * 0.18 + 40.0)).x;
+    let blows = heat.wind.xy / max(length(heat.wind.xy), 0.001);
+    let gust = gust_at(dot(at.xy, blows), dot(at.xy, vec2<f32>(blows.y, -blows.x)), seconds, heat.wind.z);
+    much *= smoothstep(-0.35, 0.35, patches - 0.3 * gust);
+    if much < 0.01 {
+        return none;
+    }
+    // Follows the view up from the ground to what it meets.
+    let up = normalize(vec3<f32>(dir.xy, max(-dir.z, 0.004) * LIFTS));
+    var reached = 0.0;
+    var goes = max(0.8, deep * 0.01);
+    var seen = share;
+    for (var n = 0; n < MIRROR_STEPS; n++) {
+        let there = share_of(at + up * goes);
+        if there.z <= 0.0 || there.y <= 0.0 || there.x <= 0.0 || there.x >= 1.0 {
+            break;
+        }
+        // Low bumps of the ground itself do not count.
+        if scene_z(there.xy) < there.z - 0.2 - 0.03 * goes {
+            // It met something between the last two places.
+            for (var m = 0; m < 5; m++) {
+                let middle = 0.5 * (reached + goes);
+                let between = share_of(at + up * middle);
+                if scene_z(between.xy) < between.z - 0.2 - 0.03 * middle {
+                    goes = middle;
+                } else {
+                    reached = middle;
+                }
+            }
+            seen = share_of(at + up * goes).xy;
+            break;
+        }
+        seen = there.xy;
+        reached = goes;
+        goes *= 1.6;
+    }
+    // What stands before the mirage is not in it.
+    much *= smoothstep(0.9, 0.97, scene_z(seen) * long / deep);
+    // Uneven air smears the mirrored picture upright.
+    let smear = vec2<f32>(0.0, 2.0 / 1080.0);
+    let mirrored = 0.4 * picture_at(seen).rgb + 0.3 * picture_at(seen - smear).rgb + 0.3 * picture_at(seen - 2.0 * smear).rgb;
+    return vec4<f32>(min(mirrored, vec3<f32>(1.0)), much * MIRRORS);
+}
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let own = textureLoad(picture, vec2<i32>(in.position.xy), 0);
@@ -182,15 +307,12 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var reach = min(scene_z(at) * long, FARTHEST);
     var moved = bend(dir, reach);
     if heat.more.z > 0.5 {
-        return vec4<f32>(own.rgb * 0.3 + vec3<f32>(moved.z, 0.2 * moved.z * moved.z, 0.0), own.a);
+        return vec4<f32>(own.rgb * 0.3 + vec3<f32>(0.3 * moved.z, 0.0, 0.0) + vec3<f32>(0.0, mirage_at(at).w, 0.0), own.a);
     }
     let to_share = 0.5 * vec2<f32>(view.clip_from_view[0][0], -view.clip_from_view[1][1]);
     // What comes into view may stand nearer, and then moves less. So a thing's
     // outline wavers as much as the thing does, and one close by stays still.
     for (var n = 0; n < 2; n++) {
-        if dot(moved.xy, moved.xy) < 1e-10 {
-            return own;
-        }
         let there = reach_at(at + moved.xy * to_share);
         if there > reach * 0.93 {
             break;
@@ -198,9 +320,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         reach = there;
         moved = bend(dir, reach);
     }
-    let source = at + moved.xy * to_share;
-    if reach_at(source) < reach * 0.9 {
-        return own;
+    var source = at + moved.xy * to_share;
+    var colour = own;
+    if dot(moved.xy, moved.xy) < 1e-10 || reach_at(source) < reach * 0.9 {
+        source = at;
+    } else {
+        colour = picture_at(source);
     }
-    return picture_at(source);
+    let mirage = mirage_at(source);
+    return vec4<f32>(mix(colour.rgb, mirage.rgb, mirage.w), colour.a);
 }

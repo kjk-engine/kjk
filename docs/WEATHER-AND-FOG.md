@@ -308,20 +308,39 @@ A place blows when one of the wind's gusts crosses it, and only when it is its t
 
 ## Heat
 
-The `[heat]` table makes the air waver over sunlit ground. Where the view passes low over hot ground, the picture behind it bends a little. The effect grows with the distance, so nothing near the camera ever bends. It is gone a few metres above the ground. The area's wind carries the waves, and they are stronger in a gust.
+The `[heat]` table makes the air waver over sunlit ground. Where the view passes low over hot ground, the picture behind it bends a little, and far away the ground mirrors what stands behind it. The effect grows with the distance, so nothing near the camera ever bends. The hot air is drawn under Enhanced lighting, with anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. It is drawn over the finished picture, before the interface. Without the table nothing is worked out or drawn.
 
-The game works out where the ground lies and which parts of it the suns reach while the area loads. Ground in the shade gives 15% of the heat of sunlit ground. The hot air is drawn under Enhanced lighting, with anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. It is drawn over the finished picture, before the interface. Without the table nothing is worked out or drawn.
+It takes the place of the older hot air over the dunes (`air_m` in the ground file) and of the wavering in the far view (`strength` in `[haze.shimmer]`). An area with a `[heat]` table does not draw those two. The far view keeps the bright strip under its far things (`mirage` in `[haze.shimmer]`).
+
+The game works out where the ground lies and which parts of it the suns reach while the area loads. Ground in the shade gives 15% of the heat of sunlit ground.
 
 | Key | Default | What it sets |
 |---|---|---|
-| `strength` | 1 | How far the waves move what is seen through them, from 0 to 4. |
+| `hotter_by` | 25 | How many degrees Celsius hotter sunlit ground is than the air, from 0 to 60. A desert at noon has 20 to 30. A windy area has less, because the wind cools the ground. |
+| `strength` | 1 | How strongly the waves are exaggerated, from 0 to 4. This is a matter of taste. |
+| `mirage` | 1 | How strongly the mirage is exaggerated, from 0 to 20. 1 shows it only where a real one could be, and 0 turns it off. This is a matter of taste. |
 | `height_m` | 1.5 | How high the hot air stands, in metres. At this height it has 37% of the heat it has at the ground. |
 | `wave_m` | 1.1 | How wide a wave is 20 metres away, in metres. Waves farther away are larger. |
-| `rise` | 0.45 | How fast the waves rise 20 metres away, in metres a second. |
 | `start_m` | 8 | Nothing bends nearer than this, in metres. The bending is whole at three times this distance. |
-| `calm` | 0.35 | How much of the movement is left between two gusts, from 0 to 1. |
 
-`KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through.
+A mirage lies on ground that is far away, flat and hot. It is a thin strip that mirrors the sky and the feet of the things behind it. It breaks up and joins again, and it is gone when the player walks closer.
+
+These parts follow physics:
+
+- **Warmth.** The bending grows in proportion to `hotter_by`. The waves rise faster with its square root. Both come from the similarity theory of the air near the ground (Monin and Obukhov, with the temperature function of Wyngaard, 1971).
+- **Distance.** The bends of the air along the view are random, so they add up as the square root of the way through hot air. A bend close to the eye moves the picture more than one close to the thing that is seen.
+- **The mirage's distance.** The ground mirrors only a view that meets it at less than a critical angle, which is the square root of twice the change of the air's refractive index. At 25 degrees this is 0.36 degrees of angle, so a true mirage begins about 270 metres from a standing player.
+- **Wind.** It carries the waves. By the same theory, a gust hardly changes the bending while the ground stays as hot. A steady wind weakens it by cooling the ground, and `hotter_by` stands for that.
+
+These parts are taste:
+
+- How strongly a mirage mirrors, and `mirage` itself.
+- The size of the bending. Real hot air bends a view far less than the game shows.
+- The size of the waves, how slowly they rise and how little the wind carries them.
+- The height of the hot air, which thins out faster than real air does.
+- The plumes, which make the waves stronger and weaker in turn, and the patches of the mirage, which a gust thins out.
+
+`KJK_HEAT=2` doubles the strength for a run, and `KJK_HEAT=off` turns the effect off. `KJK_HEAT_DEBUG=1` shows in red how much heat each place of the picture is seen through, and in green where a mirage lies.
 
 ## Eyes
 

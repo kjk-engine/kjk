@@ -32,6 +32,10 @@ use kjk_game::prepasses::{
 
 use crate::{AreaHeat, HeatNow};
 
+/// How fast the waves rise over a desert at noon, 20 m away, in metres a
+/// second.
+const RISE: f32 = 0.45;
+
 /// A scene camera whose picture the hot air bends.
 #[derive(Component, ExtractComponent, Clone, Copy, Default)]
 #[extract_app(bevy::render::RenderApp)]
@@ -96,12 +100,14 @@ fn mark(
 struct HeatParams {
     /// xy the map's low corner in game space, zw its size in metres.
     map: Vec4,
-    /// x the strength, y the hot air's height, z a wave's width, w its rise.
+    /// x the strength, y the hot air's height, z a wave's width, w how fast it rises.
     waves: Vec4,
-    /// xy the wind in game space, z a gust's length, w what a calm leaves.
+    /// xy the wind in game space, z a gust's length.
     wind: Vec4,
     /// x the clock, y where the bending starts, z 1 for the debug view.
     more: Vec4,
+    /// x the steepest view that hot ground mirrors, in radians.
+    mirage: Vec4,
 }
 
 /// The drawn area's map.
@@ -196,18 +202,20 @@ fn upload(
     card.params.set(HeatParams {
         map: Vec4::from((heat.map.low, heat.map.extent())),
         waves: Vec4::new(
-            look.strength * now.more,
+            // The bending goes with the warmth, and the rise with its root.
+            look.strength * now.more * look.warmth(),
             look.height_m,
             look.wave_m,
-            look.rise,
+            RISE * look.warmth().sqrt(),
         ),
-        wind: Vec4::new(wind.wind.x, wind.wind.y, wind.gust_length_m, look.calm),
+        wind: Vec4::new(wind.wind.x, wind.wind.y, wind.gust_length_m, 0.0),
         more: Vec4::new(
             now.seconds,
             look.start_m,
             if now.debug { 1.0 } else { 0.0 },
             0.0,
         ),
+        mirage: Vec4::new(look.critical_angle(), 0.0, 0.0, 0.0),
     });
     card.params.write_buffer(&device, &queue);
 }
