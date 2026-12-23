@@ -43,17 +43,28 @@ fn own_folder() -> PathBuf {
 
 /// The source of the shader file `$file` of this crate's source folder:
 /// built into the program, or read from disk with `disk-shaders`
-/// (`disk_source`).
+/// (`disk_source`). A module in a folder of its own names a shader beside it
+/// with that folder first, `shader_source!("frame_gen/", "compose.wgsl")`.
+///
+/// The file is found from the module that names it and not through
+/// `CARGO_MANIFEST_DIR`, so that worktrees can use one compiled copy of the
+/// crate (docs/BUILD.md).
 #[cfg(not(feature = "disk-shaders"))]
 macro_rules! shader_source {
     ($file:literal) => {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/", $file))
+        include_str!($file)
+    };
+    ($folder:literal, $file:literal) => {
+        include_str!($file)
     };
 }
 #[cfg(feature = "disk-shaders")]
 macro_rules! shader_source {
     ($file:literal) => {
         $crate::shader_checks::disk_source($file)
+    };
+    ($folder:literal, $file:literal) => {
+        $crate::shader_checks::disk_source(concat!($folder, $file))
     };
 }
 pub(crate) use shader_source;
@@ -248,11 +259,7 @@ macro_rules! system_shader {
             $crate::shader_checks::SystemShader {
                 file: $file,
                 #[cfg(not(feature = "disk-shaders"))]
-                source: ::core::include_str!(::core::concat!(
-                    ::core::env!("CARGO_MANIFEST_DIR"),
-                    "/src/",
-                    $file
-                )),
+                source: ::core::include_str!($file),
                 #[cfg(feature = "disk-shaders")]
                 source: "",
                 folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
@@ -278,11 +285,7 @@ macro_rules! system_shader {
         $crate::shader_checks::SystemShader {
             file: $file,
             #[cfg(not(feature = "disk-shaders"))]
-            source: ::core::include_str!(::core::concat!(
-                ::core::env!("CARGO_MANIFEST_DIR"),
-                "/src/",
-                $file
-            )),
+            source: ::core::include_str!($file),
             #[cfg(feature = "disk-shaders")]
             source: "",
             folder: ::core::concat!("crates/", ::core::env!("CARGO_PKG_NAME"), "/src"),
