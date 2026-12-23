@@ -1437,7 +1437,9 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         # These parts follow the body alone, and no buckle that lies on them.
         m["cloth"] = True
         kind = m["name"].rsplit("_", 1)[0]
-        m["worth"], m["sink"] = SOFT.get(kind, 1.0), SINK.get(kind, 0.0)
+        # A part of the outfit file may ask for a more exact shape of its own with `worth`.
+        own = next((p["worth"] for p in o["parts"] if p["name"] == m["name"] and "worth" in p), None)
+        m["worth"], m["sink"] = own or SOFT.get(kind, 1.0), SINK.get(kind, 0.0)
     # ---- the parts on top
     plain, x, f = top
     at = arm_place(side, x)
@@ -1547,13 +1549,13 @@ def lift(pile: Pile, o: dict, wide: float = 0.014) -> None:
 def hide(pile: Pile, o: dict) -> None:
     """Leaves out cloth deep below parts that cover it. The cover must be named in the outfit file with `covers`. The lapels always
     cover the tunic. They are narrow, so the tunic ends closer to their edges. A part that lifts off a joint, such as a shoulder pad, can
-    name with `hide` how many millimetres of the cloth stay below its edge."""
+    name with `hide` how many millimetres of the cloth stay below its edge. `lapel_hide` of the tunic is the same number for the lapels."""
     wide = {p["name"]: p["hide"] / 1000 for p in o["parts"] if "hide" in p}
     want = {p["name"]: p["covers"] for p in [{"name": k, **q} for k, q in o["layers"].items()] + o["parts"] if p.get("covers")}
     if any(m["name"].startswith("lapel_") for m in pile.rows):
         want["lapel"] = ["tunic"]
     for cover, below in want.items():
-        far = 0.010 if cover == "lapel" else wide.get(cover, HIDE)
+        far = o["layers"]["tunic"].get("lapel_hide", 10) / 1000 if cover == "lapel" else wide.get(cover, HIDE)
         tops = [m for m in pile.rows if m["name"] in (cover, cover + "_l", cover + "_r")]
         x = np.concatenate([m["v"][: len(m["deep"])][m["deep"] >= 0] for m in tops])
         n = np.concatenate([core.normals(m["v"], m["f"])[m["deep"] >= 0] for m in tops])

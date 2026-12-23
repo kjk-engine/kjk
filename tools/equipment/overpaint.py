@@ -4,6 +4,9 @@
     python overpaint.py back h_m             reads the painted pictures and writes build/<name>/detail.npz
     python overpaint.py show h_m out.png     draws the painted detail alone, on grey
 
+    python overpaint.py views h_m k1_02      the same for a look that `looks.py` has found; the pictures lie in build/<name>/paint/k1_02
+    python overpaint.py back h_m k1_02       reads these pictures and writes build/<name>/detail_k1_02.npz
+
 `views` writes two pictures for each place into build/<name>/paint: `front_top.png` is the finished mesh with its materials, and
 `front_top_original.png` is the original from the same place. A painter paints over the first one, uses the second one as a
 reference, and saves the result as `front_top_painted.png`. The form of the picture must stay as it is.
@@ -14,7 +17,14 @@ of each painted dot on the new garment, so nobody has to paint again.
 The finished mesh in these pictures looks new, and the painter adds the wear. Only the difference between a painted picture and the
 picture below it is used. It is a factor on the colour: scratches, chipped paint, stains, seams and the grain of the cloth. Broad changes
 of light are taken out, so no light or shadow gets into the texture. Where no picture shows the surface, such as inside an elbow, the
-wear of `materials.py` stays. All looks of an outfit share this detail, so one set of paintings serves all of them.
+wear of `materials.py` stays.
+
+A look from `looks.py` has stripes, signs and panel lines that nobody has written down. So its painter also paints the design of the original
+onto our mesh, and the hard plates take their whole colour from the painting. The tool knows how much light lay on each dot of the picture
+below, because both pictures have the same light. The paint is what is left when this light is taken out.
+
+The games paint the same pattern on the man and on the woman. So one set of pictures of such a look serves both. When a garment has no
+pictures of its own for a look, `back` takes those of the other body and moves every painted dot over to this one, part by part.
 """
 from __future__ import annotations
 
@@ -53,13 +63,22 @@ PLACES = {
 }
 
 
-def folder(name: str):
-    out = BUILD / name / "paint"
-    out.mkdir(parents=True, exist_ok=True)
-    return out
+def folder(name: str, look: dict | None = None):
+    """The first look has its pictures in `paint`. A look that `looks.py` has found has a folder of its own in there."""
+    return BUILD / name / "paint" / (look["name"] if look and look.get("auto") else "")
 
 
-def original(o: dict, side: str, texture: str):
+def painter_of(name: str, look: dict) -> str | None:
+    """The garment whose painted pictures this look uses: its own, or the same design on the other body, or none."""
+    both = [name, name[:-1] + {"m": "f", "f": "m"}[name[-1]]]
+    return next((n for n in both[: 2 if look.get("auto") else 1] if any(folder(n, look).glob("*_painted.png"))), None)
+
+
+def detail_file(name: str, look: dict | None):
+    return BUILD / name / (f"detail_{look['name']}.npz" if look and look.get("auto") else "detail.npz")
+
+
+def original(o: dict, side: str, texture: str, game: str | None = None):
     """The original on our body, as a mesh with its own texture."""
     import originals
     from render import Mesh
@@ -67,7 +86,7 @@ def original(o: dict, side: str, texture: str):
     g = originals.garment(o["game"], o["model"])
     x = onto_body.carry(side, g.v)
     return Mesh(x[g.f].reshape(-1, 3), np.arange(g.f.size).reshape(-1, 3), core.normals(x, g.f)[g.f].reshape(-1, 3), g.uv[g.fuv].reshape(-1, 2), (1, 1, 1),
-                texture=originals.picture(o["game"], texture)[..., :3], two=True)
+                texture=originals.picture(game or o["game"], texture)[..., :3], two=True)
 
 
 def finished(name: str, look: str, level: int = 0):
@@ -84,25 +103,27 @@ def views(name: str, look: str) -> None:
     from render import renderer
     import parts as pt
 
-    o = pt.load(name)
+    o = pt.load(name, more=True)
     d = maps.look_of(o, look)
+    to = folder(name, d)
+    to.mkdir(parents=True, exist_ok=True)
     maps.make(name, d["name"], (0,), new=True)
-    ours, theirs, r = finished(name, d["name"] + "_clean"), original(o, o["side"], d["texture"]), renderer()
+    ours, theirs, r = finished(name, d["name"] + "_clean"), original(o, o["side"], d["texture"], d.get("game")), renderer()
     for k, tiles in PLACES.items():
         for end, m in (("", ours), ("_original", theirs)):
             a = [r.look([m], *t, (SIZE // len(tiles), SIZE), ground=(0.5, 0.5, 0.5), gain=GAIN) for t in tiles]
-            Image.fromarray(np.concatenate(a, 1)).save(folder(name) / f"{k}{end}.png")
+            Image.fromarray(np.concatenate(a, 1)).save(to / f"{k}{end}.png")
     c = Canvas(name, 0, maps.SIZES[0][0])
-    save(folder(name) / "dots.npz", pos=c.pos.cpu().numpy().astype(np.float32), nor=c.nor.cpu().numpy().astype(np.float16), part=c.part.cpu().numpy().astype(np.int16), names=np.array(c.names),
+    save(to / "dots.npz", pos=c.pos.cpu().numpy().astype(np.float32), nor=c.nor.cpu().numpy().astype(np.float16), part=c.part.cpu().numpy().astype(np.int16), names=np.array(c.names),
          skin=onto_body.skin(c.side).v.astype(np.float32))
-    say(f"{name}: {len(PLACES)} pictures of {d['name']} in {folder(name)}")
+    say(f"{name}: {len(PLACES)} pictures of {d['name']} in {to}")
 
 
 class Seen:
     """The garment as it was when its pictures were drawn."""
 
-    def __init__(self, name: str) -> None:
-        path = folder(name) / "dots.npz"
+    def __init__(self, name: str, look: dict | None = None) -> None:
+        self.side, path = name[-1], folder(name, look) / "dots.npz"
         if not path.is_file():
             raise SystemExit(f"{path} is missing. Draw the pictures with `overpaint.py views` first.")
         with np.load(path) as z:
@@ -123,12 +144,42 @@ class Seen:
         # A dot belongs to the same part, lies at the same place and looks the same way.
         now = {n: k for k, n in enumerate(c.names)}
         part = np.array([now.get(n, -9) for n in self.names] + [-1])[self.part]
+        reach = 0.008
+        if self.side != c.side:
+            pos, reach = onto_parts(pos, part, c.pos.cpu().numpy().astype(float), c.part.cpu().numpy()), 0.024
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
         far, near = tree.query(key(c.pos.cpu().numpy(), c.nor.cpu().numpy(), c.part.cpu().numpy()), k=4, workers=-1)
         near, w = T(near, torch.long), 1 / (T(far) + 1e-5) ** 2
         w = w / w.sum(1, keepdim=True)
-        return (values[near] * w[..., None]).sum(1), (sure[near] * w).sum(1) * ramp(T(far[:, 0]), 0.008, 0.004)
+        return (values[near] * w[..., None]).sum(1), (sure[near] * w).sum(1) * ramp(T(far[:, 0]), reach, reach / 2)
+
+
+def onto_parts(x: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.ndarray, count: int = 4000) -> np.ndarray:
+    """Moves, turns and stretches the dots of each part until they lie on the same part of the other garment.
+
+    The plates of the man and of the woman have the same outline, but not exactly the same size and place. After this step their edges
+    lie on each other, and so do the painted lines beside them."""
+    rng, out = np.random.default_rng(3), x.copy()
+    for k in np.intersect1d(part, goal_part):
+        if k < 0:                       # the suit follows the body
+            continue
+        mine = np.nonzero(part == k)[0]
+        a, b = (q[rng.permutation(len(q))[:count]] for q in (x[mine], goal[goal_part == k]))
+        if min(len(a), len(b)) < 200:
+            continue
+        middle, there = a.mean(0), core.B.cKDTree(b)
+        p, m = np.c_[a - middle, np.ones(len(a))], np.r_[np.eye(3), middle[None]]
+        firm = np.diag([*(0.15 * (p[:, :3] ** 2).sum(0).mean() * np.ones(3)), 1e-3 * len(a)])       # keeps thin plates from turning over
+        for _ in range(40):
+            y = p @ m
+            far1, i = there.query(y)
+            far2, j = core.B.cKDTree(y).query(b)
+            use1, use2 = far1 <= np.quantile(far1, 0.95), far2 <= np.quantile(far2, 0.95)
+            q, to = np.r_[p[use1], p[j[use2]]], np.r_[b[i[use1]], b[use2]]
+            m = np.linalg.solve(q.T @ q + firm, q.T @ to + firm @ np.r_[np.eye(3), middle[None]])
+        out[mine] = np.c_[x[mine] - middle, np.ones(len(mine))] @ m
+    return out
 
 
 def lined_up(was: np.ndarray, now: np.ndarray) -> np.ndarray:
@@ -153,9 +204,16 @@ def lined_up(was: np.ndarray, now: np.ndarray) -> np.ndarray:
     return out
 
 
-def change(was: np.ndarray, now: np.ndarray, wide: float) -> np.ndarray:
+def light_of(a: np.ndarray) -> np.ndarray:
+    """How bright the surface was, before `render.py` squeezed its light into the steps of a screen."""
+    y = np.minimum((a.astype(np.float32) / 255) ** 2.2, 0.985)
+    a, b = 2.43 * y - 2.51, 0.59 * y - 0.03
+    return (-b - np.sqrt(np.maximum(b * b - 0.56 * a * y, 0))) / (2 * a) + 0.004
+
+
+def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = False) -> np.ndarray:
     """The painted detail as the logarithm of a factor on each colour, the same with the broad changes, and where the garment is."""
-    lin = lambda a: (a.astype(np.float32) / 255) ** 2.2 + 0.004  # noqa: E731
+    lin = light_of if whole_look else lambda a: (a.astype(np.float32) / 255) ** 2.2 + 0.004  # noqa: E731
     seen = (np.abs(was.astype(int) - 128).max(2) > 2).astype(np.float32)
     seen = cv2.erode(seen, np.ones((5, 5)))
     before = np.log(lin(was))
@@ -167,24 +225,25 @@ def change(was: np.ndarray, now: np.ndarray, wide: float) -> np.ndarray:
     around = cv2.GaussianBlur(d * free[..., None], (0, 0), 4) / np.maximum(cv2.GaussianBlur(free, (0, 0), 4), 1e-4)[..., None]
     d += 0.85 * line[..., None] * (around - d)
     soft = lambda a: cv2.GaussianBlur(a, (0, 0), BROAD / wide * was.shape[1] / 2.5)  # noqa: E731
-    whole = np.clip(d, -STRONG, STRONG)
+    whole = np.clip(d, -2 * STRONG, 2 * STRONG) if whole_look else np.clip(d, -STRONG, STRONG)
     d = d - soft(d * seen[..., None]) / np.maximum(soft(seen), 1e-3)[..., None]
     # Colours change less than the brightness. A painter likes to change the hue of the light.
     grey = d.mean(2, keepdims=True)
     return np.clip(grey + 0.5 * (d - grey), -STRONG, STRONG), whole, seen
 
 
-def back(name: str) -> None:
+def gather(name: str, look: dict | None, auto: bool) -> tuple:
+    """Reads the painted pictures: the garment as the painter saw it, and for its dots the fine change, the whole change and how sure it is."""
     from render import camera
 
-    c = Seen(name)
+    c, at_home = Seen(name, look), folder(name, look)
     total, broad, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (), ()))
     done = []
     for k, tiles in PLACES.items():
-        path = folder(name) / f"{k}_painted.png"
+        path = at_home / f"{k}_painted.png"
         if not path.is_file():
             continue
-        was = np.asarray(Image.open(folder(name) / f"{k}.png").convert("RGB"))
+        was = np.asarray(Image.open(at_home / f"{k}.png").convert("RGB"))
         now = Image.open(path).convert("RGB")
         if abs(now.width / now.height - 1) > 0.01:
             raise SystemExit(f"{path.name} is not square. The painter changed the frame.")
@@ -193,7 +252,7 @@ def back(name: str) -> None:
         part, now = big // len(tiles), lined_up(was, now)
         for i, (yaw, pitch, middle, wide) in enumerate(tiles):
             cut = np.s_[:, i * part : (i + 1) * part]
-            d, whole, seen = change(was[cut], now[cut], wide)
+            d, whole, seen = change(was[cut], now[cut], wide, auto)
             m, eye = camera(yaw, pitch, middle, wide, part / big)
             q = torch.cat([c.pos, torch.ones(c.n, 1, device=DEV)], 1) @ T(m).T
             x, y = (q[:, 0] * 0.5 + 0.5) * part, (0.5 - q[:, 1] * 0.5) * big
@@ -217,11 +276,21 @@ def back(name: str) -> None:
             weight += w
         done.append(k)
     if not done:
-        raise SystemExit(f"There are no painted pictures in {folder(name)}.")
-    sure = ramp(weight, 0.02, 0.25)
-    now = Canvas(name, 0, maps.SIZES[0][0])
+        raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
-    detail, broad = total / sharp, broad / sharp
+    return c, total / sharp, broad / sharp, ramp(weight, 0.02, 0.25), done
+
+
+def back(name: str, look: dict | None = None) -> None:
+    auto = bool(look and look.get("auto"))
+    who = painter_of(name, look) if auto else name
+    c, detail, broad, sure, done = gather(who, look, auto)
+    now = Canvas(name, 0, maps.SIZES[0][0])
+    if auto:
+        broad, sure = c.carry(now, broad, sure)
+        save(detail_file(name, look), whole=maps.spread(now.image(broad).cpu().numpy(), now.seen).astype(np.float16), sure=maps.spread(now.image(sure[:, None]).cpu().numpy(), now.seen).astype(np.float16))
+        say(f"{name}, {look['name']}: {len(done)} paintings of {who} cover {100 * float((sure > 0.5).float().mean()):.0f} % of the texture")
+        return
     # The light of a painting may differ, but over a whole part that does not matter. So its average colour is real.
     wide = broad - detail
     exposure = wide[sure > 0.8].mean(1).median()
@@ -258,7 +327,30 @@ def back(name: str) -> None:
 
 def painted(name: str, look: dict) -> bool:
     """Whether this look has painted detail."""
-    return (BUILD / name / "detail.npz").is_file() and bool(look.get("painted", 1.0))
+    return detail_file(name, look).is_file() and bool(look.get("painted", 1.0))
+
+
+def lay_whole(c: Canvas, look: dict) -> None:
+    """Gives the plates of a look from `looks.py` the colour of its painting. Cloth keeps its weave and its colour, and takes only what is
+    painted on it. The wear of `materials.py` lies over the painting at half its strength, because a painter adds wear too."""
+    with np.load(detail_file(c.name, look)) as z:
+        a = np.concatenate([z["whole"], z["sure"]], 2).astype(np.float32)
+    if a.shape[0] != c.size:
+        a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
+    a = T(a)[c.index >= 0]
+    d, sure = a[:, :3], a[:, 3].clamp(0, 1)
+    worn = c.base.clone()
+    keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
+    maps.paint(c.fresh(), maps.clean(look))
+    new = c.base.clone()
+    c.rough, c.metal, c.height, c.glow, c.coat = keep
+    hard = ((c.family == materials.HARD) & (c.metal < 0.5)).float()[:, None]
+    around = torch.stack([c.blur(d[:, k], 0.05) for k in range(3)], 1)
+    d = torch.where(hard > 0, d, (d - 0.7 * around).clamp(-SOFT, SOFT) * 0.6)
+    grey = d.mean(1)
+    c.height += RELIEF * (grey - c.blur(grey, 0.003)).clamp(-1, 0.4)
+    painted_on = (new * torch.exp(d)).clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5
+    c.base = (worn * (1 - sure[:, None]) + painted_on * sure[:, None]).clamp(0, 1)
 
 
 def lay_on(c: Canvas, look: dict) -> None:
@@ -267,6 +359,9 @@ def lay_on(c: Canvas, look: dict) -> None:
     Dark places get a little rougher, and light ones smoother. Thin dark lines become low relief, so that a painted seam or scratch
     catches the light. Where dark spots lie on a painted plate, the paint has come off. There the ground coat shows, and metal at edges."""
     if not painted(c.name, look):
+        return
+    if look.get("auto"):
+        lay_whole(c, look)
         return
     with np.load(BUILD / c.name / "detail.npz") as z:
         a = np.concatenate([z["detail"], z["sure"], z["dirt"]], 2).astype(np.float32)
@@ -322,6 +417,11 @@ if __name__ == "__main__":
     if what == "views":
         views(name, sys.argv[3] if len(sys.argv) > 3 else None)
     elif what == "back":
-        back(name)
+        import parts
+
+        # Without the name of a look it reads the paintings of all looks that have some.
+        for one in parts.load(name, more=True)["looks"]:
+            if (len(sys.argv) < 4 or one["name"] == sys.argv[3]) and painter_of(name, one):
+                back(name, one)
     else:
         show(name, sys.argv[3])

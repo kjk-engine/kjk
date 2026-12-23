@@ -1,0 +1,194 @@
+"""Finds the colours of the other looks of an outfit in their original textures.
+
+    python looks.py h_m          writes outfits/looks/h_m.json
+
+An outfit file holds one look that somebody has written by hand. The other looks have the same parts and another texture. For each part and
+each material this tool reads the middle colour of the original texture at the same place. The first look tells where to read: only places
+where its texture has the colour that somebody wrote down for this part. So a vest does not take the colour of the plate that covers it. The
+first look also tells how much lighter our colours are than the painted textures of the game.
+
+The panel lines, stripes and signs of a look are not written down at all. A painter paints them (`overpaint.py views h_m k1_02`), and the
+colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
+this place, as on a belt that is the same in all looks. `outfit_file.py` puts all of this together.
+
+The games paint a look almost alike on the man and on the woman, but stripes can move the middle colour of a plate. A painting of the man's
+plates also has to fit on the woman's plates (`overpaint.py`). So the woman takes the man's colour for a part wherever the average colours of
+the two original textures are nearly the same. Run this tool for the man first.
+"""
+from __future__ import annotations
+
+import json
+import sys
+
+import numpy as np
+import torch
+
+import maps
+import onto_body
+import originals
+import outfit_file
+from canvas import Canvas, T
+from common import EQ, core, say
+
+SAME = 0.6               # Two textures show the same thing at a place when their brightness goes together at least this well.
+FEW = 120                # A part with fewer dots than this takes the colour of its material.
+MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
+NEAR = 0.35              # The average colours of the man's and the woman's part count as the same up to this logarithm of their ratio.
+
+
+def game_of(o: dict, look: dict) -> str:
+    return look.get("game", o["game"])
+
+
+def rows(o: dict) -> list[dict]:
+    """The rows of the list of all items that belong to this design."""
+    every = json.loads((EQ / "list.json").read_text(encoding="utf-8"))
+    return [r for r in every if r["kind"] == "garment" and r["design"] == o["name"]]
+
+
+class Original:
+    """Where each dot of our garment lies on the texture of the original."""
+
+    def __init__(self, c: Canvas, count: int = 150000) -> None:
+        o = c.o
+        g = originals.garment(o["game"], o["model"])
+        x = onto_body.carry(c.side, g.v)
+        # Places all over the original, for a part that lies higher or lower on our body, such as a collar.
+        rng, (p, q, r) = np.random.default_rng(1), (x[g.f[:, k]] for k in range(3))
+        size = np.linalg.norm(np.cross(q - p, r - p), axis=1)
+        t, a = rng.choice(len(g.f), count, p=size / size.sum()), rng.random((count, 2))
+        a = np.where(a.sum(1, keepdims=True) > 1, 1 - a, a)
+        a = np.c_[1 - a.sum(1), a][..., None]
+        self.all_pos, self.all_uv = (x[g.f[t]] * a).sum(1), (g.uv[g.fuv[t]] * a).sum(1)
+        near, dots = core.B.Surface(x, g.f, 24), c.pos.cpu().numpy().astype(float)
+        at, tri, w = (np.concatenate(q) for q in zip(*(near.closest(dots[i:i + 60000])[:3] for i in range(0, len(dots), 60000))))
+        self.far = np.linalg.norm(at - c.pos.cpu().numpy(), axis=1)
+        self.uv = (g.uv[g.fuv[tri]] * w[..., None]).sum(1)
+        # A plate must not take the colour of the cloth on the other side of it, and what lies below something else was never painted.
+        self.good = (c.near.cpu().numpy() > 0.5) & (self.far < 0.03) & ((core.normals(x, g.f)[g.f[tri]].mean(1) * c.nor.cpu().numpy()).sum(1) > 0.3)
+
+    def read(self, game: str, texture: str, uv: np.ndarray | None = None) -> np.ndarray:
+        """The colour at each dot, in linear light."""
+        uv = self.uv if uv is None else uv
+        a = originals.picture(game, texture)[..., :3]
+        h, w = a.shape[:2]
+        x, y = np.floor(uv[:, 0] % 1 * w).astype(int).clip(0, w - 1), np.floor((1 - uv[:, 1] % 1) * h).astype(int).clip(0, h - 1)          # the first row of a picture is its top
+        return a[y, x] ** 2.2
+
+
+def shared(name: str) -> str:
+    """Left and right have the same colour."""
+    return name[:-2] if name[-2:] in ("_l", "_r") else name
+
+
+def groups(c: Canvas) -> dict:
+    """The dots of each part and material, with both sides of the body together."""
+    out: dict = {}
+    names = [shared(n) for n in c.names] + ["suit"]
+    for p in np.unique(c.part.cpu().numpy()):
+        for k in torch.unique(c.kind[c.part == int(p)]).tolist():
+            out.setdefault(f"{names[p]}/{c.kinds[k]}", []).append(torch.nonzero((c.part == int(p)) & (c.kind == k))[:, 0])
+    return {k: torch.cat(v).cpu().numpy() for k, v in out.items()}
+
+
+def middle(a: np.ndarray) -> np.ndarray:
+    """The usual colour, without the dark painted lines."""
+    grey = a.mean(1)
+    return np.median(a[grey >= np.quantile(grey, 0.25)], 0)
+
+
+def apart(a: np.ndarray, b) -> np.ndarray:
+    """How different two colours are. The hue counts fully and the brightness at a third, because the games paint light and shade."""
+    d = np.log(a + 0.012) - np.log(np.asarray(b) + 0.012)
+    grey = d.mean(-1, keepdims=True)
+    return np.sqrt(((d - grey) ** 2).sum(-1) + (grey[..., 0] / 3) ** 2)
+
+
+def sources(c: Canvas, to: Original, i: np.ndarray, written: np.ndarray, old: np.ndarray, old_all: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Where the original shows this material of this part: numbers of our dots, or (True) numbers of the places all over the original."""
+    good = i[to.good[i]]
+    here = good[apart(old[good], written) < MATCH]
+    if len(here) >= max(FEW, 0.12 * len(good)):
+        return here, False
+    pos = c.pos.cpu().numpy()[i[:: max(1, len(i) // 3000)]]
+    close = np.nonzero(core.B.cKDTree(pos).query(to.all_pos, distance_upper_bound=0.12)[0] < 0.12)[0]
+    close = close[apart(old_all[close], written) < MATCH]
+    return (close, True) if len(close) >= 60 else (good, False)
+
+
+def places(c: Canvas, d: dict) -> np.ndarray:
+    """The dots at and around a detail."""
+    out = []
+    for _, i, xy, to in maps.drawn(c, d):
+        if "outline" in d or "line" in d or "at" in d:
+            q = to(np.array(d.get("outline") or d.get("line") or [d["at"]], float))
+            i = i[((xy > T(q.min(0) - 0.012)) & (xy < T(q.max(0) + 0.012))).all(1)]
+        out.append(i)
+    return torch.cat(out).cpu().numpy() if out else np.zeros(0, int)
+
+
+def file_of(name: str):
+    return outfit_file.FOLDER / "looks" / f"{name}.json"
+
+
+def of_the_man(name: str) -> dict:
+    """What the man's file of the same design says about each look, for a woman's garment."""
+    path = file_of(name[:-1] + "m")
+    return {x["name"]: x for x in json.loads(path.read_text(encoding="utf-8"))} if name.endswith("_f") and path.is_file() else {}
+
+
+def make(name: str) -> list:
+    path, man = file_of(name), of_the_man(name)
+    path.unlink(missing_ok=True)           # the old file may belong to other details, and then nobody can read the outfit
+    o = outfit_file.load(name)
+    first = o["looks"][0]
+    c = Canvas(name, 0, 1024)
+    to, all_of = Original(c), groups(c)
+    old, old_all = (to.read(game_of(o, first), first["texture"], uv) for uv in (None, to.all_uv))
+    lin = lambda x: np.asarray(x, float) ** 2.2  # noqa: E731
+    found: dict = {}
+    details = first.get("details", [])
+    at = [places(c, d) for d in details]
+    out = []
+    for r in rows(o):
+        game, number = r["places"][0]
+        if [game, number] in first["items"]:
+            continue
+        alike = 0
+        texture = next((t.split(":")[1] for t in r["textures"] if t.startswith(game + ":") and t.split(":")[1][1] == o["side"]), None)
+        if texture is None:
+            say(f"  {r['row']} has no texture for this body")
+            continue
+        new, new_all, colours, average = to.read(game, texture), to.read(game, texture, to.all_uv), {}, {}
+        his = man.get(f"{game}_{number:02}", {})
+        for key, i in all_of.items():
+            part, kind = key.split("/")
+            p = first["materials"].get(kind, {})
+            if "colour" not in p or len(i) < FEW:
+                continue
+            i, everywhere = found[key] = found.get(key) or sources(c, to, i, lin(p["colour"]), old, old_all)
+            if len(i) < 60:
+                continue
+            was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
+            light = np.clip(lin(p["colour"]).mean() / max(middle(was).mean(), 0.004), 0.8, 1.6)
+            colours[key] = [round(float(x), 3) for x in np.clip(middle(now) * light, 0.004, 0.72) ** (1 / 2.2)]
+            average[key] = [round(float(x), 4) for x in now.mean(0)]
+            if key in his.get("average", {}) and np.abs(np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))).max() < NEAR:
+                colours[key] = his["colours"][key]
+                alike += 1
+        keep = []
+        for k, (d, i) in enumerate(zip(details, at)):
+            i = i[to.good[i]]
+            a, b = old[i].mean(1) ** 0.45, new[i].mean(1) ** 0.45
+            if d["in"] == "suit" or (len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME):
+                keep.append(k)
+        out.append({"name": f"{game}_{number:02}", "label": f"Look {number}", "items": r["places"], "game": game, "texture": texture, "of": first["name"], "details": len(details), "keep": keep, "colours": colours, "average": average})
+        say(f"  {r['row']}: {len(colours)} colours, {alike} of them are those of the man, {len(keep)} of {len(details)} details stay")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("[\n" + ",\n".join(json.dumps(x) for x in out) + "\n]\n", encoding="utf-8", newline="\n")
+    say(f"{name}: {len(out)} more looks in {path.name}")
+    return out
+
+
+if __name__ == "__main__":
+    make(sys.argv[1])

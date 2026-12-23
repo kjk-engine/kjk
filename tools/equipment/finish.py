@@ -4,10 +4,16 @@
     python finish.py h_01                      one row of the list, see item_list.py
     python finish.py h_01 --verdict "text"     also writes down that a judge who did not work on it accepted the look
     python finish.py h_01 --reject "text"      writes down what the judge did not accept
+    python finish.py w_lghtsbr_002 w_x_001     weapons, masks and grenades. All rows of one call share one run of Studio.
+    python finish.py hilt                      all rows of a kind: hilt, blaster, melee, mask or grenade
 
 For a garment, Studio takes the pictures: the original on KOTOR's own body and the remade one on our man and our woman, from four
 sides and from close up, in the same light. The files are finished/<row>/numbers.json and sheet.png. The row counts as finished when all
 tests are passed at all detail levels, the budgets are kept, and a judge has accepted the look.
+
+The rows of weapons are closed by `finish_row.py` in the folder of the weapon scripts, which is not in the repository. It knows
+the same options, and it writes the same two files. It also has `--sheet`, which draws the sheets again from the last pictures, and
+`--overview out.png`, which draws one sheet with all rows that were named.
 """
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from PIL import Image, ImageDraw, ImageFont
 import parts as pt
 import to_game
 from common import BUILD, EQ, GENDER, WORK, read_json, run, say, write_json
-from rebuild import LEVELS, MOD, QUEUE
+from rebuild import LEVELS, MOD, QUEUE, WEAPONS
 
 DONE = EQ / "finished"
 BUDGET = ((20000, 35000), (6000, 10000), (1500, 2500))        # triangles at each detail level
@@ -153,7 +159,21 @@ def numbers(row: dict, names: list) -> dict:
     return {"garments": out, "wrong": wrong}
 
 
+def weapons(words: list) -> int | None:
+    """Hands rows of weapons to their own script. The answer is None when the words name garments."""
+    kinds = {r["row"]: r["kind"] for r in read_json(EQ / "list.json")}
+    asked = {kinds.get(w, w if w in kinds.values() else None) for w in words if not w.startswith("-")} - {None}
+    if not asked or "garment" in asked:
+        if asked - {"garment"}:
+            raise SystemExit("Garments and weapons cannot be finished in one call")
+        return None
+    return subprocess.run([sys.executable, str(WEAPONS / "finish_row.py"), *words], cwd=WEAPONS, env=os.environ | {"PYTHONUTF8": "1"}).returncode
+
+
 def main() -> None:
+    done = weapons(sys.argv[1:])
+    if done is not None:
+        sys.exit(done)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("row")
     p.add_argument("--verdict")
@@ -174,7 +194,7 @@ def main() -> None:
         say(f"{a.row}: pictures of the original are in {folder}")
         return
     names = [f"{row['design']}_{s}" for s in sides]
-    looks = [next((k for k in pt.load(n)["looks"] if row["places"][0] in k["items"]), None) for n in names]
+    looks = [next((k for k in pt.load(n, more=True)["looks"] if row["places"][0] in k["items"]), None) for n in names]
     if None in looks:
         raise SystemExit(f"{a.row}: an outfit file has no look for {row['places'][0]}")
     new = numbers(row, names)

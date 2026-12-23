@@ -87,10 +87,27 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     if moving:
         out.append(("guides", ["guides.py", name], 0))
     out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))
-    if any((BUILD / name / "paint").glob("*_painted.png")):
+    if more_looks(name):
+        out.append(("looks", ["looks.py", name], 3))
+    if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
     out += [("maps", ["maps.py", name], 3), ("game", ["to_game.py", str(MOD), name], 0)]
     return out + ([("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else [])
+
+
+def more_looks(name: str) -> bool:
+    """Whether the list of all items has more looks of this design than somebody has written into its outfit file."""
+    o = outfit_file.load(name)
+    written = [i for x in o.get("looks", []) for i in x.get("items", [])]
+    path = EQ / "list.json"
+    every = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    return bool(written) and any(r["kind"] == "garment" and r["design"] == o["name"] and r["places"][0] not in written for r in every)
+
+
+def paintings(name: str) -> list[Path]:
+    """The painted pictures that this garment uses. The looks from `looks.py` may come from the other body (`overpaint.py`)."""
+    other = name[:-1] + {"m": "f", "f": "m"}.get(name[-1], "")
+    return sorted([*(BUILD / name / "paint").rglob("*_painted.png"), *(BUILD / other / "paint").glob("*/*_painted.png")])
 
 
 def garments() -> list[str]:
@@ -99,6 +116,8 @@ def garments() -> list[str]:
 
 # ------------------------------------------------ which files a step reads
 
+KINDS = {"outfit": lambda x: outfit_file.load(x, more=True), "form": outfit_file.form, "written": outfit_file.load,
+         "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8"))}
 _known: dict = {}
 
 
@@ -126,10 +145,15 @@ def remember() -> None:
 def number(path: str) -> str:
     """The contents of a file as a short number. A Python file counts without its comments and its texts for people.
 
-    `outfit:h_m` stands for everything in this outfit file, and `form:h_m` for everything but its looks."""
+    `outfit:h_m` stands for everything in this outfit file, `form:h_m` for everything but its looks, `written:h_m` for everything but the
+    looks that `looks.py` has found, and `found:h_m` for these."""
     kind, _, name = path.partition(":")
-    if kind in ("outfit", "form"):
-        return hashlib.blake2b(json.dumps((outfit_file.form if kind == "form" else outfit_file.load)(name), sort_keys=True).encode(), digest_size=10).hexdigest()
+    if kind in KINDS:
+        try:
+            text = json.dumps(KINDS[kind](name), sort_keys=True)
+        except (SystemExit, OSError) as e:            # the looks do not fit to the details any more, so they have to be found again
+            text = str(e)
+        return hashlib.blake2b(text.encode(), digest_size=10).hexdigest()
     p, _known = Path(path), known()
     try:
         s = p.stat()
@@ -202,8 +226,9 @@ class Watch:
                 # A program that somebody changed after it was loaded did not run in its new form.
                 files[p] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
         if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
-            p = f"{'outfit' if stamp.stem in PAINT else 'form'}:{stamp.parent.name}"
-            files[p] = number(p)
+            name = stamp.parent.name
+            for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'outfit' if stamp.stem in PAINT else 'form'}:{name}"]:
+                files[p] = number(p)
         remember()
         stamp.parent.mkdir(parents=True, exist_ok=True)
         new = stamp.with_suffix(".new")
@@ -221,7 +246,7 @@ def changed(stamp: Path, maybe: list) -> str:
             return f"{p.name} is new"
     for p, n in files.items():
         if number(p) != n:
-            return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.startswith(("outfit:", "form:")) else f"{Path(p).name} changed"
+            return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{Path(p).name} changed"
     return ""
 
 
@@ -287,7 +312,9 @@ def queued(name: str, show: bool, always: bool) -> int:
 
 
 def due(name: str, step: str) -> str:
-    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", [BUILD / name / "detail.npz"] if step == "maps" else [])
+    # Files that somebody else puts there: the paintings, and what the tools have read from them.
+    new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: paintings(name)}.get(step)
+    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [])
 
 
 def alone(name: str):
@@ -390,6 +417,9 @@ def main() -> int:
     fresh_body(a.show)
     with ThreadPoolExecutor(a.jobs) as pool:
         wrong = [n for n, bad in zip(names, pool.map(lambda n: queued(n, a.show, a.all), names)) if bad]
+        # A woman's garment takes colours from the man's one. When both ran at the same time, she may have read his old ones.
+        late = [] if a.show else [n for n in names if n not in wrong and any(due(n, step) for step, _, _ in steps(n))]
+        wrong += [n for n, bad in zip(late, pool.map(lambda n: queued(n, False, False), late)) if bad]
     if not a.show:
         print(f"{len(names) - len(wrong)} of {len(names)} garments and weapons are up to date and pass their tests")
     return bool(wrong)

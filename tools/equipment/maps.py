@@ -61,7 +61,11 @@ def drawn(c: Canvas, d: dict):
         for n in names:
             limb = charts.LIMBS.index(d["on"]) + (len(charts.LIMBS) if n.endswith("_r") else 0)
             i = torch.nonzero((c.part < 0) & (c.limb == limb))[:, 0]
-            yield n, i, *c.place(n, i, d["on"])
+            xy, to = c.place(n, i, d["on"])
+            if n == "trunk":
+                # The trunk has one chart for both sides, with the right side below 0.
+                xy[:, 0] = {"l": xy[:, 0], "r": -xy[:, 0]}.get(d.get("side"), xy[:, 0].abs())
+            yield n, i, xy, to
         return
     names = [n for n in (d["in"], d["in"] + "_l", d["in"] + "_r") if (n in c.parts or n in c.names) and not ("side" in d and n.endswith(("_l", "_r")) and n[-1] != d["side"])]
     if not names:
@@ -140,8 +144,14 @@ def relief(c: Canvas, details: list) -> list:
                 at = T(to(np.array([d["at"]], float))[0])
                 if not len(i):
                     continue
-                # Measured in space, so that a screw is round where the chart is stretched too.
-                e = mm("size", 6) / 2 - (c.pos[i] - c.pos[i[(xy - at).norm(dim=1).argmin()]]).norm(dim=1)
+                # Measured in space, so that a screw is round where the chart is stretched too. A part that crosses the middle line has
+                # the screw on both sides.
+                spot, r = c.pos[i[(xy - at).norm(dim=1).argmin()]], mm("size", 6) / 2
+                e = r - (c.pos[i] - spot).norm(dim=1)
+                if n in c.parts and c.parts[n][1].joined and spot[0].abs() > r:
+                    other = r - (c.pos[i] - spot * T([-1.0, 1.0, 1.0])).norm(dim=1)
+                    one = {"l": spot[0] > 0, "r": spot[0] < 0}.get(d.get("side"))          # `side` picks one of the two
+                    e = torch.maximum(e, other) if one is None else e if one else other
             else:
                 e = torch.full((len(i),), 1.0, device=DEV)
             s = mm("soft", 1.0)
@@ -216,6 +226,20 @@ def relief(c: Canvas, details: list) -> list:
     return later
 
 
+def by_colour(c: Canvas, kind: str, i: torch.Tensor, p: dict, look: dict):
+    """The dots of a material, once for each colour. A look from `looks.py` has a colour of its own for each part (`colours`)."""
+    own = look.get("colours")
+    if own:
+        names = [n[:-2] if n[-2:] in ("_l", "_r") else n for n in c.names] + ["suit"]
+        for k in torch.unique(c.part[i]).tolist():
+            colour = own.get(f"{names[k]}/{kind}")
+            if colour:
+                yield i[c.part[i] == k], {**p, "colour": colour}
+                i = i[c.part[i] != k]
+    if len(i):
+        yield i, p
+
+
 def paint(c: Canvas, look: dict) -> None:
     """All materials of a look, from the relief to the wear."""
     colours = look["materials"]
@@ -229,7 +253,8 @@ def paint(c: Canvas, look: dict) -> None:
         p = colours.get(kind, {})
         if "colour" not in p and p.get("like", kind) not in ("dark", "steel", "glass"):
             raise SystemExit(f"{c.name}, {look['name']}: the material {kind} has no colour")
-        materials.KINDS[p.get("like", kind)](c, i, p)
+        for j, q in by_colour(c, kind, i, p, look):
+            materials.KINDS[q.get("like", kind)](c, j, q)
         c.family[i] = materials.family(p.get("like", kind), p)
     for what, i, m, d in later:
         if what == "groove" and d.get("dark", 0.55):
@@ -362,7 +387,9 @@ def draw(name: str, look: str, path, views, level: int = 0, size=(900, 900), gai
 
 
 if __name__ == "__main__":
-    # Without the name of a look it paints all looks of the outfit.
-    ready: dict = {}
-    for one in [sys.argv[2]] if len(sys.argv) > 2 else [x["name"] for x in pt.load(sys.argv[1])["looks"]]:
-        make(sys.argv[1], one, canvases=ready)
+    # Without the name of a look it paints all looks of the outfit that are ready for it.
+    import outfit_file
+
+    shared: dict = {}
+    for one in [sys.argv[2]] if len(sys.argv) > 2 else [x["name"] for x in outfit_file.ready(sys.argv[1])["looks"]]:
+        make(sys.argv[1], one, canvases=shared)

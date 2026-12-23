@@ -24,6 +24,7 @@ import numpy as np
 from PIL import Image
 
 import maps
+import outfit_file
 import parts as pt
 from common import BUILD, EQ, GENDER, clothes_tools, core, read_json, run, say
 
@@ -176,6 +177,7 @@ def bank(name: str, m: dict, rows: list, path: Path) -> int:
 def compiled(png, out: Path, *more) -> None:
     """Compiles a picture when it is newer than its texture. The texture file is replaced as a whole."""
     new = out.with_name(out.stem + ".new.tpc")
+    open(png, "rb").close()            # `rebuild.py` only knows the files that this program opens itself
     run("mdl", "tex", png, "--out", new, *more)
     new.replace(out)
 
@@ -261,7 +263,7 @@ def lift(name: str) -> dict:
 
 
 def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
-    o = pt.load(name)
+    o = outfit_file.ready(name)
     n = names(o)
     with np.load(BUILD / name / "light.npz") as z:
         m = {k: z[k] for k in z.files}
@@ -300,7 +302,7 @@ def table(done: list[str], mod: Path) -> int:
     mine = {names(pt.load(x)).outfit for x in done}
     rows = [r for r in old if r["outfit"] not in mine]
     for x in done:
-        o = pt.load(x)
+        o = outfit_file.ready(x)
         n = names(o)
         for look in o["looks"]:
             for game, texture in look["items"]:

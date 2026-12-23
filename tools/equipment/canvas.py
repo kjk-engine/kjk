@@ -191,10 +191,51 @@ class Dots:
         return unit(torch.stack([(fa * bb - fb * ab) / det, (fb * aa - fa * ab) / det, z.clamp_min(0.12)], 1))
 
 
+LIMBS = "top", "trunk", "shoulder", "upperarm", "forearm", "hand", "thigh", "shin", "boot", "foot"          # from the trunk outwards
+
+
+def stripe(d: dict, charts: dict, sign: int, surface, src, suit) -> tuple:
+    """A stripe sewn along a limb, such as on trousers. Its lines on several charts are joined into one curve in space, so it keeps its
+    width and has no break where one chart ends and the next one begins.
+
+    It returns the dots near the stripe, how far they lie inside it, and their places across and along it, in metres."""
+    from scipy.interpolate import PchipInterpolator
+
+    knots = []
+    for q in sorted([d, *d.get("also", [])], key=lambda q: LIMBS.index(q["on"])):
+        ch = charts[q["on"], 1 if q["on"] in ("trunk", "top") else sign]
+        on = np.nonzero(ch.on & (surface[:, 0] * sign > -0.02))[0]
+        turn = 0 if q["on"] in pt.FLAT else 360
+        for u, t in q["line"]:
+            far = ch.metres((ch.u[on] - u + 180) % 360 - 180 if turn else np.abs(ch.u[on]) - u, ch.t[on] - t)
+            knots.append(surface[on[np.argsort((far**2).sum(1))[:5]]].mean(0))
+    knots = np.array(knots)
+    way = np.r_[0, np.cumsum(np.linalg.norm(np.diff(knots, axis=0), axis=1))]
+    at = np.arange(0, way[-1], 0.002)
+    line = PchipInterpolator(way, knots)(at)
+    # The curve lies a little inside the surface between its knots. So it is laid on the surface, and then its small bends are taken out.
+    tree = core.B.cKDTree(surface)
+    wide = np.exp(-0.5 * (np.arange(-20, 21) / 7.0) ** 2)
+    for _ in range(3):
+        line = surface[tree.query(line, k=6)[1]].mean(1)
+        long = np.pad(line, ((20, 20), (0, 0)), "reflect", reflect_type="odd")
+        line = np.stack([np.convolve(long[:, k], wide / wide.sum(), "valid") for k in range(3)], 1)
+    away, k = core.B.cKDTree(line).query(src[suit], distance_upper_bound=d["width"] / 2000 + 0.03, workers=-1)
+    i = np.nonzero(np.isfinite(away))[0]
+    k = k[i]
+    step = np.gradient(line, axis=0)
+    step /= np.linalg.norm(step, axis=1, keepdims=True)
+    gap = src[suit[i]] - line[k]
+    along = (gap * step[k]).sum(1)
+    across = np.sqrt(np.maximum((gap**2).sum(1) - along**2, 0))
+    beyond = np.where((k == 0) & (along < 0) | (k == len(line) - 1) & (along > 0), np.abs(along), 0)
+    return suit[i], d["width"] / 2000 - np.hypot(across, beyond), np.stack([across, at[k] + along], 1)
+
+
 class Canvas(Dots):
     def __init__(self, name: str, level: int = 0, size: int = 2048) -> None:
         super().__init__(name, level, size)
-        self.o = pt.load(name)
+        self.o = pt.load(name, more=True)
         self.side = self.o["side"]
         with np.load(BUILD / name / "parts.npz") as z:
             m = {k: z[k] for k in ("v", "f", "part", "point_part", "deep", "source", "face")}
@@ -295,16 +336,20 @@ class Canvas(Dots):
         self.kind = T([kinds.index(x) for x in self.material] + [kinds.index("suit")], torch.long)[self.part]
         self.zones, self.deep = {}, {}
         suit = np.nonzero(part < 0)[0]
-        for name, (k, p) in self.parts.items():
+        # A stripe is sewn on top of the other zones, so the stripes come last.
+        for name, (k, p) in sorted(self.parts.items(), key=lambda q: bool(q[1][1].p.get("stripe"))):
             if p.p["thick"] > 0:
                 continue
             ch = pt.chart_of(p, self.charts)
-            i = suit[ch.on[near[suit]]]
-            u, t = ch.place(src[i])
-            d = p.inside(ch, u, t)
+            if p.p.get("stripe"):
+                i, d, at = stripe(next(x for x in o["parts"] if x["name"] == p.p["name"]), self.charts, p.sign, s.v, src, suit)
+            else:
+                i = suit[ch.on[near[suit]]]
+                u, t = ch.place(src[i])
+                d, at = p.inside(ch, u, t), p.metres(ch, u, t)
             # At a bent elbow the numbers of the chart run unevenly over the suit. A sewn patch has a clean border there too.
             deep, spot = torch.full((self.n,), -0.02, device=DEV), torch.zeros(self.n, 2, device=DEV)
-            deep[T(i, torch.long)], spot[T(i, torch.long)] = T(d).clamp(-0.02, 0.02), T(p.metres(ch, u, t))
+            deep[T(i, torch.long)], spot[T(i, torch.long)] = T(d).clamp(-0.02, 0.02), T(at)
             smooth = self.blur(deep, 0.006)
             i = torch.nonzero(smooth > -0.018)[:, 0]
             i = i[self.part[i] < 0]

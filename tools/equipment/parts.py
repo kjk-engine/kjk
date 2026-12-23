@@ -48,6 +48,14 @@ A `zone` has no thickness. It is a place on the suit with its own material. A zo
 there before any part is made. It takes away things that the original has as bumps and that become parts of their own, such as
 a belt or pockets, and creases where the original is broken.
 
+A zone with a `line` and `"stripe": true` is a stripe that is sewn along a limb, such as on trousers. Its lines on several charts are joined
+into one curve, so it keeps its width over the hip, the knee and the elbow. The width is the one of the first line.
+
+Other files can be used with `"like": "<name>"`. The outfit then has all parts of that file, and only what differs is written again.
+`"like": ["<name>", "<name>", ...]` takes the first file with everything that it is like itself, and then the changes of the other files.
+The parts that several outfits have in common lie in files such as `crew_man.json`, which are no outfits of their own. Their materials and
+details lie in the field `"shared"`, and every look of the outfit gets them.
+
 A `layer` is a large piece of clothing over the suit, such as a vest or trousers. Plates lie on it, and it is left out below them.
 A `pad` is a soft thing that is sewn on another part, such as a pocket. It moves with the part that it lies on.
 """

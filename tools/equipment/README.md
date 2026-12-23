@@ -32,6 +32,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    Finish the man's file first. `$Q --gb 2 -- $PY transfer.py e_m e_f pfbem pfbe01` then drafts the woman's file. It bends the man's drawing until
    it lies on the woman's original. `transfer.py --draw e_f <folder>` shows the outlines over her original. Correct the small parts by hand.
    A woman's file can also have `"like": "<name of the man's file>"`. It then takes the parts from there, and only the outlines that differ are written again.
+   The armors C, D and E have the same trousers, boots, gloves, belt and holster. These parts lie in `crew_man.json` and `crew_woman.json`, and their `"shared"` field holds the materials and the details.
+   So a man's file of these armors begins with `"like": "crew_man"`, and a woman's file with `"like": ["<name of the man's file>", "crew_woman"]`.
    Clear shapes that are painted on the original become real parts when they stand out by more than 2 mm. Smaller ones
    become details of a look, such as grooves, slots, bolts and ribs. `maps.py` describes them.
 3. Build it with `$PY rebuild.py <name>`. This one command runs all steps that are not up to date: `build.py` makes the fine form,
@@ -156,6 +158,29 @@ A material in an outfit file can have these numbers for its wear.
   The usual value is 0, which gives clean faces. H1 has 1 on its white plates, because the plates of its original are stained like that.
   Compare the median brightness of the plates with the original before you change the colour of a plate.
 
+## The other looks of a design
+
+Somebody writes the first look of a design by hand, with its materials and details. The other looks have the same parts in other colours,
+with other stripes, signs and panel lines. Nobody writes these down.
+
+1. `looks.py h_m` reads the colour of each part from the original textures and writes `outfits/looks/h_m.json` with one entry for each
+   look. `rebuild.py` runs it by itself when the list of all items has more looks than the outfit file. Its step has the name `looks`.
+2. `$Q --gb 3 -- $PY overpaint.py views h_m k1_02` draws the six pictures of one look into `build/h_m/paint/k1_02`.
+3. The painter paints the pattern of the original onto our plates, and the wear with it. The brief for the painter is
+   `equipment/pictures/LOOK.md`. The hard plates take their whole colour from the painting. Cloth keeps its weave and its colour, and takes
+   only what is painted on it.
+4. `$PY rebuild.py h_m h_f` brings the painting onto both garments and writes the files of the game.
+
+One set of pictures serves the man and the woman, because the games paint the same pattern on both. `overpaint.py` moves the painted dots
+from one body to the other, and then moves and stretches each part until its edges lie on the same part of the other garment. When a
+garment has pictures of its own for a look, it uses those. When the legs of a look only have other colours, the painter can leave out the
+pictures `front_low`, `back_low` and `sides_low`.
+
+Some looks only have other colours and no other pattern, as most robes do. The field `"only_colours"` of the outfit file names them, such as
+`["tsl_02", "tsl_03"]`, or it is `"all"`. Such a look needs no painter. It takes the painted wear of the first look.
+
+A look that nobody has painted yet does not go into the game, so its item keeps the model of the original.
+
 ## Robes and loose cloth
 
 `cloth_layers.py` builds garments of cloth, `drape.py` lays the cloth in folds, and `guides.py` makes the sheets that move in the game.
@@ -171,3 +196,15 @@ four sides and from close up. Somebody who did not work on it judges the look, a
 
 `rebuild.py` also rebuilds and tests weapons when their names are given, for example `$PY rebuild.py w_lghtsbr_001 short_sword`. The
 scripts that build KOTOR's weapons are not in the repository. They lie in `equipment/weapons`, which git ignores.
+
+`finish.py` also finishes the rows of weapons, masks and grenades. All rows of one call share one run of Studio, so name as many as
+possible in one call. The program takes its own place in the queue, so it is started without `$Q`.
+
+1. `$PY finish.py w_blstrpstl_001 w_blstrpstl_002` takes the pictures and writes `numbers.json` and `sheet.png` for each row. The name of a
+   kind stands for all its rows. The kinds are `hilt`, `blaster`, `melee`, `mask` and `grenade`.
+2. Look at every sheet. `$PY finish.py w_blstrpstl_001 --verdict "words"` closes the row, and `--reject "words"` keeps it open. A verdict is
+   refused when a file of the game is newer than the sheet.
+3. `$PY finish.py hilt --overview out.png` draws one sheet with all rows of a kind.
+
+The numbers come from the last test of `check_weapon.py` or `check_gun.py`. A row stays open when it was not tested, or when a file is newer
+than its test. `--original` takes pictures of the original alone, also before there is a new model.
