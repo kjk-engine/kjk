@@ -107,7 +107,7 @@ const IN_PROCESS_RING: usize = 16;
 /// yet (a door a script opened) reaches the predicted world this much
 /// later at most; whatever reaches the body differs at once.
 pub const REBASE_EVERY_US: u64 = 32_000;
-/// Mismatches logged in full (all are counted).
+/// Mismatches and corrections logged in full (all are counted).
 const LOGGED: usize = 64;
 /// The most actions a client holds while the host has not heard that it
 /// loaded (`Client::act`). Later ones are dropped.
@@ -358,6 +358,15 @@ pub struct Mismatch {
     pub cause: Cause,
 }
 
+/// A correction of this seat's body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Corrected {
+    /// The tick of the host's snapshot that brought it.
+    pub tick: u64,
+    /// How far the body went from where it was predicted before, in metres.
+    pub metres: f32,
+}
+
 /// A client's counts and measures.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientStats {
@@ -402,6 +411,7 @@ pub struct ClientStats {
     /// Rewinds that moved the drawn avatar, and those that snapped.
     pub corrections: u64,
     pub snapped: u64,
+    pub correction_log: Vec<Corrected>,
     /// Remote time passed the newest snapshot (episodes), and the frames
     /// that showed the newest held instead of a blend.
     pub starvations: u64,
@@ -921,6 +931,14 @@ impl Client {
             (None, Some(session)) => session.stats.clone(),
             (None, None) => ClientStats::default(),
         }
+    }
+
+    /// What is in `ClientStats::correction_log`, which is empty afterwards and
+    /// logs again.
+    pub fn take_corrections(&mut self) -> Vec<Corrected> {
+        (self.session_mut()).map_or_else(Vec::new, |session| {
+            std::mem::take(&mut session.stats.correction_log)
+        })
     }
 
     /// Flips the last byte of the newest confirmed snapshot's `mod_components`
@@ -3442,6 +3460,11 @@ fn finish_rewind(session: &mut Session, landed: Vec<Framed>) {
         } else {
             let stats = &mut session.stats;
             stats.corrections += 1;
+            if stats.correction_log.len() < LOGGED {
+                let units = moved.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+                let metres = units / UNITS_PER_METRE;
+                stats.correction_log.push(Corrected { tick, metres });
+            }
             if length > SNAP_UNITS {
                 stats.snapped += 1;
                 play.correction = [0.0; 3];

@@ -19,6 +19,8 @@ use sim::module::ObjectData;
 use sim::{CellId, Command, Instances, Level, SimId, SimWorld, Snapshot};
 
 use super::compared::{Compared, World};
+use super::corrections::Corrections;
+use super::craft;
 use super::drawn::Drawn;
 use super::rig::{FRAME_US, begins, steer};
 
@@ -83,6 +85,27 @@ enum Load {
     Done,
 }
 
+/// What a player's client had after a frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    /// The tick of the host's newest snapshot.
+    pub host: u64,
+    /// The newest tick that the client made a command for, and the command of
+    /// the ticks that the frame added.
+    pub ahead: u64,
+    pub command: Command,
+}
+
+/// The commands that the player's client made, by tick.
+pub fn commands_of(log: &[Frame]) -> BTreeMap<u64, Command> {
+    let pairs = log.windows(2);
+    let made = pairs.flat_map(|pair| {
+        let ticks = pair[0].ahead + 1..=pair[1].ahead;
+        ticks.map(|tick| (tick, pair[1].command))
+    });
+    made.collect()
+}
+
 /// A player with the game's client.
 pub struct Player {
     pub client: Client,
@@ -94,6 +117,11 @@ pub struct Player {
     pub held: Command,
     pub seen: Compared,
     pub drawn: Drawn,
+    pub corrections: Corrections,
+    /// The player flies a craft with its view, and its character stands.
+    pub flies: bool,
+    /// What the client had after each frame, if a session needs it.
+    pub log: Option<Vec<Frame>>,
     pub levels: BTreeMap<CellId, Level>,
     /// Creatures, and what the client has to know of them wherever they are.
     pub known: Vec<(SimId, ObjectData)>,
@@ -132,6 +160,9 @@ impl Player {
             held: Command::default(),
             seen: Compared::new(1),
             drawn: Drawn::default(),
+            corrections: Corrections::default(),
+            flies: false,
+            log: None,
             levels,
             known: Vec::new(),
             found: BTreeMap::new(),
@@ -167,13 +198,36 @@ impl Player {
         if now >= self.frame_at {
             self.frame_at = now.plus(FRAME_US);
             let seat = self.client.seat();
-            let command = steer(seat, self.goal, self.place(), self.held);
+            let mut command = if self.flies {
+                craft::stick(now.0 / FRAME_US)
+            } else {
+                steer(seat, self.goal, self.place(), self.held)
+            };
+            // A grab turns the character's view, and the game's camera follows.
+            let body = self.client.predicted().zip(seat);
+            let body = body.and_then(|(world, seat)| world.body(seat)?.player.as_ref());
+            if let Some(body) = body.filter(|_| !self.flies) {
+                let offset = body.view_offset.into_iter();
+                for (angle, offset) in command.angles.iter_mut().zip(offset) {
+                    *angle = angle.wrapping_sub(offset);
+                }
+            }
             let begun = worked_us();
             let frame = self.client.frame(now, command);
             self.busy_us += worked_us() - begun;
             if let Some((frame, seat)) = frame.zip(seat) {
                 self.drawn.look(&frame, past);
                 self.drawn.look_at_own(&frame, past, seat);
+                self.corrections.look(&mut self.client, past);
+                let host = self.client.authority().map(|newest| newest.tick);
+                let ahead = self.client.next_tick().map(|next| next - 1);
+                if let Some((log, (host, ahead))) = self.log.as_mut().zip(host.zip(ahead)) {
+                    log.push(Frame {
+                        host,
+                        ahead,
+                        command,
+                    });
+                }
             }
             self.timed(|client| drop(client.take_snapshots()));
             self.frames_us.push(std::mem::take(&mut self.busy_us));
@@ -225,12 +279,21 @@ impl Player {
                 self.client.provide_cell(now, *cell, or_why(level));
             }
         }
+        // The game loads a cell again after its character left it, so it needs
+        // the place of the first one too.
+        let mut cells = self.client.cells().into_iter();
+        if cells.any(|view| !self.loads.contains_key(&view.cell)) {
+            self.seen.fault("a cell whose place the host did not name");
+        }
     }
 
     fn compare(&mut self, past: &BTreeMap<CellId, World>) {
         for made in self.client.take_cell_audit() {
             let rebuilt = self.client.cell_snapshot(made.cell, made.tick);
             self.seen.look(made.cell, rebuilt, past, None);
+            if let Some((rebuilt, seat)) = rebuilt.zip(self.client.seat()) {
+                self.corrections.look_around(rebuilt, seat);
+            }
             if let Some(rebuilt) = rebuilt.filter(|_| !self.known.is_empty()) {
                 let level = &self.levels[&made.cell];
                 match right_facts(level, &rebuilt.snapshot, &self.known) {

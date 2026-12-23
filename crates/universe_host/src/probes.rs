@@ -2,10 +2,14 @@
 //! (`rig`), part of `kjk net probes`.
 
 mod ahead;
+mod bad_link;
 mod changes;
 mod compared;
+mod corrections;
+pub mod craft;
 mod drawn;
 mod limits;
+mod modules;
 mod places;
 mod player;
 mod players;
@@ -19,6 +23,7 @@ use std::{iter, sync::Mutex, thread};
 
 use net::probes::{Group, Probes};
 
+pub use bad_link::bad_link;
 pub use places::{Plan, places};
 pub use times::{ClientTime, HostTime, PLAYERS, client_time, host_time};
 

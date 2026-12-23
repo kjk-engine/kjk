@@ -23,12 +23,13 @@ use net::session::msg::{InstallRequest, LevelRequest};
 use net::session::probes::config_of;
 use net::session::server::{CellAbout, CellView, ConnectionView, Server, ServerEvent};
 use net::wire::frame;
-use sim::combat::sheet::Sheet;
+use sim::combat::missiles::Missile;
+use sim::combat::sheet::{Sheet, Weapon};
 use sim::interest::AddedInterest;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, Level, PortalSpec, RecordedCellLifecycle,
-    Seat, SimId, SimWorld, Snapshot, TickInput, Universe, UniverseLoadPolicy, UniverseRecording,
-    WorldConfig,
+    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, PortalSpec,
+    RecordedCellLifecycle, Seat, SimId, SimWorld, Snapshot, TickInput, Universe,
+    UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
 
 use super::compared::{Compared, World};
@@ -71,16 +72,69 @@ pub struct Planned {
     pub level: Level,
     /// Its place in the universe, in sim units along x.
     pub begins: i32,
+    /// The cell is the inside of this ship.
+    pub ship: Option<Ship>,
+}
+
+/// A ship in the first cell. Its hull is a shot, because the sim moves a shot by
+/// itself.
+#[derive(Clone, Copy)]
+pub struct Ship {
+    /// How high the hull hangs over the first cell's floor while the ship is
+    /// docked, in metres. The floor of its inside is as far below the hull.
+    pub height: f32,
+    /// None before the universe is made.
+    pub hull: Option<SimId>,
+}
+
+impl Ship {
+    /// The hull above a dock at `along`, in sim units along x. It flies upwards,
+    /// in metres per second. `owner` is somebody in the first cell.
+    pub fn shot(self, owner: SimId, along: f32, up: f32, now_ms: u64) -> Missile {
+        Missile {
+            owner,
+            weapon: Weapon::plain(12, 1, 6, (20, 2), 1, [0, 0, 0]),
+            cadence_ms: 400,
+            share: 0,
+            base: [along, 0.0, self.height / UNIT],
+            from_ms: now_ms,
+            velocity: [0.0, 0.0, up / UNIT],
+            half_size: 0.0,
+            blockable: false,
+            until_ms: u64::MAX,
+            lob: None,
+            held: None,
+            scripted: false,
+            power: false,
+        }
+    }
 }
 
 impl Planned {
     /// The cell's frame before its origin moves.
     fn frame(&self) -> CellFrame {
+        if let Some(entity) = self.ship.and_then(|ship| ship.hull) {
+            let cell = CellId::ROOT;
+            return CellFrame {
+                motion: FrameMotion::Anchored { cell, entity },
+                ..CellFrame::root(self.id).of_kind(CellKind::Interior)
+            };
+        }
         let kind = match self.level.is_open_space() {
             true => CellKind::Space,
             false => CellKind::Module,
         };
         CellFrame::at_units(self.id, [self.begins, 0, 0]).of_kind(kind)
+    }
+}
+
+/// Puts the frame of a ship's inside where the hull is in `worlds`.
+fn follow_hull(frame: &mut CellFrame, worlds: &BTreeMap<CellId, Arc<Snapshot>>) {
+    if let FrameMotion::Anchored { cell, entity } = frame.motion
+        && let Some(hull) = worlds.get(&cell).and_then(|world| world.get(entity))
+    {
+        frame.parent = Some(cell);
+        frame.origin_mm = (hull.position).map(|at| (f64::from(at) * 1_000.0).round() as i64);
     }
 }
 
@@ -112,6 +166,7 @@ impl Setup {
                 from: *from,
                 level: Level::arena(),
                 begins: APART * id as i32,
+                ship: None,
             })
             .collect();
         let doorways = cells.windows(2).zip(1..);
@@ -132,23 +187,33 @@ impl Setup {
     /// The universe before its first tick, changed by `change`. Only the first
     /// cell is active. A session with one cell has the universe that a module
     /// of KOTOR has.
-    fn universe(&self, change: impl FnOnce(&mut Universe)) -> Universe {
-        let first = &self.cells[0];
+    fn universe(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
         let most = self.cells.len() as u8;
+        let (seats, sheet) = (self.seats, self.sheet);
         let config = |planned: &Planned| WorldConfig {
-            seats: self.seats,
+            seats,
             wanderers: planned.wanderers,
             spawn: SPAWN,
-            sheet: self.sheet,
+            sheet,
             ..WorldConfig::one_seat()
         };
+        let (first, others) = self.cells.split_first_mut().expect("a first cell");
         let (begun, level) = (config(first), first.level.clone());
         let universe = match most {
             1 => Universe::new_single_cell(begun, level),
             _ => Universe::new_multi_cell(most, first.id, first.frame(), begun, level),
         };
         let mut universe = universe.unwrap_or_else(|error| panic!("the first cell: {error}"));
-        for planned in &self.cells[1..] {
+        for planned in &mut *others {
+            if let Some(ship) = &mut planned.ship {
+                let world = universe
+                    .cell_mut(first.id)
+                    .expect("it is active")
+                    .snapshot();
+                let owner = world.body(Seat(0)).expect("a character for each seat").id;
+                let hull = ship.shot(owner, planned.begins as f32, 0.0, world.time_ms);
+                ship.hull = universe.spawn_bolt_in_cell(first.id, hull);
+            }
             let (id, level) = (planned.id, planned.level.clone());
             (universe.activate_cell(id, planned.frame(), level, config(planned)))
                 .unwrap_or_else(|error| panic!("cell {id:?}: {error}"));
@@ -160,7 +225,7 @@ impl Setup {
         universe.set_portals_wait(true);
         // The others are stored until the host runs them. They have their
         // creatures already.
-        for planned in &self.cells[1..] {
+        for planned in others {
             let stored = universe.demote_cell(planned.id);
             stored.unwrap_or_else(|error| panic!("cell {:?}: {error}", planned.id));
         }
@@ -474,7 +539,7 @@ pub struct Rig {
 impl Rig {
     /// A session without players. `change` changes the universe before its first
     /// tick.
-    pub fn new(setup: Setup, change: impl FnOnce(&mut Universe)) -> Rig {
+    pub fn new(mut setup: Setup, change: impl FnOnce(&mut Universe)) -> Rig {
         let mut universe = setup.universe(change);
         let recording = UniverseRecording::start(&mut universe);
         let stage = LevelRequest::Stage(setup.cells[0].level.id());
@@ -585,12 +650,18 @@ impl Rig {
         }
         self.step();
         self.encode();
-        while let Some((peer, bytes)) = self.server.poll_transmit(now) {
+        loop {
+            let packet = self.server.poll_transmit(now);
             if let Some(mirror) = &mut self.mirror {
-                let same = mirror.server.poll_transmit(now) == Some((peer, bytes.clone()));
-                mirror.sent += 1;
-                mirror.differ += u32::from(!same);
+                // The last call of a turn sends nothing, but it can count
+                // packets as lost.
+                let is_same = mirror.server.poll_transmit(now) == packet;
+                mirror.sent += u32::from(packet.is_some());
+                mirror.differ += u32::from(!is_same);
             }
+            let Some((peer, bytes)) = packet else {
+                break;
+            };
             if let Some(line) = self.lines().find(|line| line.peer == peer) {
                 line.send_down(now, &bytes);
             }
@@ -668,6 +739,13 @@ impl Rig {
         &self.recordings.last().expect("a universe").0
     }
 
+    /// The commands of the player in `seat` as the host used them, by tick.
+    pub fn used_commands(&self, seat: Seat) -> BTreeMap<u64, Command> {
+        let ticks = self.recordings.iter().flat_map(|(one, _)| &one.ticks);
+        let used = ticks.filter_map(|tick| Some((tick.tick, *tick.input.get(seat)?)));
+        used.collect()
+    }
+
     /// Keeps the ticks that the host stepped.
     fn land(&mut self, landed: Vec<Landed>) {
         for tick in landed {
@@ -690,6 +768,9 @@ impl Rig {
                     let frame = self.frames.get_mut(cell).expect("the cell ran");
                     frame.move_origin(*steps).expect("a place in the universe");
                 }
+            }
+            for frame in self.frames.values_mut() {
+                follow_hull(frame, &stepped.step.snapshots);
             }
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
@@ -821,7 +902,7 @@ impl Rig {
 
     /// The other module is there. The session goes on in the universe of
     /// `setup`, whose first level must be a module.
-    pub fn install(&mut self, setup: Setup) {
+    pub fn install(&mut self, mut setup: Setup) {
         // The session's ticks go on in the new universe.
         let mut head = setup.universe(|_| {}).to_head();
         head.tick = self.host.tick();

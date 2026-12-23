@@ -1,0 +1,163 @@
+//! The corrections of a player's own character, sorted by what explains them.
+//!
+//! A client moves its character ahead of the host. It cannot know of a blow, or
+//! of the steps of the others, before the host tells it. When the host did not
+//! get the player's command in time, it repeated the one before, and the client
+//! cannot know that either. What is left has no excuse.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use net::codec::CellRebuilt;
+use net::session::Client;
+use net::session::client::HORIZON;
+use sim::{CellId, Command, EntityState, Seat, SimId, Snapshot};
+
+use super::compared::World;
+
+/// The largest correction that is allowed, in metres.
+pub const ALLOWED_M: f32 = 0.25;
+/// A client predicts a tick from a snapshot that is at most so many ticks
+/// older. What happened in between explains a correction in that tick.
+const AFTER: u64 = HORIZON;
+/// Two characters that run towards each other come 4 m closer in the time that a
+/// client predicts. One that is nearer than this, in metres, can be in the way
+/// in the client's world and not in the host's.
+const REACH_M: f32 = 5.0;
+
+/// One correction.
+struct Correction {
+    /// The tick of the host's snapshot that brought it.
+    tick: u64,
+    metres: f32,
+    struck: bool,
+    /// Another character was close.
+    close: bool,
+}
+
+#[derive(Default)]
+pub struct Corrections {
+    made: Vec<Correction>,
+    /// How often the client was sent a character close to its own, and in how
+    /// many of these cases the character's state was an old one.
+    pub close_rows: [u32; 2],
+}
+
+/// How many corrections there were, how many of them were over `ALLOWED_M`, and
+/// the largest.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Worst {
+    pub times: u32,
+    pub large: u32,
+    pub metres: f32,
+}
+
+impl Worst {
+    pub fn add(&mut self, metres: f32) {
+        self.times += 1;
+        self.large += u32::from(metres > ALLOWED_M);
+        self.metres = self.metres.max(metres);
+    }
+}
+
+/// The corrections by what explains them. Each is in the first list that fits.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sorted {
+    /// After a blow, a block, a push, a grab or a kick.
+    pub struck: Worst,
+    /// The host did not get the player's command in time.
+    pub missed: Worst,
+    /// Another character was close.
+    pub close: Worst,
+    pub others: Worst,
+}
+
+impl Corrections {
+    /// Takes the corrections that the client made since the last call.
+    pub fn look(&mut self, client: &mut Client, past: &BTreeMap<CellId, World>) {
+        let made = client.take_corrections();
+        let Some(seat) = client.seat() else {
+            return;
+        };
+        for one in made {
+            // The character in the host's worlds of these ticks, and each world.
+            let ticks = one.tick.saturating_sub(AFTER)..=one.tick;
+            let then = ticks.filter_map(|tick| {
+                let mut worlds = past.values().filter_map(|world| world.past.at(tick));
+                worlds.find_map(|(_, world)| Some((world, world.body(seat)?)))
+            });
+            let then: Vec<(&Snapshot, &EntityState)> = then.collect();
+            let is_struck = |(_, body): &(_, &EntityState)| was_struck(body, one.tick);
+            let is_close = |&(world, body): &(_, _)| company(world, body).next().is_some();
+            self.made.push(Correction {
+                tick: one.tick,
+                metres: one.metres,
+                struck: then.iter().any(is_struck),
+                close: then.iter().any(is_close),
+            });
+        }
+    }
+
+    /// Looks how old the states of the characters are that are close to the
+    /// player's own one in `rebuilt`.
+    pub fn look_around(&mut self, rebuilt: &CellRebuilt, seat: Seat) {
+        let Some(body) = rebuilt.snapshot.body(seat) else {
+            return;
+        };
+        let rows = &rebuilt.state.parts.entities;
+        for one in company(&rebuilt.snapshot, body) {
+            let at = rows.binary_search_by_key(&one.id, |row| row.id);
+            let since = at.map_or(0, |at| rebuilt.state.since(at));
+            self.close_rows[0] += 1;
+            self.close_rows[1] += u32::from(since < rebuilt.state.tick);
+        }
+    }
+
+    /// Sorts them. `made` has the player's commands as its client made them, and
+    /// `used` has them as the host used them.
+    pub fn sorted(&self, made: &BTreeMap<u64, Command>, used: &BTreeMap<u64, Command>) -> Sorted {
+        let missed = made.iter().filter(|(tick, command)| {
+            let used = used.get(tick);
+            used.is_some_and(|used| used != *command)
+        });
+        let missed: BTreeSet<u64> = missed.map(|(tick, _)| *tick).collect();
+        let mut sorted = Sorted::default();
+        for one in &self.made {
+            let before = one.tick.saturating_sub(AFTER);
+            let list = if one.struck {
+                &mut sorted.struck
+            } else if missed.range(before..=one.tick).next().is_some() {
+                &mut sorted.missed
+            } else if one.close {
+                &mut sorted.close
+            } else {
+                &mut sorted.others
+            };
+            list.add(one.metres);
+        }
+        sorted
+    }
+}
+
+/// Whether somebody did something to `body` shortly before `tick`.
+fn was_struck(body: &EntityState, tick: u64) -> bool {
+    let after = tick.saturating_sub(AFTER);
+    let other = |by: Option<SimId>| by.is_some_and(|by| by != body.id);
+    body.fighter.as_ref().is_some_and(|fighter| {
+        let mut events = fighter.events.iter().flatten();
+        fighter.fallen.is_some()
+            || fighter.grapple.is_some()
+            || events.any(|event| event.tick > after && other(event.by))
+    })
+}
+
+/// The other characters within `REACH_M` of `body`.
+fn company<'a>(
+    world: &'a Snapshot,
+    body: &'a EntityState,
+) -> impl Iterator<Item = &'a EntityState> {
+    let others = world.entities.iter().filter(|one| one.fighter.is_some());
+    others.filter(|one| one.id != body.id).filter(|one| {
+        let way = (0..3).map(|axis| (one.position[axis] - body.position[axis]).powi(2));
+        way.sum::<f32>() < REACH_M * REACH_M
+    })
+}

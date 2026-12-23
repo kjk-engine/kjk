@@ -134,6 +134,7 @@ fn apart(levels: &[Level]) -> Rig {
         from: 0,
         level: level.clone(),
         begins: APART * i32::from(seat),
+        ship: None,
     });
     // The clients load their places before the characters are in them.
     let windows = (1..seats).map(|seat| (Seat(seat), vec![cell_of(seat)]));

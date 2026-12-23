@@ -1,16 +1,16 @@
 //! Creatures that a module placed, in a cell whose level does not know them.
 
 use collision::UNIT;
-use collision::nav::NavMesh;
 use net::probes::Probes;
-use sim::combat::sheet::Sheet;
+use sim::combat::sheet::factions::{FRIENDLY_1, NEUTRAL};
 use sim::ground_nav::NavGoalEntry;
 use sim::interest::AddedInterest;
-use sim::module::{Body, ModuleData, ObjectData, Placement, Spot};
+use sim::module::ObjectData;
 use sim::script::actions::Goal;
 use sim::{CellId, Kind, Level, Seat, SimId};
 
 use super::Session;
+use super::modules::{creature, module};
 use super::player::Player;
 use super::players::wait_ready;
 use super::rig::{Rig, begins, change_world};
@@ -21,49 +21,13 @@ pub const SESSIONS: &[Session] = &[("creatures visit a cell with another level",
 
 /// The creatures go beside the lanes of the players, in sim units along y.
 const LANE: f32 = -80.0;
-const NEUTRAL: u8 = 5;
-const FRIENDLY: u8 = 2;
 
-/// A creature of a module: its name, its row in `appearance.2da`, its faction,
-/// and where it stands, in metres along x.
-fn creature(name: &str, appearance: u16, faction: u8, x: f32) -> ObjectData {
-    ObjectData {
-        name: name.into(),
-        faction,
-        sheet: Some(Sheet::dev_jedi()),
-        body: Some(Body {
-            appearance,
-            size: 3,
-            movement: 0,
-            walk_mps: 1.5,
-            run_mps: 4.0,
-            head_arc_h: 0.0,
-            bag: 0,
-            destroy_ms: 5_000,
-            fade_ms: None,
-            bulk: None,
-        }),
-        ..ObjectData::unknown(name, [x, LANE * UNIT, 0.0], 0.0)
-    }
-}
-
-/// The arena as the module `name` with these creatures. They find their way on
-/// the floor between the arena's block and its stairs.
-fn module(name: &str, creatures: Vec<ObjectData>) -> Level {
-    let [a, b, c, d] =
-        [[-6.0, -6.0], [3.9, -6.0], [3.9, 6.0], [-6.0, 6.0]].map(|[x, y]: [f32; 2]| [x, y, 0.0]);
-    let floor = NavMesh::build(&[[a, b, c], [a, c, d]], sim::walk::CLEARANCE * UNIT);
-    let ground = sim::determinism::proving_ground();
-    let ground = ground.module().expect("it is a module");
-    Level::arena().with_nav(floor).with_module(ModuleData {
-        name: name.into(),
-        entry: Spot {
-            position: [-5.0, 0.0, 0.0],
-            yaw: 0.0,
-        },
-        placements: creatures.into_iter().map(Placement::Own).collect(),
-        ..ModuleData::clone(ground)
-    })
+/// The arena as the module `name`. The creatures find their way on the floor
+/// between its block and its stairs.
+fn arena(name: &str, creatures: &[&ObjectData]) -> Level {
+    let floor = ([-6.0, -6.0], [3.9, 6.0], 0.0);
+    let creatures = creatures.iter().copied().cloned().collect();
+    module(Level::arena(), name, floor, creatures)
 }
 
 /// Lets `who`, which is in the cell `from`, run into the doorway to `to`.
@@ -101,13 +65,14 @@ fn number(rig: &Rig, who: SimId, cell: CellId) -> Option<u32> {
 }
 
 fn visits(probes: &mut Probes) {
-    let captain = creature("The Captain", 41, NEUTRAL, -3.0);
-    let cook = creature("The Cook", 107, FRIENDLY, -4.0);
-    let guard = creature("The Guard", 12, NEUTRAL, 1.0);
+    let at = |x: f32| [x, LANE * UNIT, 0.0];
+    let captain = creature("The Captain", 41, NEUTRAL, at(-3.0));
+    let cook = creature("The Cook", 107, FRIENDLY_1, at(-4.0));
+    let guard = creature("The Guard", 12, NEUTRAL, at(1.0));
     let mut setup = two_and_one(2, [0; 3], AddedInterest::default());
     setup.added.windows = [Seat(0), Seat(1)].map(|seat| (seat, vec![A, B])).into();
-    setup.cells[0].level = module("m_here", vec![captain.clone(), cook.clone()]);
-    setup.cells[1].level = module("m_there", vec![guard.clone()]);
+    setup.cells[0].level = arena("m_here", &[&captain, &cook]);
+    setup.cells[1].level = arena("m_there", &[&guard]);
     let mut known = Vec::new();
     let mut rig = Rig::new(setup, |universe| {
         for (cell, placed) in [(A, vec![&captain, &cook]), (B, vec![&guard])] {
