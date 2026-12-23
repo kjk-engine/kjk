@@ -554,6 +554,11 @@ impl Slice {
     pub fn used(&self) -> Duration {
         self.used
     }
+
+    /// The time of the longest part so far.
+    pub fn longest_part(&self) -> Duration {
+        self.longest_part
+    }
 }
 
 /// Optional atomic override for live available memory (bytes, 0 = disabled),

@@ -4191,6 +4191,7 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
         .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
         .init_resource::<ActiveWaterSdfParams>()
+        .init_resource::<BakedLightMeshes>()
         .add_message::<CellAdded>()
         .add_message::<CellRemoved>()
         .add_message::<PrimaryCellChanged>()

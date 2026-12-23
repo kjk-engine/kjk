@@ -275,6 +275,7 @@ fn a_cell_is_loaded_before_the_character_enters_it() {
 
         // B stays in the set while the character goes there and comes back.
         for (home, left) in [(B, A), (A, B), (B, A), (A, B)] {
+            assert_eq!(game.cells.next_modules(), [name(home)]);
             game.home = Some(home);
             let (told, entered) = game.frame();
             assert!(told.is_empty(), "{told:?}");
@@ -294,6 +295,26 @@ fn a_cell_is_loaded_before_the_character_enters_it() {
             (counts.entered, counts.were_spawned, counts.screens),
             (4, 4, 0)
         );
+    }
+}
+
+/// While another scene is there, the views add their models to the scene that is
+/// shown in parts, over many frames. Without another scene they add all of them
+/// at once, because the scene came behind a loading screen.
+#[test]
+fn the_views_have_little_time_beside_another_scene() {
+    for has_other in [false, true] {
+        let mut game = Game::playing(true, 3);
+        if has_other {
+            game.need(B, false);
+            game.bring(B);
+        }
+        let mut slice = game.scenes.as_ref().expect("it draws").slice();
+        assert!(slice.has_room(), "the first part is always done");
+        // Longer than the time in one frame on every hardware tier.
+        std::thread::sleep(Duration::from_millis(5));
+        slice.end_part();
+        assert_eq!(slice.has_room(), !has_other);
     }
 }
 
@@ -331,27 +352,6 @@ fn a_scene_that_was_taken_down_is_loaded_again() {
     }
 }
 
-/// The loading screen comes up when a character waits too long at a portal, and
-/// when it is in a cell that is not here. The picture of the cell before stays
-/// until then.
-#[test]
-fn a_cell_that_is_late_gets_a_loading_screen() {
-    let begun = Instant::now();
-    let moment = Duration::from_millis(1);
-    for crosses in [false, true] {
-        let mut game = Game::playing(true, 3);
-        game.need(B, !crosses);
-        game.frame();
-        assert_eq!(game.screen(begun), Screen::Same);
-        if crosses {
-            game.home = Some(B);
-            assert!(game.frame().1.is_none());
-            assert_eq!(game.screen(begun), Screen::Up(B));
-        } else {
-            assert_eq!(game.screen(begun + PATIENCE - moment), Screen::Same);
-            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
-        }
-        assert!(game.cells.waits());
 /// The second load of a cell can fail. The client keeps the level that it has,
 /// and the scene is tried again after a pause. The tries start over when the
 /// character waits for the cell, and when it is in the cell. The game gives up
@@ -395,6 +395,27 @@ fn a_scene_that_cannot_be_loaded_again_is_tried_a_few_times() {
     }
 }
 
+/// The loading screen comes up when a character waits too long at a portal, and
+/// when it is in a cell that is not here. The picture of the cell before stays
+/// until then.
+#[test]
+fn a_cell_that_is_late_gets_a_loading_screen() {
+    let begun = Instant::now();
+    let moment = Duration::from_millis(1);
+    for crosses in [false, true] {
+        let mut game = Game::playing(true, 3);
+        game.need(B, !crosses);
+        game.frame();
+        assert_eq!(game.screen(begun), Screen::Same);
+        if crosses {
+            game.home = Some(B);
+            assert!(game.frame().1.is_none());
+            assert_eq!(game.screen(begun), Screen::Up(B));
+        } else {
+            assert_eq!(game.screen(begun + PATIENCE - moment), Screen::Same);
+            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
+        }
+        assert!(game.cells.waits());
         let later = begun + 2 * PATIENCE;
         assert_eq!(game.screen(later), Screen::Same, "it is up already");
 

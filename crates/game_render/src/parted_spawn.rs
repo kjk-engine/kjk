@@ -70,7 +70,9 @@ struct Made {
     steps: VecDeque<Step>,
     parts: usize,
     frames: usize,
+    /// The most time that the parts of one frame took, and that one part took.
     longest: Duration,
+    longest_part: Duration,
     _loan: Loan,
 }
 
@@ -156,6 +158,7 @@ impl SpawnJobs {
             "parts": made.parts,
             "frames": made.frames,
             "longest_ms": made.longest.as_secs_f64() * 1000.0,
+            "longest_part_ms": made.longest_part.as_secs_f64() * 1000.0,
         }));
         Some((made.built, made.pool))
     }
@@ -276,6 +279,7 @@ impl Made {
         }
         self.frames += 1;
         self.longest = self.longest.max(slice.used());
+        self.longest_part = self.longest_part.max(slice.longest_part());
     }
 }
 
@@ -341,6 +345,7 @@ fn make(
         steps,
         frames: 0,
         longest: Duration::ZERO,
+        longest_part: Duration::ZERO,
         _loan: loan,
     })
 }
