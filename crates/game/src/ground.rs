@@ -783,7 +783,9 @@ impl Ground {
             .transpose()?;
         let sand_rise = parsed
             .sand_rise
-            .map(|table| crate::sand_rise::SandRise::read(table, sand.as_ref(), parsed.sand_wind))
+            .map(|table| {
+                crate::sand_rise::SandRise::read(table, sand.as_ref(), parsed.sand_wind)
+            })
             .transpose()?;
         Ok(Ground {
             file: file.to_path_buf(),
@@ -1019,10 +1021,7 @@ pub fn floor_faces(meshes: &[crate::wall_shape::RoomMesh]) -> Vec<(String, Vec<[
         };
         // Kept here rather than in `wall_shape`: the walls' bake is keyed
         // to that file's text, and any change to it makes the bake stale.
-        let at = |i: u32| {
-            m.to_game
-                .transform_point3(Vec3::from_array(m.part.positions[i as usize]))
-        };
+        let at = |i: u32| m.to_game.transform_point3(Vec3::from_array(m.part.positions[i as usize]));
         let count = m.part.positions.len();
         let up: Vec<[[f32; 3]; 3]> = m
             .part
@@ -1181,18 +1180,9 @@ pub fn shape_grid(
         Some((z, f.track, f.obstacle, walk))
     });
     let z = cells.iter().map(|c| c.map_or(f32::NAN, |c| c.0)).collect();
-    let track = cells
-        .iter()
-        .map(|c| c.map_or(f32::INFINITY, |c| c.1))
-        .collect();
-    let obstacle = cells
-        .iter()
-        .map(|c| c.map_or(f32::INFINITY, |c| c.2))
-        .collect();
-    let walk = cells
-        .iter()
-        .map(|c| c.map_or(f32::INFINITY, |c| c.3))
-        .collect();
+    let track = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.1)).collect();
+    let obstacle = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.2)).collect();
+    let walk = cells.iter().map(|c| c.map_or(f32::INFINITY, |c| c.3)).collect();
     Some(crate::floor_shape::ShapeGrid {
         min,
         cell,
@@ -1408,27 +1398,26 @@ impl GroundMask {
             .filter(|&i| !walkable[i] && under_drawn[i].is_some())
             .collect();
         let far = crate::grass_blades::TrackField::default();
-        let drawn_weights =
-            crate::wall_shape::on_all_cores(only_drawn.len(), MASK_CELLS_A_TASK, |k| {
-                let i = only_drawn[k];
-                let (z, up) = under_drawn[i]?;
-                let at = centre(i);
-                let f = map.fields_at([at.x, at.y, z], up, &far);
-                let measures = [
-                    f.water,
-                    f.obstacle,
-                    f.path,
-                    f.up,
-                    1.0,
-                    f.walk,
-                    f.gate,
-                    f.track,
-                    f.across,
-                    f.trunk,
-                    near_plants[i],
-                ];
-                Some(ground.weights(measures, at))
-            });
+        let drawn_weights = crate::wall_shape::on_all_cores(only_drawn.len(), MASK_CELLS_A_TASK, |k| {
+            let i = only_drawn[k];
+            let (z, up) = under_drawn[i]?;
+            let at = centre(i);
+            let f = map.fields_at([at.x, at.y, z], up, &far);
+            let measures = [
+                f.water,
+                f.obstacle,
+                f.path,
+                f.up,
+                1.0,
+                f.walk,
+                f.gate,
+                f.track,
+                f.across,
+                f.trunk,
+                near_plants[i],
+            ];
+            Some(ground.weights(measures, at))
+        });
         for (k, w) in drawn_weights.into_iter().enumerate() {
             if let Some(w) = w {
                 weights[only_drawn[k]] = w;
@@ -1577,11 +1566,7 @@ pub struct Cover {
 
 impl TextureArray {
     pub(crate) fn image(&self) -> Image {
-        TextureArray {
-            data: self.data.clone(),
-            ..*self
-        }
-        .into_image()
+        TextureArray { data: self.data.clone(), ..*self }.into_image()
     }
 
     pub(crate) fn into_image(self) -> Image {
