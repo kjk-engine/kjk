@@ -15,6 +15,7 @@ use super::{
 };
 use crate::probes::Probes;
 use crate::session::cells_probes::viewer::bytes_of;
+use crate::session::cells_rows::{CellRows, Skips, Wish, choose_rows};
 
 /// The number of the first visitor. The others have the next ones.
 const NUMBER: u32 = 400;
@@ -150,6 +151,34 @@ fn sent(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)], who: &[SimId]) {
             && added[0] == 0 && added[1] > 0 && added[2] == 0 && added[3] > 0)
             && seen == Ok(([true, false, true], true)),
         format!("bytes for the visitors and wrong snapshots: {found:?}; names in the bytes, and only the others rebuilt: {seen:?}"),
+    );
+    numbers(probes, &states, who[2]);
+}
+
+/// The rows of the last snapshot after the one before it, without any room for
+/// changed rows. The third visitor has another number now.
+fn numbers(probes: &mut Probes, states: &[(CellState, CellState)], third: SimId) {
+    let (base, now) = (&states[2].0, &states[3].0);
+    let rows = &now.parts.entities;
+    let far = |id| if id == third { 1.0 } else { 0.0 };
+    let cell = CellRows {
+        own: true,
+        now,
+        base: Some(base),
+        wishes: rows.iter().map(|row| Wish::Near(far(row.id))).collect(),
+        skips: &mut Skips::new(),
+    };
+    let picks = choose_rows(&mut [cell], 0).swap_remove(0);
+    let is_sent = |id| {
+        let at = rows.binary_search_by_key(&id, |row| row.id);
+        at.is_ok_and(|at| picks.contains(&Pick::Now(at)))
+    };
+    let waiting = rows.iter().filter(|row| !is_sent(row.id)).count();
+    probes.check(
+        "visitors: a number that changed",
+        "the row of an object that has another number than in the base never waits, although it is the farthest one and other rows wait",
+        is_sent(third) && waiting > 0,
+        format!("sent: {}, and {waiting} other rows wait", is_sent(third)),
     );
 }
 
