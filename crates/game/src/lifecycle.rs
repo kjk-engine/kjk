@@ -60,7 +60,7 @@ pub struct Installer {
     stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
-    odyssey_only: AtomicBool,
+    odyssey_only: Arc<AtomicBool>,
     /// Optional session-specific level preparation. Story uses the standard path.
     preparation: Option<Arc<dyn LevelPreparation>>,
 }
@@ -419,7 +419,7 @@ impl Installer {
             bake_folder: None,
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
-            odyssey_only: AtomicBool::new(false),
+            odyssey_only: Arc::new(AtomicBool::new(false)),
             preparation: None,
         })
     }
@@ -480,7 +480,7 @@ impl Installer {
         other.bake_folder.clone_from(&self.bake_folder);
         other.combat_modes = self.combat_modes.clone();
         other.stage_plugins.clone_from(&self.stage_plugins);
-        other.set_odyssey_only(self.odyssey_only());
+        other.odyssey_only = Arc::clone(&self.odyssey_only);
         other
     }
 

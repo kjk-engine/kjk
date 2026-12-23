@@ -339,7 +339,8 @@ impl Armory {
                 &sabers,
                 &mut Vec::new(),
             );
-            let (mut textures, mut missing) = viewer::drawn_textures(&resolver, &area_data, &models);
+            let (mut textures, mut missing) =
+                viewer::drawn_textures(&resolver, &area_data, &models);
             for owner in owners.iter().flatten() {
                 let (local, _) = viewer::drawn_textures(owner, &area_data, &models);
                 textures.extend(local);
@@ -376,7 +377,15 @@ pub fn arm<H: RenderHub>(
 ) {
     let models = H::Models::models(&mut models);
     arm_with(
-        armory, presented, scene, roots, held, commands, models, facts, sandbox.is_some(),
+        armory,
+        presented,
+        scene,
+        roots,
+        held,
+        commands,
+        models,
+        facts,
+        sandbox.is_some(),
     );
 }
 
@@ -450,7 +459,9 @@ fn arm_with(
             continue;
         }
         let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
-        if let Some(task) = armory.load(*sheet, if sandbox { worn } else { [None, None] }, area_data) {
+        if let Some(task) =
+            armory.load(*sheet, if sandbox { worn } else { [None, None] }, area_data)
+        {
             let draws = changed
                 || armory
                     .here

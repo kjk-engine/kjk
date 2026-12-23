@@ -39,6 +39,8 @@ pub struct Install {
     /// Full content digest of every profile layer (including `ModFolder`,
     /// materialized `TslPatch`, `Override`/`Workshop` toggles, full `RecordDB`,
     /// rules, powers, styles, WASM, inputs, and components) for local caches.
+    /// Parsed once per installation and resolved profile, shared across Sandbox sessions.
+    pub(crate) sandbox_creatures: OnceLock<crate::sandbox::Creatures>,
     full_profile_digest: OnceLock<Option<[u8; 32]>>,
     /// Winning `.txi`/`.tpc` additive flags and stock diffs in active mod overlays.
     mod_txi_impact: vfs::profile::OverlayTxiImpact,
@@ -683,6 +685,7 @@ fn opened(
         asset_store,
         profile_mount,
         sim_profile_digest,
+        sandbox_creatures: OnceLock::new(),
         full_profile_digest: OnceLock::new(),
         mod_txi_impact,
         client_only_mods,
@@ -1772,6 +1775,7 @@ impl Install {
             asset_store: self.asset_store.clone(),
             profile_mount,
             sim_profile_digest: self.sim_profile_digest,
+            sandbox_creatures: OnceLock::new(),
             full_profile_digest: OnceLock::new(),
             mod_txi_impact,
             client_only_mods: self.client_only_mods.clone(),
