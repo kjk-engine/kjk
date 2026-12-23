@@ -5631,6 +5631,61 @@ fn classic_force_powers() {
     probed("classic force", &sim::force_probes::classic::probes(), 7);
 }
 
+/// What the Classic rig shows of a character that is knocked down. The
+/// character plays both games' own knocked-down clip, and a creature model
+/// plays its own one. No blow, and no attack of its own, takes the clip's
+/// place while the character is down (proposed 2026-12-23, awaiting approval).
+#[test]
+fn classic_knockdown_clips() {
+    use session::odyssey_anim::{
+        OdysseyActorState, OdysseyAnimRuntime, OdysseyClipCatalog, OdysseyStatusLoop,
+    };
+    use sim::SimId;
+    use sim::ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
+    use sim::hooks::exchange_flags;
+    approved_tests::init_stage_plugins();
+    let (down, other) = (SimId(1), SimId(2));
+    let exchange = |attacker, defender| CombatExchange {
+        exchange_id: 7,
+        attacker,
+        defender: Some(defender),
+        kind: CombatExchangeKind::MeleeStrike,
+        attacker_grip: WeaponGripStyle::SingleSaber,
+        defender_grip: WeaponGripStyle::SingleSaber,
+        swing_row: 1,
+        answer_row: 1,
+        start_tick: 60,
+        start_ms: 960,
+        hit_ms: 250,
+        duration_ms: 900,
+        flags: exchange_flags::ANSWER_HURT,
+        bolt_style: 0,
+        bolt_color: 0,
+    };
+    let humanoid = OdysseyClipCatalog::humanoid_supermodel(true);
+    let creature = OdysseyClipCatalog::from_names(["cpause1", "cdamages", "ckdbcklp"]);
+    for (is_creature, catalog, clip) in [(false, &humanoid, "g1x1"), (true, &creature, "ckdbcklp")]
+    {
+        let state = OdysseyActorState {
+            entity_id: down,
+            is_creature,
+            status: OdysseyStatusLoop::Knockdown,
+            ..OdysseyActorState::default()
+        };
+        for exchanges in [
+            vec![],
+            vec![exchange(other, down)],
+            vec![exchange(down, other)],
+        ] {
+            let shown = OdysseyAnimRuntime::new(true, false)
+                .resolve_actor_clip(&state, &exchanges, catalog, &Default::default(), 1200)
+                .expect("a clip");
+            assert_eq!(shown.clip, clip, "{} exchanges", exchanges.len());
+            assert_eq!(shown.exchange_id, None);
+        }
+    }
+}
+
 /// Force Scream's ear covering (`kjk sim probes --only "force scream"`): a
 /// foe that fails its save covers its ears for the rulebook's time and plays
 /// JA's clips for it, one that makes the save does not, a droid never does,

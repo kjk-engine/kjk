@@ -3151,7 +3151,7 @@ says otherwise.
 
 #### 2. What we think the problem is
 
-There are three causes.
+There are four causes. The fourth one is only in the picture.
 
 - **The script's push was switched off.** kjk's real-time combat throws a
   power's targets itself, before the power's script runs. The script engine
@@ -3166,6 +3166,10 @@ There are three causes.
   puts a creature where its walk takes it and ignores any speed that a push
   adds. A push from a scene's script, outside any cast, was lost for this
   reason.
+- **The fall was not drawn.** The Classic mode's animations asked for a clip
+  named `kdbck` when a character is knocked down. Neither game has a clip
+  with that name. A character that was knocked down therefore stood on its
+  feet with its head down.
 
 #### 3. How the original game does it
 
@@ -3188,6 +3192,13 @@ names.
   get up. It cannot act before that.
 - The push does not look at immunities, or at whether the target is already
   down. A dead creature does not slide.
+- The target plays the clip `g1x1` while the push lasts
+  (`matching/src/k/sw_c_anim_base_anim_map.cpp`). Then it plays `g1y1`, which
+  drops it to the floor, and `g1z1`, which stands it up again
+  (`src/units/1473/24af6f5b4e-m15e_anim.cpp`). These two clips are 1.07 and
+  1.47 seconds long, which is the time to get up. A creature model plays
+  `ckdbcklp`, `ckdbck` and `cgustandb`. TSL has the same clips under the same
+  names. Its client code was not read for this point.
 
 **The search.** K1's `ExecuteCommandGetObjectInShape`
 (`src/units/1720/1e5dde9fb0-claude_vm_actions_world.cpp`) does the search for
@@ -3226,13 +3237,17 @@ names.
   are rules, `force.push.classic` in `data/rules/force.toml`.
 - A Classic cast is aimed at the target's feet, as in both games. It was
   aimed at the middle of the body before, which made a slide 10 cm shorter.
+- A person who is knocked down in the Classic mode plays the three clips in
+  the same order (`odyssey_anim::Fall`). They are timed back from the moment
+  the character is up again. A hit or a stun does not take their place.
 - Real-time combat is not changed.
-- These differences from the original games remain. kjk ignores the second
-  argument of `EffectForcePushTargeted`. A grenade bursts where it really
-  stopped, which can be up to 0.2 m from its target. A slide away from it can
-  therefore be up to 0.1 m shorter than 5 m and about 4 degrees off.
+- These differences from the original games remain. A creature model that is
+  pushed slides, but it does not play its own three clips yet. kjk ignores
+  the second argument of `EffectForcePushTargeted`. A grenade bursts where it
+  really stopped, which can be up to 0.2 m from its target. A slide away from
+  it can therefore be up to 0.1 m shorter than 5 m and about 4 degrees off.
   `EffectForceJump` in a Classic cast's script does not move the caster.
 - The probes `classic force` and `classic force scripts` check it. The second
   group casts each game's own scripts. The probe
   `script_push_slides_in_classic` checks a push outside a cast. The approved
-  test is `classic_force_powers`.
+  tests are `classic_force_powers` and `classic_knockdown_clips`.

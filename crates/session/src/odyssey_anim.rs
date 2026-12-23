@@ -646,8 +646,9 @@ impl OdysseyClipCatalog {
             "horror",
             "choke",
             "whirlwind",
-            "kdbck",
-            "kdbckloop",
+            "g1x1",
+            "g1y1",
+            "g1z1",
             "paralyzed",
             "sleep",
             "disabled",
@@ -860,9 +861,9 @@ pub fn status_loop_candidates(
         }
         OdysseyStatusLoop::Knockdown => {
             if is_creature {
-                &["kdbck", "cdamages", "cpause1", "pause1"]
+                &["ckdbcklp", "cdamages", "cpause1", "pause1"]
             } else {
-                &["kdbck", "kdbckloop", "sleep", "dead1", "pause1"]
+                &["g1x1", "sleep", "dead1", "pause1"]
             }
         }
         OdysseyStatusLoop::Fear => {
@@ -1511,12 +1512,7 @@ pub fn select_paired_exchange_clips(
             let def = if exchange.defender_grip.is_creature() {
                 vec!["cdamages".into(), "cpause1".into()]
             } else {
-                vec![
-                    "kdbck".into(),
-                    "pausepsn".into(),
-                    "cdamages".into(),
-                    "pause1".into(),
-                ]
+                vec!["pausepsn".into(), "cdamages".into(), "pause1".into()]
             };
             (att, def)
         }
@@ -1933,8 +1929,15 @@ impl OdysseyAnimRuntime {
                 })
         });
 
+        // A knockdown breaks off a character's own attack or cast, and one that
+        // is down shows no reaction to a blow. KOTOR's knocked-down clips take
+        // the place of both.
+        let down = state.status == OdysseyStatusLoop::Knockdown;
+
         let chosen = if state.alive {
-            paired.or_else(|| select_base_clip(state, catalog))
+            paired
+                .filter(|_| !down)
+                .or_else(|| select_base_clip(state, catalog))
         } else {
             // Dead actors play death/corpse clips (or Death exchange).
             paired
