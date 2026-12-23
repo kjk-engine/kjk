@@ -133,6 +133,11 @@ pub(crate) fn write_play_profile(project: &Project) -> Result<PathBuf, String> {
 }
 
 fn write(project: &Project, path: &Path) -> Result<PathBuf, String> {
+    launch::write_temp_profile(path, &profile_of(project)?)
+}
+
+/// The profile of test play.
+fn profile_of(project: &Project) -> Result<Profile, String> {
     let mut roots = Vec::new();
     if let Some(kjk) = store::kjk_folder(var) {
         roots.extend([kjk.join("mods"), kjk.join("profiles")]);
@@ -151,8 +156,43 @@ fn write(project: &Project, path: &Path) -> Result<PathBuf, String> {
         }
     }
     let base = base_profile(project)?;
-    let profile = launch::build_test_profile(project, base.as_ref(), &required)?;
-    launch::write_temp_profile(path, &profile)
+    launch::build_test_profile(project, base.as_ref(), &required)
+}
+
+/// The issues that the mods of test play have with `project`, as
+/// `kjk mod issues --json` tells them. `full` runs that command for a profile.
+///
+/// When the player's profile has the project, the issues are the ones that the
+/// launcher shows for it. Otherwise kjk looks at the profile as test play makes
+/// it, with the project in it.
+pub(crate) fn issues(
+    project: &Project,
+    full: impl Fn(&str) -> Result<serde_json::Value, String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let paths = manager()?;
+    let about = |issue: &serde_json::Value, layer: &str| {
+        let mods = issue["mods"].as_array();
+        mods.is_some_and(|mods| mods.iter().any(|name| name == layer))
+    };
+    if let Some(slug) = chosen_slug(project, &paths)?
+        && let Some(layer) = launch::layer_of(&read_chosen(&paths, &slug)?, &project.id)
+    {
+        let mut answer = full(&slug)?;
+        let serde_json::Value::Array(found) = answer["items"].take() else {
+            let why = answer["message"]
+                .as_str()
+                .unwrap_or("kjk could not check the profile.");
+            return Err(why.to_string());
+        };
+        return Ok((found.into_iter())
+            .filter(|issue| about(issue, &layer))
+            .collect());
+    }
+    let found = mod_manager::issues::offline(&profile_of(project)?, &paths);
+    (found.iter().map(serde_json::to_value))
+        .filter(|issue| !issue.as_ref().is_ok_and(|issue| !about(issue, &project.id)))
+        .collect::<Result<_, _>>()
+        .map_err(|why| why.to_string())
 }
 
 /// The mods of test play in words, such as `the active profile (Default)`.

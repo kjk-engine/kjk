@@ -1290,6 +1290,10 @@ pub static GROUPS: &[Group] = &[
                 "Shows or hides the Problems panel.",
             ),
             view(
+                "ui problem <number:i>",
+                "Goes to the place of a problem of the Problems panel. The first one is 1.",
+            ),
+            view(
                 "ui blocks [<event>]",
                 "Opens the logic blocks of an event of the selected object, or closes them.",
             ),

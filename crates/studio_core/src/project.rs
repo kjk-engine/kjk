@@ -43,6 +43,7 @@ use level_data::{Capability, LevelPath};
 use record::shown::Shown;
 use record::{EngineApi, LEVEL_DATA_ENGINE_API, ModManifest, ModSource, validate_mod_id};
 
+use crate::editor::Target;
 use crate::git::{self, Kind, RESREF_LEN, TAG_LEN};
 use crate::journal;
 use crate::keep::{Known, Quests, Save, subfolder};
@@ -98,12 +99,15 @@ impl TestPlayMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub message: String,
+    /// The object that the problem is about, and the module that has it.
+    pub object: Option<(String, Target)>,
 }
 
 impl Problem {
     pub fn new(message: impl Into<String>) -> Problem {
         Problem {
             message: message.into(),
+            object: None,
         }
     }
 }
@@ -1682,23 +1686,25 @@ fn check_level_contents(
 
 fn check_git_entries(owner: &str, git: &Gff, out: &mut Vec<Problem>) {
     for entry in git::entries(git) {
-        if crate::game_bytes(&entry.tag).len() > TAG_LEN {
-            out.push(Problem::new(format!(
-                "{owner}: {:?} #{} has a tag longer than {TAG_LEN} characters.",
-                entry.kind, entry.index
-            )));
-        }
-        if entry.template.len() > RESREF_LEN {
-            out.push(Problem::new(format!(
-                "{owner}: {:?} #{} has a template resref longer than {RESREF_LEN} characters.",
-                entry.kind, entry.index
-            )));
-        }
-        if !entry.position.iter().all(|v| v.is_finite()) || !entry.facing.is_finite() {
-            out.push(Problem::new(format!(
-                "{owner}: {:?} #{} has a non-finite position or facing.",
-                entry.kind, entry.index
-            )));
+        let placed = entry.position.iter().all(|v| v.is_finite()) && entry.facing.is_finite();
+        for (wrong, what) in [
+            (
+                crate::game_bytes(&entry.tag).len() > TAG_LEN,
+                format!("a tag longer than {TAG_LEN} characters"),
+            ),
+            (
+                entry.template.len() > RESREF_LEN,
+                format!("a template resref longer than {RESREF_LEN} characters"),
+            ),
+            (!placed, "a non-finite position or facing".to_string()),
+        ] {
+            if wrong {
+                let (kind, index) = (entry.kind, entry.index);
+                out.push(Problem {
+                    message: format!("{owner}: {kind:?} #{index} has {what}."),
+                    object: Some((owner.to_string(), Target::Object(kind, index))),
+                });
+            }
         }
     }
 }

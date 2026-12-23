@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use studio_core::launch::{self, build_test_profile, read_base_profile};
+use studio_core::launch::{self, build_test_profile, layer_of, read_base_profile};
 use studio_core::{Project, TestPlayMode};
 use vfs::Game;
 use vfs::profile::Profile;
@@ -87,6 +87,8 @@ fn test_play_keeps_the_players_mods_and_their_order() {
             assert!(path.is_absolute() && path.is_dir(), "{}", path.display());
         }
     }
+    assert_eq!(layer_of(&base, "my-mod"), None, "the mod is off there");
+    assert_eq!(layer_of(&base, "alpha").as_deref(), Some("alpha"));
     let after = std::fs::read_to_string(&file).expect("the player's profile");
     assert_eq!(after, text, "test play changes no profile");
 

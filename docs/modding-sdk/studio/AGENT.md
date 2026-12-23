@@ -516,6 +516,7 @@ These commands change what the player sees in the window, and nothing in the pro
 - `ui snap on|off` (view): Turns snapping on or off.
 - `ui levels on|off` (view): Shows the light level of each room.
 - `ui problems on|off` (view): Shows or hides the Problems panel.
+- `ui problem <number>` (view): Goes to the place of a problem of the Problems panel. The first one is 1.
 - `ui blocks [<event>]` (view): Opens the logic blocks of an event of the selected object, or closes them.
 - `ui adventure [off]` (view): Opens or closes the window with items and quests.
 - `ui conversation select line|reply <number>` (view): Selects a line in the conversation window.

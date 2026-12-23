@@ -233,6 +233,16 @@ fn read_layer_mod_id(path: &Path) -> Option<String> {
     }
 }
 
+/// The name of the layer that is on in `profile` and has the mod `mod_id`.
+pub fn layer_of(profile: &Profile, mod_id: &str) -> Option<String> {
+    let has = |layer: &&ProfileLayer| layer.enabled && layer_matches_mod_id(layer, mod_id);
+    profile
+        .layers
+        .iter()
+        .find(has)
+        .map(|layer| layer.name.clone())
+}
+
 fn layer_matches_mod_id(layer: &ProfileLayer, mod_id: &str) -> bool {
     if !matches!(layer.kind, LayerKind::ModFolder | LayerKind::KjkMod) {
         return false;

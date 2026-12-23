@@ -999,6 +999,7 @@ pub(crate) fn redraw(
         // in `character::tick_hot_reload` and never runs level-editor `redraw`.
         return;
     }
+    crate::problems::follow(&mut state);
     // A bake asked for while the shown scene is drawn from the project as it
     // is starts from that scene's lights. Drawing the area again first would
     // give the same lights, and took 0.8 seconds on tat_m18aa.

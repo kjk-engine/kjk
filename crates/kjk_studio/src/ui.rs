@@ -229,8 +229,12 @@ pub struct UiState {
     pub(crate) show_picker_overlay: bool,
     /// Recent projects loaded once when `picker_overlay` opens (finding 60).
     pub(crate) picker_overlay_recents: Option<Vec<crate::picker::Found>>,
-    /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
-    pub(crate) problems_cache: Option<(u64, Vec<studio_core::Problem>)>,
+    /// The rows of the Problems panel.
+    pub(crate) problems: Option<crate::problems::Rows>,
+    /// The file of a problem that a window shows.
+    pub(crate) text_file: Option<crate::problems::TextFile>,
+    /// The script and the line that its text field goes to in the next frame.
+    pub(crate) go_to_line: Option<(String, usize)>,
     /// Cached sorted 3D viewport labels keyed by `(changes, selected, hidden, quantized eye)` (finding 60).
     pub(crate) labels_cache: Option<LabelsCache>,
     /// Active Studio workspace tab (`Scene`, `Scripts`, or `Agent`).
@@ -347,7 +351,9 @@ impl Default for UiState {
             ai_wanted: None,
             show_picker_overlay: false,
             picker_overlay_recents: None,
-            problems_cache: None,
+            problems: None,
+            text_file: None,
+            go_to_line: None,
             labels_cache: None,
             workspace: crate::workspace::WorkspaceId::Scene,
             show_problems: false,
@@ -751,6 +757,10 @@ pub(crate) fn ui_command(
             };
         }
         ["problems", on @ ("on" | "off")] => ui.show_problems = *on == "on",
+        ["problem", n] => {
+            let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a problem's number"))?;
+            crate::problems::go_to(state, ui, n)?;
+        }
         ["view"] => ui.viewing = None,
         ["view", script] => {
             let script = script.to_ascii_lowercase();
@@ -873,7 +883,7 @@ pub(crate) fn panels(
         crate::character::character_panel(&mut root, state, ui, cs, watcher.as_deref_mut());
     } else {
         toolbar(&mut root, state, ui);
-        crate::workspace::problems_panel(&mut root, state, ui);
+        crate::problems::panel(&mut root, state, ui);
         crate::workspace::active(ui.workspace).show(
             &mut root,
             &ctx,
@@ -885,6 +895,7 @@ pub(crate) fn panels(
         );
     }
     crate::workspace::picker_overlay(&ctx, state, ui);
+    crate::problems::file_window(&ctx, state, ui);
     crate::file::dialogs(&ctx, state, &mut ui.file);
     recovery_window(&ctx, state);
     crate::keys::window(&ctx, state, &mut ui.keys_window, keys.as_deref());

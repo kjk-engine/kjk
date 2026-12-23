@@ -292,6 +292,7 @@ pub(super) fn save_timed(state: &mut EditorState) -> Result<(), String> {
         state.say(warning);
     }
     forget_bake(state);
+    state.look.again();
     copy_cuts(state)?;
     let mut left = state.editor.save()?;
     left.extend(state.write_drafts()?);

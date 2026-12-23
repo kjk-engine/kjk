@@ -35,6 +35,7 @@ mod outliner;
 mod picker;
 mod picture;
 mod play_lighting;
+mod problems;
 mod quest_links;
 mod quests;
 mod recover;

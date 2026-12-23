@@ -178,28 +178,6 @@ pub(crate) fn active(id: WorkspaceId) -> &'static dyn Workspace {
     }
 }
 
-/// Returns cached project validation problems, recomputing only when
-/// `state.editor.changes()` advances (finding 60).
-fn cached_problems<'a>(
-    state: &EditorState,
-    ui_state: &'a mut UiState,
-) -> &'a [studio_core::Problem] {
-    let changes = state.editor.changes();
-    let needs_refresh = ui_state
-        .problems_cache
-        .as_ref()
-        .is_none_or(|(generation, _)| *generation != changes);
-    if needs_refresh {
-        let problems = state.editor.project.problems();
-        ui_state.problems_cache = Some((changes, problems));
-    }
-    &ui_state
-        .problems_cache
-        .as_ref()
-        .expect("problems cache populated")
-        .1
-}
-
 /// Draws the workspace switcher tabs (`Scene | Scripts | Agent`) and Problems
 /// toggle button inside the top bar.
 pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
@@ -221,7 +199,8 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
         }
     }
     ui.separator();
-    let problem_count = cached_problems(state, ui_state).len() + state.script_errors.len();
+    let rows = crate::problems::rows(state, &mut ui_state.problems);
+    let problem_count = crate::problems::count(&rows);
     let label = if problem_count > 0 {
         format!("Problems ({problem_count})")
     } else {
@@ -234,64 +213,11 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
     };
     if ui
         .selectable_label(ui_state.show_problems, text)
-        .on_hover_text("Show validation warnings and script compile errors.")
+        .on_hover_text("Show what is wrong with the mod and with its scripts.")
         .clicked()
     {
         ui_state.show_problems = !ui_state.show_problems;
     }
-}
-
-/// Collapsible Problems panel listing project validation warnings and script
-/// compile errors.
-pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
-    if !ui_state.show_problems {
-        return;
-    }
-    egui::Panel::bottom("studio_problems")
-        .default_size(130.0)
-        .resizable(true)
-        .show(root, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("Problems");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
-                        ui_state.show_problems = false;
-                    }
-                });
-            });
-            ui.separator();
-            let project_problems = cached_problems(state, ui_state).to_vec();
-            if project_problems.is_empty() && state.script_errors.is_empty() {
-                ui.label(egui::RichText::new("No problems found.").weak());
-                return;
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (name, err) in &state.script_errors {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("[script {name}]"))
-                                .color(egui::Color32::from_rgb(255, 110, 110))
-                                .strong(),
-                        );
-                        ui.label(err);
-                        if ui.small_button("Open").clicked() {
-                            ui_state.viewing = Some(name.clone());
-                            ui_state.workspace = WorkspaceId::Scripts;
-                        }
-                    });
-                }
-                for problem in &project_problems {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("[project]")
-                                .color(egui::Color32::from_rgb(255, 195, 95))
-                                .strong(),
-                        );
-                        ui.label(&problem.message);
-                    });
-                }
-            });
-        });
 }
 
 /// In-process project switcher modal shown when the user picks

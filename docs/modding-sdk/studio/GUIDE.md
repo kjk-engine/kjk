@@ -209,6 +209,19 @@ An audit, a bake and the trial of a script use only the game, the mods that your
 
 Saves created during test play are stored separately in `<kjk>/studio/test-saves/<mod-id>/` so they never mix with your personal playthrough saves. Test-play saves load with the Fit policy so you can keep reusing a test save even when your mod's schema version or dependencies change.
 
+## The Problems Panel
+
+Click **Problems** in the menu bar to see what is wrong with your project. The panel lists:
+
+- the scripts that do not compile;
+- objects and settings that Studio cannot save;
+- everything that `kjk mod check` finds in the files of the project;
+- the issues that the profile of test play has with the project, in the same words as the kjk Launcher.
+
+kjk looks at the files and at the profile when you open a project, after each save, and when you choose other mods for test play. You can go on with your work during that time. **Check again** starts a new look after you changed a file in another program.
+
+Click a problem to go to its place. Studio selects the object in the level, or it opens the script at the line. A file that Studio has no editor for opens in a window at the line.
+
 ## Exporting and Sharing Your Mod
 
 kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.

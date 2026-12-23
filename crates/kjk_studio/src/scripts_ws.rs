@@ -212,11 +212,14 @@ pub(crate) fn script_viewer(ui: &mut egui::Ui, state: &mut EditorState, ui_state
                 .and_then(|tried| tried.stops.get(ui_state.debug_at))
                 .filter(|stop| stop.file == name)
                 .map(|stop| stop.line as usize);
+            let go_to =
+                (ui_state.go_to_line.take_if(|(script, _)| *script == name)).map(|(_, line)| line);
             let marks = ui_state.breakpoints.entry(name.clone()).or_default();
             writing |= script_text(
                 ui,
                 (&name, &mut draft.text),
                 (error_line, stop_line, marks),
+                go_to,
                 help.0,
             );
             // Ctrl+S while writing saves the scripts (the editor's own keys
@@ -389,7 +392,8 @@ pub(crate) fn script_tools(ui: &mut egui::Ui, state: &mut EditorState, name: &st
 }
 
 /// The text of the script `name`, written in place: coloured, with its
-/// lines numbered, the line of a mistake in red. Whether it has the keys.
+/// lines numbered, the line of a mistake in red. With `go_to`, the cursor goes
+/// to the beginning of that line. Whether it has the keys.
 pub(crate) fn script_text(
     ui: &mut egui::Ui,
     (name, text): (&str, &mut String),
@@ -398,6 +402,7 @@ pub(crate) fn script_text(
         Option<usize>,
         &mut std::collections::BTreeSet<u32>,
     ),
+    go_to: Option<usize>,
     catalog: Option<&script_ncs::Catalog>,
 ) -> bool {
     // Finding 77: key completion state by script name, verify the script's own
@@ -421,115 +426,122 @@ pub(crate) fn script_text(
             placed = Some(from + replacement.chars().count());
         }
     }
+    if let Some(line) = go_to {
+        let before = text.split_inclusive('\n').take(line.saturating_sub(1));
+        placed = Some(before.map(|line| line.chars().count()).sum());
+    }
     let font = egui::FontId::monospace(12.0);
     let dark = ui.visuals().dark_mode;
     let weak = ui.visuals().weak_text_color();
     let red = ui.visuals().error_fg_color;
-    egui::ScrollArea::both()
+    let mut area = egui::ScrollArea::both()
         .id_salt("script text")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let lines = text.split('\n').count();
-                let mut numbers = egui::text::LayoutJob::default();
-                for line in 1..=lines {
-                    let last = line == lines;
-                    // A breakpoint's dot, the shown stop's arrow.
-                    let mark = if Some(line) == stop_line {
-                        ">"
-                    } else if marks.contains(&(line as u32)) {
-                        "o"
-                    } else {
-                        " "
-                    };
-                    let colour = if Some(line) == stop_line {
-                        egui::Color32::YELLOW
-                    } else if Some(line) == error_line || marks.contains(&(line as u32)) {
-                        red
-                    } else {
-                        weak
-                    };
-                    numbers.append(
-                        &format!("{mark}{line:>4}{}", if last { "" } else { "\n" }),
-                        0.0,
-                        egui::TextFormat {
-                            font_id: font.clone(),
-                            color: colour,
-                            ..Default::default()
-                        },
-                    );
-                }
-                // A click on a line's number sets or clears its breakpoint.
-                let gutter = ui
-                    .add(
-                        egui::Label::new(numbers)
-                            .selectable(false)
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text("Click a line number to toggle a breakpoint.");
-                if gutter.clicked()
-                    && let Some(at) = gutter.interact_pointer_pos()
-                {
-                    let row = gutter.rect.height() / lines.max(1) as f32;
-                    let line = ((at.y - gutter.rect.top()) / row).floor() as u32 + 1;
-                    if !marks.remove(&line) {
-                        marks.insert(line);
-                    }
-                }
-                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
-                    let job = crate::script_view::highlighted(text.as_str(), dark);
-                    ui.fonts_mut(|fonts| fonts.layout_job(job))
+        .auto_shrink(false);
+    if let Some(line) = go_to {
+        let height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+        area = area.vertical_scroll_offset(line.saturating_sub(6) as f32 * height);
+    }
+    area.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let lines = text.split('\n').count();
+            let mut numbers = egui::text::LayoutJob::default();
+            for line in 1..=lines {
+                let last = line == lines;
+                // A breakpoint's dot, the shown stop's arrow.
+                let mark = if Some(line) == stop_line {
+                    ">"
+                } else if marks.contains(&(line as u32)) {
+                    "o"
+                } else {
+                    " "
                 };
-                // The field is named by its script. The window keeps a
-                // field's undo steps, each a whole text, under its name.
-                // Every script's field had one name, so Ctrl+Z after
-                // another script was opened put the last script's text
-                // in this one.
-                let output = egui::TextEdit::multiline(text)
-                    .id(text_edit_id)
-                    .code_editor()
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(24)
-                    .lock_focus(true)
-                    .layouter(&mut layouter)
-                    .show(ui);
-                let id = output.response.id;
-                // The cursor after a completion taken.
-                if let Some(at) = placed
-                    && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id)
-                {
-                    let cursor = egui::text::CCursor::new(at);
-                    edit_state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-                    edit_state.store(ui.ctx(), id);
+                let colour = if Some(line) == stop_line {
+                    egui::Color32::YELLOW
+                } else if Some(line) == error_line || marks.contains(&(line as u32)) {
+                    red
+                } else {
+                    weak
+                };
+                numbers.append(
+                    &format!("{mark}{line:>4}{}", if last { "" } else { "\n" }),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: font.clone(),
+                        color: colour,
+                        ..Default::default()
+                    },
+                );
+            }
+            // A click on a line's number sets or clears its breakpoint.
+            let gutter = ui
+                .add(
+                    egui::Label::new(numbers)
+                        .selectable(false)
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text("Click a line number to toggle a breakpoint.");
+            if gutter.clicked()
+                && let Some(at) = gutter.interact_pointer_pos()
+            {
+                let row = gutter.rect.height() / lines.max(1) as f32;
+                let line = ((at.y - gutter.rect.top()) / row).floor() as u32 + 1;
+                if !marks.remove(&line) {
+                    marks.insert(line);
                 }
-                let cursor =
-                    placed.or_else(|| output.cursor_range.map(|range| range.primary.index.0));
-                let focused = output.response.has_focus();
-                ui.data_mut(|data| data.remove::<(usize, usize, String, String)>(offered_id));
-                if focused && let (Some(cursor), Some(catalog)) = (cursor, catalog) {
-                    let offer = completion(text, cursor, catalog);
-                    if let Some(first) = offer.first() {
-                        let prefix = word_before(text, cursor);
-                        let from = cursor - prefix.chars().count();
-                        ui.data_mut(|data| {
-                            data.insert_temp(offered_id, (from, cursor, prefix, first.clone()))
-                        });
-                    }
-                    ui.data_mut(|data| data.insert_temp(egui::Id::new("script offer"), offer));
+            }
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _: f32| {
+                let job = crate::script_view::highlighted(text.as_str(), dark);
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            // The field is named by its script. The window keeps a
+            // field's undo steps, each a whole text, under its name.
+            // Every script's field had one name, so Ctrl+Z after
+            // another script was opened put the last script's text
+            // in this one.
+            let output = egui::TextEdit::multiline(text)
+                .id(text_edit_id)
+                .code_editor()
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY)
+                .desired_rows(24)
+                .lock_focus(true)
+                .layouter(&mut layouter)
+                .show(ui);
+            let id = output.response.id;
+            // The cursor after a completion taken.
+            if let Some(at) = placed
+                && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id)
+            {
+                let cursor = egui::text::CCursor::new(at);
+                edit_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                edit_state.store(ui.ctx(), id);
+            }
+            let cursor = placed.or_else(|| output.cursor_range.map(|range| range.primary.index.0));
+            let focused = output.response.has_focus();
+            ui.data_mut(|data| data.remove::<(usize, usize, String, String)>(offered_id));
+            if focused && let (Some(cursor), Some(catalog)) = (cursor, catalog) {
+                let offer = completion(text, cursor, catalog);
+                if let Some(first) = offer.first() {
+                    let prefix = word_before(text, cursor);
+                    let from = cursor - prefix.chars().count();
                     ui.data_mut(|data| {
-                        data.insert_temp(egui::Id::new("script word"), word_at(text, cursor))
+                        data.insert_temp(offered_id, (from, cursor, prefix, first.clone()))
                     });
                 }
-                focused
-            })
-            .inner
+                ui.data_mut(|data| data.insert_temp(egui::Id::new("script offer"), offer));
+                ui.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("script word"), word_at(text, cursor))
+                });
+            }
+            focused
         })
         .inner
+    })
+    .inner
 }
 
 /// The byte of `text` its `at`th character starts at.

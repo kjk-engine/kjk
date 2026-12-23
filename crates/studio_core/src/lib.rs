@@ -29,6 +29,7 @@ pub mod levels;
 pub mod links;
 pub mod look;
 pub mod nav;
+pub mod places;
 pub mod project;
 pub mod recover;
 pub mod scripts;

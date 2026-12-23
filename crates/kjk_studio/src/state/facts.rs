@@ -365,7 +365,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 "frame_worst_ms": (state.timings.frame_worst_ms * 10.0).round() / 10.0,
                 "redraw_ms": state.timings.redraw_ms.round(),
             },
-            "problems": project.problems().into_iter().map(|p| p.message).collect::<Vec<_>>(),
+            "problems": crate::problems::texts(state),
             "conversations": project.conversations.keys().collect::<Vec<_>>(),
             "project_items": project.templates.iter()
                 .filter(|(_, made)| made.restype == ResType::UTI)

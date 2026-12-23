@@ -560,7 +560,7 @@ impl AreaFile {
 }
 
 /// `the <kind> "<name>"`, the owner named in an entry's errors.
-fn owner(kind: EntryKind, name: &str) -> String {
+pub fn owner(kind: EntryKind, name: &str) -> String {
     format!("the {} {name:?}", kind.word())
 }
 

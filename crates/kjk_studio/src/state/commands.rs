@@ -1973,6 +1973,7 @@ pub(super) fn command_words(
         }
         ["play", "profile", name] => {
             let said = crate::test_play::choose(&mut state.editor.project, name)?;
+            state.look.again();
             state.say(said);
         }
         // The audit takes a while, so it runs on a thread of its own and

@@ -892,9 +892,7 @@ fn status(desk: &Desk) -> Value {
     }
     let project = &state.editor.project;
     let (place, name) = selected(state);
-    let problems: Vec<String> = (project.problems().into_iter())
-        .map(|problem| problem.message)
-        .collect();
+    let problems = crate::problems::texts(state);
     let works: Vec<&str> = ([Job::Bake, Job::Audit, Job::Script].into_iter())
         .filter(|job| job.runs(state))
         .map(Job::doing)

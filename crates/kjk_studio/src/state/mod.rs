@@ -384,6 +384,8 @@ pub struct EditorState {
     /// viewer reads them again.
     pub(crate) script_errors: BTreeMap<String, String>,
     pub(crate) script_round: u32,
+    /// The look at the files of the project (`problems`).
+    pub(crate) look: crate::problems::Look,
     /// The scripts written in the script viewer, by name, as they are being
     /// edited (`script_edit`), and the names of the scripts in the
     /// project's folder.
@@ -616,6 +618,7 @@ impl EditorState {
             show_levels: false,
             script_errors: BTreeMap::new(),
             script_round: 0,
+            look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts: std::collections::BTreeSet::new(),
             script_try: None,
@@ -771,6 +774,7 @@ impl EditorState {
             show_levels: false,
             script_errors: BTreeMap::new(),
             script_round: 0,
+            look: crate::problems::Look::default(),
             drafts: BTreeMap::new(),
             project_scripts,
             script_try: None,
