@@ -381,7 +381,7 @@ fn all_lies(probes: &mut Probes, seeds: &[u64], seconds: f64, at_once: usize) {
     let honest = corrections(ended.iter().map(|(_, played)| played));
     probes.check(
         "a hostile client: the honest player's corrections",
-        "at most a quarter more of them are over 25 cm than beside a player who does not lie, and the largest is at most half as large again, besides those after a break",
+        "at most a quarter more of them are over 25 cm than beside a player who does not lie, and none is over 4 m, besides those after a break",
         all && honest.is_like(best),
         format!("{honest}; in {count} sessions without lies {best}"),
     );

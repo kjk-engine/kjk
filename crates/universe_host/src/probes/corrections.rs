@@ -27,6 +27,10 @@ const AFTER: u64 = HORIZON;
 /// client predicts. One that is nearer than this, in metres, can be in the way
 /// in the client's world and not in the host's.
 const REACH_M: f32 = 5.0;
+/// The largest correction that a fight explains, in metres. A character runs
+/// 2 m in the time that a client predicts. The host can have it run one way, and
+/// the client the other way.
+const FARTHEST_M: f32 = 4.0;
 
 /// One correction.
 struct Correction {
@@ -79,9 +83,9 @@ impl Worst {
     }
 
     /// Whether these are as good as those of a session that shows what cannot be
-    /// better: at most a quarter more of them are over `ALLOWED_M`, and the
-    /// largest is at most half as large again. A part of a few corrections is
-    /// uncertain, so it may be three standard errors higher.
+    /// better: at most a quarter more of them are over `ALLOWED_M`, and none is
+    /// over `FARTHEST_M`. A part of a few corrections is uncertain, so it may be
+    /// three standard errors higher.
     pub fn is_like(self, best: Worst) -> bool {
         let [mine, theirs] = [self, best].map(Worst::large_part);
         let both = self.with(best).large_part();
@@ -90,7 +94,7 @@ impl Worst {
         self.times > 0
             && best.times > 0
             && mine <= 1.25 * theirs + 3.0 * error
-            && self.metres <= 1.5 * best.metres
+            && self.metres <= FARTHEST_M
     }
 }
 

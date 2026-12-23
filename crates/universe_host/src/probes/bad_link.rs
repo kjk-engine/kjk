@@ -227,7 +227,7 @@ pub fn bad_link(rounds: usize) -> Probes {
     );
     probes.check(
         "a bad link: corrections in the fights",
-        "at most a quarter more of them are over 25 cm than in the classic form, and the largest is at most half as large again",
+        "at most a quarter more of them are over 25 cm than in the classic form, and none is over 4 m",
         corrected.is_like(best),
         format!("{corrected}; in the classic form {best}"),
     );
