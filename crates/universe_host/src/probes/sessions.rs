@@ -38,6 +38,7 @@ pub const SESSIONS: &[Session] = &[
     ("a cell leaves the set", leaves),
     ("a break", breaks),
     ("another module", installs),
+    ("loads on a bad link", loads_on_a_bad_link),
 ];
 
 /// A link that delays, loses, doubles and reorders packets.
@@ -273,6 +274,28 @@ fn never_loads(probes: &mut Probes) {
         "its character stays on its side for 10 minutes, and the player is not removed",
         home == Some(A) && there && at > 105.0,
         &format!("in cell {home:?} at {at:.0} units, connected: {there}, {stats:?}"),
+    );
+}
+
+/// A client says once that it has loaded a cell, and names the snapshot that it
+/// had then. When the packet is lost, the message arrives after the client has
+/// confirmed newer snapshots.
+fn loads_on_a_bad_link(probes: &mut Probes) {
+    const JOINS: u64 = 100;
+    let is_live = |seed: &u64| {
+        let mut setup = two_and_one(1, [6, 6, 1], AddedInterest::default());
+        setup.link.seed = *seed;
+        let mut rig = Rig::new(setup, |_| {});
+        rig.compares = false;
+        rig.gather(1);
+        rig.until(30.0, |rig| rig.is_live(0, B)).is_some()
+    };
+    let live = (0..JOINS).filter(is_live).count();
+    probes.check(
+        "100 players load a cell on a bad link",
+        "the cell is live for each of them",
+        live == JOINS as usize,
+        format!("live for {live} of {JOINS}"),
     );
 }
 
