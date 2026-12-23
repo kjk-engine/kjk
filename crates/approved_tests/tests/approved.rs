@@ -5618,6 +5618,19 @@ fn tsl_force() {
     probed("tsl force", &sim::force_probes::probes(), 24);
 }
 
+/// Force powers in Classic combat (`kjk sim probes --only "classic force"`).
+/// A power's own script finds its targets in the script's area, in the order
+/// both games find them, and its push slides each one 5 m back along the
+/// floor or up to the wall behind it. A target that resists, one that saves,
+/// an ally inside the area and an enemy outside it are not pushed. A world
+/// saved in the middle of a slide goes on as the world that was not saved.
+/// The sim alone (proposed 2026-12-23, awaiting approval).
+#[test]
+fn classic_force_powers() {
+    approved_tests::init_stage_plugins();
+    probed("classic force", &sim::force_probes::classic::probes(), 7);
+}
+
 /// Force Scream's ear covering (`kjk sim probes --only "force scream"`): a
 /// foe that fails its save covers its ears for the rulebook's time and plays
 /// JA's clips for it, one that makes the save does not, a droid never does,

@@ -258,6 +258,8 @@ const GROUPS: &[Group] = &[
     ("action point sight", sim::uses::action_point_sight_probes),
     ("untrained skills", sim::stealth::untrained_probes),
     ("tsl force", sim::force_probes::probes),
+    ("classic force", sim::force_probes::classic::probes),
+    ("classic force scripts", crate::classic_force_probes::probes),
     ("force fixes", sim::force_probes::fixes::probes),
     ("power shapes", sim::force_probes::shapes::probes),
     ("force scream", sim::scream_probes::probes),

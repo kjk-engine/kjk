@@ -609,6 +609,8 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Classic combat has no real-time delivery for powers and items.
+    let script_delivers = modes.replaced(crate::hooks::ModeCaps::FORCE_CAST);
     // Drain combat-stage impact casts and replay any scripted strike removals
     // performed during `combat.bolts` before early-returning on scriptless levels.
     let bolt_casts: Vec<script::Cast> = bolt_casts
@@ -623,6 +625,14 @@ pub(super) fn scripts(
             rolled: Vec::new(),
             from_item: cast.from_item,
             area_effect: None,
+            // Classic combat throws nobody with a grenade's burst, so the
+            // grenade's script does. An item its user pressed for itself has
+            // no burst.
+            delivery: match cast.target {
+                _ if !script_delivers => script::CastDelivery::RealTime,
+                Some(on) if on == cast.caster => script::CastDelivery::Script,
+                _ => script::CastDelivery::Burst,
+            },
         })
         .collect();
     for idx in scene_strikes.removed.drain(..) {
@@ -1267,6 +1277,7 @@ pub(super) fn scripts(
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
+        script_delivers,
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
     };
     let state = &mut scripts.state;

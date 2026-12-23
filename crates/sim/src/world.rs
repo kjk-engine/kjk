@@ -212,6 +212,7 @@ mod movement;
 pub mod push_probes;
 mod shut_in;
 pub(crate) mod sim_v7;
+mod slide;
 mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]

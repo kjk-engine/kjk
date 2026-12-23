@@ -520,6 +520,29 @@ pub(super) fn hurt(
                         ));
                     }
                 }
+                // A script's push under Classic movement slides its target
+                // back along the floor, as the original games do. A place
+                // that a script names lies on the floor, so it is raised to
+                // the height of a body's origin.
+                ScriptEffect::Pushed { from } if sim_modes.ground_nav() => {
+                    let centre = from
+                        .map(crate::script::standing)
+                        .or_else(|| find(&actors, by).map(|them| actors[them].4.0.origin));
+                    if let (Some(at), Some(centre)) = (at, centre) {
+                        let lent = super::lent(&scripts.state.party);
+                        let (id, avatar, _, _, player, fighting) = &mut actors[at];
+                        let seated = super::keyed_by(avatar.map(|a| a.0), id.0, lent).is_some();
+                        let pushed_ms = until.map_or(0, |until| until.saturating_sub(now));
+                        slide::start(
+                            &mut player.0,
+                            &mut fighting.0,
+                            centre,
+                            (now, pushed_ms),
+                            seated,
+                            rulebook,
+                        );
+                    }
+                }
                 // A script's push: thrown down and back from its centre.
                 ScriptEffect::Pushed { from } => {
                     let centre = from
@@ -1572,7 +1595,9 @@ pub(super) fn hurt(
             scene_held.scene(&talking.0, hit.target) || scene_held.scene(&talking.0, hit.attacker);
         let staged = death::in_place(&hit.source, scene, fighting.0.saber.floored());
         let in_place = resolved.died && !was_down && staged;
-        if let Some((push, timer)) = resolved.push.filter(|_| !staged && !immobile) {
+        // A hit does not turn aside a body that a script's push slides back.
+        let sliding = slide::sliding(ps);
+        if let Some((push, timer)) = resolved.push.filter(|_| !staged && !immobile && !sliding) {
             ps.velocity = math::add(ps.velocity, push);
             if ps.hold_ms == 0 {
                 ps.hold_ms = timer;

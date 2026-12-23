@@ -444,6 +444,7 @@ fn casts() -> Vec<Cast> {
         caught: caught.iter().map(|id| ObjectId(*id)).collect(),
         rolled: Vec::new(),
         area_effect: None,
+        delivery: sim::script::CastDelivery::RealTime,
         from_item: false,
     };
     vec![cast(282, 1, 2, &[3, 4]), cast(9, 5, 6, &[6])]

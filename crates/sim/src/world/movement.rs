@@ -467,6 +467,29 @@ pub(super) fn move_actors(
         bodies.extend(props.iter().copied());
         bodies.sort_by_key(|body| body.entity);
     }
+    // How far the way is clear for each body that a script's push has just
+    // thrown back under Classic movement (`slide`). Everyone still stands
+    // where the push found them, so the order of the bodies does not matter.
+    if modes.ground_nav() {
+        for (id, _, _, _, player, _) in &mut actors {
+            if !slide::unmeasured(&player.0) {
+                continue;
+            }
+            let mine = body_with(id.0, &player.0, None, rulebook);
+            let inside = clear_of(&met_as(&mine, false), &everyone);
+            level.0.with(states.as_deref(), |world| {
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    level.0.nav().is_some(),
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                let world = Bodies::new(&masked, &inside.bodies).skipping(id.0.0 | BODY);
+                slide::measure(&level.0, &world, &mut player.0, rulebook);
+            });
+        }
+    }
     // What the dead's moves meet: what play made alone. A corpse passes
     // through bodies (JA's `PmoveSingle` takes `CONTENTS_BODY` out of the
     // mask of one with no health left), so the living walking through it
@@ -1393,6 +1416,25 @@ pub(super) fn move_actors(
                     world.trace(from, below, &feet, Contents::SOLID | Contents::PLAYER_CLIP);
                 !trace.start_solid && trace.fraction >= 1.0
             });
+        // A script's push slides the body back, whatever else it was doing.
+        // Death ends the slide.
+        if !arms.fighter.alive() {
+            slide::end(&mut player.0);
+        }
+        let slid = slide::sliding(&player.0).then(|| {
+            force_leaps.0.remove(&id.0.0);
+            level.0.with(states.as_deref(), |world| {
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    level.0.nav().is_some(),
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                slide::step(&level.0, &masked, &mut player.0, clock.msec, rulebook)
+            })
+        });
+        let stepped = slid.or(stepped);
         // Idle bystanders nudged aside (`Mind::yield_step`) glide smoothly to
         // their yield spot over `walking.yield.duration_ms` rather than
         // snapping 0.72 m in a single tick.

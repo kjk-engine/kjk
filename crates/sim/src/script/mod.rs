@@ -68,6 +68,9 @@ pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
+mod shapes;
+#[cfg(feature = "probes")]
+pub use shapes::probes as shape_probes;
 mod state;
 mod stores;
 mod traps;
@@ -2685,6 +2688,12 @@ pub struct View<'a> {
     /// instead of leaving them to the game's real-time chooser
     /// (`Engine::leaves_talent_to_chooser`).
     pub combat_ai_replaced: bool,
+    /// Whether a cast that begins now has no real-time delivery, because
+    /// Classic combat is on (an active `[sim]` mod replaces `"force.cast"`).
+    /// The power's script then finds the targets and throws them itself
+    /// (`CastDelivery::Script`). A conversation that holds the world does not
+    /// change that.
+    pub script_delivers: bool,
     /// Whether the active level's navigation mesh carries off-mesh links
     /// (enabling height-aware move arrival on stacked storeys, Finding 22).
     pub has_nav_links: bool,
@@ -2699,6 +2708,41 @@ pub struct AreaEffectCast {
     pub stored_dc: i32,
     pub last_power: Option<u16>,
     pub level: u8,
+}
+
+/// Who finds the targets of a [`Cast`], and who throws them: a real-time
+/// delivery, or the impact script itself. It decides what the script's
+/// `GetFirstObjectInShape` and `EffectForcePushed` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CastDelivery {
+    /// Real-time combat. The delivery found the targets (`Cast::caught`) and
+    /// threw them. The script reads those targets, and its own push throws
+    /// nobody.
+    #[default]
+    RealTime,
+    /// The burst of a thrown grenade in Classic combat. The burst found the
+    /// targets (`Cast::caught`), and nothing threw them. The script reads
+    /// those targets, and its push throws them.
+    Burst,
+    /// Classic combat. Nothing was delivered. The script finds the
+    /// creatures in its own shape (`script::shapes`), and its push throws
+    /// them.
+    Script,
+}
+
+impl CastDelivery {
+    /// Every kind, in the order of their numbers in a save.
+    const ALL: [CastDelivery; 3] = [
+        CastDelivery::RealTime,
+        CastDelivery::Burst,
+        CastDelivery::Script,
+    ];
+
+    /// Whether the script's push must throw its target, because no delivery
+    /// has thrown it.
+    pub fn script_throws(self) -> bool {
+        self != CastDelivery::RealTime
+    }
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22
@@ -2725,6 +2769,8 @@ pub struct Cast {
     /// When this cast runs on behalf of an area effect, its creator, fallback
     /// DC, power row, and caster level.
     pub area_effect: Option<AreaEffectCast>,
+    /// Who finds this cast's targets and throws them.
+    pub delivery: CastDelivery,
 }
 
 impl Cast {
@@ -2822,6 +2868,15 @@ impl View<'_> {
             },
         };
         hook.in_scripts(holder, scripts).map(str::to_string)
+    }
+
+    /// Who delivers a cast that a script or an item makes now.
+    fn delivery(&self) -> CastDelivery {
+        if self.script_delivers {
+            CastDelivery::Script
+        } else {
+            CastDelivery::RealTime
+        }
     }
 
     /// Where `target` is: metres and facing.
@@ -4747,11 +4802,14 @@ impl Step<'_> {
             {
                 self.out.changes.push(Change::Pay { who, cost });
             }
+            // Both games aim a power at an object's position, which is at a
+            // creature's feet.
+            let place = |thing: &Thing| match self.view.delivery() {
+                CastDelivery::Script => thing.feet(),
+                _ => thing.position,
+            };
             let (object, at) = match target {
-                Target::Object(id) => (
-                    id,
-                    self.view.thing(id).map_or(thing.position, |t| t.position),
-                ),
+                Target::Object(id) => (id, place(self.view.thing(id).unwrap_or(thing))),
                 Target::Point(at, _) => (ObjectId::INVALID, at),
             };
             let caught = Some(object)
@@ -4767,6 +4825,7 @@ impl Step<'_> {
                 rolled: Vec::new(),
                 from_item: false,
                 area_effect: None,
+                delivery: self.view.delivery(),
             });
         }
         now >= started + u64::from(ms)

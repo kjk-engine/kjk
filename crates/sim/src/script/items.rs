@@ -811,6 +811,7 @@ impl State {
             rolled: Vec::new(),
             from_item: true,
             area_effect: None,
+            delivery: view.delivery(),
         }))
     }
 

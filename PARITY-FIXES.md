@@ -3131,3 +3131,108 @@ open, and its menu offers Close.
 - The approved tests `door_opens_at_its_door_event` and
   `manaan_facility_doors_open_at_their_door_event` and the probe
   `door_opening_blocks_until_clear` check it.
+
+## Force powers that throw their targets (23 December 2026)
+
+An agent that tested the Classic mode saw that Force Push hurts its target but
+does not move it. The fix is made on branch `fix/classic-force-push`. This
+section covers both games. K1 was read in the decompilation, and TSL was read
+in the disassembly of its Mac binary. Both games do the same unless a line
+says otherwise.
+
+### P1. Force Push does not throw its target, and area powers miss
+
+#### 1. Reported problem
+
+- In the Classic mode, Force Push deals its damage and stuns, but the target
+  stays where it stands.
+- Force Storm hurt neither of two troopers in one run.
+- Force Whirlwind and Force Wave were suspected of the same two faults.
+
+#### 2. What we think the problem is
+
+There are three causes.
+
+- **The script's push was switched off.** kjk's real-time combat throws a
+  power's targets itself, before the power's script runs. The script engine
+  therefore ignored `EffectForcePushed` inside every cast. The Classic mode
+  has no such throw, so nobody was pushed.
+- **The script found only the aimed target.** For the same reason, a cast's
+  script got the creatures that the real-time delivery had caught, and not
+  the creatures in the shape that it asks for. A Classic cast named only the
+  creature that the caster aimed at. A Jedi who casts Force Wave or Force
+  Storm aims at itself, so the script found the Jedi alone and hurt nobody.
+- **Classic movement dropped the push.** The Classic mode's ground movement
+  puts a creature where its walk takes it and ignores any speed that a push
+  adds. A push from a scene's script, outside any cast, was lost for this
+  reason.
+
+#### 3. How the original game does it
+
+**The push.** K1's push starts in `CSWSEffectListHandler::OnApplyForcePush`
+(`matching/src/a/effect_list_handler7.cpp`). The script commands are
+`ExecuteCommandEffectForcePushed` and
+`ExecuteCommandEffectForcePushTargeted`
+(`matching/src/b/vm_commands_effect.cpp`). TSL has functions with the same
+names.
+
+- Only a creature can be pushed, and only while the effect's creator exists.
+- The push starts at the creator, or at the location that
+  `EffectForcePushTargeted` names. The target turns to face that place.
+- The target slides 5 m straight away from it at 25 m/s, which takes 0.2
+  seconds. It stays on the floor. There is no arc.
+- The game looks along the whole way once, when the push begins. A wall, a
+  door, a placeable or another creature in the way shortens the slide. The
+  second argument of `EffectForcePushTargeted` skips that look.
+- When the script's effect ends, the target needs another 2.55 seconds to
+  get up. It cannot act before that.
+- The push does not look at immunities, or at whether the target is already
+  down. A dead creature does not slide.
+
+**The search.** K1's `ExecuteCommandGetObjectInShape`
+(`src/units/1720/1e5dde9fb0-claude_vm_actions_world.cpp`) does the search for
+`GetFirstObjectInShape` and `GetNextObjectInShape`.
+
+- It walks the area's objects in the order of their X coordinate and returns
+  each one that has the asked type and stands in the shape.
+- A sphere contains everything within its size. A cube contains everything
+  within its size on each axis. `SHAPE_SPELLCYLINDER` contains everything in
+  front of the caller, within its size and within 1.5 m of the line.
+  `SHAPE_SPELLCONE` contains everything whose direction from the caller has a
+  cosine of at least 0.866 to the aimed direction, up to its size.
+- It ignores the line of sight argument. It does not leave out the caster or
+  the dead. The scripts do that.
+
+**The scripts.** Each game's own compiled scripts decide who is pushed.
+
+| Power | Whom it reaches | Who is pushed |
+|---|---|---|
+| Force Push | the aimed target | A target that does not resist. K1 also pushes a target that makes its Reflex save, and it takes half the damage. TSL does not push it. |
+| Force Wave | enemies within 15 m of the caster | The same rule as for Force Push, in each game. |
+| Force Whirlwind | the aimed target and the enemies within 5 m of it | The other enemies, if they neither resist nor save. The aimed target is lifted and stays in place. |
+| Force Storm | enemies within 12 m of the target, or of the caster | Nobody. A Will save halves the damage. |
+| Thermal detonator | everyone who is not neutral within 4 m of the burst | Everyone it reaches, whether they save or not. |
+
+#### 4. How kjk does it now
+
+- Each cast says who finds its targets and who throws them
+  (`script::CastDelivery`). A real-time cast is marked `RealTime`, and its
+  script's push still does nothing. A Classic cast is marked `Script`. Its
+  script finds the targets in the shape that it names (`script::shapes`), and
+  its push throws them. A Classic grenade is marked `Burst`. Its burst finds
+  the targets, as before, and its script throws them.
+- `world::slide` slides a pushed creature under Classic movement. It looks
+  along the way once and stops at the first thing in it. The three numbers
+  are rules, `force.push.classic` in `data/rules/force.toml`.
+- A Classic cast is aimed at the target's feet, as in both games. It was
+  aimed at the middle of the body before, which made a slide 10 cm shorter.
+- Real-time combat is not changed.
+- These differences from the original games remain. kjk ignores the second
+  argument of `EffectForcePushTargeted`. A grenade bursts where it really
+  stopped, which can be up to 0.2 m from its target. A slide away from it can
+  therefore be up to 0.1 m shorter than 5 m and about 4 degrees off.
+  `EffectForceJump` in a Classic cast's script does not move the caster.
+- The probes `classic force` and `classic force scripts` check it. The second
+  group casts each game's own scripts. The probe
+  `script_push_slides_in_classic` checks a push outside a cast. The approved
+  test is `classic_force_powers`.

@@ -1393,6 +1393,7 @@ fn party_regenerates() -> Result<String, String> {
     )
 }
 
+pub mod classic;
 pub mod fixes;
 pub mod shapes;
 

@@ -316,12 +316,36 @@ the games' own compiled scripts; nothing of them is in the repo.
   gunner fires it (`EVENTS.md`, scripted blows), at a door or placeable
   too, aimed 0.6 m above where it stands [verify] (the Endar Spire's
   room 5: a Sith shoots the fuel cylinder its script then blows up).
-  `EffectForcePushed` and `EffectForcePushTargeted` applied outside a
-  cast's impact script (a scene's blast, a story's shove) knock their
-  target down and throw it away from the location given, else from whoever
-  applied it, at JA's first-level push strength (`world::pushed`; K1's own
-  delivery unread [verify]); in a cast's impact the shove is the power's or
-  grenade's own delivery and the effect does nothing more. While a conversation
+  `EffectForcePushed` and `EffectForcePushTargeted` push their target away
+  from the location given, else from whoever applied it.
+  - Outside a cast's impact script (a scene's blast, a story's shove) the
+    effect always pushes its target.
+  - Inside an impact script it depends on who delivered the cast, which the
+    cast itself says (`script::CastDelivery`). In real-time combat the
+    power's or the grenade's own delivery has already thrown the targets, and
+    the effect does nothing more. Classic combat has no such delivery, so the
+    effect pushes its target. The script decides whom to push, as in the
+    original games. It rolls Force Resistance and the Reflex save itself.
+  - Under real-time movement a pushed character is knocked down and thrown at
+    JA's first-level push strength (`world::pushed`).
+  - Under Classic movement it slides straight back along the floor, as both
+    original games move it (`world::slide`, `force.push.classic` in
+    `data/rules/force.toml`). The first thing in its way stops it. That can
+    be a wall, a closed door, an object, another character or the edge of the
+    walkable floor. It stays down for as long as the script's effect lasts
+    and for `rise_ms` more, and it cannot act before it stands. A character
+    that is already down slides too. A dead one does not.
+  - `EffectForcePushTargeted`'s second argument tells the original games to
+    skip the look along the way. kjk ignores it and always looks.
+
+  `GetFirstObjectInShape` and `GetNextObjectInShape` follow the same mark. In
+  real-time combat an impact script gets the characters that the delivery
+  caught. In Classic combat it gets every object of the asked type in the
+  shape that the script names, from the least X coordinate up
+  (`script::shapes`). A grenade's burst finds its own targets in both ways to
+  fight. Neither original game looks at the line of sight argument, and the
+  dead and the caster are in the list, because the scripts leave them out
+  themselves. While a conversation
   holds the world, a party member's attacks, powers and throws are its
   `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR rolls
   no party attack in a conversation; that this takes in powers and throws

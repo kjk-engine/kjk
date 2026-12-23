@@ -266,6 +266,7 @@ fn cast(row: u16) -> Cast {
         rolled: Vec::new(),
         from_item: false,
         area_effect: None,
+        delivery: sim::script::CastDelivery::RealTime,
     }
 }
 
