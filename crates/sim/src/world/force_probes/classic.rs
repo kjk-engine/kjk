@@ -800,7 +800,7 @@ fn saved_half_way() -> Found {
     played.act(Act::Cast { row, at: None })?;
     let went = |bed: &mut Bed| -> Result<f32, String> {
         let (at, _) = bed.look(near)?;
-        Ok((at[0] - stood[0]).hypot(at[1] - stood[1]))
+        Ok(math::length([at[0] - stood[0], at[1] - stood[1], 0.0]))
     };
     for _ in 0..60 {
         played.step();
