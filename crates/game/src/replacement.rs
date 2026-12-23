@@ -749,6 +749,9 @@ fn fit_meshes(
             mesh.texture = opt(&texture.to_ascii_lowercase());
             mesh.lightmap = opt(lightmap);
             mesh.self_illum = [0.0; 3];
+            if stand.is_some() {
+                mesh.alpha = g.extras["alpha"].as_f64().unwrap_or(1.0) as f32;
+            }
             mesh.uv_scroll = None;
             named.insert(g.name.clone(), added.len());
             added.push(mesh);
@@ -806,7 +809,7 @@ fn placed_mesh() -> MeshIr {
         lightmap: None,
         transparency_hint: 0,
         skinned: false,
-        shadow: true,
+        shadow: false,
         self_illum: [0.0; 3],
         alpha: 1.0,
         ambient: [1.0; 3],

@@ -34,6 +34,7 @@ light = "m17ab_00c_lm0"      # the light picture of this placement
 | `turn` | How far the model is turned, in degrees. 0 when it is left out. |
 | `light` | The name of the light picture that the model's lit meshes show here. |
 | `light_rect` | The placement's rectangle of its light picture: left, top, width and height, from 0 to 1. Several placements can then share one picture. The whole picture when it is left out. |
+| `alpha` | How opaque meshes of the model are here, by their names, from 0 to 1, such as `{ glass = 0.6 }`. A mesh that is not named is opaque. |
 | `solid` | At the top of the file. The same as `kjk_solid` in a `.glb`: the file is drawn without a bake too, without its new light pictures. |
 | `unbaked` | At the top of the file. The same as `kjk_unbaked` in a `.glb`: the file is drawn only without a bake. |
 

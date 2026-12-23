@@ -137,6 +137,7 @@ model = "ship"
 at = [10.0, 0.0, 2.0]
 turn = 90.0
 light = "ship_a"
+alpha = { glass = 0.6 }
 [[place]]
 model = "ship"
 at = [-5.0, 0.0, 0.0]
@@ -164,6 +165,7 @@ fn a_room_places_one_model_twice() {
     assert_eq!(second.uv2[2], [0.75, 0.5], "the second ship has a rectangle of its picture");
     assert_eq!(drawn[3].lightmap, None, "the glass takes no light picture");
     assert_eq!(drawn[3].texture.as_deref(), Some("glass"));
+    assert_eq!((drawn[3].alpha, drawn[5].alpha), (0.6, 1.0), "each ship says how opaque its glass is");
     let lighter = lighter_meshes(&area_data, &ir, true, true).expect("the hull has a lighter version");
     assert_eq!(lighter.iter().map(Vec::len).collect::<Vec<_>>(), [0, 0, 1, 0, 1, 0]);
     assert!(near(lighter[2][0].mesh.positions[0], [10.0, 4.0, 2.5]), "it stands where its full mesh does");
@@ -208,6 +210,8 @@ fn a_file_that_cannot_be_placed_leaves_the_room_as_it_is() {
     assert!(draw_meshes(&folder.area_data(), &ir, true).is_some(), "the file is read once it is there");
     folder.put("rooms/room_c/ships.toml", TWO.replace("turn", "trun"));
     assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "an unknown key");
+    folder.put("rooms/room_c/ships.toml", TWO.replace("glass =", "door ="));
+    assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "an opacity for a mesh the model does not have");
     folder.put("rooms/room_c/ships.toml", TWO.replace("0.25, 0.5]", "0.75, 0.5]"));
     assert!(draw_meshes(&folder.area_data(), &ir, true).is_none(), "a rectangle outside the light picture");
 }

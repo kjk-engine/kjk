@@ -11,6 +11,7 @@
 //! at = [34.16, 42.16, -9.73] # metres, in the room's own space
 //! turn = -123.5              # degrees, counterclockwise from above
 //! light = "m17ab_00c_lm0"    # this placement's light picture
+//! alpha = { glass = 0.6 }    # how opaque the model's mesh "glass" is here
 //! ```
 //!
 //! A shared file has its points in the model's own space, with Z up. A mesh
@@ -56,6 +57,10 @@ pub struct Placement {
     /// The placement's rectangle of its light picture (left, top, width and
     /// height, from 0 to 1), so that several placements can share one.
     pub light_rect: Option<[f32; 4]>,
+    /// How opaque a mesh of the model is here, by its name, from 0 to 1. A
+    /// mesh that is not named is opaque.
+    #[serde(default)]
+    pub alpha: HashMap<String, f32>,
 }
 
 impl Placements {
@@ -71,6 +76,9 @@ impl Placements {
             };
             if place.light_rect.is_some_and(|rect| !fits(rect)) {
                 return Err(format!("{}: light_rect does not lie between 0 and 1", place.model));
+            }
+            if place.alpha.values().any(|alpha| !(0.0..=1.0).contains(alpha)) {
+                return Err(format!("{}: an alpha is not between 0 and 1", place.model));
             }
         }
         Ok(file)
@@ -103,6 +111,9 @@ impl Placements {
             if place.light.is_some() && meshes.iter().all(|(mesh, _)| mesh.material.ends_with('|')) {
                 return Err(format!("{model}: no mesh of the model takes a light picture"));
             }
+            if let Some(name) = place.alpha.keys().find(|name| meshes.iter().all(|(mesh, _)| mesh.name != **name)) {
+                return Err(format!("{model}: the model has no mesh {name}"));
+            }
             out.push((Some(Stand::of(place)), meshes));
         }
         Ok(out)
@@ -123,6 +134,7 @@ impl Placement {
                 mesh.extras = json!({});
             }
             mesh.extras["kjk_add"] = Value::Bool(true);
+            mesh.extras["alpha"] = json!(self.alpha.get(&mesh.name).copied().unwrap_or(1.0));
         }
         let (texture, lit) = mesh.material.split_once('|').unwrap_or((&mesh.material, ""));
         let light = self.light.as_deref().filter(|_| !lit.is_empty()).unwrap_or("");
