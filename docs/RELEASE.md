@@ -236,16 +236,19 @@ The kjk Studio package ("The kjk Studio package" above) is built in a
 `studio` job of its own on each OS, beside the player's package, using its
 own `studio-dist-fat-v3` rust cache (`target/studio`) and clearing
 `target/packages` after uploading so packages are not archived into the rust
-cache. Until kjk Studio is ready to ship with tagged player releases, the
-`studio` job is gated behind `workflow_dispatch` with `studio: true`, so
-`v*` tags build and draft only `kjk-v*` and omit Studio from `SHA256SUMS`
-and the release notes. When the `studio` job runs, the workflow checks that
+cache. A `v*` tag builds the Studio packages and puts them on the draft,
+into `SHA256SUMS` and into the release notes. The kjk Launcher finds the one
+for its system by the name `kjk-studio-<os>-<arch>-<version>`. A run by hand
+builds them only with `studio: true`. The run on main that saves the caches
+builds Studio too, because a tag's run can only read a cache that main saved.
+When the `studio` job runs, the workflow checks that
 it holds its readme, its licence texts (including the `line-md` MIT notice and the
 licence of the fonts),
 `data/lights`, SDK docs and skills, that `kjk-studio` and its sibling `kjk`
 start with `--help`, and that this `kjk` exposes `detail-bake`, `collision
-audit`, `try-script`, and `try-conversation`. Removing the `if:` on the
-`studio` job enables Studio packages on tagged `v*` releases.
+audit`, `try-script`, and `try-conversation`. When a Studio package does not
+build, the draft has the player's packages, and its notes say which Studio
+package is missing.
 
 The sim determinism test runs on each OS in a job of its own, beside the
 package's build. The draft leaves out the packages of an OS whose test did
@@ -300,6 +303,7 @@ notes name the missing build. To add it later, re-run the failed job
 (Actions → the run → Re-run failed jobs) and upload its artifact, or build
 it on a Mac at the tag (`cargo xtask dist`), then `gh release upload <tag>
 target/packages/kjk-<tag>-macos-aarch64.tar.gz` and add its line to
+`SHA256SUMS`. The kjk Launcher refuses a Studio package that is not in
 `SHA256SUMS`. A package added after publishing reaches Nexus with
 nexus release → Run workflow and the tag.
 

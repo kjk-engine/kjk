@@ -191,6 +191,83 @@ fn assert_clears_packages_after_upload(job_name: &str, section: &str) {
     );
 }
 
+/// The shell lines of the step `name` in the job `section`.
+#[cfg(unix)]
+fn step_lines(section: &str, name: &str) -> String {
+    let start = format!("- name: {name}\n");
+    let step = section
+        .split_once(&start)
+        .unwrap_or_else(|| panic!("release.yml has no step {name}"))
+        .1;
+    let step = step.split("\n      - ").next().unwrap_or(step);
+    let run = step.split_once("run: ").expect("the step runs something").1;
+    run.strip_prefix("|\n").unwrap_or(run).to_string()
+}
+
+/// The draft has each Studio package with the name that the kjk Launcher looks
+/// for, and `SHA256SUMS` lists it. The launcher refuses a package that is not
+/// listed there. This runs the steps of the workflow on empty packages.
+#[cfg(unix)]
+#[test]
+fn the_draft_lists_the_studio_packages_with_their_checksums() {
+    use std::process::Command;
+    let release_yml =
+        std::fs::read_to_string(xtask::repo_root().join(".github/workflows/release.yml"))
+            .expect("release.yml");
+    let release_job = job_section(&release_yml, "release", None);
+    let temp = std::env::temp_dir().join(format!("kjk-draft-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let systems = [
+        ("macos-arm64", "macos-aarch64", "tar.gz"),
+        ("windows-x86_64", "windows-x86_64", "zip"),
+        ("linux-x86_64", "linux-x86_64", "tar.gz"),
+    ];
+    let mut wanted = Vec::new();
+    for (artifact, system, ending) in systems {
+        for (folder, file) in [
+            (format!("sim-{artifact}"), None),
+            (
+                artifact.to_string(),
+                Some(format!("kjk-v0.27.0-{system}.{ending}")),
+            ),
+            (
+                format!("studio-{artifact}"),
+                Some(format!("kjk-studio-{system}-v0.27.0.{ending}")),
+            ),
+        ] {
+            let folder = temp.join("artifacts").join(folder);
+            std::fs::create_dir_all(&folder).expect("makes a folder");
+            if let Some(file) = file {
+                std::fs::write(folder.join(&file), &file).expect("writes a package");
+                wanted.push(file);
+            }
+        }
+    }
+    // macOS can have the same program with another name.
+    let sums = "command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 \"$@\"; }";
+    let script = format!(
+        "set -e\n{sums}\n{}\ncd packages\n{}\n",
+        step_lines(release_job, "packages whose sim test passed"),
+        step_lines(release_job, "checksums"),
+    );
+    let ran = Command::new("bash")
+        .args(["-c", &script])
+        .current_dir(&temp)
+        .output()
+        .expect("runs bash");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    let sums = std::fs::read_to_string(temp.join("packages/SHA256SUMS")).expect("SHA256SUMS");
+    let mut listed: Vec<&str> = (sums.lines())
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter(|name| *name != "SHA256SUMS")
+        .collect();
+    listed.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(listed, wanted);
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
 #[test]
 fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
     approved_tests::init_stage_plugins();
@@ -209,7 +286,8 @@ fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
     assert_clears_packages_after_upload("package", package_job);
 
     for expected in [
-        "if: github.event_name == 'workflow_dispatch' && inputs.studio",
+        // A tag builds Studio, and a run by hand only when somebody asks.
+        "if: github.event_name != 'workflow_dispatch' || inputs.studio",
         "cargo xtask dist --studio",
         "shared-key: studio-dist-fat-v3",
         "workspaces: \". -> target/studio\"",
