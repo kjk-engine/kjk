@@ -301,7 +301,14 @@ fn ground_surface_at(
         let smooth_mud = st.press - 0.38 * loose - st.boot * (0.32 + 0.14 * grit);
         out.normal = out.normal * (1.0 - 0.85 * smooth_mud) + st.tilt * (1.0 - 0.22 * loose);
         out.roughness = mix(out.roughness, out.roughness * 0.75, smooth_mud);
-        out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+        // A print in dry dust is paler than the ground, not darker.
+        let pale = select(print_look(st.press_look, 4u).x, 0.0, sand);
+        let dusty = pale > 0.0;
+        if dusty {
+            out.colour = mix(out.colour, ground_bed * (1.0 + pale), st.press * (0.45 + 0.4 * grit));
+        } else {
+            out.colour = mix(out.colour, ground_bed * 0.9, 0.6 * smooth_mud);
+        }
         let hollow = smoothstep(0.0, 0.007, -st.dz) * st.boot;
         if sand {
             // Light scattered from the opposite wall keeps dry impressions
@@ -312,7 +319,7 @@ fn ground_surface_at(
             out.colour *= 1.0 - 0.32 * hollow + 0.29 * st.rim + 0.34 * wall_light;
             out.occlusion *= 1.0 - 0.19 * hollow;
             out.roughness = mix(out.roughness, 0.84, st.boot);
-        } else {
+        } else if !dusty {
             out.occlusion *= 1.0 - 0.72 * hollow;
             out.colour *= 1.0 - 0.37 * hollow;
             out.colour *= 1.0 - st.rim * (0.22 - 0.18 * grit);

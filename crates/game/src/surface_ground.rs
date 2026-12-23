@@ -83,6 +83,10 @@
 //! roughness = 0.56
 //! bed = [0.68, 0.61, 0.53]
 //! mirror = 1.0
+//! # How much paler than the ground a print is, as a share of the ground's
+//! # mean colour (0.2 is 20% brighter). At 0, the default, a print darkens
+//! # the ground. Loose sand (`sand_wind`) does not read it.
+//! pale = 0.0
 //! ```
 //!
 //! A layer of a ground file names its material with `material =
@@ -125,7 +129,12 @@ struct PrintToml {
     roughness: Option<f32>,
     bed: Option<[f32; 3]>,
     mirror: Option<f32>,
+    pale: Option<f32>,
 }
+
+/// The rows of four numbers a print look takes in the shader
+/// (`PrintLook::rows`).
+pub const PRINT_ROWS: usize = 5;
 
 /// The numbers that shape a character's print in the ground: how deep it
 /// presses, its rim, its walls, its water and how it shades. `MUD` holds
@@ -151,6 +160,7 @@ pub struct PrintLook {
     pub roughness: f32,
     pub bed: [f32; 3],
     pub mirror: f32,
+    pub pale: f32,
 }
 
 impl PrintLook {
@@ -175,16 +185,18 @@ impl PrintLook {
         roughness: 0.56,
         bed: [0.68, 0.61, 0.53],
         mirror: 1.0,
+        pale: 0.0,
     };
 
     /// The look as the shader reads it (`print_looks` in
-    /// `ground_compose.wesl`), four rows of four numbers.
-    pub fn rows(&self) -> [[f32; 4]; 4] {
+    /// `ground_compose.wesl`), `PRINT_ROWS` rows of four numbers.
+    pub fn rows(&self) -> [[f32; 4]; PRINT_ROWS] {
         [
             [self.press, self.deepest, self.rim_m, self.rim],
             [self.rim_reach, self.rim_edge, self.clumps, self.slump],
             [self.tread, self.rise_s, self.flatten, self.roughness],
             [self.bed[0], self.bed[1], self.bed[2], self.mirror],
+            [self.pale, 0.0, 0.0, 0.0],
         ]
     }
 
@@ -210,8 +222,9 @@ impl PrintLook {
             roughness: t.roughness.unwrap_or(m.roughness),
             bed: t.bed.unwrap_or(m.bed),
             mirror: t.mirror.unwrap_or(m.mirror),
+            pale: t.pale.unwrap_or(m.pale),
         };
-        let checks: [(&str, f32, f32, f32); 19] = [
+        let checks: [(&str, f32, f32, f32); 20] = [
             ("press", look.press, 0.0, 4.0),
             ("deepest", look.deepest, 0.0, 4.0),
             ("rim_m", look.rim_m, 0.0, 0.1),
@@ -229,8 +242,14 @@ impl PrintLook {
             ("pool_m", look.pool_m, 0.0, 1.0),
             ("flatten", look.flatten, 0.0, 1.0),
             ("roughness", look.roughness, 0.0, 1.0),
-            ("bed", look.bed[0].max(look.bed[1]).max(look.bed[2]), 0.0, 2.0),
+            (
+                "bed",
+                look.bed[0].max(look.bed[1]).max(look.bed[2]),
+                0.0,
+                2.0,
+            ),
             ("mirror", look.mirror, 0.0, 4.0),
+            ("pale", look.pale, 0.0, 1.0),
         ];
         for (key, v, lo, hi) in checks {
             if !(lo..=hi).contains(&v) {
@@ -339,7 +358,9 @@ impl GroundMaterials {
         let mut prints = std::collections::BTreeMap::new();
         for (name, t) in &parsed.print {
             if name == "mud" {
-                return Err("the print look `mud` is the engine's own; name yours another way".into());
+                return Err(
+                    "the print look `mud` is the engine's own; name yours another way".into(),
+                );
             }
             prints.insert(name.clone(), PrintLook::from_toml(name, t)?);
         }

@@ -74,11 +74,11 @@ struct GroundParams {
     // and where it is full, z the metres of the colour's larger wandering
     // patches, w how much it wanders over them (0 for off).
     far: vec4<f32>,
-    // The print looks (`surface_ground::PrintLook::rows`), four rows each,
+    // The print looks (`surface_ground::PrintLook::rows`), five rows each,
     // the first the engine's own `mud`: x press, y deepest, z rim_m, w rim;
     // x rim_reach, y rim_edge, z clumps, w slump; x tread, y rise_s,
-    // z flatten, w roughness; xyz bed, w mirror.
-    print_looks: array<vec4<f32>, 20>,
+    // z flatten, w roughness; xyz bed, w mirror; x pale.
+    print_looks: array<vec4<f32>, 25>,
     // The share of the relief range over each surface layer's highest
     // grains: its picture's height is multiplied by one minus it.
     relief_room: vec4<f32>,
@@ -142,7 +142,7 @@ struct GroundParams {
 }
 // Row `row` of print look `look` (`print_looks`).
 fn print_look(look: u32, row: u32) -> vec4<f32> {
-    return ground.print_looks[min(look, 4u) * 4u + row];
+    return ground.print_looks[min(look, 4u) * 5u + row];
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(52) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(53) var ground_sampler: sampler;
