@@ -59,7 +59,7 @@ kjk Studio organizes its tools into three workspaces, shown as tabs at the top o
 
 - **Scene** — the 3D viewport, gizmos, outliner, details panel, asset picker, lighting tools, navigation links, Jedi Academy room cutter, conversations, quests, and items.
 - **Scripts** — the NWScript editor, compiler output, and step-through debugger (`try-script --debug`).
-- **Agent** — what an AI did in the open project. The Agent log names the AI for each change, such as "Claude Code moved MetalBox". The page also has the switch for AI access and the list of what an AI may not do. See [AGENT.md](AGENT.md).
+- **Agent** — what an AI did in the open project. The Agent log names the AI for each change, such as "Claude Code moved MetalBox". The page also has the switch for AI access and the list of what an AI may not do. See [AI Access in kjk Studio](AGENT.md).
 
 Planned future workspaces (Records, Animation events, and UI layouts) will plug into the same workspace bar when added.
 
@@ -270,7 +270,7 @@ The choice for AIs in the launcher counts in Studio too. With **Ask first**, an 
 
 **Copy context** copies the current project, the level, the place of the camera and the details of the selected object. You can paste the text into any AI chat.
 
-A program without MCP can write commands into a file. [AGENT.md](AGENT.md) describes the tools, that file, the rules and every command. `skills/kjk-studio/SKILL.md` is the short version for an AI.
+A program without MCP can write commands into a file. [AI Access in kjk Studio](AGENT.md) describes the tools, that file, the rules and every command. The skill `kjk-studio` in kjk's source code is the short version for an AI.
 
 ## Known Limits
 

@@ -408,7 +408,7 @@ fn unfitting(patch: &Loaded, mods: [&Loaded; 2], changed: usize, use_: Use) -> I
     .with_body(body);
     if use_ == Use::Again {
         issue = issue.fix(
-            "Make the patch again with the same choices",
+            "Make the patch again",
             &[format!("patch {} {} --again", quote(&one), quote(&other))],
         );
     }

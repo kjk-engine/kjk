@@ -131,6 +131,14 @@ fn every_guide_prints() {
         }
         for text in &texts {
             assert!(!text.contains("](") && !text.contains(".md)"), "{topic}");
+            // The command of a guide takes the place of the name of its file.
+            let twice = |other: &str| {
+                text.contains(&format!("kjk mod guide {other} (`kjk mod guide {other}`)"))
+            };
+            assert!(
+                !text.contains("/kjk mod guide") && !topics().any(twice),
+                "{topic}"
+            );
             for (name, note) in [
                 ("`docs/", " in kjk's source code"),
                 ("`kjk gui ", " (only in a developer's build of kjk)"),

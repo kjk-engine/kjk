@@ -4,7 +4,7 @@ This guide is for AI agents that work in kjk Studio (`kjk-studio`), and for peop
 
 An AI app with MCP, the Model Context Protocol, uses the tools of `kjk mod mcp`. The first half of this guide describes them. A program without MCP writes its commands into a file. That is the [inbox](#the-inbox).
 
-[GUIDE.md](GUIDE.md) describes Studio's windows and the files of a project. `skills/kjk-studio/SKILL.md` is a short version of this guide for an AI.
+The [guide to kjk Studio](GUIDE.md) describes Studio's windows and the files of a project. The skill `kjk-studio` in kjk's source code is a short version of this guide for an AI.
 
 ## Setting It Up
 
