@@ -29,6 +29,7 @@ With `draw = "calculated"` the game works out the sky from its air and its suns,
 ```toml
 draw = "calculated"
 replaces = ["m18aa_05a"]
+no_glow = ["lta_town01"]             # textures of the rooms that KOTOR lets glow, and that take the area's light instead
 
 [[sun]]
 toward = [0.444, -0.289, 0.848]

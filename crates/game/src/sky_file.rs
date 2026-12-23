@@ -65,6 +65,13 @@ impl Light {
         hue * self.brightness as f32
     }
 
+    /// The stored level of the light it gives the area, less while it sets
+    /// (`sky_now::share_up`).
+    fn given(&self) -> [f64; 3] {
+        let share = crate::sky_now::share_up(self.way().y);
+        self.colour.map(|part| part * f64::from(share).powf(1.0 / 2.2))
+    }
+
     /// Its linear light on a surface that faces it.
     pub fn linear(&self) -> Vec3 {
         vec3(self.colour).powf(crate::stored_fill::GAMMA)
@@ -189,6 +196,9 @@ pub struct Sky {
     pub calculated: bool,
     /// The sky rooms that a calculated sky takes the place of.
     pub replaces: Vec<String>,
+    /// The textures of the rooms' meshes that KOTOR lets glow and that take
+    /// the area's light instead, such as a town painted on a card by day.
+    pub no_glow: Vec<String>,
     pub air: Air,
     /// The colour of the flat ground that reaches from the area to the
     /// horizon.
@@ -223,6 +233,7 @@ impl Default for Sky {
             shadow_width: None,
             calculated: false,
             replaces: Vec::new(),
+            no_glow: Vec::new(),
             air: Air::default(),
             ground: [0.5; 3],
             ground_veil_deg: 0.0,
@@ -260,6 +271,7 @@ impl Sky {
             "shadow_width",
             "draw",
             "replaces",
+            "no_glow",
             "air",
             "ground",
             "top",
@@ -315,6 +327,7 @@ impl Sky {
             shadow_width,
             calculated,
             replaces: names(table, "replaces")?,
+            no_glow: names(table, "no_glow")?,
             traffic: traffic::Traffic::of(table)?,
             ..Default::default()
         };
@@ -400,11 +413,11 @@ impl Sky {
         let first = self.lights.first().unwrap_or(&dark);
         let mut numbers = Vec::new();
         numbers.extend(first.toward);
-        numbers.extend(first.colour);
+        numbers.extend(first.given());
         numbers.extend(self.soft_light.unwrap_or([0.0; 3]));
         if let Some(second) = self.lights.get(1) {
             numbers.extend(second.toward);
-            numbers.extend(second.colour);
+            numbers.extend(second.given());
         }
         numbers.extend(self.shadow_width);
         let words: Vec<String> = numbers.iter().map(f64::to_string).collect();

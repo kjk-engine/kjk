@@ -15,8 +15,13 @@ use crate::stored_fill::GAMMA;
 
 /// The light of a sky (linear luminance on a surface that faces its suns) at
 /// which the eye is wholly used to the dark, and at which not at all.
-const DARK: f32 = 0.04;
-const DAY: f32 = 0.15;
+const DARK: f32 = 0.02;
+const DAY: f32 = 0.16;
+/// What the soft light counts for, which comes from the whole sky, and what a
+/// moon does. An evening without a sun is brighter to the eye than a night
+/// with a full moon.
+const SOFT: f32 = 6.0;
+const MOON: f32 = 0.1;
 /// The height of a sun, as a sine, at which it gives no light any more, and
 /// at which it gives all of it.
 const SET: f32 = -0.01;
@@ -61,9 +66,13 @@ fn follow(now: Res<SkyNow>, lighting: Option<Res<LightingMode>>, mut eye: ResMut
         let suns = now.suns(Reader::NightEye);
         let light = suns
             .iter()
-            .map(|sun| luma(sun.colour) * smoothstep(SET, UP, sun.way.y))
+            .zip(&sky.lights)
+            .map(|(sun, light)| {
+                let counts = if light.moon { MOON } else { 1.0 };
+                counts * luma(sun.colour) * smoothstep(SET, UP, sun.way.y)
+            })
             .sum::<f32>()
-            + sky.soft_light.map_or(0.0, |soft| luma(linear(soft)));
+            + SOFT * sky.soft_light.map_or(0.0, |soft| luma(linear(soft)));
         let colour = linear(sky.night_eye.colour);
         NightEye {
             strength: sky.night_eye.strength as f32 * (1.0 - smoothstep(DARK, DAY, light)),
