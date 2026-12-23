@@ -21,7 +21,7 @@ use crate::session::cells_msg::{
     ROOM, UniversePart, datagrams,
 };
 use crate::session::cells_rows::{
-    CellRows, MAX_CREATURES, MAX_STATE_AGE, Skips, TooLarge, Wish, choose_rows, fits,
+    CellRows, MAX_CREATURES, MAX_STATE_AGE, Skips, TooLarge, Wish, choose_rows, fits, own_bytes,
 };
 use crate::session::crossings::CrossingList;
 use crate::session::msg::{MAX_FRAGMENTS, Message};
@@ -563,7 +563,7 @@ fn new_rows(probes: &mut Probes) {
             skips,
         })
         .collect();
-    let chosen = choose_rows(&mut rows);
+    let chosen = choose_rows(&mut rows, own_bytes(true));
     let all = |cell: usize| cells[cell].state.parts.entities.len();
     let own_whole = chosen[0].len() == all(0);
     let (mut bytes, mut furthest_sent, mut nearest_left) = (0, 0f32, f32::MAX);

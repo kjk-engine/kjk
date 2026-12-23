@@ -395,8 +395,9 @@ fn cross_together(probes: &mut Probes) {
 }
 
 fn many_rows(probes: &mut Probes) {
+    // With more than 4 seats a player gets fewer changed rows of its own cell.
     let mut rig = Rig::new(
-        two_and_one(2, [150, 150, 0], AddedInterest::default()),
+        two_and_one(5, [150, 150, 0], AddedInterest::default()),
         |_| {},
     );
     rig.gather(2);

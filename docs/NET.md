@@ -348,7 +348,10 @@ module has the same bytes as before.
   sends `CELL_COMMANDS` (type 7) in place of `COMMANDS`. The messages 26 to 32
   prepare a cell, activate it, confirm that it is loaded, bring its keyframe in
   parts, end it, ask for an action in it, and say in which cell a notice is. The
-  layouts are in the module's comment.
+  layouts are in the module's comment. Message 26 goes before the first message
+  27 of every stay, also for the module in which the client already plays when
+  the session goes over to this form. It is the only message that says what the
+  place of the cell is, so a client that left the cell can load it again.
 - An epoch counts the cells that one player was told to activate. It names one
   stay of a cell in the player's set. A cell that comes back has a new epoch.
 - Portals: when a portal of an active cell comes, goes or changes, the host sends
@@ -365,10 +368,14 @@ module has the same bytes as before.
   datagram is cut into at most 16 fragments. A longer one goes in parts. A
   datagram has at most 1,120 bytes, also with 4 cells, 8 portals and a full list
   of crossings.
-- Rows (`cells_rows`): in each send the cell of the body has 900 bytes for
-  changed rows, and every other cell has 300. All other cells together have
-  2,000 bytes for entities that the player does not know yet, the nearest first.
-  A changed row that does not fit waits. A row that waited for 4 sends, or whose
+- Rows (`cells_rows`): in each send the cell of the body has 3,600 bytes for
+  changed rows, or 900 in a session with more than 4 seats. Every other cell has
+  300. All other cells together have 2,000 bytes for entities that the player
+  does not know yet, the nearest first. In a fight with 12 creatures at 250 ms, a
+  limit of 900 bytes made 70% of the characters next to the player old, by 80
+  ticks on average, and the client predicted its character wrongly twice as often
+  as in the classic form. With 3,600 bytes it predicts as well as there. A
+  changed row that does not fit waits. A row that waited for 4 sends, or whose
   state in the client's confirmed snapshot is 1 second old, goes before nearer
   ones. A row whose state there is 2 seconds old always goes. When the list of
   mod component sections differs from the confirmed snapshot's list, every row

@@ -22,7 +22,7 @@ use sim::{
 };
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
-use super::super::cells_rows::{CellRows, Skips, Wish, choose_rows};
+use super::super::cells_rows::{CellRows, Skips, Wish, choose_rows, own_bytes};
 use super::super::msg::put_cell_seats;
 use super::super::parts::Kind;
 use super::IDLE_TICKS;
@@ -176,9 +176,9 @@ pub(super) struct Target {
 pub(super) struct CellsJob {
     pub(super) id: u64,
     pub(super) encode_gen: u64,
-    /// Each player gets only its own commands back, because there are many
-    /// seats.
-    pub(super) own_commands: bool,
+    /// The session has more than 4 seats. Each player then gets only its own
+    /// commands back, and fewer rows of its cell in one send (`own_bytes`).
+    pub(super) many_seats: bool,
     pub(super) input: Arc<TickInput>,
     pub(super) cells: Vec<CellNow>,
     pub(super) targets: Vec<Target>,
@@ -235,7 +235,7 @@ impl CellsJob {
                 let send = Choice {
                     cells: &self.cells,
                     input: &self.input,
-                    own_commands: self.own_commands,
+                    many_seats: self.many_seats,
                 };
                 let chosen = send.views(target, &mut told);
                 for (at, view) in &chosen {
@@ -389,7 +389,7 @@ impl Told {
 struct Choice<'a> {
     cells: &'a [CellNow],
     input: &'a TickInput,
-    own_commands: bool,
+    many_seats: bool,
 }
 
 impl Choice<'_> {
@@ -418,7 +418,7 @@ impl Choice<'_> {
                 }
             })
             .collect();
-        let picks = choose_rows(&mut rows);
+        let picks = choose_rows(&mut rows, own_bytes(self.many_seats));
         let views: Vec<SentView> = (rows.iter().zip(&sent).zip(&picks))
             .map(|((row, at), picks)| {
                 let cell = &target.cells[*at];
@@ -469,7 +469,7 @@ impl Choice<'_> {
     /// player may know of. With many seats it is only the player's own one.
     fn commands(&self, target: &Target, cell: &TargetCell) -> TickInput {
         let mut commands = TickInput::default();
-        if self.own_commands {
+        if self.many_seats {
             if let Some(command) = self.input.get(target.seat).filter(|_| cell.own) {
                 commands.insert(target.seat, *command);
             }

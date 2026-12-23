@@ -2,10 +2,17 @@
 //! several active cells.
 //!
 //! ```text
-//! the cell of the player's body   900 bytes of changed rows, all new rows
+//! the cell of the player's body   3,600 bytes of changed rows, or 900 in a
+//!                                 session with more than 4 seats; all new rows
 //! every other cell                300 bytes of changed rows
 //! all other cells together        2,000 bytes of new rows, nearest first
 //! ```
+//!
+//! A character in a fight needs 150 to 450 bytes when the base is 280 ms old.
+//! With 900 bytes for 16 fighters most of them would be a second old, and the
+//! client would predict its own body wrongly twice as often as in the classic
+//! form, which has no limit for up to 4 seats (`kjk net cells --only
+//! bad_link`).
 //!
 //! A row that does not fit waits. The view then has the row as it is in the
 //! base, which is the client's confirmed snapshot. The client is told which
@@ -42,6 +49,15 @@ use sim::{Portal, Snapshot, Visitors};
 use super::cells_msg::MAX_GATES;
 use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta};
 use crate::codec::{CellState, MAX_SENT_VISITORS, Pick, pack};
+
+/// The most bytes of changed rows for the cell of the player's body.
+pub fn own_bytes(has_many_seats: bool) -> usize {
+    if has_many_seats {
+        MTU_ENTITY_BUDGET
+    } else {
+        3_600
+    }
+}
 
 /// The most bytes of changed rows for a cell in which the body is not.
 const OTHER_BYTES: usize = 300;
@@ -132,14 +148,15 @@ pub struct CellRows<'a> {
     pub skips: &'a mut Skips,
 }
 
-/// The rows of every cell for one send (`CellState::view`).
-pub fn choose_rows(cells: &mut [CellRows<'_>]) -> Vec<Vec<Pick>> {
+/// The rows of every cell for one send (`CellState::view`). The cell of the
+/// player's body has `own_bytes` for changed rows.
+pub fn choose_rows(cells: &mut [CellRows<'_>], own_bytes: usize) -> Vec<Vec<Pick>> {
     let mut chosen: Vec<Vec<Option<Pick>>> = Vec::with_capacity(cells.len());
     // New rows of the other cells: distance, cell, place.
     let mut new: Vec<(f32, usize, usize)> = Vec::new();
     for (index, cell) in cells.iter_mut().enumerate() {
         let own = cell.own;
-        let limit = if own { MTU_ENTITY_BUDGET } else { OTHER_BYTES };
+        let limit = if own { own_bytes } else { OTHER_BYTES };
         chosen.push(changed_rows(cell, limit, |distance, at| {
             if !own {
                 new.push((distance, index, at));

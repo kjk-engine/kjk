@@ -553,7 +553,7 @@ impl World<'_> {
         ) else {
             return;
         };
-        cells.set.push(SeatCell {
+        let mut own = SeatCell {
             stay: Some(Stay::new(epoch, Some(now.frame_bytes.clone()))),
             ..SeatCell::new(CellInterest {
                 cell,
@@ -562,7 +562,11 @@ impl World<'_> {
                 always: Vec::new(),
                 waited_for: false,
             })
-        });
+        };
+        // The client has the level. It needs the place to load the cell again
+        // after the character left it.
+        self.prepare(conn, &mut own, about);
+        cells.set.push(own);
         let told = CellActivate {
             adopt: true,
             ..told
@@ -1093,7 +1097,7 @@ impl Server {
         let mut job = CellsJob {
             id: self.next_encode_id + 1,
             encode_gen: self.encode_gen,
-            own_commands: self.config.seats > 4,
+            many_seats: self.config.seats > 4,
             input: applied_at(&self.applied, host.tick).map_or_else(Arc::default, Arc::clone),
             cells: Vec::new(),
             targets: Vec::new(),
