@@ -222,6 +222,7 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `code` | Mods with Rust code. |
 | `hooks` | The functions that such code can have, and their data. |
 | `studio` | kjk Studio, areas, new maps and baked light. |
+| `studio-commands` | How an AI works in kjk Studio, and every command of Studio. |
 
 A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "running speed" }`, or for the name of a part, such as `movement.ground`.
 
@@ -242,6 +243,12 @@ A long guide answers with a list of its sections. Ask for one section with its n
 These kinds need `module` with the code of an area's module: `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` and `places`. Each entry has the tag, the template, the name and the position. `objects` has everything that stands in the area, and `goods` has what the shops sell. A thing that a script of the game brings in later is missing.
 
 `places` answers with free positions on the ground for a new character. The `text` names the thing that the character stands near, such as `{ "kind": "places", "text": "zelka", "game": "k1", "module": "tar_m02ac" }`. Without a text, the places are near the entry of the area. `facing` is the direction from the new place to the thing. Its two numbers are the X and the Y of the direction, which are `XOrientation` and `YOrientation` in a record.
+
+### Levels in kjk Studio
+
+The tools whose names begin with `studio_` work in kjk Studio, the editor for levels, conversations, items and quests. `studio_status` shows whether Studio is open and whether the player turned on AI access there. While Studio is open, you can add, move and delete things in its level, and `studio_shot` answers with a picture. `kjk mod guide studio-commands` prints the tools, the rules and every command.
+
+Use Studio when the player has it open or asks for it. `studio_open` opens a window on the player's screen. Do not change the files of a mod with your own file tools while that mod is open in Studio.
 
 ### Rules for a new mod
 

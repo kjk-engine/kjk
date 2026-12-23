@@ -41,9 +41,6 @@ const PITCH: f32 = -10.0;
 /// The part of a picture that the thing fills.
 const FILLS: f32 = 0.88;
 
-/// The grey behind the things.
-pub const BACKGROUND: [f32; 3] = [0.29, 0.30, 0.32];
-
 /// The empty height between two things in the scene, in metres, so that no
 /// camera sees two of them.
 const GAP: f32 = 100.0;
@@ -265,7 +262,7 @@ pub fn scene(
             lit: true,
             ambient: neutral_stage::AMBIENT,
             fog: Some(Fog {
-                color: BACKGROUND,
+                color: mod_manager::pictures::BACKGROUND,
                 near: 1000.0,
                 far: 2000.0,
             }),

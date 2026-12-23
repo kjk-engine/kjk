@@ -229,10 +229,15 @@ pub const UNDO_STEPS: usize = 200;
 /// the same setting still joins it.
 pub const RUN_GAP: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The one who makes the changes of Studio's window.
+pub const YOU: &str = "You";
+
 /// Undo snapshot sharing unchanged parts via `Arc` (finding 36).
 #[derive(Debug, Clone)]
 struct State {
     id: u64,
+    /// Who made the undo step between this state and the next one.
+    by: Arc<str>,
     git: Arc<Gff>,
     area_file: Arc<AreaFile>,
     templates: BTreeMap<String, Arc<Template>>,
@@ -423,6 +428,8 @@ pub struct Editor {
     pub seen_lights: Vec<(Light, String)>,
     /// Whether each of `seen_lights` is from a fitting on a placeable.
     pub seen_on_placeable: Vec<bool>,
+    /// Who makes the changes now: [`YOU`], or the name of an AI.
+    actor: Arc<str>,
     undo: VecDeque<State>,
     redo: Vec<State>,
     /// Pre-batch snapshots pinned while an undo batch is open, keyed by
@@ -454,6 +461,7 @@ impl Editor {
             level_middle: [0.0; 3],
             seen_lights: Vec::new(),
             seen_on_placeable: Vec::new(),
+            actor: Arc::from(YOU),
             undo: VecDeque::new(),
             redo: Vec::new(),
             batch_pins: BTreeMap::new(),
@@ -547,6 +555,29 @@ impl Editor {
     /// Current state identifier (used by agent-link batches per finding 47).
     pub fn state_id(&self) -> u64 {
         self.state_id
+    }
+
+    /// Says who makes the changes from now on.
+    pub fn set_actor(&mut self, actor: &str) {
+        if *self.actor != *actor {
+            self.actor = Arc::from(actor);
+        }
+    }
+
+    /// Who made the last undo step, which [`Editor::undo`] would take back.
+    pub fn last_by(&self) -> Option<&str> {
+        self.undo.back().map(|state| &*state.by)
+    }
+
+    /// Who made the undo step that [`Editor::redo`] would make again.
+    pub fn undone_by(&self) -> Option<&str> {
+        self.redo.last().map(|state| &*state.by)
+    }
+
+    /// Whether the next edit can join the last undo step. An edit never joins
+    /// the step of somebody else.
+    fn can_join(&self) -> bool {
+        self.last_by() == Some(&*self.actor)
     }
 
     /// Whether there are changes the folder does not hold yet.
@@ -672,6 +703,7 @@ impl Editor {
         self.sync_cache();
         State {
             id: self.state_id,
+            by: Arc::clone(&self.actor),
             git: Arc::clone(&self.cache.git),
             area_file: Arc::clone(&self.cache.area_file),
             templates: self.cache.templates.clone(),
@@ -849,7 +881,7 @@ impl Editor {
     }
 
     pub fn apply_many_continuing(&mut self, edits: Vec<Edit>) -> Result<(), String> {
-        if self.undo.is_empty() {
+        if !self.can_join() {
             return self.apply_many(edits);
         }
         let before = self.state();
@@ -2538,7 +2570,7 @@ impl Editor {
     }
 
     pub fn apply_continuing(&mut self, edit: Edit) -> Result<(), String> {
-        if self.undo.is_empty() {
+        if !self.can_join() {
             return self.apply(edit);
         }
         let before = self.state();
@@ -2653,7 +2685,8 @@ impl Editor {
         let Some(state) = self.undo.pop_back() else {
             return false;
         };
-        let current = self.state();
+        let mut current = self.state();
+        current.by = Arc::clone(&state.by);
         self.redo.push(current);
         self.restore(state);
         true
@@ -2665,7 +2698,8 @@ impl Editor {
         let Some(state) = self.redo.pop() else {
             return false;
         };
-        let current = self.state();
+        let mut current = self.state();
+        current.by = Arc::clone(&state.by);
         self.undo.push_back(current);
         if self.undo.len() > UNDO_STEPS {
             self.undo.pop_front();

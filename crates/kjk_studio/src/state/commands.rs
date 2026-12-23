@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::run::Job;
 
 /// How close two room seams must be to snap (metres).
 pub(super) const SEAM_REACH: f32 = 2.0;
@@ -2039,15 +2040,14 @@ pub(super) fn finish_audit(state: &mut EditorState, output: &std::process::Outpu
     };
     let (escapes, perches) = (most(" escapes"), most(" perches"));
     if !output.status.success() && reaches.is_empty() {
-        state.say(format!(
-            "the audit failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        let why = String::from_utf8_lossy(&output.stderr);
+        state.end(Job::Audit, Err(format!("the audit failed: {}", why.trim())));
         return;
     }
-    state.say(format!(
+    let says = format!(
         "Audit finished ({seconds} s): {escapes} escape regions, {perches} off-walkmesh perches."
-    ));
+    );
+    state.end(Job::Audit, Ok(says));
 }
 
 /// Starts a bake of the area from `scene`'s lights (`bake`): its dump is

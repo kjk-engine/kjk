@@ -32,7 +32,7 @@ impl WorkspaceId {
             WorkspaceId::Scripts => {
                 "Project NWScript sources, compilation errors, and headless runs."
             }
-            WorkspaceId::Agent => "Local agent link toggle, permissions, and live command log.",
+            WorkspaceId::Agent => "AI access, what an AI may do, and what it did.",
         }
     }
 }
@@ -158,14 +158,14 @@ impl Workspace for AgentWorkspace {
         &self,
         root: &mut egui::Ui,
         _ctx: &egui::Context,
-        state: &mut EditorState,
+        _state: &mut EditorState,
         ui_state: &mut UiState,
         _cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
         _camera_request: &mut CameraRequest,
         _looking: bool,
     ) {
         ui_state.viewport = egui::Rect::NOTHING;
-        crate::agent_ws::show_workspace(root, state, ui_state);
+        crate::agent_ws::show_workspace(root, ui_state);
     }
 }
 

@@ -5025,6 +5025,7 @@ dependencies = [
  "glam 0.33.11",
  "level_data",
  "map_build",
+ "mod_manager",
  "notify",
  "resvg",
  "rfd",
@@ -5496,6 +5497,8 @@ dependencies = [
  "agent_guard",
  "blake3",
  "combat_rtwp_types",
+ "image",
+ "libc",
  "mod_assets",
  "notify",
  "patcher",
@@ -5506,6 +5509,7 @@ dependencies = [
  "store",
  "toml_edit",
  "vfs",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -7956,6 +7960,7 @@ dependencies = [
  "level_data",
  "record",
  "script_ncs",
+ "serde_json",
  "store",
  "toml_edit",
  "vfs",

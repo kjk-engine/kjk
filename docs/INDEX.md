@@ -48,7 +48,7 @@ area you touch.
 | [`modding-sdk/models-and-pictures.md`](modding-sdk/models-and-pictures.md) | `.glb` models, `.kjkmdl.toml` files, models from shapes, lightsaber blades and `.png` pictures in a mod folder, and the limits of the converter | authoring a model or a picture in a mod, or touching `mod_assets` or `odyssey_mdl` |
 | [`modding-sdk/tier3-spec.md`](modding-sdk/tier3-spec.md) | Tier-3 WASM modding specification: `[wasm]`, `kjk mod build`, and co-op/replay verification | authoring a WASM mod |
 | [`modding-sdk/studio/GUIDE.md`](modding-sdk/studio/GUIDE.md) | kjk Studio (`kjk-studio`): editing areas, new map recipes, lighting and bakes, quests, conversations, scripts, test play, and `.kjkmod` export | building or editing levels, maps, or lighting in kjk Studio |
-| [`modding-sdk/studio/AGENT.md`](modding-sdk/studio/AGENT.md) | kjk Studio's agent link and `studio_core::bus::CommandBus`: `live.json`, `inbox.txt`, batching, path boundaries, and command reference | driving kjk Studio from an AI agent or automation script |
+| [`modding-sdk/studio/AGENT.md`](modding-sdk/studio/AGENT.md) | AI access in kjk Studio: the `studio_` tools of `kjk mod mcp`, what an AI may do, the inbox (`inbox*.txt`) with `live.json`, path boundaries, and command reference | driving kjk Studio from an AI agent or automation script |
 | [`modding-sdk/studio/IMPORT.md`](modding-sdk/studio/IMPORT.md) | importing legacy `kjk-editor` 0.20.x projects and loose-file exports with `kjk-studio import`, plus the importer removal policy | migrating a legacy 0.20.x editor project or export to kjk Studio |
 | [`MINIGAMES.md`](MINIGAMES.md) | the swoop races and the Ebon Hawk's turret: the ARE's `MiniGame`, the course in the sim, the `SWMG_*` routines, the view, `race` and `turrets` | touching a minigame |
 | [`MODEL-FX.md`](MODEL-FX.md) | models' own effects: clips keying meshes' alpha and self-illumination, MDL emitters and their particles (`model_fx`); rooms' `animloop` clips and emitters, placeables' clips by their look and emitters (`own_fx`: Tatooine's sand, Manaan's birds, the Star Forge's captives); scripts' visuals on characters and objects (`script_fx`) | touching emitters, particles, what rooms and placeables animate |
@@ -80,4 +80,4 @@ Living maps outside `docs/`:
 | [`../QUIRKS.md`](../QUIRKS.md) | reference bugs we reproduce on purpose |
 | [`../CONTEXT.md`](../CONTEXT.md) | the maintainer's workflow: journal, slices, reports |
 | [`../AGENT.md`](../AGENT.md) | rules for agents working in the repo |
-| [`../skills/kjk-studio/SKILL.md`](../skills/kjk-studio/SKILL.md) | instruction file for AI agents driving kjk Studio (`--headless`, agent link, `kjk mod`, `--profile`) |
+| [`../skills/kjk-studio/SKILL.md`](../skills/kjk-studio/SKILL.md) | instruction file for AI agents driving kjk Studio (the MCP tools of Studio, `--headless`, `kjk mod`, `--profile`) |

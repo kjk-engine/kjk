@@ -3,7 +3,7 @@
 
 This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md), not a
 test of the game. It starts kjk Studio on a new map, sends the commands of
-commands.txt through the agent link (docs/modding-sdk/studio/AGENT.md), and
+commands.txt through the inbox of AI access (docs/modding-sdk/studio/AGENT.md), and
 passes when:
 
 - every command is answered ok,
@@ -114,7 +114,7 @@ def copy_mod_folder(source, destination):
 
 
 class Link:
-    """kjk Studio's agent link in one kjk folder."""
+    """The inbox of kjk Studio's AI access in one kjk folder."""
 
     def __init__(self, home):
         self.home = home
@@ -149,7 +149,7 @@ class Link:
                 time.sleep(1.5)
                 return time.time() - began
             time.sleep(0.5)
-        raise SystemExit("kjk Studio did not start its agent link")
+        raise SystemExit("kjk Studio did not turn on AI access")
 
     def send(self, lines, seconds=60):
         """Sends one batch and returns each line's answer."""
@@ -173,7 +173,7 @@ class Link:
 
 
 def stage_scripts_in_link(link):
-    """Copies benchmark .nss scripts inside the agent link folder (finding 62).
+    """Copies benchmark .nss scripts inside the link folder (finding 62).
 
     `studio_core::agent_link::check_path` allows `script text` to read only
     from the link's own folder or the open project folder. Staging the
@@ -270,7 +270,7 @@ def main():
         started = link.wait(180)
         print("kjk Studio started in %.0f s" % started)
 
-        # Stage scripts inside the agent link folder so `script text` passes path checks (finding 62).
+        # Stage scripts inside the link folder so `script text` passes path checks (finding 62).
         link_scripts = stage_scripts_in_link(link)
 
         # The commands.

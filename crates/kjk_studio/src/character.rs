@@ -1964,7 +1964,7 @@ pub(crate) fn orbit_camera(
     }
 }
 
-/// Handles all Character Preview Mode agent-link / console commands (`character`,
+/// Handles all Character Preview Mode commands of an AI and of the console (`character`,
 /// `stage`, `light_yaw`, `clip`, `talk`, `speech`, `eyelids`, `physics`,
 /// `debug`, `camera preset`, `lighting`, `reload`). Returns `Some(answer)` if
 /// handled, `None` to fall through to standard level-editor commands.
@@ -2291,6 +2291,26 @@ pub(crate) fn handle_command(
         }
         _ => None,
     }
+}
+
+/// Whether a command that begins with `first` is one of the character
+/// preview's own.
+pub(crate) fn takes(first: &str) -> bool {
+    matches!(
+        first,
+        "reload"
+            | "lighting"
+            | "light_yaw"
+            | "stage"
+            | "character"
+            | "clip"
+            | "talk"
+            | "speech"
+            | "eyelids"
+            | "physics"
+            | "debug"
+            | "camera"
+    )
 }
 
 /// System: drains queued Character Preview Mode commands (`state.pending_char_commands`)

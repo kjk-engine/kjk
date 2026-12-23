@@ -322,10 +322,14 @@ type DrawWanted = (
 /// The editor's state.
 #[derive(Resource)]
 pub struct EditorState {
+    /// A number of its own for each project and level that Studio opens.
+    pub(crate) session: u64,
+    /// How the last work of each kind ended, for an AI that waits for it.
+    pub(crate) ended: BTreeMap<crate::run::Job, Result<String, String>>,
     pub(crate) setup: EditSetup,
     /// The edits are made here.
     pub editor: Editor,
-    /// Unified command bus shared by GUI, `--cmds`, and agent link.
+    /// Unified command bus shared by GUI, `--cmds`, and AI access.
     pub bus: studio_core::bus::CommandBus,
     pub(crate) drawn: Drawn,
     pub(crate) built: u64,
@@ -395,7 +399,7 @@ pub struct EditorState {
     /// starts when the scene is next drawn (it bakes from the scene's
     /// lights).
     pub(crate) bake_job: Option<crate::bake::BakeJob>,
-    bake_request: Option<String>,
+    pub(crate) bake_request: Option<String>,
     /// Whether the shown scene was drawn from the project as it is. A moved
     /// or turned thing shown by moving its entity (`follow`) leaves the
     /// scene's own record of it behind, and a bake then draws the area again.
@@ -450,8 +454,8 @@ pub struct EditorState {
     /// A recovery copy an editor that did not close left of this project
     /// (`recover`), until it is taken or discarded.
     pub(crate) recovery: Option<PathBuf>,
-    /// Whether the command being run came through the agent link
-    /// (`agent`), not from the window or the command line. Such a command
+    /// Whether the command being run came from an AI (`run`), not from the
+    /// window or the command line. Such a command
     /// reads and writes files only in kjk's folder and the project's
     /// (`link_path`), and does not publish.
     pub(crate) from_link: bool,
@@ -485,7 +489,7 @@ pub struct EditorState {
     /// An installed level's built-in lights and lamps from `data/lights/fittings.toml`
     /// shown read-only in Studio (decision D23).
     pub(crate) shipped_lights: (Vec<studio_core::Light>, Vec<studio_core::Lamp>),
-    /// The pictures the agent link or `--shot` asked for since the last
+    /// The pictures an AI or `--shot` asked for since the last
     /// frame (`picture::hand_over`).
     pub(crate) pictures_asked: Vec<crate::picture::Asked>,
     /// Where the panels stand with pictures of the view alone
@@ -529,7 +533,7 @@ pub struct EditorState {
     /// A conversation changed since the creatures' markers were read
     /// (`creature_talks`), with the scene kept as it is drawn.
     talks_stale: bool,
-    /// How long the editor's work takes, for the agent link and the big
+    /// How long the editor's work takes, for `live.json` and the big
     /// level benchmark.
     pub(crate) timings: Timings,
     /// The kept bake's facts as last found (`bake_facts`): when, for which
@@ -549,7 +553,7 @@ pub struct EditorState {
     pub(crate) manual_reload_requested: bool,
     /// Forces a level-mode `redraw` on the next settle tick after mod remount.
     pub(crate) force_redraw: bool,
-    /// Character Preview Mode commands queued by the GUI panel or agent link,
+    /// Character Preview Mode commands queued by the GUI panel or an AI,
     /// drained in `Update` before `tick_hot_reload` and `picture::hand_over`.
     pub(crate) pending_char_commands: Vec<Vec<String>>,
     /// True when running in Character Preview Mode (`kjk-studio character`) so
@@ -560,6 +564,12 @@ pub struct EditorState {
 /// What `bake_facts` keeps: when it looked, the editor's count of changes
 /// then, the kept bake's folder, and whether the bake is stale.
 type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
+
+/// The next number for [`EditorState::session`]. The first one is 1.
+fn new_session() -> u64 {
+    static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl EditorState {
     /// Builds an `EditorState` for Character Preview Mode (`kjk-studio character`)
@@ -573,6 +583,8 @@ impl EditorState {
         let editor = Editor::new(project);
         let built = editor.changes();
         EditorState {
+            session: new_session(),
+            ended: BTreeMap::new(),
             setup,
             editor,
             bus: studio_core::bus::CommandBus::default(),
@@ -726,6 +738,8 @@ impl EditorState {
         let recovery = crate::recover::found(&project.id);
         let editor = Editor::new(project);
         let mut state = EditorState {
+            session: new_session(),
+            ended: BTreeMap::new(),
             setup,
             editor,
             bus: studio_core::bus::CommandBus::default(),
@@ -1055,6 +1069,13 @@ impl EditorState {
         self.messages.push(message);
         let over = self.messages.len().saturating_sub(8);
         self.messages.drain(..over);
+    }
+
+    /// Says how long work ended, and keeps it for an AI that waits for it.
+    pub(crate) fn end(&mut self, job: crate::run::Job, how: Result<String, String>) {
+        let (Ok(message) | Err(message)) = &how;
+        self.say(message);
+        self.ended.insert(job, how);
     }
 
     /// Says why an edit was refused, and keeps it for the command that

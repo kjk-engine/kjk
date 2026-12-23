@@ -12,6 +12,7 @@ agent_guard.workspace = true
 blake3.workspace = true
 # Only for the ID of the built-in Classic combat mode.
 combat_rtwp_types.workspace = true
+image.workspace = true
 notify.workspace = true
 mod_assets.workspace = true
 patcher.workspace = true
@@ -24,6 +25,21 @@ store.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 vfs.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# kjk Studio's pipe for AI tools (`studio::pipe`).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

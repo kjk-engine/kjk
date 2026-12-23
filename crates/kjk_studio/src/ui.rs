@@ -220,9 +220,11 @@ pub struct UiState {
     /// A link between floors being placed: its kind, and where it leaves
     /// once the first click has set it.
     pub(crate) placing_link: Option<(studio_core::LinkKind, Option<[f32; 3]>)>,
-    /// The agent link while it is on (`agent`), and a copy of the
-    /// selection asked for.
-    pub(crate) link: Option<crate::agent::Link>,
+    /// AI access while the panels are drawn. It is a resource of its own
+    /// for the rest of the frame.
+    pub(crate) ai: crate::ai::Ai,
+    /// Whether AI access should be on, when somebody chose it in this frame.
+    pub(crate) ai_wanted: Option<bool>,
     /// Whether the in-process project picker overlay is open (`file::Leave::Picker`).
     pub(crate) show_picker_overlay: bool,
     /// Recent projects loaded once when `picker_overlay` opens (finding 60).
@@ -272,13 +274,6 @@ pub struct UiState {
     /// the camera, as a share of how far it was when the drag began. The
     /// mouse wheel changes it.
     pub(crate) free_move: Option<f64>,
-}
-
-impl UiState {
-    /// Whether the agent link is on.
-    pub(crate) fn link_on(&self) -> bool {
-        self.link.is_some()
-    }
 }
 
 /// The script viewer's tabs.
@@ -346,12 +341,8 @@ impl Default for UiState {
             spawning: None,
             placing_link: None,
             boxing: None,
-            link: std::env::var(crate::agent::VAR)
-                // `1` turns it on. Any other name turns it on with a
-                // folder of that name (`agent::Link::folder`).
-                .is_ok_and(|on| !on.is_empty() && on != "0")
-                .then(|| crate::agent::Link::open(false))
-                .and_then(Result::ok),
+            ai: crate::ai::Ai::default(),
+            ai_wanted: None,
             show_picker_overlay: false,
             picker_overlay_recents: None,
             problems_cache: None,
@@ -433,6 +424,7 @@ pub(crate) fn register_systems(app: &mut App) {
         Last,
         crate::file::leave.run_if(resource_exists::<EditorState>),
     );
+    crate::ai::register_systems(app);
 }
 
 /// Returns `true` when `pos` lies inside the 3D `viewport` and is not covered
@@ -662,7 +654,7 @@ pub(crate) fn framing(point: Vec3, eye: Vec3) -> CameraPose {
 }
 
 /// `edit ui ...`: the window's own state set by words, from `--cmds` and
-/// the agent link. Words that are none of the window's, or that do not
+/// from AIs. Words that are none of the window's, or that do not
 /// read, are refused with the reason.
 pub(crate) fn ui_command(
     state: &mut EditorState,
@@ -723,12 +715,7 @@ pub(crate) fn ui_command(
             let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a line's number"))?;
             ui.dialog_selected = Some((side, n, None));
         }
-        ["link", "off"] => ui.link = None,
-        ["link", "on"] => {
-            let link = crate::agent::Link::open(false)
-                .map_err(|why| format!("the agent link did not open: {why}"))?;
-            ui.link = Some(link);
-        }
+        ["link", on @ ("on" | "off")] => ui.ai_wanted = Some(*on == "on"),
         ["debug", n] => {
             let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a stop's number"))?;
             ui.debug_at = n.saturating_sub(1);
@@ -788,7 +775,7 @@ pub(crate) fn ui_command(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn panels(
+pub(crate) fn panels(
     mut contexts: EguiContexts,
     mut state: ResMut<EditorState>,
     mut ui_state: ResMut<UiState>,
@@ -800,6 +787,7 @@ fn panels(
     pictures: Res<console::Pictures>,
     mut char_state: Option<ResMut<crate::character::CharacterState>>,
     mut watcher: Option<ResMut<crate::watch::AssetWatcher>>,
+    mut ai: ResMut<crate::ai::Ai>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -847,6 +835,8 @@ fn panels(
         }
     }
 
+    // The panels show AI access. It goes back at the end of this system.
+    std::mem::swap(&mut ui.ai, &mut *ai);
     let mut root = egui::Ui::new(
         ctx.clone(),
         "editor".into(),
@@ -911,23 +901,9 @@ fn panels(
     for command in std::mem::take(&mut state.pending_commands) {
         let words: Vec<&str> = command.split_whitespace().collect();
         if state.character_mode
-            && matches!(
-                words.first().copied(),
-                Some(
-                    "reload"
-                        | "lighting"
-                        | "light_yaw"
-                        | "stage"
-                        | "character"
-                        | "clip"
-                        | "talk"
-                        | "speech"
-                        | "eyelids"
-                        | "physics"
-                        | "debug"
-                        | "camera"
-                )
-            )
+            && words
+                .first()
+                .is_some_and(|first| crate::character::takes(first))
         {
             state
                 .pending_char_commands
@@ -956,7 +932,7 @@ fn panels(
             state.say(why);
         }
     }
-    // The selection copied as text for an agent, and the agent link's turn.
+    // The selection copied as text for an AI.
     if std::mem::take(&mut ui.copy_asked) {
         ctx.copy_text(crate::agent::selection_text(state, &cameras));
         state.say(match state.editor.selected {
@@ -964,21 +940,7 @@ fn panels(
             None => "Copied level and camera context to clipboard.",
         });
     }
-    // The link is taken out for its turn, so a `ui` command it runs has
-    // the window's state. It is not put back once such a command turned it
-    // off.
-    if let Some(mut link) = ui.link.take() {
-        link.tick(
-            state,
-            ui,
-            &cameras,
-            &mut camera_request,
-            char_state.as_deref(),
-        );
-        if !link.off {
-            ui.link = Some(link);
-        }
-    }
+    std::mem::swap(&mut ui.ai, &mut *ai);
 
     // The keys, when no text field has them and the camera is not flying.
     let typing = ctx.egui_wants_keyboard_input();
@@ -1151,8 +1113,8 @@ pub(crate) fn frame_selection(
 }
 
 pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
-    // The menu bar: the menus, then the project's name and the Agent link
-    // box on the right.
+    // The menu bar: the menus, then the project's name and the AI access box
+    // on the right.
     egui::Panel::top("menus")
         .frame(
             egui::Frame::new()
@@ -1171,7 +1133,9 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 ui.separator();
                 crate::workspace::switcher_bar(ui, state, ui_state);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    crate::agent_ws::agent_link_box(ui, state, ui_state);
+                    if let Some(on) = crate::agent_ws::access_box(ui, ui_state.ai.on()) {
+                        ui_state.ai_wanted = Some(on);
+                    }
                     ui.separator();
                     let project = &state.editor.project;
                     // Everything that is not saved (`EditorState::unsaved`):

@@ -39,6 +39,7 @@ pub mod making;
 pub mod mcp;
 pub mod paths;
 pub mod pending;
+pub mod pictures;
 pub mod projects;
 pub mod query;
 pub mod readme;
@@ -47,6 +48,7 @@ pub mod serve;
 pub mod setup;
 pub mod slug;
 pub mod store;
+pub mod studio;
 pub mod text;
 pub mod trials;
 pub mod untrusted;
@@ -99,6 +101,10 @@ pub enum ErrorCode {
     ModInvalid,
     /// The game or a script failed in a trial of the mod.
     TrialFailed,
+    /// The player's switch "AI access" in kjk Studio is off.
+    StudioAiOff,
+    /// kjk Studio is closed, or it closed before it answered.
+    StudioClosed,
     /// Reading or writing a file failed.
     Io,
 }
@@ -124,6 +130,8 @@ impl ErrorCode {
             ErrorCode::LibraryMissing => "LIBRARY_MISSING",
             ErrorCode::ModInvalid => "MOD_INVALID",
             ErrorCode::TrialFailed => "TRIAL_FAILED",
+            ErrorCode::StudioAiOff => "STUDIO_AI_OFF",
+            ErrorCode::StudioClosed => "STUDIO_CLOSED",
             ErrorCode::Io => "IO",
         }
     }

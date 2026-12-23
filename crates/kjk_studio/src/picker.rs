@@ -463,6 +463,22 @@ fn validate_open(
     Ok(folder)
 }
 
+/// Opens the mod in `folder` in place of the picker, or says why Studio does
+/// not open it. The picker shows that too.
+pub(crate) fn open_mod(
+    picker: &mut Picker,
+    commands: &mut Commands,
+    camera_request: &mut console::CameraRequest,
+    folder: PathBuf,
+) -> Result<(), String> {
+    picker.closed = None;
+    open(picker, commands, camera_request, Opening::Mod(folder));
+    match &picker.closed {
+        Some(closed) => Err(closed.why.clone()),
+        None => Ok(()),
+    }
+}
+
 fn open(
     picker: &mut Picker,
     commands: &mut Commands,
@@ -646,6 +662,7 @@ fn window(
     mut commands: Commands,
     mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
+    mut ai: ResMut<crate::ai::Ai>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -666,7 +683,9 @@ fn window(
     );
     let mut opening: Option<Opening> = None;
     let mut quit = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Q));
-    top_bar(&mut root, &mut quit);
+    if let Some(on) = top_bar(&mut root, &mut quit, ai.on()) {
+        picker.message = Some(ai.switch(on));
+    }
     egui::Panel::left("projects")
         .resizable(true)
         .default_size(320.0)
@@ -873,7 +892,9 @@ pub(crate) fn import_folder_interactive(
     }
 }
 
-fn top_bar(root: &mut egui::Ui, quit: &mut bool) {
+/// The bar at the top. It answers what the player chose for AI access.
+fn top_bar(root: &mut egui::Ui, quit: &mut bool, ai_on: bool) -> Option<bool> {
+    let mut wanted = None;
     let quit_hint = if cfg!(target_os = "macos") {
         format!("Close {} (Cmd+Q).", crate::NAME)
     } else {
@@ -889,9 +910,12 @@ fn top_bar(root: &mut egui::Ui, quit: &mut bool) {
                     if ui.button("Quit").on_hover_text(quit_hint).clicked() {
                         *quit = true;
                     }
+                    ui.separator();
+                    wanted = crate::agent_ws::access_box(ui, ai_on);
                 });
             });
         });
+    wanted
 }
 
 fn level_bar(ui: &mut egui::Ui, picker: &mut Picker, opening: &mut Option<Opening>) {

@@ -9,7 +9,7 @@
 //!   (`in_view`);
 //! - in the conversation window, the objects each line's script names
 //!   (`script_names`);
-//! - over the agent link, the same under an object's details
+//! - for an AI, the same under an object's details
 //!   (`described`).
 //!
 //! The links are found again after each change of the project and each
@@ -277,7 +277,7 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut EditorState, (kind, index):
     }
 }
 
-/// An object's links for the agent link and a dump: what its scripts name
+/// An object's links for an AI and a dump: what its scripts name
 /// and what names it, each with the object, its tag, where the script
 /// hangs and the script.
 pub(crate) fn described(state: &EditorState, kind: Kind, index: usize) -> serde_json::Value {

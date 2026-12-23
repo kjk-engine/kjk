@@ -96,6 +96,9 @@ pub fn refusal(words: &[&str]) -> Option<&'static str> {
             "The agent link cannot answer the Save changes prompt. Answer it in kjk Studio's \
              window.",
         ),
+        ["ui", "link", "on"] => Some(
+            "An AI cannot turn on AI access. Turn it on at the top right of kjk Studio's window.",
+        ),
         ["recover"] | ["recover", "discard"] => Some(
             "The agent link cannot take or discard a recovery copy. Choose in kjk Studio's \
              window.",

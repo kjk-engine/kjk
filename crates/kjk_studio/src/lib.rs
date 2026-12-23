@@ -10,6 +10,7 @@
 
 mod agent;
 mod agent_ws;
+mod ai;
 mod assets;
 mod bake;
 mod character;
@@ -37,6 +38,7 @@ mod play_lighting;
 mod quest_links;
 mod quests;
 mod recover;
+mod run;
 mod script_edit;
 mod script_view;
 mod scripts_ws;
@@ -120,7 +122,7 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     shot: Option<PathBuf>,
     /// Where the camera starts: X Y Z in metres, then yaw and pitch in
-    /// degrees, as the agent link's `camera` command takes them.
+    /// degrees, as the command `camera` takes them.
     #[arg(long, num_args = 5, allow_negative_numbers = true, value_names = ["X", "Y", "Z", "YAW", "PITCH"])]
     camera: Option<Vec<f32>>,
     /// Watch mounted mod folder(s) for live asset hot-reload (`.mdl`/`.mdx`,
@@ -175,6 +177,33 @@ struct Cli {
     /// Lighting mode (`enhanced`, `classic`, or `baked`).
     #[arg(long)]
     lighting: Option<String>,
+}
+
+/// The version of this program.
+pub(crate) fn version() -> &'static str {
+    kjk_game::build_stamp().version
+}
+
+/// Whether `a` and `b` are the same folder on the disk.
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Hands the mod in `folder` to the kjk Studio that runs already. The answer
+/// is what it says, or nothing when none runs.
+fn hand_to_running(folder: &Path) -> Option<String> {
+    let folder = folder.canonicalize().ok()?;
+    let mut running = mod_manager::studio::client::Connection::open(&agent::link_folder()?, NAME)?;
+    let asked = running.ask(
+        mod_manager::studio::OPEN,
+        serde_json::json!({ "folder": folder }),
+        &mut |_| {},
+    );
+    let answer = asked.ok()?;
+    Some(answer["says"].as_str().unwrap_or("").to_string())
 }
 
 pub(crate) fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -360,6 +389,15 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             combat_modes: sim::CombatModeRegistry::new(),
         });
     }
+    // One Studio at a time shows a mod that the launcher or a folder opens.
+    let in_window = !headless && cli.shot.is_none() && cli.cmds.is_none();
+    if module.is_none()
+        && in_window
+        && let Some(says) = hand_to_running(Path::new(game))
+    {
+        println!("{says}");
+        return ExitCode::SUCCESS;
+    }
     let setup = match module {
         Some(module) => {
             let new_map = (cli.new_map.as_deref())
@@ -398,6 +436,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
             },
             bare: true,
             quit: true,
+            ticket: picture::Ticket::default(),
         });
     }
     let camera = cli.camera.map(|numbers| console::CameraPose {
@@ -649,6 +688,7 @@ fn run_character(cli: &Cli) -> ExitCode {
             },
             bare: true,
             quit: true,
+            ticket: picture::Ticket::default(),
         });
     }
     let camera = cli

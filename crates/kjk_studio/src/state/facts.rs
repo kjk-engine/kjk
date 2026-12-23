@@ -238,7 +238,7 @@ pub(crate) fn publish(state: Res<EditorState>, mut facts: ResMut<DumpFacts>) {
 }
 
 /// Everything a dump says of the editor (its `editor` fact), which the
-/// agent link writes too (`level`): the project, every object, the
+/// command `level` writes too: the project, every object, the
 /// selection, the props and boxes, the lighting, the navigation mesh, the
 /// scripts and conversations, the messages and the project's problems.
 pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {

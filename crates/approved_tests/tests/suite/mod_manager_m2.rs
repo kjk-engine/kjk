@@ -2442,8 +2442,8 @@ fn status_names_the_game_that_kjk_plays() {
     assert_eq!(fs::read_dir(paths.playing()).expect("lists").count(), 0);
 }
 
-/// A `kjk mod serve` that runs in a thread until the test drops it, and the
-/// messages that it wrote.
+/// A `kjk mod serve` or `kjk mod mcp` that runs in a thread until the test
+/// drops it, and the messages that it wrote.
 pub(crate) struct Served {
     input: Option<std::io::PipeWriter>,
     written: Arc<Mutex<Vec<u8>>>,
@@ -2457,14 +2457,22 @@ impl Served {
 
     /// `checks` runs the full check.
     pub(crate) fn start_with(kjk: &Kjk, checks: Option<SharedChecks>) -> Served {
+        Served::run(kjk, |service, input, out| {
+            let input = std::io::BufReader::new(input);
+            serve::serve(service, checks, "test", input, out).expect("serves");
+        })
+    }
+
+    /// Runs `server`, which reads the lines of [`Served::send`].
+    pub(crate) fn run(
+        kjk: &Kjk,
+        server: impl FnOnce(&Service, std::io::PipeReader, Out) + Send + 'static,
+    ) -> Served {
         let (reader, input) = std::io::pipe().expect("makes a pipe");
         let written = Arc::new(Mutex::new(Vec::<u8>::new()));
         let out: Out = written.clone();
         let service = Service::new(kjk.paths().clone());
-        let thread = std::thread::spawn(move || {
-            let input = std::io::BufReader::new(reader);
-            serve::serve(&service, checks, "test", input, out).expect("serves");
-        });
+        let thread = std::thread::spawn(move || server(&service, reader, out));
         Served {
             input: Some(input),
             written,
@@ -2478,14 +2486,20 @@ impl Served {
         writeln!(input, "{line}").expect("sends a line");
     }
 
-    /// Every message of `kind` so far.
-    pub(crate) fn messages(&self, kind: &str) -> Vec<Value> {
+    /// Every message so far.
+    pub(crate) fn lines(&self) -> Vec<Value> {
         let text =
             String::from_utf8(self.written.lock().expect("the output").clone()).expect("text");
-        text.lines()
+        (text.lines())
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|message| message["type"] == kind)
             .collect()
+    }
+
+    /// Every message of `kind` so far.
+    pub(crate) fn messages(&self, kind: &str) -> Vec<Value> {
+        let mut lines = self.lines();
+        lines.retain(|message| message["type"] == kind);
+        lines
     }
 
     /// Waits up to ten seconds for a message of `kind` that `wanted`

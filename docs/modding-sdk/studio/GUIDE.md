@@ -55,7 +55,7 @@ kjk Studio organizes its tools into three workspaces, shown as tabs at the top o
 
 - **Scene** — the 3D viewport, gizmos, outliner, details panel, asset picker, lighting tools, navigation links, Jedi Academy room cutter, conversations, quests, and items.
 - **Scripts** — the NWScript editor, compiler output, and step-through debugger (`try-script --debug`).
-- **Agent** — the agent link controls, live command log, and path permissions for driving Studio from an AI assistant or script. See [AGENT.md](AGENT.md).
+- **Agent** — what an AI did in the open project. The Agent log names the AI for each change, such as "Claude Code moved MetalBox". The page also has the switch for AI access and the list of what an AI may not do. See [AGENT.md](AGENT.md).
 
 Planned future workspaces (Records, Animation events, and UI layouts) will plug into the same workspace bar when added.
 
@@ -111,7 +111,7 @@ Computer-specific data stays outside the mod folder under `<kjk>/studio/`:
 
 - recovery copies of unsaved work;
 - your custom keyboard shortcuts;
-- the agent link folder (`studio/editor-link/`);
+- the link folder of AI access (`studio/editor-link/`);
 - temporary test-play profiles (`studio/profiles/`);
 - saves made during test play (`studio/test-saves/<mod-id>/`);
 - cached asset thumbnails.
@@ -238,12 +238,19 @@ kjk Studio exports kjk mods only. It does not export loose-file mods for the ori
 
 ## Working with an AI Agent
 
-You can pair with an AI assistant in two ways:
+An AI app with MCP, the Model Context Protocol, can work in the Studio that you have open. It adds, moves and deletes things, writes conversations and scripts, and looks at pictures of the level. You see each change in the window and can undo it.
 
-- **Copy context** copies the current project, level, camera position, and selected object's details to your clipboard.
-- **Agent link** (in the **Agent** workspace) lets an assistant on your computer inspect `live.json` and send commands through `inbox.txt` into Studio's command bus while you watch and undo freely.
+1. Set up kjk in your AI app once. For Claude Code, the command is `claude mcp add kjk -- "<kjk>/bin/kjk" mod mcp`. The launcher shows the right command for your computer.
+2. Start kjk Studio, and turn on **AI access** at the top right of the window. It is off each time Studio starts, and an AI cannot turn it on.
+3. Ask the AI for a change, such as "add a crate beside the door".
 
-See [AGENT.md](AGENT.md) for the full protocol, command list, and safety rules, and `skills/kjk-studio/SKILL.md` for ready-to-use agent instructions.
+One call of an AI is one undo step. The Agent log names the AI that made the change.
+
+The choice for AIs in the launcher counts in Studio too. With **Ask first**, an AI may change the open project, and only you can save it. With **Off** and with **Pause AI**, an AI can only look. When an AI wants to open another project or to close Studio, and the project has unsaved changes, Studio asks you first.
+
+**Copy context** copies the current project, the level, the place of the camera and the details of the selected object. You can paste the text into any AI chat.
+
+A program without MCP can write commands into a file. [AGENT.md](AGENT.md) describes the tools, that file, the rules and every command. `skills/kjk-studio/SKILL.md` is the short version for an AI.
 
 ## Known Limits
 
@@ -260,7 +267,7 @@ See [AGENT.md](AGENT.md) for the full protocol, command list, and safety rules, 
 
 Repository benchmarks under `tools/kjk-studio/` exercise kjk Studio end to end against a local KOTOR 1 install without ever touching the game folder:
 
-- `tools/kjk-studio/tomb-replay/replay.py` — builds the Tomb of Vessk Tarn through the agent link (17 rooms, quest, items, quiz terminal, scripts, lights), checks facts and quiz trials, and validates/packs the resulting mod folder.
+- `tools/kjk-studio/tomb-replay/replay.py` — builds the Tomb of Vessk Tarn through the inbox of AI access (17 rooms, quest, items, quiz terminal, scripts, lights), checks facts and quiz trials, and validates/packs the resulting mod folder.
 - `tools/kjk-studio/tomb-speedrun/run.py` — builds the tomb and runs a headless `kjk --profile` playthrough from the Valley of the Dark Lords to the final reward.
 - `tools/kjk-studio/three-maps/build.py` — creates a four-level adventure (three new map recipes plus Dreshdae) in one mod folder and optionally walks all transitions via `kjk --profile`.
 - `tools/kjk-studio/big-level/measure.py` — populates a 17-room map with 1,000 objects, 200 lights, and 50 conversations and checks frame rate, save time, and full scene redraw time (requires a window for frame-rate measurement).

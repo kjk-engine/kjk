@@ -10,11 +10,11 @@ use image::GenericImageView as _;
 use kjk::mod_making::{Found, NewWish, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
-use kjk::mod_scene::{BACKGROUND, Picture, Shown};
+use kjk::mod_scene::{Picture, Shown};
 use kjk::mod_templates::{ModTemplate, WeaponKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
-use mod_manager::{Caller, Error, Service, mcp, projects, serve, trials};
+use mod_manager::{Caller, Error, Service, mcp, pictures, projects, serve, trials};
 use record::ModManifest;
 use serde_json::{Value, json};
 use vfs::Game;
@@ -481,7 +481,7 @@ fn the_pictures_of_an_answer_are_small() {
         let read = image::load_from_memory(&image.bytes).expect("a picture");
         read.to_rgb8().get_pixel(20, 20).0
     };
-    let grey = BACKGROUND.map(|part| (part * 255.0).round() as u8);
+    let grey = pictures::BACKGROUND.map(|part| (part * 255.0).round() as u8);
     let solid = colour(255);
     let half = std::array::from_fn(|at| solid[at] / 2 + grey[at] / 2);
     for (alpha, want) in [(0, grey), (128, half)] {
@@ -493,9 +493,9 @@ fn the_pictures_of_an_answer_are_small() {
             "{solid:?}"
         );
     }
-    let many = pictures("many.png", &png(10, 10, 255), mod_pictures::MOST + 5);
+    let many = pictures("many.png", &png(10, 10, 255), pictures::MOST + 5);
     let many = mod_pictures::for_answer(&many).expect("small pictures");
-    assert_eq!(many.len(), mod_pictures::MOST);
+    assert_eq!(many.len(), pictures::MOST);
 }
 
 fn my_mods(kjk: &Kjk) -> Vec<Value> {

@@ -1,141 +1,138 @@
-//! Agent workspace: agent link toggle, permissions summary, and live command log.
+//! The Agent workspace: AI access, what an AI may do, and the Agent log.
 
-#![allow(clippy::too_many_arguments)]
 use bevy_egui::egui;
+use mod_manager::access::{Access, Mode};
 
-use crate::state::EditorState;
+use crate::ai::Ai;
+use crate::theme;
 use crate::ui::UiState;
 
-/// The Agent link box, at the menu bar's right end.
-pub(crate) fn agent_link_box(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
-    let mut on = ui_state.link_on();
-    let shown = match &ui_state.link {
-        Some(link) => format!(
-            "Active in {}: writes selection state to live.json and executes commands from \
-             inbox.txt.",
-            link.folder.display()
-        ),
-        None => "Share live editor state with a local AI agent via files and accept live \
-                 commands through the Studio command bus."
-            .to_string(),
-    };
-    if ui
-        .checkbox(&mut on, "Agent link")
-        .on_hover_text(shown)
+/// What an AI may do while AI access is on.
+const ALLOWED: [&str; 4] = [
+    "Change the level, the scripts, the conversations, the items and the quests of the open project. Undo takes a change back.",
+    "Take pictures of the view.",
+    "Save, bake, test, and start the game. When you chose Ask first in the launcher, only you do these.",
+    "Open another level or project, make a new map, and close Studio. When there are unsaved changes, Studio asks you first.",
+];
+
+/// What only the player does.
+const REFUSED: [&str; 5] = [
+    "Answer Studio's question about unsaved changes.",
+    "Take or throw away the copy that Studio offers after a crash.",
+    "Change the keyboard shortcuts.",
+    "Turn AI access on.",
+    "Use files outside the kjk folder and the folder of the open project.",
+];
+
+/// The box that turns AI access on and off. It answers what the player chose.
+pub(crate) fn access_box(ui: &mut egui::Ui, on: bool) -> Option<bool> {
+    let mut wanted = on;
+    ui.checkbox(&mut wanted, "AI access")
+        .on_hover_text(
+            "While this is on, an AI app such as Claude Code can use this Studio. It is off each \
+             time Studio starts.",
+        )
         .changed()
-    {
-        ui_state.link = if on {
-            match crate::agent::Link::open(false) {
-                Ok(link) => {
-                    state.say(format!("agent link on: {}", link.folder.display()));
-                    Some(link)
-                }
-                Err(why) => {
-                    state.say(format!("the agent link did not open: {why}"));
-                    None
-                }
-            }
-        } else {
-            state.say("agent link off");
-            None
-        };
+        .then_some(wanted)
+}
+
+/// What the player's choice in the launcher means for AIs.
+fn mode_text(access: Access) -> &'static str {
+    match (access.paused, access.mode) {
+        (true, _) => "AI is paused in the launcher, so an AI can only look.",
+        (_, Mode::Off) => "AI access is off in the launcher, so an AI can only look.",
+        (_, Mode::Ask) => {
+            "You chose Ask first in the launcher. An AI can change the open project, and only you \
+             can save it."
+        }
+        (_, Mode::Allow) => {
+            "You chose Allow in the launcher. An AI can change and save the open project."
+        }
     }
 }
 
-/// Full-pane **Agent** workspace: agent link toggle, folder location,
-/// permissions summary, active batch state, and live command log.
-pub(crate) fn show_workspace(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+fn list(ui: &mut egui::Ui, title: &str, lines: &[&str]) {
+    ui.add_space(8.0);
+    theme::section(ui, title);
+    for line in lines {
+        ui.horizontal_top(|ui| {
+            ui.label("•");
+            ui.label(*line);
+        });
+    }
+}
+
+/// The whole workspace.
+pub(crate) fn show_workspace(root: &mut egui::Ui, ui_state: &mut UiState) {
     egui::Panel::left("agent_ws_sidebar")
-        .default_size(320.0)
+        .default_size(340.0)
         .resizable(true)
         .show(root, |ui| {
-            ui.heading("Agent Link");
-            ui.add_space(4.0);
-            agent_link_box(ui, state, ui_state);
-            ui.add_space(6.0);
-            if let Some(link) = &ui_state.link {
-                ui.label(
-                    egui::RichText::new(format!("Folder: {}", link.folder.display())).monospace(),
-                );
-                ui.label(format!(
-                    "Status: active ({} commands answered)",
-                    link.answered_count()
-                ));
-                if link.batch_open() {
-                    ui.label(
-                        egui::RichText::new("Batch: open (edits collapse into one undo step)")
-                            .color(egui::Color32::from_rgb(130, 220, 150)),
-                    );
-                }
-            } else if let Some(folder) = crate::agent::Link::folder() {
-                ui.label(
-                    egui::RichText::new(format!("Link folder: {}", folder.display()))
-                        .small()
-                        .weak(),
-                );
-                ui.label(egui::RichText::new("Status: off (toggle above to enable).").weak());
-            } else {
-                ui.label(
-                    egui::RichText::new("Set KJK_HOME to configure the agent link folder.").weak(),
-                );
-            }
-            ui.separator();
-            ui.strong("Permissions");
-            ui.add_space(4.0);
-            ui.label("Allowed through inbox.txt:");
-            for item in [
-                "• Scene edits (objects, props, panels, boxes, lights, lamps, nav links)",
-                "• Scripts, conversations, items, quests, and templates",
-                "• Batched undo (`begin` / `end`), camera framing, screenshots",
-                "• Exporting to the Studio exports folder and saving",
-            ] {
-                ui.label(egui::RichText::new(item).small());
-            }
-            ui.add_space(4.0);
-            ui.label("Refused for safety (window only):");
-            for item in [
-                "• Opening, closing, or switching projects without user approval",
-                "• Taking or discarding crash recovery copies",
-                "• Writing files outside the project, link, or exports folders",
-            ] {
-                ui.label(egui::RichText::new(item).small().weak());
-            }
-            ui.separator();
-            if ui.button("Copy selection context to clipboard").clicked() {
-                ui_state.copy_asked = true;
+            egui::ScrollArea::vertical().show(ui, |ui| about(ui, ui_state));
+        });
+    egui::CentralPanel::default().show(root, |ui| log(ui, &ui_state.ai));
+}
+
+fn about(ui: &mut egui::Ui, ui_state: &mut UiState) {
+    let ai = &mut ui_state.ai;
+    if let Some(on) = access_box(ui, ai.on()) {
+        ui_state.ai_wanted = Some(on);
+    }
+    if ai.on() {
+        let clients = ai.clients();
+        ui.label(if clients.is_empty() {
+            "No AI app is connected.".to_string()
+        } else {
+            format!("Connected: {}", clients.join(", "))
+        });
+        match ai.access() {
+            Ok(access) => ui.label(mode_text(access)),
+            Err(why) => ui.colored_label(theme::ERROR, why),
+        };
+    } else {
+        ui.label("AI apps cannot use this Studio.");
+    }
+    if let Some(why) = &ai.no_pipe {
+        ui.colored_label(theme::WARN, why);
+    }
+    list(ui, "An AI may", &ALLOWED);
+    list(ui, "Only you can", &REFUSED);
+    ui.add_space(8.0);
+    theme::section(ui, "Without an AI app");
+    ui.label("You can also paste a description of your selection into any chat with an AI.");
+    if ui.button("Copy the selection as text").clicked() {
+        ui_state.copy_asked = true;
+    }
+    if let Some(folder) = crate::agent::link_folder() {
+        ui.add_space(8.0);
+        ui.label("A program without MCP writes its commands into inbox.txt in this folder:");
+        ui.label(
+            egui::RichText::new(folder.display().to_string())
+                .monospace()
+                .color(theme::TEXT_DIM),
+        );
+    }
+}
+
+/// What AIs did, the newest line last.
+fn log(ui: &mut egui::Ui, ai: &Ai) {
+    ui.heading("Agent log");
+    ui.separator();
+    if ai.log.entries().next().is_none() {
+        ui.label(egui::RichText::new("No AI has done anything here yet.").weak());
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .stick_to_bottom(true)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for entry in ai.log.entries() {
+                let color = if entry.ok { theme::TEXT } else { theme::ERROR };
+                ui.label(egui::RichText::new(&entry.says).color(color));
+                ui.indent(entry.n, |ui| {
+                    let line = format!("{}   {}", entry.line, entry.answer);
+                    ui.label(egui::RichText::new(line).small().color(theme::TEXT_DIM));
+                });
             }
         });
-    egui::CentralPanel::default().show(root, |ui| {
-        ui.heading("Live Agent Command Log");
-        ui.separator();
-        if let Some(link) = &ui_state.link {
-            let entries = link.recent_answers();
-            if entries.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "No commands received yet. Write one command per line into inbox.txt.",
-                    )
-                    .weak(),
-                );
-            } else {
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for (num, cmd, reply) in entries {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new(format!("#{num}")).monospace().weak());
-                                ui.label(egui::RichText::new(cmd).monospace().strong());
-                                ui.label("→");
-                                ui.label(reply);
-                            });
-                        }
-                    });
-            }
-        } else {
-            ui.label(
-                egui::RichText::new("Enable Agent link in the left panel to inspect live traffic.")
-                    .weak(),
-            );
-        }
-    });
 }

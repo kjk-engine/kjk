@@ -33,8 +33,10 @@ pub mod project;
 pub mod recover;
 pub mod scripts;
 pub mod settings;
+pub mod table;
 pub mod template;
 pub mod toml_merge;
+pub mod tools;
 
 use std::path::PathBuf;
 

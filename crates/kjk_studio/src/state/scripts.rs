@@ -1368,7 +1368,7 @@ pub(super) fn property_of(
     param: u16,
 ) -> Result<studio_core::item_props::Property, String> {
     let kind = property_kind(state, row).ok_or(format!(
-        "the game has no item property {row}: the link's `properties` lists them"
+        "the game has no item property {row}: the command `properties` lists them"
     ))?;
     match &kind.subtypes {
         Some(table) if usize::from(subtype) >= table_len(state, table) => {
@@ -1478,8 +1478,7 @@ pub(crate) fn properties_shown(state: &EditorState, item: &fmt_odyssey::gff::Gff
         .collect()
 }
 
-/// Every kind of item property the game has, for the agent link's
-/// `properties.json`: each kind with the tables its subtype, value and
+/// Every kind of item property the game has, for `properties.json`: each kind with the tables its subtype, value and
 /// parameter are rows of, and those tables' rows by name.
 pub(crate) fn property_catalog(state: &EditorState) -> serde_json::Value {
     let mut kinds = Vec::new();

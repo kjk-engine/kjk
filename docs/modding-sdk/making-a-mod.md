@@ -239,6 +239,8 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 
 `mod` is the ID of a mod in My mods or in the library, or the absolute path of a folder.
 
+The tools whose names begin with `studio_` work in kjk Studio. With them, an AI changes the level, the conversations and the quests of the open mod, and looks at pictures of it. [AI Access in kjk Studio](studio/AGENT.md) describes them.
+
 - **Pictures.** `preview` and `try` answer with the pictures themselves, so an AI that can see looks at them at once. They are JPEG copies of at most 960 by 960 pixels, and all pictures of an answer together have at most 640 KB. An answer has at most 16 pictures. `only_in_files` is the number of the others. The large pictures are the files that `pictures` lists.
 - **Progress.** kjk sends a progress message every two seconds during longer work, when the client asks for progress.
 - **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`.

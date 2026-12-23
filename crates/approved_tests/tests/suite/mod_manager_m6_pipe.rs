@@ -1,0 +1,473 @@
+//! Tests for milestone M6 of the mod manager: the pipe between `kjk mod mcp`
+//! and kjk Studio. A small stand-in takes the place of Studio here, so that
+//! these tests need no graphics card.
+
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use mod_manager::making::{Image, Made};
+use mod_manager::mcp;
+use mod_manager::studio::client::{Connection, Lost};
+use mod_manager::studio::pipe::NoPipe;
+use mod_manager::studio::server::{Ask, Server, Wants};
+use mod_manager::studio::{self, link_folder};
+use serde_json::{Value, json};
+
+use crate::mod_manager_m1::{Kjk, Temp, kjk, write_files};
+use crate::mod_manager_m2::{Served, set_access};
+use crate::mod_manager_m5_models::mod_toml;
+
+pub(crate) const CLAUDE: &str = "Claude Code";
+
+/// The link folder of the Studio of a kjk folder.
+pub(crate) fn link_of(kjk: &Kjk) -> PathBuf {
+    link_folder(&kjk.paths().root.join("studio"), None)
+}
+
+/// What the stand-in lists: the tools that every Studio has, and one more.
+fn tools() -> Vec<Value> {
+    let mut tools = studio::always();
+    tools.push(studio::tool(
+        "studio_shot",
+        "Takes a picture.",
+        true,
+        json!({}),
+        &[],
+    ));
+    tools
+}
+
+fn made(answer: Value) -> mod_manager::Result<Made> {
+    Ok(Made {
+        answer,
+        pictures: Vec::new(),
+    })
+}
+
+/// Answers each request like a Studio: `studio_status` and `studio_run` say
+/// who asked, `studio_shot` sends a picture, and `studio_run` with the line
+/// `wait` gets no answer.
+fn stand_in(asked: &Receiver<Ask>) {
+    let mut waiting = Vec::new();
+    for ask in asked {
+        match &ask.wants {
+            Wants::Open { folder } => ask.opened(&format!("opens {}", folder.display())),
+            Wants::Call { tool, args } if tool == "studio_shot" => {
+                ask.says(format!("a picture with {} arguments", args.len()));
+                ask.answer(Ok(Made {
+                    answer: json!({ "client": ask.client }),
+                    pictures: vec![Image {
+                        shows: "the level".into(),
+                        mime: "image/jpeg",
+                        bytes: vec![1, 2, 3],
+                    }],
+                }));
+            }
+            Wants::Call { args, .. } if args.get("lines") == Some(&json!(["wait"])) => {
+                waiting.push(ask);
+            }
+            Wants::Call { tool, args } => {
+                ask.answer(made(
+                    json!({ "client": ask.client, "tool": tool, "args": args }),
+                ));
+            }
+        }
+    }
+}
+
+/// The variable that makes the test below a Studio for other tests. Its value
+/// is a link folder.
+const STAND_IN: &str = "KJK_TEST_STUDIO";
+
+/// This is no test of its own. [`StandIn`] starts it in a second process, and
+/// it answers there until that process is stopped.
+#[test]
+fn a_studio_for_the_other_tests() {
+    if let Some(folder) = std::env::var_os(STAND_IN) {
+        let (_server, asked) =
+            Server::open(Path::new(&folder), "test", tools()).expect("opens the pipe");
+        stand_in(&asked);
+    }
+}
+
+/// The arguments that make the program of these tests a stand-in.
+const ARGS: [&str; 3] = [
+    "--exact",
+    "mod_manager_m6_pipe::a_studio_for_the_other_tests",
+    "--nocapture",
+];
+
+/// A Studio in another process, which can crash.
+struct StandIn(Child);
+
+impl StandIn {
+    fn start(link: &Path) -> StandIn {
+        let program = std::env::current_exe().expect("this program");
+        let mut child = Command::new(program);
+        (child.args(ARGS).env(STAND_IN, link))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        StandIn(child.spawn().expect("starts the stand-in"))
+    }
+
+    /// Ends the process at once, as a crash does.
+    fn crash(&mut self) {
+        self.0.kill().expect("stops the stand-in");
+        self.0.wait().expect("the stand-in ends");
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Tries `make` for up to ten seconds until it has something.
+pub(crate) fn soon<T>(what: &str, make: impl FnMut() -> Option<T>) -> T {
+    within(10, what, make)
+}
+
+/// Tries `make` for up to `seconds` until it has something.
+fn within<T>(seconds: u64, what: &str, mut make: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(made) = make() {
+            return made;
+        }
+        assert!(Instant::now() < end, "no {what} in {seconds} seconds");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn connect(link: &Path, client: &str) -> Connection {
+    soon("pipe", || Connection::open(link, client))
+}
+
+fn run(connection: &mut Connection, line: &str) -> Result<Value, Lost> {
+    let call = json!({ "name": "studio_run", "arguments": { "lines": [line] } });
+    connection.ask("tools/call", call, &mut |_| {})
+}
+
+/// An AI app that uses `kjk mod mcp` over its input and output.
+pub(crate) struct App {
+    served: Served,
+    asked: u64,
+}
+
+impl App {
+    /// `version` is the version of MCP that the app speaks in the handshake.
+    pub(crate) fn start(kjk: &Kjk, version: &str) -> App {
+        let served = Served::run(kjk, |service, input, out| {
+            mcp::serve(service, None, None, "test", BufReader::new(input), out).expect("serves");
+        });
+        let mut app = App { served, asked: 0 };
+        let hello = json!({
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": { "name": CLAUDE, "version": "1" },
+        });
+        let answer = app.ask("initialize", hello);
+        assert_eq!(answer["capabilities"]["tools"]["listChanged"], true);
+        app
+    }
+
+    /// Sends a request and waits for its result. A real Studio can take a
+    /// while for its first picture on a slow computer.
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = self.asked;
+        let what = format!("answer to {method} {params}");
+        self.served
+            .send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let answer = within(60, &what, || {
+            (self.served.lines().into_iter()).find(|message| message["id"] == id)
+        });
+        answer["result"].clone()
+    }
+
+    pub(crate) fn call(&mut self, tool: &str, args: Value) -> Value {
+        let params = json!({
+            "name": tool,
+            "arguments": args,
+            "_meta": { "progressToken": "p" },
+        });
+        self.ask("tools/call", params)
+    }
+
+    pub(crate) fn studios_tools(&mut self) -> Vec<String> {
+        let list = self.ask("tools/list", json!({}));
+        (list["tools"].as_array().expect("tools").iter())
+            .filter_map(|tool| tool["name"].as_str())
+            .filter(|name| name.starts_with(studio::PREFIX))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The messages of `method` that came without a request.
+    fn told(&self, method: &str) -> Vec<Value> {
+        let lines = self.served.lines().into_iter();
+        lines.filter(|line| line["method"] == method).collect()
+    }
+}
+
+/// Two AIs that ask at the same time get their own answers, and Studio knows
+/// the name of each one.
+#[test]
+fn two_ais_at_once_get_their_own_answers() {
+    let kjk = kjk("m6-pipe-two");
+    let link = link_of(&kjk);
+    let (server, asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+    let studio = std::thread::spawn(move || {
+        // The answers go out in the other order.
+        let both: Vec<Ask> = asked.iter().take(2).collect();
+        for ask in both.iter().rev() {
+            let Wants::Call { args, .. } = &ask.wants else {
+                panic!("{:?}", ask.wants);
+            };
+            ask.answer(made(
+                json!({ "client": ask.client, "lines": args["lines"] }),
+            ));
+        }
+    });
+    let asks: Vec<_> = [(CLAUDE, "select a"), ("Codex", "select b"), ("You", "")]
+        .into_iter()
+        .map(|(client, line)| {
+            let mut connection = connect(&link, client);
+            std::thread::spawn(move || {
+                if line.is_empty() {
+                    return connection;
+                }
+                let answer = run(&mut connection, line).expect("an answer");
+                let wanted = json!({ "ok": true, "client": client, "lines": [line] });
+                assert_eq!(answer["structuredContent"], wanted);
+                connection
+            })
+        })
+        .collect();
+    let connections: Vec<Connection> = (asks.into_iter())
+        .map(|ask| ask.join().expect("the AI ends well"))
+        .collect();
+    studio.join().expect("the stand-in ends well");
+    // An AI cannot call itself by the player's name.
+    assert_eq!(server.clients(), [CLAUDE, "Codex", "You (AI)"]);
+    drop(connections);
+    soon("empty list", || server.clients().is_empty().then_some(()));
+}
+
+/// A request that Studio cannot answer any more ends, and so does one that
+/// the pipe does not know.
+#[test]
+fn a_request_without_an_answer_ends() {
+    let kjk = kjk("m6-pipe-ends");
+    let link = link_of(&kjk);
+    let (_server, asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+    let mut connection = connect(&link, CLAUDE);
+    match connection.ask("prompts/list", json!({}), &mut |_| {}) {
+        Err(Lost::Refused(why)) => assert_eq!(why, "kjk has no method prompts/list."),
+        other => panic!("{other:?}"),
+    }
+    std::thread::spawn(move || drop(asked.recv()));
+    assert!(matches!(run(&mut connection, "undo"), Err(Lost::Closed)));
+}
+
+/// Studio's tools join the list of `kjk mod mcp` when Studio opens. After a
+/// crash, the call that waits ends within a second, the tools leave the list,
+/// and the next Studio opens its pipe in the same folder.
+#[test]
+fn the_ai_app_sees_studio_open_and_crash() {
+    const CHANGED: &str = "notifications/tools/list_changed";
+    let kjk = kjk("m6-pipe-app");
+    let link = link_of(&kjk);
+    let mut app = App::start(&kjk, "2025-06-18");
+    assert_eq!(app.studios_tools(), studio::ALWAYS);
+    let closed = app.call("studio_status", json!({}));
+    assert_eq!(
+        closed["structuredContent"],
+        json!({ "ok": true, "open": false })
+    );
+    let refused = app.call("studio_run", json!({ "lines": ["undo"] }));
+    assert_eq!(refused["isError"], true);
+    assert_eq!(refused["structuredContent"]["error_code"], "STUDIO_CLOSED");
+    for round in 1..=2 {
+        let mut studio = StandIn::start(&link);
+        soon("message about the list", || {
+            (app.told(CHANGED).len() == 2 * round - 1).then_some(())
+        });
+        assert_eq!(
+            app.studios_tools(),
+            ["studio_status", "studio_open", "studio_run", "studio_shot"]
+        );
+        let shot = app.call("studio_shot", json!({ "a": 1 }));
+        assert_eq!(
+            shot["structuredContent"],
+            json!({ "ok": true, "client": CLAUDE })
+        );
+        let kinds: Vec<&Value> = (shot["content"].as_array().expect("content").iter())
+            .map(|part| &part["type"])
+            .collect();
+        assert_eq!(kinds, ["text", "text", "image"]);
+        let progress = app.told("notifications/progress").pop().expect("progress");
+        assert_eq!(progress["params"]["message"], "a picture with 1 arguments");
+        assert_eq!(progress["params"]["progressToken"], "p");
+
+        app.served.send(&json!({
+            "jsonrpc": "2.0",
+            "id": "waits",
+            "method": "tools/call",
+            "params": { "name": "studio_run", "arguments": { "lines": ["wait"] } },
+        }));
+        std::thread::sleep(Duration::from_millis(300));
+        let answers = |app: &App| {
+            let lines = app.served.lines().into_iter();
+            let waited: Vec<Value> = lines.filter(|line| line["id"] == "waits").collect();
+            waited
+        };
+        assert_eq!(answers(&app).len(), round - 1);
+        studio.crash();
+        let crashed = Instant::now();
+        let answer = soon("answer after the crash", || {
+            answers(&app).get(round - 1).cloned()
+        });
+        assert!(
+            crashed.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            crashed.elapsed()
+        );
+        let answer = &answer["result"]["structuredContent"];
+        assert_eq!(answer["error_code"], "STUDIO_CLOSED", "{answer}");
+        soon("second message about the list", || {
+            (app.told(CHANGED).len() == 2 * round).then_some(())
+        });
+        assert_eq!(app.studios_tools(), studio::ALWAYS);
+    }
+}
+
+/// One link folder has one Studio at a time, and a Studio with a name has its
+/// own folder.
+#[test]
+fn each_studio_has_a_pipe_of_its_own() {
+    let temp = Temp::new("m6-pipe-names");
+    let studio_folder = temp.0.join("studio");
+    let open = |instance: Option<&str>| {
+        Server::open(&link_folder(&studio_folder, instance), "test", tools())
+    };
+    let first = open(None).expect("opens the pipe");
+    assert!(matches!(open(None), Err(NoPipe::Taken)));
+    let second = open(Some("second")).expect("opens a pipe of its own");
+    assert_ne!(first.0.place(), second.0.place());
+    for (value, name) in [
+        (None, None),
+        (Some("1"), None),
+        (Some(""), None),
+        (Some("second"), Some("second")),
+        (Some("../x"), None),
+        (Some("a b"), None),
+    ] {
+        assert_eq!(studio::instance(value), name, "{value:?}");
+    }
+}
+
+/// Only the player's account can open the pipe. The pipe of a folder with a
+/// long path is in the temporary folder, where the same rule holds.
+#[cfg(unix)]
+#[test]
+fn only_the_players_account_opens_the_pipe() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path| {
+        let found = std::fs::symlink_metadata(path).expect("is there");
+        found.permissions().mode() & 0o777
+    };
+    let temp = Temp::new("m6-pipe-account");
+    let long = temp.0.join("a-long-name".repeat(8));
+    for (studio_folder, inside) in [(temp.0.clone(), None), (long, Some(false))] {
+        let link = link_folder(&studio_folder, None);
+        let (server, _asked) = Server::open(&link, "test", tools()).expect("opens the pipe");
+        let socket = server.place();
+        let own = link.canonicalize().expect("the link folder");
+        if let Some(inside) = inside {
+            assert_eq!(socket.starts_with(own), inside, "{}", socket.display());
+        }
+        assert!(socket.as_os_str().len() <= 103);
+        assert_eq!(mode(socket), 0o600, "{}", socket.display());
+        assert_eq!(mode(socket.parent().expect("a folder")), 0o700);
+        connect(&link, CLAUDE);
+        // A file that is no pipe is not opened.
+        std::fs::remove_file(socket).expect("removes the pipe");
+        std::fs::write(socket, "").expect("writes a file");
+        assert!(Connection::open(&link, CLAUDE).is_none());
+        std::fs::remove_file(socket).expect("removes the file");
+    }
+}
+
+/// `studio_open` starts the program that the launcher names, and answers what
+/// that Studio shows. It starts nothing for an AI that may not change mods.
+#[cfg(unix)]
+#[test]
+fn studio_open_starts_the_program_of_the_launcher() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let kjk = kjk("m6-pipe-open");
+    let link = link_of(&kjk);
+    let paths = kjk.paths();
+    write_files(
+        &paths.projects.join("my-mod"),
+        &[("mod.toml", mod_toml("my-mod", vfs::Game::Kotor1).as_bytes())],
+    );
+    let mut app = App::start(&kjk, "2025-11-25");
+    let mut refused = |name: &str, code: &str, says: &str| {
+        let answer = app.call("studio_open", json!({ "mod": name }));
+        assert_eq!(answer["structuredContent"]["error_code"], code, "{answer}");
+        assert!(answer.to_string().contains(says), "{answer}");
+    };
+    refused("another-mod", "MOD_NOT_FOUND", "my_mods");
+    refused("my-mod", "STUDIO_CLOSED", "launcher");
+    set_access(&kjk, "off");
+    refused("my-mod", "ACCESS_DISABLED", "");
+    set_access(&kjk, "ask");
+    let started = kjk.temp.0.join("started");
+    let program = |name: &str, does: &str| {
+        let program = kjk.temp.0.join(name);
+        let script = format!(
+            "#!/bin/sh\necho \"$1\" >> '{}'\n{does}\n",
+            started.display()
+        );
+        std::fs::write(&program, script).expect("writes a program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("makes it a program");
+        let launcher = json!({ "path": "/nowhere", "studio": program });
+        std::fs::write(paths.root.join("launcher.json"), launcher.to_string())
+            .expect("writes the launcher's file");
+    };
+    program("broken", "exit 3");
+    refused("my-mod", "STUDIO_CLOSED", "stopped while it opened");
+    let test = std::env::current_exe().expect("this program");
+    // macOS takes this variable away from a shell, and the test needs it.
+    let libraries = "DYLD_FALLBACK_LIBRARY_PATH";
+    let folders = std::env::var(libraries).unwrap_or_else(|_| String::new());
+    program(
+        "studio",
+        &format!(
+            "echo $$ > '{}'\n{libraries}='{folders}' {STAND_IN}='{}' exec '{}' {}",
+            kjk.temp.0.join("pid").display(),
+            link.display(),
+            test.display(),
+            ARGS.join(" ")
+        ),
+    );
+    let opened = app.call("studio_open", json!({ "mod": "my-mod" }));
+    assert_eq!(
+        opened["structuredContent"]["tool"], "studio_status",
+        "{opened}"
+    );
+    assert_eq!(opened["structuredContent"]["client"], CLAUDE);
+    let folder = paths.projects.join("my-mod");
+    let started = std::fs::read_to_string(started).expect("the starts");
+    assert_eq!(started, format!("{0}\n{0}\n", folder.display()));
+    let pid = std::fs::read_to_string(kjk.temp.0.join("pid")).expect("the process");
+    let ended = Command::new("kill").arg(pid.trim()).status();
+    assert!(ended.expect("runs kill").success());
+}

@@ -37,9 +37,10 @@ use crate::live::{self, ClientFlag};
 use crate::making::{self, Call, Made, Maker, Making};
 use crate::scan::Checks;
 use crate::serve::{self, Out};
+use crate::studio::relay::{Called, Relay};
 use crate::{
     Error, ModCommand, Result, ai_error_json, explain, ok_json, pending, projects, query, store,
-    text, untrusted,
+    studio, text, untrusted,
 };
 
 /// The current MCP version, which needs no handshake.
@@ -50,7 +51,9 @@ pub const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-1
 
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
-const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
+pub(crate) const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
+/// Where [`META_CLIENT`] is in the parameters of a request.
+pub(crate) const META_CLIENT_POINTER: &str = "/_meta/io.modelcontextprotocol~1clientInfo";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
 const PARSE_ERROR: i64 = -32700;
@@ -63,11 +66,15 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 const NAME_BYTES: usize = 64;
 
 /// The actor of a client that sends no name.
-const UNNAMED: &str = "AI";
+pub const UNNAMED: &str = "AI";
 
 /// How long a client may keep the answers of `server/discover` and
 /// `tools/list`, in milliseconds.
 const KEEP_MS: u64 = 60 * 60 * 1000;
+
+/// How long a client may keep them when the tools of kjk Studio can join the
+/// list, in milliseconds.
+const KEEP_WITH_STUDIO_MS: u64 = 30 * 1000;
 
 /// What the server tells every client first.
 pub const INSTRUCTIONS: &str = "These tools read and change the player's mods for KOTOR and KOTOR II in kjk. \
@@ -84,9 +91,14 @@ guide prints the kjk-mods skill and the other guides. Read the skill's section a
 find has the names of the things in the player's game. Look a name up with it before you write the name in a file. \
 new writes the files of the mod to a folder in My mods, and you change those files with your own file tools.";
 
+/// What the instructions go on with when the server reaches kjk Studio.
+pub const STUDIO_INSTRUCTIONS: &str = " The tools whose names begin with studio_ work in kjk Studio, the editor for levels, conversations, items and quests. \
+studio_status shows whether kjk Studio is open. While it is open, the list has more of its tools. \
+The guide topic studio-commands explains them.";
+
 /// A JSON-RPC error.
 #[derive(Debug)]
-struct Fault {
+pub(crate) struct Fault {
     code: i64,
     message: String,
     data: Option<Value>,
@@ -99,6 +111,22 @@ impl Fault {
             message: message.into(),
             data: None,
         }
+    }
+
+    pub(crate) fn not_json(why: &serde_json::Error) -> Fault {
+        Fault::new(PARSE_ERROR, format!("The line is not JSON: {why}"))
+    }
+
+    pub(crate) fn no_method(method: &str) -> Fault {
+        let method = untrusted::clean(method);
+        Fault::new(METHOD_NOT_FOUND, format!("kjk has no method {method}."))
+    }
+
+    pub(crate) fn bad_call() -> Fault {
+        Fault::new(
+            INVALID_PARAMS,
+            "A tool call needs the name of a tool, and its arguments must be a JSON object.",
+        )
     }
 }
 
@@ -135,6 +163,8 @@ pub struct Server<'a> {
     actor: Option<String>,
     /// The client's mark in `<kjk>/mods/clients/`, for `live.json`.
     flag: Option<ClientFlag>,
+    /// The way to kjk Studio.
+    studio: Option<Relay>,
 }
 
 /// Serves MCP from `input` until it ends. `checks` runs the full issue
@@ -148,6 +178,7 @@ pub fn serve(
     out: Out,
 ) -> io::Result<()> {
     let mut server = Server::new(service, checks, version, out.clone()).with_maker(maker);
+    server.studio = Some(Relay::start(&service.paths, out.clone()));
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -178,6 +209,7 @@ impl<'a> Server<'a> {
             legacy: None,
             actor: None,
             flag: None,
+            studio: None,
         }
     }
 
@@ -198,19 +230,15 @@ impl<'a> Server<'a> {
 
     fn instructions(&self) -> String {
         let making = self.maker.map_or("", |_| MAKING_INSTRUCTIONS);
-        format!("{INSTRUCTIONS}{making}")
+        let studio = (self.studio.as_ref()).map_or("", |_| STUDIO_INSTRUCTIONS);
+        format!("{INSTRUCTIONS}{making}{studio}")
     }
 
     /// The answer to one line of input, when it needs one.
     pub fn line(&mut self, line: &str) -> Option<Value> {
         let message: Value = match serde_json::from_str(line) {
             Ok(message) => message,
-            Err(error) => {
-                return Some(failure(
-                    &Value::Null,
-                    Fault::new(PARSE_ERROR, format!("The line is not JSON: {error}")),
-                ));
-            }
+            Err(error) => return Some(failure(&Value::Null, Fault::not_json(&error))),
         };
         match message {
             Value::Array(items) if items.is_empty() => Some(failure(
@@ -261,10 +289,7 @@ impl<'a> Server<'a> {
                 ),
             ));
         }
-        Some(match self.request(method, &params) {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(fault) => failure(&id, fault),
-        })
+        Some(response(&id, self.request(method, &params)))
     }
 
     fn request(&mut self, method: &str, params: &Value) -> std::result::Result<Value, Fault> {
@@ -274,17 +299,26 @@ impl<'a> Server<'a> {
             "server/discover" => Ok(self.finish(Era::Modern, self.discover())),
             "tools/list" => {
                 let era = self.era(params)?;
-                Ok(self.finish(era, tools_list(era, self.tools())))
+                // Only the older versions send messages that nobody asked for.
+                let tells = era != Era::Modern;
+                let studio = (self.studio.as_ref()).map_or_else(Vec::new, |it| it.tools(tells));
+                let list = tools_list(era, self.tools(), studio, self.keep_ms());
+                Ok(self.finish(era, list))
             }
             "tools/call" => {
                 let era = self.era(params)?;
                 let result = self.call(era, params)?;
                 Ok(self.finish(era, result))
             }
-            other => Err(Fault::new(
-                METHOD_NOT_FOUND,
-                format!("kjk has no method {}.", untrusted::clean(other)),
-            )),
+            other => Err(Fault::no_method(other)),
+        }
+    }
+
+    /// How long a client may keep the lists of this server.
+    fn keep_ms(&self) -> u64 {
+        match self.studio {
+            Some(_) => KEEP_WITH_STUDIO_MS,
+            None => KEEP_MS,
         }
     }
 
@@ -310,23 +344,20 @@ impl<'a> Server<'a> {
             "supportedVersions": supported,
             "capabilities": { "tools": {} },
             "instructions": self.instructions(),
-            "ttlMs": KEEP_MS,
+            "ttlMs": self.keep_ms(),
             "cacheScope": "public",
         })
     }
 
     fn initialize(&mut self, params: &Value) -> Value {
-        let asked = params.get("protocolVersion").and_then(Value::as_str);
-        let version = (LEGACY.into_iter())
-            .find(|version| Some(*version) == asked)
-            .unwrap_or(LEGACY[0]);
+        let version = version_for(params.get("protocolVersion").and_then(Value::as_str));
         self.legacy = Some(version);
         // A client without a name is listed in `live.json` too.
         let name = params.pointer("/clientInfo/name").and_then(Value::as_str);
         self.met(name.unwrap_or(UNNAMED));
         json!({
             "protocolVersion": version,
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": { "tools": { "listChanged": self.studio.is_some() } },
             "serverInfo": self.server_info(),
             "instructions": self.instructions(),
         })
@@ -394,20 +425,7 @@ impl<'a> Server<'a> {
     /// Notes the client's name, which becomes the actor of its changes, and
     /// marks the client as connected in `live.json`.
     fn met(&mut self, name: &str) {
-        let mut actor = untrusted::clean(name);
-        if actor.len() > NAME_BYTES {
-            let mut end = NAME_BYTES;
-            while !actor.is_char_boundary(end) {
-                end -= 1;
-            }
-            actor.truncate(end);
-        }
-        let actor = match actor.trim() {
-            "" => UNNAMED.to_string(),
-            // An AI never takes the name of the player or of a program.
-            name if Caller::of_actor(name) != Caller::Ai => format!("{name} (AI)"),
-            name => name.to_string(),
-        };
+        let actor = client_name(name);
         if self.flag.is_none() {
             self.flag = ClientFlag::hold(
                 &self.service.paths,
@@ -423,12 +441,6 @@ impl<'a> Server<'a> {
     fn call(&mut self, era: Era, params: &Value) -> std::result::Result<Value, Fault> {
         let name = (params.get("name").and_then(Value::as_str))
             .ok_or_else(|| Fault::new(INVALID_PARAMS, "The call names no tool."))?;
-        let tool = (self.tools().find(|tool| tool.name == name)).ok_or_else(|| {
-            Fault::new(
-                INVALID_PARAMS,
-                format!("kjk has no tool {}.", untrusted::clean(name)),
-            )
-        })?;
         let args = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(args)) => args.clone(),
@@ -439,32 +451,46 @@ impl<'a> Server<'a> {
                 ));
             }
         };
-        // MCP's progress tokens are strings or numbers.
-        let token = (params.pointer("/_meta/progressToken"))
-            .filter(|token| token.is_string() || token.is_number())
-            .cloned();
+        let token = progress_token(params);
+        if let Some(studio) = &self.studio
+            && name.starts_with(studio::PREFIX)
+        {
+            let paths = &self.service.paths;
+            let mut says = self.says(token.as_ref());
+            let called = studio.call(paths, self.actor(), (name, &args), &mut says);
+            let result = match called {
+                Ok(Called::Studio(result)) => result,
+                Ok(Called::Closed(made)) => tool_result(Ok(made)),
+                Err(why) => tool_result(Err(why)),
+            };
+            return Ok(for_era(era, result));
+        }
+        let tool = (self.tools().find(|tool| tool.name == name)).ok_or_else(|| {
+            Fault::new(
+                INVALID_PARAMS,
+                format!("kjk has no tool {}.", untrusted::clean(name)),
+            )
+        })?;
         let answer = self.run(tool, &args, token.as_ref());
-        Ok(tool_result(era, answer))
+        Ok(for_era(era, tool_result(answer)))
     }
 
-    /// Runs `tool` with `args`. Progress goes to the client as
-    /// `notifications/progress` when `token` is given.
-    fn run(&self, tool: &Tool, args: &Map<String, Value>, token: Option<&Value>) -> Result<Made> {
+    /// Sends the progress of a call to the client as `notifications/progress`,
+    /// when `token` is given.
+    fn says(&self, token: Option<&Value>) -> impl FnMut(String) + use<> {
+        let (token, out) = (token.cloned(), self.out.clone());
         let mut sent = 0_u64;
-        let mut says = |message: String| {
-            let Some(token) = token else {
-                return;
-            };
-            sent += 1;
-            let _ = serve::send(
-                &self.out,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/progress",
-                    "params": { "progressToken": token, "progress": sent, "message": message },
-                }),
-            );
-        };
+        move |message| {
+            if let Some(token) = &token {
+                sent += 1;
+                let _ = serve::send(&out, &progress(token, sent, &message));
+            }
+        }
+    }
+
+    /// Runs `tool` with `args`.
+    fn run(&self, tool: &Tool, args: &Map<String, Value>, token: Option<&Value>) -> Result<Made> {
+        let mut says = self.says(token);
         check_args(tool, args)?;
         let mut progress = |step: Progress| {
             // A 7z archive does not tell how many files it has before the
@@ -542,6 +568,56 @@ pub(crate) fn call_hint(tool: &str, args: &[(&str, Value)]) -> String {
     }
 }
 
+/// The name of the AI app `name`, as the actor of its changes.
+pub(crate) fn client_name(name: &str) -> String {
+    let mut actor = untrusted::clean(name);
+    if actor.len() > NAME_BYTES {
+        let mut end = NAME_BYTES;
+        while !actor.is_char_boundary(end) {
+            end -= 1;
+        }
+        actor.truncate(end);
+    }
+    match actor.trim() {
+        "" => UNNAMED.to_string(),
+        // An AI never takes the name of the player or of a program.
+        name if Caller::of_actor(name) != Caller::Ai => format!("{name} (AI)"),
+        name => name.to_string(),
+    }
+}
+
+/// The version that `initialize` answers to a client that asks for `asked`.
+pub(crate) fn version_for(asked: Option<&str>) -> &'static str {
+    (LEGACY.into_iter())
+        .find(|version| Some(*version) == asked)
+        .unwrap_or(LEGACY[0])
+}
+
+/// The token with which a client asks for the progress of a request. MCP's
+/// progress tokens are strings or numbers.
+pub(crate) fn progress_token(params: &Value) -> Option<Value> {
+    (params.pointer("/_meta/progressToken"))
+        .filter(|token| token.is_string() || token.is_number())
+        .cloned()
+}
+
+/// The message number `sent` about the progress of the request with `token`.
+pub(crate) fn progress(token: &Value, sent: u64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": { "progressToken": token, "progress": sent, "message": message },
+    })
+}
+
+/// The answer to the request `id`.
+pub(crate) fn response(id: &Value, answer: std::result::Result<Value, Fault>) -> Value {
+    match answer {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(fault) => failure(id, fault),
+    }
+}
+
 fn failure(id: &Value, fault: Fault) -> Value {
     let mut error = json!({ "code": fault.code, "message": fault.message });
     if let Some(data) = fault.data {
@@ -554,11 +630,11 @@ fn to_value(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|error| Error::bad(error.to_string()))
 }
 
-/// The result of a tool call: the answer as JSON text, and as structured
-/// content where the version has it. A refusal is a result with `isError`,
-/// so that the AI reads its `error_code` and `hint`. The hint names tools
-/// and their arguments. Pictures come after the text.
-fn tool_result(era: Era, answer: Result<Made>) -> Value {
+/// The result of a tool call: the answer as JSON text and as structured
+/// content. A refusal is a result with `isError`, so that the AI reads its
+/// `error_code` and `hint`. The hint names tools and their arguments. Pictures
+/// come after the text.
+pub(crate) fn tool_result(answer: Result<Made>) -> Value {
     let (value, pictures, refused) = match answer {
         Ok(made) => (ok_json(made.answer), made.pictures, false),
         Err(mut error) => {
@@ -571,9 +647,16 @@ fn tool_result(era: Era, answer: Result<Made>) -> Value {
         .into_iter()
         .chain(making::content(&pictures))
         .collect();
-    let mut result = json!({ "content": content, "isError": refused });
-    if era.structured() {
-        result["structuredContent"] = value;
+    json!({ "content": content, "isError": refused, "structuredContent": value })
+}
+
+/// The result `result` of a tool call for a client that speaks the version
+/// `era`.
+fn for_era(era: Era, mut result: Value) -> Value {
+    if !era.structured()
+        && let Value::Object(fields) = &mut result
+    {
+        fields.remove("structuredContent");
     }
     result
 }
@@ -797,10 +880,15 @@ impl Tool {
     }
 }
 
-fn tools_list(era: Era, tools: impl Iterator<Item = &'static Tool>) -> Value {
-    let tools: Vec<Value> = tools.map(Tool::json).collect();
+fn tools_list(
+    era: Era,
+    tools: impl Iterator<Item = &'static Tool>,
+    studio: Vec<Value>,
+    keep_ms: u64,
+) -> Value {
+    let tools: Vec<Value> = tools.map(Tool::json).chain(studio).collect();
     match era {
-        Era::Modern => json!({ "tools": tools, "ttlMs": KEEP_MS, "cacheScope": "public" }),
+        Era::Modern => json!({ "tools": tools, "ttlMs": keep_ms, "cacheScope": "public" }),
         Era::Legacy(_) => json!({ "tools": tools }),
     }
 }
@@ -1534,7 +1622,7 @@ const IN_PROFILE: Arg = flag(
 );
 
 /// The topics of `guide`, by their names in `kjk mod guide`.
-pub const GUIDES: [&str; 11] = [
+pub const GUIDES: [&str; 12] = [
     "skill",
     "making-a-mod",
     "models",
@@ -1546,6 +1634,7 @@ pub const GUIDES: [&str; 11] = [
     "code",
     "hooks",
     "studio",
+    "studio-commands",
 ];
 
 /// The kinds of things that `find` looks for, by their names in
@@ -1597,7 +1686,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Guide,
         "guide",
-        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a package), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and scripts), rules (every number of the rules), menus (colours and layouts of the menus), code (WebAssembly), hooks (the functions of WebAssembly and their data) and studio (areas, maps and light). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one.",
+        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a package), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and scripts), rules (every number of the rules), menus (colours and layouts of the menus), code (WebAssembly), hooks (the functions of WebAssembly and their data), studio (areas, maps and light) and studio-commands (how an AI works in kjk Studio, with every command). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one.",
         &[
             maybe_pick("topic", "The guide to print.", &GUIDES),
             maybe(

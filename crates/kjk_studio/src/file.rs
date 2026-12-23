@@ -588,10 +588,8 @@ fn apply_switch(
     scene: kjk_game::viewer::LoadedScene,
 ) {
     crate::child::reset_stopped();
-    let keep_link = ui_state.link.take();
     *state = new_state;
     *ui_state = UiState::default();
-    ui_state.link = keep_link;
     crate::picker::look_from_entry(camera_request, &scene);
     set_primary_scene_commands(commands, Box::new(scene));
 }

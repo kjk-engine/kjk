@@ -591,7 +591,7 @@ pub(crate) fn kotor_models(state: &mut EditorState) -> std::sync::Arc<Vec<String
 
 /// The file or folder `path` that a command names, as the command may use
 /// it. A command from the window or the command line is the person's own,
-/// and uses any path. A command that came through the agent link
+/// and uses any path. A command that an AI sent
 /// (`EditorState::from_link`) uses a path only in the folders of its use
 /// `of` (`studio_core::agent_link::check`). An agent reads text other people
 /// wrote (a mod's files, a project's conversations), and a line it was
@@ -605,7 +605,7 @@ pub(super) fn link_path(
         return Ok(PathBuf::from(path));
     }
     let folders = agent_link::Folders {
-        link: crate::agent::Link::folder(),
+        link: crate::agent::link_folder(),
         project: Some(state.editor.project.folder.clone()),
         exports: studio_core::studio_folder(|var| std::env::var(var).ok())
             .map(|folder| folder.join("exports")),

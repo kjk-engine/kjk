@@ -995,8 +995,7 @@ impl Project {
         let mut save = Save::new(&self.folder, &self.known);
 
         let active = self.active_level();
-        let levels = (self.parked.iter()).map(|(module, level)| (module, level));
-        for (module, level) in std::iter::once((&self.module, &active)).chain(levels) {
+        for (module, level) in std::iter::once((&self.module, &active)).chain(&self.parked) {
             let area = &level.area;
             if self.stock.get(area) != Some(&level.git) {
                 save.gff(&override_dir.join(format!("{area}.git")), &level.git);

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::run::Job;
 
 /// Template resource type for a GIT object kind.
 pub(crate) fn kind_restype(kind: Kind) -> ResType {
@@ -931,22 +932,24 @@ pub(crate) fn redraw(
                 state.setup.bakes.insert(0, bake.clone());
                 state.bake = Some(bake);
                 state.light_view = kjk_game::light_mode::Mode::Baked;
-                state.say(format!(
-                    "Bake \"{}\" finished in {seconds} s ({}).",
-                    job.label, job.status
-                ));
+                state.end(
+                    Job::Bake,
+                    Ok(format!(
+                        "Bake \"{}\" finished in {seconds} s ({}).",
+                        job.label, job.status
+                    )),
+                );
                 if std::mem::take(&mut state.bake_renew)
                     && let Err(why) = keep_shown_bake(&mut state)
                 {
-                    state.say(format!("Failed to save bake to project: {why}"));
+                    let why = format!("Failed to save bake to project: {why}");
+                    state.end(Job::Bake, Err(why));
                 }
             }
             Err(why) => {
                 state.bake_renew = false;
-                state.say(format!(
-                    "Bake \"{}\" failed after {seconds} s: {why}",
-                    job.label
-                ));
+                let why = format!("Bake \"{}\" failed after {seconds} s: {why}", job.label);
+                state.end(Job::Bake, Err(why));
             }
         }
     }
@@ -967,7 +970,7 @@ pub(crate) fn redraw(
             (state.audit_job.take()).map_or(0, |(started, _)| started.elapsed().as_secs());
         match audited {
             Ok(output) => finish_audit(&mut state, &output, seconds),
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Audit, Err(why)),
         }
     }
     // A try that ended is shown.
@@ -984,10 +987,11 @@ pub(crate) fn redraw(
                 } else {
                     "finished with errors"
                 };
-                state.say(format!("{} {how}", outcome.script));
+                let says = format!("{} {how}", outcome.script);
                 state.tried = Some(outcome);
+                state.end(Job::Script, Ok(says));
             }
-            Err(why) => state.say(why),
+            Err(why) => state.end(Job::Script, Err(why)),
         }
     }
     if state.character_mode {
@@ -1123,7 +1127,8 @@ pub(crate) fn redraw(
             if state.bake_request.take().is_some() {
                 state.bake_from = None;
                 state.bake_renew = false;
-                state.say("Failed to start bake: area failed to render.");
+                let why = "Failed to start bake: area failed to render.";
+                state.end(Job::Bake, Err(why.into()));
             }
         }
     }
@@ -2009,7 +2014,7 @@ fn begin_bake(state: &mut EditorState, scene: &LoadedScene, label: String) {
         Err(why) => {
             state.bake_from = None;
             state.bake_renew = false;
-            state.say(format!("Failed to start bake: {why}"));
+            state.end(Job::Bake, Err(format!("Failed to start bake: {why}")));
         }
     }
 }
