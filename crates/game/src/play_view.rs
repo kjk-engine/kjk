@@ -2679,7 +2679,8 @@ fn view_keys(
     let kotor_rig = modes
         .as_deref()
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
-    let zoom = orbit.map_or(0.0, |mut orbit| {
+    let mut orbit = orbit;
+    let zoom = orbit.as_deref_mut().map_or(0.0, |orbit| {
         orbit.free = view.following;
         orbit.first = view.own_eyes;
         // The character stands while the camera turns around it only with
@@ -2695,7 +2696,7 @@ fn view_keys(
             && view
                 .tune
                 .stands_free(view.kind, locked, view.grenade || view.casting);
-        settle_orbit(&mut orbit, view.free_orbit);
+        settle_orbit(orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = locked;
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
@@ -2826,6 +2827,18 @@ fn view_keys(
     };
     if mode != view.camera_mode {
         view.camera_mode = mode;
+        // Into the own eyes, the third-person camera's turn around the
+        // character is dropped at once. The orbit drops it only a frame or
+        // two later (`camera_tune::Orbit::first`), and the eyes would take
+        // it meanwhile as the head's free look and look where that camera
+        // looked: a frame turned aside, as a glide settles onto the eyes.
+        if mode == CameraMode::First {
+            view.orbit = [0.0; 2];
+            if let Some(orbit) = orbit.as_deref_mut() {
+                orbit.yaw = 0.0;
+                orbit.pitch = 0.0;
+            }
+        }
         if let Some(settings) = settings.as_mut() {
             settings.keep_view(kind, first);
         }
@@ -3719,6 +3732,12 @@ fn draw(
         && glide.from.is_none()
     {
         glide.from = last_shot;
+        // The settle onto the eyes goes on from where the glide in stood
+        // last frame, at the speed it had: its first frame is a frame's
+        // step in, or the camera would stand still for a frame.
+        if glide.toward == Toward::Settle {
+            glide.share = time.delta_secs() * 1000.0 / glide.over_ms.max(1.0);
+        }
         if glide.from.is_none() {
             view.view_glide = None;
         }
