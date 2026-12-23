@@ -87,6 +87,13 @@ fn boot_age(info: u32, now: f32) -> f32 {
     return select(age, age + 3600.0, age < -1800.0);
 }
 
+// Whether a print made at `a` is newer than one made at `b`, both in
+// milliseconds on a clock that starts again each hour.
+fn made_after(a: i32, b: i32) -> bool {
+    let apart = a - b;
+    return (apart > 0 && apart < 1800000) || apart < -1800000;
+}
+
 // Whether the floor has stamps: placed ones (word 5) or sown ones (word 10).
 fn stamps_on() -> bool {
     return ground.stamps.x > 0.5 && (stamps[5] > 0u || stamps[10] > 0u || stamps[12] > 0u);
@@ -168,6 +175,19 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
     let base = stamps[8];
     let boots = stamps[12];
     let row = boot_row(vec2<i32>(floor(game * 2.0)));
+    // Whether loose sand is a layer of its own here. On ground with a sand
+    // wind every layer counts as loose, and its prints merge by depth.
+    let in_layer = sandy > 0.0 && !all(ground.loose > vec4<f32>(0.5));
+    // The two newest prints in loose sand here: when each was made, in
+    // milliseconds (-1 for none), then how far it moves the sand, its press,
+    // its rim and its cover in one vector.
+    var newest_at = -1;
+    var older_at = -1;
+    var newest = vec4<f32>(0.0);
+    var older = vec4<f32>(0.0);
+    var newest_tilt = vec2<f32>(0.0);
+    var older_tilt = vec2<f32>(0.0);
+    var newest_look = 0u;
     for (var k = first; k < last + 16u; k++) {
         let moving = k >= last;
 @if(SAND_RELIEF) {
@@ -232,6 +252,8 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
             var p = textureSampleGrad(stamp_pictures, ground_surface_sampler, uv, slice, dx * blur, dy * blur).a;
             var lip = 0.0;
             var bank = vec2<f32>(0.0);
+            var reach = 0.0;
+            var walls = d;
             let lk0 = print_look(look_i, 0u);
             let lk1 = print_look(look_i, 1u);
             if moving {
@@ -246,7 +268,11 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 if sandy > 0.0 {
                     let soft_lip = margin * lk0.w * smoothstep(0.015, 0.25, wider)
                         * (1.0 - smoothstep(0.15, 0.67, edge)) * (0.72 + 0.38 * clod);
-                    lip = mix(lip, soft_lip, sandy);
+                    // The foot pushes more sand to one side than to the other.
+                    let to_side = select(-1.0, 1.0, stamp_hash(vec2<i32>(floor(c * 100.0)), 11u, 0u).x < 0.5);
+                    let pushed = mix(0.3, 1.3, smoothstep(-0.26, 0.26, to_side * local.x));
+                    lip = mix(lip, soft_lip * select(1.0, pushed, in_layer), sandy);
+                    reach = margin * smoothstep(0.03, 0.2, wider);
                 }
                 // The two slopes of the ridge face opposite ways. Read the
                 // direction across the sole in ground coordinates. Only
@@ -263,6 +289,7 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                         * lip * (1.45 * smoothstep(0.14, 0.48, wider) - 0.72);
                 }
                 let slumped = textureSampleLevel(stamp_data, ground_surface_sampler, uv, slice, 2.35);
+                walls = slumped;
                 d = mix(d, slumped, near * (0.50 + 0.64 * extra + 0.26 * crumbs) * lk1.w);
                 p = mix(edge, p, 0.38) * margin;
             }
@@ -274,6 +301,31 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
                 // picture it presses, its deepest and its highest rim.
                 dz = (lk0.x * dz + metres * (0.29 * crumbs + 0.21 * (clod - 0.5)) * p) * margin;
                 dz = clamp(dz + min(lk0.z, 1.15 * metres) * lip, -lk0.y * metres, lk0.z);
+                if in_layer {
+                    // A step into loose sand cuts through the older prints.
+                    // Merged by depth, the prints of a foot that turns on the
+                    // spot become one wide basin.
+                    let made = i32(stamps[s + 7u] & 4194303u);
+                    let back = transpose(m) * half * clamp(metres / 0.015, 0.2, 1.0) * (1.0 - 0.5 * extra);
+                    // `tread` fades the sole's pattern but not the walls.
+                    let tilt = bank + back * (walls.rg * 2.0 - 1.0)
+                        + back * (d.rg - walls.rg) * 2.0 * print_look(look_i, 2u).x;
+                    let print = vec4<f32>(dz, p, lip, reach);
+                    if newest_at < 0 || made_after(made, newest_at) {
+                        older_at = newest_at;
+                        older = newest;
+                        older_tilt = newest_tilt;
+                        newest_at = made;
+                        newest = print;
+                        newest_tilt = tilt;
+                        newest_look = look_i;
+                    } else if older_at < 0 || made_after(made, older_at) {
+                        older_at = made;
+                        older = print;
+                        older_tilt = tilt;
+                    }
+                    continue;
+                }
                 out.rim = max(out.rim, lip);
             }
             let wins = select(dz > out.dz, dz < out.dz, out.dz < 0.0 || dz < 0.0);
@@ -309,6 +361,16 @@ fn stamps_at_time(game: vec2<f32>, across: vec2<f32>, along: vec2<f32>, colour: 
         } else {
             stamp_piece(&out, uv, slice, dx, dy, m, c, half, metres, extra, colour);
         }
+    }
+    if newest_at >= 0 {
+        let print = mix(older, newest, newest.w);
+        out.dz = select(max(out.dz, print.x), min(out.dz, print.x), out.dz < 0.0 || print.x < 0.0);
+        if print.y > out.press { out.press_look = newest_look; }
+        out.press = max(out.press, print.y);
+        out.boot = print.y;
+        out.boot_look = newest_look;
+        out.rim = print.z;
+        out.tilt = mix(older_tilt, newest_tilt, newest.w);
     }
     // The sown stamps: on each rule's grid a cell holds at most one, by its
     // chance in the grid of chances. A stamp is no wider than a cell, so

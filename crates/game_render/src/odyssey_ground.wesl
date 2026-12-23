@@ -326,8 +326,8 @@ fn ground_surface_at(
                 in_sand.normal = mix(in_sand.normal, st.tilt + 0.35 * in_sand.normal, st.boot);
                 in_sand.colour = mix(in_sand.colour, ground_bed, 0.25 * st.boot);
             }
-            in_sand.colour *= 1.0 - select(0.10, 0.32, sand) * hollow + select(0.07, 0.29, sand) * st.rim + 0.34 * wall_light;
-            in_sand.occlusion *= 1.0 - select(0.06, 0.19, sand) * hollow;
+            in_sand.colour *= 1.0 - select(0.30, 0.32, sand) * hollow + select(0.05, 0.29, sand) * st.rim + 0.34 * wall_light;
+            in_sand.occlusion *= 1.0 - 0.19 * hollow;
             in_sand.roughness = mix(in_sand.roughness, 0.84, st.boot);
         }
         if sandy < 1.0 {
