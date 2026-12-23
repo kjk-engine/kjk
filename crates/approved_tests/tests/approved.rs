@@ -8831,7 +8831,7 @@ fn net_core() {
 /// cells"). The host's loop steps a universe, the server sends each player its
 /// cells, and every snapshot that a client rebuilds is compared with the host's
 /// world. Each session is also replayed from its recording. It was proposed on
-/// 2026-12-22 for co-op in several cells, and waits on the owner's approval.
+/// 2026-12-22 for co-op in several cells, and approved on 2026-12-23.
 #[test]
 fn net_sessions_with_cells() {
     approved_tests::init_stage_plugins();
