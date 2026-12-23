@@ -301,8 +301,9 @@ fn a_file_of_cuts_keeps_its_own_name() {
     assert_eq!(read(&folder, own), wanted);
 }
 
-/// Studio does not write into, replace or delete a link, or a file in a linked
-/// folder. It names the link, and the change stays unsaved.
+/// Another program puts a link to a place outside into the mod while the mod is
+/// open. Studio does not write into, replace or delete the link, or a file in a
+/// linked folder. It names the link, and the change stays unsaved.
 #[cfg(unix)]
 #[test]
 fn studio_never_writes_through_a_link() {
@@ -331,6 +332,8 @@ fn studio_never_writes_through_a_link() {
             let level = folder.join(LEVEL);
             let elsewhere = temp.0.join("elsewhere");
             fs::write(&level, ONE_BOX).expect("writes the level");
+            let project = Project::open_with(&folder, Some("taris"), &EmptyLevels);
+            let mut editor = Editor::new(project.expect("opens the mod"));
             fs::rename(folder.join(link), &elsewhere).expect("moves it out of the mod");
             if !there {
                 fs::remove_file(&elsewhere).expect("removes the level");
@@ -338,8 +341,6 @@ fn studio_never_writes_through_a_link() {
             symlink(&elsewhere, folder.join(link)).expect("makes the link");
             let theirs = fs::read(&level).ok();
 
-            let project = Project::open_with(&folder, Some("taris"), &EmptyLevels);
-            let mut editor = Editor::new(project.expect("opens the mod"));
             edit(&mut editor);
             let left = editor.save().expect("saves the rest");
             one_line(
@@ -349,8 +350,12 @@ fn studio_never_writes_through_a_link() {
             assert!(editor.unsaved());
             assert!(folder.join(link).is_symlink(), "{link}");
             assert_eq!(fs::read(&level).ok(), theirs);
-            let manifest = read(&folder, "mod.toml");
-            assert_eq!(manifest, MANIFEST);
+            // Without the level, no file of the mod needs `areas`.
+            let wanted = match there {
+                true => MANIFEST.to_string(),
+                false => with(MANIFEST, &[("areas = true\n", "")]),
+            };
+            assert_eq!(read(&folder, "mod.toml"), wanted);
         }
     }
 
@@ -359,10 +364,10 @@ fn studio_never_writes_through_a_link() {
     let folder = by_hand(&temp);
     for name in ["override/k_hand.nss", "mod.toml"] {
         let elsewhere = temp.0.join("elsewhere");
+        let mut project = open(&folder).expect("opens the mod");
         fs::rename(folder.join(name), &elsewhere).expect("moves it out of the mod");
         symlink(&elsewhere, folder.join(name)).expect("makes the link");
         let theirs = read(&folder, name);
-        let mut project = open(&folder).expect("opens the mod");
         project.version = "2.0.0".to_string();
         let left = match name {
             "mod.toml" => project.save(),
@@ -558,8 +563,8 @@ fn a_script_from_another_level_never_goes_through_a_link() {
     let folder = by_hand(&temp);
     let elsewhere = temp.0.join("elsewhere");
     fs::write(&elsewhere, "mine").expect("writes the script");
-    std::os::unix::fs::symlink(&elsewhere, folder.join(DOOR)).expect("makes the link");
     let mut editor = with_door(&folder);
+    std::os::unix::fs::symlink(&elsewhere, folder.join(DOOR)).expect("makes the link");
     let left = editor.save().expect("saves the rest");
     one_line(&left, &[&format!("{DOOR} is a link")]);
     assert!(editor.unsaved());

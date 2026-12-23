@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 use vfs::Game;
 
-use crate::{Error, ErrorCode, Paths, Result, fsio};
+use crate::{Error, ErrorCode, Paths, Result, Words, fsio, own};
 
 /// The size limits for unpacking an archive.
 #[derive(Clone, Copy, Debug)]
@@ -156,7 +156,7 @@ pub fn inspect(
     let meta = fs::symlink_metadata(source).map_err(|error| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     })?;
     // The service resolves every link before it checks a path, so a link
@@ -164,7 +164,7 @@ pub fn inspect(
     if meta.file_type().is_symlink() {
         return Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!(
+            own!(
                 "{} turned into a link after kjk checked it, so kjk does not read it.",
                 source.display()
             ),
@@ -174,7 +174,6 @@ pub fn inspect(
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
     let (root, staging) = if meta.is_dir() {
-        check_folder(source, limits)?;
         (source.to_path_buf(), None)
     } else {
         match extension.as_deref() {
@@ -199,7 +198,7 @@ pub fn inspect(
             _ => {
                 return Err(Error::new(
                     ErrorCode::ArchiveInvalid,
-                    format!(
+                    own!(
                         "{} is not a .zip, .7z or .kjkmod file or a folder",
                         source.display()
                     ),
@@ -208,6 +207,9 @@ pub fn inspect(
         }
     };
     let root = content_root(&root).map_err(|error| Error::io(root.display(), error))?;
+    if staging.is_none() {
+        check_folder(&root, limits)?;
+    }
     let stem = source.file_stem().map_or_else(
         || "mod".to_string(),
         |stem| stem.to_string_lossy().into_owned(),
@@ -229,7 +231,7 @@ pub fn inspect(
     let manifest = root.join("mod.toml");
     if manifest.is_file() {
         let manifest = record::ModManifest::from_file(&manifest)
-            .map_err(|error| Error::new(ErrorCode::ArchiveInvalid, format!("mod.toml: {error}")))?;
+            .map_err(|error| Error::new(ErrorCode::ArchiveInvalid, own!("mod.toml: {error}")))?;
         found.kind = ModKind::KjkMod;
         found.id = folder_id(&manifest.id)?;
         found.name = manifest.name.clone();
@@ -280,7 +282,7 @@ fn folder_id(id: &str) -> Result<String> {
     if !crate::slug::is_slug(id) || FOUNDATION_NAMES.contains(&id) {
         return Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!(
+            own!(
                 "the mod's ID {id:?} cannot name a folder on every system, or it is the name of a part of the game"
             ),
         ));
@@ -292,7 +294,7 @@ fn inspect_packed(source: &Path) -> Result<Inspection> {
     let invalid = |error: String| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     };
     let opened = record::ModSource::open(source).map_err(|error| invalid(error.to_string()))?;
@@ -336,10 +338,10 @@ pub(crate) struct Budget {
     seen: BTreeMap<String, bool>,
 }
 
-fn denied(name: &str, why: &str) -> Error {
+fn denied(name: &str, why: &'static str) -> Error {
     Error::new(
         ErrorCode::PathDenied,
-        format!("the entry {} {why}", crate::text::quote(name)),
+        own!("the entry {} {why}", crate::text::quote(name); why),
     )
 }
 
@@ -399,7 +401,7 @@ impl Budget {
         }
         self.entries += 1;
         if self.entries > self.limits.files {
-            return Err(too_big(format!(
+            return Err(too_big(own!(
                 "more than {} files and folders",
                 self.limits.files
             )));
@@ -417,9 +419,10 @@ impl Budget {
     }
 
     fn past_bytes(&self) -> Error {
-        too_big(format!(
+        too_big(own!(
             "more than {} bytes in one file or {} bytes in all",
-            self.limits.file_bytes, self.limits.total_bytes
+            self.limits.file_bytes,
+            self.limits.total_bytes
         ))
     }
 
@@ -437,7 +440,7 @@ impl Budget {
         let copied = io::copy(&mut reader.take(room + 1), &mut file).map_err(|error| {
             Error::new(
                 ErrorCode::ArchiveInvalid,
-                format!("{}: {error}", path.display()),
+                own!("{}: {error}", path.display()),
             )
         })?;
         if copied > room {
@@ -448,10 +451,10 @@ impl Budget {
     }
 }
 
-fn too_big(what: String) -> Error {
+fn too_big(what: Words) -> Error {
     Error::new(
         ErrorCode::ArchiveInvalid,
-        format!("the archive or folder has {what}"),
+        Words::from("the archive or folder has ").then(what),
     )
 }
 
@@ -490,7 +493,7 @@ fn unzip(
     let invalid = |error: &dyn std::fmt::Display| {
         Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )
     };
     let file = File::open(source).map_err(|error| invalid(&error))?;
@@ -577,7 +580,7 @@ fn un7z(
         (Some(error), _) => Err(error),
         (None, Err(error)) => Err(Error::new(
             ErrorCode::ArchiveInvalid,
-            format!("{}: {error}", source.display()),
+            own!("{}: {error}", source.display()),
         )),
         (None, Ok(())) => Ok(()),
     }
@@ -586,8 +589,9 @@ fn un7z(
 /// Checks a folder before kjk reads it. It refuses a folder with a link that
 /// leaves it, and one that passes `limits` or has two paths that differ
 /// only in case. A link to a folder inside it is allowed, but kjk does not
-/// follow it ([`walk`]).
+/// follow it ([`walk`]). What is not part of a kjk mod does not count.
 fn check_folder(root: &Path, limits: Limits) -> Result<()> {
+    let left_out = left_out_of(root);
     let canonical = root
         .canonicalize()
         .map_err(|error| Error::io(root.display(), error))?;
@@ -601,6 +605,9 @@ fn check_folder(root: &Path, limits: Limits) -> Result<()> {
             let kind = entry
                 .file_type()
                 .map_err(|error| Error::io(path.display(), error))?;
+            if left_out(&path, &with_slash(&rel, path.is_dir())) {
+                continue;
+            }
             if kind.is_symlink() {
                 let target = path
                     .canonicalize()
@@ -608,7 +615,7 @@ fn check_folder(root: &Path, limits: Limits) -> Result<()> {
                 if !target.starts_with(&canonical) {
                     return Err(Error::new(
                         ErrorCode::PathDenied,
-                        format!("{} links outside the mod's folder", path.display()),
+                        own!("{} links outside the mod's folder", path.display()),
                     ));
                 }
                 if target.is_dir() {
@@ -689,11 +696,33 @@ pub(crate) fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Every file under `root` as its relative path with `/` and its path on
-/// disk, sorted by the relative path. A link to a file counts as that file.
+/// Whether kjk leaves a file or a folder of a mod out: its path on the disk,
+/// and its path in the mod, which ends with `/` for a folder.
+type LeftOut = fn(&Path, &str) -> bool;
+
+/// What kjk leaves out of the mod in `root`. A folder with a `mod.toml` is a kjk
+/// mod, and its git repository, its packages and the other files that
+/// [`vfs::left_out_of_mod`] names are not part of it. So a clone, a folder, and
+/// a `.zip` file of either one have the same files. kjk keeps every file of
+/// any other mod.
+fn left_out_of(root: &Path) -> LeftOut {
+    match root.join("mod.toml").is_file() {
+        true => vfs::left_out_of_mod,
+        false => |_, _| false,
+    }
+}
+
+/// `rel` with a `/` at its end when it is the path of a folder.
+fn with_slash(rel: &str, folder: bool) -> String {
+    format!("{rel}{}", if folder { "/" } else { "" })
+}
+
+/// Every file of the mod in `root` as its relative path with `/` and its path
+/// on disk, sorted by the relative path. A link to a file counts as that file.
 /// A link to a folder is never followed, so a link that points at a folder
 /// above it cannot make the walk go round forever.
 pub fn walk(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let left_out = left_out_of(root);
     let mut out = Vec::new();
     let mut stack = vec![(String::new(), root.to_path_buf())];
     while let Some((prefix, dir)) = stack.pop() {
@@ -702,6 +731,9 @@ pub fn walk(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
             let kind = entry.file_type()?;
             let rel = format!("{prefix}{}", entry.file_name().to_string_lossy());
             let path = entry.path();
+            if left_out(&path, &with_slash(&rel, kind.is_dir())) {
+                continue;
+            }
             if kind.is_dir() {
                 stack.push((format!("{rel}/"), path));
             } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {

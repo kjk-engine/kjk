@@ -10,7 +10,7 @@ use glam::{Vec3, Vec4};
 use kjk::mod_making::{Found, find_mod, out_folder, trial_profile};
 use kjk::mod_preview::{MOST_TURNS, PreviewWish, preview, scene_of};
 use kjk::mod_scene::{self, Job, Places, Preview, Shown, camera};
-use kjk::mod_templates::{self, ModTemplate, WeaponKind};
+use kjk::mod_templates::{self, ModTemplate, TemplateKind};
 use kjk::model_numbers::Taken;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
@@ -390,7 +390,7 @@ fn a_preview_says_where_the_hand_and_the_barrel_are() {
     }
 }
 
-/// The numbers in a cell of a table in a README, such as `-0.07 to 0.30`.
+/// The numbers in a cell of a table in a lesson, such as `-0.07 to 0.30`.
 fn numbers(cell: &str) -> Vec<f32> {
     cell.split(|c: char| !(c.is_ascii_digit() || c == '-' || c == '.'))
         .filter_map(|word| word.parse().ok())
@@ -398,7 +398,7 @@ fn numbers(cell: &str) -> Vec<f32> {
 }
 
 /// Every weapon that `kjk mod new` makes is as large as the game's own of its
-/// kind, and the hand holds both at the same place. The sizes in the README
+/// kind, and the hand holds both at the same place. The sizes in the lesson
 /// are the sizes of the game's models. The models are read from the games on
 /// this computer.
 #[test]
@@ -408,6 +408,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
         ModTemplate::every()
             .into_iter()
             .filter_map(|(template, kind)| Some((template, kind?)))
+            .filter(|(_, kind)| *kind != TemplateKind::Merchant)
     };
     for game in [Game::Kotor1, Game::Kotor2] {
         if here.get(game).is_none() {
@@ -419,9 +420,10 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                 let new = plain(dir, (template, Some(kind)), game);
                 mod_templates::make(&new, &|_, _| Taken::default()).expect(&what);
             };
-            let temp = Temp::new("weapon-readme");
+            let temp = Temp::new("weapon-lesson");
             write(&temp.0.join("ours"));
-            let readme = fs::read_to_string(temp.0.join("ours/README.md")).expect("the README");
+            let lesson = temp.0.join("ours").join(mod_templates::LESSON_FILE);
+            let lesson = fs::read_to_string(lesson).expect("the lesson");
             let models = temp.0.join("ours/models");
             let model = fs::read_dir(models)
                 .expect("the models")
@@ -451,25 +453,25 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
             };
             let apart = (ends(own) - ends(theirs)).abs().max_element();
             assert!(apart < 0.06, "{what}: {own:?} and {theirs:?}");
-            assert_eq!(own.muzzle.is_some(), kind == WeaponKind::Pistol, "{what}");
+            assert_eq!(own.muzzle.is_some(), kind == TemplateKind::Pistol, "{what}");
             if let Some((own, theirs)) = own.muzzle.zip(theirs.muzzle) {
                 let apart = Vec3::from_array(own).distance(Vec3::from_array(theirs));
                 assert!(apart < 0.01, "{what}: {own:?} and {theirs:?}");
             }
 
-            // The row of the kind in the README. A cell has one number for a
+            // The row of the kind in the lesson. A cell has one number for a
             // size, or the smallest and the largest.
             let start = match kind {
-                WeaponKind::Sword => continue,
-                WeaponKind::Pistol => "| Blaster pistol |",
-                WeaponKind::Single => "| Single |",
-                WeaponKind::Short => "| Short |",
-                WeaponKind::Double => "| Double-bladed |",
+                TemplateKind::Sword | TemplateKind::Merchant => continue,
+                TemplateKind::Pistol => "| Blaster pistol |",
+                TemplateKind::Single => "| Single |",
+                TemplateKind::Short => "| Short |",
+                TemplateKind::Double => "| Double-bladed |",
             };
-            let row = readme.lines().find(|line| line.starts_with(start));
+            let row = lesson.lines().find(|line| line.starts_with(start));
             let cells: Vec<Vec<f32>> = row.expect(&what).split('|').map(numbers).collect();
             let [back, front, low, high] = ends(theirs).to_array();
-            let sizes: Vec<(&[f32], f32)> = if kind == WeaponKind::Pistol {
+            let sizes: Vec<(&[f32], f32)> = if kind == TemplateKind::Pistol {
                 let muzzle = theirs.muzzle.expect("a muzzle");
                 let ends = cells[4].iter().chain(&cells[5]).chain(&cells[6]);
                 let sizes = [back, front, low, high].into_iter().chain(muzzle);
@@ -484,7 +486,7 @@ fn a_new_weapon_is_as_large_as_the_games_own() {
                     panic!("{what}: {cells:?}");
                 };
                 let right = (least - 0.011..most + 0.011).contains(&size);
-                assert!(right, "{what}: the README says {cell:?} for {size}");
+                assert!(right, "{what}: the lesson says {cell:?} for {size}");
             }
         }
     }

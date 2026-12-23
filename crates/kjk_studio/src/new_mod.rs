@@ -3,10 +3,14 @@
 //! [`write`] is the one place where Studio puts a mod into a folder that has
 //! none. A new mod starts from a level of the game, from a new map, from the
 //! proving ground or from an old project, and every one of them goes through
-//! it. What each new mod of kjk has besides its own files belongs there.
+//! it. There it also gets what every mod of kjk has besides its own files
+//! ([`mod_folder::complete`]).
 
 use std::path::Path;
 
+use mod_manager::fsio::WriteFolder;
+use mod_manager::mod_folder::{self, About};
+use mod_manager::{Error, Result as Done};
 use studio_core::import::{ImportReport, import_old_project, import_override_export};
 use studio_core::project::Project;
 
@@ -15,7 +19,26 @@ fn write<T>(folder: &Path, files: impl FnOnce() -> Result<T, String>) -> Result<
     if crate::project_exists(folder) {
         return Err(format!("{} has a mod already.", folder.display()));
     }
-    files()
+    let written = files()?;
+    complete(folder).map_err(|why| {
+        format!(
+            "The new mod is in {}, but kjk could not add its README, its changelog and its git repository. {}",
+            folder.display(),
+            why.full()
+        )
+    })?;
+    Ok(written)
+}
+
+/// Adds the documents, the settings for git and the empty git repository of a
+/// new mod to its folder.
+fn complete(folder: &Path) -> Done<()> {
+    let about = About {
+        first: "The first version.",
+        ..About::at(folder)?
+    };
+    let folder = WriteFolder::at(folder).map_err(|why| Error::io(folder.display(), why))?;
+    mod_folder::complete(&folder, &about, true).map(|_| ())
 }
 
 /// Writes the new mod `project` into its folder.

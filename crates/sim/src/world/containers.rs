@@ -68,7 +68,7 @@ pub fn ahead_with_rules(
 /// container, who did it, and the event (`Hook::Closed`, `Hook::Disturbed`); and each
 /// item taken (the container, the item's script id, how many: none for
 /// its whole stack).
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct Containers {
     pub events: Vec<(SimId, SimId, Hook)>,
     pub taken: Vec<(SimId, u32, Option<u16>)>,
@@ -366,7 +366,8 @@ pub(super) fn containers(
             Action::Mod { .. }
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
-            | Action::CrossLink { .. } => continue,
+            | Action::CrossLink { .. }
+            | Action::InCell { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

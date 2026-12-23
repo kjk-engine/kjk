@@ -45,6 +45,7 @@ Studio keeps the parts of a file that it does not know. Comments, unknown fields
 - When another program changed a file while the project was open, Studio leaves that file alone and names it.
 - When another program deleted a file while the project was open, the file stays deleted. Studio writes the file again only when you changed something in it in Studio. A message says which of the two happened.
 - Studio never replaces a link and never writes through one. A message names the link, and your change stays unsaved.
+- Studio does not open a mod with a link to a file outside the mod's folder, or with a text file that is too large. A `.nss` file can have at most 1 MB, and a `.toml` or `.json` file at most 4 MB. All these files of one mod can have at most 16 MB together. The message names the file.
 - When a file of one level is damaged, Studio opens the mod without that level. The Problems panel names the file, and a save leaves the files of the level alone.
 - When another file that Studio reads is damaged, such as `mod.toml`, `records/quests.rec.toml`, `lighting/kinds.toml` or a conversation, Studio does not open the mod. The message names the file.
 
@@ -106,7 +107,7 @@ Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or as
 
 ### Editor-Only Files and Machine-Local Data
 
-Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.claude/`, a top-level `target/` folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, and keys install caches.
+Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.github/`, `.gitignore`, `.gitattributes`, `.claude/`, `TEMPLATE.md`, `dist/` and `target/` at the top of the folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, and keys install caches.
 
 Changing editor settings or committing your mod folder in Git never invalidates caches or changes a mod's co-op digest.
 
@@ -230,15 +231,17 @@ A mistake in a script or in a record does not keep your project closed. Studio t
 
 ## Sharing Your Mod
 
-A mod is finished when it is saved. There is nothing to export. The game loads the mod from its folder, and **Open folder** in the File menu shows that folder.
+A mod is finished when it is saved, and its folder is the whole mod. There is nothing to export. The game loads the mod from its folder, and **Open folder** in the File menu shows that folder.
 
-To send the mod to another player, send the folder or a zip file of it. The other player adds it in the mod manager.
-
-Check the mod first:
+Check the mod before you share it:
 
 ```sh
 kjk mod check my-adventure
 ```
+
+Share the folder as a git repository or as a `.zip` file. The other player adds it in the mod manager. [Making a Mod](../making-a-mod.md) describes how you put a mod on GitHub.
+
+A new mod from Studio has a `README.md`, a `CHANGELOG.md`, the settings for git and an empty git repository. Write into the first two what the mod does. `kjk mod init my-adventure` adds these files to a mod that does not have them.
 
 In co-op, every player adds the mod in the mod manager before they play together. The game does not send a mod folder to the players who join.
 

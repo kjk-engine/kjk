@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::bus::{At, ModCommand, Part, Place};
-use crate::{Error, Result};
+use crate::{Error, Result, own};
 
 /// The words of `line`.
 pub fn tokens(line: &str) -> Result<Vec<String>> {
@@ -96,12 +96,12 @@ impl Line {
             if VALUE_FLAGS.contains(&word.as_str()) {
                 let value = words
                     .next()
-                    .ok_or_else(|| Error::bad(format!("{word} needs a value")))?;
+                    .ok_or_else(|| Error::bad(own!("{word} needs a value")))?;
                 flags.entry(word.clone()).or_default().push(value.clone());
             } else if SWITCHES.contains(&word.as_str()) {
                 flags.entry(word.clone()).or_default();
             } else if word.starts_with("--") {
-                return Err(Error::bad(format!("kjk does not know the flag {word}")));
+                return Err(Error::bad(own!("kjk does not know the flag {word}")));
             } else {
                 args.push(word.clone());
             }
@@ -120,12 +120,15 @@ impl Line {
         let command = self.args[..skip.min(self.args.len())].join(" ");
         let given = self.args.get(skip..).unwrap_or(&[]);
         if let Some(missing) = names.get(given.len()) {
-            return Err(Error::bad(format!("{command} needs {missing}")));
+            return Err(Error::bad(
+                own!("{command} needs {missing}"; &command, missing),
+            ));
         }
         if given.len() > N {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "{command} takes {N} words, and the line has {}. A name with spaces goes in double quotes.",
-                given.len()
+                given.len();
+                &command
             )));
         }
         Ok(std::array::from_fn(|n| given[n].clone()))
@@ -137,7 +140,7 @@ impl Line {
         let given = self.args.get(skip..).unwrap_or(&[]);
         if given.is_empty() {
             let command = self.args[..skip.min(self.args.len())].join(" ");
-            return Err(Error::bad(format!("{command} needs {what}")));
+            return Err(Error::bad(own!("{command} needs {what}"; &command, what)));
         }
         Ok(given.to_vec())
     }
@@ -149,7 +152,7 @@ impl Line {
             .keys()
             .find(|flag| !allowed.contains(&flag.as_str()))
         {
-            Some(flag) => Err(Error::bad(format!("{} does not take {flag}", self.word(0)))),
+            Some(flag) => Err(Error::bad(own!("{} does not take {flag}", self.word(0)))),
             None => Ok(()),
         }
     }
@@ -263,7 +266,7 @@ pub fn patch(mods: Vec<String>, take: &[String], again: bool) -> Result<ModComma
             let (field, from) = (by_name.or_else(|| word.rsplit_once('=')))
                 .filter(|(field, from)| !field.is_empty() && !from.is_empty())
                 .ok_or_else(|| {
-                    Error::bad(format!(
+                    Error::bad(own!(
                         "--take needs <field>=<mod>, and {} is something else",
                         quote(word)
                     ))
@@ -334,7 +337,7 @@ pub fn at(word: Option<&str>) -> Result<At> {
     match word {
         None | Some("suggested") => Ok(At::Suggested),
         Some("end") => Ok(At::End),
-        Some(other) => Err(Error::bad(format!(
+        Some(other) => Err(Error::bad(own!(
             "--at {} is not suggested or end",
             quote(other)
         ))),
@@ -358,7 +361,7 @@ pub fn parse_batch<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<Vec<M
         .filter(|line| {
             !line.is_empty() && !line.starts_with('#') && !matches!(*line, "begin" | "end")
         })
-        .map(|line| parse(line).map_err(|error| Error::bad(format!("{line}: {}", error.message))))
+        .map(|line| parse(line).map_err(|error| Error::bad(own!("{line}: {}", error.message))))
         .collect::<Result<_>>()?;
     if commands.is_empty() {
         return Err(Error::bad("the batch has no commands"));
@@ -411,7 +414,7 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
         }
         verb @ ("ignore" | "unignore") => {
             let code = line.args.get(1).cloned().ok_or_else(|| {
-                Error::bad(format!("{verb} needs a warning code and one or more mods"))
+                Error::bad(own!("{verb} needs a warning code and one or more mods"))
             })?;
             let mods = line.rest(2, "one or more mods")?;
             let cmd = if verb == "ignore" {
@@ -518,7 +521,7 @@ pub fn parse_words(words: &[String]) -> Result<ModCommand> {
             }
         },
         "" => return Err(Error::bad("the line has no command")),
-        other => return Err(Error::bad(format!("{} is not a mod command", quote(other)))),
+        other => return Err(Error::bad(own!("{} is not a mod command", quote(other)))),
     };
     line.only(flags)?;
     Ok(cmd)

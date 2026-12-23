@@ -23,7 +23,7 @@ use crate::patch::{self, NewPatch};
 use crate::pending::{self, Plan, Reason, Touches};
 use crate::projects::Project;
 use crate::store::{self, Change, Revision, State};
-use crate::{Error, ErrorCode, Paths, Result, folders, fsio, live, scan, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, Words, folders, fsio, live, own, scan, untrusted};
 
 /// Where `move` puts a mod.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,18 +491,16 @@ impl Service {
         if let Some(expected) = request.expect_rev.filter(|expected| *expected != state.rev) {
             return Err(Error::new(
                 ErrorCode::RevConflict,
-                format!(
+                own!(
                     "the mods changed since revision {expected}. The newest revision is {}.",
                     state.rev
                 ),
             )
             .hints(
                 "read the changes with kjk mod history, and send the request again",
-                format!(
-                    "{}, then send this call again with \"expect_rev\": {}",
-                    call_hint("history", &[]),
-                    state.rev
-                ),
+                call_hint("history", &[])
+                    .then(", then send this call again with \"expect_rev\": ")
+                    .then(own!("{}", state.rev)),
             ));
         }
         let now = fsio::now();
@@ -667,7 +665,7 @@ impl Service {
                 if locked {
                     return Err(Error::new(
                         ErrorCode::ProfileLocked,
-                        format!(
+                        own!(
                             "The profile {slug} is locked for a playthrough, so only you can change it or unlock it, in the launcher or with kjk profile unlock --profile {slug} --actor You in a terminal."
                         ),
                     )
@@ -845,7 +843,7 @@ impl Service {
             ..self.paths.ai_folders()
         };
         agent_guard::check_mod_path(path, &folders).map_err(|_| {
-            let message = format!(
+            let message = own!(
                 "An AI may write only in My mods and in the Downloads folder, and {} is elsewhere.",
                 path.display()
             );
@@ -952,10 +950,7 @@ impl Service {
                 "the profile changed after the AI made the plan, and it is stale",
             )),
             pending::Status::Expired => Err(refused(&plan.id, "it expired")),
-            other => Err(refused(
-                &plan.id,
-                &format!("it is {} already", other.as_str()),
-            )),
+            other => Err(refused(&plan.id, own!("it is {} already", other.as_str()))),
         }
     }
 
@@ -1165,9 +1160,9 @@ pub fn bare_name(path: &Path) -> bool {
 }
 
 /// The refusal to approve the plan `id`, because `why`.
-fn refused(id: &str, why: &str) -> Error {
-    Error::bad(format!("The plan {id} cannot be approved, because {why}."))
-        .hints("kjk mod pending", call_hint("pending", &[]))
+fn refused(id: &str, why: impl Into<Words>) -> Error {
+    let message = own!("The plan {id} cannot be approved, because ");
+    Error::bad(message.then(why).then(".")).hints("kjk mod pending", call_hint("pending", &[]))
 }
 
 /// Who makes a revision.
@@ -1356,11 +1351,12 @@ pub const NAME_MAX: usize = 64;
 pub(crate) fn short_name(name: &str, what: &str) -> Result<String> {
     let name = untrusted::clean(name).trim().to_string();
     if name.is_empty() {
-        return Err(Error::bad(format!("a {what} needs a name")));
+        return Err(Error::bad(own!("a {what} needs a name"; what)));
     }
     if name.chars().count() > NAME_MAX {
-        return Err(Error::bad(format!(
-            "a {what}'s name has at most {NAME_MAX} characters"
+        return Err(Error::bad(own!(
+            "a {what}'s name has at most {NAME_MAX} characters";
+            what
         )));
     }
     Ok(name)
@@ -1448,7 +1444,7 @@ fn diff_issues(before: &[Issue], after: &[Issue]) -> (Vec<Issue>, Vec<Issue>) {
 pub fn game_of(key: &str) -> Result<Game> {
     Game::from_key(key)
         .filter(|game| matches!(game, Game::Kotor1 | Game::Kotor2))
-        .ok_or_else(|| Error::bad(format!("{key:?} is not a game key. Use k1 or tsl.")))
+        .ok_or_else(|| Error::bad(own!("{key:?} is not a game key. Use k1 or tsl.")))
 }
 
 /// The profiles and settings as a request changes them, before they are
@@ -1539,7 +1535,7 @@ impl<'a> Work<'a> {
         if !crate::slug::is_slug(slug) {
             return Err(Error::new(
                 ErrorCode::ProfileNotFound,
-                format!("{slug:?} is not a profile slug"),
+                own!("{slug:?} is not a profile slug"),
             )
             .hints(store::PROFILE_LIST, call_hint("profiles", &[])));
         }
@@ -1557,11 +1553,11 @@ impl<'a> Work<'a> {
         let text = self.text(slug)?.ok_or_else(|| {
             Error::new(
                 ErrorCode::ProfileNotFound,
-                format!("there is no profile {slug:?}"),
+                own!("there is no profile {slug:?}"),
             )
             .hints(store::PROFILE_LIST, call_hint("profiles", &[]))
         })?;
-        Profile::from_toml(&text).map_err(|error| Error::bad(format!("profile {slug:?}: {error}")))
+        Profile::from_toml(&text).map_err(|error| Error::bad(own!("profile {slug:?}: {error}")))
     }
 
     fn put(&mut self, slug: &str, profile: &Profile) -> Result<()> {
@@ -1657,7 +1653,7 @@ impl<'a> Work<'a> {
             None => Profile::stock(&name, game),
         };
         if profile.game != game {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "the profile {:?} is for another game",
                 from.unwrap_or("")
             )));
@@ -1707,11 +1703,11 @@ impl<'a> Work<'a> {
             ModCommand::Remove { name } => changed(self.edit(|p| {
                 let index = find_layer(p, name)?;
                 if p.layers[index].kind.is_foundation() {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "{name} is part of the game, so it cannot be removed"
                     ))
                     .hints(
-                        format!("kjk mod disable {name}"),
+                        own!("kjk mod disable {name}"),
                         call_hint("disable", &[("name", json!(name))]),
                     ));
                 }
@@ -1762,7 +1758,7 @@ impl<'a> Work<'a> {
             ModCommand::GroupNew { name } => changed(self.edit(|p| {
                 let name = group_name(name)?;
                 if let Ok(index) = find_group(p, &name) {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "the profile already has the group {}",
                         p.manager.groups[index].name
                     )));
@@ -1777,9 +1773,7 @@ impl<'a> Work<'a> {
                 let index = find_group(p, name)?;
                 let to = group_name(to)?;
                 if find_group(p, &to).is_ok_and(|other| other != index) {
-                    return Err(Error::bad(format!(
-                        "the profile already has the group {to}"
-                    )));
+                    return Err(Error::bad(own!("the profile already has the group {to}")));
                 }
                 p.manager.groups[index].name = to;
                 Ok(())
@@ -1835,7 +1829,7 @@ impl<'a> Work<'a> {
             ModCommand::ProfileDelete { slug } => {
                 let game = self.profile(slug)?.game;
                 if store::active_in(&self.settings, game).as_deref() == Some(slug.as_str()) {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "{slug} is the active profile of {}",
                         game.key()
                     ))
@@ -1854,7 +1848,7 @@ impl<'a> Work<'a> {
                     && let asked = game_of(asked)?
                     && asked != profile.game
                 {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "the profile file is for {}, and you asked for a profile for {}.",
                         issues::game_name(profile.game),
                         issues::game_name(asked)
@@ -1900,10 +1894,11 @@ impl<'a> Work<'a> {
                     })
                     .collect();
                 if !users.is_empty() {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "the profiles {} use {}",
                         users.join(", "),
-                        entry.key()
+                        entry.key();
+                        &users.join(", ")
                     ))
                     .hint("remove the mod from those profiles first"));
                 }
@@ -1930,7 +1925,7 @@ impl<'a> Work<'a> {
             }
             ModCommand::Restore { rev } => {
                 if *rev > state.rev {
-                    return Err(Error::bad(format!("revision {rev} does not exist yet"))
+                    return Err(Error::bad(own!("revision {rev} does not exist yet"))
                         .hints("kjk mod history", call_hint("history", &[])));
                 }
                 // The state at `rev` is the `before` of the first later
@@ -1979,13 +1974,13 @@ impl<'a> Work<'a> {
             let (now, then) = (moved(now), moved(then));
             if self.text(&slug)? != now {
                 let before = revision.rev.saturating_sub(1);
-                return Err(Error::bad(format!(
+                return Err(Error::bad(own!(
                     "the profile {slug} changed after revision {}. kjk cannot {} that revision without losing the later change.",
                     revision.rev,
                     if undo { "undo" } else { "redo" }
                 ))
                 .hints(
-                    format!("kjk mod restore {before}"),
+                    own!("kjk mod restore {before}"),
                     call_hint("restore", &[("rev", json!(before))]),
                 ));
             }
@@ -2076,8 +2071,8 @@ impl<'a> Work<'a> {
             && !entry.options.iter().any(|known| known.name == option)
         {
             return Err(
-                Error::bad(format!("{} has no install option {option:?}", entry.id))
-                    .hints(format!("kjk mod inspect {}", entry.key()), LISTS_OPTIONS),
+                Error::bad(own!("{} has no install option {option:?}", entry.id))
+                    .hints(own!("kjk mod inspect {}", entry.key()), LISTS_OPTIONS),
             );
         }
         let namespace = option
@@ -2090,7 +2085,7 @@ impl<'a> Work<'a> {
             if let Some(game) = entry.game.as_deref().and_then(Game::from_key)
                 && game != profile.game
             {
-                return Err(Error::bad(format!(
+                return Err(Error::bad(own!(
                     "{} is a mod for {}, and the profile is for {}",
                     entry.id,
                     game.key(),
@@ -2159,7 +2154,7 @@ pub fn find_layer(profile: &Profile, name: &str) -> Result<usize> {
         .ok_or_else(|| {
             Error::new(
                 ErrorCode::ModNotFound,
-                format!("the profile {:?} has no mod {name:?}", profile.name),
+                own!("the profile {:?} has no mod {name:?}", profile.name),
             )
             .hints("kjk mod list", call_hint("list", &[]))
         })
@@ -2174,7 +2169,7 @@ impl Error {
     fn move_after(self, name: &str, other: &str) -> Error {
         let quote = crate::text::quote;
         self.hints(
-            format!("kjk mod move {} after {}", quote(name), quote(other)),
+            own!("kjk mod move {} after {}", quote(name), quote(other)),
             call_hint(
                 "move",
                 &[
@@ -2196,7 +2191,7 @@ fn set_enabled(profile: &mut Profile, name: &str, on: bool) -> Result<()> {
 fn move_layer(profile: &mut Profile, name: &str, to: &Place) -> Result<()> {
     let from = find_layer(profile, name)?;
     if profile.layers[from].kind.is_foundation() {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{name} is part of the game, so it cannot move. The parts of the game always load before every mod."
         )));
     }
@@ -2238,12 +2233,12 @@ fn set_option(
     let index = find_layer(profile, name)?;
     let layer = &mut profile.layers[index];
     if key != "namespace" {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "kjk does not know the option {key:?} yet. It knows namespace."
         )));
     }
     if layer.kind != LayerKind::TslPatch {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{name} is not a TSLPatcher mod, so it has no install options"
         )));
     }
@@ -2253,7 +2248,7 @@ fn set_option(
     // The names of the install options come from the mod, so the error
     // leaves them out. The library lists them in `untrusted_metadata`.
     if !known.iter().any(|namespace| namespace.name == value) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{name} has no install option {}.",
             crate::text::quote(value)
         ))
@@ -2296,7 +2291,7 @@ fn prefer(profile: &mut Profile, base: &Path, name: &str, file: &str) -> Result<
                 .unwrap_or_else(|_| Vec::new()),
             LayerKind::TslPatch if patcher_makes(&folder, &wanted) => vec![wanted.patched_key()],
             LayerKind::KjkMod if kjkmod_ships(&folder, &wanted) => {
-                return Err(Error::bad(format!(
+                return Err(Error::bad(own!(
                     "{} is a .kjkmod file, and kjk cannot hide the files of a .kjkmod yet.",
                     layer.name
                 ))
@@ -2323,7 +2318,7 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
         .into_iter()
         .find(|index| profile.layers[*index].kind.is_foundation())
     {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{} is part of the game, and the parts of the game always load before every mod.",
             profile.layers[part].name
         )));
@@ -2337,7 +2332,7 @@ fn keep_order(profile: &mut Profile, first: &str, then: &str) -> Result<()> {
     ];
     let [first, then] = [&mods[0], &mods[1]];
     if early > late {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{first} loads after {then} now, so kjk cannot keep {then} after it."
         ))
         .move_after(then, first));
@@ -2374,10 +2369,10 @@ pub(crate) fn warning_code(raw_code: &str) -> Result<&'static str> {
     let trimmed = raw_code.trim();
     match issues::known_code(trimmed) {
         Some(code) if issues::is_warning_code(code) => Ok(code),
-        Some(code) => Err(Error::bad(format!(
+        Some(code) => Err(Error::bad(own!(
             "{code} is a problem that pauses a mod, so kjk cannot ignore it"
         ))),
-        None => Err(Error::bad(format!(
+        None => Err(Error::bad(own!(
             "kjk does not know the warning code {}",
             crate::text::quote(trimmed)
         ))
@@ -2398,7 +2393,7 @@ fn ignore_warning(profile: &mut Profile, raw_code: &str, mods: &[String]) -> Res
         let index = find_layer(profile, name)?;
         let layer_name = profile.layers[index].name.clone();
         if !seen.insert(layer_name.clone()) {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "ignore lists the mod {layer_name} more than once"
             )));
         }
@@ -2457,7 +2452,7 @@ fn find_group(profile: &Profile, name: &str) -> Result<usize> {
             (groups.iter()).position(|group| group.name.to_lowercase() == name.to_lowercase())
         })
         .ok_or_else(|| {
-            Error::bad(format!(
+            Error::bad(own!(
                 "the profile has no group {}",
                 crate::text::quote(name)
             ))
@@ -2478,7 +2473,7 @@ fn group_members(profile: &Profile, names: &[String]) -> Result<Vec<String>> {
     for name in names {
         let layer = &profile.layers[find_layer(profile, name)?];
         if layer.kind.is_foundation() {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "{} is part of the game, so it belongs to no group",
                 layer.name
             )));
@@ -2627,7 +2622,7 @@ pub(crate) fn combat_mode(mode: &str) -> Result<String> {
     match record::validate_mod_id(mode) {
         Ok(mode) if mode == "classic" => Ok(CLASSIC_MODE.to_string()),
         Ok(mode) => Ok(mode),
-        Err(_) => Err(Error::bad(format!(
+        Err(_) => Err(Error::bad(own!(
             "{} is not a combat mode. Use ja, advanced, classic or the ID of a mod that adds one.",
             crate::text::quote(mode)
         ))),
@@ -2647,7 +2642,7 @@ fn mode_name(mode: &str) -> &str {
 /// The ID of the Steam Workshop item that `word` names.
 fn workshop_id(word: &str) -> Result<u64> {
     word.trim().parse().map_err(|_| {
-        Error::bad(format!(
+        Error::bad(own!(
             "{} is not the ID of a Steam Workshop item. The ID is the number at the end of the item's address on Steam.",
             crate::text::quote(word)
         ))
@@ -2660,7 +2655,7 @@ fn workshop_id(word: &str) -> Result<u64> {
 /// the game, because without it kjk does not know which items are installed.
 fn workshop_items(profile: &Profile, paths: &Paths) -> Result<(Vec<u64>, bool)> {
     if !profile.game.reads_workshop() {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "{} reads no Steam Workshop items, so the profile {:?} has none to change.",
             issues::game_name(profile.game),
             profile.name
@@ -2684,7 +2679,7 @@ fn workshop_items(profile: &Profile, paths: &Paths) -> Result<(Vec<u64>, bool)> 
 fn no_workshop_item(id: u64) -> Error {
     Error::new(
         ErrorCode::ModNotFound,
-        format!("Steam has not installed the Workshop item {id}."),
+        own!("Steam has not installed the Workshop item {id}."),
     )
     .hints(
         "kjk mod list --json lists the installed items in setup.workshop.items",

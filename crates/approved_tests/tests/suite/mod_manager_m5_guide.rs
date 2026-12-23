@@ -78,13 +78,22 @@ fn a_maker_never_needs_the_source_code() {
             assert_eq!(line, None, "{place}");
         }
         for command in text.split("kjk mod guide ").skip(1) {
-            let end = command.find(['`', '"', '\\', '\n', '.', ',', ':', '{']);
-            let mut words = command[..end.unwrap_or(command.len())].split(' ');
-            let topic = words.next().filter(|topic| !topic.is_empty());
-            let section = words.next().filter(|word| word.parse::<u8>().is_ok());
-            let Some(topic) = topic.filter(|topic| !topic.starts_with(['<', '['])) else {
+            let end = command.find(['`', '\n', '{']);
+            let closed = end.is_some_and(|end| command[end..].starts_with('`'));
+            let command = command[..end.unwrap_or(command.len())].replace('\\', "");
+            let (topic, rest) = command.split_once(' ').unwrap_or((&command, ""));
+            let topic = topic.trim_end_matches(['"', '.', ',', ':']);
+            if topic.is_empty() || topic.starts_with(['<', '[']) {
                 continue;
-            };
+            }
+            // The section is a number, words in quotes, or one word at the end
+            // of the command.
+            let quoted = rest
+                .strip_prefix('"')
+                .and_then(|rest| rest.split('"').next());
+            let word = rest.split(' ').next().filter(|word| !word.is_empty());
+            let alone = |word: &&str| word.parse::<u8>().is_ok() || (closed && *word == rest);
+            let section = quoted.or(word.filter(alone));
             let answer = guide(Some(topic), section);
             assert!(answer.is_ok(), "{place}: kjk mod guide {topic} {section:?}");
             named += 1;
@@ -112,7 +121,9 @@ fn every_guide_prints() {
             texts.push(part.text);
             if topic != "rules" {
                 let by_title = guide(Some(topic), Some(&one.title)).expect("a section");
-                assert!(by_title.text.starts_with("## "), "{topic} {}", one.title);
+                // The lesson about a template is a text of its own.
+                let heading = if topic == "templates" { "# " } else { "## " };
+                assert!(by_title.text.starts_with(heading), "{topic} {}", one.title);
             }
         }
         if topic == "rules" {
@@ -134,6 +145,9 @@ fn every_guide_prints() {
     for (topic, section, words) in [
         ("records", "power shapes", "[[power]]"),
         ("records", "5", "[[power]]"),
+        ("records", "shops", "MarkUp"),
+        ("records", "pushing and pulling", "EffectForcePushed"),
+        ("models", "colours of blades", "w_lsabregold01"),
         ("skill", "error codes", "REV_CONFLICT"),
         ("rules", "running speed", "movement.ground.base_speed = "),
         ("rules", "movement.ground", "movement.ground.base_speed = "),
@@ -144,6 +158,8 @@ fn every_guide_prints() {
         ),
     ] {
         let part = guide(Some(topic), Some(section)).expect(section);
+        let one = part.text.lines().filter(|line| line.starts_with("## "));
+        assert!(one.count() < 2, "{topic} {section} is one part");
         assert!(
             part.text.contains(words),
             "{topic} {section}: {}",

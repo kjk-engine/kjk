@@ -336,7 +336,7 @@ impl Link {
                 _ if desk.state.session != file.session => None,
                 Some(Ok(())) => None,
                 Some(Err(why)) => Some(why.clone()),
-                None => Some(run::asks_player().message),
+                None => Some(run::asks_player().message.to_string()),
             };
             if let Some(why) = failed {
                 // The first answer to the line was that Studio opens it.

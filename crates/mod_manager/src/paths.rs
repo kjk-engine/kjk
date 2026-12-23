@@ -81,6 +81,17 @@ impl Paths {
         }
     }
 
+    /// The folders on this computer that an answer can name. The player, the
+    /// system or kjk named them, and no mod did.
+    pub(crate) fn known_folders(&self) -> Vec<PathBuf> {
+        let kjk = [self.root.clone(), self.projects.clone(), self.library()];
+        (kjk.into_iter())
+            .chain(self.user_downloads.clone())
+            .chain(home_folder())
+            .chain(std::env::var_os("KJK_STORE").map(PathBuf::from))
+            .collect()
+    }
+
     /// Whether `folder` is in My mods, in the library, in the Downloads folder
     /// or anywhere else in the kjk folder.
     pub fn is_managed(&self, folder: &Path) -> bool {

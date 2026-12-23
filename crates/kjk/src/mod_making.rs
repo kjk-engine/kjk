@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use mod_manager::access::{self, Access, Mode, PERSON};
 use mod_manager::bus::{At, DEFAULT_ACTOR, UNNAMED_AI, bare_name};
 use mod_manager::fsio::WriteFolder;
+use mod_manager::mod_folder::{self, About, Repository};
 use mod_manager::pending::FOLDER_STAYS;
 use mod_manager::projects::{Project, read_manifest};
 use mod_manager::{
-    Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target, library, store,
+    Caller, Error, ErrorCode, ModCommand, Reply, Request, Result, Service, Target, Words, library,
+    own, store,
 };
 use record::ModManifest;
 use serde::Serialize;
@@ -18,7 +20,7 @@ use serde_json::{Value, json};
 use vfs::profile::{LayerKind, Profile};
 
 use crate::cli_mod::{Among, OutputFormat};
-use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade, WeaponKind};
+use crate::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TemplateKind};
 use crate::model_numbers::Taken;
 
 /// Who runs a command.
@@ -31,9 +33,8 @@ pub struct Who {
 }
 
 impl Who {
-    /// The name for `authors` in the `mod.toml` of a new mod. The history of
-    /// the mods has the same name.
-    fn author(&self) -> &str {
+    /// The name that the history of the mods has for a change.
+    fn in_history(&self) -> &str {
         match self.actor.as_str() {
             "" => PERSON,
             actor => actor,
@@ -54,16 +55,27 @@ impl Who {
         self.caller == Caller::Ai && works
     }
 
+    /// Whether the command is an AI's, wherever the mod is: an AI that names
+    /// itself, or an AI coding tool that names nobody. `in_ai_tool` is as in
+    /// [`Self::is_ai`].
+    pub fn counts_as_ai(&self, in_ai_tool: bool) -> bool {
+        self.caller == Caller::Ai && (in_ai_tool || self.actor != DEFAULT_ACTOR)
+    }
+
+    /// Whether an AI reads the answer. In an AI coding tool it does, whatever
+    /// name the command has.
+    pub fn reads_as_ai(&self, in_ai_tool: bool) -> bool {
+        in_ai_tool || self.counts_as_ai(false)
+    }
+
     /// Whether `kjk mod check` may build the Rust code of a mod whose module is
     /// not there. That runs the code of the mod on this computer. So kjk does
-    /// it only for a person, and only when `own` says that the mod is a
-    /// person's own (`Paths::is_own`).
-    pub fn may_build(&self, in_ai_tool: bool, own: bool) -> bool {
-        let person = match self.actor.as_str() {
-            DEFAULT_ACTOR => !in_ai_tool,
-            _ => self.caller == Caller::Person,
-        };
-        person && own
+    /// it only for a person who types the command in a terminal, which `here`
+    /// says ([`access::player_is_here`]), and only when `own` says that the mod
+    /// is a person's own (`Paths::is_own`).
+    pub fn may_build(&self, here: bool, own: bool) -> bool {
+        let person = self.actor == DEFAULT_ACTOR || self.caller == Caller::Person;
+        here && person && own
     }
 }
 
@@ -73,11 +85,16 @@ pub struct NewWish {
     /// The mod's ID, for a mod in My mods, or a folder.
     pub dir: PathBuf,
     pub template: ModTemplate,
-    /// Which weapon the templates `item` and `saber` make.
-    pub kind: Option<WeaponKind>,
+    /// Which kind of mod the template makes.
+    pub kind: Option<TemplateKind>,
     pub game: String,
     pub id: Option<String>,
     pub name: Option<String>,
+    /// The name of the maker that other players see. An AI writes the name here
+    /// that the player asked for, and never its own.
+    pub author: Option<String>,
+    /// Whether kjk starts a git repository in the folder.
+    pub git: bool,
     /// Whether a mod in My mods gets into the active profile of its game, or
     /// into `profile`.
     pub add: bool,
@@ -99,6 +116,9 @@ pub struct NewAnswer {
     /// folder while the change of the profile waits for the player.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What the maker should know about the new folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
 }
@@ -115,6 +135,13 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
     if who.caller == Caller::Ai {
         Access::read(paths)?.allows_ai_changes()?;
         dir = service.check_ai_target(&dir)?;
+        let own = |name: &String| name.trim().eq_ignore_ascii_case(who.actor.trim());
+        if wish.author.as_ref().is_some_and(own) {
+            return Err(Error::bad(
+                "The author of a mod is the player, and this is the name of the AI.",
+            )
+            .hint("leave author out, or use the name that the player asks for"));
+        }
     }
     let in_my_mods = Project::folder(paths, &dir).is_some();
     let was_there = dir.exists();
@@ -128,8 +155,8 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
             game: &wish.game,
             id: wish.id.as_deref(),
             name: wish.name.as_deref(),
-            author: who.author(),
-            in_my_mods,
+            author: wish.author.as_deref(),
+            git: wish.git,
         },
         &taken,
     )
@@ -152,13 +179,9 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
                 let waits = reply.pending.as_ref().map(|_| FOLDER_STAYS.to_string());
                 (Some(reply), waits)
             }
-            Err(error) if error.code == ErrorCode::ProfileNotFound && wish.profile.is_none() => (
-                None,
-                Some(format!(
-                    "kjk added the mod to no profile: {}.",
-                    error.message
-                )),
-            ),
+            Err(error) if error.code == ErrorCode::ProfileNotFound && wish.profile.is_none() => {
+                (None, Some(no_profile(&error.message)))
+            }
             Err(error) => {
                 mod_templates::clear(&dir, was_there);
                 return Err(error);
@@ -169,11 +192,71 @@ pub fn new_mod(service: &Service, wish: &NewWish, who: &Who) -> Result<NewAnswer
         mod_templates::clear(&dir, was_there);
     }
     Ok(NewAnswer {
+        hint: (!wish.dry_run).then(|| made.hint()),
         made,
         added,
         note,
         dry_run: wish.dry_run,
     })
+}
+
+/// The answer of `kjk mod init`.
+#[derive(Debug, Serialize)]
+pub struct InitAnswer {
+    pub id: String,
+    pub path: PathBuf,
+    /// The names of the new files.
+    pub added: Vec<String>,
+    /// What kjk did about a git repository for the mod.
+    pub git: Repository,
+}
+
+impl InitAnswer {
+    pub fn said(&self) -> String {
+        let added = match self.added.as_slice() {
+            [] => format!("{} has every file already.", self.id),
+            added => format!("added {} to {}", added.join(", "), self.path.display()),
+        };
+        format!("{added}\n{}", self.git.said())
+    }
+}
+
+/// Adds the files to the mod `named` that every mod has and that are not there
+/// ([`mod_manager::mod_folder::complete`]). `git` starts a git repository too.
+/// kjk manages the mods in the library itself, so it adds nothing to them.
+pub fn init_mod(service: &Service, named: &Path, git: bool, who: &Who) -> Result<InitAnswer> {
+    let mut dir = mod_folder(service, named, who)?;
+    if who.caller == Caller::Ai {
+        Access::read(&service.paths)?.allows_ai_changes()?;
+        dir = service.check_ai_target(&dir)?;
+    }
+    if !service.paths.is_own(&dir) {
+        return Err(Error::new(
+            ErrorCode::PathDenied,
+            own!(
+                "{} is in the library, and kjk does not change it.",
+                dir.display()
+            ),
+        )
+        .hint("name the folder of a mod that you make"));
+    }
+    let manifest = read_manifest(&dir)?;
+    let about = About::of(&dir, &manifest);
+    let done = mod_folder::complete(&write_folder(&dir)?, &about, git)?;
+    Ok(InitAnswer {
+        id: manifest.id,
+        path: dir,
+        added: done.added,
+        git: done.repository,
+    })
+}
+
+/// Why kjk added a new mod to no profile, in kjk's own words.
+fn no_profile(why: &Words) -> String {
+    match why.is_own() {
+        true => format!("kjk added the mod to no profile: {why}."),
+        false => "kjk added the mod to no profile, because it did not find one.".to_string(),
+    }
 }
 
 /// A mod that a command shows or starts.
@@ -206,7 +289,7 @@ pub fn mod_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBuf>
     if !dir.join("mod.toml").is_file() {
         return Err(Error::new(
             ErrorCode::ModNotFound,
-            format!("{} has no mod.toml, so it is no mod.", dir.display()),
+            own!("{} has no mod.toml, so it is no mod.", dir.display()),
         ));
     }
     Ok(dir)
@@ -232,14 +315,11 @@ pub fn check_report(service: &Service, dir: &Path) -> Value {
     let among = Among {
         paths: Some(&service.paths),
         may_build: &crate::cli_mod_wasm::never,
+        rooms: true,
     };
-    let (_, report) = crate::cli_mod::exec_check_among(
-        dir,
-        OutputFormat::Json,
-        false,
-        &kjk_game::discover(),
-        &among,
-    );
+    let discovery = kjk_game::discover();
+    let (_, report) =
+        crate::cli_mod::exec_check_among(dir, OutputFormat::Json, false, &discovery, &among);
     serde_json::from_str(&report).unwrap_or_else(|_| json!({ "status": "error", "error": report }))
 }
 
@@ -256,7 +336,7 @@ pub fn build_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBu
     let Some(project) = Project::at(&service.paths, &dir)? else {
         return Err(Error::new(
             ErrorCode::PathDenied,
-            format!(
+            own!(
                 "An AI may build only a mod in My mods, and {} is elsewhere.",
                 dir.display()
             ),
@@ -264,7 +344,7 @@ pub fn build_folder(service: &Service, named: &Path, who: &Who) -> Result<PathBu
         .hint("ask the player to build the mod"));
     };
     if Access::read(&service.paths)?.mode == Mode::Ask {
-        return Err(access::person_only(&format!(
+        return Err(access::person_only(own!(
             "A build runs the mod's code on this computer, and the player chose that an AI asks first. The player can run kjk mod build {} in a terminal, or choose Allow for AIs in the launcher.",
             project.manifest.id
         )));
@@ -303,7 +383,7 @@ pub fn package_file(
     // The default name has the mod's ID and version, so a file with it is an
     // older package of the same mod.
     if file.exists() && file.file_name() != default.file_name() {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "There already is a file {}, and kjk does not replace it for an AI.",
             file.display()
         ))
@@ -417,7 +497,7 @@ fn add(
             game: profile.is_none().then(|| made.game.to_string()),
             profile,
         },
-        actor: Some(who.author().to_string()),
+        actor: Some(who.in_history().to_string()),
         expect_rev: wish.expect_rev,
         dry_run: wish.dry_run,
         caller: who.caller,

@@ -2301,7 +2301,9 @@ fn exec_apply_temp_round_mod(
     .filter(|&(_, _, delta, _)| delta != 0)
     .map(|(modifies, of, delta, most)| (modifies, of, delta.clamp(-most, most)))
     .collect();
-    let first_id = (ops.alloc_effect_ids)(world, changes.len() as u32);
+    let Some(first_id) = (ops.alloc_effect_ids)(world, changes.len() as u32) else {
+        return;
+    };
     let Some(mut fighting) = world.get_mut::<Fighting>(actor_ent) else {
         return;
     };
@@ -2314,7 +2316,7 @@ fn exec_apply_temp_round_mod(
             until,
             spell: MOD_ROUND_SPELL,
             by: c.actor,
-            id: first_id.wrapping_add(n as u32),
+            id: first_id + n as u32,
             at: now,
             third: mod_index,
         };

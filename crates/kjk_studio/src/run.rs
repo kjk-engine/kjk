@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use mod_manager::access::{Access, Mode, person_only};
 use mod_manager::projects::Project;
-use mod_manager::{Error, ErrorCode, Paths, studio};
+use mod_manager::{Error, ErrorCode, Paths, own, studio};
 use serde_json::Value;
 use studio_core::table::{self, Effect, Known};
 use studio_core::tools::words_of;
@@ -234,13 +234,14 @@ pub(crate) fn permit(state: &EditorState, words: &[&str], most: Effect) -> Resul
     let character = state.character_mode;
     let Some(mut known) = table::find(words, character) else {
         let near = table::near(words, character);
+        let forms = near.join("; ");
         return Err(if near.is_empty() {
             Error::bad("kjk Studio has no such command.")
                 .hint("read the guide topic studio-commands, which lists every command")
         } else {
-            Error::bad(format!(
-                "kjk Studio does not have the command in this form. These are its forms: {}",
-                near.join("; ")
+            Error::bad(own!(
+                "kjk Studio does not have the command in this form. These are its forms: {forms}";
+                &forms
             ))
         });
     };

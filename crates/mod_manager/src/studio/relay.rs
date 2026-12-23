@@ -182,7 +182,7 @@ impl Relay {
             return match name {
                 "studio_status" => Ok(Called::Closed(Made {
                     answer: json!({ "open": false }),
-                    pictures: Vec::new(),
+                    ..Made::default()
                 })),
                 "studio_open" => (self.start_studio(paths, client, args, &mut line, says))
                     .map(Called::Studio),
@@ -275,7 +275,7 @@ fn pass(
     }
 }
 
-fn closed(message: &str) -> Error {
+fn closed(message: &'static str) -> Error {
     Error::new(ErrorCode::StudioClosed, message)
 }
 

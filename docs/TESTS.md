@@ -257,6 +257,39 @@ time. A compiled script, a changed compiled script, a script source and a
 compiled script in `override/` each change the profile's simulation digest,
 because the game compiles a mod's sources itself. A script's debug notes
 (`*.ndb`) and a commit in the mod's `.git/` folder leave it the same.
+The 267 tests of the mod manager were proposed on 2026-12-23 and await
+approval. They are in the 17 files `mod_manager_*.rs` in
+`crates/approved_tests/tests/suite`, and each file says at its top what its
+tests check. `mod_manager_m1` has the library of mods, the profiles and undo.
+`mod_manager_export` has the export and the import of profiles, and
+`mod_manager_check` has the full check. `mod_manager_m2` and
+`mod_manager_m5_safety` have what an AI may do and what a mod may not do.
+`mod_manager_m4` has the choices of a profile about Jedi Academy, the combat
+mode, the Override folder and the Steam Workshop. `mod_manager_m4_coop` has
+co-op with such a profile. The other files that start with `mod_manager_m5`
+have the tools for makers of mods. The two tests of `mod_assets_memory`,
+proposed on the same day, count the memory that the conversion of models and
+pictures reserves. The tests that open the game or its data need
+`--features rig`, and CI does not run those.
+The 105 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
+await approval. 103 of them are in the 13 files `mod_manager_m6_*.rs` in
+`crates/approved_tests/tests/suite`, and each file says at its top what its
+tests check. `mod_manager_m6_agent`, `mod_manager_m6_pipe` and
+`mod_manager_m6_rules` have an AI that works in kjk Studio, and what it may do
+there. `mod_manager_m6_commands` compares the table of Studio's commands with
+the code and the guide. `mod_manager_m6_studio` and `mod_manager_m6_files`
+have the files that Studio opens and saves. `mod_manager_m6_play` and
+`mod_manager_m6_problems` have test play and the Problems panel.
+`mod_manager_m6_patch` has the patch for two mods that set the same field.
+`mod_manager_m6_issues` has the fixes for the issues of a profile.
+`mod_manager_m6_look` has the colours and the fonts of Studio.
+`mod_manager_m6_small` has the names of broken files and the letters that the
+game cannot show. `mod_manager_m6_promises` tests that the rules for `kjk mod`
+about AIs, documents and limits are also true for Studio. The other two tests
+are `a_whole_field_applies_before_its_parts` in `phase1_record_db.rs` and
+`the_draft_lists_the_studio_packages_with_their_checksums` in
+`studio_release.rs`. Many of the 103 tests start the program `kjk-studio`
+without a window, so build it first with `cargo build -p studio`.
 Thirty-one tests in `crates/approved_tests/tests/suite/studio_editor.rs` were
 proposed 2026-12-10 and await approval. They test the Bevy-free, egui-free
 `studio_core` crate in isolation without game installs: twenty-three port the

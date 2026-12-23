@@ -176,6 +176,10 @@ pub struct Project {
     pub authors: Vec<String>,
     /// Optional description written to `[mod].description`.
     pub description: Option<String>,
+    /// The short name of the licence, written to `[mod].license`.
+    pub license: Option<String>,
+    /// The address of the mod's repository, written to `[mod].repository`.
+    pub repository: Option<String>,
     /// Whether co-op hosts may redistribute the packed `.kjkmod` archive.
     pub redistributable: bool,
     /// Required mod ids (`[requires].mods`).
@@ -276,6 +280,8 @@ impl Project {
             version: "0.1.0".to_string(),
             authors: Vec::new(),
             description: None,
+            license: None,
+            repository: None,
             redistributable: true,
             requires_mods: Vec::new(),
             folder: whole_path(&folder)?,
@@ -910,6 +916,8 @@ impl Project {
             redistributable: self.redistributable,
             authors: self.authors.clone(),
             description: self.description.clone(),
+            license: self.license.clone(),
+            repository: self.repository.clone(),
             requires_mods: self.requires_mods.clone(),
         }
     }
@@ -1128,6 +1136,11 @@ impl Project {
         let folder = &whole_path(folder)?;
         let known = Known::default();
         let manifest_path = folder.join(MOD_MANIFEST_FILE);
+        // The same limits as those of `kjk mod check`, before Studio reads
+        // anything.
+        if manifest_path.is_file() {
+            record::limits::check_files(folder)?;
+        }
         let manifest_text = known.read_text(&manifest_path)?;
         let manifest = ModManifest::from_toml(&manifest_text)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
@@ -1249,6 +1262,8 @@ impl Project {
             version: manifest.version,
             authors: manifest.authors,
             description: manifest.description,
+            license: manifest.license,
+            repository: manifest.repository,
             redistributable: manifest.redistributable,
             requires_mods: manifest.requires_mods,
             folder: folder.clone(),
@@ -1579,6 +1594,8 @@ pub(crate) struct About {
     redistributable: bool,
     authors: Vec<String>,
     description: Option<String>,
+    license: Option<String>,
+    repository: Option<String>,
     requires_mods: Vec<String>,
 }
 
@@ -1592,6 +1609,8 @@ impl About {
             redistributable: manifest.redistributable,
             authors: manifest.authors.clone(),
             description: manifest.description.clone(),
+            license: manifest.license.clone(),
+            repository: manifest.repository.clone(),
             requires_mods: manifest.requires_mods.clone(),
         }
     }
@@ -1624,14 +1643,15 @@ redistributable = {}
                 quoted_list(&self.authors)
             ));
         }
-        if let Some(text) = &self.description
-            && !text.trim().is_empty()
-        {
-            out.push_str(&format!(
-                "description = {}
-",
-                crate::quoted(text)
-            ));
+        let described = [
+            ("description", &self.description),
+            ("license", &self.license),
+            ("repository", &self.repository),
+        ];
+        for (key, text) in described {
+            if let Some(text) = text.as_ref().filter(|text| !text.trim().is_empty()) {
+                out.push_str(&format!("{key} = {}\n", crate::quoted(text)));
+            }
         }
         if !self.requires_mods.is_empty() {
             let mods = quoted_list(&self.requires_mods);

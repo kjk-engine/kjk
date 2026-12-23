@@ -211,8 +211,7 @@ fn make_one(
     // Without a point the creature keeps the way it was made facing
     // [verify: the executables' new creature's own].
     let yaw = point.map_or(0.0, |(_, yaw)| yaw);
-    let Some(creature) = crate::script::make(library, view, state, out, &template, place, yaw)
-    else {
+    let Some(creature) = crate::script::make(library, state, out, &template, place, yaw) else {
         return;
     };
     state.encounter_creatures.insert(

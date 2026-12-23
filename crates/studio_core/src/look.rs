@@ -22,9 +22,13 @@ pub struct Look {
 }
 
 impl Look {
-    /// Looks at the mod in `folder` without opening it.
+    /// Looks at the mod in `folder` without opening it. A mod that is over
+    /// one of the limits of kjk is refused before anything reads its files.
     pub fn of(folder: &Path) -> Result<Look, String> {
         let path = folder.join(MOD_MANIFEST_FILE);
+        if path.is_file() {
+            record::limits::check_files(folder)?;
+        }
         let named = |error: String| format!("{}: {error}", path.display());
         let text = std::fs::read_to_string(&path).map_err(|error| named(error.to_string()))?;
         let manifest = ModManifest::from_toml(&text).map_err(|error| named(error.to_string()))?;

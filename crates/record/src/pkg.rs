@@ -128,7 +128,12 @@ impl ModSource {
     ) -> Result<Vec<T>, String> {
         let names = self.names(subdir, suffix, nested)?;
         every(names.iter().map(|rel| {
-            let text = self.read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
+            let text = (self.read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)).map_err(
+                |why| match why.contains(rel.as_str()) {
+                    true => why,
+                    false => format!("{rel}: {why}"),
+                },
+            )?;
             parse(rel, &text)
         }))
     }

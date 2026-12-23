@@ -15,10 +15,12 @@ use fmt_odyssey::{ResType, rim};
 use kjk::cli_mod::{Among, OutputFormat, exec_check_among, exec_check_with_discovery};
 use kjk::cli_mod_wasm::never;
 use kjk::model_numbers::{self, Owner, Taken};
+use kjk_game::character;
 use kjk_game::weapons::kotor_blades;
 use mod_manager::Paths;
 use odyssey_mdl::mod_source::ModelFiles;
 use serde_json::Value;
+use ui::assets::GuiAssets;
 use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::game_profiles::discovery;
@@ -65,8 +67,16 @@ fn the_game_finds_every_blade_of_a_hilt() {
     let left: Blade = ([0.0, 0.055, 0.1], [0.0, 1.0, 0.0], 0.18);
     let right: Blade = ([0.0, -0.055, 0.1], [0.0, -1.0, 0.0], 0.18);
     let lower: Blade = ([0.0, 0.0, -0.11], [0.0, 0.0, -1.0], 1.0);
-    let hilts: [Hilt; 3] = [
+    // A blade that leans 19 degrees back, as on a curved hilt.
+    let tilted: Blade = ([0.0, -0.018, 0.13], [0.0, -0.325_57, 0.945_52], 1.0);
+    let tilted_down: Blade = ([0.01, 0.0, -0.12], [0.5, 0.0, -0.866_03], 0.9);
+    let hilts: [Hilt; 5] = [
         ("a lightsaber", &[(main, None)]),
+        ("a curved one", &[(tilted, None)]),
+        (
+            "a double-bladed one with tilted blades",
+            &[(tilted, None), (tilted_down, None)],
+        ),
         (
             "a crossguard",
             &[(main, None), (left, Some(0)), (right, Some(0))],
@@ -75,11 +85,12 @@ fn the_game_finds_every_blade_of_a_hilt() {
     ];
     for game in [GameTarget::Kotor1, GameTarget::Kotor2] {
         for (what, want) in hilts {
-            let extra = want.iter().skip(1).enumerate();
-            let extra = extra.map(|(n, ((start, dir, length), _))| {
+            let blades = want.iter().enumerate();
+            let blades = blades.map(|(n, ((start, dir, length), _))| {
                 blade(&format!("blade_{n}"), *start, *dir, *length)
             });
-            let sidecar = HILT.to_string() + &extra.collect::<String>();
+            let grip = HILT.split_once("[[blades]]").expect("a blade").0;
+            let sidecar = [grip, &blades.collect::<String>()].concat();
             let packed = model_of("w_lghtsbr_143", ModelFiles::Shapes(&sidecar), game)
                 .expect("converts the hilt")
                 .expect("a whole model");
@@ -267,6 +278,7 @@ pub(crate) fn warnings(
     let among = Among {
         paths,
         may_build: &never,
+        rooms: true,
     };
     let check = |strict| exec_check_among(path, OutputFormat::Json, strict, discovery, &among);
     let (code, text) = check(false);
@@ -389,6 +401,21 @@ pub(crate) fn small_game(temp: &Temp) -> Discovery {
     let files = files.map(|(rel, bytes)| (rel, bytes.as_slice()));
     write_files(&temp.0.join("tsl"), &files);
     discovery(temp)
+}
+
+/// The game adds the rulebook's paragraphs for every Force power to the
+/// descriptions of its own powers. A mod's power has only the text of the mod.
+#[test]
+fn the_description_of_a_mods_power_is_its_own() {
+    let mods_row = usize::from(rules::rows::spells::K2_ROWS);
+    let powers = vec![["POWER", "1", "a_script"]; mods_row + 1];
+    let powers = table(["label", "forcehostile", "impactscript"], &powers);
+    let temp = Temp::new("m5-power-text");
+    write_files(&temp.0.join("tsl"), &[("override/spells.2da", &powers)]);
+    let mut assets = GuiAssets::open(&discovery(&temp), Game::Kotor2).expect("opens the game");
+    let mut added = |row| character::power(&mut assets, row).description.len();
+    assert!(added(mods_row - 1) > 0, "a power of the game");
+    assert_eq!(added(mods_row), 0, "a power of a mod");
 }
 
 const ITEMS: &str = r#"[[records]]

@@ -2296,7 +2296,8 @@ mod rig_wiring {
 
     /// Table test for `kjk mod pack` copied-room hash check and D26
     /// missing-install refusal on `redistributable = true` mods with
-    /// `modules/*.mod`.
+    /// `modules/*.mod`. `kjk mod check` finds the same copied rooms. Without
+    /// the install it says that it did not look for them.
     #[test]
     fn pack_refuses_copied_stock_room_and_missing_install_d26() {
         approved_tests::init_stage_plugins();
@@ -2443,12 +2444,23 @@ mod rig_wiring {
                 expect_ok,
                 "{label}: unexpected pack result: {output}"
             );
-            if !expect_text.is_empty() {
-                assert!(
-                    output.contains(expect_text),
-                    "{label}: expected {expect_text:?} in output: {output}"
-                );
-            }
+            assert!(
+                output.contains(expect_text),
+                "{label}: expected {expect_text:?} in output: {output}"
+            );
+            let (code, report) = exec_check_with_discovery(&dir, OutputFormat::Json, false, disc);
+            let checked = code == ExitCode::SUCCESS;
+            assert_eq!(checked, expect_ok || !with_install, "{label}: {report}");
+            let report: serde_json::Value = serde_json::from_str(&report).expect("a report");
+            let place = if with_install {
+                "error"
+            } else {
+                "skipped_checks"
+            };
+            assert!(
+                report[place].to_string().contains(expect_text),
+                "{label}: expected {expect_text:?} in {place}: {report}"
+            );
         }
     }
 

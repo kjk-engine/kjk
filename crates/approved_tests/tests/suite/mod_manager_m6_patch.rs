@@ -375,6 +375,56 @@ fn a_later_patch_keeps_the_earlier_choices() {
     );
 }
 
+/// A patch has the documents and the settings for git that every mod of kjk
+/// has, and no git repository. When kjk makes the patch again, the README that
+/// the player wrote stays, and the changelog gets a part about the new version.
+#[test]
+fn a_patch_has_the_documents_of_a_mod() {
+    let kjk = with_two("m6-patch-documents");
+    let versions = ["patch-one-two", "patch-one-two-2", "patch-one-two-3"];
+    let [first, second, third] = versions.map(|name| folder(&kjk, name));
+    let text = |folder: &PathBuf, name: &str| {
+        fs::read_to_string(folder.join(name)).unwrap_or_else(|why| panic!("{name}: {why}"))
+    };
+    let parts = |changes: &str| -> Vec<String> {
+        let parts = changes.lines().filter(|line| line.starts_with("## "));
+        parts.map(String::from).collect()
+    };
+    kjk.run(vec![take(&[("forcepoints", "one")])]);
+    for name in [".gitignore", ".gitattributes"] {
+        assert!(!text(&first, name).is_empty(), "{name}");
+    }
+    assert!(!first.join(".git").exists());
+    let readme = text(&first, "README.md");
+    assert!(
+        readme.starts_with("# Patch for Mod one and Mod two\n\nMod one and Mod two set "),
+        "{readme}"
+    );
+    assert!(readme.contains("| `patch.toml` |"), "{readme}");
+    assert_eq!(parts(&text(&first, "CHANGELOG.md")), ["## 1.0.0"]);
+
+    // Nobody changed the documents, so the next version has new ones.
+    kjk.run(vec![take(&[("guardian", "one")])]);
+    let changes = text(&second, "CHANGELOG.md");
+    assert_eq!(parts(&changes), ["## 2.0.0", "## 1.0.0"]);
+    assert!(!second.join(".git").exists());
+
+    // The player's own words are no change of the patch.
+    write_files(
+        &second,
+        &[
+            ("README.md", b"Mine.\n"),
+            ("CHANGELOG.md", format!("{changes}- Mine too.\n").as_bytes()),
+        ],
+    );
+    assert!(!kjk.run(vec![take(&[("guardian", "one")])]).changed);
+    kjk.run(vec![take(&[("guardian", "two")])]);
+    assert_eq!(text(&third, "README.md"), "Mine.\n");
+    let changes = text(&third, "CHANGELOG.md");
+    assert_eq!(parts(&changes), ["## 3.0.0", "## 2.0.0", "## 1.0.0"]);
+    assert!(changes.ends_with("- Mine too.\n"), "{changes}");
+}
+
 /// Another patch can need a patch. When kjk makes the first patch again, no
 /// mod pauses, also when its two mods have the same values now.
 #[test]

@@ -28,7 +28,7 @@ use mod_manager::studio::pipe::NoPipe;
 use mod_manager::studio::server::{Ask, SECOND_START, Server, Wants};
 use mod_manager::studio::{self, client, tool};
 use mod_manager::untrusted::{self, metadata};
-use mod_manager::{Error, ErrorCode, pictures};
+use mod_manager::{Error, ErrorCode, ai_error_json, own, pictures};
 use serde_json::{Map, Value, json};
 use studio_core::table::{self, Effect};
 use studio_core::tools::{self, QUERIES, TOOLS};
@@ -193,22 +193,33 @@ fn tools() -> Vec<Value> {
     all
 }
 
-fn error(code: ErrorCode, message: &str) -> Error {
-    Error::new(code, message)
-}
-
 fn access_is_off() -> Error {
-    error(
+    Error::new(
         ErrorCode::StudioAiOff,
         "AI access is off in kjk Studio, and only the player can turn it on.",
     )
     .hint("ask the player to turn on AI access at the top right of kjk Studio's window")
 }
 
+/// The fields of Studio's answers with nothing but numbers, kjk's own words,
+/// and the names that people and AIs say for themselves. Studio puts every
+/// text of the mod and of the game into `untrusted_metadata`
+/// ([`untrusted::for_ai`]).
+const KEPT: &[&str] = &[
+    "camera",
+    "commands",
+    "last_change_by",
+    "made_by",
+    "selected",
+    "shows",
+    "works_on",
+];
+
 fn made(answer: Value) -> Made {
     Made {
         answer,
-        pictures: Vec::new(),
+        kept: KEPT,
+        ..Made::default()
     }
 }
 
@@ -411,7 +422,17 @@ fn check(name: &str, args: &Map<String, Value>) -> Result<()> {
     let schema = (listed.iter())
         .find(|tool| tool["name"] == name)
         .ok_or_else(|| Error::bad("kjk Studio has no tool with that name."))?;
-    tools::check(name, &schema["inputSchema"], args).map_err(Error::bad)
+    tools::check(name, &schema["inputSchema"], args).map_err(|why| wrong_call(args, why))
+}
+
+/// The refusal of a call with the wrong arguments `args`. The reason `why`
+/// names arguments and what they take, and never the value of one. So it is in
+/// kjk's own words, unless the call has an argument with a strange name.
+fn wrong_call(args: &Map<String, Value>, why: String) -> Error {
+    Error::bad(match args.keys().all(|name| untrusted::plain(name)) {
+        true => own!("{why}"; &why),
+        false => why.into(),
+    })
 }
 
 impl Ai {
@@ -555,7 +576,7 @@ impl Ai {
         {
             return access.clone();
         }
-        let access = run::access().map_err(|why| why.message);
+        let access = run::access().map_err(|why| why.message.to_string());
         self.access = Some((Instant::now(), access.clone()));
         access
     }
@@ -655,7 +676,7 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
         let undo = name == "studio_undo";
         return Ok((
             Shape::Typed { undo },
-            typed.lines(args).map_err(Error::bad)?,
+            typed.lines(args).map_err(|why| wrong_call(args, why))?,
         ));
     }
     Ok(match name {
@@ -670,7 +691,7 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
                 .filter_map(|line| line.as_str().map(|line| line.trim().to_string()))
                 .collect();
             if lines.is_empty() || lines.len() > LINES {
-                return Err(Error::bad(format!(
+                return Err(Error::bad(own!(
                     "studio_run takes 1 to {LINES} lines at a time."
                 )));
             }
@@ -689,7 +710,7 @@ fn plan(desk: &Desk, name: &str, args: &Map<String, Value>) -> Result<(Shape, Ve
             let find = text("find").map(str::to_lowercase);
             let limit = (args.get("limit").and_then(Value::as_u64))
                 .map_or(LIMIT, |limit| usize::try_from(limit).unwrap_or(LIMIT));
-            let line = query.line(text("of")).map_err(Error::bad)?;
+            let line = (query.line(text("of"))).map_err(|why| wrong_call(args, why))?;
             if query.usage.is_empty() {
                 (Shape::Commands { find, limit }, Vec::new())
             } else {
@@ -888,8 +909,8 @@ impl Call {
                 run::allowed(self.most, run::access()?)?;
                 let shows = "the level in kjk Studio";
                 Ok(Made {
-                    answer: json!({ "shows": shows }),
                     pictures: pictures::for_answer([(file.as_path(), shows)])?,
+                    ..made(json!({ "shows": shows }))
                 })
             }
             Shape::Open => Ok(made(status(desk))),
@@ -930,13 +951,12 @@ impl Call {
         answer["left_out"] = left_out;
         let mut error_text = Value::Null;
         if let Some(no) = failed {
-            let why = no.error();
-            answer["ok"] = json!(false);
+            let mut why = ai_error_json(&no.error());
             answer["stopped_at_line"] = json!(ran + 1);
-            answer["error_code"] = json!(why.code.as_str());
-            answer["message"] = json!(why.message);
-            answer["hint"] = json!(why.hint);
-            error_text = json!(why.quoted);
+            for field in ["ok", "error_code", "message", "hint"] {
+                answer[field] = why[field].take();
+            }
+            error_text = why[untrusted::KEY]["error"].take();
         }
         answer[untrusted::KEY] = metadata([
             ("selected", name),

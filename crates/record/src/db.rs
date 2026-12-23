@@ -171,13 +171,23 @@ impl ProvenanceTracker {
         }
     }
 
+    /// The known fields of `record` from the name `first` on, in the order of
+    /// their names. The fields of all records are in one sorted map, and a mod
+    /// can have many thousands of records, so this does not look at the others.
+    fn fields_from<'a>(
+        &'a self,
+        record: &'a RecordId,
+        first: &str,
+    ) -> impl Iterator<Item = (&'a (RecordId, String), &'a FieldOrigin)> {
+        self.provenance
+            .range((record.clone(), first.to_string())..)
+            .take_while(move |((r, _), _)| r == record)
+    }
+
     fn record_delete(&mut self, record: &RecordId, mod_id: &str, file: &str) {
         let del_key = Self::delete_key(record);
-        let keys: Vec<(RecordId, String)> = self
-            .provenance
-            .keys()
-            .filter(|(r, _)| r == record)
-            .cloned()
+        let keys: Vec<(RecordId, String)> = (self.fields_from(record, ""))
+            .map(|(key, _)| key.clone())
             .collect();
         let mut reported_mods = BTreeSet::new();
         for key in keys {
@@ -196,7 +206,14 @@ impl ProvenanceTracker {
                 });
             }
         }
-        self.keyed_list_items.retain(|(r, _, _), _| r != record);
+        let first = (record.clone(), String::new(), String::new());
+        let items: Vec<_> = (self.keyed_list_items.range(first..))
+            .map(|(key, _)| key.clone())
+            .take_while(|(r, _, _)| r == record)
+            .collect();
+        for item in items {
+            self.keyed_list_items.remove(&item);
+        }
         self.provenance.insert(
             (record.clone(), del_key.to_string()),
             FieldOrigin {
@@ -323,18 +340,19 @@ impl ProvenanceTracker {
                 }
             }
             let prefix = format!("{field_lower}.");
-            for ((r, k), prev) in &self.provenance {
-                if r == record && k.starts_with(&prefix) && prev.mod_id != mod_id {
-                    self.conflicts.push(ConflictDiagnostic {
-                        record: record.clone(),
-                        field: k.clone(),
-                        winner_mod: mod_id.to_string(),
-                        winner_file: file.to_string(),
-                        previous_mod: prev.mod_id.clone(),
-                        previous_file: prev.file.clone(),
-                    });
-                }
-            }
+            let below: Vec<ConflictDiagnostic> = (self.fields_from(record, &prefix))
+                .take_while(|((_, k), _)| k.starts_with(&prefix))
+                .filter(|(_, prev)| prev.mod_id != mod_id)
+                .map(|((_, k), prev)| ConflictDiagnostic {
+                    record: record.clone(),
+                    field: k.clone(),
+                    winner_mod: mod_id.to_string(),
+                    winner_file: file.to_string(),
+                    previous_mod: prev.mod_id.clone(),
+                    previous_file: prev.file.clone(),
+                })
+                .collect();
+            self.conflicts.extend(below);
         }
 
         self.provenance.insert(

@@ -191,6 +191,13 @@ impl MotionState {
         }
     }
 
+    /// Notes the height a jump leaves from. It never becomes exactly 0.0,
+    /// which stands for no jump.
+    #[inline]
+    pub fn take_off_at(&mut self, z: f32) {
+        self.takeoff_z = if z == 0.0 { z - 0.1 } else { z };
+    }
+
     /// A body lying dead at `origin`, facing `yaw` degrees. Its legs and
     /// torso hold the first death animation. The view draws a body that is
     /// dead when it is first seen at the animation's end, lying down.
@@ -348,10 +355,7 @@ impl MotionStepCtx<'_> {
     /// Records the jump takeoff height without ever storing exact zero.
     #[inline]
     pub fn set_jump_start(&mut self, z: f32) {
-        self.ps.takeoff_z = z;
-        if self.ps.takeoff_z == 0.0 {
-            self.ps.takeoff_z = z - 0.1;
-        }
+        self.ps.take_off_at(z);
     }
 
     /// Sets the torso animation from the legs once the torso timer expires.

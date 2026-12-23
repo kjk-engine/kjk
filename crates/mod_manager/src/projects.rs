@@ -150,8 +150,8 @@ pub struct MyMod {
     /// The small picture of the mod's last preview or trial. Its name has the
     /// mod's ID and no other text of the mod.
     pub picture: Option<PathBuf>,
-    /// The mod's `name`, `authors` and `description`, or the `error` in its
-    /// `mod.toml`.
+    /// The mod's `name`, `authors`, `description`, `license` and `repository`,
+    /// or the `error` in its `mod.toml`.
     pub untrusted_metadata: Value,
 }
 
@@ -188,13 +188,15 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                         ("name", json!(manifest.name)),
                         ("authors", json!(manifest.authors)),
                         ("description", json!(manifest.description)),
+                        ("license", json!(manifest.license)),
+                        ("repository", json!(manifest.repository)),
                     ]);
                     let checked = |version: &String| record::validate_mod_version(version).is_ok();
                     row.version = Some(manifest.version).filter(checked);
                     row.id = manifest.id;
                 }
                 Err(error) => {
-                    let why = error.quoted.unwrap_or(error.message);
+                    let why = (error.quoted).unwrap_or_else(|| error.message.to_string());
                     row.untrusted_metadata = untrusted::metadata([("error", json!(why))]);
                 }
             }
@@ -204,15 +206,17 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
 }
 
 /// Whether kjk Studio has something to show of the mod in `folder`. Studio
-/// opens a level of Jedi Academy only from a project that it saved before.
+/// opens a level of Jedi Academy only from a project that it saved before. It
+/// does not open a mod that is over one of the limits of kjk.
 fn in_studio(folder: &Path, manifest: &ModManifest) -> bool {
     let shown = || Shown::of(&ModSource::Dir(folder.to_path_buf()));
-    folder.join(STUDIO_FILE).is_file()
-        || (manifest.game != Game::JediAcademy && !shown().is_empty())
+    record::limits::check_files(folder).is_ok()
+        && (folder.join(STUDIO_FILE).is_file()
+            || (manifest.game != Game::JediAcademy && !shown().is_empty()))
 }
 
 /// The name of the template that the mod in `folder` was made from.
-fn template_of(folder: &Path) -> Option<String> {
+pub(crate) fn template_of(folder: &Path) -> Option<String> {
     let text = std::fs::read_to_string(folder.join(TEMPLATE_FILE)).ok()?;
     let doc = toml_edit::Document::parse(text).ok()?;
     let name = doc.get("template")?.as_str()?;

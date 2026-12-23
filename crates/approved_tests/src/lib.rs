@@ -7,6 +7,7 @@
 //! the sim, the collision and their readers alone. The rig's timelines
 //! need kjk's library: `--features rig`.
 
+pub mod dialogue;
 pub mod sim_areas;
 pub mod studio_fixture;
 

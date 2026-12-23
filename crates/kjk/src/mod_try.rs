@@ -94,6 +94,10 @@ pub struct TryAnswer {
 /// The parts of the answer that quote the mod.
 const ANSWER_TEXT: [&str; 5] = ["shown", "said", "issues", "log", "last_message"];
 
+/// The field with a sentence of kjk's own ([`untrusted::for_ai`]). It is the
+/// same sentence as `message`.
+pub const KEPT: &[&str] = &["failure"];
+
 impl Serialize for TryAnswer {
     fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
         let mut answer = json!({

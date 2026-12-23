@@ -314,7 +314,7 @@ impl Ground {
         }
     }
 
-    fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
+    pub(super) fn body(&mut self, who: SimId) -> Result<crate::motion::MotionState, String> {
         let mut bodies = self.world.world.query::<(&Id, &Player)>();
         bodies
             .iter(&self.world.world)
@@ -831,7 +831,7 @@ fn husk_ground(powers: &[u16], extra_cost: i32) -> Result<Ground, String> {
 
 fn run_script(ground: &mut Ground, name: &str) {
     let mut state = ground.world.script_state().clone();
-    state.pending.push(crate::script::Pending::new(
+    state.pending.push_back(crate::script::Pending::new(
         name,
         script_ncs::vm::ObjectId(ground.jedi.0),
     ));

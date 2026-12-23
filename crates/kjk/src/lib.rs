@@ -55,8 +55,10 @@ mod mod_places;
 pub mod mod_preview;
 pub mod mod_reports;
 pub mod mod_scene;
+mod mod_sharing;
 mod mod_template_art;
 pub mod mod_templates;
+pub mod mod_time;
 pub mod mod_tools;
 pub mod mod_trial;
 pub mod mod_try;
@@ -72,6 +74,7 @@ mod run_folder;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
+pub mod speed_try;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod talk_run;
 mod texture_export;
@@ -1384,6 +1387,12 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
     let cli =
         on_cli_thread(move || Cli::try_parse_from(line)).map_err(|error| error.to_string())?;
     Ok(cli.bake)
+}
+
+/// Every command of the program with its arguments, for tests that must not
+/// forget a new command.
+pub fn commands() -> clap::Command {
+    on_cli_thread(<Cli as clap::CommandFactory>::command)
 }
 
 /// Parses and dispatches a `kjk` command line through the same command match as

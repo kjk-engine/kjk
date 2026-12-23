@@ -20,7 +20,7 @@ use crate::bus::{ModCommand, Target};
 use crate::mcp::call_hint;
 use crate::projects::Project;
 use crate::store::{Revision, State};
-use crate::{Error, ErrorCode, Paths, Result, fsio, live, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, Words, fsio, live, own, untrusted};
 
 /// How long a plan waits before it expires, in seconds.
 pub const LIFETIME: u64 = 24 * 60 * 60;
@@ -172,7 +172,7 @@ pub fn read(paths: &Paths, id: &str) -> Result<Plan> {
     let missing = || {
         Error::new(
             ErrorCode::PlanNotFound,
-            format!("No plan has the ID {}.", crate::text::quote(id)),
+            own!("No plan has the ID {}.", crate::text::quote(id)),
         )
         .hints("kjk mod pending", call_hint("pending", &[]))
     };
@@ -319,7 +319,7 @@ pub fn reject(paths: &Paths, id: &str, caller: Caller, by: &str) -> Result<View>
     let _lock = crate::store::lock(paths)?;
     let mut plan = read(paths, id)?;
     if matches!(plan.status, Status::Approved | Status::Rejected) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "The plan {id} is {} already.",
             plan.status.as_str()
         )));
@@ -448,8 +448,8 @@ pub struct Waiting {
     pub expect_rev: u64,
     /// Whether the launcher is open, so that the player sees the plan.
     pub launcher_open: bool,
-    /// One sentence for the player.
-    pub message: String,
+    /// One sentence for the player, in kjk's own words.
+    pub message: Words,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saves_count: Option<usize>,
 }
@@ -457,26 +457,30 @@ pub struct Waiting {
 impl Waiting {
     pub fn of(paths: &Paths, plan: &Plan) -> Waiting {
         let launcher_open = live::launcher_open(paths);
-        let message = match (&plan.reason, &plan.saves) {
-            (Reason::SavesNeedMod, Some(saves)) => format!(
-                "{} {} need {}, so the change waits for your approval in the launcher's Mods tab or with kjk mod approve {} --actor You.",
-                saves.count,
-                if saves.count == 1 { "save" } else { "saves" },
-                saves.mods.join(" and "),
-                plan.id
-            ),
-            _ => format!(
-                "You asked to approve AI changes first, so the change waits for your approval in the launcher's Mods tab or with kjk mod approve {} --actor You.",
-                plan.id
-            ),
+        let why = match (&plan.reason, &plan.saves) {
+            (Reason::SavesNeedMod, Some(saves)) => {
+                let some = if saves.count == 1 { "save" } else { "saves" };
+                // The AI reads this sentence, so it names only mods whose
+                // names can be nothing else.
+                let names = match saves.mods.iter().all(|name| untrusted::plain(name)) {
+                    true => saves.mods.join(" and "),
+                    false => "the mods that the change takes away".to_string(),
+                };
+                own!("{} {some} need {names}", saves.count; &names)
+            }
+            _ => "You asked to approve AI changes first".into(),
         };
+        let message = why.then(own!(
+            ", so the change waits for your approval in the launcher's Mods tab or with kjk mod approve {} --actor You.",
+            plan.id
+        ));
         Waiting {
             status: "pending",
             plan_id: plan.id.clone(),
             reason: plan.reason,
             expect_rev: plan.expect_rev,
             launcher_open,
-            message: untrusted::clean(&message),
+            message,
             saves_count: plan.saves.as_ref().map(|saves| saves.count),
         }
     }

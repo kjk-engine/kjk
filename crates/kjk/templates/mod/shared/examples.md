@@ -1,0 +1,1 @@
+The examples in this text are about a mod with the ID `my-mod` in the folder `my-mod`. kjk makes a short name from the ID, which is `my_mod` here, and uses it in the names of files. The commands run in the folder of the mod. In another folder, write the ID of a mod in My mods, or the path of its folder, in place of the dot.

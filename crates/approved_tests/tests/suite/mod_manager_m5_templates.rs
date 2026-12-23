@@ -6,7 +6,9 @@ use std::fs;
 use std::path::Path;
 
 use kjk::mod_making::{NewAnswer, NewWish, Who, new_mod};
-use kjk::mod_templates::{self, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, WeaponKind};
+use kjk::mod_templates::{
+    self, LESSON_FILE, ModTemplate, NewMod, NewlyMade, TEMPLATE_FILE, TemplateKind,
+};
 use kjk::model_numbers::Taken;
 use mod_manager::access::{self, Change};
 use mod_manager::bus::unnamed;
@@ -20,12 +22,12 @@ use crate::mod_manager_m5_content::warnings;
 /// A name with signs that a TOML file must write in another way.
 const NAME: &str = r#"Revan "Reborn" \ 2"#;
 
-/// A template, and which of its weapons to make.
-pub(crate) type Kind = (ModTemplate, Option<WeaponKind>);
+/// A template, and which of its kinds of mods to make.
+pub(crate) type Kind = (ModTemplate, Option<TemplateKind>);
 
 /// What a message and a folder call a new mod.
-fn called((template, kind): Kind, game: Game) -> String {
-    let kind = kind.map_or("usual", WeaponKind::as_str);
+pub(crate) fn called((template, kind): Kind, game: Game) -> String {
+    let kind = kind.map_or("usual", TemplateKind::as_str);
     format!("{}-{kind}-{}", template.as_str(), game.key())
 }
 
@@ -38,15 +40,15 @@ pub(crate) fn plain(dir: &Path, (template, kind): Kind, game: Game) -> NewMod<'_
         game: game.key(),
         id: None,
         name: None,
-        author: "You",
-        in_my_mods: false,
+        author: None,
+        git: false,
     }
 }
 
 fn make(dir: &Path, kind: Kind, game: Game, taken: &Taken) -> NewlyMade {
     let new = NewMod {
         name: Some(NAME),
-        author: "Test \"AI\"",
+        author: Some("Mira \"M\""),
         ..plain(dir, kind, game)
     };
     mod_templates::make(&new, &|_, _| taken.clone()).expect("makes the mod")
@@ -82,6 +84,7 @@ fn a_new_mod_of_every_template_passes_the_check() {
             }
             let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("a manifest");
             assert_eq!((manifest.name.as_str(), manifest.game), (NAME, game));
+            assert_eq!(manifest.authors, ["Mira \"M\""]);
             let note = fs::read_to_string(dir.join(TEMPLATE_FILE)).expect("the template's name");
             assert_eq!(note, format!("template = \"{}\"\n", template.as_str()));
             if !made.files.iter().any(|file| file == "mod.toml") {
@@ -93,7 +96,7 @@ fn a_new_mod_of_every_template_passes_the_check() {
     }
 }
 
-/// Only the templates `item` and `saber` have kinds. A wrong kind is refused
+/// Only some of the templates have kinds. A wrong kind is refused
 /// before kjk writes anything, and the message has the kinds of the template.
 #[test]
 fn a_template_refuses_the_kind_of_another() {
@@ -105,7 +108,7 @@ fn a_template_refuses_the_kind_of_another() {
             .any(|(one, kind)| *one == template && kind.is_some())
     };
     for template in ModTemplate::all() {
-        for kind in WeaponKind::all() {
+        for kind in TemplateKind::all() {
             let (one, game) = ((*template, Some(*kind)), Game::Kotor2);
             let what = called(one, game);
             let dir = temp.0.join(&what);
@@ -132,31 +135,32 @@ fn block<'a>(text: &'a str, kind: &str) -> &'a str {
     after.split_once("```").expect("the end of the block").0
 }
 
-/// The README of a new Force power has an example with two effects. The mod
-/// passes a strict `kjk mod check` after the four changes that the README
+/// The lesson about a new Force power has an example with two effects. The mod
+/// passes a strict `kjk mod check` after the four changes that the lesson
 /// names. The check compiles the script.
 #[test]
 fn the_example_with_two_effects_passes_the_check() {
     let temp = Temp::new("two-effects");
     let here = kjk_game::discover();
     for game in [Game::Kotor1, Game::Kotor2] {
-        let dir = temp.0.join(game.key());
+        // The examples of a lesson are about a mod with this name.
+        let dir = temp.0.join(game.key()).join("my-mod");
         let new = (ModTemplate::Records, None);
-        let made = make(&dir, new, game, &Taken::default());
-        let base = made.id.replace('-', "_");
+        make(&dir, new, game, &Taken::default());
+        let base = "my_mod";
         let read = |file: &str| fs::read_to_string(dir.join(file)).expect("a file of the mod");
         let change = |file: &str, from: &str, to: &str| {
             let text = read(file);
             assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
             fs::write(dir.join(file), text.replace(from, to)).expect("writes the file");
         };
-        let readme = read("README.md");
+        let lesson = read(LESSON_FILE);
         let script = dir.join(format!("override/{base}_hit.nss"));
-        assert!(readme.contains(&format!("`override/{base}_hit.nss`")));
+        assert!(lesson.contains(&format!("`override/{base}_hit.nss`")));
         fs::create_dir_all(dir.join("override")).expect("makes the folder");
-        fs::write(&script, block(&readme, "nss")).expect("writes the script");
+        fs::write(&script, block(&lesson, "nss")).expect("writes the script");
         let fields = "[records.fields]\n";
-        let named = format!("{fields}{}", block(&readme, "toml"));
+        let named = format!("{fields}{}", block(&lesson, "toml"));
         change("records/power.rec.toml", fields, &named);
         change("powers/power.toml", "\"lightning\"\n", "\"push\"\n");
         change(
@@ -187,62 +191,46 @@ const GAME_NAMES: [&str; 14] = [
     "iforearm_",
 ];
 
-/// A README names only models, pictures and music that its game has, and only
-/// commands that work for its game. The names are compared with the real game
-/// when this computer has it. The menus of KOTOR have pictures of KOTOR II.
+/// The lessons about the templates name only models, pictures and music that
+/// one of the games has. A lesson is the same text for every game, so it says
+/// which game has a name. The names are compared with the real games when this
+/// computer has both.
 #[test]
-fn a_readme_says_what_is_true_for_its_game() {
-    let temp = Temp::new("template-readmes");
+fn a_lesson_names_only_things_of_the_games() {
     let here = kjk_game::discover();
-    let open = |game| {
-        (here.get(game).filter(|_| game != Game::JediAcademy))
-            .map(|_| kjk_game::installs::open(&here, game).expect("the game opens"))
-    };
-    let menus = open(Game::Kotor2);
-    let menus = (menus.as_ref()).map(|install| install.base().expect("the game's files"));
-    for game in [Game::Kotor1, Game::Kotor2, Game::JediAcademy] {
-        let install = open(game);
-        let resolver = install
-            .as_ref()
-            .map(|install| install.base().expect("the game's files"));
-        let names: Option<BTreeSet<&str>> =
-            resolver.map(|files| files.all().into_keys().map(|(name, _)| &name[..]).collect());
-        let every = ModTemplate::every().into_iter();
-        for new in every.filter(|(template, _)| template.supports(game)) {
-            let what = called(new, game);
-            let dir = temp.0.join(&what);
-            let made = make(&dir, new, game, &Taken::default());
-            let readme = fs::read_to_string(dir.join("README.md")).expect("a README");
-            let tries = readme.contains("kjk mod try .");
-            assert!(!tries || game != Game::JediAcademy, "{what}");
-            let words = readme.split('`').skip(1).step_by(2);
-            let named = words.filter(|word| {
-                let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-                GAME_NAMES.iter().any(|start| word.starts_with(start))
-                    && word.chars().all(plain)
-                    && !word.ends_with('_')
-                    && !made.files.iter().any(|file| file.contains(word))
-            });
-            for name in named {
-                if ["uibit_", "pnl_"]
-                    .iter()
-                    .any(|start| name.starts_with(start))
-                {
-                    let known = menus
-                        .is_none_or(|files| files.find(name, fmt_odyssey::ResType::TPC).is_some());
-                    assert!(known, "{what}: {name}");
-                    continue;
-                }
-                let known = names.as_ref().zip(resolver).is_none_or(|(names, files)| {
-                    names.contains(name) || files.music(name).is_some()
-                });
-                assert!(known, "{what}: {name}");
-            }
+    let games = [Game::Kotor1, Game::Kotor2];
+    let installs: Vec<_> = (games.into_iter())
+        .filter(|game| here.get(*game).is_some())
+        .map(|game| kjk_game::installs::open(&here, game).expect("the game opens"))
+        .collect();
+    let games: Vec<_> = (installs.iter())
+        .map(|install| {
+            let files = install.base().expect("the game's files");
+            let names: BTreeSet<&str> =
+                files.all().into_keys().map(|(name, _)| &name[..]).collect();
+            (files, names)
+        })
+        .collect();
+    let mut found = 0;
+    for (lesson, text) in mod_templates::lessons() {
+        let words = text.split('`').skip(1).step_by(2);
+        let named = words.filter(|word| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            GAME_NAMES.iter().any(|start| word.starts_with(start))
+                && word.chars().all(plain)
+                && !word.ends_with('_')
+        });
+        for name in named {
+            found += 1;
+            let known = (games.iter())
+                .any(|(files, names)| names.contains(name) || files.music(name).is_some());
+            assert!(games.len() < 2 || known, "{lesson}: {name}");
         }
     }
+    assert!(found > 5, "{found}");
 }
 
-/// A new mod for the menus changes every colour that its README names, in each
+/// A new mod for the menus changes every colour that its lesson names, in each
 /// place from which the menus of its game take their colours.
 #[test]
 fn a_new_menu_mod_changes_every_colour() {
@@ -322,6 +310,8 @@ fn wish(dir: impl Into<std::path::PathBuf>) -> NewWish {
         game: "tsl".into(),
         id: None,
         name: None,
+        author: None,
+        git: false,
         add: true,
         profile: None,
         expect_rev: None,
@@ -477,10 +467,11 @@ fn a_new_mod_replaces_no_file() {
     assert_eq!(left, 0);
 }
 
-/// `mod.toml` names who made the mod, and the history has the same name for the
-/// change. The mod may not be passed on until its maker allows it.
+/// The history has the name of the program that made the mod. `mod.toml` has it
+/// not. It names only the maker that the command names, and that is never the
+/// AI itself. Nobody may share the mod until its maker allows it.
 #[test]
-fn a_new_mod_names_its_maker() {
+fn a_new_mod_names_only_its_maker() {
     let kjk = kjk("new-mod-maker");
     access::change(
         kjk.paths(),
@@ -488,7 +479,7 @@ fn a_new_mod_names_its_maker() {
         Caller::Person,
     )
     .expect("allows changes");
-    for (n, (who, author)) in [
+    for (n, (who, actor)) in [
         (person(), "You"),
         (who("Claude", Caller::Ai), "Claude"),
         // An AI coding tool and a person who say no name in a terminal.
@@ -499,12 +490,21 @@ fn a_new_mod_names_its_maker() {
     .into_iter()
     .enumerate()
     {
-        let answer = made(&kjk, &wish(format!("mod-{n}")), &who).expect("makes the mod");
-        let text = fs::read_to_string(answer.made.path.join("mod.toml")).expect("a manifest");
-        let manifest = ModManifest::from_toml(&text).expect("reads the manifest");
-        assert_eq!(manifest.authors, [author]);
-        let history = query::history(kjk.paths(), 1).expect("reads the history");
-        assert_eq!(history[0].actor, author);
-        assert!(!manifest.redistributable, "{text}");
+        for author in [None, Some("Mira")] {
+            let mut wish = wish(format!("mod-{n}-{}", author.is_some()));
+            wish.author = author.map(str::to_string);
+            let answer = made(&kjk, &wish, &who).expect("makes the mod");
+            let text = fs::read_to_string(answer.made.path.join("mod.toml")).expect("a manifest");
+            let manifest = ModManifest::from_toml(&text).expect("reads the manifest");
+            assert_eq!(manifest.authors, Vec::from_iter(author));
+            let history = query::history(kjk.paths(), 1).expect("reads the history");
+            assert_eq!(history[0].actor, actor);
+            assert!(!manifest.redistributable, "{text}");
+        }
     }
+    let mut own = wish("own-name");
+    own.author = Some(" claude ".into());
+    let refused = made(&kjk, &own, &who("Claude", Caller::Ai)).expect_err("the AI's own name");
+    assert_eq!(refused.code, ErrorCode::BadRequest);
+    assert!(!kjk.paths().projects.join("own-name").exists());
 }

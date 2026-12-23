@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use clap::ValueEnum as _;
 use mod_manager::making::{Call, Image, Made, Maker, Making};
-use mod_manager::{Caller, Error, Result, Service, untrusted};
+use mod_manager::{Caller, Error, Result, Service, own, untrusted};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -19,7 +19,8 @@ use crate::mod_pictures;
 use crate::mod_preview::{self, PreviewWish};
 use crate::mod_reports::{self, CHECK_TEXT};
 use crate::mod_scene::Picture;
-use crate::mod_templates::{ModTemplate, WeaponKind};
+use crate::mod_templates::{ModTemplate, TemplateKind};
+use crate::mod_time::check_time;
 use crate::mod_trial::TrialWish;
 use crate::mod_try::{self, TryWish, Window};
 
@@ -48,9 +49,12 @@ struct NewArgs {
     kind: Option<String>,
     game: String,
     name: Option<String>,
+    author: Option<String>,
     profile: Option<String>,
     #[serde(default)]
     no_add: bool,
+    #[serde(default)]
+    no_git: bool,
     expect_rev: Option<u64>,
     #[serde(default)]
     dry_run: bool,
@@ -89,11 +93,8 @@ struct FolderArgs {
 
 /// The arguments of `call`, whose names and types the server checked.
 fn read<T: DeserializeOwned>(call: &Call) -> Result<T> {
-    serde_json::from_value(Value::Object(call.args.clone())).map_err(|error| {
-        Error::bad(format!(
-            "kjk cannot read the arguments of the tool: {error}."
-        ))
-    })
+    serde_json::from_value(Value::Object(call.args.clone()))
+        .map_err(|error| Error::bad(own!("kjk cannot read the arguments of the tool: {error}.")))
 }
 
 impl Maker for Tools {
@@ -103,10 +104,12 @@ impl Maker for Tools {
             caller: Caller::Ai,
             session: Some(call.session.to_string()),
         };
+        let mut kept: &[&str] = &[];
         let answer = match call.making {
             Making::Guide => {
                 let args: GuideArgs = read(call)?;
                 let guide = mod_guide::guide(args.topic.as_deref(), args.section.as_deref())?;
+                kept = mod_guide::KEPT;
                 untrusted::json(&guide)
             }
             Making::Find => {
@@ -117,12 +120,13 @@ impl Maker for Tools {
                     game: args.game,
                     module: args.module,
                 };
+                kept = mod_find::KEPT;
                 mod_find::find(service, &wish)?.for_ai()
             }
             Making::New => {
                 let args: NewArgs = read(call)?;
                 let kind = args.kind.as_deref();
-                let kind = kind.map(|kind| WeaponKind::from_str(kind, false));
+                let kind = kind.map(|kind| TemplateKind::from_str(kind, false));
                 let wish = NewWish {
                     dir: args.id,
                     template: ModTemplate::from_str(&args.template, false).map_err(Error::bad)?,
@@ -130,6 +134,8 @@ impl Maker for Tools {
                     game: args.game,
                     id: None,
                     name: args.name,
+                    author: args.author,
+                    git: !args.no_git,
                     add: !args.no_add,
                     profile: args.profile,
                     expect_rev: args.expect_rev,
@@ -140,7 +146,8 @@ impl Maker for Tools {
             Making::Check => {
                 let args: FolderArgs = read(call)?;
                 let dir = mod_making::mod_folder(service, &args.dir, &who)?;
-                mod_reports::for_ai(mod_making::check_report(service, &dir), &CHECK_TEXT)
+                let check = || mod_making::check_report(service, &dir);
+                mod_reports::for_ai(check_time(true).during(check), &CHECK_TEXT)
             }
             Making::Preview => {
                 let args: PreviewArgs = read(call)?;
@@ -168,7 +175,10 @@ impl Maker for Tools {
                     out: None,
                 };
                 let answer = mod_try::try_mod(service, &wish, &who, &mut || {})?;
-                return with_pictures(answer.for_ai(), &answer.shown);
+                return Ok(Made {
+                    kept: mod_try::KEPT,
+                    ..with_pictures(answer.for_ai(), &answer.shown)?
+                });
             }
             Making::Build => {
                 let args: FolderArgs = read(call)?;
@@ -192,7 +202,8 @@ impl Maker for Tools {
         };
         Ok(Made {
             answer,
-            pictures: Vec::new(),
+            kept,
+            ..Made::default()
         })
     }
 }
@@ -206,5 +217,6 @@ fn with_pictures(mut answer: Value, pictures: &[Picture]) -> Result<Made> {
     Ok(Made {
         answer,
         pictures: images,
+        ..Made::default()
     })
 }

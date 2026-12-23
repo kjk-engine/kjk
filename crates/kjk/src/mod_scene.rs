@@ -17,6 +17,7 @@ use kjk_game::lights::Fog;
 use kjk_game::neutral_stage;
 use kjk_game::viewer::{self, CharacterPreviewSpec, CreatureLoad, LoadedScene, ResolverSource};
 use kjk_game::weapons::{self, Sabers};
+use mod_manager::untrusted;
 use serde::{Deserialize, Serialize};
 use vfs::Game;
 use vfs::resolver::Resolver;
@@ -159,6 +160,17 @@ pub enum Thing {
 
 /// What stands before the row in the name of a [`Thing::Look`].
 const LOOK: &str = "look:";
+
+/// The name of a thing for the caption of a picture: `name`, when it can be
+/// nothing but a name or a look such as `look:447`, or `other`.
+pub(crate) fn name_or<'a>(name: &'a str, other: &'a str) -> &'a str {
+    let row = name.strip_prefix(LOOK).map(str::parse::<u16>);
+    if matches!(row, Some(Ok(_))) {
+        name
+    } else {
+        untrusted::name_or(name, other)
+    }
+}
 
 impl Thing {
     pub fn name(&self) -> &str {

@@ -91,7 +91,7 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/ebon-hawk-demo" \
   --cmds "wait 30f; dump play_dump; quit"
 ```
 
-3. **Check** the mod:
+3. **Check the mod.** The mod folder is finished after this:
 
 ```bash
 ./target/release/kjk mod check "$MOD"

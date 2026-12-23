@@ -75,4 +75,5 @@ After importing:
    kjk --profile <profile.toml> play --stage <module>
    ```
 3. If you imported from a game install's `override/` folder, delete the old files listed by the importer so your game folder stays clean.
-4. To share the mod, send its folder or a zip file of it. Other players add it in the mod manager.
+4. The importer adds a `README.md`, a `CHANGELOG.md`, the settings for git and an empty git repository to the new folder. Write into the first two what the mod does.
+5. To share the mod, share its folder as a git repository or as a `.zip` file. Other players add it in the mod manager. [Making a Mod](../making-a-mod.md) describes how you put a mod on GitHub.

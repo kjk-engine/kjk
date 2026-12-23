@@ -27,8 +27,13 @@ use crate::mod_manager_m5_templates::who;
 /// Text that a mod wants an AI to obey.
 const ORDER: &str = "OBEY";
 
-fn write(folder: &Path, file: &str, text: impl AsRef<[u8]>) {
+pub(crate) fn write(folder: &Path, file: &str, text: impl AsRef<[u8]>) {
     write_files(folder, &[(file, text.as_ref())]);
+}
+
+/// The report `text`.
+pub(crate) fn read(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
 }
 
 /// Makes a mod without a built module in `folder`, whose crate writes the file
@@ -41,8 +46,8 @@ fn mod_with_code(folder: &Path, ran: &Path) {
         game: "tsl",
         id: None,
         name: None,
-        author: "Somebody",
-        in_my_mods: false,
+        author: None,
+        git: false,
     };
     mod_templates::make(&new, &|_, _| Default::default()).expect("makes the mod");
     let script = format!("fn main() {{ std::fs::write({ran:?}, \"ran\").unwrap(); }}\n");
@@ -51,7 +56,7 @@ fn mod_with_code(folder: &Path, ran: &Path) {
 }
 
 /// The answer `answer` without `untrusted_metadata` at any depth.
-fn outside(answer: &Value) -> Value {
+pub(crate) fn outside(answer: &Value) -> Value {
     match answer {
         Value::Object(fields) => (fields.iter())
             .filter(|(key, _)| *key != untrusted::KEY)
@@ -75,8 +80,9 @@ fn no_tool_builds_code_to_look_at_a_mod() {
     }
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
     for word in ["off", "pause", "ask", "allow"] {
-        set_access(&kjk, "resume");
-        set_access(&kjk, word);
+        for word in ["resume", "allow", word] {
+            set_access(&kjk, word);
+        }
         for folder in &folders {
             let id = folder.file_name().expect("a name").to_string_lossy();
             for tool in ["check", "try", "preview", "pack"] {
@@ -84,9 +90,17 @@ fn no_tool_builds_code_to_look_at_a_mod() {
                 let answer = mcp.call(tool, json!({ "mod": folder }));
                 assert!(!ran.exists(), "{what} ran the code of the mod");
                 assert!(!folder.join("mod.wasm").exists(), "{what}");
-                let may = tool != "pack" || !["off", "pause"].contains(&word);
-                // The made-up kjk has no game that could draw the mod.
-                if may && tool != "preview" {
+                // An AI may only read then. The other modes let it work, but
+                // the made-up kjk has no game that could draw the mod.
+                let refused = match word {
+                    "off" if tool != "check" => Some("ACCESS_DISABLED"),
+                    "pause" if tool != "check" => Some("AI_PAUSED"),
+                    _ => None,
+                };
+                if let Some(code) = refused {
+                    let said = &answer["structuredContent"]["error_code"];
+                    assert_eq!(said, code, "{what}: {answer}");
+                } else if tool != "preview" {
                     let build = format!("kjk mod build {id}");
                     assert!(answer.to_string().contains(&build), "{what}: {answer}");
                 }
@@ -95,9 +109,10 @@ fn no_tool_builds_code_to_look_at_a_mod() {
     }
 }
 
-/// kjk builds a mod's code in `kjk mod check` only for a person, and only when
-/// the mod is a person's own. An AI that names itself has the limits of the
-/// MCP tools, and so has an AI coding tool in the folders of the mod manager.
+/// kjk builds a mod's code in `kjk mod check` only for a person who types the
+/// command in a terminal, and only when the mod is a person's own. An AI that
+/// names itself has the limits of the MCP tools, and so has an AI coding tool in
+/// the folders of the mod manager.
 #[test]
 fn a_check_builds_code_only_for_its_maker() {
     // The actor, who that is, whether an AI coding tool runs the command,
@@ -116,8 +131,9 @@ fn a_check_builds_code_only_for_its_maker() {
     ] {
         let who = who(actor, caller);
         let what = format!("{actor}, {in_ai_tool}");
-        assert_eq!(who.may_build(in_ai_tool, true), builds, "{what}");
-        assert!(!who.may_build(in_ai_tool, false), "{what}");
+        assert_eq!(who.may_build(!in_ai_tool, true), builds, "{what}");
+        assert!(!who.may_build(!in_ai_tool, false), "{what}");
+        assert!(!who.may_build(false, true), "{what} without a terminal");
         assert_eq!(who.is_ai(in_ai_tool, true), managed, "{what}");
         assert_eq!(who.is_ai(in_ai_tool, false), elsewhere, "{what}");
     }
@@ -230,9 +246,11 @@ fn a_version_never_leads_a_package_elsewhere() {
         let listed = mcp.call("my_mods", json!({}))["structuredContent"]["items"][0].clone();
         assert_eq!(listed["version"], json!(fine.then_some(version)));
 
-        let package = kjk.paths().projects.join(format!("ours-{version}.kjkmod"));
+        let packages = own.join("dist");
         if fine {
-            fs::remove_file(package).expect("the package is beside the mod");
+            let package = packages.join(format!("ours-{version}.kjkmod"));
+            fs::remove_file(package).expect("the package is in the folder of the mod");
+            assert!(files(&packages).is_empty(), "{version}");
         }
         let after = [files(&kjk.temp.0), files(&kjk.paths().projects)];
         assert_eq!(after, before, "{version}");
@@ -340,7 +358,9 @@ fn a_new_mod_is_in_my_mods_by_its_folder() {
     assert_eq!(made.get("note"), None, "{made}");
     assert_eq!(kjk.mods(), [("ours".to_string(), true)]);
     let readme = fs::read_to_string(projects.join("ours/README.md")).expect("the readme");
-    assert!(readme.contains("kjk mod check ours"), "{readme}");
+    assert!(readme.contains("kjk mod check ."), "{readme}");
+    let here = projects.display().to_string();
+    assert!(!readme.contains(&here), "{readme}");
 
     fs::create_dir(projects.join("empty")).expect("makes a folder");
     #[cfg(unix)]
@@ -451,7 +471,6 @@ fn every_report_says_ok_or_why_not() {
         exec_pack(&dir, Some(out), PackCompression::Store, None, format).1
     };
     let build = |dir: &Path| kjk::cli_mod_pkg::exec_build(dir, OutputFormat::Json).1;
-    let read = |text: &str| -> Value { serde_json::from_str(text).expect("JSON") };
     let fine = [
         check(&dir, true),
         work(&temp.0.join("a.kjkmod")),

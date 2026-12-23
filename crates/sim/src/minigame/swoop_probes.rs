@@ -260,7 +260,7 @@ fn sphere_set() -> Result<Result<String, String>, String> {
     let mut state = world.script_state().clone();
     state
         .pending
-        .push(Pending::new("probe_sphere", ObjectId(super::id(0, 0))));
+        .push_back(Pending::new("probe_sphere", ObjectId(super::id(0, 0))));
     world.set_script_state(state);
     advance(&mut world, 0, 1, &TickInput::default());
     let course = course_of(&mut world)?;

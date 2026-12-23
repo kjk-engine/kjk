@@ -836,8 +836,13 @@ fn list_answers_the_game_setup() {
         serve_with(&kjk.service, &[list])[0]["result"]["setup"].clone()
     };
     let row = |id: &str, on: bool, place: usize| json!({ "id": id, "on": on, "loads": on, "place": place });
+    // The title comes from the item's author, so an AI reads it as data.
     let mut tslrcm = row("485537937", true, 4);
-    tslrcm["title"] = json!("The Sith Lords Restored Content Mod (TSLRCM)");
+    tslrcm["title"] = json!("The_Sith_Lords_Restored_Content_");
+    tslrcm["untrusted_metadata"] = json!({
+        "untrusted": true,
+        "title": "The Sith Lords Restored Content Mod (TSLRCM)",
+    });
     let mut expected = json!({
         "game": { "game": "tsl", "installed": true, "combat_mode": null },
         "jedi_academy": {
@@ -911,7 +916,7 @@ fn a_missing_library_stays_until_the_player_goes_on_without_it() {
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code, ErrorCode::LibraryMissing);
         assert!(!to.exists() && kjk.profile() == before, "nothing changed");
-        refused.message
+        refused.message.to_string()
     });
     let folder = disk.display();
     let users = "and the profile default-tsl uses mods from it. The library stays where it is.";

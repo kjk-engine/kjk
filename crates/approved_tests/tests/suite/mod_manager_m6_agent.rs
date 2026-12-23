@@ -112,8 +112,9 @@ impl Drop for Studio {
 }
 
 /// Studio beside a stand-in for `kjk`. The stand-in writes down how it was
-/// started and where a game would put a save. It answers `mod check` and
-/// `mod issues` with the files `check.json` and `issues.json` beside it.
+/// started, who started it and where a game would put a save. It answers
+/// `mod check` and `mod issues` with the files `check.json` and `issues.json`
+/// beside it.
 #[cfg(unix)]
 pub(crate) struct Program {
     studio: PathBuf,
@@ -137,7 +138,7 @@ impl Program {
         }
         let program = folder.join("kjk");
         let script = format!(
-            "#!/bin/sh\ncd '{}'\n[ \"$1\" = mod ] || echo \"$KJK_SAVES\" > saves\necho \"$*\" >> runs\n[ \"$1\" = mod ] && cat \"$2.json\"\n",
+            "#!/bin/sh\ncd '{}'\n[ \"$1\" = mod ] || echo \"$KJK_SAVES\" > saves\necho \"$*\" >> runs\n[ \"$1\" = mod ] && echo \"$KJK_ACTOR$CLAUDECODE\" >> callers && cat \"$2.json\"\n",
             folder.display()
         );
         shell_program(&program, &script);
@@ -157,12 +158,27 @@ impl Program {
         std::fs::write(file, answer).expect("writes an answer");
     }
 
+    /// The lines of the file `name` that the stand-in wrote.
+    fn wrote(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.kjk.with_file_name(name));
+        let text = text.unwrap_or_else(|_| String::new());
+        text.lines().map(String::from).collect()
+    }
+
     /// The starts of the stand-in with the word `with`, the oldest first.
     pub(crate) fn runs(&self, with: &str) -> Vec<String> {
-        let runs = std::fs::read_to_string(self.kjk.with_file_name("runs"));
-        let runs = runs.unwrap_or_else(|_| String::new());
-        let wanted = |line: &&str| line.split(' ').any(|word| word == with);
-        runs.lines().filter(wanted).map(String::from).collect()
+        let mut runs = self.wrote("runs");
+        runs.retain(|line| line.split(' ').any(|word| word == with));
+        runs
+    }
+
+    /// Who started the stand-in with `mod`, each name once: the value of
+    /// `KJK_ACTOR`, and the variable of an AI tool behind it.
+    pub(crate) fn callers(&self) -> Vec<String> {
+        let mut callers = self.wrote("callers");
+        callers.sort();
+        callers.dedup();
+        callers
     }
 }
 

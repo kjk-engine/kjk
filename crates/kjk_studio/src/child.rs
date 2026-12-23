@@ -12,6 +12,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use mod_manager::access;
+
 /// The `--profile=...` argument passed to `kjk` child processes so they mount
 /// the Studio project's temporary profile directly without modifying any game
 /// install.
@@ -61,7 +63,14 @@ fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandl
 /// Runs `command` to its end and gives what it wrote, as `Command::output`
 /// does. Hides any console window on Windows (finding 43) and honors
 /// `stop_all()` without spawning leaks (finding 49).
+///
+/// Studio reads the answer itself, also when an AI started Studio. So the
+/// program must not take Studio for an AI, whose answers have another form.
 pub fn output(mut command: Command) -> std::io::Result<Output> {
+    for (name, _) in access::AI_TOOL_VARS {
+        command.env_remove(name);
+    }
+    command.env("KJK_ACTOR", access::PROGRAMS[0]);
     let (stops, stopped) = {
         let running = lock(&RUNNING);
         (running.stops, running.stopped)

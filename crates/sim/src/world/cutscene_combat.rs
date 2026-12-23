@@ -125,28 +125,36 @@ pub(super) fn fire(
         {
             items::stow_grenade(fighter, items::Readied::Off, false);
         }
-        let firing_launcher =
-            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
-        let shot = grenades::pull_with_rules(
-            &mut fighter.pack,
-            (&usable, sheet.picks.item(items::Shelf::Grenade)),
-            fighter.weapon_wait_ms,
-            throwing,
-            clock.time_ms,
-            rulebook,
-        )
-        .map(|(carried, strength)| (carried, strength, scene_throw))
-        .or_else(|| {
-            if !firing_launcher || fighter.weapon_wait_ms > 0 {
-                return None;
-            }
-            let (at, carried) =
-                fighter
-                    .pack
-                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
-            fighter.pack.spend(at, carried.row, clock.time_ms);
-            Some((carried, 1.0, false))
-        });
+        // A grenade that could not be numbered stays in the pack.
+        let numbered = next_id.any_left();
+        let firing_launcher = numbered
+            && launcher
+            && fighter.alive()
+            && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let shot = numbered
+            .then(|| {
+                grenades::pull_with_rules(
+                    &mut fighter.pack,
+                    (&usable, sheet.picks.item(items::Shelf::Grenade)),
+                    fighter.weapon_wait_ms,
+                    throwing,
+                    clock.time_ms,
+                    rulebook,
+                )
+            })
+            .flatten()
+            .map(|(carried, strength)| (carried, strength, scene_throw))
+            .or_else(|| {
+                if !firing_launcher || fighter.weapon_wait_ms > 0 {
+                    return None;
+                }
+                let (at, carried) =
+                    fighter
+                        .pack
+                        .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+                fighter.pack.spend(at, carried.row, clock.time_ms);
+                Some((carried, 1.0, false))
+            });
         if let Some((carried, strength, scene_throw)) = shot {
             let missile = throw_grenade(
                 &level,
@@ -169,8 +177,9 @@ pub(super) fn fire(
                 &mut spent.0,
                 rulebook,
             );
-            commands.spawn((Id(SimId(next_id.0)), Bolt(missile)));
-            next_id.0 += 1;
+            if let Some(id) = next_id.take() {
+                commands.spawn((Id(id), Bolt(missile)));
+            }
             continue;
         }
         if priming_grenade(
@@ -295,9 +304,12 @@ pub(super) fn fire(
                     }
                 }
                 Some(speed) => {
+                    let Some(bolt_id) = next_id.take() else {
+                        continue;
+                    };
                     let velocity = scale(direction, speed).map(f32::round_ties_even);
                     commands.spawn((
-                        Id(SimId(next_id.0)),
+                        Id(bolt_id),
                         Bolt(Missile {
                             owner: id.0,
                             weapon,
@@ -315,7 +327,6 @@ pub(super) fn fire(
                             power: false,
                         }),
                     ));
-                    next_id.0 += 1;
                 }
             }
         }

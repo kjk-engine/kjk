@@ -53,6 +53,7 @@ use crate::snapshot::{
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use crate::world::{Digests, Level, SimWorld, in_doorway};
+use sim_core::OutOfLimits;
 
 /// Why an install (or a restore) did not happen. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,11 +65,15 @@ pub enum InstallError {
     WrongLevel { snapshot: String, level: String },
     /// A snapshot's object the level's module does not have.
     UnknownObject { id: SimId },
+    /// Those who came from another cell are not the ones of the snapshot.
+    OtherVisitors,
     /// The module was left in a state taken with other data than the
     /// level's (another install, another build).
     StashChanged { module: String },
     /// A seat past the last a world holds (`MAX_SEATS`).
     Seat(Seat),
+    /// A number is outside of its limits, such as that of the active cells.
+    Limit(OutOfLimits),
     /// A recording was made with stance sets that the level does not have
     /// exactly (`Recording::check_stances`). `missing` holds the names of the
     /// recording's sets that the level lacks. It is empty when the level only
@@ -99,6 +104,9 @@ impl fmt::Display for InstallError {
             InstallError::UnknownObject { id } => {
                 write!(f, "entity {} is no object of the level's module", id.0)
             }
+            InstallError::OtherVisitors => {
+                f.write_str("the visitors of the cell do not fit the snapshot's objects")
+            }
             InstallError::StashChanged { module } => {
                 write!(f, "{module} was left with other module data than this")
             }
@@ -108,6 +116,7 @@ impl fmt::Display for InstallError {
                 seat.0,
                 crate::world::MAX_SEATS - 1
             ),
+            InstallError::Limit(broken) => broken.fmt(f),
             InstallError::StanceSets { missing } if missing.is_empty() => f.write_str(
                 "this recording needs other Movie Duels stance sets than this machine has",
             ),
@@ -124,6 +133,12 @@ impl fmt::Display for InstallError {
 }
 
 impl std::error::Error for InstallError {}
+
+impl From<OutOfLimits> for InstallError {
+    fn from(broken: OutOfLimits) -> Self {
+        Self::Limit(broken)
+    }
+}
 
 /// A module stamped with other data than this build reads it with (its
 /// `Place::digest`): a save's own, or one it left behind, taken on with
@@ -476,7 +491,7 @@ pub(crate) fn assemble(
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
     let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
-    let mut next_id = before.next_id;
+    let mut ids = before.ids;
     let mut next_cell = before.next_cell;
     let mut active_all = Vec::new();
     let mut game_all = Vec::new();
@@ -616,7 +631,7 @@ pub(crate) fn assemble(
                 spawned: &mut stashed.spawned,
                 roster: &mut stashed.roster,
                 awaited: &mut stashed.awaited,
-                next_id: &mut next_id,
+                ids: &mut ids,
                 snap: Restamp::of(&stashed.place, &place).is_some(),
             };
             reconcile(held, level, &party)
@@ -638,7 +653,7 @@ pub(crate) fn assemble(
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut next_id, &[])
+            anew(level, &instances, &numbers, &mut ids, &[])
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -1018,7 +1033,7 @@ pub(crate) fn assemble(
         roster,
         shared: before.shared,
         authority: before.authority,
-        next_id,
+        ids,
         next_cell,
         // A switchable `[sim]` mode, its counter, and any pending switch stay
         // across area installation so a switch requested during an area change
@@ -1026,8 +1041,8 @@ pub(crate) fn assemble(
         active_sim_modes: before.active_sim_modes.clone(),
         mode_epoch: before.mode_epoch,
         pending_mode_switch: before.pending_mode_switch,
-        mod_components: active_all,
-        authority_components: active_auth,
+        mod_components: sim_world::SharedSections::from_vec(active_all),
+        authority_components: sim_world::SharedSections::from_vec(active_auth),
         mod_kv: before.mod_kv.clone(),
         authority_kv: before.authority_kv.clone(),
         deferred_mod_events: before.deferred_mod_events.clone(),
@@ -1156,14 +1171,15 @@ fn onto_walkmesh(level: &Level, spot: Spot) -> Spot {
 }
 
 /// Placements `numbers` of `instances` as a module's first install makes
-/// them, as entities from `next_id` on: each where the module puts it
+/// them, as entities numbered by `ids`: each where the module puts it
 /// (`placed`), the creatures settled one after another (`settle`) with the
-/// doors as they and `others` leave them.
+/// doors as they and `others` leave them. When no number is left, the rest of
+/// the placements are not made.
 pub(crate) fn anew(
     level: &Level,
     instances: &Instances,
     numbers: &[u32],
-    next_id: &mut u32,
+    ids: &mut sim_world::NextId,
     others: &[EntityState],
 ) -> Vec<EntityState> {
     let entities: Vec<EntityState> = numbers
@@ -1173,9 +1189,7 @@ pub(crate) fn anew(
             if level.skips_creatures() && object.kind == ObjectKind::Creature {
                 return None;
             }
-            let id = SimId(*next_id);
-            *next_id += 1;
-            Some(placed(id, index, object))
+            Some(placed(ids.take()?, index, object))
         })
         .collect();
     settled(level, instances, entities, others)

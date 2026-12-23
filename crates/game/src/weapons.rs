@@ -1323,8 +1323,10 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// are dropped, and a JA blade is drawn for each group of planes and saber
 /// mesh boxes: those above the grip run up +Z, those below it (a
 /// double-bladed hilt's second blade) down −Z, each from its end nearest
-/// the grip, as long. A blade the mod ships (see the module documentation)
-/// takes its meshes on its side of the grip, and the hilt loses them too.
+/// the grip, as long. A main blade whose node leans, and whose planes lean
+/// with it, runs along its node's line instead. A blade the mod ships (see
+/// the module documentation) takes its meshes on its side of the grip, and
+/// the hilt loses them too.
 ///
 /// A crossguard hilt has more blades: short ones whose nodes run across
 /// the hilt (their +Z more than 45° off the hilt's). Each node place and
@@ -1587,6 +1589,31 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
                 ..spec
             }
         };
+    // The line of a main blade that leans: where it starts, which way it
+    // runs and how long it is. `None` for an upright blade.
+    let leaning = |below: usize, centre: Vec3| {
+        let ours: Vec<&(usize, Vec<Vec3>)> = (pieces.iter())
+            .filter(|(node, points)| !across(*node) && group_of(points) == below)
+            .collect();
+        let (at, along) = node_line(ours.first()?.0);
+        let one_way = (ours.iter()).all(|(node, _)| node_line(*node).1.dot(along) > SIDE_SAME_WAY);
+        if along.z.abs() > UPRIGHT || !one_way {
+            return None;
+        }
+        // Some hilts have a turned node and planes that stand upright all
+        // the same, so the planes decide.
+        let points = || ours.iter().flat_map(|(_, points)| points);
+        let off = |from: Vec3, way: Vec3| {
+            (points().map(|&p| (p - from).reject_from_normalized(way).length())).fold(0.0, f32::max)
+        };
+        if off(at, along) >= off(centre, Vec3::Z) {
+            return None;
+        }
+        let dir = along * if below == 0 { 1.0 } else { -1.0 } * along.z.signum();
+        let (low, high) = (points().map(|&p| (p - at).dot(dir)))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        Some((at + dir * low, dir, high - low))
+    };
     let mut mains = Vec::new();
     let mut blades: Vec<BladeSpec> = Vec::new();
     for (below, (low, high)) in groups.iter().enumerate() {
@@ -1594,12 +1621,15 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
             continue;
         }
         let centre = (*low + *high) / 2.0;
-        let (start, dir) = if below == 0 {
-            (low.z, Vec3::Z)
-        } else {
-            (high.z, Vec3::NEG_Z)
-        };
-        let raw_origin = Vec3::new(centre.x, centre.y, start);
+        let (raw_origin, dir, long) = leaning(below, centre).unwrap_or_else(|| {
+            let (start, dir) = if below == 0 {
+                (low.z, Vec3::Z)
+            } else {
+                (high.z, Vec3::NEG_Z)
+            };
+            let origin = Vec3::new(centre.x, centre.y, start);
+            (origin, dir, high.z - low.z)
+        });
         let meshes: Vec<MeshIr> = (parts.iter())
             .filter(|mesh| !across(mesh.node) && group_of(&points(mesh)) == below)
             .cloned()
@@ -1609,9 +1639,7 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         mains.push((below, size));
         // A hilt resting with its planes shrunk to nothing is as long as
         // its grown planes.
-        let raw_length = Some(high.z - low.z)
-            .filter(|&length| length > 0.0)
-            .unwrap_or(size.1);
+        let raw_length = Some(long).filter(|&length| length > 0.0).unwrap_or(size.1);
         // KOTOR's saber blade planes (especially short and double-bladed hilts)
         // often start several centimetres inside the metal emitter sleeve.
         // Advance the blade origin to the closed emitter mouth so the 3D
@@ -1686,6 +1714,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         .retain(|m| !is_blade(m) && !grown.contains(&m.node));
     Some((ir, blades))
 }
+
+/// The cosine of the angle off the hilt's own line up to which a main blade
+/// is an upright one: 1 degree.
+const UPRIGHT: f32 = 0.999_85;
 
 /// Two side blade pieces whose nodes are closer than this (metres) and
 /// run the same way (`SIDE_SAME_WAY`) are one blade.

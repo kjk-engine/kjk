@@ -20,7 +20,7 @@ use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use kjk_game::installs::Install;
 use kjk_game::modules::ResolverSource;
-use mod_manager::{Error, ErrorCode, Paths, Result, Service, untrusted};
+use mod_manager::{Error, ErrorCode, Paths, Result, Service, own, untrusted};
 use script_ncs::catalog::{self, Catalog, Value as Constant};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -55,6 +55,9 @@ pub enum FindKind {
     /// Feats, which are the rows of feat.2da
     #[value(alias = "feat")]
     Feats,
+    /// The voices of characters, which are the rows of soundset.2da
+    #[value(alias = "soundset")]
+    Soundsets,
     /// Sound effects
     #[value(alias = "sound")]
     Sounds,
@@ -176,6 +179,10 @@ pub struct FindAnswer {
     pub profile_error: Option<String>,
 }
 
+/// The fields of the answer for an AI with text that no mod wrote: the names
+/// of the things of the game itself, and the text that the AI looked for.
+pub const KEPT: &[&str] = &["entries", "text"];
+
 impl FindAnswer {
     /// The answer for an AI. The words of mods are in `untrusted_metadata`.
     pub fn for_ai(&self) -> Value {
@@ -249,11 +256,11 @@ pub fn find_in(discovery: &Discovery, paths: &Paths, wish: &FindWish) -> Result<
         (Some(module), _) => Some(module.trim().to_ascii_lowercase()),
         (None, false) => None,
         (None, true) => {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "To find {}, kjk needs the module of the area.",
                 wish.kind.name()
             ))
-            .hint(format!(
+            .hint(own!(
                 "find the module by its area's name first, such as kjk mod find modules \"upper city\" --game {}, and then add --module",
                 game.key()
             )));
@@ -262,13 +269,13 @@ pub fn find_in(discovery: &Discovery, paths: &Paths, wish: &FindWish) -> Result<
     if discovery.get(game).is_none() {
         return Err(Error::new(
             ErrorCode::GameNotFound,
-            format!(
+            own!(
                 "kjk did not find {} on this computer.",
                 mod_manager::issues::game_name(game)
             ),
         ));
     }
-    let unread = |why: String| Error::bad(format!("kjk cannot read the game: {why}."));
+    let unread = |why: String| Error::bad(own!("kjk cannot read the game: {why}."));
     let played = model_numbers::players_game(discovery, Some(paths), game, None).map_err(unread)?;
     let sold = model_numbers::sold_game(discovery, paths, game).map_err(unread)?;
     let wanted = Search::of(&wish.text);
@@ -335,6 +342,11 @@ impl Search {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+
+    /// Whether the text is one of `words`.
+    pub(crate) fn is_one_of(&self, words: &[&str]) -> bool {
+        words.contains(&self.whole.as_str())
     }
 
     /// How well `fields` fits, from 0 for a field that is the text itself. An
@@ -475,6 +487,20 @@ impl<'a> Look<'a> {
                     ("label", json!(table.text(row, "label"))),
                     ("name", self.talk_text(table.int(row, "name")).into()),
                     ("icon", json!(table.resref(row, "icon"))),
+                ])
+            }),
+            K::Soundsets => self.rows("soundset", |row, table| {
+                let gender = match table.int(row, "gender") {
+                    Some(0) => Some("male"),
+                    Some(1) => Some("female"),
+                    _ => None,
+                };
+                entry([
+                    ("row", json!(row)),
+                    ("label", json!(table.text(row, "label"))),
+                    ("name", self.talk_text(table.int(row, "strref")).into()),
+                    ("gender", json!(gender)),
+                    ("sounds", json!(table.resref(row, "resref"))),
                 ])
             }),
             K::Sounds => {

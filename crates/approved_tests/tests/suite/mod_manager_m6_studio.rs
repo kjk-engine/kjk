@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use fmt_odyssey::gff::Gff;
@@ -202,7 +202,7 @@ const RECORDS: &str = "# Numbers from the wiki.\nrecord = \"k1:override/uti/g_w_
                        [fields]\nCost = 12\n";
 
 /// A mod that a person made without Studio.
-pub(crate) fn by_hand(temp: &Temp) -> std::path::PathBuf {
+pub(crate) fn by_hand(temp: &Temp) -> PathBuf {
     let folder = temp.0.join("by-hand");
     write_files(
         &folder,
@@ -601,10 +601,8 @@ fn a_project_knows_the_whole_path_of_its_folder() {
     assert_eq!(project.folder, whole);
 }
 
-/// Every new mod of Studio goes into a folder that has no mod.
-#[test]
-fn an_old_project_never_takes_the_place_of_a_mod() {
-    let temp = Temp::new("studio-import");
+/// A project of the first version of Studio, which was no mod.
+pub(crate) fn old_project(temp: &Temp) -> PathBuf {
     let old = temp.0.join("old");
     write_files(
         &old,
@@ -616,27 +614,38 @@ fn an_old_project_never_takes_the_place_of_a_mod() {
             ("danm13.git", &studio_core::git::empty().write()),
         ],
     );
-    let import = || {
-        let out = Process::new(studio_bin())
-            .env("KJK_HOME", temp.0.join("home"))
-            .env_remove("KJK_STUDIO_PROJECTS")
-            .arg("import")
-            .arg(&old)
-            .output()
-            .expect("starts Studio");
-        (
-            out.status.success(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    };
-    let (worked, said) = import();
+    old
+}
+
+/// Makes a mod in `home/studio/projects` from the old project `old`. The result
+/// is whether that worked, and what Studio wrote about it.
+pub(crate) fn import(temp: &Temp, old: &Path) -> (bool, String) {
+    let out = Process::new(studio_bin())
+        .env("KJK_HOME", temp.0.join("home"))
+        .env_remove("KJK_STUDIO_PROJECTS")
+        .arg("import")
+        .arg(old)
+        .output()
+        .expect("starts Studio");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Every new mod of Studio goes into a folder that has no mod.
+#[test]
+fn an_old_project_never_takes_the_place_of_a_mod() {
+    let temp = Temp::new("studio-import");
+    let old = old_project(&temp);
+    let (worked, said) = import(&temp, &old);
     assert!(worked, "{said}");
     let folder = temp.0.join("home/studio/projects/old");
     let manifest = folder.join("mod.toml");
     let made = fs::read_to_string(&manifest).expect("the mod");
     fs::write(&manifest, format!("{made}# The player's own line.\n")).expect("writes the mod");
     let before = files(&folder);
-    let (worked, said) = import();
+    let (worked, said) = import(&temp, &old);
     assert!(!worked && said.contains("has a mod already"), "{said}");
     assert_eq!(changed(&before, &files(&folder)), Vec::<String>::new());
 }

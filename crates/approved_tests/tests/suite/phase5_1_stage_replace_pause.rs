@@ -987,7 +987,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
         state.actions.remove(&foe_id.0);
         let mut pending = Pending::new("k_def_combend01", ObjectId(foe_id.0));
         pending.ai = true;
-        state.pending.push(pending);
+        state.pending.push_back(pending);
         world.set_script_state(state);
         *tick += 1;
         step_at(world, *tick, &TickInput::default());

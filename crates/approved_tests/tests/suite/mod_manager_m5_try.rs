@@ -10,14 +10,19 @@ use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
 use kjk::mod_making::trial_profile;
 use kjk::mod_trial::{Job, Plan, TrialWish, plan};
 use kjk::mod_try::{TryWish, for_card, read_log, try_mod};
+use kjk_game::arena;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::transcript::spoken;
 use mod_manager::access::{self, Change, Mode};
 use mod_manager::{Caller, ErrorCode};
+use sim::inventory::{Catalog, ItemFacts, slots};
+use sim::script::Library;
 use vfs::{Discovery, Game};
 
 use crate::mod_manager_m1::{Temp, kjk};
-use crate::mod_manager_m5_content::{small_game, table, warnings, whole_mod, write_mod};
+use crate::mod_manager_m5_content::{
+    mod_with_a_blaster, small_game, table, warnings, whole_mod, write_mod,
+};
 use crate::mod_manager_m5_models::mod_toml;
 use crate::mod_manager_m5_templates::who;
 
@@ -348,6 +353,126 @@ fn a_trial_shows_what_the_mod_adds() {
     let commands = option(&area.runs[0].args, "--cmds").expect("commands");
     assert!(commands.contains("camera 1.00 2.00 6.70"), "{commands}");
     assert!(area.runs[0].args.contains(&"--walk".to_string()));
+}
+
+/// With two weapons for one hand, the character has one in each hand. The
+/// character gets each item as often as the wish says.
+#[test]
+fn two_weapons_for_one_hand_are_in_both_hands() {
+    let game = Temp::new("try-pair");
+    let discovery = small_game(&game);
+    let mut files = mod_with_a_blaster();
+    let other = String::from_utf8_lossy(&files["records/items.rec.toml"])
+        .split("\n\n")
+        .next()
+        .expect("the lightsaber")
+        .replace("my_saber", "my_other");
+    files.insert("records/other.rec.toml".into(), other.into_bytes());
+    for (wish, equipped, items, caption) in [
+        (
+            &["my_saber"][..],
+            &["my_saber"][..],
+            &[][..],
+            "my_saber in the hand",
+        ),
+        (
+            &["my_saber=2"],
+            &["my_saber", "my_saber"],
+            &[],
+            "my_saber and my_saber in the hands",
+        ),
+        (
+            &["my_saber", "my_other=2"],
+            &["my_saber", "my_other"],
+            &["my_other=1"],
+            "my_saber and my_other in the hands",
+        ),
+        (
+            &["my_saber", "my_robe", "my_other"],
+            &["my_saber", "my_other"],
+            &["my_robe=1"],
+            "my_saber and my_other in the hands",
+        ),
+        // Nobody has a lightsaber in one hand and a blaster in the other.
+        (
+            &["my_saber", "my_blaster"],
+            &["my_saber"],
+            &["my_blaster=1"],
+            "my_saber in the hand",
+        ),
+    ] {
+        let plan = planned(&discovery, &files, false, &give(wish)).expect("a plan");
+        for run in &plan.runs {
+            let after = |option: &str| -> Vec<&str> {
+                let pairs = run.args.windows(2).filter(|pair| pair[0] == option);
+                pairs.map(|pair| pair[1].as_str()).collect()
+            };
+            assert_eq!(after("--equip"), equipped, "{wish:?}");
+            assert_eq!(after("--item"), items, "{wish:?}");
+        }
+        let shows = &plan.runs[0].pictures[0].shows;
+        assert_eq!(*shows, format!("{caption}, from the front"), "{wish:?}");
+    }
+}
+
+/// The player of the test area has every item of the game. The number of an
+/// item that a trial names is the number of the trial.
+#[test]
+fn the_test_area_adds_none_of_an_item_that_a_trial_names() {
+    let facts = |template: &str| ItemFacts {
+        slots: 1 << slots::BODY,
+        ..ItemFacts::plain(template)
+    };
+    let library = Library::new(Default::default(), Default::default(), Default::default())
+        .with_items(Catalog::new([facts("robe"), facts("armour")]));
+    let gear = |named: &[&str]| -> Vec<String> {
+        let gear = arena::gear(&library, named).into_iter();
+        gear.map(|(template, _)| template).collect()
+    };
+    assert_eq!(gear(&[]).len(), 2);
+    assert_eq!(gear(&["Robe", "nothing"]), ["armour"]);
+}
+
+/// `kjk mod try` says how fast the player's character runs with a mod that
+/// changes a rule of movement or the table with the speeds. This test needs
+/// the player's own games.
+#[test]
+fn a_trial_says_how_fast_the_player_runs() {
+    let here = kjk_game::discover();
+    for game in [Game::Kotor1, Game::Kotor2] {
+        if here.get(game).is_none() {
+            continue;
+        }
+        let manifest = mod_toml("ours", game);
+        let faster = format!(
+            "[[records]]\nrecord = \"{}:2da/creaturespeed/PC_Movement\"\n[records.fields]\nrunrate = \"6.48\"\n",
+            game.key()
+        );
+        let base_speed = "[movement.ground]\nbase_speed = 300.0\n";
+        for (file, text, speed) in [
+            ("records/speed.rec.toml", faster.as_str(), Some("6.48")),
+            ("rules/balance.toml", base_speed, Some("5.40")),
+            ("rules/balance.toml", "[powers]\n", None),
+        ] {
+            let files = [("mod.toml", manifest.as_str()), (file, text)]
+                .map(|(rel, text)| (rel.to_string(), text.as_bytes().to_vec()))
+                .into();
+            let plan = planned(&here, &files, false, &TrialWish::default()).expect("a plan");
+            let said = plan.said.join(" ");
+            for when in ["out of combat", "in combat"] {
+                let says = speed.map(|speed| {
+                    format!("runs {speed} metres per second {when}. Without the mod it is 5.40.")
+                });
+                match says {
+                    Some(says) => assert!(said.contains(&says), "{file}: {said}"),
+                    None => assert!(!said.contains(when), "{file}: {said}"),
+                }
+            }
+            // The answer names the number that a maker looks for.
+            let notes = plan.notes.join(" ");
+            assert_eq!(notes.contains("runrate"), speed == Some("5.40"), "{notes}");
+        }
+    }
 }
 
 /// An item that nobody can wear is shown in the inventory.

@@ -553,7 +553,9 @@ fn player(world: &mut SimWorld) -> Result<u32, String> {
 /// Runs `script` in `world`'s next step, called by `caller`.
 fn run(world: &mut SimWorld, script: &str, caller: u32) {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, ObjectId(caller)));
+    state
+        .pending
+        .push_back(Pending::new(script, ObjectId(caller)));
     world.set_script_state(state);
 }
 
@@ -910,7 +912,7 @@ pub fn departing_object_dropped_from_stash_probes() -> Checks {
         // removed as a world object with `Going::Departs`.
         let mut st = world.script_state().clone();
         st.pending
-            .push(Pending::new("probe_plain", ObjectId(b4d4_id)));
+            .push_back(Pending::new("probe_plain", ObjectId(b4d4_id)));
         world.set_script_state(st);
         tick += 1;
         let after_destroy = step(&mut world, tick, &TickInput::default());

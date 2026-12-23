@@ -1,0 +1,1147 @@
+//! Seam 5 standalone `CellParts`, optional multi-cell `UniverseHead` save format,
+//! `M9`/`S13` save downgrade & split-party refusal, and multi-cell `.kjkr`
+//! (`UniverseRecording`) with per-cell Step 3 received-result stream (`M10`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use sim_core::universe::{
+    CellFrame, CrossingEntry, ModuleTransition, Portal, PortalSpec, RigidXform, TimeRule,
+    TransitionRule, UniverseMode,
+};
+use sim_core::{CampaignIdAllocator, CellId, CellIds, DecodeError, SimId, SnapshotHash};
+
+use crate::cell_world::{CellSources, CellState, CellWorld};
+use crate::input::{Seat, TickInput};
+use crate::install::InstallError;
+use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
+use crate::snapshot::{Kind, Stash};
+use crate::universe::Universe;
+use crate::universe_stash::{
+    IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
+};
+use crate::wire::{Reader, Versions, Writer};
+use crate::world::scripts::Scripts;
+use crate::world::{Level, StepReason, WorldConfig};
+
+const CELL_PARTS_MAGIC: &[u8; 4] = b"KJKC";
+pub const CELL_PARTS_FORMAT: u32 = 1;
+
+const UNIVERSE_HEAD_MAGIC: &[u8; 4] = b"KJKU";
+pub const UNIVERSE_HEAD_FORMAT: u32 = 1;
+
+const UNIVERSE_REC_MAGIC: &[u8; 4] = b"KJRU";
+pub const UNIVERSE_REC_FORMAT: u32 = 1;
+
+/// Standalone per-cell checkpoint/save unit (`Seam 5` / `M4-13`).
+///
+/// Carries its own format version, BLAKE3 integrity digest, random streams and
+/// counters ([`CellSources`], `S14`) and its [`CellState`], so any single cell
+/// can be checkpointed, dropped, and restored independently.
+#[derive(Clone, Debug)]
+pub struct CellParts {
+    pub cell_id: CellId,
+    pub frame: CellFrame,
+    pub sources: CellSources,
+    pub snapshot_bytes: Vec<u8>,
+    /// The scripts, and after them those who came from another cell, if anybody
+    /// did (`CellState::encode`).
+    pub cell_scripts_bytes: Vec<u8>,
+    pub digest: [u8; 32],
+    /// The formats that the snapshot and the scripts are in.
+    versions: Versions,
+}
+
+impl CellParts {
+    /// Captures a standalone [`CellParts`] checkpoint from a live [`CellWorld`].
+    pub fn from_cell(cell: &mut CellWorld, frame: CellFrame) -> Self {
+        let cell_id = cell.cell_id();
+        let [snapshot_bytes, cell_scripts_bytes] = cell.state().encode();
+        let sources = cell.sources();
+        let digest = Self::compute_digest(
+            cell_id,
+            &frame,
+            &sources,
+            &snapshot_bytes,
+            &cell_scripts_bytes,
+        );
+        Self {
+            cell_id,
+            frame,
+            sources,
+            snapshot_bytes,
+            cell_scripts_bytes,
+            digest,
+            versions: Versions::WRITTEN,
+        }
+    }
+
+    fn compute_digest(
+        cell_id: CellId,
+        frame: &CellFrame,
+        sources: &CellSources,
+        snapshot_bytes: &[u8],
+        cell_scripts_bytes: &[u8],
+    ) -> [u8; 32] {
+        let mut w = Writer::default();
+        w.u32(cell_id.0);
+        encode_cell_frame(frame, &mut w);
+        sources.encode(&mut w);
+        w.section(snapshot_bytes);
+        w.section(cell_scripts_bytes);
+        *blake3::hash(&w.0).as_bytes()
+    }
+
+    /// Encodes this [`CellParts`] with magic header, version, and BLAKE3 digest.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Writer::default();
+        out.bytes(CELL_PARTS_MAGIC);
+        out.u32(CELL_PARTS_FORMAT);
+        self.versions.encode(&mut out);
+        self.encode_body(&mut out);
+        out.0
+    }
+
+    pub(crate) fn encode_body(&self, out: &mut Writer) {
+        out.u32(self.cell_id.0);
+        encode_cell_frame(&self.frame, out);
+        self.sources.encode(out);
+        out.bytes(&self.digest);
+        out.section(&self.snapshot_bytes);
+        out.section(&self.cell_scripts_bytes);
+    }
+
+    /// Decodes a standalone [`CellParts`] and verifies its BLAKE3 integrity digest.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = Reader::new("CellParts", bytes);
+        r.header(CELL_PARTS_MAGIC, CELL_PARTS_FORMAT)?;
+        let versions = Versions::decode(&mut r)?;
+        let parts = Self::decode_body(&mut r, versions)?;
+        r.finish()?;
+        Ok(parts)
+    }
+
+    fn decode_body(r: &mut Reader<'_>, versions: Versions) -> Result<Self, DecodeError> {
+        let cell_id = CellId(r.u32()?);
+        let frame = decode_cell_frame(r)?;
+        let sources = CellSources::decode(r)?;
+        let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
+        let snapshot_bytes = r.section()?.to_vec();
+        let cell_scripts_bytes = r.section()?.to_vec();
+        let expected = Self::compute_digest(
+            cell_id,
+            &frame,
+            &sources,
+            &snapshot_bytes,
+            &cell_scripts_bytes,
+        );
+        if expected != digest {
+            return Err(DecodeError::Invalid {
+                format: "CellParts",
+                what: "blake3 digest mismatch",
+                at: 0,
+            });
+        }
+        Ok(Self {
+            cell_id,
+            frame,
+            sources,
+            snapshot_bytes,
+            cell_scripts_bytes,
+            digest,
+            versions,
+        })
+    }
+
+    /// Decodes the embedded [`CellState`].
+    pub fn decode_state(&self) -> Result<CellState, DecodeError> {
+        CellState::decode(
+            [&self.snapshot_bytes, &self.cell_scripts_bytes],
+            self.versions,
+        )
+    }
+
+    /// Brings the cell back from `state`, what [`CellParts::decode_state`] read.
+    fn restore(
+        &self,
+        state: CellState,
+        campaign: CampaignScriptState,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<CellWorld, InstallError> {
+        CellWorld::restore(self.cell_id, state, &self.sources, campaign, level, rules)
+    }
+}
+
+/// Optional multi-cell save envelope (`Seam 5` / `M4-2` / `M4-12` / `S13`).
+///
+/// Completely omitted in `UniverseMode::SingleCell` so single-cell saves remain
+/// 100% classic!
+#[derive(Clone, Debug)]
+pub struct UniverseHead {
+    pub mode: UniverseMode,
+    pub universe_seed: u64,
+    pub primary_cell: CellId,
+    pub tick: u64,
+    pub time_ms: u64,
+    pub paused_by: Option<Seat>,
+    pub lost: Option<u64>,
+    pub id_allocator: CampaignIdAllocator,
+    /// Until which tick each entity that crossed a portal stays where it is.
+    pub crossing_cooldown: BTreeMap<SimId, u64>,
+    /// Whom a script's `StartNewModule` moves.
+    pub transition_rule: TransitionRule,
+    /// The modules that scripts sent players to, who have not left yet.
+    pub transitions: Vec<ModuleTransition>,
+    pub frames: BTreeMap<CellId, CellFrame>,
+    pub portals: Vec<Portal>,
+    pub campaign_scripts_bytes: Vec<u8>,
+    /// The modules that the party left before it had several cells. The
+    /// snapshots of the cells do not repeat them.
+    pub modules_left: Stash,
+    pub active_cells: BTreeMap<CellId, CellParts>,
+    pub stashed: IncrementalStash,
+    /// The formats that the scripts, the modules left and the active cells are
+    /// in. Each stored cell has its own.
+    versions: Versions,
+}
+
+impl UniverseHead {
+    /// The campaign's half of the scripts.
+    fn campaign_scripts(&self) -> Result<CampaignScriptState, DecodeError> {
+        let bytes = &self.campaign_scripts_bytes;
+        let mut r =
+            Reader::new("UniverseHead.campaign_scripts", bytes).with_versions(self.versions);
+        Ok(ScriptState::decode(&mut r)?.split_campaign_cell().0)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Writer::default();
+        out.bytes(UNIVERSE_HEAD_MAGIC);
+        out.u32(UNIVERSE_HEAD_FORMAT);
+        self.encode_body(&mut out);
+        out.0
+    }
+
+    pub(crate) fn encode_body(&self, out: &mut Writer) {
+        self.versions.encode(out);
+        match self.mode {
+            UniverseMode::SingleCell => {
+                out.u8(0);
+                out.u8(1);
+            }
+            UniverseMode::MultiCell { max_active_cells } => {
+                out.u8(1);
+                out.u8(max_active_cells);
+            }
+        }
+        out.u64(self.universe_seed);
+        out.u32(self.primary_cell.0);
+        out.u64(self.tick);
+        out.u64(self.time_ms);
+        match self.paused_by {
+            Some(s) => {
+                out.u8(1);
+                out.u8(s.0);
+            }
+            None => out.u8(0),
+        }
+        match self.lost {
+            Some(ms) => {
+                out.u8(1);
+                out.u64(ms);
+            }
+            None => out.u8(0),
+        }
+        self.id_allocator.encode(out);
+        out.u32(self.crossing_cooldown.len() as u32);
+        for (id, until) in &self.crossing_cooldown {
+            out.u32(id.0);
+            out.u64(*until);
+        }
+        encode_transitions(self.transition_rule, &self.transitions, out);
+
+        out.u32(self.frames.len() as u32);
+        for frame in self.frames.values() {
+            encode_cell_frame(frame, out);
+        }
+
+        out.u32(self.portals.len() as u32);
+        for portal in &self.portals {
+            encode_portal(portal, out);
+        }
+
+        out.section(&self.campaign_scripts_bytes);
+        out.section(self.modules_left.bytes());
+
+        out.u32(self.active_cells.len() as u32);
+        for parts in self.active_cells.values() {
+            parts.encode_body(out);
+        }
+
+        self.stashed.encode(out);
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = Reader::new("UniverseHead", bytes);
+        r.header(UNIVERSE_HEAD_MAGIC, UNIVERSE_HEAD_FORMAT)?;
+        let head = Self::decode_body(&mut r)?;
+        r.finish()?;
+        Ok(head)
+    }
+
+    pub(crate) fn decode_body(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let versions = Versions::decode(r)?;
+        let at = r.at();
+        let mode = match (r.u8()?, r.u8()?) {
+            (0, 1) => UniverseMode::SingleCell,
+            (1, max_active_cells) => UniverseMode::MultiCell { max_active_cells },
+            _ => return Err(r.invalid("UniverseMode", at)),
+        };
+        let mode = mode.checked().map_err(|broken| r.beyond(broken, at))?;
+        let universe_seed = r.u64()?;
+        let primary_cell = CellId(r.u32()?);
+        let tick = r.u64()?;
+        let time_ms = r.u64()?;
+        let paused_by = match r.u8()? {
+            0 => None,
+            1 => Some(Seat(r.u8()?)),
+            _ => {
+                return Err(DecodeError::Invalid {
+                    format: "UniverseHead",
+                    what: "paused_by",
+                    at: r.at(),
+                });
+            }
+        };
+        let lost = match r.u8()? {
+            0 => None,
+            1 => Some(r.u64()?),
+            _ => {
+                return Err(DecodeError::Invalid {
+                    format: "UniverseHead",
+                    what: "lost",
+                    at: r.at(),
+                });
+            }
+        };
+        let id_allocator = CampaignIdAllocator::decode(r)?;
+        let mut crossing_cooldown = BTreeMap::new();
+        for _ in 0..r.u32()? {
+            crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
+        }
+        let (transition_rule, transitions) = decode_transitions(r)?;
+
+        let frame_count = r.u32()? as usize;
+        let mut frames = BTreeMap::new();
+        for _ in 0..frame_count {
+            let at = r.at();
+            let f = decode_cell_frame(r)?;
+            if frames.insert(f.id, f).is_some() {
+                return Err(r.invalid("frame (its cell has another one)", at));
+            }
+        }
+
+        let portal_count = r.u32()? as usize;
+        if portal_count > r.remaining() / 24 {
+            return Err(DecodeError::Invalid {
+                format: "UniverseHead",
+                what: "portal_count exceeds remaining bytes",
+                at: r.at(),
+            });
+        }
+        let mut portals = Vec::with_capacity(portal_count);
+        for _ in 0..portal_count {
+            portals.push(decode_portal(r)?);
+        }
+
+        let campaign_scripts_bytes = r.section()?.to_vec();
+        let modules_left = Stash::decode_stored(r.section()?, versions)?;
+
+        let at = r.at();
+        let active_count = r.u32()? as usize;
+        (mode.check_active(active_count)).map_err(|broken| r.beyond(broken, at))?;
+        let mut active_cells = BTreeMap::new();
+        for _ in 0..active_count {
+            let parts = CellParts::decode_body(r, versions)?;
+            active_cells.insert(parts.cell_id, parts);
+        }
+
+        let stashed = IncrementalStash::decode(r)?;
+        let twice = |id: &CellId| stashed.contains_key(id);
+        if active_cells.len() != active_count || active_cells.keys().any(twice) {
+            return Err(r.invalid("active cell (it is there twice)", at));
+        }
+        let sources = active_cells.values().map(|parts| &parts.sources);
+        let sources = sources.chain(stashed.iter().map(|(_, entry)| &entry.sources));
+        if (id_allocator.check_apart(sources.map(|sources| &sources.ids))).is_err() {
+            return Err(r.invalid("run of ids (it overlaps another one)", at));
+        }
+        Ok(Self {
+            mode,
+            universe_seed,
+            primary_cell,
+            tick,
+            time_ms,
+            paused_by,
+            lost,
+            id_allocator,
+            crossing_cooldown,
+            transition_rule,
+            transitions,
+            frames,
+            portals,
+            campaign_scripts_bytes,
+            modules_left,
+            active_cells,
+            stashed,
+            versions,
+        })
+    }
+}
+
+/// Policy controlling how [`Universe::from_head`] handles incompatible mods on load (`M9` / `S13`).
+#[derive(Clone, Debug)]
+pub struct UniverseLoadPolicy {
+    pub compatible_mods_ok: bool,
+    pub incompatible_mods: Vec<String>,
+    /// When `true`, permits gathering a split party into `primary_cell` and
+    /// downgrading to `SingleCell` if an incompatible mod is active.
+    pub allow_gather_downgrade: bool,
+}
+
+impl Default for UniverseLoadPolicy {
+    fn default() -> Self {
+        Self {
+            compatible_mods_ok: true,
+            incompatible_mods: Vec::new(),
+            allow_gather_downgrade: false,
+        }
+    }
+}
+
+/// Successful multi-cell save load result (with optional diagnostic notice on downgrade).
+pub struct UniverseLoadOutcome {
+    pub universe: Universe,
+    pub downgraded_notice: Option<String>,
+}
+
+/// Errors returned when loading a [`UniverseHead`] (`M9` / `S13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UniverseLoadError {
+    Decode(DecodeError),
+    Install(String),
+    SplitPartyIncompatibleMods {
+        incompatible_mods: Vec<String>,
+        occupied_cells: Vec<CellId>,
+    },
+}
+
+impl std::fmt::Display for UniverseLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UniverseLoadError::Decode(e) => write!(f, "decode error: {e}"),
+            UniverseLoadError::Install(e) => write!(f, "install error: {e}"),
+            UniverseLoadError::SplitPartyIncompatibleMods {
+                incompatible_mods,
+                occupied_cells,
+            } => write!(
+                f,
+                "cannot load split-party MultiCell save (seats in {occupied_cells:?}) with incompatible mod(s): {}",
+                incompatible_mods.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UniverseLoadError {}
+
+/// Recorded tick-boundary cell activation or demotion (`B4` / `S9` / `M4-15`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordedCellLifecycle {
+    ActivateCell {
+        cell: CellId,
+        frame: CellFrame,
+        digest: [u8; 32],
+    },
+    DemoteCell {
+        cell: CellId,
+        digest: [u8; 32],
+    },
+    /// A stored cell is thrown away (`Universe::discard_stored_cell`).
+    DiscardCell {
+        cell: CellId,
+    },
+    /// The origin of a cell moved (`Universe::rebase_frame`).
+    RebaseFrame {
+        cell: CellId,
+        steps: [i32; 3],
+    },
+}
+
+/// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
+/// be replayed in isolation without re-stepping its neighbor cells!
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellStep3Delta {
+    pub cell_id: CellId,
+    pub cell_hash: SnapshotHash,
+    pub inbound_crossings: Vec<CrossingEntry>,
+    pub outbound_crossings: Vec<CrossingEntry>,
+}
+
+/// One tick of a multi-cell `.kjkr` recording (`Seam 5` / `M10` / `S9`).
+#[derive(Clone, Debug)]
+pub struct UniverseRecordedTick {
+    pub tick: u64,
+    pub msec: u32,
+    pub input: TickInput,
+    pub lifecycle: Vec<RecordedCellLifecycle>,
+    pub step3_deltas: BTreeMap<CellId, CellStep3Delta>,
+    /// Whether a cell leased ids in this tick (`UniverseStep::leased`).
+    pub leased: bool,
+    pub universe_hash: SnapshotHash,
+}
+
+/// Complete multi-cell `.kjkr` recording (`UniverseHead` + per-tick inputs,
+/// recorded lifecycle actions, Step 3 received-result deltas, and verification hashes).
+#[derive(Clone, Debug)]
+pub struct UniverseRecording {
+    pub initial_head: UniverseHead,
+    pub ticks: Vec<UniverseRecordedTick>,
+}
+
+impl UniverseRecording {
+    pub fn start(universe: &mut Universe) -> Self {
+        Self {
+            initial_head: universe.to_head(),
+            ticks: Vec::new(),
+        }
+    }
+
+    /// Records one completed tick alongside any lifecycle actions that occurred
+    /// before/during that tick.
+    pub fn push_tick(
+        &mut self,
+        tick: u64,
+        msec: u32,
+        input: TickInput,
+        lifecycle: Vec<RecordedCellLifecycle>,
+        step: &crate::universe::UniverseStep,
+    ) {
+        let mut step3_deltas = BTreeMap::new();
+        for (&cid, snap) in &step.snapshots {
+            let inbound_crossings = step
+                .crossings
+                .iter()
+                .copied()
+                .filter(|c| c.target_cell == cid)
+                .collect();
+            let outbound_crossings = step
+                .crossings
+                .iter()
+                .copied()
+                .filter(|c| c.source_cell == cid)
+                .collect();
+            step3_deltas.insert(
+                cid,
+                CellStep3Delta {
+                    cell_id: cid,
+                    cell_hash: snap.hash(),
+                    inbound_crossings,
+                    outbound_crossings,
+                },
+            );
+        }
+        self.ticks.push(UniverseRecordedTick {
+            tick,
+            msec,
+            input,
+            lifecycle,
+            step3_deltas,
+            leased: step.leased,
+            universe_hash: step.universe_hash,
+        });
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Writer::default();
+        out.bytes(UNIVERSE_REC_MAGIC);
+        out.u32(UNIVERSE_REC_FORMAT);
+        self.initial_head.encode_body(&mut out);
+        out.u32(self.ticks.len() as u32);
+        for t in &self.ticks {
+            out.u64(t.tick);
+            out.u32(t.msec);
+            t.input.encode(&mut out);
+            out.u32(t.lifecycle.len() as u32);
+            for lc in &t.lifecycle {
+                match lc {
+                    RecordedCellLifecycle::ActivateCell {
+                        cell,
+                        frame,
+                        digest,
+                    } => {
+                        out.u8(1);
+                        out.u32(cell.0);
+                        encode_cell_frame(frame, &mut out);
+                        out.bytes(digest);
+                    }
+                    RecordedCellLifecycle::DemoteCell { cell, digest } => {
+                        out.u8(2);
+                        out.u32(cell.0);
+                        out.bytes(digest);
+                    }
+                    RecordedCellLifecycle::DiscardCell { cell } => {
+                        out.u8(3);
+                        out.u32(cell.0);
+                    }
+                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
+                        out.u8(4);
+                        out.u32(cell.0);
+                        for steps in steps {
+                            out.u32(*steps as u32);
+                        }
+                    }
+                }
+            }
+            out.u32(t.step3_deltas.len() as u32);
+            for d in t.step3_deltas.values() {
+                out.u32(d.cell_id.0);
+                out.bytes(&d.cell_hash.0);
+                out.u32(d.inbound_crossings.len() as u32);
+                for c in &d.inbound_crossings {
+                    encode_crossing(c, &mut out);
+                }
+                out.u32(d.outbound_crossings.len() as u32);
+                for c in &d.outbound_crossings {
+                    encode_crossing(c, &mut out);
+                }
+            }
+            out.u8(u8::from(t.leased));
+            out.bytes(&t.universe_hash.0);
+        }
+        out.0
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = Reader::new("UniverseRecording", bytes);
+        r.header(UNIVERSE_REC_MAGIC, UNIVERSE_REC_FORMAT)?;
+        let initial_head = UniverseHead::decode_body(&mut r)?;
+        let mut r = r.with_versions(initial_head.versions);
+        // A damaged file can name any count, so none of these is allocated for.
+        let tick_count = r.u32()? as usize;
+        let mut ticks = Vec::new();
+        for _ in 0..tick_count {
+            let tick = r.u64()?;
+            let msec = r.u32()?;
+            let input = TickInput::decode(&mut r)?;
+            let lc_count = r.u32()? as usize;
+            let mut lifecycle = Vec::new();
+            for _ in 0..lc_count {
+                match r.u8()? {
+                    1 => {
+                        let cell = CellId(r.u32()?);
+                        let frame = decode_cell_frame(&mut r)?;
+                        let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
+                        lifecycle.push(RecordedCellLifecycle::ActivateCell {
+                            cell,
+                            frame,
+                            digest,
+                        });
+                    }
+                    2 => {
+                        let cell = CellId(r.u32()?);
+                        let digest: [u8; 32] = r.take(32)?.try_into().expect("32 bytes");
+                        lifecycle.push(RecordedCellLifecycle::DemoteCell { cell, digest });
+                    }
+                    3 => lifecycle.push(RecordedCellLifecycle::DiscardCell {
+                        cell: CellId(r.u32()?),
+                    }),
+                    4 => lifecycle.push(RecordedCellLifecycle::RebaseFrame {
+                        cell: CellId(r.u32()?),
+                        steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
+                    }),
+                    _ => {
+                        return Err(DecodeError::Invalid {
+                            format: "UniverseRecording",
+                            what: "RecordedCellLifecycle",
+                            at: r.at(),
+                        });
+                    }
+                }
+            }
+            let delta_count = r.u32()? as usize;
+            let mut step3_deltas = BTreeMap::new();
+            for _ in 0..delta_count {
+                let cell_id = CellId(r.u32()?);
+                let cell_hash = SnapshotHash(r.take(32)?.try_into().expect("32 bytes"));
+                let in_n = r.u32()? as usize;
+                let mut inbound_crossings = Vec::new();
+                for _ in 0..in_n {
+                    inbound_crossings.push(decode_crossing(&mut r)?);
+                }
+                let out_n = r.u32()? as usize;
+                let mut outbound_crossings = Vec::new();
+                for _ in 0..out_n {
+                    outbound_crossings.push(decode_crossing(&mut r)?);
+                }
+                step3_deltas.insert(
+                    cell_id,
+                    CellStep3Delta {
+                        cell_id,
+                        cell_hash,
+                        inbound_crossings,
+                        outbound_crossings,
+                    },
+                );
+            }
+            let leased = r.u8()? != 0;
+            let universe_hash = SnapshotHash(r.take(32)?.try_into().expect("32 bytes"));
+            ticks.push(UniverseRecordedTick {
+                tick,
+                msec,
+                input,
+                lifecycle,
+                step3_deltas,
+                leased,
+                universe_hash,
+            });
+        }
+        r.finish()?;
+        Ok(Self {
+            initial_head,
+            ticks,
+        })
+    }
+
+    /// Replays every recorded tick (honoring the persisted `UniverseMode` &
+    /// recorded `ActivateCell`/`DemoteCell` actions regardless of replay machine
+    /// hardware tier — `S9`!) and verifies bit-identical `universe_hash` on every tick.
+    pub fn replay<F>(&self, mut level_for_cell: F) -> Result<Universe, String>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        let outcome = Universe::from_head(
+            &self.initial_head,
+            &mut level_for_cell,
+            UniverseLoadPolicy::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut universe = outcome.universe;
+        for rec in &self.ticks {
+            for lc in &rec.lifecycle {
+                match lc {
+                    RecordedCellLifecycle::ActivateCell { cell, frame, .. } => {
+                        let lvl = level_for_cell(*cell);
+                        universe.activate_cell(*cell, *frame, lvl, WorldConfig::one_seat())?;
+                    }
+                    RecordedCellLifecycle::DemoteCell { cell, .. } => {
+                        universe.demote_cell(*cell)?;
+                    }
+                    RecordedCellLifecycle::DiscardCell { cell } => {
+                        universe.discard_stored_cell(*cell)?;
+                    }
+                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
+                        universe.rebase_frame(*cell, *steps)?;
+                    }
+                }
+            }
+            let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
+            if step.universe_hash != rec.universe_hash {
+                return Err(format!(
+                    "replay divergence at tick {}: expected {:?}, got {:?}",
+                    rec.tick, rec.universe_hash, step.universe_hash
+                ));
+            }
+        }
+        Ok(universe)
+    }
+
+    /// Isolated single-cell replay (`M10` / `M4-12`): replays ONLY `cell_id`
+    /// without activating or stepping any neighbor cells, checking every
+    /// crossing-free tick's hash against its recorded `CellStep3Delta::cell_hash`!
+    pub fn replay_single_cell_isolated(
+        &self,
+        cell_id: CellId,
+        level: Level,
+    ) -> Result<usize, String> {
+        let parts = self
+            .initial_head
+            .active_cells
+            .get(&cell_id)
+            .ok_or_else(|| format!("cell {cell_id:?} not active in initial_head"))?;
+        let state = parts.decode_state().map_err(|e| e.to_string())?;
+        let campaign = (self.initial_head.campaign_scripts()).map_err(|e| e.to_string())?;
+        let mut cell = parts
+            .restore(
+                state,
+                campaign,
+                level,
+                Arc::new(rules::RuleBook::defaults()),
+            )
+            .map_err(|e| e.to_string())?;
+        // A universe tells its cells this in every tick.
+        let scripts = &mut (cell.sim_mut().world).resource_mut::<Scripts>().state;
+        scripts.time_runs_on = parts.frame.time == TimeRule::Shared;
+
+        let mut verified = 0usize;
+        for rec in &self.ticks {
+            let Some(delta) = rec.step3_deltas.get(&cell_id) else {
+                break;
+            };
+            if !delta.inbound_crossings.is_empty() || !delta.outbound_crossings.is_empty() {
+                // Stop isolated crossing-free check at crossing boundaries (full replay verifies crossings).
+                break;
+            }
+            // The universe leases the ids and moves the origins, so a cell alone
+            // cannot go on past either.
+            let moved = |lifecycle: &RecordedCellLifecycle| matches!(lifecycle, RecordedCellLifecycle::RebaseFrame { cell, .. } if *cell == cell_id);
+            if rec.leased || rec.lifecycle.iter().any(moved) {
+                break;
+            }
+            let snap = cell.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
+            if snap.hash() != delta.cell_hash {
+                return Err(format!(
+                    "isolated replay divergence for {cell_id:?} at tick {}",
+                    rec.tick
+                ));
+            }
+            verified += 1;
+        }
+        Ok(verified)
+    }
+}
+
+impl Universe {
+    /// Captures a standalone [`CellParts`] checkpoint for an active cell (`M4-13`).
+    /// What the cells changed since the last tick reaches all of them first.
+    pub fn checkpoint_cell(&mut self, cell_id: CellId) -> Option<CellParts> {
+        self.merge_cells();
+        self.parts_of(cell_id)
+    }
+
+    fn parts_of(&mut self, cell_id: CellId) -> Option<CellParts> {
+        let frame = self
+            .frames()
+            .get(&cell_id)
+            .copied()
+            .unwrap_or_else(|| CellFrame::root(cell_id));
+        let cell = self.cell_mut(cell_id)?;
+        Some(CellParts::from_cell(cell, frame))
+    }
+
+    /// Restores a standalone [`CellParts`] checkpoint directly into this universe (`M4-13`).
+    /// The cell goes on with the counters it has here, because it may have given
+    /// out ids since the checkpoint. A cell that this universe does not have
+    /// leases new blocks, because the checkpoint's own may be in use. When the
+    /// origin of the cell has moved since, the places of the checkpoint move too.
+    pub fn restore_cell_checkpoint(
+        &mut self,
+        parts: &CellParts,
+        level: Level,
+    ) -> Result<(), String> {
+        let state = parts.decode_state().map_err(|e| e.to_string())?;
+        let mut cell = parts
+            .restore(state, self.campaign().scripts.clone(), level, self.rules())
+            .map_err(|e| e.to_string())?;
+        let way = (self.frames().get(&parts.cell_id))
+            .map(|frame| frame.since(parts.frame.moved_steps))
+            .filter(|way| *way != RigidXform::IDENTITY);
+        if let Some(way) = way {
+            cell.sim_mut().rebase(way, self.campaign())?;
+        }
+        let ids = self.cell_ids(parts.cell_id).unwrap_or(CellIds::EMPTY);
+        cell.sim_mut().set_cell_ids(ids);
+        self.insert_restored_cell(parts.cell_id, parts.frame, cell);
+        self.refill_leases();
+        Ok(())
+    }
+
+    /// Builds a [`UniverseHead`] snapshot of the full universe (`Seam 5`). What
+    /// the cells changed since the last tick reaches the campaign first.
+    pub fn to_head(&mut self) -> UniverseHead {
+        self.merge_cells();
+        let active_cells = (self.active_cell_ids().into_iter())
+            .filter_map(|id| Some((id, self.parts_of(id)?)))
+            .collect();
+        let full_camp = ScriptState::join_campaign_cell(
+            self.campaign().scripts.clone(),
+            CellScriptState::default(),
+        );
+        let mut cw = Writer::default();
+        full_camp.encode(&mut cw);
+        UniverseHead {
+            mode: self.mode(),
+            universe_seed: self.universe_seed(),
+            primary_cell: self.primary_cell(),
+            tick: self.campaign().clock.tick,
+            time_ms: self.campaign().clock.time_ms,
+            paused_by: self.campaign().paused_by,
+            lost: self.campaign().lost,
+            id_allocator: self.id_allocator().clone(),
+            crossing_cooldown: self.crossing_cooldown().clone(),
+            transition_rule: self.transition_rule(),
+            transitions: self.module_transitions().to_vec(),
+            frames: self.frames().clone(),
+            portals: self.portals().to_vec(),
+            campaign_scripts_bytes: cw.0,
+            modules_left: self.modules_left(),
+            active_cells,
+            stashed: self.incremental_stash().clone(),
+            versions: Versions::WRITTEN,
+        }
+    }
+
+    /// Encodes the optional multi-cell [`UniverseHead`]; returns `None` in
+    /// `UniverseMode::SingleCell` so single-cell saves stay 100% classic (`M4-2`).
+    pub fn encode_multi_cell_head(&mut self) -> Option<Vec<u8>> {
+        if !self.mode().is_multi_cell() {
+            return None;
+        }
+        Some(self.to_head().encode())
+    }
+
+    /// Restores a [`Universe`] from a [`UniverseHead`], enforcing the `M9` / `S13`
+    /// save downgrade & split-party refusal rule when incompatible mods are active.
+    pub fn from_head<F>(
+        head: &UniverseHead,
+        level_for_cell: F,
+        policy: UniverseLoadPolicy,
+    ) -> Result<UniverseLoadOutcome, UniverseLoadError>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        let rules = Arc::new(rules::RuleBook::defaults());
+        Self::from_head_with_rules(head, level_for_cell, policy, rules)
+    }
+
+    /// [`Universe::from_head`] under a loaded [`rules::RuleBook`].
+    pub fn from_head_with_rules<F>(
+        head: &UniverseHead,
+        mut level_for_cell: F,
+        policy: UniverseLoadPolicy,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<UniverseLoadOutcome, UniverseLoadError>
+    where
+        F: FnMut(CellId) -> Level,
+    {
+        // Decode all active cells first to inspect live seat placement for `M9`/`S13`.
+        let mut decoded_cells: BTreeMap<CellId, (CellState, &CellParts)> = BTreeMap::new();
+        let mut seat_cells: BTreeMap<Seat, CellId> = BTreeMap::new();
+        for (&cid, parts) in &head.active_cells {
+            let state = parts.decode_state().map_err(UniverseLoadError::Decode)?;
+            for ent in &state.snapshot.entities {
+                if let Kind::Avatar(seat) = ent.kind {
+                    seat_cells.insert(seat, cid);
+                }
+            }
+            decoded_cells.insert(cid, (state, parts));
+        }
+
+        let occupied_set: BTreeSet<CellId> = seat_cells.values().copied().collect();
+        let occupied_cells: Vec<CellId> = occupied_set.iter().copied().collect();
+        let needs_downgrade = head.mode.is_multi_cell() && !policy.compatible_mods_ok;
+        let split_party =
+            occupied_cells.len() > 1 || occupied_cells.iter().any(|&c| c != head.primary_cell);
+
+        if needs_downgrade && split_party && !policy.allow_gather_downgrade {
+            return Err(UniverseLoadError::SplitPartyIncompatibleMods {
+                incompatible_mods: policy.incompatible_mods,
+                occupied_cells,
+            });
+        }
+
+        // Decode CampaignScriptState.
+        let camp_scripts = head.campaign_scripts().map_err(UniverseLoadError::Decode)?;
+        let mut restore = |parts: &CellParts, state: CellState| {
+            let level = level_for_cell(parts.cell_id);
+            (parts.restore(state, camp_scripts.clone(), level, Arc::clone(&rules)))
+                .map_err(|e| UniverseLoadError::Install(e.to_string()))
+        };
+
+        // Build primary cell first.
+        let (primary_state, primary_parts) =
+            decoded_cells.remove(&head.primary_cell).ok_or_else(|| {
+                UniverseLoadError::Install(format!(
+                    "primary cell {:?} missing from UniverseHead",
+                    head.primary_cell
+                ))
+            })?;
+        let primary_cell = restore(primary_parts, primary_state)?;
+
+        let mut universe = Universe::from_single_cell(primary_cell, head.universe_seed);
+        universe.resume(head, camp_scripts.clone());
+        if needs_downgrade {
+            (universe.set_mode(UniverseMode::SingleCell))
+                .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
+        }
+
+        // Restore remaining active cells, or collapse/gather them on `M9`/`S13` downgrade!
+        let mut downgraded_notice = None;
+        if needs_downgrade {
+            // Temporarily mount non-primary cells only if gathering split seats into primary.
+            for (cid, (state, parts)) in decoded_cells {
+                let snap = &state.snapshot;
+                let has_seats = snap
+                    .entities
+                    .iter()
+                    .any(|e| matches!(e.kind, Kind::Avatar(_)));
+                if has_seats && policy.allow_gather_downgrade {
+                    let seat_ids: Vec<SimId> = snap
+                        .entities
+                        .iter()
+                        .filter(|e| matches!(e.kind, Kind::Avatar(_)))
+                        .map(|e| e.id)
+                        .collect();
+                    let tmp = restore(parts, state)?;
+                    universe.insert_restored_cell(cid, parts.frame, tmp);
+                    for sid in seat_ids {
+                        let _ = universe.rehome_entity(sid, cid, head.primary_cell);
+                    }
+                    let _ = universe.demote_cell(cid);
+                } else {
+                    let entry = StashedCellEntry::compress(
+                        cid,
+                        parts.frame,
+                        String::new(),
+                        &state,
+                        parts.sources,
+                    )
+                    .map_err(|e| UniverseLoadError::Install(e.to_string()))?;
+                    universe.incremental_stash_mut().insert(entry);
+                }
+            }
+            let mods = if policy.incompatible_mods.is_empty() {
+                "an untagged mod".to_string()
+            } else {
+                policy.incompatible_mods.join(", ")
+            };
+            downgraded_notice = Some(format!(
+                "Downgraded MultiCell save to SingleCell due to incompatible mod(s): {mods}"
+            ));
+        } else {
+            for (cid, (state, parts)) in decoded_cells {
+                let cell = restore(parts, state)?;
+                universe.insert_restored_cell(cid, parts.frame, cell);
+            }
+            if universe.mode().is_multi_cell() {
+                universe.publish();
+            }
+        }
+
+        universe.rebuild_entity_index();
+        Ok(UniverseLoadOutcome {
+            universe,
+            downgraded_notice,
+        })
+    }
+}
+
+/// Whom `StartNewModule` moves, and the modules that players wait for.
+pub(crate) fn encode_transitions(
+    rule: TransitionRule,
+    waiting: &[ModuleTransition],
+    out: &mut Writer,
+) {
+    out.u8(rule as u8);
+    out.u32(waiting.len() as u32);
+    for transition in waiting {
+        out.u8(u8::from(transition.cell.is_some()));
+        out.u32(transition.cell.unwrap_or(CellId::ROOT).0);
+        out.string(&transition.module);
+        out.string(&transition.waypoint);
+    }
+}
+
+fn decode_transitions(
+    r: &mut Reader<'_>,
+) -> Result<(TransitionRule, Vec<ModuleTransition>), DecodeError> {
+    let at = r.at();
+    let rule = TransitionRule::from_u8(r.u8()?).ok_or(r.invalid("transition rule", at))?;
+    let mut waiting = Vec::new();
+    for _ in 0..r.u32()? {
+        let one_cell = r.u8()? != 0;
+        let cell = CellId(r.u32()?);
+        waiting.push(ModuleTransition {
+            cell: one_cell.then_some(cell),
+            module: r.string()?,
+            waypoint: r.string()?,
+        });
+    }
+    Ok((rule, waiting))
+}
+
+pub(crate) fn encode_portal(portal: &Portal, out: &mut Writer) {
+    encode_portal_spec(&portal.spec, out);
+    for mm in portal.moved.iter().flat_map(|moved| moved.delta_mm) {
+        out.u64(mm as u64);
+    }
+}
+
+fn decode_portal(r: &mut Reader<'_>) -> Result<Portal, DecodeError> {
+    let at = r.at();
+    let mut portal = Portal::new(decode_portal_spec(r)?);
+    for mm in (portal.moved.iter_mut()).flat_map(|moved| &mut moved.delta_mm) {
+        *mm = r.u64()? as i64;
+    }
+    portal.checked().map_err(|broken| r.beyond(broken, at))
+}
+
+fn encode_portal_spec(p: &PortalSpec, out: &mut Writer) {
+    out.u32(p.id);
+    out.u32(p.cell_a.0);
+    out.u32(p.cell_b.0);
+    for v in p.a_to_b_min_units {
+        out.f32(v);
+    }
+    for v in p.a_to_b_max_units {
+        out.f32(v);
+    }
+    for v in p.b_to_a_min_units {
+        out.f32(v);
+    }
+    for v in p.b_to_a_max_units {
+        out.f32(v);
+    }
+    out.f32(p.band_half_depth_units);
+    out.u8(u8::from(p.open));
+}
+
+fn decode_portal_spec(r: &mut Reader<'_>) -> Result<PortalSpec, DecodeError> {
+    let id = r.u32()?;
+    let cell_a = CellId(r.u32()?);
+    let cell_b = CellId(r.u32()?);
+    let a_to_b_min_units = [r.f32()?, r.f32()?, r.f32()?];
+    let a_to_b_max_units = [r.f32()?, r.f32()?, r.f32()?];
+    let b_to_a_min_units = [r.f32()?, r.f32()?, r.f32()?];
+    let b_to_a_max_units = [r.f32()?, r.f32()?, r.f32()?];
+    let band_half_depth_units = r.f32()?;
+    let open = r.u8()? != 0;
+    Ok(PortalSpec {
+        id,
+        cell_a,
+        cell_b,
+        a_to_b_min_units,
+        a_to_b_max_units,
+        b_to_a_min_units,
+        b_to_a_max_units,
+        band_half_depth_units,
+        open,
+    })
+}
+
+fn encode_crossing(c: &CrossingEntry, out: &mut Writer) {
+    out.u32(c.target_cell.0);
+    out.u32(c.source_cell.0);
+    out.u32(c.sim_id.0);
+    out.u32(c.portal_id);
+}
+
+fn decode_crossing(r: &mut Reader<'_>) -> Result<CrossingEntry, DecodeError> {
+    Ok(CrossingEntry {
+        target_cell: CellId(r.u32()?),
+        source_cell: CellId(r.u32()?),
+        sim_id: SimId(r.u32()?),
+        portal_id: r.u32()?,
+    })
+}

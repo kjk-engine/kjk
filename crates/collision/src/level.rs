@@ -1762,6 +1762,10 @@ impl CollisionWorld for Level {
     fn level(&self) -> Option<&Level> {
         Some(self)
     }
+
+    fn is_empty(&self) -> bool {
+        self.brushes.is_empty()
+    }
 }
 
 impl CollisionWorld for Stated<'_> {

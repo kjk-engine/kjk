@@ -160,7 +160,7 @@ impl Step<'_> {
         if creature && shut && locked && !self.unlock_with_key(who, door) {
             self.state.last.insert((door.0, last::OPENED), who.0);
             if let Some(script) = self.view.hook(door, Hook::FailToOpen) {
-                self.state.pending.push(Pending::new(&script, door));
+                self.state.pending.push_back(Pending::new(&script, door));
             }
             return;
         }
@@ -220,7 +220,7 @@ impl Step<'_> {
         }
         self.state.last.insert((object.0, last::USED), who.0);
         if let Some(script) = self.view.hook(object, Hook::Used) {
-            self.state.pending.push(Pending::new(&script, object));
+            self.state.pending.push_back(Pending::new(&script, object));
         }
     }
 
@@ -262,7 +262,7 @@ impl Step<'_> {
         };
         self.state.last.insert((object.0, kind), who.0);
         if let Some(script) = self.view.hook(object, hook) {
-            self.state.pending.push(Pending::new(&script, object));
+            self.state.pending.push_back(Pending::new(&script, object));
         }
     }
 }

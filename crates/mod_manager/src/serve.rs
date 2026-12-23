@@ -70,7 +70,8 @@ use crate::lines::{self, Lines};
 use crate::live::{self, ClientFlag};
 use crate::store::{self, Revision, State};
 use crate::{
-    Error, Paths, Result, explain, folders, patch, pending, projects, query, text, untrusted,
+    Error, Paths, Result, Words, explain, folders, own, patch, pending, projects, query, text,
+    untrusted,
 };
 
 /// The version of the protocol. A client that does not know it shows a
@@ -248,7 +249,7 @@ struct Session<'a> {
     batch: Option<Request>,
     /// Why a request of the open batch failed. The batch then applies
     /// nothing.
-    failed: Option<String>,
+    failed: Option<Words>,
     /// The launcher's mark in `<kjk>/mods/clients/`.
     flag: Option<ClientFlag>,
 }
@@ -258,7 +259,7 @@ struct Session<'a> {
 fn merge<T: PartialEq + Clone>(into: &mut Option<T>, from: &Option<T>, what: &str) -> Result<()> {
     match (into.as_ref(), from) {
         (_, None) => Ok(()),
-        (Some(old), Some(new)) if old != new => Err(Error::bad(format!(
+        (Some(old), Some(new)) if old != new => Err(Error::bad(own!(
             "the open batch already has another {what}"
         ))
         .hint("send end, then send this request on its own")),
@@ -292,7 +293,7 @@ impl Session<'_> {
     fn apply(&mut self, message: &Message, commands: Result<Vec<ModCommand>>) -> Result<Value> {
         if let Some(batch) = self.batch.as_mut() {
             if let Some(why) = &self.failed {
-                return Err(refused_batch(why));
+                return Err(refused_batch(why.clone()));
             }
             // [`Session::settle`] marks the batch as failed.
             let again = "send end, which applies nothing, then send the batch again";
@@ -346,7 +347,10 @@ impl Session<'_> {
                 Checker::start(&self.service.paths, checks, self.out.clone())?
             }
         };
-        self.checker.insert(checker).ask(message.id.clone(), slug);
+        let ai = self.reads_as_ai();
+        self.checker
+            .insert(checker)
+            .ask(message.id.clone(), slug, ai);
         Ok(())
     }
 
@@ -362,7 +366,7 @@ impl Session<'_> {
                     }
                     if let Some(actor) = (message.actor.as_deref()).filter(|a| *a != access::PERSON)
                     {
-                        return Err(Error::bad(format!(
+                        return Err(Error::bad(own!(
                             "The launcher's session records the actor You, so it refuses the actor {}.",
                             text::quote(actor)
                         )));
@@ -410,7 +414,7 @@ impl Session<'_> {
                     .take()
                     .ok_or_else(|| Error::bad("no batch is open"))?;
                 if let Some(why) = self.failed.take() {
-                    return Err(refused_batch(&why));
+                    return Err(refused_batch(why));
                 }
                 Session::add(&mut batch, &message, Vec::new())?;
                 self.run(&message.id, batch)
@@ -496,10 +500,7 @@ impl Session<'_> {
                     self.caller_of(None),
                 )?)
             }
-            other => Err(Error::bad(format!(
-                "{} is not a request",
-                text::quote(other)
-            ))),
+            other => Err(Error::bad(own!("{} is not a request", text::quote(other)))),
         }
     }
 }
@@ -508,13 +509,20 @@ impl Session<'_> {
     /// Who sends a request with the actor `actor`, or with the connection's
     /// actor. The launcher's requests are always the player's. Any other
     /// client counts as an AI unless its actor is "You", "kjk Studio" or
-    /// "Steam Workshop".
+    /// "Steam Workshop". It is a program and no person at a terminal, so its
+    /// actor "You" cannot take the actions that only the player may take.
     fn caller_of(&self, actor: Option<&str>) -> Caller {
         if self.launcher {
             Caller::Person
         } else {
-            Caller::of_actor_in(actor.unwrap_or(&self.actor), self.service.in_ai_tool)
+            Caller::of_actor_in(actor.unwrap_or(&self.actor), false)
         }
+    }
+
+    /// Whether an AI reads the replies. A client that says nothing about
+    /// itself counts as one.
+    fn reads_as_ai(&self) -> bool {
+        self.caller_of(None) == Caller::Ai
     }
 
     /// Sends a `progress` message for the request `id`.
@@ -531,7 +539,7 @@ fn commands_of(values: &[Value]) -> Result<Vec<ModCommand>> {
     (values.iter())
         .map(|value| {
             serde_json::from_value(value.clone())
-                .map_err(|error| Error::bad(format!("a command is not a mod command: {error}")))
+                .map_err(|error| Error::bad(own!("a command is not a mod command: {error}")))
         })
         .collect()
 }
@@ -542,11 +550,10 @@ fn plan_id(message: &Message) -> Result<&str> {
 }
 
 /// The refusal of a request in a batch that already failed.
-fn refused_batch(why: &str) -> Error {
-    Error::bad(format!(
-        "The batch applies nothing, because one of its requests failed. The error was: {why}"
-    ))
-    .hint("send end if the batch is still open, then send the whole batch again")
+fn refused_batch(why: Words) -> Error {
+    let failed = "The batch applies nothing, because one of its requests failed. The error was: ";
+    Error::bad(Words::from(failed).then(why))
+        .hint("send end if the batch is still open, then send the whole batch again")
 }
 
 pub(crate) fn to_value(value: impl serde::Serialize) -> Result<Value> {
@@ -567,6 +574,23 @@ pub fn reply(id: &Value, answer: Result<Value>) -> Value {
             message
         }
     }
+}
+
+/// [`reply`] for an AI when `ai` says so: text that a mod wrote is only in
+/// `untrusted_metadata` ([`untrusted::for_ai`]).
+pub(crate) fn reply_to(ai: bool, paths: &Paths, id: &Value, answer: Result<Value>) -> Value {
+    if !ai {
+        return reply(id, answer);
+    }
+    let mut message = match answer {
+        Ok(result) => {
+            json!({ "ok": true, "result": untrusted::for_ai(result, Some(paths), &[]) })
+        }
+        Err(error) => crate::ai_error_json(&error),
+    };
+    message["type"] = json!("reply");
+    message["id"] = id.clone();
+    message
 }
 
 /// Serves requests from `input` until it ends, or until the reader of
@@ -622,11 +646,12 @@ pub fn serve(
                 Ok(message) => (message.id.clone(), session.handle(message).map(Some)),
                 Err(error) => (
                     Value::Null,
-                    Err(Error::bad(format!("the line is not a request: {error}"))),
+                    Err(Error::bad(own!("the line is not a request: {error}"))),
                 ),
             };
             if let Some(answer) = session.settle(answer).transpose() {
-                send(&out, &reply(&id, answer))?;
+                let ai = session.reads_as_ai();
+                send(&out, &reply_to(ai, &service.paths, &id, answer))?;
             }
         }
         Ok(())

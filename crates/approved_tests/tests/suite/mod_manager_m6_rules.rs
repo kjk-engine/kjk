@@ -10,7 +10,7 @@ use mod_manager::studio::client::{Connection, hand_over};
 use mod_manager::studio::server::SECOND_START;
 use mod_manager::studio::{self, link_folder};
 use serde_json::{Value, json};
-use studio_core::table::{self, Effect};
+use studio_core::table::{self, Effect, Row};
 use studio_core::tools::QUERIES;
 
 use crate::mod_manager_m1::{Kjk, kjk};
@@ -77,6 +77,18 @@ fn an_ai_opens_only_the_mods_in_my_mods() {
     shows(&mut claude, "first");
 }
 
+/// The example lines of every command that an AI can use, without the commands
+/// that end the test: they close Studio, open another mod, or turn AI access
+/// off.
+pub(crate) fn lines_without_an_end() -> Vec<(&'static Row, String)> {
+    let ends = ["ui link", "ui quit", "ui file open"];
+    (examples(false).into_iter())
+        .filter(|(row, _)| row.effect != Effect::Player)
+        .filter(|(row, _)| !ends.iter().any(|it| row.usage.starts_with(it)))
+        .flat_map(|(row, lines)| lines.into_iter().map(move |line| (row, line.join(" "))))
+        .collect()
+}
+
 /// With Ask first, no command of an AI changes a file of the mod. The commands
 /// that would write one are refused, and the others change only what Studio
 /// has in its memory.
@@ -99,20 +111,14 @@ fn with_ask_first_an_ai_writes_no_file_of_the_mod() {
     let before = files(&folder);
     assert!(before.contains_key("areas/course.toml"), "{before:?}");
     let mut ran = 0;
-    for (row, lines) in examples(false) {
-        let ends = ["ui link", "ui quit", "ui file open"];
-        if row.effect == Effect::Player || ends.iter().any(|it| row.usage.starts_with(it)) {
-            continue;
+    for (row, line) in lines_without_an_end() {
+        // The new box is what the line can work on.
+        let answer = run(&mut claude, &["add box 1 2 0.5 2 2 1", &line]);
+        if row.effect >= Effect::Writes {
+            assert_eq!(answer["error_code"], "PERSON_ONLY", "{line}: {answer}");
         }
-        for line in lines.iter().map(|line| line.join(" ")) {
-            // The new box is what the line can work on.
-            let answer = run(&mut claude, &["add box 1 2 0.5 2 2 1", &line]);
-            if row.effect >= Effect::Writes {
-                assert_eq!(answer["error_code"], "PERSON_ONLY", "{line}: {answer}");
-            }
-            ran += usize::from(answer["ok"] == true);
-            assert!(files(&folder) == before, "{line} changed a file: {answer}");
-        }
+        ran += usize::from(answer["ok"] == true);
+        assert!(files(&folder) == before, "{line} changed a file: {answer}");
     }
     assert!(ran > 100, "only {ran} lines worked");
     // A level that the project does not have yet would write its files.

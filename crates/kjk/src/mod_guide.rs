@@ -4,9 +4,11 @@
 
 use std::fmt::Write as _;
 
-use mod_manager::{Error, Result};
+use mod_manager::{Error, Result, own};
 use rules::{Entry, Kind};
 use serde::Serialize;
+
+use crate::mod_templates;
 
 /// The longest document that a guide prints whole, in bytes. A longer one
 /// needs a section.
@@ -21,6 +23,8 @@ enum Source {
     Document(&'static str, &'static str),
     /// The rulebook.
     Rules,
+    /// The lessons about the templates of `kjk mod new`.
+    Templates,
 }
 
 struct Topic {
@@ -40,7 +44,7 @@ macro_rules! document {
     };
 }
 
-static TOPICS: [Topic; 12] = [
+static TOPICS: [Topic; 13] = [
     document!(
         "skill",
         "The rules and the way of working for an AI that changes or makes mods",
@@ -48,9 +52,14 @@ static TOPICS: [Topic; 12] = [
     ),
     document!(
         "making-a-mod",
-        "How to make a mod, check it, draw it, try it and pack it, and what each template makes",
+        "How to make a mod, check it, draw it, try it and share it, and what each template makes",
         "docs/modding-sdk/making-a-mod.md"
     ),
+    Topic {
+        name: "templates",
+        about: "What to change first in a mod from each template of `kjk mod new`, with examples",
+        source: Source::Templates,
+    },
     document!(
         "models",
         "Models, lightsabers with their blades, and pictures",
@@ -63,7 +72,7 @@ static TOPICS: [Topic; 12] = [
     ),
     Topic {
         name: "rules",
-        about: "Every number of the rules that a mod can change, such as the running speed",
+        about: "Every number of the rules that a mod can change, such as the damage of lightsabers",
         source: Source::Rules,
     },
     document!(
@@ -116,6 +125,9 @@ pub struct Section {
     pub title: String,
 }
 
+/// The fields of a [`GuideAnswer`] with the text of kjk's own guides.
+pub const KEPT: &[&str] = &["text", "sections"];
+
 /// The answer of `kjk mod guide`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GuideAnswer {
@@ -130,7 +142,8 @@ pub struct GuideAnswer {
 }
 
 /// The guide about `topic`, or the list of the topics. `section` picks a part
-/// of it by the number or the words of its heading. For the rules, it picks a
+/// of it by the number or the words of its heading, or a smaller part by the
+/// words of a heading inside a section. For the rules, it picks a
 /// part of the rulebook, or the rules that have all of its words.
 pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> {
     let Some(named) = topic else {
@@ -151,13 +164,14 @@ pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> 
     let topic = TOPICS.iter().find(|topic| topic.name == named);
     let topic = topic.ok_or_else(|| {
         let names: Vec<&str> = topics().collect();
-        Error::bad(format!("kjk has no guide with the name {named}."))
-            .hint(format!("the guides are {}", names.join(", ")))
+        Error::bad(own!("kjk has no guide with the name {named}."))
+            .hint(own!("the guides are {}", names.join(", "); &names.join(", ")))
     })?;
     let section = section.map(str::trim).filter(|section| !section.is_empty());
     let (text, sections) = match topic.source {
         Source::Document(text, _) => document(topic.name, without_header(text), section)?,
         Source::Rules => rulebook(section)?,
+        Source::Templates => templates(section)?,
     };
     Ok(GuideAnswer {
         topic: Some(topic.name),
@@ -174,8 +188,8 @@ fn how(topic: &str, example: &str) -> String {
 }
 
 fn no_section(topic: &str, section: &str) -> Error {
-    Error::bad(format!("The guide {topic} has no section {section}."))
-        .hint(format!("kjk mod guide {topic} lists the sections"))
+    Error::bad(own!("The guide {topic} has no section {section}."))
+        .hint(own!("kjk mod guide {topic} lists the sections"))
 }
 
 /// The document `text`, or the part of it that `section` names.
@@ -184,7 +198,7 @@ fn document(
     text: &'static str,
     section: Option<&str>,
 ) -> Result<(String, Vec<Section>)> {
-    let parts = parts(text);
+    let parts = parts(text, &["## "]);
     let sections = || -> Vec<Section> {
         let numbered = parts.iter().enumerate().skip(1);
         numbered
@@ -196,11 +210,13 @@ fn document(
     };
     if let Some(section) = section {
         let wanted = section.to_lowercase();
+        let smaller = self::parts(text, &["## ", "### "]);
         let found = match wanted.parse::<usize>() {
             Ok(number) => parts.get(number).filter(|_| number > 0),
-            Err(_) => {
-                (parts.iter().skip(1)).find(|(title, _)| title.to_lowercase().contains(&wanted))
-            }
+            // A part of a section has a heading too.
+            Err(_) => (parts.iter().skip(1))
+                .chain(smaller.iter().skip(1))
+                .find(|(title, _)| title.to_lowercase().contains(&wanted)),
         };
         let (_, text) = found.ok_or_else(|| no_section(topic, section))?;
         return Ok((for_players(text), Vec::new()));
@@ -225,16 +241,18 @@ fn without_header(text: &str) -> &str {
     body.map_or(text, |(_, body)| body.trim_start())
 }
 
-/// The part of `text` before its first heading of the second level, and then
-/// each such heading, without a number of its own, with the text below it.
-fn parts(text: &str) -> Vec<(&str, &str)> {
+/// The part of `text` before its first heading that starts with one of `marks`,
+/// and then each such heading, without a number of its own, with the text below
+/// it.
+fn parts<'t>(text: &'t str, marks: &[&str]) -> Vec<(&'t str, &'t str)> {
     let mut starts = vec![("", 0)];
     let (mut at, mut in_code) = (0, false);
     for line in text.split_inclusive('\n') {
         if line.starts_with("```") {
             in_code = !in_code;
         }
-        if let Some(title) = line.strip_prefix("## ").filter(|_| !in_code) {
+        let heading = marks.iter().find_map(|mark| line.strip_prefix(mark));
+        if let Some(title) = heading.filter(|_| !in_code) {
             let title = title.trim();
             let bare = title.trim_start_matches(|c: char| c.is_ascii_digit());
             starts.push((bare.strip_prefix(". ").unwrap_or(title), at));
@@ -327,8 +345,45 @@ fn topic_of(target: &str) -> Option<&'static str> {
     let has = |topic: &&Topic| match topic.source {
         Source::Document(_, own) => name_of(own) == file,
         Source::Rules => file == "RULEBOOK.md",
+        Source::Templates => file == mod_templates::LESSON_FILE,
     };
     TOPICS.iter().find(has).map(|topic| topic.name)
+}
+
+/// The list of the lessons about the templates, or the lesson that `section`
+/// names. A lesson has the name of its template. It also has a number in the
+/// list, and the words of its heading find it too.
+fn templates(section: Option<&str>) -> Result<(String, Vec<Section>)> {
+    let lessons = || mod_templates::lessons().zip(1..);
+    let title = |lesson: &str| {
+        let line = lesson.lines().next().unwrap_or("");
+        line.trim_start_matches("# ").to_string()
+    };
+    if let Some(section) = section {
+        let wanted = section.to_lowercase();
+        let named = |name: &str, number: usize| name == wanted || number.to_string() == wanted;
+        let found = lessons()
+            .find(|((name, _), number)| named(name, *number))
+            .or_else(|| {
+                lessons().find(|((_, lesson), _)| title(lesson).to_lowercase().contains(&wanted))
+            });
+        let ((_, lesson), _) = found.ok_or_else(|| no_section("templates", section))?;
+        let text = mod_templates::lesson_text(lesson, false);
+        return Ok((for_players(&text), Vec::new()));
+    }
+    let sections: Vec<Section> = mod_templates::lessons()
+        .map(|(name, lesson)| Section {
+            section: name.to_string(),
+            title: title(lesson),
+        })
+        .collect();
+    let mut text = String::from(
+        "`kjk mod new` makes a new mod from a template. kjk has a lesson about each template. It says what the files do, what to change first and how to see the result. `kjk mod guide templates saber` prints the lesson about the template `saber`. The file `TEMPLATE.md` in the folder of a new mod has the same text.\n\n",
+    );
+    for Section { section, title } in &sections {
+        let _ = writeln!(text, "- `{section}`: {title}");
+    }
+    Ok((text, sections))
 }
 
 /// The parts of the rulebook, or the rules that `section` names.
@@ -347,9 +402,9 @@ fn rulebook(section: Option<&str>) -> Result<(String, Vec<Section>)> {
             })
             .collect();
         let mut text = String::from(
-            "Each number of kjk's rules has a name, such as `movement.ground.base_speed`. A mod changes a number in a file of its folder `rules/`:\n\n```toml\n[movement.ground]\nbase_speed = 300\n```\n\n`kjk mod check` says when a name is unknown, and it names the lowest and the highest value when a number is outside them.\n\n",
+            "Each number of kjk's rules has a name, such as `force.pool.refill_ms`. A mod changes a number in a file of its folder `rules/`:\n\n```toml\n[force.pool]\nrefill_ms = 10000\n```\n\n`kjk mod check` says when a name is unknown, and it names the lowest and the highest value when a number is outside them.\n\n",
         );
-        text.push_str("`kjk mod guide rules \"running speed\"` prints the rules that have these words. The name of a part prints every rule in it, such as `kjk mod guide rules movement.ground`. These are the parts:\n\n");
+        text.push_str("`kjk mod guide rules \"force points\"` prints the rules that have these words. The name of a part prints every rule in it, such as `kjk mod guide rules force.pool`. These are the parts:\n\n");
         for Section { section, title } in &sections {
             let _ = writeln!(text, "- `{section}`: {title}");
         }
@@ -379,7 +434,7 @@ fn rulebook(section: Option<&str>) -> Result<(String, Vec<Section>)> {
     }
     if found.is_empty() {
         return Err(
-            Error::bad(format!("The rules have nothing with the text {wanted}.")).hint(
+            Error::bad(own!("The rules have nothing with the text {wanted}.")).hint(
                 "kjk mod guide rules lists the parts of the rules, and fewer words find more",
             ),
         );

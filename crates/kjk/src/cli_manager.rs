@@ -11,7 +11,7 @@
 //! "Steam Workshop" (plan section 5.5). The default actor, "Command line",
 //! is an AI's too, so a person passes `--actor You`.
 
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -28,15 +28,17 @@ use mod_manager::setup::Setup;
 use mod_manager::store::State;
 use mod_manager::{
     Caller, Error, ErrorCode, ModCommand, Paths, Reply, Request, Service, Target, access,
-    ai_error_json, error_json, explain, folders, mcp, ok_json, pending, query, text, untrusted,
+    ai_error_json, error_json, explain, folders, mcp, ok_json, own, pending, query, text,
+    untrusted,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use vfs::check_time::CheckTime;
 
 use crate::cli_mod::OutputFormat;
 use crate::mod_find::{self, FindAnswer, FindWish};
 use crate::mod_guide;
-use crate::mod_making::{self, NewWish, Who};
+use crate::mod_making::{self, InitAnswer, NewWish, Who};
 use crate::mod_preview::{self, PreviewAnswer, PreviewWish};
 use crate::mod_reports;
 use crate::mod_tools::Tools;
@@ -387,7 +389,8 @@ pub enum ManageCommand {
     },
     /// Show the AI access mode, or change it: allow, ask or off. `pause`
     /// pauses AI changes, and `resume` ends the pause. Only the player may
-    /// change the mode or resume, with --actor You.
+    /// change the mode or resume, with --actor You. While the mode is off or
+    /// AI is paused, an AI only reads and checks mods.
     Access {
         #[arg(value_parser = ["allow", "ask", "off", "pause", "resume"])]
         change: Option<String>,
@@ -539,7 +542,7 @@ fn target(flags: &Flags, profile: Option<&Path>) -> mod_manager::Result<Target> 
             match mod_manager::slug::named_by(path).or(stem) {
                 Some(slug) => Some(slug),
                 None => {
-                    return Err(Error::bad(format!(
+                    return Err(Error::bad(own!(
                         "the mod manager changes only the profiles in kjk's profiles folder, and {} is elsewhere",
                         path.display()
                     ))
@@ -585,21 +588,29 @@ pub(crate) fn guide(topic: Option<&str>, section: Option<&str>, json: bool) -> E
         json,
         ..Flags::default()
     };
-    finish(&flags, mod_guide::guide(topic, section), |guide| {
-        guide.text.clone()
-    })
+    let answer = mod_guide::guide(topic, section);
+    let for_ai = ForAi {
+        json: untrusted::json,
+        kept: mod_guide::KEPT,
+        quotes: false,
+    };
+    finish_for(&flags, answer, |guide| guide.text.clone(), &for_ai)
 }
 
 /// `kjk mod find`.
 pub(crate) fn find(wish: &FindWish, actor: Option<String>, json: bool) -> ExitCode {
     let flags = Flags {
         json,
+        actor,
         ..Flags::default()
     };
-    let ai = who(actor).is_ai(in_ai_tool(), true);
     let answer = service().and_then(|service| mod_find::find(&service, wish));
-    let for_ai = ai.then_some(FindAnswer::for_ai as fn(&FindAnswer) -> Value);
-    finish_for(&flags, answer, FindAnswer::said, for_ai)
+    let for_ai = ForAi {
+        json: FindAnswer::for_ai,
+        kept: mod_find::KEPT,
+        quotes: true,
+    };
+    finish_for(&flags, answer, FindAnswer::said, &for_ai)
 }
 
 /// `kjk mod new`.
@@ -611,6 +622,7 @@ pub(crate) fn new_mod(
 ) -> ExitCode {
     let flags = Flags {
         json,
+        actor: actor.clone(),
         ..Flags::default()
     };
     let answer = target(&flags, profile).and_then(|target| {
@@ -619,7 +631,8 @@ pub(crate) fn new_mod(
     });
     finish(&flags, answer, |answer| {
         let added = answer.added.as_ref().map(reply_text);
-        [Some(answer.made.said()), added, answer.note.clone()]
+        let hint = answer.hint.clone();
+        [Some(answer.made.said()), added, answer.note.clone(), hint]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -627,36 +640,53 @@ pub(crate) fn new_mod(
     })
 }
 
+/// `kjk mod init`.
+pub(crate) fn init_mod(dir: &Path, git: bool, actor: Option<String>, json: bool) -> ExitCode {
+    let flags = Flags {
+        json,
+        actor: actor.clone(),
+        ..Flags::default()
+    };
+    let answer =
+        service().and_then(|service| mod_making::init_mod(&service, dir, git, &who(actor)));
+    finish(&flags, answer, InitAnswer::said)
+}
+
 /// `kjk mod preview`.
 pub(crate) fn preview(wish: &PreviewWish, actor: Option<String>, json: bool) -> ExitCode {
     let flags = Flags {
         json,
+        actor: actor.clone(),
         ..Flags::default()
     };
     let who = who(actor);
-    let ai = is_ai(&who, &wish.dir);
     let answer =
-        service().and_then(|service| mod_preview::preview(&service, wish, &who, &mut || {}));
-    let for_ai = ai.then_some(PreviewAnswer::for_ai as fn(&PreviewAnswer) -> Value);
-    finish_for(&flags, answer, PreviewAnswer::said, for_ai)
+        working(&who).and_then(|service| mod_preview::preview(&service, wish, &who, &mut || {}));
+    let for_ai = ForAi {
+        json: PreviewAnswer::for_ai,
+        kept: &[],
+        quotes: true,
+    };
+    finish_for(&flags, answer, PreviewAnswer::said, &for_ai)
 }
 
 /// `kjk mod try`.
 pub(crate) fn try_mod(wish: &TryWish, actor: Option<String>, json: bool) -> ExitCode {
     let flags = Flags {
         json,
+        actor: actor.clone(),
         ..Flags::default()
     };
     let who = who(actor);
-    let ai = is_ai(&who, &wish.dir);
-    let answer = service().and_then(|service| mod_try::try_mod(&service, wish, &who, &mut || {}));
+    let answer =
+        working(&who).and_then(|service| mod_try::try_mod(&service, wish, &who, &mut || {}));
     let code = answer.as_ref().ok().map(TryAnswer::code);
-    let printed = finish_for(
-        &flags,
-        answer,
-        TryAnswer::said,
-        ai.then_some(TryAnswer::for_ai),
-    );
+    let for_ai = ForAi {
+        json: TryAnswer::for_ai,
+        kept: mod_try::KEPT,
+        quotes: true,
+    };
+    let printed = finish_for(&flags, answer, TryAnswer::said, &for_ai);
     code.unwrap_or(printed)
 }
 
@@ -671,12 +701,11 @@ pub(crate) fn work_paths(
     package: Option<Option<&Path>>,
 ) -> mod_manager::Result<(PathBuf, Option<PathBuf>)> {
     let who = who(actor);
+    let service = working(&who)?;
     if !is_ai(&who, dir) {
         let file = package.flatten().map(Path::to_path_buf);
         return Ok((check_target(dir), file));
     }
-    let service = service()?;
-    access::Access::read(&service.paths)?.allows_ai_changes()?;
     match package {
         None => Ok((mod_making::build_folder(&service, dir, &who)?, None)),
         Some(out) => {
@@ -687,35 +716,53 @@ pub(crate) fn work_paths(
     }
 }
 
+/// The service for a command that does more than read, such as `kjk mod try`.
+/// An AI may not run such a command while AI access is off or paused, wherever
+/// the mod is.
+fn working(who: &Who) -> mod_manager::Result<Service> {
+    let service = service()?;
+    if who.counts_as_ai(in_ai_tool()) {
+        access::Access::read(&service.paths)?.allows_ai_changes()?;
+    }
+    Ok(service)
+}
+
+/// Whether this command may write a file. The commands without an `--actor`,
+/// such as `kjk mod sign`, ask this before they start ([`working`]).
+pub(crate) fn may_write() -> mod_manager::Result<()> {
+    working(&who(None)).map(drop)
+}
+
 /// Whether an AI works on the mod `dir` ([`Who::is_ai`]).
 fn is_ai(who: &Who, dir: &Path) -> bool {
     let managed = kjk_paths().is_ok_and(|paths| paths.is_managed(&check_target(dir)));
     who.is_ai(in_ai_tool(), managed)
 }
 
-/// The report `text` of `kjk mod check`, `build` or `pack` about the mod `dir`
-/// for the one who asked ([`mod_reports::printed`]). `quoting` names the parts
-/// that quote the mod.
+/// The report `text` of a command about a mod for the one who asked
+/// ([`mod_reports::printed`]). `quoting` names the parts that quote the mod.
 pub(crate) fn report(
     actor: Option<String>,
-    dir: &Path,
     (text, format): (&str, OutputFormat),
     quoting: &[&'static str],
 ) -> String {
-    let ai = is_ai(&who(actor), dir);
-    mod_reports::printed(text, format, ai.then_some(quoting))
+    let ai = who(actor).reads_as_ai(in_ai_tool());
+    let paths = kjk_paths().ok();
+    mod_reports::printed(text, format, ai.then_some((quoting, paths.as_ref())))
 }
 
 /// Which mods' Rust code `kjk mod check` may build ([`Who::may_build`]).
 pub(crate) fn may_build(paths: Option<&Paths>) -> impl Fn(&Path) -> bool {
-    let (who, in_ai_tool) = (who(None), in_ai_tool());
-    move |folder| who.may_build(in_ai_tool, paths.is_none_or(|paths| paths.is_own(folder)))
+    let (who, here) = (who(None), player_is_here());
+    move |folder| who.may_build(here, paths.is_none_or(|paths| paths.is_own(folder)))
 }
 
-/// Prints why kjk refused a command, and answers the exit code.
-pub(crate) fn refused(json: bool, error: Error) -> ExitCode {
+/// Prints why kjk refused a command of the actor `actor`, and answers the exit
+/// code.
+pub(crate) fn refused(json: bool, actor: Option<String>, error: Error) -> ExitCode {
     let flags = Flags {
         json,
+        actor,
         ..Flags::default()
     };
     finish::<Value>(&flags, Err(error), |_| String::new())
@@ -727,12 +774,25 @@ fn in_ai_tool() -> bool {
     access::in_ai_tool(|name| std::env::var(name).ok())
 }
 
+/// The time of a `kjk mod check` that this command runs.
+pub(crate) fn check_time() -> CheckTime {
+    crate::mod_time::check_time(who(None).reads_as_ai(in_ai_tool()))
+}
+
+/// Whether the player types this command in a terminal
+/// ([`access::player_is_here`]).
+fn player_is_here() -> bool {
+    let terminals = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    access::player_is_here(terminals, |name| std::env::var(name).ok())
+}
+
 /// Who sends a command with the actor `actor`: the player when the actor
 /// is "You", kjk Studio or the Steam Workshop by their names, and an AI
 /// otherwise. kjk treats "You" as the player only partly when an AI coding
-/// tool runs the command ([`Caller::PersonInAiTool`]).
+/// tool runs the command, or when nobody types it in a terminal
+/// ([`Caller::PersonInAiTool`]).
 fn caller_of(actor: &str) -> Caller {
-    Caller::of_actor_in(actor, in_ai_tool())
+    Caller::of_actor_in(actor, player_is_here())
 }
 
 /// Who sends a command with the flags `flags`.
@@ -757,42 +817,66 @@ fn counted(count: usize, noun: &str) -> String {
     }
 }
 
+/// What an AI gets of an answer of the type `T`.
+struct ForAi<T> {
+    /// The JSON of the answer.
+    json: fn(&T) -> Value,
+    /// The fields with text that no mod wrote ([`untrusted::for_ai`]).
+    kept: &'static [&'static str],
+    /// Whether the text of the answer can quote a mod.
+    quotes: bool,
+}
+
 /// Prints the answer and answers the exit code.
 fn finish<T: Serialize>(
     flags: &Flags,
     answer: mod_manager::Result<T>,
     text: impl FnOnce(&T) -> String,
 ) -> ExitCode {
-    finish_for(flags, answer, text, None)
+    let for_ai = ForAi {
+        json: untrusted::json,
+        kept: &[],
+        quotes: true,
+    };
+    finish_for(flags, answer, text, &for_ai)
 }
 
-/// Prints the answer as [`finish`] does. For an AI, `for_ai` makes the JSON of
-/// the answer. Text for a terminal can name a mod or a file of a mod, so each
-/// line of it is cleaned.
+/// Prints the answer as [`finish`] does. An AI gets the JSON that `for_ai`
+/// makes, with the text of mods only in `untrusted_metadata`. Text for a
+/// terminal can name a mod or a file of a mod, so each line of it is cleaned.
 fn finish_for<T: Serialize>(
     flags: &Flags,
     answer: mod_manager::Result<T>,
     text: impl FnOnce(&T) -> String,
-    for_ai: Option<fn(&T) -> Value>,
+    for_ai: &ForAi<T>,
 ) -> ExitCode {
+    let ai = who(flags.actor.clone()).reads_as_ai(in_ai_tool());
     match answer {
         Ok(answer) => {
-            if flags.json {
-                outln!("{}", ok_json(for_ai.unwrap_or(untrusted::json)(&answer)));
-            } else {
-                outln!("{}", untrusted::clean_lines(&text(&answer)));
-            }
+            let text = || untrusted::clean_lines(&text(&answer));
+            let said = match (flags.json, ai) {
+                (true, true) => {
+                    let paths = kjk_paths().ok();
+                    let json = ok_json((for_ai.json)(&answer));
+                    untrusted::for_ai(json, paths.as_ref(), for_ai.kept).to_string()
+                }
+                (true, false) => ok_json(untrusted::json(&answer)).to_string(),
+                (false, true) if for_ai.quotes => untrusted::noted(&text()),
+                (false, _) => text(),
+            };
+            outln!("{said}");
             ExitCode::SUCCESS
         }
         Err(error) => {
             if flags.json {
-                let json = for_ai.map_or(error_json as fn(&Error) -> Value, |_| ai_error_json);
+                let json = if ai { ai_error_json } else { error_json };
                 outln!("{}", json(&error));
             } else {
-                eprintln!("{}", untrusted::clean_lines(&error.to_string()));
-                if let Some(hint) = &error.hint {
-                    eprintln!("Try: {}", untrusted::clean(hint));
-                }
+                let hint = (error.hint.iter()).map(|hint| format!("\nTry: {hint}"));
+                let text = format!("{error}{}", hint.collect::<String>());
+                let text = untrusted::clean_lines(&text);
+                let text = if ai { untrusted::noted(&text) } else { text };
+                eprintln!("{text}");
             }
             ExitCode::from(2)
         }
@@ -877,7 +961,7 @@ fn setup_lines(setup: &Setup) -> Vec<String> {
 fn reply_text(reply: &Reply) -> String {
     let mut lines = Vec::new();
     if let Some(waiting) = &reply.pending {
-        lines.push(waiting.message.clone());
+        lines.push(waiting.message.to_string());
         lines.push(format!(
             "The plan is {}. kjk mod pending {} shows what the player decided.",
             waiting.plan_id, waiting.plan_id
@@ -1587,7 +1671,7 @@ fn deep_issues(paths: &Paths, profile: &vfs::profile::Profile) -> mod_manager::R
     if discovery.get(profile.game).is_none() {
         return Err(Error::new(
             ErrorCode::GameNotFound,
-            format!(
+            own!(
                 "kjk cannot run the full check, because {} is not installed or kjk cannot find its folder.",
                 issues::game_name(profile.game)
             ),

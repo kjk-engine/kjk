@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
 use kjk_game::profile::{LoadedProfile, PausedLayer, apply_rule_files};
+use mod_manager::ErrorCode;
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, scan_static_conflicts,
     styles_allowed, validate_patch_offline,
@@ -15,6 +16,7 @@ use record::{
 use rules::RuleBook;
 use serde_json::json;
 use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::check_time::CheckTime;
 use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
@@ -23,7 +25,7 @@ use vfs::{DirIndex, Game};
 use crate::cli_manager;
 use crate::mod_find::{FindKind, FindWish};
 use crate::mod_reports::{self, CHECK_TEXT, WORK_TEXT};
-use crate::mod_templates::{self, NewMod, WeaponKind};
+use crate::mod_templates::{self, NewMod, TemplateKind};
 
 pub use crate::mod_templates::ModTemplate;
 
@@ -86,9 +88,9 @@ pub enum ModCommand {
         /// What the mod is about.
         #[arg(long, value_enum)]
         template: ModTemplate,
-        /// Which weapon the templates item and saber make.
+        /// Which kind of mod the templates item, saber and conversation make.
         #[arg(long, value_enum)]
-        kind: Option<WeaponKind>,
+        kind: Option<TemplateKind>,
         /// Target game key (`k1`, `tsl`, or `ja`).
         #[arg(long, default_value = "k1")]
         game: String,
@@ -99,9 +101,17 @@ pub enum ModCommand {
         /// The name that players see. The default is the mod's ID.
         #[arg(long)]
         name: Option<String>,
+        /// Your name as other players see it, for `authors` in mod.toml.
+        /// Without it, the list is empty, and you can write the name later.
+        #[arg(long)]
+        author: Option<String>,
         /// Leave the profile as it is.
         #[arg(long)]
         no_add: bool,
+        /// Start no git repository in the new folder. kjk also starts none
+        /// when the folder is in a repository already.
+        #[arg(long)]
+        no_git: bool,
         /// Refuse the command when the mods changed after this revision, which
         /// is the rev of an earlier answer.
         #[arg(long, value_name = "REV")]
@@ -112,10 +122,30 @@ pub enum ModCommand {
         /// Print one JSON object.
         #[arg(long)]
         json: bool,
-        /// Who makes the mod. The default is the KJK_ACTOR variable, or
+        /// Who runs the command, for the history of the mods. The new mod
+        /// does not have this name. The default is the KJK_ACTOR variable, or
         /// "Command line". In an AI coding tool it is "An AI". Unless it is
         /// "You", the folder must be in the Downloads folder, in kjk's mods
         /// folder or in My mods.
+        #[arg(long)]
+        actor: Option<String>,
+    },
+    /// Adds what the folder of a mod needs for git and for other people, when
+    /// it is not there: README.md, CHANGELOG.md, .gitignore, .gitattributes and
+    /// a git repository. It changes no file that is there.
+    Init {
+        /// The folder with the mod.toml of the mod, or the ID of a mod in My
+        /// mods. The default is the folder that you are in.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Start no git repository.
+        #[arg(long)]
+        no_git: bool,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Who runs the command. The default is the KJK_ACTOR variable, or
+        /// "Command line". In an AI coding tool it is "An AI".
         #[arg(long)]
         actor: Option<String>,
     },
@@ -179,7 +209,8 @@ pub enum ModCommand {
         #[arg(value_name = "MOD")]
         dir: PathBuf,
         /// Give the player this item, as TEMPLATE or TEMPLATE=COUNT. The
-        /// character holds or wears the first one. Repeatable.
+        /// character holds or wears the first one. Of two weapons for one
+        /// hand, the character holds one in each hand. Repeatable.
         #[arg(long, value_name = "ITEM")]
         give: Vec<String>,
         /// Cast this Force power at an enemy. It is a label or a row number of
@@ -324,12 +355,15 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
     },
-    /// Pack a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (optionally signing it).
+    /// Pack a mod folder into one `.kjkmod` file, and sign it when you name a
+    /// key. This is optional, because players can install the folder itself or
+    /// a .zip file of it.
     Pack {
         /// Mod folder containing `mod.toml`. A bare name that is no folder
         /// here names a project in My mods, as in `kjk mod check`.
         dir: PathBuf,
-        /// Output `.kjkmod` file path (defaults to `<parent>/<id>-<version>.kjkmod`).
+        /// Output `.kjkmod` file path. The default is `dist/<id>-<version>.kjkmod`
+        /// in the mod's folder, and the folder `dist` is not part of the mod.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Compression method (`store`, `deflate`, or `lz4`).
@@ -394,6 +428,8 @@ pub enum ModCommand {
 
 /// Runs a `kjk mod` command. `profile` is the global `--profile` flag.
 pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
+    // Who asked, and which parts of the report quote the mod.
+    let mut told: (Option<String>, &[&'static str]) = (None, &[]);
     let (code, is_json, output) = match cmd {
         ModCommand::Manage(cmd) => return cli_manager::run(cmd, profile),
         ModCommand::Guide {
@@ -424,7 +460,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             game,
             id,
             name,
+            author,
             no_add,
+            no_git,
             expect_rev,
             dry_run,
             json,
@@ -437,6 +475,8 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 game,
                 id,
                 name,
+                author,
+                git: !no_git,
                 add: !no_add,
                 profile: None,
                 expect_rev,
@@ -444,6 +484,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             };
             return cli_manager::new_mod(wish, actor, json, profile);
         }
+        ModCommand::Init {
+            dir,
+            no_git,
+            json,
+            actor,
+        } => return cli_manager::init_mod(&dir, !no_git, actor, json),
         ModCommand::Preview {
             dir,
             name,
@@ -517,9 +563,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let among = Among {
                 paths: paths.as_ref(),
                 may_build: &may_build,
+                rooms: true,
             };
-            let (code, text) = exec_check_among(&path, effective, strict, &discovery, &among);
-            let text = cli_manager::report(None, &path, (&text, effective), &CHECK_TEXT);
+            let time = cli_manager::check_time();
+            let check = || exec_check_among(&path, effective, strict, &discovery, &among);
+            let (code, text) = time.during(check);
+            told.1 = &CHECK_TEXT;
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Build {
@@ -532,11 +581,11 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let dir = match cli_manager::work_paths(actor.clone(), &dir, None) {
                 Ok((dir, _)) => dir,
                 Err(error) => {
-                    return cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, actor, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_build(&dir, effective);
-            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
+            told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Bench {
@@ -585,6 +634,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         }
         ModCommand::Keygen { out, format, json } => {
             let effective = if json { OutputFormat::Json } else { format };
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(effective == OutputFormat::Json, None, error);
+            }
             let (code, text) = crate::cli_mod_pkg::exec_keygen(&out, effective);
             (code, effective == OutputFormat::Json, text)
         }
@@ -602,7 +654,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             let (dir, out) = match paths {
                 Ok(paths) => paths,
                 Err(error) => {
-                    return cli_manager::refused(effective == OutputFormat::Json, error);
+                    return cli_manager::refused(effective == OutputFormat::Json, actor, error);
                 }
             };
             let (code, text) = crate::cli_mod_pkg::exec_pack(
@@ -612,7 +664,7 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
                 key.as_deref(),
                 effective,
             );
-            let text = cli_manager::report(actor, &dir, (&text, effective), &WORK_TEXT);
+            told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
         ModCommand::Sign {
@@ -623,6 +675,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             json,
         } => {
             let effective = if json { OutputFormat::Json } else { format };
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(effective == OutputFormat::Json, None, error);
+            }
             let (code, text) =
                 crate::cli_mod_pkg::exec_sign(&archive, &key, out.as_deref(), effective);
             (code, effective == OutputFormat::Json, text)
@@ -647,6 +702,12 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
         }
     };
 
+    let format = match is_json {
+        true => OutputFormat::Json,
+        false => OutputFormat::Text,
+    };
+    let (actor, quoting) = told;
+    let output = cli_manager::report(actor, (&output, format), quoting);
     if is_json || code == ExitCode::SUCCESS {
         outln!("{output}");
     } else {
@@ -655,8 +716,9 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     code
 }
 
-/// Makes a mod from a template in `dir`, without a look at the games. The
-/// numbers of a new item's model can then be the same as those of another mod.
+/// Makes a mod from a template in `dir`, without a look at the games and
+/// without a git repository. The numbers of a new item's model can then be the
+/// same as those of another mod.
 pub fn exec_new(
     dir: &Path,
     template: ModTemplate,
@@ -671,8 +733,8 @@ pub fn exec_new(
         game,
         id,
         name,
-        author: "You",
-        in_my_mods: false,
+        author: None,
+        git: false,
     };
     match mod_templates::make(&new, &|_, _| Default::default()) {
         Ok(made) => (ExitCode::SUCCESS, made.said()),
@@ -697,6 +759,7 @@ pub fn exec_check_with_discovery(
     let among = Among {
         paths: None,
         may_build: &crate::cli_mod_wasm::always,
+        rooms: true,
     };
     exec_check_among(path, format, strict, discovery, &among)
 }
@@ -709,6 +772,9 @@ pub struct Among<'a> {
     /// Whether the check may build the Rust crate of a mod whose module is not
     /// there.
     pub may_build: crate::cli_mod_wasm::MayBuild<'a>,
+    /// Whether the check looks for copied rooms of the game in a mod that
+    /// others may share.
+    pub rooms: bool,
 }
 
 /// Like [`exec_check_with_discovery`], with what `among` says.
@@ -742,9 +808,17 @@ pub fn exec_check_among(
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict, discovery, among)
+        if let Err(err) = record::limits::check_files(mod_dir) {
+            return check_error(path, "mod", format, &err);
+        }
+        let checked = check_single_mod(path, mod_dir, format, strict, discovery, among);
+        in_time(checked, path, "mod", format)
     } else {
-        check_profile(path, format, strict, discovery, among.may_build)
+        if let Err(err) = profile_files_checked(path) {
+            return check_error(path, "profile", format, &err);
+        }
+        let checked = check_profile(path, format, strict, discovery, among.may_build);
+        in_time(checked, path, "profile", format)
     }
 }
 
@@ -914,6 +988,49 @@ fn patches_of(
     Ok(patches)
 }
 
+/// Checks the files of every mod that is on in the profile `path`
+/// ([`record::limits::check_files`]). A profile that kjk cannot read passes,
+/// because [`check_profile`] says what is wrong with it. So does a mod that is
+/// not there, and a folder that has only files of the game.
+fn profile_files_checked(path: &Path) -> Result<(), String> {
+    let Ok(profile) = Profile::from_file(path) else {
+        return Ok(());
+    };
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let mods = (profile.layers.iter())
+        .filter(|layer| layer.enabled)
+        .filter_map(|layer| Some((layer, resolve_profile_path(base, layer.path.as_deref()?))))
+        .filter(|(layer, root)| match layer.kind {
+            LayerKind::ModFolder => root.join("mod.toml").is_file(),
+            LayerKind::KjkMod => root.is_file(),
+            _ => false,
+        });
+    for (layer, root) in mods {
+        record::limits::check_files(&root).map_err(|err| format!("{}: {err}", layer.name))?;
+    }
+    Ok(())
+}
+
+/// The report `checked`, or the answer that the check left files out, when its
+/// time ended before it looked at every file ([`CheckTime`]).
+fn in_time(
+    checked: (ExitCode, String),
+    path: &Path,
+    kind: &str,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let left = CheckTime::now().left_out();
+    if left.is_empty() {
+        return checked;
+    }
+    let report = mod_reports::not_whole(path, kind, &left);
+    let out = match format {
+        OutputFormat::Json => report.to_string(),
+        OutputFormat::Text => mod_reports::not_whole_text(&report),
+    };
+    (ExitCode::from(2), out)
+}
+
 fn check_single_mod(
     display_path: &Path,
     mod_dir: &Path,
@@ -1072,8 +1189,14 @@ fn check_single_mod(
     }
     skipped_checks.extend(not_checked.map(str::to_string));
 
+    let sharing = crate::mod_sharing::checked(&manifest, mod_dir, discovery, among.rooms);
+    warnings.extend(sharing.warnings);
+    skipped_checks.extend(sharing.skipped.clone());
+
     let mut errors = crate::cli_mod_wasm::missing(&mods, may_build);
+    errors.extend(crate::cli_mod_wasm::left_out(&manifest, mod_dir));
     errors.extend(record::validate_mod_version(&manifest.version).err());
+    errors.extend(sharing.errors);
     let ok = errors.is_empty() && (!strict || warnings.is_empty());
     let code = if ok {
         ExitCode::SUCCESS
@@ -1128,6 +1251,8 @@ fn check_single_mod(
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
+            "diagnostics": sharing.diagnostics,
+            "notes": sharing.notes,
             "error": error_of(&errors),
         }))
         .to_string(),
@@ -1158,10 +1283,13 @@ fn check_single_mod(
     if format == OutputFormat::Json {
         return (code, out);
     }
+    let notes = sharing.notes.iter().map(|note| format!("note: {note}"));
     let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
     let more = (error_of(&errors).into_iter())
         .chain(found)
-        .chain(not_checked.map(str::to_string));
+        .chain(notes)
+        .chain(not_checked.map(str::to_string))
+        .chain(sharing.skipped);
     let lines: Vec<String> = std::iter::once(out).chain(more).collect();
     (code, lines.join("\n"))
 }
@@ -2600,14 +2728,16 @@ pub fn exec_legacy_parity(
         ExitCode::from(2)
     };
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": if ok { "ok" } else { "mismatch" },
             "source": source.to_string_lossy(),
             "against": against.to_string_lossy(),
             "only_source": only_source,
             "files_checked": files_checked,
             "differences": differences,
-        })
+            "error": (!ok).then(|| format!("{} files are different.", differences.len())),
+            "hint": (!ok).then_some("read `differences`, which names each file"),
+        }))
         .to_string(),
         OutputFormat::Text => {
             if ok {
@@ -2650,12 +2780,14 @@ fn parity_error(
     err: &str,
 ) -> (ExitCode, String) {
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "status": "error",
             "source": source.to_string_lossy(),
             "against": against.to_string_lossy(),
             "error": err,
-        })
+            "error_code": ErrorCode::BadRequest,
+            "hint": "name two folders that kjk can read",
+        }))
         .to_string(),
         OutputFormat::Text => err.to_string(),
     };
@@ -2706,18 +2838,7 @@ pub fn exec_bench(
     let runs = runs.max(1);
     let rewind = rewind.min(ticks);
 
-    let bench_err = |msg: &str| {
-        let out = match format {
-            OutputFormat::Json => json!({
-                "schema_version": 1,
-                "status": "error",
-                "error": msg,
-            })
-            .to_string(),
-            OutputFormat::Text => msg.to_string(),
-        };
-        (ExitCode::from(2), out)
-    };
+    let bench_err = |msg: &str| bench_error(format, ErrorCode::ModInvalid, msg, None);
 
     let mut mod_id: Option<String> = None;
     let mut mod_hooks: Option<session::mod_hooks::ProfileMods> = None;
@@ -2884,12 +3005,12 @@ pub fn exec_bench(
     }
 
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "schema_version": 1,
             "status": "ok",
             "mod_id": mod_id,
             "sections": sections,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => {
             let mut text = String::new();
@@ -2918,14 +3039,28 @@ pub fn exec_bench(
     format: OutputFormat,
 ) -> (ExitCode, String) {
     let msg = "kjk mod bench requires a build with the `probes` feature enabled";
+    let hint = "build kjk with `cargo build --release -p launcher --bin kjk --features probes`";
+    bench_error(format, ErrorCode::BadRequest, msg, Some(hint))
+}
+
+/// The error `message` of `kjk mod bench`, with a hint when the hint for a mod
+/// with a mistake does not fit.
+fn bench_error(
+    format: OutputFormat,
+    code: ErrorCode,
+    message: &str,
+    hint: Option<&str>,
+) -> (ExitCode, String) {
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => mod_reports::checked(json!({
             "schema_version": 1,
             "status": "error",
-            "error": msg,
-        })
+            "error": message,
+            "error_code": code,
+            "hint": hint,
+        }))
         .to_string(),
-        OutputFormat::Text => msg.to_string(),
+        OutputFormat::Text => message.to_string(),
     };
     (ExitCode::from(2), out)
 }

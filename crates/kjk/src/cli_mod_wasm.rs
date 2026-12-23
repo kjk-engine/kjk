@@ -415,6 +415,27 @@ pub fn ready(manifest: &ModManifest, dir: &Path) -> Result<Vec<String>, String> 
     }
 }
 
+/// A line for each module of the mod `manifest` in `dir` whose file is in a
+/// folder that is not part of the mod, such as `target/`. The game finds such a
+/// module here, but a clone and a package of the mod do not have it.
+pub fn left_out(manifest: &ModManifest, dir: &Path) -> Vec<String> {
+    let is_left_out = |module: &Module| {
+        let named = module.named.replace('\\', "/");
+        let mut folders = named.match_indices('/').map(|(end, _)| &named[..=end]);
+        vfs::not_part_of_mod(&named)
+            || folders.any(|folder| vfs::left_out_of_mod(&dir.join(folder), folder))
+    };
+    (modules(manifest, dir).iter())
+        .filter(|module| is_left_out(module))
+        .map(|module| {
+            format!(
+                "{}: the {} {} is in a folder that is not part of the mod, so a clone of the mod does not have it. Put the file beside mod.toml, and write its new place into mod.toml.",
+                module.id, module.kind, module.named
+            )
+        })
+        .collect()
+}
+
 fn outdated(modules: &[Module]) -> Vec<String> {
     modules.iter().filter_map(Module::outdated).collect()
 }

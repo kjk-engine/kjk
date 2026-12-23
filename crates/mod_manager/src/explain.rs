@@ -24,7 +24,7 @@ use crate::bus::{Service, Target};
 use crate::issues::{FILES_SHOWN, Issue, Severity};
 use crate::library;
 use crate::mcp::call_hint;
-use crate::{Error, ErrorCode, Result, scan, store, untrusted};
+use crate::{Error, ErrorCode, Result, Words, own, scan, store, untrusted};
 
 /// How many folder entries `explain` reads in one mod, at most.
 const WALK_LIMIT: usize = 50_000;
@@ -176,19 +176,20 @@ fn find<'a>(found: &'a [Issue], code: &str, mods: &[String]) -> Option<&'a Issue
     })
 }
 
+/// `before` and the names `mods`, or nothing when there are none.
+fn names(mods: &[String], before: &'static str) -> Words {
+    (mods.iter().enumerate()).fold(Words::from(""), |words, (nth, name)| {
+        words
+            .then(if nth == 0 { before } else { " and " })
+            .then(own!("{name}"))
+    })
+}
+
 fn not_found(slug: &str, code: &str, mods: &[String]) -> Error {
-    let named = match mods {
-        [] => String::new(),
-        mods => format!(" for {}", mods.join(" and ")),
-    };
-    Error::new(
-        ErrorCode::IssueNotFound,
-        format!(
-            "The profile {slug} has no issue {}{named}, but a new full check can find more issues.",
-            untrusted::clean(code)
-        ),
-    )
-    .hints("kjk mod issues", call_hint("issues", &[]))
+    let message = own!("The profile {slug} has no issue {code}")
+        .then(names(mods, " for "))
+        .then(", but a new full check can find more issues.");
+    Error::new(ErrorCode::IssueNotFound, message).hints("kjk mod issues", call_hint("issues", &[]))
 }
 
 /// The files of `issue` that the answer covers: `file` alone when the
@@ -205,12 +206,9 @@ fn asked_files(issue: &Issue, file: Option<&str>) -> Result<Vec<String>> {
         .ok_or_else(|| {
             Error::new(
                 ErrorCode::IssueNotFound,
-                format!(
-                    "The issue {} of {} names no file {}.",
-                    issue.code,
-                    issue.mods.join(" and "),
-                    untrusted::clean(file)
-                ),
+                own!("The issue {}", issue.code)
+                    .then(names(&issue.mods, " of "))
+                    .then(own!(" names no file {file}.")),
             )
             .hints(
                 "kjk mod issues --json lists the files of each issue",

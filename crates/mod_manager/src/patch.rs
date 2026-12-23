@@ -27,10 +27,12 @@ use vfs::Game;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
 use crate::bus::{Service, Target, find_layer};
+use crate::fsio::WriteFolder;
 use crate::issues::{self, Issue, count};
 use crate::mcp::call_hint;
+use crate::mod_folder::{self, About};
 use crate::text::quote;
-use crate::{Error, Paths, Result, fsio, store, untrusted};
+use crate::{Error, Paths, Result, Words, fsio, own, store, untrusted};
 
 /// The file in a patch that names its two mods and the chosen values.
 pub const PATCH_FILE: &str = "patch.toml";
@@ -312,7 +314,7 @@ impl Mods {
         let layer = &profile.layers[find_layer(profile, name)?];
         let name = untrusted::clean(&layer.name);
         if layer.kind.is_foundation() {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "{name} is part of the game, and a patch is for two mods."
             )));
         }
@@ -320,22 +322,22 @@ impl Mods {
             if found.broken().is_empty() {
                 return Ok(found);
             }
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "kjk cannot read every record file of {name}, so it cannot make a patch with the mod."
             ))
             .quoting(found.broken().join(" ")));
         }
         Err(if layer.enabled {
-            Error::bad(format!(
+            Error::bad(own!(
                 "The game loads no records of {name}. The mod has no mod.toml, or kjk pauses the mod, or kjk cannot read its mod.toml. A patch works only with the .rec.toml files of mods that the game loads."
             ))
             .hints("kjk mod issues", call_hint("issues", &[]))
         } else {
-            Error::bad(format!(
+            Error::bad(own!(
                 "{name} is off, and a patch is for two mods that the game loads."
             ))
             .hints(
-                format!("kjk mod enable {}", quote(&name)),
+                own!("kjk mod enable {}", quote(&name)),
                 call_hint("enable", &[("name", json!(name))]),
             )
         })
@@ -549,12 +551,12 @@ impl Pair<'_> {
     }
 
     /// The two mods as the command `patch` names them.
-    fn command(&self) -> String {
+    fn command(&self) -> Words {
         let [one, other] = self.names();
-        format!("kjk mod patch {} {}", quote(&one), quote(&other))
+        own!("kjk mod patch {} {}", quote(&one), quote(&other))
     }
 
-    fn values_hint(&self) -> [String; 2] {
+    fn values_hint(&self) -> [Words; 2] {
         let [one, other] = self.names();
         [
             self.command(),
@@ -592,12 +594,12 @@ impl Pair<'_> {
         }
         match places(&end).as_slice() {
             [one] => Ok((Named::End, vec![*one])),
-            [] => Err(Error::bad(format!(
+            [] => Err(Error::bad(own!(
                 "The two mods set no field {} to different values.",
                 quote(&untrusted::clean(name))
             ))
             .hints(cli, mcp)),
-            several => Err(Error::bad(format!(
+            several => Err(Error::bad(own!(
                 "{} fields end with {}, so kjk needs the whole name of the field.",
                 several.len(),
                 quote(&untrusted::clean(name))
@@ -631,7 +633,7 @@ impl Pair<'_> {
                 })
                 .ok_or_else(|| {
                     let [one, other] = self.names();
-                    Error::bad(format!(
+                    Error::bad(own!(
                         "A patch of {one} and {other} cannot take a value of {}.",
                         quote(&untrusted::clean(from))
                     ))
@@ -749,12 +751,15 @@ impl Files {
     }
 
     /// Whether the folder `folder` has exactly these texts and no other file.
-    /// A hidden file, such as `.DS_Store`, is no part of a mod.
+    /// The player can write anything into the README and the changelog. A
+    /// hidden file, such as `.DS_Store`, is no part of a mod.
     fn are_in(&self, folder: &Path) -> bool {
         let same = (self.0.iter()).all(|(file, text)| {
             std::fs::read_to_string(folder.join(file)).is_ok_and(|there| there == *text)
         });
-        let shown = |file: &&String| !file.split('/').any(|part| part.starts_with('.'));
+        let shown = |file: &&String| {
+            !file.split('/').any(|part| part.starts_with('.')) && !mod_folder::is_document(file)
+        };
         same && (ModSource::Dir(folder.to_path_buf()).list_subdir("", ""))
             .is_ok_and(|files| files.iter().filter(shown).count() == self.0.len())
     }
@@ -764,6 +769,8 @@ impl Files {
 /// check of the profile reads its files in a staging folder.
 pub(crate) struct NewPatch {
     folder: PathBuf,
+    /// The folder of the version before this one.
+    older: Option<PathBuf>,
     staged: PathBuf,
     files: Files,
 }
@@ -795,17 +802,42 @@ impl NewPatch {
         let made = std::fs::create_dir_all(self.folder.parent().unwrap_or(&self.folder))
             .and_then(|()| std::fs::create_dir(&self.folder));
         made.map_err(|error| Error::io(self.folder.display(), error))?;
-        let written = self.files.write(&self.folder);
+        let written = (self.files.write(&self.folder)).and_then(|()| self.complete());
         if written.is_err() {
             self.take_back();
         }
         written
     }
 
+    /// Adds what the folder of every mod has ([`mod_folder::complete`]). What
+    /// the player wrote about the version before stays. Each version has a
+    /// folder of its own, so kjk starts no git repository.
+    fn complete(&self) -> Result<()> {
+        let folder = WriteFolder::at(&self.folder)
+            .map_err(|error| Error::io(self.folder.display(), error))?;
+        let about = about(&self.folder)?;
+        if let Some(older) = &self.older
+            && let Ok(before) = self::about(older)
+        {
+            mod_folder::carry_documents(older, &before, &folder, &about)?;
+        }
+        mod_folder::complete(&folder, &about, false).map(|_| ())
+    }
+
     /// Deletes the folder in My mods that [`NewPatch::keep`] made.
     pub(crate) fn take_back(&self) {
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+/// What the documents of the patch in `folder` say.
+fn about(folder: &Path) -> Result<About> {
+    let mut about = About::at(folder)?;
+    about.made = "Two mods set the same fields to different values. The maker of this mod chose the value of each field.".into();
+    about.first = "The mod has the values that its maker chose.";
+    let what = "The two mods, and whose value each field has.";
+    about.files.push((PATCH_FILE.into(), what.into()));
+    Ok(about)
 }
 
 impl Drop for NewPatch {
@@ -913,14 +945,14 @@ pub(crate) fn make(
             "A patch needs to know whose value it takes for at least one field.",
         )
         .hints(
-            format!("{cli}, then add --take <field>=<mod>"),
-            format!("{mcp}, then call the tool patch with \"take\""),
+            cli.then(", then add --take <field>=<mod>"),
+            mcp.then(", then call the tool patch with \"take\""),
         ));
     }
     let [one, other] = pair.names();
     let older = pair.patch().map(|(patch, _)| patch);
     if again && older.is_none() {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "The profile has no patch of {one} and {other} that kjk could make again."
         ))
         .hints(cli, mcp));
@@ -929,14 +961,14 @@ pub(crate) fn make(
     // A patch that another mod needs stays in the profile without a value.
     let needed = |patch: &Loaded| again && loaded.needs(patch.id());
     if chosen.is_empty() && !older.is_some_and(needed) {
-        let error = Error::bad(format!(
+        let error = Error::bad(own!(
             "{one} and {other} have the same values now for every field of the patch, so the patch is not needed."
         ));
         let Some(patch) = older else {
             return Err(error);
         };
         return Err(error.hints(
-            format!("kjk mod remove {}", quote(&patch.name())),
+            own!("kjk mod remove {}", quote(&patch.name())),
             call_hint("remove", &[("name", json!(patch.name()))]),
         ));
     }
@@ -978,6 +1010,7 @@ pub(crate) fn make(
         .map(|files| -> Result<NewPatch> {
             let new = NewPatch {
                 folder: folder.clone(),
+                older: own.as_ref().map(|own| own.folder.clone()),
                 staged: paths.staging().join(fsio::unique_name("patch-")),
                 files,
             };

@@ -42,11 +42,13 @@ fn tools() -> Vec<Value> {
     tools
 }
 
-fn made(answer: Value) -> mod_manager::Result<Made> {
-    Ok(Made {
+/// An answer whose texts are all the stand-in's own.
+fn made(answer: Value) -> Made {
+    Made {
         answer,
-        pictures: Vec::new(),
-    })
+        kept: &["client", "tool", "args", "lines"],
+        ..Made::default()
+    }
 }
 
 /// Answers each request like a Studio: `studio_status` and `studio_run` say
@@ -60,12 +62,12 @@ fn stand_in(asked: &Receiver<Ask>, refuses: bool) {
             Wants::Call { tool, args } if tool == "studio_shot" => {
                 ask.says(format!("a picture with {} arguments", args.len()));
                 ask.answer(Ok(Made {
-                    answer: json!({ "client": ask.client }),
                     pictures: vec![Image {
                         shows: "the level".into(),
                         mime: "image/jpeg",
                         bytes: vec![1, 2, 3],
                     }],
+                    ..made(json!({ "client": ask.client }))
                 }));
             }
             Wants::Call { args, .. } if args.get("lines") == Some(&json!(["wait"])) => {
@@ -76,9 +78,9 @@ fn stand_in(asked: &Receiver<Ask>, refuses: bool) {
                 ask.answer(Err(Error::new(ErrorCode::StudioAiOff, why)));
             }
             Wants::Call { tool, args } => {
-                ask.answer(made(
+                ask.answer(Ok(made(
                     json!({ "client": ask.client, "tool": tool, "args": args }),
-                ));
+                )));
             }
         }
     }
@@ -245,9 +247,9 @@ fn two_ais_at_once_get_their_own_answers() {
             let Wants::Call { args, .. } = &ask.wants else {
                 panic!("{:?}", ask.wants);
             };
-            ask.answer(made(
+            ask.answer(Ok(made(
                 json!({ "client": ask.client, "lines": args["lines"] }),
-            ));
+            )));
         }
     });
     let asks: Vec<_> = [(CLAUDE, "select a"), ("Codex", "select b"), ("You", "")]

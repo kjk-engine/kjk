@@ -536,12 +536,10 @@ impl Sidecar {
                 others[at].texture,
                 first.texture
             );
-            let table = doc.get("blades").and_then(Item::as_array_of_tables);
-            let table = table.and_then(|blades| blades.get(at + 1));
-            return Err(match table {
-                Some(table) => at_key(&doc, table, "texture", why),
-                None => why.into(),
-            });
+            return Err(at_blade(&doc, at + 1, "texture", why));
+        }
+        if let Some((at, why)) = misplaced_blade(&sidecar.blades) {
+            return Err(at_blade(&doc, at, "direction", why));
         }
         Ok(sidecar)
     }
@@ -628,6 +626,58 @@ fn at_key(doc: &Document<&str>, table: &Table, key: &str, why: impl Into<String>
     let of_value = || table.get(key).and_then(Item::span);
     let at = of_key.or_else(of_value).map(|span| span.start);
     SidecarError::at(doc.raw(), at, why)
+}
+
+/// The error `why` about the key `key` of the blade at the place `at`.
+fn at_blade(doc: &Document<&str>, at: usize, key: &str, why: String) -> SidecarError {
+    let blades = doc.get("blades").and_then(Item::as_array_of_tables);
+    match blades.and_then(|blades| blades.get(at)) {
+        Some(table) => at_key(doc, table, key, why),
+        None => why.into(),
+    }
+}
+
+/// The first blade that the game would not draw where the sidecar says, and
+/// why. The game lights one main blade above the hand and one below it. A
+/// main blade points at most 45 degrees away from the hilt's own line, which
+/// is the Z axis. Every other blade is a side blade.
+fn misplaced_blade(blades: &[BladeMeta]) -> Option<(usize, String)> {
+    const EXAMPLE: &str = "A side blade points more than 45 degrees away from the Z axis, such as \
+                           [0.0, 1.0, 0.0]";
+    let is_main = |blade: &BladeMeta| blade.direction[2].abs() >= std::f32::consts::FRAC_1_SQRT_2;
+    if !blades.is_empty() && !blades.iter().any(is_main) {
+        let why = "no blade of the hilt is a main blade. The game lights a hilt only when one of \
+                   its blades points along the Z axis or at most 45 degrees away from it. Leave \
+                   direction out for a blade that points straight up";
+        return Some((0, why.into()));
+    }
+    // The number of the main blade above the hand and of the one below it.
+    let mut mains = [None; 2];
+    for (at, blade) in blades
+        .iter()
+        .enumerate()
+        .filter(|(_, blade)| is_main(blade))
+    {
+        let number = at + 1;
+        let [.., up] = blade.direction;
+        let below = blade.start[2] + up * blade.length / 2.0 < 0.0;
+        if below != (up < 0.0) {
+            let why = format!(
+                "[[blades]] number {number} points through the hand. A main blade that starts \
+                 above the hand points up, and one that starts below it points down"
+            );
+            return Some((at, why));
+        }
+        if let Some(first) = mains[usize::from(below)].replace(number) {
+            let side = if below { "below" } else { "above" };
+            let why = format!(
+                "[[blades]] number {number} and number {first} are both main blades {side} the \
+                 hand, and the game draws only one there. {EXAMPLE}"
+            );
+            return Some((at, why));
+        }
+    }
+    None
 }
 
 /// The tables of a sidecar and the keys of each.

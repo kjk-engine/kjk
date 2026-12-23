@@ -27,7 +27,7 @@ use crate::import::Progress;
 use crate::issues::stamps_of;
 use crate::paths::clean;
 use crate::store::State;
-use crate::{Error, ErrorCode, Paths, Result, fsio, live, store};
+use crate::{Error, ErrorCode, Paths, Result, fsio, live, own, store};
 
 /// The `settings.json` key of the library folder. kjk uses
 /// `<kjk>/mods/library` when the key is missing.
@@ -185,20 +185,19 @@ fn check_old_files(paths: &Paths, from: &Path) -> Result<()> {
         return Ok(());
     }
     let what = if from.is_dir() {
-        format!("The library folder {} is empty", from.display())
+        own!("The library folder {} is empty", from.display())
     } else {
-        format!("kjk cannot find the library folder {}", from.display())
+        own!("kjk cannot find the library folder {}", from.display())
     };
-    let (profiles, use_mods) = match users.len() {
-        1 => ("the profile", "uses"),
-        _ => ("the profiles", "use"),
+    let users = match users.as_slice() {
+        [one] => own!(", and the profile {one} uses"),
+        // The slugs of profiles are plain names.
+        all => own!(", and the profiles {} use", all.join(", "); &all.join(", ")),
     };
     Err(Error::new(
         ErrorCode::LibraryMissing,
-        format!(
-            "{what}, and {profiles} {} {use_mods} mods from it. The library stays where it is.",
-            users.join(", ")
-        ),
+        what.then(users)
+            .then(" mods from it. The library stays where it is."),
     )
     .hint("connect the disk of that folder and try again, or add --without-old-files to go on without those mods"))
 }
@@ -207,7 +206,7 @@ fn check_old_files(paths: &Paths, from: &Path) -> Result<()> {
 /// letter case that the disk has. `path` need not exist.
 fn real(path: &Path) -> Result<PathBuf> {
     agent_guard::resolved(path).map_err(|_| {
-        Error::bad(format!(
+        Error::bad(own!(
             "kjk cannot read the folder {}, so the library stays where it is.",
             path.display()
         ))
@@ -239,7 +238,7 @@ fn check_plain(to: &Path) -> Result<()> {
     if plain {
         return Ok(());
     }
-    Err(Error::bad(format!(
+    Err(Error::bad(own!(
         "The library folder must be a full path without . or .., and {} is not.",
         to.display()
     )))
@@ -251,14 +250,14 @@ fn check_plain(to: &Path) -> Result<()> {
 fn check_place(paths: &Paths, from: &Path, to: &Path) -> Result<()> {
     let (real_from, real_to) = (real(from)?, real(to)?);
     if is_in(&real_to, &real_from) || is_in(&real_from, &real_to) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "The new library folder {} cannot be inside the old one or around it.",
             to.display()
         )));
     }
     let default = paths.default_library();
     if is_in(&real_to, &real(&paths.root)?) && !same_place(&real_to, &real(&default)?) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "A library inside the kjk folder must be {}, so kjk refuses {}.",
             default.display(),
             to.display()
@@ -332,7 +331,7 @@ impl<'a> Target<'a> {
         let io = |error| Error::io(to.display(), error);
         let made = match fs::metadata(to) {
             Ok(meta) if !meta.is_dir() => {
-                return Err(Error::bad(format!(
+                return Err(Error::bad(own!(
                     "{} is a file, and the library needs a folder.",
                     to.display()
                 )));
@@ -349,7 +348,7 @@ impl<'a> Target<'a> {
                     token,
                     made: false,
                 }),
-                _ => Err(Error::bad(format!(
+                _ => Err(Error::bad(own!(
                     "The folder {} has files in it, so kjk cannot move the library there.",
                     to.display()
                 ))

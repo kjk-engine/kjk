@@ -658,7 +658,7 @@ fn wait(world: &mut SimWorld, ms: u64) -> Snapshot {
 /// Runs `script` as `caller` in the next step.
 fn run(world: &mut SimWorld, script: &str, caller: ObjectId) -> Snapshot {
     let mut state = world.script_state().clone();
-    state.pending.push(Pending::new(script, caller));
+    state.pending.push_back(Pending::new(script, caller));
     world.set_script_state(state);
     idle(world)
 }

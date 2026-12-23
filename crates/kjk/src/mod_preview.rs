@@ -9,7 +9,7 @@ use std::time::Duration;
 use kjk_game::profile::LoadedProfile;
 use kjk_game::viewer::LoadedScene;
 use mod_manager::fsio::WriteFolder;
-use mod_manager::{Error, Result, Service, trials, untrusted};
+use mod_manager::{Error, ErrorCode, Result, Service, own, trials, untrusted};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use vfs::{Discovery, Game};
@@ -94,7 +94,7 @@ impl PreviewAnswer {
         let mut named = Vec::new();
         for (nth, one) in self.shown.iter().enumerate() {
             let general = format!("Thing {}", nth + 1);
-            let thing = untrusted::name_or(&one.name, &general);
+            let thing = mod_scene::name_or(&one.name, &general);
             named.extend(one.pictures.iter().map(|picture| Picture {
                 file: picture.file.clone(),
                 shows: format!("{thing}, {}", picture.shows),
@@ -151,11 +151,14 @@ pub fn preview(
     waiting: &mut dyn FnMut(),
 ) -> Result<PreviewAnswer> {
     if !(1..=MOST_TURNS).contains(&wish.turn) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "--turn must be from 1 to {MOST_TURNS}, because each thing gets one picture for each side."
         )));
     }
     let found = mod_making::find_mod(service, &wish.dir, who)?;
+    record::limits::check_files(&found.dir).map_err(|why| {
+        Error::new(ErrorCode::ModInvalid, "kjk cannot draw the mod.").quoting(why)
+    })?;
     let out = (wish.out.as_ref())
         .map(|out| mod_making::out_folder(service, out, who))
         .transpose()?;
@@ -192,7 +195,7 @@ pub fn preview(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let made = match (made, &ended.failure) {
         (Some(made), _) => made.map_err(|why| not_drawn().quoting(why))?,
-        (None, Some(failure)) => return Err(Error::bad(failure)),
+        (None, Some(failure)) => return Err(Error::bad(failure.clone())),
         (None, None) => return Err(not_drawn()),
     };
     let mut answer = PreviewAnswer {
@@ -284,7 +287,8 @@ pub fn stock(
             "the picture of KOTOR II, which the menus of KOTOR show",
         ),
         (Err(error), None) if no_menus => {
-            return Err(Error::bad(format!("{} {NO_MENUS}", error.full())));
+            let message = error.message.clone().then(" ").then(NO_MENUS);
+            return Err(Error { message, ..error });
         }
         (Err(error), None) => return Err(error),
     };

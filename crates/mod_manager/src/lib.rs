@@ -22,6 +22,7 @@
 //! - [`untrusted`] wraps and cleans text that mod authors wrote.
 //! - [`patch`] makes a small mod with the chosen values, for two mods that set
 //!   the same fields.
+//! - [`words`] knows which sentences are in kjk's own words.
 //! - [`folders`] moves the library and keeps the original archives.
 //! - [`export`] writes and reads `.kjkprofile` files.
 
@@ -40,6 +41,7 @@ pub mod lines;
 pub mod live;
 pub mod making;
 pub mod mcp;
+pub mod mod_folder;
 pub mod patch;
 pub mod paths;
 pub mod pending;
@@ -56,12 +58,14 @@ pub mod studio;
 pub mod text;
 pub mod trials;
 pub mod untrusted;
+pub mod words;
 
 pub use access::Caller;
 pub use bus::{At, ModCommand, Part, Place, Reply, Request, Service, Target};
 pub use computer::{Computer, Games};
 pub use issues::{Issue, Severity};
 pub use paths::Paths;
+pub use words::Words;
 
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +107,8 @@ pub enum ErrorCode {
     LibraryMissing,
     /// The files of the mod have a mistake, which `kjk mod check` names.
     ModInvalid,
+    /// `kjk mod check` stopped before it looked at every file of the mod.
+    ModNotChecked,
     /// The game or a script failed in a trial of the mod.
     TrialFailed,
     /// The player's switch "AI access" in kjk Studio is off.
@@ -133,10 +139,39 @@ impl ErrorCode {
             ErrorCode::GameNotFound => "GAME_NOT_FOUND",
             ErrorCode::LibraryMissing => "LIBRARY_MISSING",
             ErrorCode::ModInvalid => "MOD_INVALID",
+            ErrorCode::ModNotChecked => "MOD_NOT_CHECKED",
             ErrorCode::TrialFailed => "TRIAL_FAILED",
             ErrorCode::StudioAiOff => "STUDIO_AI_OFF",
             ErrorCode::StudioClosed => "STUDIO_CLOSED",
             ErrorCode::Io => "IO",
+        }
+    }
+
+    /// What went wrong, for an AI that finds the exact reason in
+    /// `untrusted_metadata.error` ([`ai_error_json`]).
+    pub fn said(self) -> &'static str {
+        match self {
+            ErrorCode::RevConflict => "The mods changed in the meantime.",
+            ErrorCode::ProfileLocked => "The profile is locked for a playthrough.",
+            ErrorCode::ModNotFound => "kjk does not find the mod.",
+            ErrorCode::ProfileNotFound => "kjk does not find the profile.",
+            ErrorCode::ProfileExists => "There is a profile with that name already.",
+            ErrorCode::PathDenied => "kjk does not use that path.",
+            ErrorCode::PersonOnly => "Only the player may do this.",
+            ErrorCode::ArchiveInvalid => "kjk cannot use the files of this mod.",
+            ErrorCode::AccessDisabled => "The player turned AI access off.",
+            ErrorCode::AiPaused => "The player paused AI changes.",
+            ErrorCode::IssueNotFound => "kjk does not find the issue.",
+            ErrorCode::PlanNotFound => "kjk does not find the plan.",
+            ErrorCode::BadRequest => "kjk cannot do what the request asks.",
+            ErrorCode::GameNotFound => "kjk does not find the game.",
+            ErrorCode::LibraryMissing => "kjk finds no files in the library folder.",
+            ErrorCode::ModInvalid => "The files of the mod have a mistake.",
+            ErrorCode::ModNotChecked => "kjk did not check the whole mod.",
+            ErrorCode::TrialFailed => "The game or a script failed in the trial.",
+            ErrorCode::StudioAiOff => "AI access is off in kjk Studio.",
+            ErrorCode::StudioClosed => "kjk cannot reach kjk Studio.",
+            ErrorCode::Io => "kjk could not read or write a file.",
         }
     }
 }
@@ -146,8 +181,9 @@ impl ErrorCode {
 pub struct Error {
     #[serde(rename = "error_code")]
     pub code: ErrorCode,
-    /// The reason in kjk's own words.
-    pub message: String,
+    /// The reason. An AI gets it only when it is in kjk's own words
+    /// ([`ai_error_json`]).
+    pub message: Words,
     /// The part of the reason that quotes the files of a mod. An AI gets it in
     /// `untrusted_metadata` ([`ai_error_json`]), and everybody else gets it
     /// after `message` ([`Error::full`]).
@@ -155,11 +191,11 @@ pub struct Error {
     pub quoted: Option<String>,
     /// The next command to try, when one helps.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
+    pub hint: Option<Words>,
     /// The hint in the words of the MCP tools, when `hint` names a command
     /// or a flag of the command line.
     #[serde(skip)]
-    pub tool_hint: Option<String>,
+    pub tool_hint: Option<Words>,
     /// The newest revision when the request was refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_rev: Option<u64>,
@@ -168,11 +204,12 @@ pub struct Error {
 impl Error {
     /// A refusal with `message`. The message can name a file or a mod that
     /// another person wrote, so it is cleaned of control characters and
-    /// escape sequences ([`untrusted::clean`]).
-    pub fn new(code: ErrorCode, message: impl Into<String>) -> Error {
+    /// escape sequences ([`untrusted::clean`]). A sentence with values is
+    /// kjk's own only when [`own!`] made it.
+    pub fn new(code: ErrorCode, message: impl Into<Words>) -> Error {
         Error {
             code,
-            message: untrusted::clean(&message.into()),
+            message: message.into().cleaned(),
             quoted: None,
             hint: None,
             tool_hint: None,
@@ -191,7 +228,7 @@ impl Error {
     pub fn full(&self) -> String {
         match &self.quoted {
             Some(quoted) => format!("{} {quoted}", self.message),
-            None => self.message.clone(),
+            None => self.message.to_string(),
         }
     }
 
@@ -202,8 +239,8 @@ impl Error {
     }
 
     /// This error with `hint` as the next command to try.
-    pub fn hint(mut self, hint: impl Into<String>) -> Error {
-        self.hint = Some(untrusted::clean(&hint.into()));
+    pub fn hint(mut self, hint: impl Into<Words>) -> Error {
+        self.hint = Some(hint.into().cleaned());
         self.tool_hint = None;
         self
     }
@@ -211,13 +248,13 @@ impl Error {
     /// This error with the next step for two kinds of caller. `command` is
     /// for the command line. `call` is for an MCP client, which calls tools
     /// and has no flags ([`mcp::call_hint`]).
-    pub fn hints(self, command: impl Into<String>, call: impl Into<String>) -> Error {
+    pub fn hints(self, command: impl Into<Words>, call: impl Into<Words>) -> Error {
         let mut error = self.hint(command);
-        error.tool_hint = Some(untrusted::clean(&call.into()));
+        error.tool_hint = Some(call.into().cleaned());
         error
     }
 
-    pub fn bad(message: impl Into<String>) -> Error {
+    pub fn bad(message: impl Into<Words>) -> Error {
         Error::new(ErrorCode::BadRequest, message)
     }
 
@@ -252,24 +289,40 @@ pub fn ok_json(answer: serde_json::Value) -> serde_json::Value {
 /// The JSON of a refusal: `"ok": false`, `error_code`, `message`, `hint`
 /// and `current_rev`.
 pub fn error_json(error: &Error) -> serde_json::Value {
-    let mut value = ai_error_json(error);
+    let mut value = untrusted::json(error);
     if let serde_json::Value::Object(fields) = &mut value {
+        fields.insert("ok".into(), false.into());
         fields.insert("message".into(), error.full().into());
-        fields.remove(untrusted::KEY);
     }
     value
 }
 
-/// The JSON of a refusal for an AI. What the reason quotes from a mod is in
-/// `untrusted_metadata.error`.
+/// Where the exact reason of a refusal is, when it is not in kjk's own words.
+const REASON_BELOW: &str = "The exact reason is in untrusted_metadata.error, because it can quote text that other people wrote.";
+
+/// The JSON of a refusal for an AI. `message` and `hint` are in kjk's own
+/// words. What the reason quotes from a mod is in `untrusted_metadata.error`.
+/// A reason or a hint that is not in kjk's own words is there as a whole
+/// ([`Words`]).
 pub fn ai_error_json(error: &Error) -> serde_json::Value {
-    let mut value = serde_json::to_value(error).unwrap_or(serde_json::Value::Null);
-    if let serde_json::Value::Object(fields) = &mut value {
-        fields.insert("ok".into(), serde_json::Value::Bool(false));
-        if let Some(quoted) = &error.quoted {
-            let quoted = untrusted::metadata([("error", quoted.as_str().into())]);
-            fields.insert(untrusted::KEY.into(), quoted);
-        }
+    let mut value = error_json(error);
+    let serde_json::Value::Object(fields) = &mut value else {
+        return value;
+    };
+    let mut quoted = Vec::new();
+    if error.message.is_own() {
+        fields.insert("message".into(), error.message.to_string().into());
+        quoted.extend(error.quoted.clone().map(|text| ("error", text.into())));
+    } else {
+        let general = format!("{} {REASON_BELOW}", error.code.said());
+        fields.insert("message".into(), general.into());
+        quoted.push(("error", error.full().into()));
+    }
+    if error.hint.as_ref().is_some_and(|hint| !hint.is_own()) {
+        quoted.extend(fields.remove("hint").map(|hint| ("hint", hint)));
+    }
+    if !quoted.is_empty() {
+        fields.insert(untrusted::KEY.into(), untrusted::metadata(quoted));
     }
     value
 }

@@ -68,7 +68,7 @@ fn a_check_names_every_broken_file() {
     let game = Temp::new("every-broken-game");
     let discovery = small_game(&game);
     // A file, what is wrong in it, and what its line says.
-    let broken: [(&str, &[u8], &str); 13] = [
+    let broken: [(&str, &[u8], &str); 14] = [
         ("areas/tar_m02aa.toml", b"module = 5\n", "schema_version"),
         ("powers/one.toml", b"[power]\n", "`power` must be"),
         ("records/items.rec.toml", b"[[records]\n", "line 1"),
@@ -80,6 +80,7 @@ fn a_check_names_every_broken_file() {
         ),
         ("rules/a.toml", b"= 5\n", "line 1"),
         ("rules/b.toml", b"[no.such]\nrule = 5\n", "no.such"),
+        ("rules/my rules.toml", b"", "not a safe relative path"),
         ("styles/one.toml", b"[strange]\n", "strange"),
         ("text/one.toml", b"[lines]\nName = \"x\"\n", "lower-case"),
         ("text/two.toml", b"[lines]\nname = 5\n", "must be a string"),

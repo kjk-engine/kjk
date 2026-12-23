@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
+use map_build::copied::CopiedRoomError;
 use mod_assets::Converted;
 use mod_manager::ErrorCode;
 use mod_manager::fsio::WriteFolder;
@@ -119,14 +119,14 @@ pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) 
     (ExitCode::SUCCESS, out)
 }
 
-/// The file of `kjk mod pack` without `--out`, beside the mod's folder `dir`.
-/// Its name has only text that kjk checked.
+/// The file of `kjk mod pack` without `--out`, in the folder `dist` of the mod's
+/// folder `dir`. That folder is not part of the mod. The name has only text that
+/// kjk checked.
 pub(crate) fn default_package(
     manifest: &record::ModManifest,
     dir: &Path,
 ) -> Result<PathBuf, String> {
-    let parent = dir.parent().unwrap_or_else(|| Path::new("."));
-    Ok(parent.join(record::package_name(manifest)?))
+    Ok(dir.join("dist").join(record::package_name(manifest)?))
 }
 
 /// The folder and the name of the package `target`.
@@ -162,6 +162,9 @@ pub fn exec_pack_with_discovery(
     format: OutputFormat,
     discovery: &Discovery,
 ) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
     let manifest_path = dir.join("mod.toml");
     let manifest = match record::ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
@@ -366,6 +369,8 @@ fn mistake_in(dir: &Path, discovery: &Discovery) -> Option<String> {
     let among = Among {
         paths: None,
         may_build: &crate::cli_mod_wasm::never,
+        // `check_redistributable_mod_archives` looked for them.
+        rooms: false,
     };
     let (code, report) = exec_check_among(dir, OutputFormat::Json, false, discovery, &among);
     let report: Value = serde_json::from_str(&report).unwrap_or(Value::Null);
@@ -443,6 +448,9 @@ fn left_out_text(converted: &Converted) -> String {
 /// ahead of time, and builds its WASM modules. A mod without any of them
 /// needs no build step, and the answer says so.
 pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
+    if let Err(err) = record::limits::check_files(dir) {
+        return diag_error(format, "KJK-M002", err, CORRECT);
+    }
     let manifest = match record::ModManifest::from_file(&dir.join("mod.toml")) {
         Ok(manifest) => manifest,
         Err(err) => {
@@ -499,20 +507,14 @@ pub fn exec_build(dir: &Path, format: OutputFormat) -> (ExitCode, String) {
 
 /// Checks that a redistributable KOTOR mod does not contain copied stock room
 /// files (models, walkmeshes or lightmap textures), delegating to the shared
-/// checker in `map_build::copied` (plan section 5.10, decision D26).
+/// checker in `map_build::copied` (plan section 5.10, decision D26). `kjk mod
+/// check` finds the same mistakes.
 fn check_redistributable_mod_archives(
     manifest: &record::ModManifest,
     dir: &Path,
     discovery: &Discovery,
 ) -> Result<(), (&'static str, String, &'static str)> {
-    check_dir_copied_stock_rooms(
-        &manifest.id,
-        manifest.game,
-        manifest.redistributable,
-        dir,
-        discovery,
-    )
-    .map_err(|err| match err {
+    crate::mod_sharing::copied_rooms(manifest, dir, discovery).map_err(|err| match err {
         CopiedRoomError::MissingInstall { .. } => (
             "KJK-M003",
             err.to_string(),
@@ -738,7 +740,10 @@ pub fn exec_verify(
                 foreign.len(),
                 foreign[0]
             ),
-            "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+            &format!(
+                "Re-pack the mod with `kjk mod pack`, which leaves out {}.",
+                vfs::LEFT_OUT_OF_MODS
+            ),
         );
     }
     if let Err(err) = record::check_level_files(&manifest, &source) {
@@ -988,13 +993,18 @@ pub fn exec_test(
 
     let ok = failures.is_empty();
     let out = match format {
-        OutputFormat::Json => json!({
+        OutputFormat::Json => crate::mod_reports::checked(json!({
             "schema_version": 1,
             "status": if ok { "ok" } else { "error" },
             "mod_id": manifest.id,
+            "error": (!ok).then(|| {
+                let all = checks.len() + failures.len();
+                format!("{} of {all} tests of the mod failed.", failures.len())
+            }),
+            "hint": (!ok).then_some("read `diagnostics`, which has the reason for each test"),
             "checks": checks,
             "diagnostics": failures,
-        })
+        }))
         .to_string(),
         OutputFormat::Text => {
             if ok {

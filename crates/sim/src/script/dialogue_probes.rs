@@ -324,6 +324,7 @@ pub fn conversation() -> Conversation {
         joined: vec![ObjectId(4), ObjectId(5)],
         party: true,
         locked: true,
+        runs_on: false,
         asking: ObjectId(4),
         waits_for: ObjectId(6),
         dealt: ObjectId(5),
@@ -405,10 +406,11 @@ fn state() -> Check {
             hide_replies: true,
             ..Talk::default()
         },
-        pending: vec![crate::script::Pending {
+        pending: [crate::script::Pending {
             asker: Some(ObjectId(2)),
             ..crate::script::Pending::new("k_def_dialogue01", ObjectId(8))
-        }],
+        }]
+        .into(),
         ..State::default()
     };
     let queued = |action| Queued {

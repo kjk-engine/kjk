@@ -14,8 +14,8 @@
 # The two blades. The start of each blade is inside its end of the hilt. Every
 # blade of one hilt has the same texture, and the texture decides the colour:
 # w_lsabrered01, w_lsabreblue01, w_lsabregren01, w_lsabreyelo01,
-# w_lsabrepurp01, w_lsabregold01 or w_lsabreturq01. The game decides how long
-# the blades are, so leave each "length" at 1.0.
+# w_lsabrepurp01, w_lsabregold01 (orange) or w_lsabreturq01 (cyan). The game
+# decides how long the blades are, so leave each "length" at 1.0.
 [[blades]]
 name = "upper"
 start = [0.0, 0.0, 0.285]

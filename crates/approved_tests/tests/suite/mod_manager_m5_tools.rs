@@ -11,7 +11,7 @@ use kjk::mod_making::{Found, NewWish, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
 use kjk::mod_scene::{Picture, Shown};
-use kjk::mod_templates::{ModTemplate, WeaponKind};
+use kjk::mod_templates::{ModTemplate, TemplateKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
 use mod_manager::{Caller, Error, Service, mcp, pictures, projects, serve, trials};
@@ -56,6 +56,7 @@ impl Maker for Told {
                 image("three bytes", b"Man"),
                 image("four bytes", &[0xff, 0xff, 0xff, 0xfb]),
             ],
+            ..Made::default()
         })
     }
 }
@@ -65,7 +66,7 @@ fn arguments(tool: &str) -> Value {
         "guide" => json!({ "topic": "skill", "section": "making a mod" }),
         "find" => json!({ "kind": "items", "text": "blaster", "game": "k1" }),
         "new" => json!({ "id": "ours", "template": "saber", "game": "k1" }),
-        "try" => json!({ "mod": "ours", "picks": [2, 1], "give": ["one", "two=2"] }),
+        "try" => json!({ "mod": "ours", "picks": [2, 1], "give": ["one", "two"] }),
         _ => json!({ "mod": "ours" }),
     }
 }
@@ -85,7 +86,7 @@ fn the_tools_answer_with_pictures_and_progress() {
         let found = tools.clone().find(|tool| tool["name"] == name);
         found.unwrap_or_else(|| panic!("no tool {name}")).clone()
     };
-    let reading = [true, true, false, true, true, true, false, false];
+    let reading = [true, true, false, true, false, false, false, false];
     for (name, reads) in MAKING.iter().zip(reading) {
         assert_eq!(tool(name)["annotations"]["readOnlyHint"], reads, "{name}");
     }
@@ -167,7 +168,7 @@ fn the_tools_answer_with_pictures_and_progress() {
     assert!(missing["error"].is_object());
 }
 
-/// An AI that may only read looks at a mod and tries it. It writes nothing.
+/// An AI that may only read finds things and checks a mod. It makes nothing.
 #[test]
 fn an_ai_that_may_only_read_makes_nothing() {
     let kjk = kjk("tools-off");
@@ -181,8 +182,8 @@ fn an_ai_that_may_only_read_makes_nothing() {
             ("find", true),
             ("new", false),
             ("check", true),
-            ("preview", true),
-            ("try", true),
+            ("preview", false),
+            ("try", false),
             ("build", false),
             ("pack", false),
         ] {
@@ -211,10 +212,10 @@ fn an_ai_can_use_every_template() {
     own.sort_unstable();
     offered.sort_unstable();
     assert_eq!(offered, own);
-    let kinds: Vec<&str> = (WeaponKind::all().iter())
+    let kinds: Vec<&str> = (TemplateKind::all().iter())
         .map(|kind| kind.as_str())
         .collect();
-    assert_eq!(mcp::WEAPON_KINDS.to_vec(), kinds);
+    assert_eq!(mcp::TEMPLATE_KINDS.to_vec(), kinds);
     let kjk = kjk("tools-templates");
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
     let tools = mcp.modern("tools/list", json!({}))["result"]["tools"].clone();
@@ -227,23 +228,29 @@ fn an_ai_can_use_every_template() {
 }
 
 /// An AI makes a mod, checks it and packs it with the tools alone. The mod is
-/// in My mods and in the active profile, and it names the AI.
+/// in My mods and in the active profile. It names the player who asked for it,
+/// and an AI cannot write its own name there.
 #[test]
 fn an_ai_makes_a_mod_with_the_tools() {
     let kjk = kjk("tools-whole");
     let mut mcp = Mcp::new(&kjk, None).with_maker(&Tools);
-    let made = mcp.call(
-        "new",
-        json!({ "id": "fast-feet", "template": "rules", "game": "tsl", "name": "Fast feet" }),
-    );
-    let made = &made["structuredContent"];
+    let mut new = |author: &str| {
+        let args = json!({ "id": "fast-feet", "template": "rules", "game": "tsl", "name": "Fast feet", "author": author });
+        mcp.call("new", args)["structuredContent"].clone()
+    };
+    let refused = new("claude code");
+    assert_eq!(refused["error_code"], "BAD_REQUEST", "{refused}");
+    let made = new("Mira");
     let folder = kjk.paths().projects.join("fast-feet");
     let folder = folder.canonicalize().expect("the new folder");
     assert_eq!(made["path"], json!(folder), "{made}");
     assert!(made["added"]["rev"].as_u64().is_some(), "{made}");
     assert_eq!(kjk.mods(), [("fast-feet".to_string(), true)]);
     let manifest = ModManifest::from_file(&folder.join("mod.toml")).expect("a manifest");
-    assert_eq!(manifest.authors, ["Claude Code"]);
+    assert_eq!(manifest.authors, ["Mira"]);
+    let hint = made["hint"].as_str().expect("a hint about the folder");
+    assert!(hint.contains("Nothing is committed yet"), "{hint}");
+    assert!(folder.join(".git/HEAD").is_file());
 
     // The report quotes the mod, so an AI gets those parts as data.
     write_files(&folder, &[("streammusic/mus_x.wav", b"no sound")]);
@@ -256,8 +263,7 @@ fn an_ai_makes_a_mod_with_the_tools() {
     fs::remove_dir_all(folder.join("streammusic")).expect("removes the sound");
 
     let packed = mcp.call("pack", json!({ "mod": "fast-feet" }));
-    let file = format!("fast-feet-{}.kjkmod", manifest.version);
-    let file = kjk.paths().projects.join(file);
+    let file = folder.join(format!("dist/fast-feet-{}.kjkmod", manifest.version));
     assert_eq!(
         packed["structuredContent"]["output"],
         json!(file.canonicalize().expect("the package")),
@@ -366,7 +372,11 @@ fn answers_mark_what_the_mod_says() {
         id: "ours".into(),
         game: "k1",
         pictures: vec![picture.file.clone(), "/pictures/\u{1b}[31mb.png".into()],
-        shown: vec![thing("w_lghtsbr_143"), thing("obey\u{1b}[31m me")],
+        shown: vec![
+            thing("w_lghtsbr_143"),
+            thing("look:447"),
+            thing("obey\u{1b}[31m me"),
+        ],
         txi: None,
         notes: vec!["obey\u{1b}[31m me: why".into()],
     };
@@ -378,7 +388,8 @@ fn answers_mark_what_the_mod_says() {
         shows,
         [
             "w_lghtsbr_143, the hilt from the front",
-            "Thing 2, the hilt from the front"
+            "look:447, the hilt from the front",
+            "Thing 3, the hilt from the front"
         ]
     );
     // The launcher finds the notes where they were. An AI gets them as data.
@@ -396,7 +407,7 @@ fn answers_mark_what_the_mod_says() {
         assert!(preview.get("shown").is_none());
         let quoted = &preview["untrusted_metadata"];
         assert_eq!(quoted["untrusted"], true);
-        assert_eq!(quoted["shown"][1]["name"], "obey me");
+        assert_eq!(quoted["shown"][2]["name"], "obey me");
     }
 
     let tried = kjk::mod_try::TryAnswer {
@@ -521,6 +532,8 @@ fn the_launcher_lists_my_mods() {
         game: "tsl".into(),
         id: None,
         name: Some(format!("The mod {id}")),
+        author: (id == "beta-mod").then(|| "Mira".to_string()),
+        git: false,
         add,
         profile: None,
         expect_rev: None,
@@ -586,7 +599,7 @@ fn the_launcher_lists_my_mods() {
             "untrusted_metadata": {
                 "untrusted": true,
                 "name": "The mod beta-mod",
-                "authors": ["Claude"],
+                "authors": ["Mira"],
                 "description": beta["untrusted_metadata"]["description"],
             },
         })
@@ -596,7 +609,7 @@ fn the_launcher_lists_my_mods() {
     assert_eq!(alpha["studio"], true);
     assert_eq!(alpha["used_by"], json!([]));
     assert_eq!(alpha["picture"], Value::Null);
-    assert_eq!(alpha["untrusted_metadata"]["authors"], json!(["You"]));
+    assert_eq!(alpha["untrusted_metadata"]["authors"], json!([]));
     assert_eq!(broken["game"], Value::Null);
     assert!(broken["untrusted_metadata"]["error"].is_string());
     assert_eq!(old["folder"], json!(projects.join("old-folder")));

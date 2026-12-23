@@ -20,7 +20,7 @@ use crate::by_hand::{parse_global, parse_item};
 use crate::mod_checks::{Checked, ItemLook, Opened};
 use crate::mod_names::{self, Placed};
 use crate::mod_scene::Picture;
-use crate::talk_run;
+use crate::{speed_try, talk_run};
 
 /// The files in the folder of a trial with what the child process does and
 /// with what it decided.
@@ -32,6 +32,7 @@ pub const NEARBY: &str = "hand";
 
 /// The item in what a picture shows, when its template has no ordinary name.
 const ITEM: &str = "The item";
+const ITEMS: &str = "The two items";
 
 /// The size of the pictures.
 const SIZE: &str = "960x600";
@@ -58,7 +59,8 @@ const MOST_THINGS: usize = 4;
 #[serde(default)]
 pub struct TrialWish {
     /// Items for the player, as TEMPLATE or TEMPLATE=COUNT. The player wears
-    /// or holds the first one.
+    /// or holds the first one. When the first two are weapons for one hand,
+    /// the player holds one in each hand.
     pub give: Vec<String>,
     /// The Force power that the player casts, by its label or its row in
     /// `spells.2da`.
@@ -212,22 +214,48 @@ impl Trial<'_> {
                 ));
             }
         }
-        let subject = self.subject()?;
-        match subject {
-            Subject::Script(script) => self.script(&script),
-            Subject::Talk { tag, module } => self.talk(&tag, &module),
-            Subject::Power(power) => self.power(&power),
-            Subject::Item(item) => self.item(&item),
-            Subject::Area(module) => self.area(&module),
-            Subject::Menus => {
-                self.menus();
-                Ok(())
-            }
-            Subject::Fight => {
-                self.fight();
-                Ok(())
-            }
+        match self.subject()? {
+            Subject::Script(script) => self.script(&script)?,
+            Subject::Talk { tag, module } => self.talk(&tag, &module)?,
+            Subject::Power(power) => self.power(&power)?,
+            Subject::Item(item) => self.item(&item)?,
+            Subject::Area(module) => self.area(&module)?,
+            Subject::Menus => self.menus(),
+            Subject::Fight => self.fight(),
         }
+        if !self.job.window && self.changes_movement()? {
+            self.run()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the mods of the trial change a rule of movement, or the table
+    /// of the walking and running speeds.
+    fn changes_movement(&self) -> Result<bool, String> {
+        let (own, usual) = (&*self.profile.rules, &rules::DEFAULTS);
+        if own.movement != usual.movement || own.walking != usual.walking {
+            return Ok(true);
+        }
+        let game = kjk_game::installs::open(self.discovery, self.game())?;
+        let speeds = |source: &ResolverSource| source.read("creaturespeed", ResType::TWO_DA);
+        Ok(speeds(&self.source) != speeds(&ResolverSource(game.base()?)))
+    }
+
+    /// How fast the player's character runs with the mods and without them.
+    fn run(&mut self) -> Result<(), String> {
+        let measured = |profile| speed_try::speeds(self.discovery, self.game(), profile);
+        let [with, without] = [measured(Some(self.profile))?, measured(None)?];
+        let lines = [
+            ("out of combat", with.out_of_combat, without.out_of_combat),
+            ("in combat", with.in_combat, without.in_combat),
+        ];
+        self.plan.said.extend(lines.map(|(when, with, without)| {
+            format!("The player's character runs {with:.2} metres per second {when}. Without the mod it is {without:.2}.")
+        }));
+        if (lines.iter()).all(|(_, with, without)| (with - without).abs() < 0.01) {
+            self.plan.notes.push("The mod does not change how fast the player's character runs. That number is runrate in the row PC_Movement of creaturespeed.2da, and a record can change it.".into());
+        }
+        Ok(())
     }
 
     /// What the caller asked for, or else the first of these that the mod
@@ -417,28 +445,47 @@ impl Trial<'_> {
         let look = ItemLook::of(&self.source, template, &mut self.tables).ok_or_else(|| {
             format!("The game cannot use the item {template}, because its kind or its model is not in the game's tables.")
         })?;
-        let rest = &self.wish.give[1.min(self.wish.give.len())..];
-        let mut args = self.arena();
-        args.extend(self.carried(rest));
         if look.slots == 0 || look.of_creature {
             return self.kept_item(template);
         }
-        args.extend(words(&["--equip", template]));
+        let mut items = (self.wish.give.iter())
+            .map(|item| parse_item(item))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some((_, count)) = items.first_mut() {
+            *count = count.saturating_sub(1);
+        }
+        let mut worn = vec![template.to_string()];
+        let second = items.iter_mut().find(|(name, count)| {
+            let other = ItemLook::of(&self.source, name, &mut self.tables);
+            *count > 0 && other.is_some_and(|other| look.pairs_with(&other))
+        });
+        if let Some((name, count)) = second {
+            worn.push(name.clone());
+            *count -= 1;
+        }
+        let rest: Vec<String> = (items.iter())
+            .filter(|(_, count)| *count > 0)
+            .map(|(name, count)| format!("{name}={count}"))
+            .collect();
+        let mut args = self.arena();
+        args.extend(self.carried(&rest));
+        args.extend((worn.iter()).flat_map(|item| ["--equip".to_string(), item.clone()]));
         if look.for_droids {
             args.extend(words(&["--class", "droid"]));
         }
         if look.in_hand {
-            self.held_item(template, look.slots, args);
+            self.held_item(&worn, look.slots, args);
         } else {
             self.worn_item(template, look.slots, args);
         }
         Ok(())
     }
 
-    /// The item in the hand of a character, first at rest and then in a
-    /// fight.
-    fn held_item(&mut self, template: &str, slots: u32, args: Vec<String>) {
-        self.plan.tried = format!("A character in a test area fights with {template}.");
+    /// The item in the hand of a character, or one item in each hand, first
+    /// at rest and then in a fight.
+    fn held_item(&mut self, held: &[String], slots: u32, args: Vec<String>) {
+        let together = held.join(" and ");
+        self.plan.tried = format!("A character in a test area fights with {together}.");
         let mut script = Script::default();
         script.run("wait world; god; ui hotkey hide_interface");
         if self.action {
@@ -449,15 +496,28 @@ impl Trial<'_> {
                 "wait 2s; spawn {ENEMY}; wait 30f; ui keys tap Space; wait 1200ms; clearfoes"
             ));
         }
-        let item = untrusted::name_or(template, ITEM);
+        let plain = (held.iter()).all(|name| untrusted::checked_name(name).is_some());
+        let (item, hands) = match held {
+            [_] => (untrusted::name_or(&together, ITEM), "hand"),
+            _ if plain => (&*together, "hands"),
+            _ => (ITEMS, "hands"),
+        };
         script
             .from(
                 FRONT,
                 "front",
-                format!("{item} in the hand, from the front"),
+                format!("{item} in the {hands}, from the front"),
             )
-            .from(SIDE, "side", format!("{item} in the hand, from the side"))
-            .from(HAND, NEARBY, format!("The hand with {item}, from nearby"));
+            .from(
+                SIDE,
+                "side",
+                format!("{item} in the {hands}, from the side"),
+            )
+            .from(
+                HAND,
+                NEARBY,
+                format!("The {hands} with {item}, from nearby"),
+            );
         let shows = format!("A fight with {item}");
         let mut portraits = args.clone();
         if self.action {

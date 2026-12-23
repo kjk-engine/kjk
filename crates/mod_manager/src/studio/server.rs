@@ -82,9 +82,10 @@ impl Ask {
         let _ = self.answers.send(Event::Says(message.into()));
     }
 
-    /// Answers the use of a tool.
+    /// Answers the use of a tool. No path in the answers of Studio is outside
+    /// `untrusted_metadata`, so the folders of kjk do not matter here.
     pub fn answer(&self, made: Result<Made>) {
-        self.send(Ok(mcp::tool_result(made)));
+        self.send(Ok(mcp::tool_result(made, None)));
     }
 
     /// Answers a second start of Studio with a sentence for the player.

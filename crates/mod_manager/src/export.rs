@@ -27,7 +27,7 @@ use crate::access::{Access, Caller};
 use crate::bus::{self, Service, Target};
 use crate::issues::game_name;
 use crate::library::{self, Entry};
-use crate::{Error, ErrorCode, Paths, Result, fsio, query, store, untrusted};
+use crate::{Error, ErrorCode, Paths, Result, Words, fsio, own, query, store, untrusted};
 
 /// The only `.kjkprofile` format version this build writes and reads.
 pub const FORMAT_VERSION: i64 = 1;
@@ -96,7 +96,7 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>> {
         if meta.is_file() {
             Ok(())
         } else {
-            Err(Error::bad(format!("{} is not a file", path.display())))
+            Err(Error::bad(own!("{} is not a file", path.display())))
         }
     };
     // Opening a pipe waits for its writer, so the kind is checked first.
@@ -178,26 +178,26 @@ fn export_path(paths: &Paths, path: &Path, caller: Caller) -> Result<PathBuf> {
         .extension()
         .is_some_and(|end| end.eq_ignore_ascii_case(EXTENSION))
     {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "the name of an exported profile must end in .{EXTENSION}"
         )));
     }
-    let denied = |message: String| Error::new(ErrorCode::PathDenied, message);
+    let denied = |message: Words| Error::new(ErrorCode::PathDenied, message);
     if caller == Caller::Person {
         let own = [paths.mods(), paths.library()];
         return if agent_guard::inside(path, &own).is_ok() {
-            Err(denied(format!(
+            Err(denied(own!(
                 "{} is in a folder that only kjk writes to, so choose another folder.",
                 path.display()
             )))
         } else {
-            agent_guard::resolved(path).map_err(denied)
+            agent_guard::resolved(path).map_err(|why| denied(why.into()))
         };
     }
     Access::read(paths)?.allows_ai_changes()?;
     let downloads: Vec<PathBuf> = paths.user_downloads.iter().cloned().collect();
     agent_guard::inside(path, &downloads).map_err(|_| {
-        denied(format!(
+        denied(own!(
             "An AI may export a profile only into the Downloads folder, and {} is elsewhere.",
             path.display()
         ))
@@ -256,7 +256,7 @@ pub fn export_profile(
         fsio::write_new(&out_path, text.as_bytes())
     };
     written.map_err(|error| match error.kind() {
-        io::ErrorKind::AlreadyExists => Error::bad(format!(
+        io::ErrorKind::AlreadyExists => Error::bad(own!(
             "{} exists already, and only the player may replace it",
             out_path.display()
         ))
@@ -327,7 +327,7 @@ pub fn read_export(path: &Path) -> Result<ProfileExport> {
 /// a stranger may have written it and an AI may read the error.
 fn parse(bytes: &[u8]) -> Result<ProfileExport> {
     if bytes.len() as u64 > MAX_EXPORT_BYTES {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "the profile file is larger than {MAX_EXPORT_BYTES} bytes, and kjk reads none that large"
         )));
     }
@@ -339,7 +339,7 @@ fn parse(bytes: &[u8]) -> Result<ProfileExport> {
         .and_then(toml_edit::Item::as_integer)
         .ok_or_else(not_one)?;
     if version != FORMAT_VERSION {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "the profile file uses format version {version}, and this kjk reads version {FORMAT_VERSION}"
         )));
     }
@@ -362,7 +362,7 @@ fn parse(bytes: &[u8]) -> Result<ProfileExport> {
 /// Refuses a file with `count` mods when that is more than [`MAX_MODS`].
 fn check_count(count: usize) -> Result<()> {
     if count > MAX_MODS {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "the profile file has {count} mods, and kjk imports at most {MAX_MODS}"
         )));
     }
@@ -383,7 +383,7 @@ fn mod_entries(tables: &toml_edit::ArrayOfTables) -> Result<BTreeMap<String, Exp
                 .and_then(|value| u64::try_from(value).ok())
         };
         let unsafe_name = |key: &str| {
-            Error::bad(format!(
+            Error::bad(own!(
                 "entry {} of the profile file's mods has no usable {key}",
                 index + 1
             ))
@@ -407,7 +407,7 @@ fn mod_entries(tables: &toml_edit::ArrayOfTables) -> Result<BTreeMap<String, Exp
             local,
         };
         if mods.insert(layer.clone(), entry).is_some() {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "the profile file lists the mod {layer} more than once"
             )));
         }
@@ -420,7 +420,7 @@ fn mod_entries(tables: &toml_edit::ArrayOfTables) -> Result<BTreeMap<String, Exp
 /// and an entry that names no mod of the profile are left out.
 fn checked(mut profile: Profile) -> Result<Profile> {
     if !matches!(profile.game, Game::Kotor1 | Game::Kotor2) {
-        return Err(Error::bad(format!(
+        return Err(Error::bad(own!(
             "the profile file is for {}, and kjk imports only profiles for KOTOR and KOTOR II",
             game_name(profile.game)
         )));
@@ -440,12 +440,12 @@ fn checked(mut profile: Profile) -> Result<Profile> {
         if layer.kind.is_foundation() {
             layer.name = layer.kind.as_str().to_string();
         } else if !safe_slug(&layer.name) {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "entry {} of the profile's list has a name that is no mod ID",
                 index + 1
             )));
         } else if is_game_part(&layer.name) {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "the profile file has a mod with the name {}, which is a part of the game",
                 layer.name
             )));
@@ -453,7 +453,7 @@ fn checked(mut profile: Profile) -> Result<Profile> {
             mods.insert(layer.name.clone());
         }
         if !names.insert(layer.name.clone()) {
-            return Err(Error::bad(format!(
+            return Err(Error::bad(own!(
                 "the profile file has {} more than once",
                 layer.name
             )));

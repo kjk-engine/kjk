@@ -276,7 +276,7 @@ type Table<'a> = (&'a str, &'a [&'a str], &'a [&'a [&'a str]]);
 /// A KOTOR install with one area, and with an item in its override folder.
 pub(crate) fn game(kjk: &Kjk) -> Discovery {
     let lines: [&[u8]; 4] = [b"", b"Synthetic City", b"Mend", b"Blaster Pistol"];
-    let tables: [Table; 8] = [
+    let tables: [Table; 9] = [
         (
             "baseitems",
             &["label", "name", "itemclass", "equipableslots", "modeltype"],
@@ -304,6 +304,14 @@ pub(crate) fn game(kjk: &Kjk) -> Discovery {
             &[
                 &["FORCE_POWER_MEND", "2", "ip_mend", "20", "G", "1", "k_mend"],
                 &["ITEM_ABILITY_MEDPAC", "2", "ip_pac", "0", "-", "4", "k_pac"],
+            ],
+        ),
+        (
+            "soundset",
+            &["label", "resref", "strref", "gender", "type"],
+            &[
+                &["Sentry", "c_sentry", "****", "0", "4"],
+                &["Medic", "n_medic", "2", "1", "3"],
             ],
         ),
         (
@@ -446,6 +454,15 @@ fn every_kind_finds_the_things_of_the_game() {
             "",
             None,
             json!([{ "row": 0, "label": "FEAT_AIM", "icon": "if_aim" }]),
+        ),
+        (
+            K::Soundsets,
+            "",
+            None,
+            json!([
+                { "row": 0, "label": "Sentry", "gender": "male", "sounds": "c_sentry" },
+                { "row": 1, "label": "Medic", "name": "Mend", "gender": "female", "sounds": "n_medic" },
+            ]),
         ),
         (K::Sounds, "beep07", None, json!([{ "name": "beep07" }])),
         (
@@ -631,12 +648,24 @@ fn a_new_character_can_stand_at_a_free_place() {
             let distance = one["distance"].as_f64().expect("a distance");
             assert!((from(x, y) - distance).abs() < 0.01, "{one}");
             assert!((1.4..=6.6).contains(&distance), "{one}");
+            // The floor ends at x = -2.5 and at 10 metres on the other sides.
+            let things = [(0.0, 0.0), (0.0, 3.0), (6.0, 0.0)].into_iter();
+            let others = things.filter(|thing| *thing != (x, y));
+            let sides = [at[0] + 2.5, 10.0 - at[0], 10.0 - at[1].abs()];
+            let free = others.map(|(x, y)| from(x, y)).chain(sides);
+            let around = free.fold(3.0, f64::min);
+            let free = one["free"].as_f64().expect("a number");
+            assert!((around - free).abs() < 0.3, "{around}: {one}");
             assert!(from(0.0, 3.0) >= 1.99, "in front of the door: {at:?}");
             assert!(from(6.0, 0.0) >= 1.19, "in the locker: {at:?}");
             let facing = numbers(&one["facing"]);
             let ahead = [at[0] + facing[0] * distance, at[1] + facing[1] * distance];
             assert!((ahead[0] - x).hypot(ahead[1] - y) < 0.02, "{one}");
         }
+        // The places with more free floor come first.
+        let free = (found.iter()).map(|one| one["free"].as_f64().expect("a number"));
+        let tight = free.map(|free| ((1.5 - free).max(0.0) / 0.5).ceil());
+        assert!(tight.is_sorted(), "{found:?}");
         for (nth, one) in points.iter().enumerate() {
             let others = points[nth + 1..].iter();
             let apart = others.map(|other| (one[0] - other[0]).hypot(one[1] - other[1]));
