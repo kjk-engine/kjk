@@ -125,6 +125,7 @@ pub use frame::{
     encode_parts_frame, pack, rebuild, unpack,
 };
 pub use ring::{Begun, ClientRing, Confirmed, Held, Sent, ServerRing};
+pub(crate) use rows::RowScratch;
 pub use rows::{CellRebuilt, CellState, Pick, RowCache, encode_state, parts_with, rebuild_state};
 
 /// The most entities a rebuilt snapshot may have.
@@ -379,18 +380,16 @@ fn put_masked(base: &[u8], now: &[u8], out: &mut Vec<u8>) {
 
     #[inline]
     fn put_group(mut change: u64, out: &mut Vec<u8>) {
-        let mut buf = [0u8; 9];
+        let mask_pos = out.len();
+        out.push(0);
         let mut mask = 0u8;
-        let mut len = 1usize;
         while change != 0 {
-            let byte = change.trailing_zeros() / 8;
+            let byte = change.trailing_zeros() >> 3;
             mask |= 1u8 << byte;
-            buf[len] = (change >> (byte * 8)) as u8;
-            len += 1;
-            change &= !(0xffu64 << (byte * 8));
+            out.push((change >> (byte << 3)) as u8);
+            change &= !(0xffu64 << (byte << 3));
         }
-        buf[0] = mask;
-        out.extend_from_slice(&buf[..len]);
+        out[mask_pos] = mask;
     }
 
     let (before, before_rest) = base.as_chunks::<8>();

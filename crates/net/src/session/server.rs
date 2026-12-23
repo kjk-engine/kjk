@@ -3516,6 +3516,67 @@ fn bytes_eq(a: &std::sync::Arc<[u8]>, b: &std::sync::Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || *a == *b
 }
 
+/// Counts differing bytes between equal-length slices 8 bytes at a time,
+/// stopping early and returning `None` as soon as the count exceeds `max_diff`.
+fn diff_bytes_capped(a: &[u8], b: &[u8], max_diff: usize) -> Option<usize> {
+    debug_assert_eq!(a.len(), b.len());
+    let (a_chunks, a_rest) = a.as_chunks::<8>();
+    let (b_chunks, b_rest) = b.as_chunks::<8>();
+    let mut diff = 0usize;
+    for (ac, bc) in a_chunks.iter().zip(b_chunks) {
+        let x = u64::from_le_bytes(*ac) ^ u64::from_le_bytes(*bc);
+        if x != 0 {
+            let t = (x & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f;
+            diff += ((t | x) & 0x8080_8080_8080_8080).count_ones() as usize;
+            if diff > max_diff {
+                return None;
+            }
+        }
+    }
+    for (&ab, &bb) in a_rest.iter().zip(b_rest) {
+        diff += usize::from(ab != bb);
+    }
+    (diff <= max_diff).then_some(diff)
+}
+
+/// Returns `Some(est_entity_delta(base, now))` when the estimate is `<= max_cost`,
+/// or `None` without scanning the rest of the payload once the cost exceeds `max_cost`.
+pub(super) fn est_entity_delta_if_le(
+    base: &sim::EntityPart,
+    now: &sim::EntityPart,
+    max_cost: usize,
+) -> Option<usize> {
+    if Arc::ptr_eq(&base.cold, &now.cold) && Arc::ptr_eq(&base.mods, &now.mods) {
+        if Arc::ptr_eq(&base.hot, &now.hot) {
+            return Some(0);
+        }
+        if base.hot.len() != now.hot.len() {
+            let cost = now.hot.len() + 4;
+            return (cost <= max_cost).then_some(cost);
+        }
+        let fixed = now.hot.len().div_ceil(64) + 2;
+        if fixed + 2 > max_cost {
+            // Only `diff == 0` could fit; check equality cheaply.
+            return (base.hot == now.hot).then_some(0);
+        }
+        let room = max_cost - fixed;
+        let max_diff = if room < 4 {
+            room - 1
+        } else {
+            (room / 4) * 3 + (room % 4).min(2)
+        };
+        let diff = diff_bytes_capped(&base.hot, &now.hot, max_diff)?;
+        let cost = if diff == 0 {
+            0
+        } else {
+            fixed + diff + (diff / 3).max(1)
+        };
+        return (cost <= max_cost).then_some(cost);
+    }
+    let cost = est_entity_delta(base, now);
+    (cost <= max_cost).then_some(cost)
+}
+
 /// Counts differing bytes between equal-length slices 8 bytes at a time.
 fn diff_bytes(a: &[u8], b: &[u8]) -> usize {
     debug_assert_eq!(a.len(), b.len());

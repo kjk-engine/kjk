@@ -24,12 +24,12 @@ use sim::{
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
 use super::super::cells_rows::{
-    CellRows, ChooseScratch, DeltaCache, Skips, Wish, choose_rows_cached,
+    CellRows, ChooseScratch, DeltaCache, Skips, Wish, choose_rows_into,
 };
 use super::super::msg::put_cell_seats;
 use super::super::parts::{Kind, MAX_PARTS, PART};
 use super::IDLE_TICKS;
-use crate::codec::{CellState, Check, MAX_DELTA, Pick, RowCache, Sent, encode_state};
+use crate::codec::{CellState, Check, MAX_DELTA, Pick, RowCache, RowScratch, Sent, encode_state};
 
 /// What a player was sent of a cell at one tick.
 #[derive(Debug, Clone)]
@@ -213,9 +213,12 @@ pub(super) struct CellDone {
     pub too_large: Option<usize>,
 }
 
+/// Key identifying an encoded cell view shared across receivers of one job.
+type EncodeKey = (usize, Option<(u64, Check)>, Check);
+
 /// The finished bytes of a cell, by the place of the cell in the job, the base
 /// and the view. Two views with the same check have the same content.
-type Encodings = HashMap<(usize, Option<(u64, Check)>, Check), (Vec<u8>, usize)>;
+type Encodings = HashMap<EncodeKey, (Vec<u8>, usize)>;
 
 /// What is known of a target after its rows were chosen: for each cell in the
 /// send its place in `Target::cells`, and the view.
@@ -224,9 +227,10 @@ type Chosen = Vec<(usize, SentView)>;
 struct JobScratch {
     deltas: DeltaCache,
     choose: ChooseScratch,
-    row_bytes: Vec<u8>,
-    row_exact: Vec<u8>,
-    row_lz4: Vec<u8>,
+    rows: Option<RowScratch>,
+    encodings: Encodings,
+    key_counts: HashMap<EncodeKey, u32>,
+    wish_pool: Vec<Vec<Wish>>,
 }
 
 impl Default for JobScratch {
@@ -234,9 +238,10 @@ impl Default for JobScratch {
         Self {
             deltas: DeltaCache::with_capacity(512),
             choose: ChooseScratch::default(),
-            row_bytes: Vec::with_capacity(16 * 1024),
-            row_exact: Vec::with_capacity(4096),
-            row_lz4: Vec::with_capacity(4096),
+            rows: Some(RowScratch::default()),
+            encodings: Encodings::with_capacity(16),
+            key_counts: HashMap::with_capacity(16),
+            wish_pool: Vec::new(),
         }
     }
 }
@@ -259,7 +264,12 @@ impl CellsJob {
             scratch.deltas.clear();
             let mut told = Told::default();
             let chosen: Vec<Chosen> = {
-                let JobScratch { deltas, choose, .. } = &mut *scratch;
+                let JobScratch {
+                    deltas,
+                    choose,
+                    wish_pool,
+                    ..
+                } = &mut *scratch;
                 (self.targets.iter_mut())
                     .map(|target| {
                         let send = Choice {
@@ -267,7 +277,7 @@ impl CellsJob {
                             input: &self.input,
                             own_commands: self.own_commands,
                         };
-                        let chosen = send.views(target, &mut told, deltas, choose);
+                        let chosen = send.views(target, &mut told, deltas, choose, wish_pool);
                         for (at, view) in &chosen {
                             let cell = &mut target.cells[*at];
                             let other = cell.had.is_some_and(|had| had != view.state.check);
@@ -277,24 +287,39 @@ impl CellsJob {
                     })
                     .collect()
             };
-            let row_bytes = std::mem::take(&mut scratch.row_bytes);
-            let row_exact = std::mem::take(&mut scratch.row_exact);
-            let row_lz4 = std::mem::take(&mut scratch.row_lz4);
-            let mut cache = RowCache::with_buffers(512, row_bytes, row_exact, row_lz4);
-            let mut encodings = Encodings::with_capacity(self.targets.len() * 2);
+            let mut cache = RowCache::from_scratch(scratch.rows.take().unwrap_or_default());
+            scratch.encodings.clear();
+            scratch.key_counts.clear();
+            if self.targets.len() > 1 {
+                for (target, chosen) in self.targets.iter().zip(&chosen) {
+                    for (at, view) in chosen {
+                        let cell = &target.cells[*at];
+                        let from = cell
+                            .base
+                            .as_ref()
+                            .map(|base| (base.state.tick, base.state.check));
+                        let key = (cell.now, from, view.state.check);
+                        *scratch.key_counts.entry(key).or_insert(0) += 1;
+                    }
+                }
+            }
+            let JobScratch {
+                encodings,
+                key_counts,
+                ..
+            } = &mut *scratch;
             let bytes: Vec<Vec<(Vec<u8>, usize)>> = (self.targets.iter().zip(&chosen))
                 .map(|(target, chosen)| {
                     (chosen.iter())
                         .map(|(at, view)| {
-                            encode(&target.cells[*at], view, &mut cache, &mut encodings)
+                            encode(&target.cells[*at], view, &mut cache, encodings, key_counts)
                         })
                         .collect()
                 })
                 .collect();
-            let (row_bytes, row_exact, row_lz4) = cache.into_buffers();
-            scratch.row_bytes = row_bytes;
-            scratch.row_exact = row_exact;
-            scratch.row_lz4 = row_lz4;
+            scratch.rows = Some(cache.into_scratch());
+            scratch.encodings.clear();
+            scratch.key_counts.clear();
             scratch.deltas.clear();
             let targets = (self.targets.into_iter().zip(chosen).zip(bytes))
                 .map(|((target, chosen), bytes)| finish(&self.cells, target, chosen, bytes))
@@ -315,23 +340,33 @@ fn encode<'a>(
     view: &'a SentView,
     cache: &mut RowCache<'a>,
     encodings: &mut Encodings,
+    key_counts: &HashMap<EncodeKey, u32>,
 ) -> (Vec<u8>, usize) {
     let base = cell.base.as_ref();
     let from = base.map(|base| (base.state.tick, base.state.check));
-    let (bytes, unpacked) =
-        (encodings.entry((cell.now, from, view.state.check))).or_insert_with(|| {
-            let mut bytes = Vec::new();
+    let key = (cell.now, from, view.state.check);
+    let shared = key_counts.get(&key).copied().unwrap_or(0) > 1;
+    let (mut out, unpacked) = if shared {
+        let (bytes, unpacked) = (encodings.entry(key)).or_insert_with(|| {
+            let mut bytes = Vec::with_capacity(1400);
             let base = base.map(|base| &base.state);
             let unpacked = encode_state(&view.state, base, cache, &mut bytes);
             (bytes, unpacked)
         });
-    let mut out = Vec::with_capacity(bytes.len() + 64);
-    out.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(bytes.len() + 64);
+        out.extend_from_slice(bytes);
+        (out, *unpacked)
+    } else {
+        let mut out = Vec::with_capacity(1400);
+        let base = base.map(|base| &base.state);
+        let unpacked = encode_state(&view.state, base, cache, &mut out);
+        (out, unpacked)
+    };
     let none = TickInput::default();
     let before = base.map_or(&none, |base| &base.commands);
     let waiting = view.state.waiting();
     put_cell_seats(&mut out, &view.commands, before, None, waiting);
-    (out, *unpacked)
+    (out, unpacked)
 }
 
 /// Puts the finished bytes of a target in datagrams, or in message 29.
@@ -428,15 +463,20 @@ impl Choice<'_> {
         told: &mut Told,
         deltas: &mut DeltaCache,
         choose: &mut ChooseScratch,
+        wish_pool: &mut Vec<Vec<Wish>>,
     ) -> Chosen {
-        let (sent, wishes): (Vec<usize>, Vec<Vec<Wish>>) = (target.cells.iter().enumerate())
-            .filter(|(_, cell)| {
-                let waits = cell.goal == Goal::Send && !target.with_idle;
-                let idle = |base| self.cells[cell.now].idle_for(base);
-                !(waits && cell.base.as_ref().is_some_and(idle))
-            })
-            .map(|(at, cell)| (at, self.wishes(target, cell)))
-            .unzip();
+        let mut sent = Vec::with_capacity(target.cells.len());
+        let mut wishes = Vec::with_capacity(target.cells.len());
+        for (at, cell) in target.cells.iter().enumerate() {
+            let waits = cell.goal == Goal::Send && !target.with_idle;
+            let idle = |base| self.cells[cell.now].idle_for(base);
+            if !(waits && cell.base.as_ref().is_some_and(idle)) {
+                sent.push(at);
+                let mut buf = wish_pool.pop().unwrap_or_default();
+                self.fill_wishes(target, cell, &mut buf);
+                wishes.push(buf);
+            }
+        }
         let mut skips: Vec<Skips> = (sent.iter())
             .map(|at| std::mem::take(&mut target.cells[*at].skips))
             .collect();
@@ -452,8 +492,8 @@ impl Choice<'_> {
                 }
             })
             .collect();
-        let picks = choose_rows_cached(&mut rows, deltas, choose);
-        let views: Vec<SentView> = (rows.iter().zip(&sent).zip(&picks))
+        let picks = choose_rows_into(&mut rows, deltas, choose);
+        let views: Vec<SentView> = (rows.iter().zip(&sent).zip(picks))
             .map(|((row, at), picks)| {
                 let cell = &target.cells[*at];
                 let redacted = told.of(self.cells, cell.now, &target.hidden);
@@ -467,7 +507,9 @@ impl Choice<'_> {
                 }
             })
             .collect();
-        drop(rows);
+        for row in rows {
+            wish_pool.push(row.wishes);
+        }
         for (at, skips) in sent.iter().zip(skips) {
             target.cells[*at].skips = skips;
         }
@@ -475,47 +517,49 @@ impl Choice<'_> {
     }
 
     /// What the player is sent of each entity of a cell.
-    fn wishes(&self, target: &Target, cell: &TargetCell) -> Vec<Wish> {
+    fn fill_wishes(&self, target: &Target, cell: &TargetCell, out: &mut Vec<Wish>) {
+        out.clear();
         let now = &self.cells[cell.now];
         let entities = &now.snapshot.entities;
+        out.reserve(entities.len());
         if target.hidden.is_empty() && cell.goal == Goal::Hold {
-            return vec![Wish::Always; entities.len()];
+            out.resize(entities.len(), Wish::Always);
+            return;
         }
         let eye = (now.frame.since(cell.eye.moved_steps)).apply_metres(cell.eye.at);
         if target.hidden.is_empty() && cell.always.is_empty() && target.crossed.is_empty() {
-            return (entities.iter())
-                .map(|entity| {
-                    if Some(entity.id) == target.body {
-                        Wish::Always
-                    } else {
-                        let dx = entity.position[0] - eye[0];
-                        let dy = entity.position[1] - eye[1];
-                        let dz = entity.position[2] - eye[2];
-                        Wish::Near(dx * dx + dy * dy + dz * dz)
-                    }
-                })
-                .collect();
-        }
-        (entities.iter())
-            .map(|entity| {
-                let id = entity.id;
-                if Some(id) == target.body {
-                    Wish::Always
-                } else if target.hidden.contains(&id) {
-                    Wish::Hidden
-                } else if cell.goal == Goal::Hold
-                    || cell.always.contains(&id)
-                    || target.crossed.contains(&id)
-                {
+            for entity in entities {
+                let wish = if Some(entity.id) == target.body {
                     Wish::Always
                 } else {
                     let dx = entity.position[0] - eye[0];
                     let dy = entity.position[1] - eye[1];
                     let dz = entity.position[2] - eye[2];
                     Wish::Near(dx * dx + dy * dy + dz * dz)
-                }
-            })
-            .collect()
+                };
+                out.push(wish);
+            }
+            return;
+        }
+        for entity in entities {
+            let id = entity.id;
+            let wish = if Some(id) == target.body {
+                Wish::Always
+            } else if target.hidden.contains(&id) {
+                Wish::Hidden
+            } else if cell.goal == Goal::Hold
+                || cell.always.contains(&id)
+                || target.crossed.contains(&id)
+            {
+                Wish::Always
+            } else {
+                let dx = entity.position[0] - eye[0];
+                let dy = entity.position[1] - eye[1];
+                let dz = entity.position[2] - eye[2];
+                Wish::Near(dx * dx + dy * dy + dz * dz)
+            };
+            out.push(wish);
+        }
     }
 
     /// The commands that go with a cell: those of the characters there that the

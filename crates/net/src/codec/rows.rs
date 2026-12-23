@@ -155,15 +155,11 @@ impl CellState {
             put_bytes(outline, &frame);
             put_bytes(outline, &parts.head);
             put_varint(outline, rows.len() as u64);
-            let rows_start = outline.len();
-            outline.resize(rows_start + rows.len() * 20, 0);
-            for ((dst, row), hash) in outline[rows_start..]
-                .chunks_exact_mut(20)
-                .zip(parts.entities.iter())
-                .zip(rows.iter())
-            {
-                dst[..4].copy_from_slice(&row.id.0.to_le_bytes());
-                dst[4..].copy_from_slice(hash);
+            let mut entry = [0u8; 20];
+            for (row, hash) in parts.entities.iter().zip(rows.iter()) {
+                entry[..4].copy_from_slice(&row.id.0.to_le_bytes());
+                entry[4..].copy_from_slice(hash);
+                outline.extend_from_slice(&entry);
             }
             put_bytes(outline, &parts.tail);
             outline.extend_from_slice(shared.as_flattened());
@@ -240,58 +236,37 @@ impl CellState {
         }
         let mut entities = Vec::with_capacity(picks.len());
         let (rows, waiting): (Arc<[PartHash]>, Arc<[Waiting]>) = if let Some(base) = base {
-            let waiting_len = picks.iter().filter(|p| matches!(p, Pick::Kept(_))).count();
-            let rows = Arc::from_iter(picks.iter().map(|pick| {
-                let (state, at) = match *pick {
-                    Pick::Now(at) => (self, at),
-                    Pick::Kept(had) => (base, had),
+            thread_local! {
+                static VIEW_SCRATCH: RefCell<(Vec<PartHash>, Vec<Waiting>)> =
+                    const { RefCell::new((Vec::new(), Vec::new())) };
+            }
+            VIEW_SCRATCH.with_borrow_mut(|(row_hashes, waiting_buf)| {
+                row_hashes.clear();
+                waiting_buf.clear();
+                row_hashes.reserve(picks.len());
+                let mut cursor = base.waiting_cursor();
+                for (out_at, pick) in picks.iter().enumerate() {
+                    let (state, at) = match *pick {
+                        Pick::Now(at) => (self, at),
+                        Pick::Kept(had) => {
+                            waiting_buf.push(Waiting {
+                                at: out_at as u32,
+                                since: cursor.since(had),
+                            });
+                            (base, had)
+                        }
+                    };
+                    entities.push(state.parts.entities[at].clone());
+                    row_hashes.push(state.rows[at]);
+                }
+                let rows = Arc::from(row_hashes.as_slice());
+                let waiting = if waiting_buf.is_empty() {
+                    Arc::default()
+                } else {
+                    Arc::from(waiting_buf.as_slice())
                 };
-                entities.push(state.parts.entities[at].clone());
-                state.rows[at]
-            }));
-            let waiting = if waiting_len == 0 {
-                Arc::default()
-            } else {
-                struct ExactWaiting<'a> {
-                    picks: std::slice::Iter<'a, Pick>,
-                    cursor: WaitingCursor<'a>,
-                    out_at: u32,
-                    remaining: usize,
-                }
-                impl Iterator for ExactWaiting<'_> {
-                    type Item = Waiting;
-                    #[inline]
-                    fn next(&mut self) -> Option<Waiting> {
-                        if self.remaining == 0 {
-                            return None;
-                        }
-                        for pick in self.picks.by_ref() {
-                            let at = self.out_at;
-                            self.out_at += 1;
-                            if let Pick::Kept(had) = *pick {
-                                self.remaining -= 1;
-                                return Some(Waiting {
-                                    at,
-                                    since: self.cursor.since(had),
-                                });
-                            }
-                        }
-                        None
-                    }
-                    #[inline]
-                    fn size_hint(&self) -> (usize, Option<usize>) {
-                        (self.remaining, Some(self.remaining))
-                    }
-                }
-                impl ExactSizeIterator for ExactWaiting<'_> {}
-                Arc::from_iter(ExactWaiting {
-                    picks: picks.iter(),
-                    cursor: base.waiting_cursor(),
-                    out_at: 0,
-                    remaining: waiting_len,
-                })
-            };
-            (rows, waiting)
+                (rows, waiting)
+            })
         } else {
             let mut row_hashes = Vec::with_capacity(picks.len());
             for pick in picks {
@@ -394,6 +369,26 @@ impl Hasher for PtrHasher {
     }
 }
 
+/// Reusable backing storage for [`RowCache`] across send jobs.
+#[derive(Debug)]
+pub(crate) struct RowScratch {
+    bytes: Vec<u8>,
+    rows: HashMap<[usize; 2], Encoded, BuildHasherDefault<PtrHasher>>,
+    exact: Vec<u8>,
+    lz4: Vec<u8>,
+}
+
+impl Default for RowScratch {
+    fn default() -> Self {
+        Self {
+            bytes: Vec::with_capacity(16 * 1024),
+            rows: HashMap::with_capacity_and_hasher(512, BuildHasherDefault::default()),
+            exact: Vec::with_capacity(4096),
+            lz4: Vec::with_capacity(4096),
+        }
+    }
+}
+
 /// The rows that changed, each encoded once for all receivers of one send.
 ///
 /// Two receivers share an entry when they have the same row and get the same
@@ -403,60 +398,76 @@ impl Hasher for PtrHasher {
 #[derive(Debug, Default)]
 pub struct RowCache<'a> {
     bytes: Vec<u8>,
-    rows: HashMap<[usize; 2], Encoded<'a>, BuildHasherDefault<PtrHasher>>,
+    rows: HashMap<[usize; 2], Encoded, BuildHasherDefault<PtrHasher>>,
     exact: Vec<u8>,
     lz4: Vec<u8>,
+    _borrow: std::marker::PhantomData<&'a EntityPart>,
 }
 
 /// A row that a receiver has, the row that it gets, and where the cache has
 /// the bytes for it.
 #[derive(Debug)]
-struct Encoded<'a> {
-    before: &'a EntityPart,
-    after: &'a EntityPart,
+struct Encoded {
+    before: [usize; 3],
+    after: [usize; 3],
     bytes: Range<usize>,
 }
 
+#[inline]
+fn part_ptrs(row: &EntityPart) -> [usize; 3] {
+    [
+        Arc::as_ptr(&row.hot).cast::<u8>() as usize,
+        Arc::as_ptr(&row.cold).cast::<u8>() as usize,
+        Arc::as_ptr(&row.mods).cast::<u8>() as usize,
+    ]
+}
+
 impl<'a> RowCache<'a> {
-    /// Creates a row cache with pre-reserved capacity, reusing scratch buffers.
-    pub fn with_buffers(
-        rows_cap: usize,
-        mut bytes: Vec<u8>,
-        mut exact: Vec<u8>,
-        mut lz4: Vec<u8>,
-    ) -> Self {
-        bytes.clear();
-        exact.clear();
-        lz4.clear();
+    /// Creates a row cache reusing the buffers and hash table from `scratch`.
+    pub(crate) fn from_scratch(mut scratch: RowScratch) -> Self {
+        scratch.bytes.clear();
+        scratch.rows.clear();
+        scratch.exact.clear();
+        scratch.lz4.clear();
         RowCache {
-            bytes,
-            rows: HashMap::with_capacity_and_hasher(rows_cap, BuildHasherDefault::default()),
-            exact,
-            lz4,
+            bytes: scratch.bytes,
+            rows: scratch.rows,
+            exact: scratch.exact,
+            lz4: scratch.lz4,
+            _borrow: std::marker::PhantomData,
         }
     }
 
-    /// Returns the reusable scratch buffers so the next send job avoids heap allocations.
-    pub fn into_buffers(self) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        (self.bytes, self.exact, self.lz4)
+    /// Clears and returns the reusable buffers and hash table.
+    pub(crate) fn into_scratch(mut self) -> RowScratch {
+        self.rows.clear();
+        self.bytes.clear();
+        RowScratch {
+            bytes: self.bytes,
+            rows: self.rows,
+            exact: self.exact,
+            lz4: self.lz4,
+        }
     }
 
     /// Appends what `encode_row` writes for this row.
     fn put(&mut self, kind: u64, before: &'a EntityPart, after: &'a EntityPart, out: &mut Vec<u8>) {
-        let key = [before, after].map(|row| Arc::as_ptr(&row.hot).cast::<u8>() as usize);
+        let before_ptrs = part_ptrs(before);
+        let after_ptrs = part_ptrs(after);
+        let key = [before_ptrs[0], after_ptrs[0]];
         let row = match self.rows.entry(key) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
                 let start = self.bytes.len();
                 encode_row(kind, before, after, &mut self.bytes);
                 new.insert(Encoded {
-                    before,
-                    after,
+                    before: before_ptrs,
+                    after: after_ptrs,
                     bytes: start..self.bytes.len(),
                 })
             }
         };
-        if row.before.is(before) && row.after.is(after) {
+        if row.before == before_ptrs && row.after == after_ptrs && before.id == after.id {
             out.extend_from_slice(&self.bytes[row.bytes.clone()]);
         } else {
             encode_row(kind, before, after, out);

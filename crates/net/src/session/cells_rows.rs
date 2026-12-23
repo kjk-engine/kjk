@@ -41,7 +41,9 @@ use std::sync::Arc;
 use sim::{EntityPart, Portal, Snapshot};
 
 use super::cells_msg::MAX_GATES;
-use super::server::{MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta, min_entity_delta};
+use super::server::{
+    MAX_ENTITY_SKIPS, MTU_ENTITY_BUDGET, est_entity_delta, est_entity_delta_if_le, min_entity_delta,
+};
 use crate::codec::{CellState, Pick, pack};
 
 /// The most bytes of changed rows for a cell in which the body is not.
@@ -152,7 +154,6 @@ impl DeltaCache {
         self.0.clear();
     }
 
-    #[inline]
     fn est(&mut self, base: &EntityPart, now: &EntityPart) -> usize {
         if Arc::ptr_eq(&base.cold, &now.cold) && Arc::ptr_eq(&base.mods, &now.mods) {
             let key = [
@@ -167,14 +168,35 @@ impl DeltaCache {
             est_entity_delta(base, now)
         }
     }
+
+    fn est_if_le(&mut self, base: &EntityPart, now: &EntityPart, max_cost: usize) -> Option<usize> {
+        if Arc::ptr_eq(&base.cold, &now.cold) && Arc::ptr_eq(&base.mods, &now.mods) {
+            let key = [
+                Arc::as_ptr(&base.hot).cast::<u8>() as usize,
+                Arc::as_ptr(&now.hot).cast::<u8>() as usize,
+            ];
+            if let Some(&cached) = self.0.get(&key) {
+                return (cached <= max_cost).then_some(cached);
+            }
+            let cost = est_entity_delta_if_le(base, now, max_cost)?;
+            self.0.insert(key, cost);
+            Some(cost)
+        } else {
+            est_entity_delta_if_le(base, now, max_cost)
+        }
+    }
 }
 
-/// Reusable scratch buffers for [`choose_rows_cached`] across receivers in a job.
+/// Reusable scratch buffers for [`choose_rows_into`] across receivers in a job.
 #[derive(Default)]
 pub(super) struct ChooseScratch {
-    waiting: Vec<Change>,
+    late: Vec<LateChange>,
+    normal: Vec<NormalChange>,
+    tail: Vec<NormalChange>,
     new: Vec<(f32, usize, usize)>,
     chosen: Vec<Vec<Option<Pick>>>,
+    picks: Vec<Vec<Pick>>,
+    next_skips: Vec<(u32, u8)>,
 }
 
 /// One cell in one player's send.
@@ -193,17 +215,22 @@ pub struct CellRows<'a> {
 pub fn choose_rows(cells: &mut [CellRows<'_>]) -> Vec<Vec<Pick>> {
     let mut cache = DeltaCache::default();
     let mut scratch = ChooseScratch::default();
-    choose_rows_cached(cells, &mut cache, &mut scratch)
+    choose_rows_into(cells, &mut cache, &mut scratch);
+    scratch.picks.drain(..cells.len()).collect()
 }
 
 /// [`choose_rows`] sharing delta estimates and scratch buffers across receivers.
-pub(super) fn choose_rows_cached(
+/// Writes the resulting pick lists into `scratch.picks[..cells.len()]`.
+pub(super) fn choose_rows_into<'s>(
     cells: &mut [CellRows<'_>],
     cache: &mut DeltaCache,
-    scratch: &mut ChooseScratch,
-) -> Vec<Vec<Pick>> {
+    scratch: &'s mut ChooseScratch,
+) -> &'s [Vec<Pick>] {
     if scratch.chosen.len() < cells.len() {
         scratch.chosen.resize_with(cells.len(), Vec::new);
+    }
+    if scratch.picks.len() < cells.len() {
+        scratch.picks.resize_with(cells.len(), Vec::new);
     }
     scratch.new.clear();
     for (index, cell) in cells.iter_mut().enumerate() {
@@ -214,7 +241,10 @@ pub(super) fn choose_rows_cached(
             cell,
             limit,
             cache,
-            &mut scratch.waiting,
+            &mut scratch.late,
+            &mut scratch.normal,
+            &mut scratch.tail,
+            &mut scratch.next_skips,
             picks_buf,
             |distance, at| {
                 if !own {
@@ -239,28 +269,40 @@ pub(super) fn choose_rows_cached(
             scratch.chosen[index][at] = Some(Pick::Now(at));
         }
     }
-    (0..cells.len())
-        .map(|index| {
-            let src = &scratch.chosen[index];
-            let mut out = Vec::with_capacity(src.len());
-            for pick in src {
-                if let Some(p) = *pick {
-                    out.push(p);
-                }
+    for index in 0..cells.len() {
+        let src = &scratch.chosen[index];
+        let out = &mut scratch.picks[index];
+        out.clear();
+        out.reserve(src.len());
+        for pick in src {
+            if let Some(p) = *pick {
+                out.push(p);
             }
-            out
-        })
-        .collect()
+        }
+    }
+    &scratch.picks[..cells.len()]
 }
 
-/// A row that the client has and that changed since then.
-struct Change {
-    /// Its place in the new state, and in the base.
-    at: usize,
-    had: usize,
-    /// How long it has waited, or 0 while its distance decides.
+/// Converts an `f32` to a `u32` whose unsigned ordering matches `f32::total_cmp`.
+fn sortable_f32(d: f32) -> u32 {
+    let b = d.to_bits();
+    let mask = ((b as i32) >> 31) as u32;
+    b ^ (mask | 0x8000_0000)
+}
+
+/// A changed row that has waited past the overdue threshold.
+struct LateChange {
     overdue: u64,
-    distance: f32,
+    dist: u32,
+    at: u32,
+    had: u32,
+}
+
+/// A changed row ordered strictly by `(sortable_f32(distance), at)` packed in `key`.
+#[derive(Clone, Copy)]
+struct NormalChange {
+    key: u64,
+    had: u32,
 }
 
 /// Chooses among the rows of one cell that the client has, and asks `new`
@@ -269,11 +311,15 @@ struct Change {
 /// A row names the sections of its mod components by their numbers in the
 /// cell's list of sections. An old row under a new list would show the values
 /// of another mod, or none. So nothing waits when the list has changed.
+#[allow(clippy::too_many_arguments)]
 fn changed_rows(
     cell: &mut CellRows<'_>,
     limit: usize,
     cache: &mut DeltaCache,
-    waiting: &mut Vec<Change>,
+    late: &mut Vec<LateChange>,
+    normal: &mut Vec<NormalChange>,
+    tail: &mut Vec<NormalChange>,
+    next_skips: &mut Vec<(u32, u8)>,
     picks: &mut Vec<Option<Pick>>,
     mut new: impl FnMut(f32, usize) -> bool,
 ) {
@@ -294,7 +340,8 @@ fn changed_rows(
     let before = &base.parts.entities;
     let back = cell.now.tick.saturating_sub(base.tick);
     let mut used = 0;
-    waiting.clear();
+    late.clear();
+    normal.clear();
     let old_skips = &cell.skips.0;
     let mut skip_cur = 0usize;
     let mut since_cur = base.waiting_cursor();
@@ -333,13 +380,29 @@ fn changed_rows(
                 };
                 let age = cell.now.tick.saturating_sub(since_cur.since(had));
                 if age < MAX_STATE_AGE {
-                    let late = skipped >= MAX_ENTITY_SKIPS || age >= OLD_STATE;
-                    waiting.push(Change {
-                        at,
-                        had,
-                        overdue: u64::from(late) * (u64::from(skipped) * back + age),
-                        distance,
-                    });
+                    let dist = sortable_f32(distance);
+                    let is_late = skipped >= MAX_ENTITY_SKIPS || age >= OLD_STATE;
+                    if is_late {
+                        let overdue = u64::from(skipped) * back + age;
+                        if overdue > 0 {
+                            late.push(LateChange {
+                                overdue,
+                                dist,
+                                at: at as u32,
+                                had: had as u32,
+                            });
+                        } else {
+                            normal.push(NormalChange {
+                                key: (u64::from(dist) << 32) | (at as u64),
+                                had: had as u32,
+                            });
+                        }
+                    } else {
+                        normal.push(NormalChange {
+                            key: (u64::from(dist) << 32) | (at as u64),
+                            had: had as u32,
+                        });
+                    }
                     None
                 } else {
                     used += cache.est(&before[had], row);
@@ -355,68 +418,156 @@ fn changed_rows(
         };
         picks.push(pick);
     }
-    // `a.at.cmp(&b.at)` is a strict total order, so unstable sort matches stable sort.
-    // Partial-sort top K first; once budget is exhausted, remaining rows are kept in any order.
-    const PARTIAL_K: usize = 64;
-    let cmp = |a: &Change, b: &Change| {
-        (b.overdue.cmp(&a.overdue))
-            .then(a.distance.total_cmp(&b.distance))
-            .then(a.at.cmp(&b.at))
-    };
-    let mut sorted_end = waiting.len();
-    if waiting.len() > PARTIAL_K {
-        waiting.select_nth_unstable_by(PARTIAL_K - 1, cmp);
-        waiting[..PARTIAL_K].sort_unstable_by(cmp);
-        sorted_end = PARTIAL_K;
-    } else {
-        waiting.sort_unstable_by(cmp);
-    }
+
     let mut first = true;
     let mut kept_count = 0usize;
-    let mut idx = 0usize;
-    let total_waiting = waiting.len();
-    while idx < total_waiting {
-        if !first && used + 2 > limit {
-            for row in &waiting[idx..] {
-                picks[row.at] = Some(Pick::Kept(row.had));
-            }
-            kept_count += total_waiting - idx;
-            break;
-        }
-        if idx == sorted_end {
-            waiting[sorted_end..].sort_unstable_by(cmp);
-            sorted_end = total_waiting;
-        }
-        let row = &waiting[idx];
-        let must = first && (used < limit || row.overdue > 0);
-        let send = if must {
-            used += cache.est(&before[row.had], &rows[row.at]);
-            first = false;
-            true
-        } else if used + min_entity_delta(&before[row.had], &rows[row.at]) > limit {
-            false
-        } else {
-            let bytes = cache.est(&before[row.had], &rows[row.at]);
-            if used + bytes <= limit {
-                used += bytes;
+
+    if !late.is_empty() {
+        late.sort_unstable_by(|a, b| {
+            b.overdue
+                .cmp(&a.overdue)
+                .then(a.dist.cmp(&b.dist))
+                .then(a.at.cmp(&b.at))
+        });
+        for row in late.iter() {
+            let (at, had) = (row.at as usize, row.had as usize);
+            let send = if first {
+                used += cache.est(&before[had], &rows[at]);
                 first = false;
+                true
+            } else if used + min_entity_delta(&before[had], &rows[at]) > limit {
+                false
+            } else if let Some(bytes) = cache.est_if_le(&before[had], &rows[at], limit - used) {
+                used += bytes;
                 true
             } else {
                 false
-            }
-        };
-        picks[row.at] = if send {
-            Some(Pick::Now(row.at))
-        } else {
-            kept_count += 1;
-            Some(Pick::Kept(row.had))
-        };
-        idx += 1;
+            };
+            picks[at] = if send {
+                Some(Pick::Now(at))
+            } else {
+                kept_count += 1;
+                Some(Pick::Kept(had))
+            };
+        }
     }
+
+    if !normal.is_empty() {
+        if used >= limit {
+            for row in normal.iter() {
+                let at = (row.key & 0xffff_ffff) as usize;
+                picks[at] = Some(Pick::Kept(row.had as usize));
+            }
+            kept_count += normal.len();
+        } else {
+            const PARTIAL_K: usize = 48;
+            let head_end = if normal.len() > PARTIAL_K {
+                normal.select_nth_unstable_by_key(PARTIAL_K - 1, |c| c.key);
+                normal[..PARTIAL_K].sort_unstable_by_key(|c| c.key);
+                PARTIAL_K
+            } else {
+                normal.sort_unstable_by_key(|c| c.key);
+                normal.len()
+            };
+            let mut broke_early = false;
+            for (idx, row) in normal[..head_end].iter().enumerate() {
+                if !first && used + 4 > limit {
+                    for rest in &normal[idx..] {
+                        let at = (rest.key & 0xffff_ffff) as usize;
+                        picks[at] = Some(Pick::Kept(rest.had as usize));
+                    }
+                    kept_count += normal.len() - idx;
+                    broke_early = true;
+                    break;
+                }
+                let at = (row.key & 0xffff_ffff) as usize;
+                let had = row.had as usize;
+                let must = first && used < limit;
+                let send = if must {
+                    used += cache.est(&before[had], &rows[at]);
+                    first = false;
+                    true
+                } else if used + min_entity_delta(&before[had], &rows[at]) > limit {
+                    false
+                } else if let Some(bytes) = cache.est_if_le(&before[had], &rows[at], limit - used) {
+                    used += bytes;
+                    first = false;
+                    true
+                } else {
+                    false
+                };
+                picks[at] = if send {
+                    Some(Pick::Now(at))
+                } else {
+                    kept_count += 1;
+                    Some(Pick::Kept(had))
+                };
+            }
+            if !broke_early && head_end < normal.len() {
+                if used + 4 > limit {
+                    for rest in &normal[head_end..] {
+                        let at = (rest.key & 0xffff_ffff) as usize;
+                        picks[at] = Some(Pick::Kept(rest.had as usize));
+                    }
+                    kept_count += normal.len() - head_end;
+                } else {
+                    let remaining = limit - used;
+                    tail.clear();
+                    for &row in &normal[head_end..] {
+                        let at = (row.key & 0xffff_ffff) as usize;
+                        let had = row.had as usize;
+                        if min_entity_delta(&before[had], &rows[at]) <= remaining
+                            && cache
+                                .est_if_le(&before[had], &rows[at], remaining)
+                                .is_some()
+                        {
+                            tail.push(row);
+                        } else {
+                            picks[at] = Some(Pick::Kept(had));
+                            kept_count += 1;
+                        }
+                    }
+                    if !tail.is_empty() {
+                        tail.sort_unstable_by_key(|c| c.key);
+                        for (idx, row) in tail.iter().enumerate() {
+                            if used + 4 > limit {
+                                for rest in &tail[idx..] {
+                                    let at = (rest.key & 0xffff_ffff) as usize;
+                                    picks[at] = Some(Pick::Kept(rest.had as usize));
+                                }
+                                kept_count += tail.len() - idx;
+                                break;
+                            }
+                            let at = (row.key & 0xffff_ffff) as usize;
+                            let had = row.had as usize;
+                            let send = if used + min_entity_delta(&before[had], &rows[at]) > limit {
+                                false
+                            } else if let Some(bytes) =
+                                cache.est_if_le(&before[had], &rows[at], limit - used)
+                            {
+                                used += bytes;
+                                true
+                            } else {
+                                false
+                            };
+                            picks[at] = if send {
+                                Some(Pick::Now(at))
+                            } else {
+                                kept_count += 1;
+                                Some(Pick::Kept(had))
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if kept_count == 0 {
         cell.skips.clear();
     } else {
-        let mut next_skips = Vec::with_capacity(kept_count);
+        next_skips.clear();
+        next_skips.reserve(kept_count);
         let mut cur = 0usize;
         for (at, pick) in picks.iter().enumerate() {
             if matches!(pick, Some(Pick::Kept(_))) {
@@ -432,6 +583,7 @@ fn changed_rows(
                 next_skips.push((id, skipped.saturating_add(1)));
             }
         }
-        cell.skips.0 = next_skips;
+        cell.skips.0.clear();
+        cell.skips.0.extend_from_slice(next_skips);
     }
 }

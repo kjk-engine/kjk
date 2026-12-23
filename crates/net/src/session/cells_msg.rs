@@ -763,12 +763,19 @@ pub struct Datagrams {
 /// therefore costs no cell more than its own update. There is always at least
 /// one datagram, because the crossings must arrive too.
 pub fn datagrams(universe: &UniversePart, own: CellId, changes: &[CellChange<'_>]) -> Datagrams {
-    let mut head = Vec::new();
+    let mut head = Vec::with_capacity(64);
     universe.put(&mut head);
     let mut order: Vec<&CellChange> = changes.iter().collect();
-    order.sort_by_key(|change| (change.cell != own, change.cell));
+    if order.len() > 1 {
+        order.sort_by_key(|change| (change.cell != own, change.cell));
+    }
     let mut made = Datagrams::default();
-    let mut open = head.clone();
+    let new_open = |head: &[u8]| {
+        let mut buf = Vec::with_capacity(ROOM);
+        buf.extend_from_slice(head);
+        buf
+    };
+    let mut open = new_open(&head);
     for change in order {
         let room = ROOM - head.len() - CellPiece::head_len(change.cell);
         let count = change.bytes.len().div_ceil(room);
@@ -779,7 +786,7 @@ pub fn datagrams(universe: &UniversePart, own: CellId, changes: &[CellChange<'_>
         let full = open.len() + CellPiece::head_len(change.cell) + change.bytes.len() > ROOM;
         if full && open.len() > head.len() {
             made.payloads
-                .push(std::mem::replace(&mut open, head.clone()));
+                .push(std::mem::replace(&mut open, new_open(&head)));
         }
         for (index, bytes) in change.bytes.chunks(room).enumerate() {
             let piece = CellPiece {
@@ -792,7 +799,7 @@ pub fn datagrams(universe: &UniversePart, own: CellId, changes: &[CellChange<'_>
             piece.put(&mut open);
             if count > 1 {
                 made.payloads
-                    .push(std::mem::replace(&mut open, head.clone()));
+                    .push(std::mem::replace(&mut open, new_open(&head)));
             }
         }
     }
