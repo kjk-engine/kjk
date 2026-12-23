@@ -1,6 +1,6 @@
 # Layout files and design tokens
 
-kjk draws its screens from layouts. A layout is either one of KOTOR's `.gui` files, kjk's change to one, or a layout of kjk's own. This page describes kjk's own layout files and the design tokens they name. The components that a layout file places are on their own page, docs/UI-COMPONENTS.md.
+kjk draws its screens from layouts. A layout is either one of KOTOR's `.gui` files, kjk's change to one, or a layout of kjk's own. This page describes kjk's own layout files and the design tokens they name. The components that a layout file places are on their own page, `docs/UI-COMPONENTS.md`.
 
 ## Design tokens
 
@@ -9,7 +9,7 @@ kjk draws its screens from layouts. A layout is either one of KOTOR's `.gui` fil
 colours in the game: those of its bar and notices, its device frame, its
 stripes backdrop and its outline view. The ui crate's build script writes
 the palettes and those colours from this file, so it is their only source. They also hold KOTOR's bitmap fonts by their use (`com.kjk.bitmapFont` holds
-the texture), and the smallest body heights of docs/UI-GUIDELINES.md.
+the texture), and the smallest body heights of `docs/UI-GUIDELINES.md`.
 `kjk gui census` counts what the layouts of each install use into
 `data/ui/census.json`: the layouts, the controls of each kind, and the
 controls that use each font, text colour and border texture. It is the
@@ -33,7 +33,7 @@ that name.
   `com.kjk.nineSlice` holds the texture of its corners as `corner`, the
   texture of its edges as `edge`, and how wide their art is as `width`, a
   whole number of layout pixels from 1 to 256. The token's `$value` is
-  the edges' texture. KOTOR 2's rounded rim is `border.rim`. The console,
+  the edges' texture. KOTOR II's rounded rim is `border.rim`. The console,
   the arena's panel and the action bar's grid of items draw it.
 - A sound is a token of the group `sound`. Its extension `com.kjk.sound`
   holds the sound's name as `sound`. The journal's two sounds and the
@@ -101,14 +101,14 @@ text_color = "color.tsl-layout.base"
 
 **A standalone layout** is the file `data/ui/layouts/NAME.toml` with
 `layout = "NAME"` and, usually, `frame = [800, 600]` (the frame of
-KOTOR 2's full-screen layouts, which it has when `frame` is left out). A
+KOTOR II's full-screen layouts, which it has when `frame` is left out). A
 screen names it with the prefix `kjk:`, so `fn layout(&self) -> &str`
 returns `"kjk:layout_test"`. Its controls are all in the file, each in
 a `[[control]]` table. The `[root]` table gives the frame the screen is
 drawn in: `like = "optionsmain"` takes the border and the colour of that
 KOTOR layout's root, and `border` and `color` set them directly. A
-standalone layout is read from KOTOR 2's art and layouts, like every
-screen is. On a KOTOR 1 campaign the stack recolours it to KOTOR 1's blue
+standalone layout is read from KOTOR II's art and layouts, like every
+screen is. On a KOTOR campaign the stack recolours it to KOTOR's blue
 as it does for any screen, so one file serves both skins. The screen
 module needs a story file in `data/ui/stories`, as every module does. This
 is the test screen of the repository, `layout_test`, which has a title,
@@ -121,7 +121,7 @@ a list box, two sliders, a check box and two buttons:
 layout = "layout_test"
 frame = [800, 600]
 
-# The root takes KOTOR 2's options frame: its border and colour.
+# The root takes KOTOR II's options frame: its border and colour.
 [root]
 like = "optionsmain"
 
@@ -218,14 +218,14 @@ how it reads. A new field is an entry there, a field of
   `scroll_bar`, `progress` and `list_box`.
 - `part = "LAYOUT:TAG"` starts the control as a copy of that control of
   a KOTOR layout, with its borders, its font, its rows and its scroll
-  bar. LAYOUT is a name as screens give it (`optsound`), and KOTOR 2's
+  bar. LAYOUT is a name as screens give it (`optsound`), and KOTOR II's
   `optsound_p` is read in its place. The fields in the file are applied
   to the copy. `kjk gui layout-text GAME LAYOUT` writes a KOTOR layout
   out as the text of a layout file, to see what a part holds. It leaves
   the game's words out and keeps the numbers of the talk table lines. A
   player's kjk does not have this command. There, `kjk show tsl
   equip_p.gui` prints the layout `equip` with the tag, the place, the
-  colours and the pictures of each control. The file of a KOTOR 2 layout
+  colours and the pictures of each control. The file of a KOTOR II layout
   has the name of the layout with `_p` behind it.
 - `parent = "TAG"` puts a new control inside another, so it is drawn
   with it. Without it a new control is on the layout's root.
@@ -296,7 +296,7 @@ how it reads. A new field is an entry there, a field of
   corners.
 - `component = "NAME"` draws the control as one of kjk's components,
   and `options` sets it up, as `options = { color = "#c8a070" }`. The
-  components and their options are listed in docs/UI-COMPONENTS.md.
+  components and their options are listed in `docs/UI-COMPONENTS.md`.
 - `move_to = { up = "TAG", down = "TAG", left = "TAG", right = "TAG" }`
   sets where the pad and the arrow keys move the focus from this
   control. A direction left out keeps what the control had. `"none"`
@@ -345,7 +345,7 @@ how it reads. A new field is an entry there, a field of
   number leaves the control's size as the layout gives it. The Classic
   mode's reticles use it to shrink with distance, as KOTOR's do.
 - `bind_edge` keeps a `bind_pos` control inside the HUD's arrow area
-  (`LBL_ARROW_MARGIN`), as KOTOR 1 keeps its target reticle. Its value is
+  (`LBL_ARROW_MARGIN`), as KOTOR keeps its target reticle. Its value is
   a bus key whose `Icon` value is an arrow texture that points left. While
   the position is at least 32 layout pixels inside every side of the area,
   the control is centred on it as usual. Otherwise the HUD draws the arrow,
@@ -354,7 +354,7 @@ how it reads. A new field is an entry there, a field of
 - `bind_behind` names a bus key whose truth says that the `bind_pos`
   position is the mirror image of a point behind the camera. A control
   with `bind_edge` then always shows its arrow at the area's left or right
-  side, as KOTOR 1 does for a target behind the player.
+  side, as KOTOR does for a target behind the player.
 - `unhide = true` restores a native HUD control that the stock HUD hides
   when a mod layer overrides it. `when_mode_active = true` (or a mod ID)
   gates an added control to render and receive clicks only while the
@@ -469,8 +469,8 @@ top = 138
 A colour is written as a token of
 `data/ui/tokens.json` (`color.tsl-layout.base`), as a hex colour
 (`"#1ab28c"`), or as three numbers from 0 to 1 (`[0.1, 0.7, 0.55]`). The
-tokens of KOTOR 2's layouts (`color.tsl-layout.*`) are recoloured for a
-KOTOR 1 campaign with the rest of its art. The file `tokens.json` is
+tokens of KOTOR II's layouts (`color.tsl-layout.*`) are recoloured for a
+KOTOR campaign with the rest of its art. The file `tokens.json` is
 read each time a layout file is read, so a change to it shows at once.
 
 A font is written as a font token (`font.body`) or as the name of KOTOR's

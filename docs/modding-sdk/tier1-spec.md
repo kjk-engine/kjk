@@ -81,7 +81,7 @@ kjk itself provides these interfaces. A mod names them in `[requires].interfaces
 | `game.k1@1` | The profile is for KOTOR. |
 | `game.tsl@1` | The profile is for KOTOR II. |
 | `game.ja@1` | Jedi Academy is installed, and the profile does not turn it off. |
-| `combat.realtime@1` | The same as `game.ja@1`, because real-time combat uses Jedi Academy's animations. |
+| `combat.realtime@1` | The same as `game.ja@1`, because Jedi Academy combat uses Jedi Academy's animations. |
 | `combat.classic@1` | Always. |
 
 `games = ["ja"]` means the same as `interfaces = ["game.ja@1"]`, and `"k1"` and `"tsl"` work the same way. A mod must have every game that it lists. `games = ["k1", "tsl"]` therefore never loads, because a profile is for one game. A mod that sets `ja_assets = true` requires `game.ja@1` without writing it.
@@ -138,11 +138,11 @@ saber_bonus = 10
 - The numbers are part of the rulebook edition hash, so co-op peers with different values refuse to join each other. A profile with no such numbers keeps the edition hash it had before.
 - The engine reads a value by the mod's ID and the key. No engine code reads a mod's numbers yet. The hooks of a later version will read them.
 
-Jedi Academy (`ja`) supports rule-overlay mods (`--template tier1-rules`) and does not support `records/*.rec.toml` patches or `tsl_patch` layers.
+Jedi Academy (`ja`) supports rule-overlay mods (`--template rules`) and does not support `records/*.rec.toml` patches or `tsl_patch` layers.
 
 ---
 
-## 4. Record Patches (`records/*.rec.toml`, KOTOR 1 & TSL Only)
+## 4. Record Patches (`records/*.rec.toml`, KOTOR and KOTOR II only)
 
 Every `.rec.toml` file must be strictly valid TOML and target canonical record ID strings:
 
@@ -191,9 +191,9 @@ deleted = true
 
 ### Texts
 
-A text in a record is stored as one byte for each letter. The games have fonts for two sets of letters, Windows-1252 for Western Europe and Windows-1251 for Russian. Dashes (– —), curly quotes (‘ ’ “ ”), the ellipsis (…) and the bullet (•) are in both. A letter gets its byte in Windows-1252, or in Windows-1251 when Windows-1252 does not have it. The bytes are the same on every computer, so two players of a co-op game always have the same records.
+A text in a record is stored as one byte for each character. The games have fonts for two sets of characters, Windows-1252 for Western Europe and Windows-1251 for Russian. Dashes (– —), curly quotes (‘ ’ “ ”), the ellipsis (…) and the bullet (•) are in both. A character gets its byte in Windows-1252, or in Windows-1251 when Windows-1252 does not have it. The bytes are the same on every computer, so two players of a co-op game always have the same records.
 
-A letter that neither set has becomes `?` in the game. A letter that only the set of another language has shows as another letter. `kjk mod check` warns about both, with the file and the line.
+A character that neither set has becomes `?` in the game. A character that only the set of another language has shows as another character. `kjk mod check` warns about both, with the file and the line.
 
 ### Journal Quests (`global.jrl`)
 
@@ -259,7 +259,7 @@ A shop that the game already has takes more goods from a record for the same fil
 
 ---
 
-## 5. Power Shapes (`powers/*.toml`, KOTOR 1 & TSL Only)
+## 5. Power Shapes (`powers/*.toml`, KOTOR and KOTOR II only)
 
 A mod that adds a row to `spells.2da` can tell the engine to cast that row as one of the engine's own Force powers. Without a power file, a mod row is cast by its impact script alone. With one, the engine casts the row as the power it names, at the level it names. The row's own columns still decide its Force point cost, range, icon, name and prerequisites. A row can have a shape and an impact script at the same time (see [A shape and an impact script](#a-shape-and-an-impact-script)).
 
@@ -286,13 +286,13 @@ A mod row may take 11 of the engine's 17 shapes. The table shows the power of th
 | `grip` | Wound | Choke | Kill | One enemy |
 | `slow` | Slow | Affliction | Plague | One enemy |
 | `dispel` | Force Suppression | Force Breach | Force Breach | One enemy |
-| `heal` | Cure (Heal in KOTOR 2) | Heal (Improved Heal in KOTOR 2) | Master Heal | The caster and the party |
+| `heal` | Cure (Heal in KOTOR II) | Heal (Improved Heal in KOTOR II) | Master Heal | The caster and the party |
 | `valor` | Force Valor | Knight Valor | Master Valor | The caster and the party |
 | `resist` | Energy Resistance | Improved Energy Resistance | Improved Energy Resistance | The caster at level 1, and the party too from level 2 |
 | `rage` | Fury | Improved Fury | Master Fury | The caster |
 | `sight` | Force Sight | Force Sight | Force Sight | The caster |
 
-Drain Force, the three Fury powers and Force Sight are powers of KOTOR 2. KOTOR 1 has no power of its own with the shapes `rage` and `sight`.
+Drain Force, the three Fury powers and Force Sight are powers of KOTOR II. KOTOR has no power of its own with the shapes `rage` and `sight`.
 
 The engine refuses the other six, because each depends on the first-party rows:
 
@@ -300,26 +300,26 @@ The engine refuses the other six, because each depends on the first-party rows:
 | --- | --- |
 | `pull` | Force Pull is cast from Force Push's row and has no row of its own. |
 | `stun` | The crowd control shape chooses its effect, reach and splash by the first-party row. |
-| `mind_trick` | The mind trick shape runs an impact script only for the droid rows and KOTOR 2's own rows, which it finds by their row numbers. |
+| `mind_trick` | The mind trick shape runs an impact script only for the droid rows and KOTOR II's own rows, which it finds by their row numbers. |
 | `speed`, `protect`, `absorb` | The engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone. |
 
 An enemy who knows a mod row of the `dispel` shape may cast it at a target with no running power to end. An enemy checks for such a power only before it casts the first-party Force Suppression or Force Breach rows.
 
 ### A shape and an impact script
 
-An impact script is the script that the column `impactscript` of the row names. Its source is a file `override/<name>.nss` of the mod, and `mod.toml` then needs `assets = true`. Real-time combat and Classic combat use the shape and the script differently:
+An impact script is the script that the column `impactscript` of the row names. Its source is a file `override/<name>.nss` of the mod, and `mod.toml` then needs `assets = true`. Jedi Academy combat and Classic combat use the shape and the script differently:
 
-| The row has | Real-time combat | Classic combat |
+| The row has | Jedi Academy combat | Classic combat |
 | --- | --- | --- |
 | A shape and no script | The shape finds the targets, shows the power, and does the damage or the other work of the power. | The engine runs the impact script of the game's own power with the same shape and level. The target gets what that power does in Classic combat. |
 | A shape and a script | The shape finds the targets, shows the power, and pushes, lifts or holds them. The script does all of the damage, the healing and the other effects. | The script does everything. The shape does nothing. |
 | A script and no shape | The script does everything. | The script does everything. |
 
-In real-time combat the shapes `rage` and `sight` also stay on for their usual time.
+In Jedi Academy combat the shapes `rage` and `sight` also stay on for their usual time.
 
 A power with a shape and a script therefore needs all of its damage and healing in the script. A push, a lift or a hold of the shape does not happen in Classic combat. Put an effect into the script that has the same result, for example `EffectStunned()` for 3 seconds.
 
-When the game has no power of the same level, the engine takes the next lower level, and otherwise the next higher one. In KOTOR 1 a row with the shape `rage` or `sight` and no script does nothing in Classic combat, because the game has no such power.
+When the game has no power of the same level, the engine takes the next lower level, and otherwise the next higher one. In KOTOR a row with the shape `rage` or `sight` and no script does nothing in Classic combat, because the game has no such power.
 
 In the script of a row with a shape, these functions return whom the shape reached:
 
@@ -357,7 +357,7 @@ A target can also jump to the caster. It then stays on its feet:
     ApplyEffectToObject(DURATION_TYPE_INSTANT, EffectForceJump(OBJECT_SELF), oTarget);
 ```
 
-In real-time combat these effects do nothing in the script of a row with the shape `push`, in the script of one of the game's own powers, and in the script of a grenade. The engine has already pushed the targets of those by Jedi Academy's rules.
+In Jedi Academy combat these effects do nothing in the script of a row with the shape `push`, in the script of one of the game's own powers, and in the script of a grenade. The engine has already pushed the targets of those by Jedi Academy's rules.
 
 ### Rules
 
@@ -369,7 +369,7 @@ In real-time combat these effects do nothing in the script of a row with the sha
 
 ---
 
-## 6. Lightsaber Styles (`styles/*.toml`, KOTOR 1 & TSL Only)
+## 6. Lightsaber Styles (`styles/*.toml`, KOTOR and KOTOR II only)
 
 A mod can add a lightsaber style. A mod style is a variant of one of the five base styles: `fast`, `medium`, `strong`, `dual` and `staff`. It has a stance set of its own and three multipliers. A character fights in the style while it stands in the style's stance set and fights in the base style with any melee blade. Melee blades include lightsabers, vibroblades, swords, and quarterstaffs.
 
@@ -413,7 +413,7 @@ The sample mod `samples/mods/form-zero` declares this style.
 
 ---
 
-## 7. Text Lines (`text/*.toml`, KOTOR 1 & TSL Only)
+## 7. Text Lines (`text/*.toml`, KOTOR and KOTOR II only)
 
 A mod adds lines to the game's talk table in the top-level `.toml` files of its `text/` folder. Each file has one table, `[lines]`, of keys and texts:
 
@@ -449,9 +449,9 @@ spelldesc = "@sith-bleed.description"
 
 ---
 
-## 8. Scripts (`*.nss`, KOTOR 1 & TSL Only)
+## 8. Scripts (`*.nss`, KOTOR and KOTOR II only)
 
-kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in TSL also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
+kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in KOTOR II also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
 
 - A script that does not compile stops the load. The error names the mod, the file and the line.
 - A compiled script is served exactly where the profile would serve the mod's other files, as if the `.ncs` stood beside its `.nss`.
@@ -462,7 +462,7 @@ kjk compiles a mod folder's NWScript source when it loads the profile. It compil
 
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
-A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. On KOTOR 1 kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
+A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. In KOTOR kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
 
 ```c
 // The poison.2da row SITH_BLEED and the effecticon.2da row SITH_BLEED.
@@ -500,7 +500,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
 - `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
-- The letters in the texts of the records. It warns about a letter that the games cannot show. When the game is installed, it also warns about a letter that the language of that game does not have.
+- The characters in the texts of the records. It warns about a character that the games cannot show. When the game is installed, it also warns about a character that the language of that game does not have.
 - `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
@@ -528,9 +528,9 @@ Opening the profile against an actual game install additionally checks install-d
   - Makes a new mod from a template (`studio` makes an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). A bare mod ID, with no folder in it, makes the mod in My mods (`<kjk>/studio/projects/<id>`) and turns it on at the end of the active profile, unless `--no-add` is there. An argument with a folder in it is a folder path. `--kind` chooses the weapon of the templates `item` and `saber`. Exits `2` if the folder already exists and is non-empty, or if `--game ja` is passed with a template other than `rules` and `tier1-rules`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
-  - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
+  - The first line of the text output names what the check found, for example `OK: my-mod v0.1.0 (KOTOR, affects saves and co-op): 2 text lines, 1 compiled script, 0 warnings.` It leaves out everything that the mod does not have. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
   - The JSON output of a single mod has `notes`, which say what is missing before a public release: a name in `authors`, a `license` for a mod with `redistributable = true`, and a part in `CHANGELOG.md` about the version in `mod.toml`. A note is no warning, so it does not fail `--strict`. `diagnostics` has the file, the line and the code of a warning about `README.md` (`KJK-M005`).
-  - The summary line of a single mod also counts its level files, for example `1 level file(s)`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
+  - The first line also counts the level files of a mod, for example `1 level file`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
@@ -539,7 +539,7 @@ Opening the profile against an actual game install additionally checks install-d
   - Pass `--only-source` when comparing a virtual overlay (such as a cached `<store>/vpatch-v2/<prefix>/<digest>/files` directory) directly against a full HoloPatcher/TSLPatcher-patched game install so untouched vanilla files in `--against` are ignored.
   - Exit `0` on full semantic parity, `2` on missing files or semantic differences.
 - `kjk mod new <id or folder> --template <template> [--kind <kind>] --game <k1|tsl|ja> [--name <name>] [--author <name>] [--no-git] [--no-add]` makes a mod that works at once ([Making a Mod](making-a-mod.md) describes the folder).
-- `kjk mod init [<dir>] [--no-git] [--json]` adds `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and an empty git repository to a mod folder. It adds only what is not there, and it changes no file.
+- `kjk mod init [<dir>] [--no-git] [--json]` adds `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and an empty git repository to a mod folder. It adds only what is not there, and it does not change the files that are there. The folder can be in My mods, in the Downloads folder or in a folder of your own, and not in the library or in kjk's other folders.
 - `kjk mod pack <dir>` packs a mod folder into a `.kjkmod` archive. No mod needs it, because kjk also loads and installs the folder. The archive is `dist/<id>-<version>.kjkmod` in the mod folder, unless `--out` names another file. The same files make the same archive on every computer. It refuses a mod that has an error in `kjk mod check`. It also refuses level files and map cut references that do not fit together. The new archive replaces an older one only when it is complete. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. `kjk mod check` finds the same copies. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
   - A mod with models or pictures of its own gets the converted files in its archive, and not the `.glb`, `.kjkmdl.toml`, `.png` and `.txi` files that they were made from. [Models and Pictures](models-and-pictures.md) describes this.
 - `kjk mod build <dir>` converts the mod's models and pictures ahead of time and keeps them in kjk's store. It also builds the module of a mod with a `wasm/` crate, as [the Tier-3 specification](tier3-spec.md) describes.
@@ -548,14 +548,14 @@ Opening the profile against an actual game install additionally checks install-d
 
 ---
 
-## 12. Level Files (`engine_api = "0.4"`, KOTOR 1 & TSL)
+## 12. Level Files (`engine_api = "0.4"`, KOTOR and KOTOR II only)
 
 A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it loads the `areas/`, `maps/`, `lighting/`, `bakes/`, and `ja/cuts/` files of every active layer into that install's level data. Mod folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk. Level data is looked up by lowercase module name. Any active mod that declares `ja_assets` requires a Jedi Academy install in every walking mode. While Jedi Academy is missing or turned off, the game pauses the mod and starts without it.
 
 When a level loads:
 - Collision boxes and solid props and panels from `areas/<module>.toml` are added to area collision and navigation. Solid Jedi Academy props take their collision mesh from the player's Jedi Academy install.
 - Props, panels, lamps, lights, sun and ambient effects are placed from the profile's merged level data.
-- Mod `[[light]]` and `[[lamp]]` entries add to built-in lights from `data/lights/fittings.toml`; `own_lights = true` turns off the built-in lights for that module first. Under Enhanced lighting, a level renders live when no mod ships a bake for it and a mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting, mod lights and lamps stay off.
+- Mod `[[light]]` and `[[lamp]]` entries add to built-in lights from `data/lights/fittings.toml`; `own_lights = true` turns off the built-in lights for that module first. Under Enhanced lighting, a level renders live when no mod has a bake for it and a mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting, mod lights and lamps stay off.
 - Baked lighting is selected in order: `--bake <folder>`, then the latest mod in load order with `bakes/<module>/`, then the official lighting download.
 - `cargo xtask publish-lights <mod folder>` copies a mod's `lighting/kinds.toml`, `areas/*.toml` lights/lamps, and `.kjk-studio/` room brightness targets into the files of `data/lights/` in kjk's source code.
 

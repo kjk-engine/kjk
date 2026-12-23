@@ -1,6 +1,6 @@
 # kjk Modding SDK
 
-`kjk` mounts every mod virtually over untouched game installs using profiles (`profiles/<name>.toml`). Your base KOTOR, TSL, and Jedi Academy folders are never modified, and co-op players verify identical rules, simulation files, and merged records before a session starts.
+`kjk` mounts every mod virtually over untouched game installs using profiles (`profiles/<name>.toml`). Your base KOTOR, KOTOR II, and Jedi Academy folders are never modified, and co-op players verify identical rules, simulation files, and merged records before a session starts.
 
 ## The Four Parts of the SDK
 
@@ -35,7 +35,7 @@ A mod folder (`mod.toml`) can combine declarative and visual layers:
 4. **Level, Lighting, and Map Data (`engine_api = "0.4"`)** — area additions (`areas/<module>.toml`), new map recipes (`maps/<module>.toml`), custom light fitting kinds (`lighting/kinds.toml`), kept lightmap bakes (`bakes/<module>/`), and Jedi Academy room cuts (`ja/cuts/<level>.toml`), declared under `[capabilities]` (`areas`, `lighting`, `maps`, `ja_assets`).
 5. **WebAssembly Modules (Tier 3)** — custom simulation and view hooks in `[wasm]`, covered in [tier3-spec.md](tier3-spec.md).
 
-A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
+A profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
 
 ### Precedence Model
 

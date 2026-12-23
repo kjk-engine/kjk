@@ -24,7 +24,7 @@ kjk mod new kylo-saber --template saber --game k1 --name "Kylo Ren's Lightsaber"
 | `area` | A change to one area of the game. | KOTOR, KOTOR II |
 | `code` | A WebAssembly module in Rust. | KOTOR, KOTOR II |
 | `music` | A piece of music that replaces one of the game's. | KOTOR, KOTOR II |
-| `ui` | Other colours for the menus. | KOTOR, KOTOR II |
+| `ui` | New colours for the menus. | KOTOR, KOTOR II |
 
 The older templates `tier1-rules`, `tier1-records`, `tier1-hybrid` and `studio` work as before.
 
@@ -68,7 +68,7 @@ These files and folders are not part of the mod: `.git/`, `.github/`, `.gitignor
 kjk mod init
 ```
 
-`kjk mod init` adds what is missing to the mod in the folder that you are in: `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and the git repository. It changes no file that is there, so a second run changes nothing. The folder needs a `mod.toml`. `kjk mod init kylo-saber` does the same for a mod in My mods, and `--no-git` starts no repository.
+`kjk mod init` adds what is missing to the mod in the folder that you are in: `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and the git repository. It changes no file that is there, so a second run changes nothing. The folder needs a `mod.toml`. `kjk mod init kylo-saber` does the same for a mod in My mods. With `--no-git`, kjk does not start a repository. The folder can be in My mods, in your Downloads folder, or in a folder of your own. kjk refuses the mods in its library, because it manages them itself.
 
 ### Where the mod goes
 
@@ -170,14 +170,14 @@ The check finds these mistakes in the content of a mod:
 - A model has a number that the game or another mod already uses. The message names a number that is free.
 - A record names a script, a conversation, an item, a character or another object that neither the mod nor the game has.
 - A line of a conversation writes a journal entry that no quest has.
-- A text has a letter that the player's game cannot show. The message names the letter, the file and the line.
+- A text has a character that the player's game cannot show. The message names the character, the file and the line.
 
 The check also finds what is wrong with a mod for other people:
 
 - `README.md` names a file that the mod does not have. The warning has the code `KJK-M005`, and it names the file and the line in `README.md`. The check looks at names between backticks that start with a folder of a mod, such as `records/item.rec.toml`.
 - The WebAssembly module that `mod.toml` names is not in the folder, is older than its source code, or is in a folder that is not part of the mod.
 - A mod with `redistributable = true` has a copy of one of the game's own rooms. This is an error, because the game's files do not belong to you.
-- The name of a file has a letter that a package cannot have.
+- The name of a file has a character that a package cannot have.
 
 Below the warnings, the check has notes for a mod that you want to publish. They say when `authors` is empty, when a mod with `redistributable = true` has no `license`, when `CHANGELOG.md` has no part about the version in `mod.toml`, and when the mod is too large for one package. A mod with notes is a good mod, and `--strict` does not count them.
 
@@ -222,7 +222,7 @@ kjk mod try kylo-saber
 
 Without an option kjk tries the first of these things that the mod adds:
 
-1. An item. A character in a test area holds or wears it. With a weapon, the character also fights an enemy, a lightsaber is lit, and one picture shows the weapon in the hand from nearby. The last picture is the equipment screen with the item's name and description.
+1. An item. A character in a test area holds or wears it. With a weapon, the character also fights an enemy, a lightsaber is lit, and one picture is a close-up of the weapon in the hand. The last picture is the equipment screen with the item's name and description.
 2. A Force power. A Jedi in the test area casts it at an enemy. The last picture is the list of Force powers with this power chosen.
 3. A character with a conversation. The player talks to this character.
 4. A change to an area. The pictures show the place where the player comes into the area, and each new thing from three sides.
@@ -288,7 +288,7 @@ Run `kjk mod check` before you share the mod, and look at its notes.
 
 ## A mod on GitHub
 
-kjk never runs git and never connects to GitHub, so you do these steps yourself. You need git, an account on GitHub, and your name and mail address in the settings of git. Everybody can see that name and that address in a public repository. GitHub has an address for you that is not your real one, in **Settings** and then **Emails**.
+kjk never runs git and never connects to GitHub, so you do these steps yourself. You need git, an account on GitHub, and your name and email address in the settings of git. Everybody can see that name and that address in a public repository. GitHub has an email address for you that is not your real one, in **Settings** and then **Emails**.
 
 ### Put the mod on GitHub
 
@@ -314,7 +314,7 @@ git push -u origin main
 ### Make a new version
 
 1. Change the files of the mod, and look at the result with `kjk mod try .`.
-2. Write the new number into `version` in `mod.toml`. In `1.4.2`, the last number grows for a correction, the middle one for something new, and the first one for a change after which an older saved game does not work with the mod any more.
+2. Write the new number into `version` in `mod.toml`. In `1.4.2`, the last number grows for a correction, the middle one for something new, and the first one for a change after which an older saved game no longer works with the mod.
 3. Add a part with this number at the top of `CHANGELOG.md`, with a line for each change.
 4. Write `README.md` and the `description` in `mod.toml` again when the mod does something else now.
 5. Check, save and send the version.
@@ -388,7 +388,7 @@ An AI can use the commands above as the tools of `kjk mod mcp`, which is kjk's s
 
 - **Pictures.** `preview` and `try` answer with the pictures themselves, so an AI that can see looks at them at once. They are JPEG copies of at most 960 by 960 pixels, and all pictures of an answer together have at most 640 KB. An answer has at most 16 pictures. `only_in_files` is the number of the others. The large pictures are the files that `pictures` lists.
 - **Progress.** kjk sends a progress message every two seconds during longer work, when the client asks for progress.
-- **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`. That is true for every answer and every error. Outside it, a name of a folder or a file has `_` in the place of each letter that is not a letter from a to z, a digit, `.`, `-`, `_` or `+`.
+- **Text of the mod.** The names, warnings and lines that quote the mod's files are in `untrusted_metadata`. That is true for every answer and every error. Outside it, a name has only the letters A to Z and a to z, digits, `.`, `-` and `_`. The marks `/`, `\`, `:`, `@` and `+` stand between the names of a path or a version. When a text has any other character, kjk writes `_` in its place and shortens each name to 32 characters.
 - **Success and errors.** Every answer has `ok`. The result has `isError` exactly when `ok` is false.
 
 The mod belongs to the player. An AI writes the player's name into `authors` only when the player asks for it, and never its own name. `kjk mod new` refuses the name of the AI there.
@@ -398,7 +398,7 @@ An AI has these limits:
 - It reads mods only in My mods, in the library and in the Downloads folder.
 - It writes only to My mods and the Downloads folder. `pack` writes only files that end in `.kjkmod`, and it replaces only the older package with the same mod ID and version.
 - `build` works only for a mod in My mods, because it runs the Rust code of the mod.
-- When the player turned AI access off or paused AIs, an AI may only read. `new`, `init`, `preview`, `try`, `build` and `pack` are then refused. `guide`, `find`, `my_mods` and `check` still work.
+- When the player turned AI access off or paused AI, an AI may only read and check mods. `new`, `init`, `preview`, `try`, `build` and `pack` are then refused. `guide`, `find`, `my_mods` and `check` still work.
 - `check` ends after about a minute, as "Checking the mod" says.
 
 In a terminal, the same limits apply to `new`, `init`, `preview`, `try`, `build` and `pack` when an AI names itself with `--actor` or with the variable `KJK_ACTOR`. These limits prevent accidents. They are not a sandbox.
