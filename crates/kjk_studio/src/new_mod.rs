@@ -1,0 +1,52 @@
+//! Making the folder of a new mod.
+//!
+//! [`write`] is the one place where Studio puts a mod into a folder that has
+//! none. A new mod starts from a level of the game, from a new map, from the
+//! proving ground or from an old project, and every one of them goes through
+//! it. What each new mod of kjk has besides its own files belongs there.
+
+use std::path::Path;
+
+use studio_core::import::{ImportReport, import_old_project, import_override_export};
+use studio_core::project::Project;
+
+/// Puts a new mod into `folder`. `files` writes the files of the mod.
+fn write<T>(folder: &Path, files: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if crate::project_exists(folder) {
+        return Err(format!("{} has a mod already.", folder.display()));
+    }
+    files()
+}
+
+/// Writes the new mod `project` into its folder.
+pub(crate) fn save(project: &Project) -> Result<(), String> {
+    write(&project.folder, || crate::save_whole(project))
+}
+
+/// Makes a mod from `old`, the folder of an old kjk-editor project or a folder
+/// with old `override/kjk-*` files (decision D10). The mod goes into `folder`,
+/// or into My mods under the name `id` or the name of the old folder.
+pub(crate) fn import(
+    old: &Path,
+    folder: Option<&Path>,
+    id: Option<&str>,
+) -> Result<ImportReport, String> {
+    let folder = match folder {
+        Some(folder) => folder.to_path_buf(),
+        None => {
+            let name = id.or_else(|| old.file_name()?.to_str());
+            studio_core::projects_folder(|var| std::env::var(var).ok())
+                .ok_or("Studio has no folder for new mods. Set KJK_HOME or KJK_STUDIO_PROJECTS.")?
+                .join(name.unwrap_or("imported-mod"))
+        }
+    };
+    let report = write(&folder, || {
+        if old.join("project.toml").is_file() {
+            import_old_project(old, &folder, id)
+        } else {
+            import_override_export(old, &folder, "k1", id)
+        }
+    })?;
+    crate::picker::record_recent(&report.dest_folder);
+    Ok(report)
+}

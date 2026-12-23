@@ -689,7 +689,7 @@ fn window(
             theme::section(ui, "Projects");
             ui.horizontal(|ui| {
                 if ui
-                    .button("Open folder…")
+                    .button("Open mod…")
                     .on_hover_text("Open the folder of any mod on this computer.")
                     .clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -705,9 +705,8 @@ fn window(
                     .clicked()
                     && let Some(src) = rfd::FileDialog::new().pick_folder()
                 {
-                    match import_folder_interactive(&src) {
+                    match crate::new_mod::import(&src, None, None) {
                         Ok(report) => {
-                            record_recent(&report.dest_folder);
                             picker.projects = projects();
                             picker.message = Some(format!(
                                 "Imported \"{}\" to {}.",
@@ -865,25 +864,6 @@ fn window(
     }
     if let Some(opening) = opening {
         open(picker, &mut commands, &mut camera_request, opening);
-    }
-}
-
-/// Imports either a legacy 0.20.x project folder or an `override/kjk-*` export
-/// folder into `<studio/projects>/<mod-id>/` (decision D10).
-pub(crate) fn import_folder_interactive(
-    src: &Path,
-) -> Result<studio_core::import::ImportReport, String> {
-    let default_root = studio_core::projects_folder(|var| std::env::var(var).ok())
-        .ok_or("No projects folder found: set KJK_HOME or KJK_STUDIO_PROJECTS.")?;
-    let stem = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("imported-mod");
-    let dest = default_root.join(stem);
-    if src.join("project.toml").is_file() {
-        studio_core::import::import_old_project(src, &dest, None)
-    } else {
-        studio_core::import::import_override_export(src, &dest, "k1", None)
     }
 }
 

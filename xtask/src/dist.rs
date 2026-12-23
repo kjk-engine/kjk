@@ -244,8 +244,8 @@ macOS:    the apps are not signed by a known developer, so macOS refuses
 Starting kjk-studio without arguments opens the project and level picker.
 Studio finds your games and uses the same settings as kjk.
 
-Mod folders and export
-----------------------
+Mod folders
+-----------
 Every kjk Studio project is a standard kjk mod folder with a mod.toml
 manifest (engine_api = \"0.4\"). You can keep a project in any folder you
 choose. By default, new projects are created in:
@@ -255,13 +255,13 @@ choose. By default, new projects are created in:
 
 Editor-only settings stay in .kjk-studio/ inside the mod folder, and
 computer-specific files (test-play saves, temporary profiles, key
-bindings, and recovery copies) stay under kjk's studio folder. When you
-are ready to share a mod, use Studio's Export action or run
-`kjk mod pack` to build a .kjkmod archive.
+bindings, and recovery copies) stay under kjk's studio folder. To share a
+mod, send its folder or a zip file of it. Other players add it in the mod
+manager.
 
-kjk Studio exports kjk mods (.kjkmod archives) only. It does not export
-mods for the original Star Wars: Knights of the Old Republic or Knights
-of the Old Republic II games.
+The mods of kjk Studio work in kjk only. Studio does not export mods for
+the original Star Wars: Knights of the Old Republic or Knights of the Old
+Republic II programs.
 
 Importing projects from kjk-editor 0.20.x
 -----------------------------------------

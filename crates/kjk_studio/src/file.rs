@@ -226,7 +226,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             ui.close();
         }
         if ui
-            .button("Open project folder…")
+            .button("Open mod…")
             .on_hover_text("Open the folder of any mod on this computer.")
             .clicked()
         {
@@ -334,13 +334,14 @@ pub(crate) fn menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut Ui
             ui.close();
         }
         if ui
-            .button("Export .kjkmod…")
+            .button("Open folder")
             .on_hover_text(
-                "Check size and archive limits, then pack this project into a .kjkmod archive.",
+                "Show the files of this mod. Other players add the folder, or a zip file of it, \
+                 in the mod manager.",
             )
             .clicked()
         {
-            state.pending_commands.push("export".into());
+            kjk_game::report::open_folder(&current);
             ui.close();
         }
         ui.separator();

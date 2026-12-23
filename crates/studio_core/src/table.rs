@@ -1138,7 +1138,7 @@ pub static GROUPS: &[Group] = &[
         ],
     ),
     group(
-        "Testing and packing",
+        "Testing",
         "These commands save the project first. The play commands open the game in a window of its own.",
         &[
             writes(
@@ -1184,7 +1184,7 @@ pub static GROUPS: &[Group] = &[
             writes(
                 "export [<file...>]",
                 "packed the mod",
-                "Packs the mod into a `.kjkmod` file in Studio's folder `exports`.",
+                "Packs the mod into a `.kjkmod` file in Studio's folder `exports`. Only scripts need this command. The game and the mod manager use the mod's folder.",
             ),
             writes(
                 "recover write",

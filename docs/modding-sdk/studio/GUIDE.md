@@ -1,8 +1,8 @@
 # kjk Studio Guide
 
-kjk Studio (`kjk-studio`) is the visual editor of the kjk Modding SDK. You use it to edit existing KOTOR and KOTOR 2 areas, assemble new maps from KOTOR and Jedi Academy rooms, place props and collision, author quests, conversations, and scripts, tune lighting, bake lightmaps, and pack finished mods for kjk.
+kjk Studio (`kjk-studio`) is the visual editor of the kjk Modding SDK. You use it to edit existing KOTOR and KOTOR 2 areas, assemble new maps from KOTOR and Jedi Academy rooms, place props and collision, author quests, conversations, and scripts, tune lighting, and bake lightmaps.
 
-Every kjk Studio project is a standard kjk mod folder. Nothing is ever written into your game install folders. What you test in Studio is the exact mod folder that players load through a profile or install as a packed `.kjkmod` archive.
+Every kjk Studio project is a standard kjk mod folder. Nothing is ever written into your game install folders. What you test in Studio is the exact mod folder that players add in the mod manager.
 
 ## Starting kjk Studio
 
@@ -81,7 +81,7 @@ my-adventure/
 │   └── <module>/            # Kept lightmap bakes
 ├── ja/
 │   └── cuts/<level>.toml    # Jedi Academy room cuts
-└── .kjk-studio/             # Editor-only files, never packed or read by the game
+└── .kjk-studio/             # Editor-only files, never read by the game
     ├── project.toml         # Open levels, and the mods of test play
     ├── bake-levels.toml     # Room brightness targets for baking
     ├── bakes/<module>.made-from
@@ -103,7 +103,7 @@ Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or as
 
 ### Editor-Only Files and Machine-Local Data
 
-Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.claude/`, a top-level `target/` folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, keys install caches, or packs a `.kjkmod` archive. `kjk mod verify` refuses any archive containing them.
+Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.claude/`, a top-level `target/` folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, and keys install caches.
 
 Changing editor settings or committing your mod folder in Git never invalidates caches or changes a mod's co-op digest.
 
@@ -224,40 +224,30 @@ Click a problem to go to its place. Studio selects the object in the level, or i
 
 A mistake in a script or in a record does not keep your project closed. Studio then shows the level without the scripts, records, textures and models of the project, and the panel says why. Correct the mistake, save, and open the project again.
 
-## Exporting and Sharing Your Mod
+## Sharing Your Mod
 
-kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.
+A mod is finished when it is saved. There is nothing to export. The game loads the mod from its folder, and **Open folder** in the File menu shows that folder.
 
-When you choose **Export mod** (or run the CLI commands yourself), Studio runs the same validation checks as `kjk mod check`, packs the folder with `kjk mod pack` (automatically stripping `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and OS junk files), and passes `--key` to sign the archive when `KJK_SIGNING_KEY` is set or `<kjk>/studio/signing-key.toml` exists.
+To send the mod to another player, send the folder or a zip file of it. The other player adds it in the mod manager.
+
+Check the mod first:
 
 ```sh
-kjk mod check ./my-adventure
-kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
-kjk mod verify ./my-adventure.kjkmod
+kjk mod check my-adventure
 ```
 
-### Archive Limits and Co-op Sync
-
-Packed `.kjkmod` archives enforce these hard limits:
-
-- 128 MiB compressed total;
-- 256 MiB uncompressed total;
-- 32 MiB per entry;
-- 8,192 entries;
-- 240 bytes per entry path.
-
-Co-op lobby sync has a 64 MiB limit for redistributable mods. Before packing, Studio checks your project's size against both limits. If kept lightmap bakes push your mod close to or over 64 MiB (or the archive limits), Studio warns you and suggests moving `bakes/` into a separate client-only lighting mod.
+In co-op, every player adds the mod in the mod manager before they play together. The game does not send a mod folder to the players who join.
 
 ### Co-op Compatibility
 
-A mod folder and its packed `.kjkmod` archive produce the exact same simulation digest.
+The game compares the mods of the players in co-op:
 
 - **Checked in the co-op handshake:** collision boxes, solid props and panels, navigation links, new map recipes (excluding the sky), Jedi Academy cuts (including the source level digest), solid Jedi Academy prop collision meshes, edited `.git`/`.are` files, templates, conversations, quests, scripts, and rules.
 - **Visual-only (not required to match):** placed lights, lamps, sun, light fitting kinds, kept lightmap bakes, non-solid props and panels, ambient effects, and skies. Players with different lighting mods or bakes can still play co-op together.
 
-### No Export for Original Games
+### Only for kjk
 
-kjk Studio exports kjk mods only. It does not export loose-file mods for the original BioWare or Obsidian executables. Exporting for the original games would require copying stock room models into `.mod` files and maintaining a second mod writer, which kjk intentionally avoids.
+The mods of kjk Studio work in kjk only. Studio makes no mods for the original programs of BioWare and Obsidian, because that needs copies of the games' room models in `.mod` files.
 
 ## Working with an AI Agent
 
@@ -279,7 +269,7 @@ A program without MCP can write commands into a file. [AGENT.md](AGENT.md) descr
 
 - **GUI toolkit version.** kjk Studio currently uses egui 0.36 (via `bevy_egui` 0.43), while `kjk-save-editor` uses egui 0.37. Studio will upgrade to egui 0.37 when `bevy_egui` updates to support it.
 - **Rooms come from installed games.** New maps assemble existing KOTOR rooms and cut Jedi Academy rooms. Custom room geometry authored outside the games is not imported yet.
-- **No export for original KOTOR or TSL executables.** Studio mods play in `kjk` only.
+- **No mods for the original KOTOR or TSL programs.** Studio mods play in `kjk` only.
 - **Shared area names.** Editing `override/<area>.git` affects every module that uses that area name. Studio warns when you edit a shared area.
 - **Props and the navigation mesh.** Solid props block characters and projectiles, but characters do not automatically path around or over them unless you place a matching `block` or `walkable` collision box.
 - **Rotation axes.** Only lamps rotate on pitch and roll; other objects, props, panels, and collision boxes rotate around Z (yaw) only.

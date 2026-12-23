@@ -74,7 +74,7 @@ Each command in the [list of commands](#the-commands) has one of these words:
 | reads | Nothing. | Always. |
 | view | The selection, the camera, or what the window shows. A picture counts here too. | With Allow and Ask first. |
 | edit | The open project in Studio's memory. Undo takes it back. | With Allow and Ask first. |
-| disk | Files, such as the saved project, a bake or a packed mod. | With Allow. |
+| disk | Files, such as the saved project or a bake. | With Allow. |
 | player | Something that only the player decides. | Never. |
 
 Two questions belong to the player alone. When an AI opens another project or level, or closes Studio, and the project has unsaved changes, Studio asks the player first. The call ends with the code `PERSON_ONLY`, and `asks_player` in `studio_status` is `true` until the player has answered. After a crash, only the player takes or throws away the copy that Studio kept.
@@ -465,7 +465,7 @@ These commands change the whole level. `-` takes a script away.
 - `area dry <room> on|off` (edit): Says whether a room stays dry in the rain.
 - `area sky <sky>` (edit): Picks a sky of Jedi Academy. `none` takes it away.
 
-### Testing and packing
+### Testing
 
 These commands save the project first. The play commands open the game in a window of its own.
 
@@ -477,7 +477,7 @@ These commands save the project first. The play commands open the game in a wind
 - `walk here` (disk): Starts the walk where the camera is.
 - `audit` (disk): Checks whether a character can leave the level through its walls.
 - `mod version <version>` (disk): Changes the version of the mod.
-- `export [<file...>]` (disk): Packs the mod into a `.kjkmod` file in Studio's folder `exports`.
+- `export [<file...>]` (disk): Packs the mod into a `.kjkmod` file in Studio's folder `exports`. Only scripts need this command. The game and the mod manager use the mod's folder.
 - `recover write` (disk): Writes the copy that Studio offers after a crash.
 
 ### Levels and projects

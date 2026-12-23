@@ -257,7 +257,7 @@ pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_st
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Open mod folder…").clicked()
+                if ui.button("Open mod…").clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
                     chosen = Some(crate::file::Leave::OpenProject(folder));

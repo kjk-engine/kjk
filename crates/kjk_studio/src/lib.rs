@@ -31,6 +31,7 @@ mod links;
 mod listen;
 mod markers;
 mod nav_links;
+mod new_mod;
 mod outliner;
 mod picker;
 mod picture;
@@ -763,35 +764,8 @@ fn run_import(source: Option<&str>, out: Option<&Path>, id: Option<&str>) -> Exi
         eprintln!("kjk-studio import: specify the legacy project or override folder to import");
         return ExitCode::from(2);
     };
-    let src_path = Path::new(source);
-    let dest = match out {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let stem = id.unwrap_or_else(|| {
-                src_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("imported-mod")
-            });
-            match studio_core::projects_folder(|var| std::env::var(var).ok()) {
-                Some(projects) => projects.join(stem),
-                None => {
-                    eprintln!(
-                        "kjk-studio import: pass --out FOLDER or set KJK_HOME / KJK_STUDIO_PROJECTS"
-                    );
-                    return ExitCode::from(2);
-                }
-            }
-        }
-    };
-    let result = if src_path.join("project.toml").is_file() {
-        studio_core::import::import_old_project(src_path, &dest, id)
-    } else {
-        studio_core::import::import_override_export(src_path, &dest, "k1", id)
-    };
-    match result {
+    match new_mod::import(Path::new(source), out, id) {
         Ok(report) => {
-            picker::record_recent(&report.dest_folder);
             println!(
                 "Imported mod \"{}\" into {} (redistributable = {}).",
                 report.mod_id,
@@ -924,7 +898,7 @@ fn make(
 ) -> Result<Project, String> {
     let (area, git) = install_area(discovery, game, module)?;
     let project = Project::new(id, id, folder.to_path_buf(), game.key(), module, &area, git)?;
-    save_whole(&project)?;
+    new_mod::save(&project)?;
     Ok(project)
 }
 
@@ -986,22 +960,14 @@ fn make_map(
         module_scripts: BTreeMap::new(),
         ja_sky: None,
     };
-    let project = match into {
-        Some(mut project) => {
-            project.add_map(map, git, Some(are))?;
-            project
-        }
-        None => Project::new_map(
-            id,
-            id,
-            folder.to_path_buf(),
-            game.key(),
-            map,
-            git,
-            Some(are),
-        )?,
-    };
-    save_whole(&project)?;
+    if let Some(mut project) = into {
+        project.add_map(map, git, Some(are))?;
+        save_whole(&project)?;
+        return Ok(project);
+    }
+    let folder = folder.to_path_buf();
+    let project = Project::new_map(id, id, folder, game.key(), map, git, Some(are))?;
+    new_mod::save(&project)?;
     Ok(project)
 }
 
@@ -1195,7 +1161,7 @@ fn setup_proving_ground(
             module,
             studio_core::git::empty(),
         )?;
-        save_whole(&proj)?;
+        new_mod::save(&proj)?;
         proj
     };
     let program = kjk_program()?;

@@ -152,6 +152,34 @@ fn the_panels_take_their_colors_from_the_theme() {
     assert_eq!(own, with_their_own.map(String::from).into());
 }
 
+/// A mod is finished as a folder. Nothing in Studio and no text about it asks
+/// for a package. The command `export` stays for scripts.
+#[test]
+fn no_text_of_studio_asks_for_a_package() {
+    let packs: BTreeSet<String> = sources("crates/kjk_studio/src")
+        .into_iter()
+        .filter(|(_, text)| text.contains("kjkmod"))
+        .map(|(path, _)| file_name(&path))
+        .collect();
+    assert_eq!(packs, ["commands.rs".to_string()].into());
+    let docs = [
+        "skills/kjk-studio/SKILL.md",
+        "docs/modding-sdk/studio/GUIDE.md",
+        "docs/modding-sdk/studio/DEMO.md",
+        "docs/modding-sdk/studio/IMPORT.md",
+    ]
+    .map(|path| {
+        let text = std::fs::read_to_string(xtask::repo_root().join(path)).expect("a document");
+        (path, text)
+    });
+    let readme = ("README.txt", xtask::dist::studio_readme());
+    for (name, text) in docs.into_iter().chain([readme]) {
+        for word in ["mod pack", "kjkmod archive", "`.kjkmod`"] {
+            assert!(!text.contains(word), "{name}: {word}");
+        }
+    }
+}
+
 fn file_name(path: &Path) -> String {
     let name = path.file_name().expect("a name");
     name.to_string_lossy().into_owned()

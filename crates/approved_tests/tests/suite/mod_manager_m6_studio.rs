@@ -517,6 +517,46 @@ fn a_project_knows_the_whole_path_of_its_folder() {
     assert_eq!(project.folder, whole);
 }
 
+/// Every new mod of Studio goes into a folder that has no mod.
+#[test]
+fn an_old_project_never_takes_the_place_of_a_mod() {
+    let temp = Temp::new("studio-import");
+    let old = temp.0.join("old");
+    write_files(
+        &old,
+        &[
+            (
+                "project.toml",
+                b"name = \"Old\"\ngame = \"k1\"\nmodule = \"danm13\"\narea = \"danm13\"\n",
+            ),
+            ("danm13.git", &studio_core::git::empty().write()),
+        ],
+    );
+    let import = || {
+        let out = Process::new(studio_bin())
+            .env("KJK_HOME", temp.0.join("home"))
+            .env_remove("KJK_STUDIO_PROJECTS")
+            .arg("import")
+            .arg(&old)
+            .output()
+            .expect("starts Studio");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (worked, said) = import();
+    assert!(worked, "{said}");
+    let folder = temp.0.join("home/studio/projects/old");
+    let manifest = folder.join("mod.toml");
+    let made = fs::read_to_string(&manifest).expect("the mod");
+    fs::write(&manifest, format!("{made}# The player's own line.\n")).expect("writes the mod");
+    let before = files(&folder);
+    let (worked, said) = import();
+    assert!(!worked && said.contains("has a mod already"), "{said}");
+    assert_eq!(changed(&before, &files(&folder)), Vec::<String>::new());
+}
+
 /// `kjk-studio <folder>` opens the mod in that folder, whoever made it. A mod
 /// that has nothing for Studio is an error with the reason.
 #[test]
