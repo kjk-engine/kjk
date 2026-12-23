@@ -946,7 +946,8 @@ fn read_row_labels(input: &mut Reader) -> Result<Vec<(u16, String)>, DecodeError
 /// Fits `snapshot`, made with the sets `was`, to `level`'s sets
 /// (`Snapshot::fit_stances`). The sets it is fitted to are the level's when
 /// the snapshot's rules are MDA, and none under JA's rules, as
-/// `SimWorld::stance_ids` gives them. Returns those sets and the names of the
+/// `SimWorld::stance_ids` gives them. In a level without Jedi Academy's
+/// skeleton no fighter keeps a pose. Returns those sets and the names of the
 /// sets that are gone.
 fn fit_snapshot(
     snapshot: &mut Snapshot,

@@ -279,7 +279,9 @@ pub fn install(app: &mut App, headless: bool) {
     .add_systems(Update, crate::ui::attach_egui)
     .add_systems(
         Update,
-        (take_names, commands, publish).run_if(resource_exists::<Picker>),
+        // `commands` removes the picker when it opens a project, so each
+        // system asks for it again.
+        (take_names, commands, publish).distributive_run_if(resource_exists::<Picker>),
     )
     .add_systems(
         EguiPrimaryContextPass,
