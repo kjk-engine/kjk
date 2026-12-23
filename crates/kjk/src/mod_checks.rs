@@ -484,6 +484,15 @@ impl ItemLook {
                 .collect(),
         })
     }
+
+    /// Whether a character can have this item in one hand and `other` in the
+    /// other hand. Both are weapons for one hand, and both shoot or neither
+    /// does.
+    pub(crate) fn pairs_with(&self, other: &ItemLook) -> bool {
+        let both = item::HAND_SLOTS;
+        let one_hand = |look: &ItemLook| look.in_hand && look.slots & both == both;
+        one_hand(self) && one_hand(other) && self.shoots == other.shoots
+    }
 }
 
 /// The names of the pictures on the bodies that a player can choose, for

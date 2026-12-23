@@ -94,7 +94,7 @@ impl PreviewAnswer {
         let mut named = Vec::new();
         for (nth, one) in self.shown.iter().enumerate() {
             let general = format!("Thing {}", nth + 1);
-            let thing = untrusted::name_or(&one.name, &general);
+            let thing = mod_scene::name_or(&one.name, &general);
             named.extend(one.pictures.iter().map(|picture| Picture {
                 file: picture.file.clone(),
                 shows: format!("{thing}, {}", picture.shows),

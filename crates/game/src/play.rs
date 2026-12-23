@@ -1071,13 +1071,18 @@ pub fn load_for(
             crate::by_hand::give_items(&mut world, options.items)?;
             // The arena's player carries every item K1 has (`arena::gear`), the
             // saber in hand unless its sheet holds a blaster (`--class
-            // soldier@ROW`).
+            // soldier@ROW`). Of an item that `--item` or `--equip` names, the
+            // player has as many as these options say.
             let blaster = options.sheet.weapons[0]
                 .is_some_and(|w| matches!(w.delivery, sim::combat::Delivery::Blaster(_)));
             if let Some(library) = world.level().scripts().cloned()
                 && world.level().arena_rules().is_some()
             {
-                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library))?;
+                let named: Vec<&str> = (options.items.iter().map(|(name, _)| name))
+                    .chain(options.equip)
+                    .map(String::as_str)
+                    .collect();
+                crate::by_hand::give_items(&mut world, &crate::arena::gear(&library, &named))?;
                 // The guns `--class soldier@ROW,ROW` names, drawn in hand
                 // (`Library::gun_of_row`).
                 let slots = [

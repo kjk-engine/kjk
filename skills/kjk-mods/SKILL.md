@@ -192,6 +192,7 @@ A tool over MCP has the same options as the command. The names are the same, wit
 | `preview my-staff look:47,look:193` | `preview` with `{ "mod": "my-staff", "name": "look:47,look:193" }` |
 | `preview my-staff --stock ia_class4_001` | `preview` with `{ "mod": "my-staff", "stock": "ia_class4_001" }` |
 | `try my-quest --give my_reward --give g_i_medeqpmnt01=5` | `try` with `{ "mod": "my-quest", "give": ["my_reward", "g_i_medeqpmnt01=5"] }` |
+| `try my-sabers --give my_saber --give my_shoto` | `try` with `{ "mod": "my-sabers", "give": ["my_saber", "my_shoto"] }`. The character holds one in each hand, because both are weapons for one hand. |
 | `try my-power --power MY_POWER` | `try` with `{ "mod": "my-power", "power": "MY_POWER" }` |
 | `try my-quest --talk my_quest --picks 2,1` | `try` with `{ "mod": "my-quest", "talk": "my_quest", "picks": [2, 1] }` |
 | `try my-quest --talk my_quest --quest my_quest=20` | `try` with `{ "mod": "my-quest", "talk": "my_quest", "quests": ["my_quest=20"] }` |
@@ -233,13 +234,14 @@ A long guide answers with a list of its sections. Ask for one section with its n
 | A row of `baseitems.2da` | `kind` is `base-items`. |
 | A look for a character | `kind` is `looks`. The answer has the `row` of `appearance.2da`. Call `preview` with your mod and the name `look:47,look:193` to see the looks of rows 47 and 193. |
 | A Force power or a feat | `kind` is `powers` or `feats`. |
+| A voice for a character | `kind` is `soundsets`. The answer has the `row` for the field `SoundSetFile`. |
 | A sound, music, a picture or a model | `kind` is `sounds`, `music`, `textures` or `models`. |
 | An area | `{ "kind": "modules", "text": "upper city", "game": "k1" }` answers with the code of the module, such as `tar_m02ac`, the name, and the name of the area's file. |
 | A function or a constant for a script | `{ "kind": "scripts", "text": "heal", "game": "k1" }` answers with the declaration and the game's own comment. |
 
 These kinds need `module` with the code of an area's module: `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` and `places`. Each entry has the tag, the template, the name and the position. `objects` has everything that stands in the area, and `goods` has what the shops sell. A thing that a script of the game brings in later is missing.
 
-`places` answers with free positions on the ground for a new character. The `text` names the thing that the character stands near, such as `{ "kind": "places", "text": "zelka", "game": "k1", "module": "tar_m02ac" }`. Without a text, the places are near the entry of the area. `facing` is the direction from the new place to the thing. Its two numbers are the X and the Y of the direction, which are `XOrientation` and `YOrientation` in a record.
+`places` answers with free positions on the ground for a new character. The `text` names the thing that the character stands near, such as `{ "kind": "places", "text": "zelka", "game": "k1", "module": "tar_m02ac" }`. Without a text, the places are near the entry of the area. `free` says how many metres of free floor the place has around it. Take a place with 1.5 or more when there is one, because the player has to reach the character. `facing` is the direction from the new place to the thing. Its two numbers are the X and the Y of the direction, which are `XOrientation` and `YOrientation` in a record.
 
 ### Rules for a new mod
 
@@ -277,7 +279,7 @@ textures/<short>_metal.png
 
 - Every blade has a `[[blades]]` table. `start` is the place where the blade leaves the hilt, `direction` is where it points, and `length` is its length. Leave `length` of the main blade at 1.0. The game decides how long the main blade is, and it treats a lightsaber with a `length` below 0.94 as a short lightsaber.
 - For the crossguard, remove the `#` signs in front of the blades `left` and `right` and in front of the shape `crossguard`. The side blades point along the Y axis. Start each side blade a little inside the end of the crossguard's tube, so that no gap shows.
-- The colour comes from `texture`. It is the same for all blades of one hilt. `w_lsabrered01` is red.
+- The colour comes from `texture`. It is the same for all blades of one hilt. `w_lsabrered01` is red. `w_lsabregold01` is orange, although its name says gold. `kjk mod guide models "colours of blades"` lists the picture of every colour in both games.
 - Add, move and resize the `[[shapes]]`. The kinds are `cylinder`, `box` and `ball`. Let the shapes overlap a little, so that no gap shows between them.
 - The game's own hilts are about 0.3 metres long and 0.05 metres thick, and their blades start 0.13 metres above the hand. Stay close to these sizes. Keep the part between -0.05 and 0.05 free of large shapes, because the hand closes around it.
 

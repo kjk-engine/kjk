@@ -20,6 +20,12 @@ const TURNS: usize = 16;
 const MOST: usize = 6;
 /// How far two places are from each other at least.
 const APART: f32 = 1.5;
+/// How far around a place kjk looks for the end of the free floor.
+const FAR: f32 = 3.0;
+/// A place with this much free floor around it is as good as one with more.
+/// Below it, a place with half a metre more comes first.
+const ENOUGH: f32 = 1.5;
+const BETTER: f32 = 0.5;
 /// How far the floor reaches from a place at least, in every direction.
 const FLOOR: f32 = 0.6;
 /// How far a place is from the middle of another thing at least.
@@ -29,7 +35,7 @@ const FROM_A_DOOR: f32 = 2.0;
 /// How far the line from a place to the thing stays from a door. A door
 /// stands between two rooms.
 const LINE_FROM_A_DOOR: f32 = 1.0;
-/// The length of a step along that line.
+/// The length of a step along that line, and away from a place.
 const STEP: f32 = 0.25;
 /// How much the floor can rise or fall in one step.
 const RISE: f32 = 0.4;
@@ -50,21 +56,24 @@ fn flat(a: Point, b: Point) -> f32 {
     (x * x + y * y).sqrt()
 }
 
-/// The free places near the thing that `wanted` names, or near the entry of
-/// the area without a name.
+/// The free places near the thing that `wanted` names. Without a name, and for
+/// the word "entry", they are near the entry of the area.
 pub(crate) fn near(look: &Look, wanted: &Search) -> Result<Vec<Fields>, String> {
     let ground = look.ground()?;
     let area = ground.area();
-    let thing = match wanted.is_empty() {
-        true => Near {
-            index: None,
-            name: "the entry of the area".into(),
-            position: ground.module.entry_position,
-            facing: ground.module.entry_direction,
-        },
-        false => named(look, area, wanted)?,
+    let entry = || Near {
+        index: None,
+        name: "the entry of the area".into(),
+        position: ground.module.entry_position,
+        facing: ground.module.entry_direction,
     };
-    let reach = RINGS.iter().fold(0.0, |most: f32, ring| most.max(*ring)) + 2.0 * FLOOR;
+    let thing = match named(look, area, wanted) {
+        _ if wanted.is_empty() => entry(),
+        // Few areas have a thing with such a name.
+        Err(_) if wanted.is_one_of(&["entry", "entrance"]) => entry(),
+        found => found?,
+    };
+    let reach = RINGS.iter().fold(0.0, |most: f32, ring| most.max(*ring)) + FAR + FLOOR;
     let faces: Vec<[Point; 3]> = (ground.collision.nav_faces().into_iter())
         .filter(|face| touches(face, thing.position, reach))
         .collect();
@@ -73,7 +82,7 @@ pub(crate) fn near(look: &Look, wanted: &Search) -> Result<Vec<Fields>, String> 
         area,
         thing: &thing,
     };
-    let mut places: Vec<Point> = Vec::new();
+    let mut all: Vec<(Point, f32)> = Vec::new();
     for ring in RINGS {
         for turn in 0..TURNS {
             // The first place is in front of the thing. The next ones are to
@@ -87,17 +96,22 @@ pub(crate) fn near(look: &Look, wanted: &Search) -> Result<Vec<Fields>, String> 
                 thing.position[1] + ring * (x * sin + y * cos),
                 thing.position[2],
             ];
-            if places.len() < MOST
-                && let Some(at) = floor.free(at)
-                && places.iter().all(|other| flat(*other, at) >= APART)
-            {
-                places.push(at);
-            }
+            all.extend(floor.free(at).map(|at| (at, floor.around(at))));
+        }
+    }
+    // The places with the same amount of free floor stay in their order.
+    let tight = |free: f32| ((ENOUGH - free).max(0.0) / BETTER).ceil() as u32;
+    all.sort_by_key(|(_, free)| tight(*free));
+    let mut places: Vec<(Point, f32)> = Vec::new();
+    for (at, free) in all {
+        let apart = (places.iter()).all(|(other, _)| flat(*other, at) >= APART);
+        if places.len() < MOST && apart {
+            places.push((at, free));
         }
     }
     Ok(places
         .into_iter()
-        .map(|at| {
+        .map(|(at, free)| {
             let distance = flat(at, thing.position);
             let toward = [0, 1].map(|axis| (thing.position[axis] - at[axis]) / distance);
             Fields::from_iter([
@@ -105,6 +119,7 @@ pub(crate) fn near(look: &Look, wanted: &Search) -> Result<Vec<Fields>, String> 
                 ("position".to_string(), rounded(at)),
                 ("facing".to_string(), rounded(toward)),
                 ("distance".to_string(), round(distance)),
+                ("free".to_string(), round(free)),
             ])
         })
         .collect())
@@ -170,6 +185,30 @@ impl Floor<'_> {
             flat(thing.position, at) >= least
         });
         (around && clear && self.in_sight(at)).then_some(at)
+    }
+
+    /// How far the free floor reaches from `at` in every direction, up to
+    /// [`FAR`]. It ends at a wall, at a drop, and at the middle of another
+    /// thing.
+    fn around(&self, at: Point) -> f32 {
+        let floor = (0..TURNS).map(|turn| {
+            let (sin, cos) = (turn as f32 * std::f32::consts::TAU / TURNS as f32).sin_cos();
+            let (mut height, mut free) = (at[2], 0.0);
+            while free < FAR {
+                let next = free + STEP;
+                let point = [at[0] + next * cos, at[1] + next * sin, height];
+                let Some(there) = self.mesh.height(point, RISE, RISE) else {
+                    break;
+                };
+                (height, free) = (there, next);
+            }
+            free
+        });
+        let solid =
+            |thing: &&Instance| matches!(thing.kind, Kind::Door | Kind::Creature | Kind::Placeable);
+        let things = self.others().filter(solid);
+        let things = things.map(|thing| flat(thing.position, at));
+        floor.chain(things).fold(FAR, f32::min)
     }
 
     /// The things of the area, without the thing itself.

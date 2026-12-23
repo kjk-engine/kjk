@@ -125,7 +125,8 @@ pub struct GuideAnswer {
 }
 
 /// The guide about `topic`, or the list of the topics. `section` picks a part
-/// of it by the number or the words of its heading. For the rules, it picks a
+/// of it by the number or the words of its heading, or a smaller part by the
+/// words of a heading inside a section. For the rules, it picks a
 /// part of the rulebook, or the rules that have all of its words.
 pub fn guide(topic: Option<&str>, section: Option<&str>) -> Result<GuideAnswer> {
     let Some(named) = topic else {
@@ -179,7 +180,7 @@ fn document(
     text: &'static str,
     section: Option<&str>,
 ) -> Result<(String, Vec<Section>)> {
-    let parts = parts(text);
+    let parts = parts(text, &["## "]);
     let sections = || -> Vec<Section> {
         let numbered = parts.iter().enumerate().skip(1);
         numbered
@@ -191,11 +192,13 @@ fn document(
     };
     if let Some(section) = section {
         let wanted = section.to_lowercase();
+        let smaller = self::parts(text, &["## ", "### "]);
         let found = match wanted.parse::<usize>() {
             Ok(number) => parts.get(number).filter(|_| number > 0),
-            Err(_) => {
-                (parts.iter().skip(1)).find(|(title, _)| title.to_lowercase().contains(&wanted))
-            }
+            // A part of a section has a heading too.
+            Err(_) => (parts.iter().skip(1))
+                .chain(smaller.iter().skip(1))
+                .find(|(title, _)| title.to_lowercase().contains(&wanted)),
         };
         let (_, text) = found.ok_or_else(|| no_section(topic, section))?;
         return Ok((for_players(text), Vec::new()));
@@ -220,16 +223,18 @@ fn without_header(text: &str) -> &str {
     body.map_or(text, |(_, body)| body.trim_start())
 }
 
-/// The part of `text` before its first heading of the second level, and then
-/// each such heading, without a number of its own, with the text below it.
-fn parts(text: &str) -> Vec<(&str, &str)> {
+/// The part of `text` before its first heading that starts with one of `marks`,
+/// and then each such heading, without a number of its own, with the text below
+/// it.
+fn parts<'t>(text: &'t str, marks: &[&str]) -> Vec<(&'t str, &'t str)> {
     let mut starts = vec![("", 0)];
     let (mut at, mut in_code) = (0, false);
     for line in text.split_inclusive('\n') {
         if line.starts_with("```") {
             in_code = !in_code;
         }
-        if let Some(title) = line.strip_prefix("## ").filter(|_| !in_code) {
+        let heading = marks.iter().find_map(|mark| line.strip_prefix(mark));
+        if let Some(title) = heading.filter(|_| !in_code) {
             let title = title.trim();
             let bare = title.trim_start_matches(|c: char| c.is_ascii_digit());
             starts.push((bare.strip_prefix(". ").unwrap_or(title), at));

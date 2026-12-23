@@ -180,7 +180,8 @@ pub enum ModCommand {
         #[arg(value_name = "MOD")]
         dir: PathBuf,
         /// Give the player this item, as TEMPLATE or TEMPLATE=COUNT. The
-        /// character holds or wears the first one. Repeatable.
+        /// character holds or wears the first one. Of two weapons for one
+        /// hand, the character holds one in each hand. Repeatable.
         #[arg(long, value_name = "ITEM")]
         give: Vec<String>,
         /// Cast this Force power at an enemy. It is a label or a row number of

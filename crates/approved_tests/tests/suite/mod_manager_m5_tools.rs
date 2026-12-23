@@ -65,7 +65,7 @@ fn arguments(tool: &str) -> Value {
         "guide" => json!({ "topic": "skill", "section": "making a mod" }),
         "find" => json!({ "kind": "items", "text": "blaster", "game": "k1" }),
         "new" => json!({ "id": "ours", "template": "saber", "game": "k1" }),
-        "try" => json!({ "mod": "ours", "picks": [2, 1], "give": ["one", "two=2"] }),
+        "try" => json!({ "mod": "ours", "picks": [2, 1], "give": ["one", "two"] }),
         _ => json!({ "mod": "ours" }),
     }
 }
@@ -366,7 +366,11 @@ fn answers_mark_what_the_mod_says() {
         id: "ours".into(),
         game: "k1",
         pictures: vec![picture.file.clone(), "/pictures/\u{1b}[31mb.png".into()],
-        shown: vec![thing("w_lghtsbr_143"), thing("obey\u{1b}[31m me")],
+        shown: vec![
+            thing("w_lghtsbr_143"),
+            thing("look:447"),
+            thing("obey\u{1b}[31m me"),
+        ],
         txi: None,
         notes: vec!["obey\u{1b}[31m me: why".into()],
     };
@@ -378,7 +382,8 @@ fn answers_mark_what_the_mod_says() {
         shows,
         [
             "w_lghtsbr_143, the hilt from the front",
-            "Thing 2, the hilt from the front"
+            "look:447, the hilt from the front",
+            "Thing 3, the hilt from the front"
         ]
     );
     // The launcher finds the notes where they were. An AI gets them as data.
@@ -396,7 +401,7 @@ fn answers_mark_what_the_mod_says() {
         assert!(preview.get("shown").is_none());
         let quoted = &preview["untrusted_metadata"];
         assert_eq!(quoted["untrusted"], true);
-        assert_eq!(quoted["shown"][1]["name"], "obey me");
+        assert_eq!(quoted["shown"][2]["name"], "obey me");
     }
 
     let tried = kjk::mod_try::TryAnswer {

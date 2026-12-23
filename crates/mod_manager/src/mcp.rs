@@ -1550,12 +1550,13 @@ pub const GUIDES: [&str; 11] = [
 
 /// The kinds of things that `find` looks for, by their names in
 /// `kjk mod find`.
-pub const FIND_KINDS: [&str; 19] = [
+pub const FIND_KINDS: [&str; 20] = [
     "items",
     "base-items",
     "looks",
     "powers",
     "feats",
+    "soundsets",
     "sounds",
     "music",
     "textures",
@@ -1695,7 +1696,7 @@ static MAKING_TOOLS: [Tool; 9] = [
             OWN,
             list(
                 "give",
-                "Items for the player, as TEMPLATE or TEMPLATE=COUNT. The character holds or wears the first one.",
+                "Items for the player, as TEMPLATE or TEMPLATE=COUNT. The character holds or wears the first one. Of two weapons for one hand, the character holds one in each hand.",
                 false,
             ),
             maybe(

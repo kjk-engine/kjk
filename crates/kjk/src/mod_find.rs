@@ -55,6 +55,9 @@ pub enum FindKind {
     /// Feats, which are the rows of feat.2da
     #[value(alias = "feat")]
     Feats,
+    /// The voices of characters, which are the rows of soundset.2da
+    #[value(alias = "soundset")]
+    Soundsets,
     /// Sound effects
     #[value(alias = "sound")]
     Sounds,
@@ -337,6 +340,11 @@ impl Search {
         self.words.is_empty()
     }
 
+    /// Whether the text is one of `words`.
+    pub(crate) fn is_one_of(&self, words: &[&str]) -> bool {
+        words.contains(&self.whole.as_str())
+    }
+
     /// How well `fields` fits, from 0 for a field that is the text itself. An
     /// entry in which a word is missing does not fit.
     pub(crate) fn fits(&self, fields: &Fields) -> Option<u8> {
@@ -475,6 +483,20 @@ impl<'a> Look<'a> {
                     ("label", json!(table.text(row, "label"))),
                     ("name", self.talk_text(table.int(row, "name")).into()),
                     ("icon", json!(table.resref(row, "icon"))),
+                ])
+            }),
+            K::Soundsets => self.rows("soundset", |row, table| {
+                let gender = match table.int(row, "gender") {
+                    Some(0) => Some("male"),
+                    Some(1) => Some("female"),
+                    _ => None,
+                };
+                entry([
+                    ("row", json!(row)),
+                    ("label", json!(table.text(row, "label"))),
+                    ("name", self.talk_text(table.int(row, "strref")).into()),
+                    ("gender", json!(gender)),
+                    ("sounds", json!(table.resref(row, "resref"))),
                 ])
             }),
             K::Sounds => {

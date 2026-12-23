@@ -71,7 +71,7 @@ kjk mod guide records 5
 kjk mod guide rules "force points"
 ```
 
-`kjk mod guide` prints this page and the other documents about mods. The program has them in itself, so a maker of a mod needs neither a website nor the source code of kjk. Without a topic, the command lists the guides. A long guide answers with a list of its sections. The second command prints section 5 of the guide `records`. Words of the heading work too. The guide `rules` comes from the rulebook that the game plays by. It takes the name of a part, such as `movement.ground`, or words that a rule must have.
+`kjk mod guide` prints this page and the other documents about mods. The program has them in itself, so a maker of a mod needs neither a website nor the source code of kjk. Without a topic, the command lists the guides. A long guide answers with a list of its sections. The second command prints section 5 of the guide `records`. Words of the heading work too. The guide `rules` comes from the rulebook that the game plays by. It takes the name of a part, such as `force.pool`, or words that a rule must have.
 
 ```sh
 kjk mod find items "blaster pistol" --game k1
@@ -87,11 +87,12 @@ kjk mod find places zelka --game k1 --module tar_m02ac
 | `base-items` | The rows of `baseitems.2da`. |
 | `looks` | The rows of `appearance.2da`. `kjk mod preview <mod> look:47,look:193` draws the looks of rows 47 and 193. |
 | `powers`, `feats` | The rows of `spells.2da` and `feat.2da`. |
+| `soundsets` | The voices of characters. They are the rows of `soundset.2da`, and the field `SoundSetFile` of a character takes the number of a row. |
 | `sounds`, `music`, `textures`, `models` | The names of the files. |
 | `modules` | The code of each module, the name of its area and the name of the area's file. |
 | `scripts` | The functions and constants of the game's scripts, with the game's own comments. |
 | `characters`, `containers`, `objects`, `shops`, `goods`, `doors`, `waypoints` | What stands in one area, with the tag, the template and the position. `--module` names the area. |
-| `places` | Free positions near a thing in one area, or near its entry. |
+| `places` | Free positions near a thing in one area, or near its entry. `free` says how many metres of free floor each one has around it. Positions with 1.5 metres or more come first. |
 
 An answer has at most 50 entries and says how many more there are. An entry that comes from a mod says so. Something that a script of the game brings into an area later is not in the answer.
 
@@ -170,7 +171,7 @@ Any other mod is tried in a fight in the test area. When the mod has more to try
 
 | Option | What it does |
 | --- | --- |
-| `--give <item>` | Gives the item with this template to the player, who holds or wears it. `<item>=3` gives three. Use the option again for more items, which the player has in the inventory. |
+| `--give <item>` | Gives the item with this template to the player, who holds or wears it. `<item>=3` gives three. Use the option again for more items, which the player has in the inventory. When two of the items are weapons for one hand, the player holds one in each hand. |
 | `--power <label>` | Casts the Force power with this label in `spells.2da`. |
 | `--talk <tag>` | Talks to the character with this tag. |
 | `--picks 2,1` | Says which reply the player chooses each time, counted from 1. With `2,1` the player takes the second reply first, and then the first one. Without this option the player takes the first reply. |
