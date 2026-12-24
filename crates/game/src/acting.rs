@@ -47,6 +47,7 @@ use bevy::prelude::*;
 use sim::combat::death::DIE;
 use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
+use sim::combat::saber::Change;
 use sim::script::effects::blows;
 
 use crate::scene::Animator;
@@ -671,8 +672,10 @@ fn aimed_until(length: f32, transition: f32) -> f32 {
 }
 
 impl Attack {
-    /// Follows `fighter` (as its later snapshot has it).
-    pub fn follow(&mut self, fighter: Option<&sim::combat::Fighter>) {
+    /// Follows `fighter` (as its later snapshot has it). A character that gets
+    /// up from the floor raises its weapon again, and its timer rises for that
+    /// too. In the `classic` mode this is no attack.
+    pub fn follow(&mut self, fighter: Option<&sim::combat::Fighter>, classic: bool) {
         let Some(fighter) = fighter else {
             self.timer = None;
             self.off_timer = None;
@@ -682,7 +685,8 @@ impl Attack {
         let off_before = self.off_timer.replace(fighter.shooting.off_ms);
         let begun = before.is_some_and(|before| fighter.weapon_wait_ms > before)
             || off_before.is_some_and(|before| fighter.shooting.off_ms > before);
-        if begun && fighter.alive() {
+        let raises = classic && fighter.saber.change == Change::Raising;
+        if begun && fighter.alive() && !raises {
             self.count = self.count.wrapping_add(1);
             self.again = true;
         }
@@ -1454,7 +1458,8 @@ fn aimed_swing_check() -> (&'static str, Result<String, String>) {
 /// weapon timer begins one, the first look and a fall do not; a creature
 /// model's gun shoots `b0a1`, its bare hands alternate `g0a1` and `g0a2`;
 /// another body's rifle shoots `b7a1` (HK-47's), its blade swings `g2a1`
-/// and `g2a2`, and a creature model's set is tried after its wield's.
+/// and `g2a2`, and a creature model's set is tried after its wield's. In the
+/// Classic mode a creature that raises its weapon again begins none.
 #[cfg(feature = "probes")]
 pub fn attack_probes() -> sim::probe::Checks {
     use sim::combat::Fighter;
@@ -1464,7 +1469,7 @@ pub fn attack_probes() -> sim::probe::Checks {
     // The pending begun after each look at a timer.
     let mut look = |timer: i32| {
         fighter.weapon_wait_ms = timer;
-        attack.follow(Some(&fighter));
+        attack.follow(Some(&fighter), false);
         std::mem::take(&mut attack.once.pending)
     };
     let looks = [look(1500), look(900), look(2400)];
@@ -1481,20 +1486,33 @@ pub fn attack_probes() -> sim::probe::Checks {
         let mut rapid = Attack::default();
         let mut f = Fighter::fresh(10, 0);
         f.weapon_wait_ms = 1200;
-        rapid.follow(Some(&f));
+        rapid.follow(Some(&f), false);
         f.weapon_wait_ms = 1800;
-        rapid.follow(Some(&f));
+        rapid.follow(Some(&f), false);
         let first_pending = std::mem::take(&mut rapid.once.pending);
         rapid.once.from = Some(100.0);
         // Simulate rapid next shot while previous clip is still playing (`once.busy()`).
         f.weapon_wait_ms = 2400;
-        rapid.follow(Some(&f));
+        rapid.follow(Some(&f), false);
         let second_pending = std::mem::take(&mut rapid.once.pending);
         f.shooting.off_ms = 800;
-        rapid.follow(Some(&f));
+        rapid.follow(Some(&f), false);
         let off_pending = std::mem::take(&mut rapid.once.pending);
         first_pending && second_pending && off_pending && rapid.count == 3
     };
+    // How many attacks the Classic mode counts when the timer rises while the
+    // weapon does `change`.
+    let classic = |change| {
+        let mut attack = Attack::default();
+        let mut fighter = Fighter::fresh(10, 0);
+        fighter.saber.change = change;
+        for wait_ms in [0, 250] {
+            fighter.weapon_wait_ms = wait_ms;
+            attack.follow(Some(&fighter), true);
+        }
+        attack.count
+    };
+    let begun = [Change::Raising, Change::None].map(classic);
     vec![
         (
             "a rising weapon timer begins an attack, not the first look or a fall",
@@ -1505,6 +1523,13 @@ pub fn attack_probes() -> sim::probe::Checks {
             check(
                 rapid_retrigger,
                 format!("rapid_retrigger={rapid_retrigger}"),
+            ),
+        ),
+        (
+            "in the Classic mode, one who raises its weapon after a fall begins no attack",
+            check(
+                begun == [0, 1],
+                format!("attacks as it raises its weapon and as it strikes: {begun:?}"),
             ),
         ),
         (
