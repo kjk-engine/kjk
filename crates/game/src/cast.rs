@@ -95,6 +95,7 @@ use crate::head_look::{
     Gaze, Glance, Head, HeadBone, Hold, Hung, SEATED, crouches, head_bone, ja_head_heading, looks,
 };
 use crate::holdings::Holdings;
+use crate::odyssey_anim::Fall;
 use crate::ragdolls::{self, Doll, Dying, Lengths, Ragdolls};
 use crate::scene::{Animator, SceneModel};
 use crate::stance;
@@ -6672,36 +6673,20 @@ fn odyssey_clips(
     }
     let catalog =
         OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
+    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog);
+    // `place` lays the fall over this clip.
+    let state = state.under_its_fall(&catalog);
     let role = match state.gait_role() {
         GaitRole::Stand => crate::gait::PAUSE,
         GaitRole::Walk => crate::gait::WALK,
         GaitRole::Run => crate::gait::RUN,
     };
-    let chosen = crate::odyssey_anim::select_base_clip(&state, &catalog)
-        .filter(|chosen| state.alive && chosen.looping);
-    // A knockdown's clip shows the fall and then holds its last frame, with
-    // the character lying down. It is laid over the body as a held clip, not
-    // drawn as a loop.
-    let knocked = state.status == crate::odyssey_anim::OdysseyStatusLoop::Knockdown;
-    let (base, held) = match chosen {
-        Some(chosen) if knocked => (None, Some(chosen.clip)),
-        chosen => (
-            chosen.map(|chosen| BaseClip {
-                name: chosen.clip,
-                role,
-            }),
-            None,
-        ),
-    };
-    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog).or_else(|| {
-        held.map(|name| PairedClip {
-            name,
-            seconds: newest.time_ms as f32 / 1000.0,
-            ends: None,
-            is_force_cast: false,
-            force_leaping: false,
-        })
-    });
+    let base = crate::odyssey_anim::select_base_clip(&state, &catalog)
+        .filter(|chosen| state.alive && chosen.looping)
+        .map(|chosen| BaseClip {
+            name: chosen.clip,
+            role,
+        });
     OdysseyClips { paired, base }
 }
 
@@ -9915,6 +9900,10 @@ fn place<T: Transforms>(
     if let Some(playing) = &mut body.playing {
         playing.clear();
     }
+    // A knocked-down character's fall is laid over all its other clips.
+    let fall = (at.fighter.as_ref())
+        .filter(|_| odyssey_native && at.alive)
+        .and_then(|fighter| Fall::of(&fighter.saber, ms));
     match &mut body.look {
         Look::Retargeted {
             rig,
@@ -10072,13 +10061,17 @@ fn place<T: Transforms>(
                         one_shot_weight(clip.length(), transition, paired.seconds, paired.ends);
                     Some((clip, paired.seconds, weight))
                 });
+            let fall = (fall.and_then(|fall| fall.layers(acted))).unwrap_or(Vec::new());
+            let on_feet = on_feet && fall.is_empty();
             body.drawn.extend(
-                (paired.iter()).map(|(clip, _, weight)| (clip.name().to_string(), *weight)),
+                (paired.iter().chain(&fall))
+                    .map(|(clip, _, weight)| (clip.name().to_string(), *weight)),
             );
             shown.extend(paired);
             if !suppress_shows {
                 shown.extend(shows_shown);
             }
+            shown.extend(fall);
             let punched = unarmed.shown(acted, ms);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
@@ -10776,12 +10769,13 @@ fn place<T: Transforms>(
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
-            let on_feet = stands_on_feet(at, acting, ms);
+            let falls = fall.is_some_and(|fall| fall.layers(&clips.acted).is_some());
+            let on_feet = stands_on_feet(at, acting, ms) && !falls;
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);
             clips.flinch.follow(at.fighter.as_ref(), false, true);
-            clips.attack.follow(at.fighter.as_ref());
+            clips.attack.follow(at.fighter.as_ref(), odyssey_native);
             clips.throw.follow(at.fighter.as_ref(), figure.launcher);
             // Its scripted clips show and sound as a retargeted body's do,
             // whether or not a conversation holds the world.
@@ -10814,6 +10808,7 @@ fn place<T: Transforms>(
                     figure,
                     at,
                     (ms, world_held, armed),
+                    fall,
                     transforms,
                     playing,
                     face,
@@ -10878,7 +10873,8 @@ impl Clips {
     /// Poses the body in the clip it plays at `ms` (`at`, `pose_own`), a
     /// script's animation laid over it as it shows (`acting::Shows`), as a
     /// humanoid's is: a droid's weld, a beast's sleep, and a weaponless
-    /// hit's flinch. The clips it was posed in and how far into each
+    /// hit's flinch. A knocked-down creature's `fall` is laid over all of
+    /// them. The clips it was posed in and how far into each
     /// (seconds) go to `playing`, where its effects want them. Its hung
     /// head's `face` follows them.
     #[allow(clippy::too_many_arguments)]
@@ -10887,6 +10883,7 @@ impl Clips {
         figure: &Figure,
         at: &Blended,
         (ms, held, armed): (f64, bool, bool),
+        fall: Option<Fall>,
         transforms: &mut impl Transforms,
         mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
         face: Option<&crate::face::Face>,
@@ -10946,6 +10943,11 @@ impl Clips {
             .chain(attack)
             .chain(flinch)
             .chain(throw)
+            .chain(
+                fall.and_then(|fall| fall.layers(&self.acted))
+                    .into_iter()
+                    .flatten(),
+            )
         {
             clip.pose_over(seconds, weight, transforms);
             if let Some(face) = face {

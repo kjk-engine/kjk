@@ -57,6 +57,12 @@ pub(crate) fn follow(
     }
 }
 
+/// Whether `cell` moves with `entity`, because its origin follows it, or
+/// because it is measured from such a cell. The entity can never go in there.
+pub(crate) fn moves(frames: &Frames, entity: SimId, cell: CellId) -> bool {
+    frame_and_parents(frames, cell).any(|frame| anchor(frame) == Some(entity))
+}
+
 fn anchor(frame: &CellFrame) -> Option<SimId> {
     match frame.motion {
         FrameMotion::Anchored { entity, .. } => Some(entity),

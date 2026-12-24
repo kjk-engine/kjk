@@ -2066,6 +2066,7 @@ impl Universe {
                     let passed = || portal.passed(&self.frames, src_cell, pos_units);
                     if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
+                        && !anchor::moves(&self.frames, id.0, dst_cell)
                     {
                         let waits = |id, leader| {
                             let waiting = waiting.as_ref();

@@ -40,7 +40,7 @@ use collision::UNIT;
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    grapples, held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of, slide,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -1015,7 +1015,7 @@ pub(super) fn think(
         {
             fighting.0.target = None;
         }
-        let held_still = immobilized(&fighting.0, &player.0, now);
+        let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
             && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
@@ -1163,7 +1163,7 @@ pub(super) fn think(
                 }
                 continue;
             }
-            let held_still = immobilized(&fighting.0, &player.0, now);
+            let held_still = immobilized(&fighting.0, &player.0, now, ground_nav);
             let (link_caps, eff_run_mps) =
                 link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
@@ -1599,7 +1599,7 @@ pub(super) fn think(
         // When its last round's swing began (sim ms): its next round waits
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
-        let held_still = immobilized(fighter, ps, now);
+        let held_still = immobilized(fighter, ps, now, ground_nav);
         let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
@@ -2755,8 +2755,11 @@ const CHOICE_SALT: u64 = 0x6368_6f69;
 /// goes straight in, as KOTOR's mover stops on the spot itself: the walker
 /// stood 0.3 m off the Unknown World's elder's mark, his move never done
 /// and his conversation paused on it.
-fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64) -> bool {
-    fighter.pain_until > now
+fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav: bool) -> bool {
+    // Under Classic movement a push slides its target back and knocks it down.
+    // A scripted walk waits until the target is on its feet again.
+    ground_nav && slide::helpless(ps, fighter)
+        || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
         || fighter.grapple.is_some()
