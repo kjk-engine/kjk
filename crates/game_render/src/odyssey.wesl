@@ -50,7 +50,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) import kjk::ground_compose::{ground_windy};
 @if(SAND_RELIEF) import kjk::odyssey_ground::{quartz_at, quartz_dx, quartz_dy, quartz_normal};
 @if(SAND_RELIEF) import kjk::ground_compose::{sand_summit, sand_land, sand_risen, dune_direction};
-@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_printed, sand_lit, sand_lit_swell};
+@if(SAND_RELIEF) import kjk::sand_relief::{sand_base, sand_bed, sand_depth, sand_light, sand_normal, sand_sky, sand_sun, sand_floor, sand_raised, sand_found, sand_eye_floor, sand_gather, sand_printed, sand_print_shadow, sand_lit, sand_lit_swell};
 @if(SAND_RELIEF) import kjk::sand_switches::{FIND_ONCE};
 @if(GROUND_LAYERS && ROCK_WALL) import kjk::odyssey_rock_wall::{
     wall, wall_foot_share, wall_porous, wall_hit_normal, wall_own, wall_surface, WallLayer
@@ -3322,7 +3322,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // The walls of a print take the same deepened light as the ripples:
             // dark where they turn from the suns, bright where they face them.
             let wall = clamp(3.0*dot(axis,in.world_normal-sand_base),-0.62,0.20);
-            rt_lit *= 1.0+vec3<f32>(0.80,0.98,1.12)*wall*sand_printed;
+            let low_shadow = sand_print_shadow(xy,axis);
+            rt_lit *= 1.0+vec3<f32>(0.80,0.98,1.12)*max(wall,-0.30)*sand_printed*(1.0-low_shadow);
+            rt_lit *= 1.0-vec3<f32>(0.56,0.65,0.72)*low_shadow;
             rt_spec *= sand_lit.y;
 }
             if dark_room_light() > 0.001 {

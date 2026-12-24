@@ -516,6 +516,9 @@ pub struct Ground {
     /// The sand's ripples with real height and its look
     /// (`sand_relief`), from the file's `[sand]` table, or none.
     pub sand: Option<crate::sand_relief::Sand>,
+    /// The seconds the wind takes to fill a boot's print where it blows
+    /// freely, and in the full shelter of a swell (`trail_s` in `[sand]`).
+    pub sand_trail_s: [f32; 2],
     /// How high over the horizon a sun stands, in degrees, when the sand's
     /// ripples start to throw their own shadows from a map
     /// (`sand_relief::SAND_SUNS`). Over it their shadows are one mean value.
@@ -785,6 +788,9 @@ impl Ground {
         if !(0.0..=90.0).contains(&parsed.sand_low_sun_deg) {
             return Err("`sand_low_sun_deg` is from 0 to 90".into());
         }
+        let sand_trail_s = (parsed.sand.as_ref())
+            .map_or_else(crate::sand_relief::trail_s, |s| s.trail_s)
+            .map(|s| s.max(1.0));
         let sand = parsed
             .sand
             .map(|table| crate::sand_relief::Sand::read(table, folder, parsed.sand_wind))
@@ -848,6 +854,7 @@ impl Ground {
             variation_large_m: parsed.variation_large_m,
             sand_wind: parsed.sand_wind,
             sand_low_sun_deg: parsed.sand_low_sun_deg,
+            sand_trail_s,
             specular_aa: parsed.specular_aa.clamp(0.0, 1.0),
             sand,
             dunes: parsed.dunes,

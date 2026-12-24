@@ -122,12 +122,17 @@ fn sand_rest(game: vec2<f32>) -> f32 {
 }
 
 // How deep a boot sinks into dry sand under the resting ripples, in metres.
-const PIT_M: f32 = 0.047;
+const PIT_M: f32 = 0.054;
 // The deepest any print reaches under the floor's face, for the traces.
-const PIT_MOST_M: f32 = 0.060;
+const PIT_MOST_M: f32 = 0.066;
 
 fn sand_soft_max(a: f32, b: f32, width: f32) -> f32 {
     return -sand_soft_min(-a, -b, width);
+}
+
+// The angle of `turns` whole turns, without the whole ones.
+fn sole_turn(turns: f32) -> f32 {
+    return 6.2831853 * fract(turns);
 }
 
 // How a sole changes the sand at a point `delta` from its centre (game X
@@ -139,43 +144,46 @@ fn sand_soft_max(a: f32, b: f32, width: f32) -> f32 {
 // `filled` how far the wind has filled it, from 0 to 1. `SandFloor::sole` is
 // the game's copy.
 fn sand_sole(sole: vec2<f32>, scale: f32, delta: vec2<f32>, wind: vec2<f32>, heading: vec2<f32>, h: f32, rest: vec3<f32>, age: f32, seed: f32, filled: f32) -> f32 {
-    let x = sole.x;
-    let y = sole.y;
     let settle = smoothstep(0.03, 1.1, age);
     let press = smoothstep(0.0, 0.105, age);
-    // The heel, the ball, the toes and the outer edge between them, joined
-    // widely: dry sand keeps no narrow waist.
-    let heel = length(vec2<f32>(x, y - clamp(y, -0.098, -0.072))) - 0.045;
-    let ball = length(vec2<f32>(x + 0.002, y - clamp(y, 0.030, 0.070))) - 0.052;
-    let toe = length(vec2<f32>(x + 0.009, y - 0.104)) - 0.040;
-    let waist = length(vec2<f32>(x - 0.005, y - clamp(y, -0.080, 0.050))) - 0.046;
+    // One long bowl, wider at the toes. Dry sand keeps neither the waist nor
+    // the edge of a sole: its outline is slumped in lobes that no two share.
+    // Each phase stays within one turn, or the graphics card's sine is too
+    // coarse to agree with the game's.
     let turn = 6.2831853 * seed;
-    let wave = sin(31.0 * delta.x + 17.0 * delta.y + turn);
-    let ragged = 0.0045 * wave + 0.0035 * sin(47.0 * delta.y - 29.0 * delta.x + 2.3 * turn);
-    let d = sand_soft_min(sand_soft_min(heel, ball, 0.030), sand_soft_min(toe, waist, 0.030), 0.030) * scale + ragged;
+    let y = sole.y * (1.0 + 0.08 * sin(sole_turn(3.7 * seed)));
+    let ahead = smoothstep(-0.10, 0.11, y);
+    let out = vec2<f32>(sole.x + 0.010 * ahead, y - clamp(y, -0.088, 0.080));
+    let way = atan2(0.55 * y, sole.x);
+    let lobes = 0.0065 * sin(2.0 * way + turn) + 0.0055 * sin(3.0 * way + sole_turn(2.7 * seed)) + 0.0018 * sin(5.0 * way + sole_turn(5.1 * seed));
+    let d = (length(out) - mix(0.036, 0.052, ahead)) * scale + lobes * smoothstep(0.02, 0.10, length(sole));
     let base = 0.25 * (rest.x + 2.0 * rest.y + rest.z);
-    // The pit: a round floor and walls that fall in to the slope at which
-    // loose sand stands. The toes dig deepest, and a low ridge lies between
-    // the heel and the ball.
-    let low = 1.0 - 0.55 * smoothstep(0.0, 0.70, filled);
-    let deep = PIT_M * mix(1.12, 1.0, settle) * (0.86 + 0.14 * smoothstep(-0.06, 0.09, y)) * low;
-    let ridge = 0.006 * low * exp(-(y + 0.014) * (y + 0.014) / 0.0009);
-    let slope = mix(0.95, 0.62, settle) * mix(1.0, 0.50, smoothstep(0.0, 0.60, filled));
-    let pit = base - deep + ridge + slope * sand_soft_max(0.0, d + 0.030, 0.024);
-    // The wind's own sand: a slope that starts at the wall on the wind's side
-    // and grows flatter until it lies level across the print.
+    // The walls fall in to the slope at which loose sand stands, down to a
+    // small round floor that is deepest under the toes.
+    let deep = PIT_M * mix(1.10, 1.0, settle) * mix(0.74, 1.0, ahead);
+    let slope = mix(0.95, 0.66, settle);
+    let pit = base - deep + slope * sand_soft_max(0.0, d + 0.034, 0.022);
+    // The wind's own sand comes in over the wall on the wind's side. It lies
+    // level behind its front and falls down a slope ahead of it, and the front
+    // creeps across the print until it has passed the far rim.
     let along = dot(delta, wind);
-    let reach = 0.045 + 0.150 * abs(dot(heading, wind)) + 0.055 * abs(dot(heading, vec2<f32>(-wind.y, wind.x)));
-    let level = 1.0 - smoothstep(0.0, 0.78, filled);
-    let top = mix(base, h, smoothstep(0.35, 0.95, filled)) - 0.004 * (1.0 - smoothstep(0.70, 0.97, filled));
-    let drift = top - 0.62 * level * (along + reach) - 0.02 * (1.0 - smoothstep(0.0, 0.08, filled));
-    // The rim of pushed-out sand. Its far side meets the wind and wears first.
-    let worn = smoothstep(0.12, 0.55, filled + 0.10 * clamp(along / 0.15, -1.0, 1.0));
-    let off = (d - 0.050) / select(0.030, 0.018, d < 0.050);
-    let rim = 0.012 * mix(0.6, 1.0, settle) * (1.0 + 0.25 * wave) * exp(-off * off) * (1.0 - worn);
-    let surface = sand_soft_min(h + rim, sand_soft_max(pit, drift, 0.012), 0.012);
+    let side = dot(delta, vec2<f32>(-wind.y, wind.x));
+    let reach = 0.085 + 0.095 * abs(dot(heading, wind));
+    // It takes four fifths of the time to pass what the eye sees of the print.
+    let half = filled * filled * filled;
+    let passed = filled * (0.62 + 0.38 * half * half);
+    let front = mix(-reach - 0.03, SOLE_REACH_M + 0.23, passed) + 0.016 * sin(27.0 * side + turn) + 0.008 * sin(61.0 * side + sole_turn(2.0 * seed));
+    let behind = front - along;
+    let drift = mix(base, h, smoothstep(0.02, 0.17, behind)) - 0.005 - 0.55 * sand_soft_max(0.0, -behind, 0.030);
+    // The rim of pushed-out sand, thick in places and broken in others. It
+    // stands until the front reaches it.
+    let thick = clamp(0.62 + 0.42 * sin(way + sole_turn(1.9 * seed)) + 0.34 * sin(3.0 * way + sole_turn(4.3 * seed)), 0.06, 1.35);
+    let off = (d - 0.052) / select(0.036, 0.017, d < 0.052);
+    let rim = 0.018 * thick * mix(0.6, 1.0, settle) * exp(-off * off) * (1.0 - smoothstep(-0.02, 0.09, behind));
+    let surface = sand_soft_min(h + rim, sand_soft_max(pit, drift, 0.010), 0.010);
     let edge = 1.0 - smoothstep(0.215, 0.249, length(delta));
-    return edge * press * (1.0 - smoothstep(0.72, 1.0, filled)) * (surface - h);
+    // The ripples close over the place once the front is well past.
+    return edge * press * (1.0 - smoothstep(0.06, 0.21, behind)) * (surface - h);
 }
 
 // The change that the print of record `s` makes at `delta` from its centre.
@@ -185,7 +193,10 @@ fn sand_print(s: u32, delta: vec2<f32>, wind: vec2<f32>, h: f32, rest: vec3<f32>
     let sole = vec2<f32>(dot(across, delta), dot(along, delta)) * BOOT_PRINT_HALF_M;
     let scale = inverseSqrt(dot(along, along)) / BOOT_PRINT_HALF_M;
     let seed = f32(stamps[s + 7u] & 1023u) / 1024.0;
-    return sand_sole(sole, scale, delta, wind, normalize(along), h, rest, boot_age(stamps[s + 7u], globals.time), seed, stamp_f(s + 4u));
+    // In whole milliseconds. The clock's own rounding differs between the
+    // graphics card and the game, and a new print sinks fast enough to show it.
+    let age = round(boot_age(stamps[s + 7u], globals.time) * 1000.0) * 0.001;
+    return sand_sole(sole, scale, delta, wind, normalize(along), h, rest, age, seed, stamp_f(s + 4u));
 }
 
 fn sand_swell(game: vec2<f32>) -> f32 {
@@ -210,7 +221,8 @@ fn sand_swell(game: vec2<f32>) -> f32 {
 // should sink only into loose grains, never through the whole bank.
 fn sand_pressed(game: vec2<f32>) -> f32 {
     let h = sand_rest(game);
-    if stamps[12] == 0u || h <= 0.0 {
+    let share = sand_share(vec2<f32>(game.x, -game.y));
+    if stamps[12] == 0u || share <= 0.0 {
         return h;
     }
     let origin = vec2<i32>(floor(game * 2.0 - 0.5));
@@ -231,7 +243,7 @@ fn sand_pressed(game: vec2<f32>) -> f32 {
                 continue;
             }
             let rest = vec3<f32>(sand_rest(at - wind * SOLE_WIND_M), sand_rest(at), sand_rest(at + wind * SOLE_WIND_M));
-            let change = sand_print(s, delta, wind, h, rest) * smoothstep(0.0, 0.004, h);
+            let change = sand_print(s, delta, wind, h, rest) * share;
             bank = max(bank, change);
             cut = max(cut, -change);
         }
@@ -374,6 +386,10 @@ var<private> near_prints: array<u32, 8>;
 var<private> near_count: u32;
 // How much of the pixel lies in a boot's print, once `sand_light` has run.
 var<private> sand_printed: f32;
+// How much of the pixel lies in the hollow of one, and not on its rim.
+var<private> sand_pit: f32;
+// The rise over run of the low sun that shades a print.
+const LOW_SUN: f32 = 0.17;
 
 // Where the world point `at` seen from above lies on the sand's maps, from 0
 // to 1.
@@ -392,6 +408,12 @@ fn sand_kept(at: vec2<f32>, uv: vec2<f32>) -> f32 {
         * (1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(at, view.world_position.xz)));
 }
 
+// How much of a print stands at the world point `at`: it fades with the
+// ripples around it.
+fn sand_share(at: vec2<f32>) -> f32 {
+    return smoothstep(0.0, 0.3, sand_kept(at, sand_uv(at)));
+}
+
 // The stored ripple at `uv` as its swell's strength `keep` leaves it.
 fn sand_top(uv: vec2<f32>, keep: f32) -> f32 {
     return mix(0.0099 * ground.sand_shape.x, textureSampleLevel(sand_tops, ground_surface_sampler, uv + ground.sand_layer.w, 0.0).x, keep);
@@ -406,6 +428,10 @@ fn sand_stored(at: vec2<f32>) -> vec2<f32> {
 
 // `sand_pressed` over the resting height `h`, for the gathered prints alone.
 fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
+    let share = sand_share(at);
+    if share <= 0.0 {
+        return h;
+    }
     let game = vec2<f32>(at.x, -at.y);
     let wind = normalize(ground.hex_look.zw);
     let back = vec2<f32>(wind.x, -wind.y) * SOLE_WIND_M;
@@ -420,7 +446,7 @@ fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
         }
         let place = vec2<f32>(sole_at.x, -sole_at.y);
         let rest = vec3<f32>(sand_stored(place - back).x, sand_stored(place).x, sand_stored(place + back).x);
-        let change = sand_print(s, delta, wind, h, rest) * smoothstep(0.0, 0.004, h);
+        let change = sand_print(s, delta, wind, h, rest) * share;
         bank = max(bank, change);
         cut = max(cut, -change);
     }
@@ -435,7 +461,7 @@ fn sand_quick(at: vec2<f32>) -> f32 {
     if sharp > 0.0 {
         h.x = mix(h.x, sand_full(at), sharp);
     }
-    if near_count == 0u || h.x <= 0.0 {
+    if near_count == 0u {
         return h.x + h.y;
     }
     return sand_trodden(at, h.x) + h.y;
@@ -631,7 +657,7 @@ fn sand_crest(at: vec2<f32>) -> f32 {
     if sharp > 0.0 {
         h = mix(h, sand_full(at), sharp);
     }
-    if near_count == 0u || h <= 0.0 {
+    if near_count == 0u {
         return h;
     }
     return sand_trodden(at, h);
@@ -771,6 +797,26 @@ fn sand_sky(p: vec2<f32>, n: vec3<f32>, bed: vec3<f32>) -> f32 {
     return mix(open_sky * 0.125, 1.0, smoothstep(SKY_REACH_M.x, SKY_REACH_M.y, range));
 }
 
+// How dark a boot's print is at the world point `at` seen from above, from 0
+// to 1: the shadow that its wall would throw if the sun along `sun` stood low.
+// The real suns stand so high that a print has almost no shadow and is lost
+// from the game's own camera. The shadow follows the sand's true shape, so it
+// moves and closes as the wind fills the print.
+fn sand_print_shadow(at: vec2<f32>, sun: vec3<f32>) -> f32 {
+    if near_count == 0u || sand_printed <= 0.0 {
+        return 0.0;
+    }
+    let way = normalize(sun.xz + vec2<f32>(1.0e-5));
+    let start = sand_lit(at);
+    var shadow = 0.0;
+    for (var i = 1; i <= 10; i++) {
+        let t = 0.021 * f32(i);
+        let block = sand_lit(at + way * t) - start - LOW_SUN * t;
+        shadow = max(shadow, smoothstep(0.0, 0.004 + 0.035 * t, block));
+    }
+    return shadow * sand_pit;
+}
+
 // What the sand's shape does to its light at the world point `at` seen
 // from above, with the traced normal `normal`: x scales the diffuse light
 // and y the specular. The lee face under the lip is in shade, the lip and
@@ -787,7 +833,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
             rested = mix(rested, sand_full(at), sharp);
         }
         surface = rested;
-        if near_count > 0u && rested > 0.0 {
+        if near_count > 0u {
             surface = sand_trodden(at, rested);
         }
     } else {
@@ -817,9 +863,10 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let curvature = clamp(crown*96.0/s,-0.83,0.34);
     let printed = smoothstep(0.0005, 0.008, abs(rested - surface));
     sand_printed = printed;
+    sand_pit = smoothstep(0.002, 0.012, cut);
     let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature * (1.0 - 0.6 * printed);
     let pocket = (1.0 - printed) * smoothstep(0.006, 0.022, rise) * (1.0 - smoothstep(0.006 * s, 0.018 * s, surface));
-    let hollow = max(pocket, 0.95 * smoothstep(0.004, 0.056, cut));
+    let hollow = max(pocket, 1.15 * smoothstep(0.003, 0.034, cut));
     // A compact slip face reflects less direct light than a loose back.
     // Keep the traced sun shadows independent of this material response.
     // Its edge is crisp up close. Where a pixel covers more of the ripple the

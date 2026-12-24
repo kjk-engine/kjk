@@ -1117,7 +1117,7 @@ fn sand_grain(game: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, layer: u32, lifted:
     grain = mix(grain, ground_tone, max(0.22*slipped, 0.27*shaded));
     grain *= (1.0 - vec3<f32>(0.25,0.32,0.39)*slipped)*(1.0 - vec3<f32>(0.06,0.07,0.08)*hollow);
     // A boot turns up slightly darker sand under the pale skin.
-    grain *= 1.0 - vec3<f32>(0.02,0.03,0.04)*pressed;
+    grain *= 1.0 - vec3<f32>(0.10,0.13,0.17)*pressed;
     // Over many metres the wind leaves paler, finer sand on open ground
     // and a deeper ochre where the coarse grains lag behind.
     let field = 0.62*sand_noise(p*vec2<f32>(0.071,0.052)+vec2<f32>(3.1,8.6))

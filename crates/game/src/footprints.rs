@@ -293,7 +293,7 @@ fn exposure(g: &AreaGround, at: Vec2) -> f32 {
         .map(|i| 0.5 * i as f32)
         .map(|m| g.rise(at - wind * m) - here - 0.12 * m)
         .fold(0.0, f32::max);
-    (0.45 + 0.55 * smooth(0.04, 0.25, here)) * (1.0 - smooth(0.0, 0.10, hidden))
+    (0.25 + 0.75 * smooth(0.02, 0.18, here)) * (1.0 - smooth(0.0, 0.10, hidden))
 }
 
 /// How hard the wind blows now at `at` against its mean: little in calm air
@@ -385,9 +385,10 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
             rise_s: look.rise_s,
             filled: 0.0,
             told: 0.0,
-            lasts_s: g.ground.sand.as_ref().map_or(f32::INFINITY, |s| {
-                let [free, sheltered] = s.trail_s;
-                sheltered + (free - sheltered) * exposure(g, sole.at)
+            lasts_s: g.ground.sand.as_ref().map_or(f32::INFINITY, |_| {
+                let [free, sheltered] = g.ground.sand_trail_s;
+                // The eye loses a print at four fifths of its record's life.
+                1.25 * (sheltered + (free - sheltered) * exposure(g, sole.at))
             }),
         },
         here.dust == Some(collision::Ground::Sand) && wet < 0.1,
@@ -493,7 +494,10 @@ pub(crate) fn update(
     // The ripples' sand is cut by the same records the stamps' buffer
     // holds (`sand_relief::SandFloor::height`).
     if g.ground.sand.is_some()
-        && (sand.0.is_none() || !changes.writes.is_empty() || !changes.dirty.is_empty() || !changes.settled.is_empty())
+        && (sand.0.is_none()
+            || !changes.writes.is_empty()
+            || !changes.dirty.is_empty()
+            || !changes.settled.is_empty())
     {
         sand.0 = Some(std::sync::Arc::new(crate::sand_relief::BootPrints {
             records: (list.prints.iter())
