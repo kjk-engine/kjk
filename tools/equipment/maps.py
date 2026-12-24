@@ -19,7 +19,7 @@ body have is drawn on both, unless `side` is "l" or "r".
     bolt     a countersunk screw with a socket, at the place `at`, with the diameter `size`
     ribs     waves with the distance `pitch` inside an outline, or on the whole part; `way` is u or t
     lamp     a small glass dome that glows in the colour `glow`
-    paint    the inside gets another colour
+    paint    the inside gets another colour; `dyed` is for cloth, whose colour does not chip off, and `soft` is the width of its border
     stitch   a line of stitches
     seam     a flat sewn seam: a strip of doubled cloth, `width` wide, with stitches along both sides
     fray     loose threads at the edge of cloth, about `width` wide
@@ -162,7 +162,10 @@ def relief(c: Canvas, details: list) -> list:
             else:
                 e = torch.full((len(i),), 1.0, device=DEV)
             if "line" in d and "width" in d and do in ("step", "paint", "slot", "ribs"):
-                # A band along a line, such as a placket or a zip.
+                # A band along a line, such as a placket or a zip. Down the middle of the trunk the plane between the two sides of the body
+                # is the line, because the numbers of the chart run unevenly between the breasts.
+                if np.abs(np.array(d["line"], float)[:, 0]).max() < 0.5 and not n.endswith(("_l", "_r")):
+                    e = torch.hypot(c.pos[i][:, 0], (torch.maximum(T(q[:, 1].min()) - xy[:, 1], xy[:, 1] - T(q[:, 1].max()))).clamp_min(0))
                 e = mm("width", 6) / 2 - e.abs()
             s = mm("soft", 1.0)
             if do == "groove":
@@ -275,6 +278,7 @@ def paint(c: Canvas, look: dict) -> None:
             kind = colours.get(d.get("over", "plate"), {}).get("colour", (0.8, 0.8, 0.8))
             wear = (old / float(materials.lin(kind).mean())).clamp(0.15, 1.15)
             keep = m * ramp(c.noise(i, 0.012, 91, 4) + 0.35 * (c.noise(i, 0.0035, 92, 2) - 0.5), 0.10, 0.22) * (1 - c.metal[i])
+            keep = m if d.get("dyed") else keep          # Dye in cloth does not chip off as lacquer does.
             c.mix(i, keep, flat[None] * wear[:, None], None, None)
         elif what == "lamp":
             c.glow[i] = torch.maximum(c.glow[i], m[:, None] * T(materials.lin(d.get("glow", (1, 0.1, 0.05)))) * d.get("strength", 1.0))

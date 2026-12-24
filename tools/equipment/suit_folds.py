@@ -74,8 +74,8 @@ def make(name: str) -> dict:
         m = {k: z[k] for k in ("v", "f", "part", "source", "cover", "zone", "names", "material")}
     s, skin = build.plain(o, name), onto_body.skin(side)
     kinds = [str(k) for k in m["material"]]
-    # Zones of another material, such as ribbed elbows, are stretchy, so they stay smooth.
-    tight = np.array([m["zone"][i] >= 0 and kinds[m["zone"][i]] not in ("suit", "cloth") for i in range(len(m["v"]))], float)
+    # Zones of another material, such as ribbed elbows, are stretchy, so they stay smooth. `upper_suit` and `pants` are cloth like the suit.
+    tight = np.array([m["zone"][i] >= 0 and kinds[m["zone"][i]] not in ("suit", "upper_suit", "pants", "cloth") for i in range(len(m["v"]))], float)
     v, f, (src, cover, tight), _ = build.tidy(m["v"], m["f"][m["part"] == -1], [m["source"], m["cover"], tight])
     v, f, _, (src, cover, tight), _ = fine.split(v, f, np.zeros((len(f), 3, 2)), [src, cover, tight], SIZE)
     x = fine.fair(v, f, 0.012)

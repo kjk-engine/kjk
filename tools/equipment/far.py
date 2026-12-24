@@ -405,7 +405,7 @@ def there_pictures(spec: dict) -> dict:
                 why, seconds = take(job, box)
         except Exception as e:  # noqa: BLE001
             why, seconds = repr(e), 0
-        print(f"  {job['name']}: " + (f"NOT TAKEN. {why}" if why else f"{len(job['pictures'])} pictures in {seconds:.0f} s"), flush=True)
+        print(f"  {job['name']}: " + ("NOT TAKEN" if why else f"{len(job['pictures'])} pictures in {seconds:.0f} s"), flush=True)
         done.put({"at": at, "why": why})
 
     def take(job: dict, box: Path) -> tuple[str, float]:
@@ -428,8 +428,9 @@ def there_pictures(spec: dict) -> dict:
             print(f"{job['name']}:\n{r.stdout[-6000:].rstrip()}", flush=True)
             refused = []
         if refused or r.returncode or missing:
-            logs = [p.read_text(encoding="utf-8", errors="replace")[-600:] for p in out.glob("_*/log.txt")]
-            return " ".join([*refused, *(["missing: " + ", ".join(missing)] if missing else []), r.stderr[-600:], *logs[-1:]]), 0
+            logs = [re.sub(r"\x1b\[[0-9;]*m", "", p.read_text(encoding="utf-8", errors="replace")) for p in out.glob("_*/log.txt")]
+            cause = [x[x.rindex("panicked at"):][:300] if "panicked at" in x else x[-600:] for x in logs[-1:]]
+            return "\n    ".join([*refused, *(["missing: " + ", ".join(missing)] if missing else []), *r.stderr.strip().splitlines()[-1:], *cause]), 0
         # Studio does not compress its pictures. This makes them seven times smaller and changes no point of them.
         for n in job["pictures"]:
             Image.open(out / f"{n}.png").save(box / f"{n}.png", compress_level=6)

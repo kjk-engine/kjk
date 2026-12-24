@@ -678,6 +678,8 @@ def new_form(s, o: dict, side: str):
         x = np.where((share > 0)[:, None], out_of_skin(x, s.f, skin, share * far, 0.04, 4, ends), x)
     # The ledges of the original leave folds in the cloth. New cloth takes their place.
     x = out_of_skin(patch_folds(x, s.f), s.f, skin, share * far, 0.04, 4, ends)
+    # All other places keep their form. A garment with one small zone would otherwise change at its elbows too.
+    x = np.where((share > 0)[:, None], x, s.v)
     say(f"  a smooth form took the place of the original, up to {1000 * np.linalg.norm(x - s.v, axis=1).max():.0f} mm from it")
     return fine.Surface(s.v0 + share[:, None] * (x - s.v0), x, s.f, s.uv, s.old, s.piece, s.w, s.bones)
 

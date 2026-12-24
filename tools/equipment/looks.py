@@ -34,7 +34,7 @@ SAME = 0.6               # Two textures show the same thing at a place when thei
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
 PLACES = 80              # So many places of the original are enough to tell the colour of a part.
-NEAR = 0.35              # The average colours of the man's and the woman's part count as the same up to this logarithm of their ratio.
+NEAR = 0.35              # The average colours of the man's and the woman's plate count as the same up to this logarithm of their ratio, and those of cloth up to half of it.
 
 
 def game_of(o: dict, look: dict) -> str:
@@ -200,12 +200,23 @@ def make(name: str) -> list:
             light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), 0.8, 1.6)
             colours[key] = [round(float(x), 3) for x in np.clip(middle(now, cloth) * light, 0.004, 0.72) ** (1 / 2.2)]
             average[key] = [round(float(x), 4) for x in now.mean(0)]
-            if key in his.get("average", {}) and np.abs(np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))).max() < NEAR:
-                colours[key] = his["colours"][key]
-                alike += 1
+            if key in his.get("average", {}) and key in his["colours"]:
+                other = np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))
+                most = np.abs(other).max()
+                if cloth and most < NEAR / 2:
+                    colours[key] = his["colours"][key]
+                    alike += 1
+                elif not cloth:
+                    # The plates of the woman get the painting of the man's look, and a painting only fits the colour that it was painted
+                    # on. So her plate has his colour, changed by the difference of the two textures. A small difference counts nothing.
+                    much = np.clip((most - NEAR) / 0.5, 0, 1)
+                    colours[key] = [round(float(x), 3) for x in np.clip(lin(his["colours"][key]) * np.exp(much * other), 0.004, 0.72) ** (1 / 2.2)]
+                    alike += much == 0
         keep = []
         for k, (d, i) in enumerate(zip(details, at)):
             i = i[to.good[i]]
+            if d["do"] == "lamp" and len(i) and apart(np.median(new[i], 0), np.median(old[i], 0)) > MATCH:
+                continue          # this look has no lamp there
             a, b = old[i].mean(1) ** 0.45, new[i].mean(1) ** 0.45
             if d["in"] == "suit" or (len(i) > 30 and a.std() > 0.01 and b.std() > 0.01 and np.corrcoef(a, b)[0, 1] > SAME):
                 keep.append(k)

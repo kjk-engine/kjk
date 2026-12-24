@@ -298,6 +298,28 @@ class Canvas(Dots):
         self.first_kinds = list(self.kinds), self.kind.clone()
         self.fresh()
 
+    def rise(self, i: torch.Tensor, reach: float = 0.035) -> torch.Tensor:
+        """How far the dots `i` lie above the same cloth without its folds, in metres. Crests are positive and valleys negative."""
+        if not hasattr(self, "risen"):
+            self.risen = {}
+        m, out, part = self.mesh, torch.zeros(len(i), device=DEV), self.part[i]
+        for k in torch.unique(part).tolist():
+            if k not in self.risen:
+                v, f, _, _ = build.tidy(m["v"], m["f"][(m["part"] == k) & (m["face"] == 0)], [])
+                if not len(f):
+                    self.risen[k] = None
+                    continue
+                n = core.normals(v, f)
+                self.risen[k] = core.B.cKDTree(np.c_[v, 0.006 * n]), ((v - build.fine.fair(v, f, reach)) * n).sum(1)
+            if self.risen[k] is None:
+                continue
+            tree, high = self.risen[k]
+            j = part == k
+            far, near = tree.query(np.c_[self.pos[i[j]].cpu().numpy(), 0.006 * self.fine[i[j]].cpu().numpy()], k=4, workers=-1)
+            w = 1 / (far + 5e-4) ** 2
+            out[j] = T((high[near] * w).sum(1) / w.sum(1))
+        return out
+
     def uncovered(self) -> torch.Tensor:
         """`near` with the loose layers where they hang at rest. It tells which places a picture of the original can show."""
         some = self.pos[:: max(1, self.n // 900000)]
@@ -375,8 +397,9 @@ class Canvas(Dots):
         self.kind = T([kinds.index(x) for x in self.material] + [kinds.index("suit")], torch.long)[self.part]
         self.zones, self.deep = {}, {}
         suit = np.nonzero(part < 0)[0]
+        # A zone of the suit's own material only changes the form of the suit, so it comes first and never hides another zone.
         # A stripe is sewn on top of the other zones, so the stripes come last.
-        for name, (k, p) in sorted(self.parts.items(), key=lambda q: bool(q[1][1].p.get("stripe"))):
+        for name, (k, p) in sorted(self.parts.items(), key=lambda q: (bool(q[1][1].p.get("stripe")), q[1][1].p["material"] != "suit")):
             if p.p["thick"] > 0:
                 continue
             ch = pt.chart_of(p, self.charts)

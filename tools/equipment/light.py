@@ -173,6 +173,19 @@ def walls(m, of, f):
     return (low[of[f]].all(1) & (m["deep"][of[f]] < 0).any(1)).astype(int)
 
 
+def tall(m, least: float = 0.02) -> np.ndarray:
+    """Which stiff parts have a wall higher than `least` metres. A backpack without its walls would be a thin sheet in the air, and one
+    would look below it from far away."""
+    v, f, out = m["v"], m["f"], np.zeros(len(m["names"]), bool)
+    size = lambda g: np.linalg.norm(np.cross(v[g[:, 1]] - v[g[:, 0]], v[g[:, 2]] - v[g[:, 0]]), axis=1).sum() / 2  # noqa: E731
+    for p in np.nonzero(m["hard"])[0]:
+        wall, top = (f[(m["part"] == p) & (m["face"] == k)] for k in (1, 0))
+        if len(wall) and len(top):
+            rim = layout.rim_of(top)
+            out[p] = size(wall) > least * np.linalg.norm(v[rim[:, 0]] - v[rim[:, 1]], axis=1).sum()
+    return out
+
+
 def make(name: str) -> dict:
     t0 = time.time()
     with np.load(BUILD / name / "parts.npz") as z:
@@ -220,18 +233,19 @@ def make(name: str) -> dict:
         # The coarse meshes have no gap below a plate. Its wall goes straight into the cloth.
         h, of = moved(v, h, of, m["foot"], uv, point_piece)
     # From far away a plate must not sink into the suit when both get coarse. So the suit of the smallest mesh lies lower,
-    # and the plates have no walls and no inner sides. Only at the openings, such as the neck, the walls stay.
+    # and the plates have no walls and no inner sides. Only at the openings, such as the neck, the walls stay. Things as deep as a
+    # backpack keep their walls too.
     # The layers of a robe tell with `sink` how much lower each of them lies.
     deeper = np.append(m["sink"] if "sink" in m else stacked(m, names), 0.011)
     far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
-    bare, near = openings(name[-1], v, levels[0])
+    bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
     edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
     for i, count in enumerate(LEVELS[1:]):
         if i and "flat" in m:
             # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
             h, of = moved(v, h, of, m["flat"], uv, point_piece)
             far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
-        src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | at_openings(v[of[h]].mean(1), edges))]
+        src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
         more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
         q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=bend[of] * (1, 0.5)[i], **more)
         q = clean(q, of)
@@ -405,15 +419,19 @@ def over(x, f, p, way, back: float = 0.02, far: float = 0.03):
     return room, at, hit
 
 
-def openings(side: str, v, level):
+def openings(side: str, v, level, hard=None):
     """The skin at the openings of a garment: the points of bare skin, and the numbers of the points below the garment up to 3 cm from
-    them."""
+    them. `hard` tells which triangles belong to stiff parts. Where such a part stands more than 6 cm away from the skin, it covers
+    nothing. The upper end of a backpack behind the neck is such a place, and the collar in front of it still needs its edge."""
     import onto_body
 
     skin = onto_body.skin(side)
     i = np.unique(skin.f)
     x, way = skin.v[i], core.normals(skin.v, skin.f)[i]
-    bare = over(v[level[0]], level[1], x, way, far=0.12)[0] < 0
+    f = level[1]
+    if hard is not None and hard.any():
+        f = f[~(hard & (core.B.cKDTree(x).query(v[level[0]])[0][f].min(1) > 0.06))]
+    bare = over(v[level[0]], f, x, way, far=0.12)[0] < 0
     # Single points where a ray slips through are no opening.
     bare = bare[core.B.cKDTree(x).query(x, k=20)[1]].mean(1) > 0.6
     if not bare.any():
@@ -517,7 +535,7 @@ def reach(mesh, q, way, far: float = 0.012):
     """Whether the first surface above each point `q` in the direction `way` is farther away than `far`, or missing."""
     hit, ray, _ = mesh.ray.intersects_location(q + way * 1e-5, way, multiple_hits=True)
     d = np.full(len(q), np.inf)
-    np.minimum.at(d, ray, np.linalg.norm(hit - q[ray], axis=1))
+    np.minimum.at(d, ray, np.linalg.norm(np.reshape(hit, (-1, 3)) - q[ray], axis=1))          # without any hit the list has no columns
     return d > far
 
 

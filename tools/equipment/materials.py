@@ -202,7 +202,8 @@ def bends(c, i):
 
 
 def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
-    """Strong woven cloth. The game draws the threads. Here every bundle of threads gets its own shade, as in canvas."""
+    """Strong woven cloth. The game draws the threads. Here every bundle of threads gets its own shade, as in canvas. `valleys` (0 to 1) says how much
+    darker the valleys of the large folds are than the cloth around them."""
     big, mid, grain, fine = c.noise(i, 0.10, seed + 30), c.noise(i, 0.018, seed + 31, 4), c.noise(i, 0.0022, seed + 32, 2, 2.2), c.streaks(i, 0.0016, 0.007, 0, seed + 33)
     c.fill(i, lin(p["colour"]), p.get("rough", 0.86), 0.0)
     laid = c.suit_folds(i) if where is not None else None
@@ -215,6 +216,9 @@ def cloth(c, i, p, deep=0.0020, seed=100, size=1.0, where=None):
     c.tint(i, (0.90 + 0.10 * big + 0.10 * mid) * (0.90 + 0.12 * grain + 0.08 * fine) * (1 + 0.09 * (warp - 0.5) + 0.09 * (weft - 0.5)))
     # The crests are rubbed a little lighter, and the valleys keep the dye.
     c.tint(i, 0.88 + 0.26 * f)
+    if p.get("valleys"):
+        # The sun and washing fade the crests of large folds, and dirt darkens the valleys between them.
+        c.tint(i, 1 + p["valleys"] * (c.rise(i) / 0.0028).clamp(-1, 0.4))
     c.roughen(i, (mid - 0.5) * 0.10 - 0.06 * f)
     c.height[i] += 0.00010 * (grain - 0.5) + 0.00008 * (fine - 0.5)
     fade = ramp(c.noise(i, 0.045, seed + 35, 4, 2.0), 0.62, 0.9) * p.get("wear", 0.5)

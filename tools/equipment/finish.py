@@ -11,7 +11,8 @@ For a garment, Studio takes the pictures: the original on KOTOR's own body and t
 sides and from close up, in the same light. The files are finished/<row>/numbers.json and sheet.png. The row counts as finished when all
 tests are passed at all detail levels, the budgets are kept, and a judge has accepted the look.
 
-The rows of weapons are closed by `finish_row.py` in the folder of the weapon scripts, which is not in the repository. It knows
+The rows of weapons are closed by `finish_row.py` in the folder of the weapon scripts, and the rows of masks by the script with the
+same name in the folder of the masks. Both folders are not in the repository, and a call may not mix masks with weapons. Each script knows
 the same options, and it writes the same two files. It also has `--sheet`, which draws the sheets again from the last pictures, and
 `--overview out.png`, which draws one sheet with all rows that were named.
 """
@@ -172,7 +173,8 @@ def weapons(words: list) -> int | None:
         if asked - {"garment"}:
             raise SystemExit("Garments and weapons cannot be finished in one call")
         return None
-    return subprocess.run([sys.executable, str(WEAPONS / "finish_row.py"), *words], cwd=WEAPONS, env=os.environ | {"PYTHONUTF8": "1"}).returncode
+    place = EQ / "masks" if asked == {"mask"} else WEAPONS        # the masks have a script of their own with the same options
+    return subprocess.run([sys.executable, str(place / "finish_row.py"), *words], cwd=place, env=os.environ | {"PYTHONUTF8": "1"}).returncode
 
 
 def wanted(row: dict) -> list:

@@ -25,6 +25,7 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    draws the original on our body and unrolls its trunk, arms, legs and feet into pictures with a measuring grid. Look at the texture
    itself as well. The painter of the original often drew parts that the mesh does not have.
    Then run `$PY finish.py h_01 --original`. It takes pictures of the original in Studio, with a head, from all sides and from close up.
+   `$PY far.py pictures h_01 h_02 --original` does the same for many rows on Colab, see "Pictures on Google Colab".
    They decide what the neck, the hands and the feet look like. The mesh on our body is misleading at the neck, because its hidden
    end stands inside the head of the game. There it looks like a high collar or a white cone.
 2. Write `outfits/<name>.json`. `outfits/h_m.json` is the best example. List the parts from the inside to the outside. Draw an outline
@@ -84,6 +85,21 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   would run softly over the edge as on clay, and the normal map is too coarse to correct that.
 - Only the first level shows the gap below a plate. The second level has a wall that goes straight into the cloth, and the third level has no
   slope either. `merge`, `foot` and `flat` in `parts.npz` tell `light.py` which points stand for others there.
+
+## Soft clothes and carried things
+
+`outfits/bl_m.json` is the example for trousers, a vest, a backpack and straps. `outfits/b_m.json` is the example for a tunic with a skirt.
+
+- A part of the kind `solid` is a thing with a form of its own, such as a backpack, a rolled blanket, a canister or a metal ring. The head
+  of `solids.py` describes its fields.
+- A `zone` with a `form` gives the body a smooth ground of its own there. `form` lists places along the chart with the distance from the skin
+  in millimetres. The clothes then do not follow the pockets and the torn places of the original.
+- A part that one can look into needs an inner side, such as a jacket, a vest or the upper end of a boot. `"inside": 55` makes one that is
+  55 mm deep. Without it, skin shows at the upper end of a boot when the knee bends.
+- A collar that names `tunic` in `over` lies on the tunic and rises to the neck behind it. `soft` says how far the corners of its
+  outline are rounded, in steps of 1.2 degrees around the neck. The usual value is 4, and 1.2 keeps a pointed collar pointed.
+- The details `step`, `paint`, `slot` and `ribs` can follow a `line`. `width` then says how wide they are in millimetres.
+- `suit_folds` makes the folds of trousers and sleeves. `{"seconds": 0.9, "loose": 2.3}` gives cloth that hangs loosely.
 
 ## Rules that every garment keeps
 
@@ -238,6 +254,38 @@ number of garments at the same time by itself. With seven garments on a T4 the m
   in `outfits/looks`. So the steps that read these files stay due after a trial.
 
 `far.py` remembers in `equipment/far` which files a machine has.
+
+### Pictures on Google Colab
+
+`far.py pictures` takes the pictures of `finish.py` and `shoot3.py` on the same machine, so they do not wait in the job queue of this PC. It can work
+while `far.py rebuild` builds garments there.
+
+```bash
+$PY far.py up mac-gear-1-gpu --pictures           # starts a machine that only takes pictures. A machine for garments also takes them
+$PY far.py pictures h_02 h_03 g --original        # the work of `finish.py <row> --original`. `g` stands for all rows of the design g
+$PY far.py pictures h_01 g_01                     # the work of `finish.py <row>`, with numbers.json and sheet.png
+$PY far.py pictures --list mod female shots.lst out      # the work of `shoot3.py mod female shots.lst out`. `--game tsl` is for KOTOR 2
+```
+
+The pictures come to the same places on this PC as before. `--list` can be given several times. `--to <folder>` puts the results of rows into
+another folder, for trials. `--original` leaves out pictures that are already there, and `--again` takes them again.
+The command takes rows of garments only. The rows of weapons and masks still take their pictures on this PC.
+
+- **Time.** The first use of a machine takes about four to six minutes, because the installed games and the graphics driver are prepared. After that a machine
+  with a T4 takes pictures for six rows and bodies at the same time. One row with both bodies then takes about 22 seconds and costs about
+  0.013 units. All 142 sets of originals took 26 minutes.
+- **The same pictures.** Pictures from Colab and from this PC were compared for h_01, g_01, c_01 and b_02_tsl. Colour, light and frame are the same.
+  The average difference is below 0.8 of 255 steps, and it lies on fine edges.
+- **Patched models.** KOTOR 1 on this PC has 559 files of patches that the copy on Colab does not have. Among them are the woman's bodies of the
+  designs f, h and j and the textures of the clothes b_01 to b_08. The installed games are never sent. So `far.py` takes these pictures on this PC, as one
+  single job in the job queue, or uses the ones that are already there. `--only-colab` leaves them out. KOTOR 2 is the same on both computers.
+- **The Studio program.** It was built once from the code of this checkout, and Google Drive keeps it. When the code changes, `far.py` says so and goes on
+  with the old program. `--build` builds it again, which takes about 20 minutes on a new machine. Do this when a change concerns the look of
+  characters or clothes.
+- **Areas.** Studio sometimes closes when it changes the area. `far.py` therefore starts a new run of Studio at each command `stage` of a list
+  that names another area. The first picture after it needs all commands that put on the clothes. An area puts the character at its entrance, so
+  every picture there also needs `> camera preset full`, `> camera preset back` or another preset. Without it, the camera looks at the origin of the
+  area. Ahto City (`manm26ab`) works. In the Endar Spire (`end_m01aa`) Studio refuses the command `character wear`, and the character stands there in underwear.
 
 ## Weapons
 

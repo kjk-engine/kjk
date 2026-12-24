@@ -1,5 +1,8 @@
 {"gloves": {"start": 0.8, "material": "glove"}, "wrist": 97, "sleeve": 85, "patch_folds": true, "suit_folds": {"seconds": 0.4, "loose": 1.4},
  "parts": [
+  {"name": "upper_suit", "on": "trunk", "kind": "zone", "material": "upper_suit", "corner": 0, "outline": [[-10, 34.9], [20, 35.2], [40, 36], [65, 37.2], [85, 39.2], [105, 40.5], [130, 40.8], [150, 40.3], [190, 39.8], [190, 190], [-10, 190]]},
+  {"name": "upper_suit_arm", "on": "upperarm", "kind": "zone", "material": "upper_suit", "corner": 0, "outline": [[-270, -90], [270, -90], [270, 130], [-270, 130]]},
+  {"name": "upper_suit_forearm", "on": "forearm", "kind": "zone", "material": "upper_suit", "corner": 0, "outline": [[-270, -30], [270, -30], [270, 130], [-270, 130]]},
   {"name": "leg_piping", "on": "thigh", "kind": "zone", "stripe": true, "material": "red_stripe", "line": [[80, 14], [84, 30], [87, 50], [88, 70], [90, 90]], "width": 27, "also": [{"on": "trunk", "line": [[80, 33], [80, 27], [82, 21]], "width": 27}, {"on": "shin", "line": [[82, 8], [87, 20], [87, 50], [88, 84]], "width": 27}]},
   {"name": "leg_stripe", "on": "thigh", "kind": "zone", "stripe": true, "material": "yellow_stripe", "line": [[80, 14], [84, 30], [87, 50], [88, 70], [90, 90]], "width": 20, "also": [{"on": "trunk", "line": [[80, 33], [80, 27], [82, 21]], "width": 20}, {"on": "shin", "line": [[82, 8], [87, 20], [87, 50], [88, 84]], "width": 20}]},
   {"name": "arm_piping", "on": "upperarm", "kind": "zone", "stripe": true, "material": "yellow_stripe", "line": [[78, 30], [73, 50], [70, 65], [69, 80], [67, 94]], "width": 46, "also": [{"on": "forearm", "line": [[71, 6], [74, 20], [76, 50], [76, 84]], "width": 46}]},
@@ -20,6 +23,7 @@
  "shared": {
   "materials": {
    "suit": {"colour": [0.18, 0.165, 0.185], "rough": 0.76},
+   "upper_suit": {"like": "suit", "colour": [0.18, 0.165, 0.185], "rough": 0.76},
    "red_stripe": {"like": "cloth", "colour": [0.45, 0.07, 0.05]},
    "yellow_stripe": {"like": "cloth", "colour": [0.72, 0.56, 0.17]},
    "glove": {"colour": [0.42, 0.13, 0.18]},

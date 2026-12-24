@@ -28,6 +28,7 @@ pictures of its own for a look, `back` takes those of the other body and moves e
 """
 from __future__ import annotations
 
+import hashlib
 import sys
 
 import cv2
@@ -119,6 +120,19 @@ def views(name: str, look: str) -> None:
     say(f"{name}: {len(PLACES)} pictures of {d['name']} in {to}")
 
 
+KEPT: dict = {}          # the last answer of `Seen.matches`
+
+
+def moved(w, x: np.ndarray, by: np.ndarray) -> np.ndarray:
+    """The same as `Warp.move`. It first works out what the moves of the anchors do to the warp, so millions of points take seconds."""
+    wide = lambda q: torch.as_tensor(q, dtype=torch.float64, device=DEV)  # noqa: E731
+    at, to, middle, out = wide(w.a), wide(w.inv @ by), wide(w.middle), x.copy()
+    for i in range(0, len(x), 100000):
+        q = wide(x[i : i + 100000])
+        out[i : i + 100000] += (torch.cat([-torch.cdist(q, at), torch.ones_like(q[:, :1]), q - middle], 1) @ to).cpu().numpy()
+    return out
+
+
 class Seen:
     """The garment as it was when its pictures were drawn."""
 
@@ -132,7 +146,21 @@ class Seen:
 
     def carry(self, c: Canvas, values: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Brings values from the dots of then to the dots of now. The dots move along when the body has another shape now."""
+        near, w, close = self.matches(c)
+        return (values[near] * w[..., None]).sum(1), (sure[near] * w).sum(1) * close
+
+    def matches(self, c: Canvas) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """For each dot of now the four nearest dots of then, how much each of them counts, and whether they are close enough.
+
+        All looks of a garment have the same dots, and the search takes minutes for a woman's garment, so the last answer is kept."""
         import warp
+
+        to = [x.cpu().numpy() for x in (c.pos, c.nor)]
+        mark = hashlib.blake2b(" ".join([self.side, c.side, *self.names, "|", *c.names]).encode())
+        for x in (self.pos.cpu().numpy(), self.nor.cpu().numpy(), self.part, self.skin, *to, c.part.cpu().numpy()):
+            mark.update(np.ascontiguousarray(x))
+        if KEPT.get("mark") == mark.digest():
+            return KEPT["found"]
 
         pos, skin = self.pos.cpu().numpy().astype(float), onto_body.skin(c.side).v
         if len(skin) != len(self.skin):
@@ -140,7 +168,7 @@ class Seen:
         if np.abs(skin - self.skin).max() > 1e-5:
             a = warp.anchors_near(self.skin, pos[:: max(1, len(pos) // 20000)], 1800)
             w = warp.Warp(self.skin[a], soft=4e-3)
-            pos = np.concatenate([w.move(pos[i : i + 200000], skin[a] - self.skin[a]) for i in range(0, len(pos), 200000)])
+            pos = moved(w, pos, skin[a] - self.skin[a])
         # A dot belongs to the same part, lies at the same place and looks the same way.
         now = {n: k for k, n in enumerate(c.names)}
         part = np.array([now.get(n, -9) for n in self.names] + [-1])[self.part]
@@ -149,10 +177,12 @@ class Seen:
             pos, reach = onto_parts(pos, part, c.pos.cpu().numpy().astype(float), c.part.cpu().numpy()), 0.024
         key = lambda x, n, k: np.c_[x, 0.004 * n, 0.5 * k]  # noqa: E731
         tree = core.B.cKDTree(key(pos, self.nor.cpu().numpy(), part))
-        far, near = tree.query(key(c.pos.cpu().numpy(), c.nor.cpu().numpy(), c.part.cpu().numpy()), k=4, workers=-1)
-        near, w = T(near, torch.long), 1 / (T(far) + 1e-5) ** 2
+        far, near = tree.query(key(*to, c.part.cpu().numpy()), k=4, workers=-1, distance_upper_bound=reach)
+        # A place without a dot inside of the reach has an endless distance, and it counts nothing.
+        near, w = T(near.clip(0, len(pos) - 1), torch.long), 1 / (T(np.minimum(far, 1e6)) + 1e-5) ** 2
         w = w / w.sum(1, keepdim=True)
-        return (values[near] * w[..., None]).sum(1), (sure[near] * w).sum(1) * ramp(T(far[:, 0]), reach, reach / 2)
+        KEPT.update(mark=mark.digest(), found=(near, w, ramp(T(np.minimum(far[:, 0], 1.0)), reach, reach / 2)))
+        return KEPT["found"]
 
 
 def onto_parts(x: np.ndarray, part: np.ndarray, goal: np.ndarray, goal_part: np.ndarray, count: int = 4000) -> np.ndarray:

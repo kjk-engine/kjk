@@ -421,12 +421,12 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
             pile.add(q.name, q.p["material"], cl.neck_cloth(w, {**q.p, **d}, layers["tunic"], build.tidy(m["v"], m["f"][m["face"] == 0], [])[:2]))
     cl.tunic_parts(w, tun, top, layers["tunic"], pile)
     # The sleeves of the coat hide the arms, so the tunic ends at the shoulders. Below the upper part of the coat, which never lifts off
-    # the body, the layers are left out as well.
-    held = p["guide"]["top"] / 100 + 0.05
+    # the body, the layers are left out as well. A strip at the neck stays, because one can look down behind the collar.
+    held, collar = p["guide"]["top"] / 100 + 0.05, cl.joints(side)["neck"][1] - 0.06
     for k, m in enumerate(pile.rows):
         if m["name"] in ("tunic", "shirt"):
             q = m["v"]
-            under = (q[:, 1] > held) & (np.minimum(c.front(q), 0.4) > 0.09)
+            under = (q[:, 1] > held) & (q[:, 1] < collar) & (np.minimum(c.front(q), 0.4) > 0.09)
             pile.rows[k] = {**m, **cl.without({a: b for a, b in m.items() if isinstance(b, np.ndarray)}, under | (cl.arm_place(side, q) > 0.01) | (np.abs(q[:, 0]) > 0.19) & (q[:, 1] > 1.2))}
     for m in pile.rows:
         # The tunic and its lapels are of the same cloth.
@@ -492,7 +492,11 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     for g, h, room in over:
         x = cl.above(x, f, g, h, room)
     thick = p["thick"] / 1000
-    m = sh.thicken(x, f, thick, thick / 2.2, source=plain)
+    # The inner side is made only where one can look at it: at the edges and in the hanging part. Below the arms it would come through the
+    # outer side when an arm is raised.
+    arm, end = c.end(plain)
+    see = np.where(arm, end < 0.22, (plain[:, 1] < p["guide"]["top"] / 100 + 0.03) | (c.inside(plain) < 0.06))
+    m = sh.thicken(x, f, thick, thick / 2.2, inside=see, source=plain)
     m["pair"] = m["sheet"].copy()
     pile.add("coat", "coat", m)
     outer = x + core.normals(x, f) * thick / 2

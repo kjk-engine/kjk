@@ -19,6 +19,7 @@
  "shared": {
   "materials": {
    "suit": {"colour": [0.205, 0.187, 0.225], "rough": 0.55},
+   "upper_suit": {"like": "suit", "colour": [0.205, 0.187, 0.225], "rough": 0.55},
    "red_stripe": {"like": "cloth", "colour": [0.52, 0.07, 0.05]},
    "yellow_stripe": {"like": "cloth", "colour": [0.72, 0.56, 0.17]},
    "glove": {"colour": [0.42, 0.13, 0.18]},
