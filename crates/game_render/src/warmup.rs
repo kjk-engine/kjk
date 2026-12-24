@@ -64,6 +64,7 @@ use crate::rain_fall::RainMaterial;
 use crate::rain_runoff::RunoffMaterial;
 use crate::substitute::{Outcome, PipelineWatch, Substitutes};
 use kjk_game::heat_haze::HeatHazeMaterial;
+use kjk_game::light_mode::AreaLight;
 use kjk_game::made::{Forecast, Foreseen};
 use kjk_game::pipelines::{
     Compiled, LAYER, Prewarm, PrewarmAtLaunch, PrewarmCamera, PrewarmInMenu, ShowWhenCompiled,
@@ -1024,6 +1025,15 @@ fn shown_pairs<'a>(
         .collect()
 }
 
+/// The module and scenes that `start` reads, and the stand-ins it hands to
+/// the background lane.
+type StartState<'w> = (
+    Option<Res<'w, WarmupModule>>,
+    Option<Res<'w, kjk_game::scene::ActiveScenes>>,
+    Res<'w, PipelineWatch>,
+    ResMut<'w, HeldStandIns>,
+);
+
 /// Spawns stand-ins only for the exact `(MaterialSpec, MeshLayout)` pairs the
 /// spawned scene uses (or skips in 0 ms when already warm in `WarmedSet`).
 /// The pairs that no mesh of the scene shows yet (`shown_pairs`) go in the
@@ -1044,11 +1054,7 @@ pub(crate) fn start(
     shapes: Option<Res<Shapes>>,
     features: kjk_game::scene_camera::SceneCameraFeatures,
     warmed: Res<WarmedSet>,
-    (module, watch, mut drawing): (
-        Option<Res<WarmupModule>>,
-        Res<PipelineWatch>,
-        ResMut<HeldStandIns>,
-    ),
+    (module, scenes, watch, mut drawing): StartState,
 ) {
     let (Some(compiled), Some(shapes)) = (compiled, shapes) else {
         return;
@@ -1069,6 +1075,15 @@ pub(crate) fn start(
     let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
     if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
+        if let Some(scene) = scenes.as_deref().and_then(|scenes| scenes.primary()) {
+            remember_light(
+                module,
+                AreaLight {
+                    fitted: kjk_game::light_mode::wanted_in_mode(scene.lighting_mode),
+                    baked: scene.baked,
+                },
+            );
+        }
     }
     // A creature made in play, in this area or any other, may be made here.
     add_missing(&mut pairs, made_pairs());
@@ -1335,6 +1350,41 @@ const PAIRS: &str = "warmup/pairs";
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
     store::Key::of("warmup-pairs-v13", &[normalized.as_bytes()])
+}
+
+fn light_key(module: &str) -> store::Key {
+    let normalized = module.to_ascii_lowercase();
+    store::Key::of("warmup-light-v1", &[normalized.as_bytes()])
+}
+
+/// Notes in the store how `module` was lit, for `expected_light`.
+fn remember_light(module: &str, light: AreaLight) {
+    let Some(store) = store::Store::open() else {
+        return;
+    };
+    let note = [u8::from(light.fitted), u8::from(light.baked)];
+    if store.get(PAIRS, &light_key(module)).as_deref() != Some(&note[..]) {
+        let _ = store.put(PAIRS, &light_key(module), &note);
+    }
+}
+
+/// How `module` will likely be lit: as it was the last time. On a first
+/// visit it is taken to be baked when the lighting download has its area.
+fn expected_light(module: &str) -> AreaLight {
+    let note = store::Store::open().and_then(|store| store.get(PAIRS, &light_key(module)));
+    match note.as_deref() {
+        Some(&[fitted, baked]) => AreaLight {
+            fitted: fitted != 0,
+            baked: baked != 0,
+        },
+        _ => {
+            let baked = kjk_game::lighting_bakes::may_bake(module);
+            AreaLight {
+                fitted: baked,
+                baked,
+            }
+        }
+    }
 }
 
 /// Core dismemberment pipelines warmed on every scene so the first planar cut
@@ -2568,6 +2618,15 @@ fn prewarm(
         return;
     };
     let module = module.as_deref().and_then(|m| m.0.clone());
+    // The scene's shaders depend on how its area is lit, and no scene is
+    // made yet. Compiled for another light, they would all be compiled a
+    // second time once the scene is made.
+    kjk_game::light_mode::expect_area(
+        module
+            .as_deref()
+            .map_or_else(AreaLight::default, expected_light),
+    );
+    features.note_rt_direct();
     let stored = module
         .as_deref()
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))

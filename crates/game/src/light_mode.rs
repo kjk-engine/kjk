@@ -201,6 +201,35 @@ pub fn note_scene_mode(mode: Mode) {
     ACTIVE_SCENE_FITTED.store(mode != Mode::Off, Ordering::Relaxed);
 }
 
+/// How an area is lit, as far as the shaders are compiled differently for
+/// it (`expect_area`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AreaLight {
+    /// Whether the fitted lights shine there (`wanted_in_mode`).
+    pub fitted: bool,
+    /// Whether it is drawn under its baked light (`LoadedScene::baked`).
+    pub baked: bool,
+}
+
+/// Whether the area being loaded is expected to be drawn under its baked
+/// light, while no area is drawn yet (`expect_area`).
+static EXPECT_BAKED: AtomicBool = AtomicBool::new(false);
+
+/// Notes how the area being loaded will likely be lit. Shaders that are
+/// compiled before the area's scene is made then have the switches that the
+/// scene will have.
+pub fn expect_area(light: AreaLight) {
+    EXPECT_BAKED.store(light.baked, Ordering::Relaxed);
+    ACTIVE_SCENE_FITTED.store(light.fitted, Ordering::Relaxed);
+}
+
+/// Whether the area drawn is under its baked light (`drawn`,
+/// `LoadedScene::baked`), or, while none is drawn, whether the area being
+/// loaded is expected to be (`expect_area`).
+pub fn drawn_or_expected(drawn: Option<bool>) -> bool {
+    drawn.unwrap_or_else(|| EXPECT_BAKED.load(Ordering::Relaxed))
+}
+
 /// Whether the shaders hold the fitted lights and the trials that use them
 /// (`odyssey.wesl`'s `FITTED_LIGHTS`). They do for the whole run when
 /// `KJK_FITTED_LIGHTS` is set to anything but `off`, under

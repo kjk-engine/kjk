@@ -5230,10 +5230,12 @@ fn sync_lighting_mode_materials(
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
-    let baked = scenes
-        .as_deref()
-        .and_then(ActiveScenes::primary)
-        .is_some_and(|s| s.baked);
+    let baked = kjk_game::light_mode::drawn_or_expected(
+        scenes
+            .as_deref()
+            .and_then(ActiveScenes::primary)
+            .map(|s| s.baked),
+    );
     let active_visual = kjk_game::visual_settings::active(visual.as_deref());
     let rt_direct =
         kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);

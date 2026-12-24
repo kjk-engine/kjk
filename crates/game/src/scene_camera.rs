@@ -126,11 +126,12 @@ impl SceneCameraFeatures<'_> {
             msaa,
         );
         let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        let baked = self
-            .scenes
-            .as_deref()
-            .and_then(ActiveScenes::primary)
-            .is_some_and(|s| s.baked);
+        let baked = crate::light_mode::drawn_or_expected(
+            self.scenes
+                .as_deref()
+                .and_then(ActiveScenes::primary)
+                .map(|s| s.baked),
+        );
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;
@@ -187,6 +188,12 @@ impl SceneCameraFeatures<'_> {
             decode_before_bloom,
             classic_dlss_guard,
         }
+    }
+
+    /// Has the shaders compiled from now on hold the ray-traced direct light
+    /// when the cameras draw with it, before the scene decides it.
+    pub fn note_rt_direct(&self) {
+        crate::render_options::set_rt_direct_in_shaders(self.derive().rt_direct_on);
     }
 
     /// Key of the camera configuration that affects render pipeline specialization.

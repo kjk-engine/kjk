@@ -690,6 +690,12 @@ impl Plugin for RayStructuresPlugin {
         if queries.available {
             app.init_resource::<RayProps>()
                 .init_resource::<RayRooms>()
+                // The pre-warm at launch compiles shaders for the cameras,
+                // which draw otherwise when rays are traced.
+                .add_systems(
+                    PostStartup,
+                    choose.before(kjk_game::pipelines::Prewarm),
+                )
                 .add_systems(
                     PostUpdate,
                     (
