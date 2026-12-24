@@ -128,6 +128,43 @@ impl Glows {
     fn showing(&self) -> bool {
         self.slots.iter().any(|slot| slot.level > 0.0)
     }
+
+    /// Whether it still has a target, mesh copies or its camera.
+    fn holds_anything(&self) -> bool {
+        self.slots.iter().any(|slot| slot.root.is_some())
+            || !self.occluders.is_empty()
+            || self.camera.is_some()
+    }
+
+    /// Takes the occluders, the camera and the mask away, once the player
+    /// has turned the Glow style off and the last glow has faded out.
+    fn release(&mut self, commands: &mut Commands) {
+        for (_, copy) in self.occluders.drain() {
+            commands.entity(copy).try_despawn();
+        }
+        if let Some(camera) = self.camera.take() {
+            commands.entity(camera).try_despawn();
+        }
+        self.mask = None;
+        self.cut.clear();
+    }
+}
+
+/// Whether the player's reticle options let any target glow
+/// (`ui::draw::glow_reticle`). An app without the screens has no options,
+/// and there a target always glows.
+fn styled(ui: Option<&kjk_game::ui_view::Ui>) -> bool {
+    ui.is_none_or(|ui| ui::draw::glow_reticle(&ui.vm.settings))
+}
+
+/// The run condition of `fade`: a target can glow, or something is left of
+/// a glow from before the player turned the style off.
+fn in_use(
+    ui: Option<Res<kjk_game::ui_view::Ui>>,
+    target: Res<GlowTarget>,
+    glows: Res<Glows>,
+) -> bool {
+    target.0.is_some() || glows.holds_anything() || styled(ui.as_deref())
 }
 
 impl Default for Glows {
@@ -196,7 +233,8 @@ impl Plugin for TargetGlowPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    fade.after(kjk_game::target_view::TargetViewProjected),
+                    fade.after(kjk_game::target_view::TargetViewProjected)
+                        .run_if(in_use),
                     sync_copies
                         .after(fade)
                         .after(AssetEventSystems)
@@ -373,7 +411,9 @@ fn fade(
     // On a `SceneSwap` frame, keep occluders empty so outgoing-module meshes
     // are not copied right before teardown; background pre-spawning begins on
     // subsequent frames once the new module's scene is settled.
-    if !swapped || showing {
+    if !showing && wanted.is_none() && !styled(ui.as_deref()) {
+        glows.release(&mut commands);
+    } else if !swapped || showing {
         occlude(
             glows,
             showing,
@@ -474,6 +514,9 @@ const BACKGROUND_OCCLUDERS_PER_FRAME: usize = 16;
 /// it, and the glow is not painted over a surface nearer than the outline it
 /// comes from (`ui_composite.wgsl`). A mesh that becomes part of a target
 /// loses its copy, and a mesh that goes takes its copy with it.
+///
+/// No copies are made while the player's options let no target glow
+/// (`in_use`), which is how kjk starts.
 ///
 /// While no glow is showing, `BACKGROUND_OCCLUDERS_PER_FRAME` copies are made
 /// a frame. While one is showing, all that are missing are made at once. The
