@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy_ecs::prelude::With;
 use bevy_ecs::query::Allow;
-use collision::UNIT;
+use collision::{UNIT, player};
 use sim_core::hooks::ComponentLifetime;
 use sim_core::universe::{
     CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
@@ -58,7 +58,7 @@ use crate::universe_band::{Band, Body, Candidate, Combatant};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
 use crate::universe_traveller::Traveller;
-use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
+use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_locked, with_partners};
 use crate::wire::Writer;
 use crate::world::falls::Lost;
 use crate::world::modes::is_switch_blocked;
@@ -1902,6 +1902,8 @@ impl Universe {
             let mut candidates: Vec<SimId> = Vec::new();
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             let mut staying: BTreeSet<SimId> = BTreeSet::new();
+            // A ship in front of its own inside.
+            let mut ships: BTreeSet<SimId> = BTreeSet::new();
             let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
@@ -1925,9 +1927,11 @@ impl Universe {
                     let waits = |all: &Waiting| all.stays(id.0, f.0.mind.leader, other, owner);
                     if scripts.spawn_script_waits(id.0.0, facts)
                         || waiting_now.as_ref().is_some_and(waits)
-                        || anchor::moves(&self.frames, id.0, owner)
                     {
                         staying.insert(id.0);
+                    }
+                    if anchor::moves(&self.frames, id.0, owner) {
+                        ships.insert(id.0);
                     }
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -1946,12 +1950,14 @@ impl Universe {
             }
             candidates.sort();
             with_partners(&mut staying, &lock_pairs);
+            with_partners(&mut ships, &lock_pairs);
             for sim_id in candidates {
+                // It is not pinned, because it can go through another doorway.
+                if ships.contains(&sim_id) {
+                    continue;
+                }
                 if staying.contains(&sim_id) {
-                    // A ship at its own doorway can still go through another.
-                    if !anchor::moves(&self.frames, sim_id, owner) {
-                        pinned.insert(sim_id);
-                    }
+                    pinned.insert(sim_id);
                     continue;
                 }
                 if self.rehome_entity(sim_id, other, owner) {
@@ -2064,6 +2070,8 @@ impl Universe {
                 } else {
                     continue;
                 };
+                let fighter = fighting.map(|fighting| &fighting.0);
+                let mut has_way = false;
                 for portal in &self.portals {
                     let reached = portal.crossing_target(src_cell, pos_units);
                     let is_past = reached.is_none();
@@ -2071,13 +2079,22 @@ impl Universe {
                     if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
                     {
-                        let is_own = |id| anchor::moves(&self.frames, id, dst_cell);
+                        // Nobody goes into the ship that they are, or that they
+                        // are locked together with. They stand in the way of
+                        // shots there, and can go through another doorway.
+                        let is_ship = with_locked(id.0, fighter)
+                            .any(|one| anchor::moves(&self.frames, one, dst_cell));
+                        let is_skipped = if is_ship { is_past } else { has_way };
+                        if is_skipped {
+                            continue;
+                        }
+                        has_way |= !is_ship;
                         let waits = |id, leader| {
                             let waiting = waiting.as_ref();
                             waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
                         };
-                        let leader = fighting.and_then(|f| f.0.mind.leader);
-                        let mut partners = fighting.into_iter().flat_map(|f| locked_with(&f.0));
+                        let leader = fighter.and_then(|fighter| fighter.mind.leader);
+                        let mut partners = fighter.into_iter().flat_map(locked_with);
                         let facts = object.and_then(|object| object.facts.as_deref());
                         candidates.push(Candidate {
                             entry: CrossingEntry {
@@ -2090,15 +2107,13 @@ impl Universe {
                             is_past,
                             stays: band_pinned.contains(&id.0)
                                 || scripts.spawn_script_waits(id.0.0, facts)
-                                || is_own(id.0)
+                                || is_ship
                                 || waits(id.0, leader)
-                                || partners.any(|one| is_own(one) || waits(one, None)),
+                                || partners.any(|partner| waits(partner, None)),
+                            is_ship,
                             flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),
+                            half: bolt.map_or(player::HALF_WIDTH, |bolt| bolt.0.half_size),
                         });
-                        // A ship in its own doorway can be in another one too.
-                        if !is_own(id.0) {
-                            break;
-                        }
                     }
                 }
             }
@@ -2115,7 +2130,7 @@ impl Universe {
             }
             // Of two ships that go into each other, the first one took the inside
             // of the other along.
-            if anchor::moves(&self.frames, entry.sim_id, entry.target_cell) {
+            if self.goes_into_itself(&entry) {
                 continue;
             }
             if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
@@ -2125,6 +2140,16 @@ impl Universe {
             }
         }
         applied
+    }
+
+    /// Whether the cell of `entry` moves with whoever goes there, or with
+    /// somebody who is locked together with them.
+    fn goes_into_itself(&mut self, entry: &CrossingEntry) -> bool {
+        let source = self.cells.get_mut(&entry.source_cell);
+        let state = source.and_then(|cell| cell.entity(entry.sim_id));
+        let fighter = state.as_ref().and_then(|state| state.fighter.as_ref());
+        with_locked(entry.sim_id, fighter)
+            .any(|one| anchor::moves(&self.frames, one, entry.target_cell))
     }
 
     fn universe_hash_prefix(&self) -> Arc<[u8]> {

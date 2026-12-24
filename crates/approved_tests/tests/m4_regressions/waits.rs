@@ -56,6 +56,22 @@ fn change_fighter(
     });
 }
 
+/// Lets the first character of `pair` grab the second one.
+pub fn lock(universe: &mut Universe, cell: CellId, pair: [SimId; 2]) {
+    let since = universe.campaign().clock.time_ms;
+    for [id, partner] in [pair, [pair[1], pair[0]]] {
+        change_fighter(universe, cell, id, |fighter| {
+            fighter.grapple = Some(Grapple {
+                partner,
+                finisher: 1,
+                grabber: id == pair[0],
+                since,
+                ..Grapple::BLANK
+            });
+        });
+    }
+}
+
 /// Lets `id` follow the first player as a companion.
 fn follow(universe: &mut Universe, cell: CellId, id: SimId) {
     let leader = Some(Seat(0));
@@ -208,16 +224,10 @@ fn a_fight_at_a_doorway_waits_too() {
         let enemy = commoner(&mut universe, A);
         stand(&mut universe, A, enemy, NEXT_IN_A);
         universe.step(1, &ready(A, is_ready), 8, StepReason::Authority);
-        for (id, partner) in [(player, other), (other, player)] {
+        for id in [player, other] {
             stand(&mut universe, B, id, NEXT_TO_DOORWAY);
-            let grapple = Grapple {
-                partner,
-                ..Grapple::BLANK
-            };
-            change_fighter(&mut universe, B, id, |fighter| {
-                fighter.grapple = Some(grapple);
-            });
         }
+        lock(&mut universe, B, [player, other]);
         let crossings = step(&mut universe, 2).crossings;
         let expected = Some(if is_ready { A } else { B });
         let cells = [player, other].map(|id| universe.entity_cell(id));
