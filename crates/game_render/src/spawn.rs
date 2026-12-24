@@ -5230,27 +5230,29 @@ fn sync_lighting_mode_materials(
     let Some(lighting) = lighting else { return };
     let enhanced = lighting.enhanced();
     let traced = queries.as_deref().is_some_and(|q| q.traced);
-    let baked = kjk_game::light_mode::drawn_or_expected(
-        scenes
-            .as_deref()
-            .and_then(ActiveScenes::primary)
-            .map(|s| s.baked),
-    );
+    let baked =
+        kjk_game::light_mode::baked_or_expected(scenes.as_deref().and_then(ActiveScenes::primary));
     let active_visual = kjk_game::visual_settings::active(visual.as_deref());
     let rt_direct =
         kjk_game::rolloff::rt_direct_active_for(*lighting, baked, traced, active_visual.rt_direct);
     let fitted = kjk_game::light_mode::in_shaders();
     let shadow_debug = kjk_game::shadows::shadow_debug_active();
-    let compute_shadows = cameras.iter().any(|(hdr, msaa)| {
-        kjk_game::render_options::compute_shadow_rays_active_for(
-            traced,
-            enhanced,
-            fitted,
-            shadow_debug,
-            hdr,
-            *msaa == Msaa::Off,
-        )
-    });
+    // Between a pre-warm and its scene no camera draws, and the pre-warm's
+    // shaders stay the ones the scene needs.
+    let compute_shadows = if cameras.is_empty() {
+        kjk_game::render_options::compute_shadow_rays_in_shaders()
+    } else {
+        cameras.iter().any(|(hdr, msaa)| {
+            kjk_game::render_options::compute_shadow_rays_active_for(
+                traced,
+                enhanced,
+                fitted,
+                shadow_debug,
+                hdr,
+                *msaa == Msaa::Off,
+            )
+        })
+    };
     let prev = *last_state;
     if prev == Some((enhanced, traced, rt_direct, compute_shadows)) {
         return;

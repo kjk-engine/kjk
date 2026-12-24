@@ -38,7 +38,7 @@ pub struct CameraPipelineKey {
     ao_level: u8,
     depth_full: bool,
     normals: bool,
-    enhanced: bool,
+    pub enhanced: bool,
     bloom: bool,
     legacy_blend: bool,
     decode_before_bloom: bool,
@@ -126,11 +126,8 @@ impl SceneCameraFeatures<'_> {
             msaa,
         );
         let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
-        let baked = crate::light_mode::drawn_or_expected(
-            self.scenes
-                .as_deref()
-                .and_then(ActiveScenes::primary)
-                .map(|s| s.baked),
+        let baked = crate::light_mode::baked_or_expected(
+            self.scenes.as_deref().and_then(ActiveScenes::primary),
         );
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
@@ -190,10 +187,21 @@ impl SceneCameraFeatures<'_> {
         }
     }
 
-    /// Has the shaders compiled from now on hold the ray-traced direct light
-    /// when the cameras draw with it, before the scene decides it.
-    pub fn note_rt_direct(&self) {
-        crate::render_options::set_rt_direct_in_shaders(self.derive().rt_direct_on);
+    /// Has the shaders compiled from now on hold what the cameras draw with,
+    /// before the scene decides it (`game_render::spawn::spawn_scene`).
+    /// `pipeline_key` reads the same switches, so this comes before it.
+    pub fn note_shader_switches(&self) {
+        use crate::render_options as options;
+        let d = self.derive();
+        options::set_rt_direct_in_shaders(d.rt_direct_on);
+        options::set_compute_shadow_rays_in_shaders(options::compute_shadow_rays_active_for(
+            self.ray_queries.as_deref().is_some_and(|q| q.traced),
+            d.enhanced,
+            crate::light_mode::in_shaders(),
+            crate::shadows::shadow_debug_active(),
+            d.hdr,
+            d.msaa == Msaa::Off,
+        ));
     }
 
     /// Key of the camera configuration that affects render pipeline specialization.

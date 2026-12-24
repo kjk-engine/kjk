@@ -189,7 +189,8 @@ pub fn baked_anywhere(lightmaps: bool) -> bool {
     }
 }
 
-/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`).
+/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`),
+/// or, before one is made, whether it is expected to (`expect_area`).
 /// Updated on every scene swap (`settings::follow_area`, `game_render::spawn::spawn_scene`)
 /// so `FITTED_LIGHTS` turns on for scenes with mod lighting and back off for
 /// areas without it (finding 10).
@@ -219,15 +220,18 @@ static EXPECT_BAKED: AtomicBool = AtomicBool::new(false);
 /// compiled before the area's scene is made then have the switches that the
 /// scene will have.
 pub fn expect_area(light: AreaLight) {
-    EXPECT_BAKED.store(light.baked, Ordering::Relaxed);
+    expect_baked(light.baked);
     ACTIVE_SCENE_FITTED.store(light.fitted, Ordering::Relaxed);
 }
 
-/// Whether the area drawn is under its baked light (`drawn`,
-/// `LoadedScene::baked`), or, while none is drawn, whether the area being
-/// loaded is expected to be (`expect_area`).
-pub fn drawn_or_expected(drawn: Option<bool>) -> bool {
-    drawn.unwrap_or_else(|| EXPECT_BAKED.load(Ordering::Relaxed))
+pub fn expect_baked(baked: bool) {
+    EXPECT_BAKED.store(baked, Ordering::Relaxed);
+}
+
+/// Whether the area drawn is under its baked light, or, while none is
+/// drawn, whether the area being loaded is expected to be (`expect_area`).
+pub fn baked_or_expected(drawn: Option<&crate::viewer::LoadedScene>) -> bool {
+    drawn.map_or_else(|| EXPECT_BAKED.load(Ordering::Relaxed), |scene| scene.baked)
 }
 
 /// Whether the shaders hold the fitted lights and the trials that use them

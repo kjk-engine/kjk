@@ -1200,18 +1200,7 @@ impl PipelineCache {
         // Beside an urgent pipeline that takes seconds, a background one
         // would take processor time from it, and a loading screen that waits
         // for the urgent one would lift later.
-        let urgent_left = waiting.iter().any(|&id| {
-            !self.background.contains(&id)
-                && matches!(
-                    pipelines[id].state,
-                    CachedPipelineState::Queued | CachedPipelineState::Creating(_)
-                )
-        });
-        let limit = if urgent_left {
-            0
-        } else {
-            background_limit(self.synchronous_pipeline_compilation)
-        };
+        let mut limit = background_limit(self.synchronous_pipeline_compilation);
         let mut started = 0;
         for id in waiting {
             let background = self.background.contains(&id);
@@ -1221,6 +1210,14 @@ impl PipelineCache {
                 continue;
             }
             self.process_pipeline(&mut pipelines[id], id);
+            if !background
+                && matches!(
+                    pipelines[id].state,
+                    CachedPipelineState::Queued | CachedPipelineState::Creating(_)
+                )
+            {
+                limit = 0;
+            }
             if matches!(pipelines[id].state, CachedPipelineState::Creating(_)) {
                 if background {
                     self.background_running.insert(id);
