@@ -287,7 +287,7 @@ impl State {
             out.u8(u8::try_from(history.len()).expect("Sandbox checkpoint count"));
             for (sheet, career, banked) in history {
                 crate::snapshot::encode_sheet(sheet, out);
-                out.u8(career.len() as u8);
+                out.u8(u8::try_from(career.len()).expect("Sandbox career count"));
                 for (class, levels) in career {
                     out.u8(*class);
                     out.u8(*levels);

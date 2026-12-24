@@ -414,13 +414,13 @@ crates/sim_world/src/input.rs FORCE_POWER  # bit flag: a command button
 crates/sim_world/src/input.rs GRAB  # bit flag: a held command button
 crates/sim_world/src/input.rs GRENADE  # bit flag: a command button
 crates/sim_world/src/input.rs KEEP_OUT  # bit flag: a held command button
-crates/sim_world/src/input.rs NOCLIP  # bit flag: a noclip toggle command
-crates/sim_world/src/input.rs NOCLIP_FAST  # bit flag: a held noclip sprint command
 crates/sim_world/src/input.rs KICK  # bit flag: a held command button
 crates/sim_world/src/input.rs LAUNCHER  # bit flag: a held command button
 crates/sim_world/src/input.rs LAY_MINE  # bit flag: a command button
 crates/sim_world/src/input.rs LOWERED  # bit flag: a held command state (the player lowered the weapon)
 crates/sim_world/src/input.rs MEDPAC  # bit flag: a command button
+crates/sim_world/src/input.rs NOCLIP  # bit flag: a noclip toggle command
+crates/sim_world/src/input.rs NOCLIP_FAST  # bit flag: a held noclip sprint command
 crates/sim_world/src/input.rs SABER_STYLE  # bit flag: a command button
 crates/sim_world/src/input.rs SEATS  # a wire size: the seats a `Seat` can name
 crates/sim_world/src/input.rs SHIELD  # bit flag: a command button
