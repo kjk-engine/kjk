@@ -233,7 +233,7 @@ A second letter `s`, `m` or `l` stands for the class of a player. In KOTOR 1, th
 ]}
 ```
 
-`body` is the name in the column `modela` of the character's row in `appearance.2da`. `gender` picks the hero body. `head` and `character` are optional. `character` names a file `characters/<id>.json` with the sliders of the person.
+`body` is the name in the column `modela` of the character's row in `appearance.2da`. `gender` picks the hero body. `head` and `character` are optional. `character` names a file `characters/<id>.json` with the sliders of the person. The sliders fit only the plain hero head. When `head` names the head of one person, such as the finished head of Bastila, the game leaves that head as it is and writes a warning.
 
 `head` names the plain hero head that the character wears. The sliders of the person move this head too. A head that already has the shape of the person, such as one that Studio baked, must not stand here, because the game would then apply the sliders twice.
 
@@ -366,7 +366,22 @@ face_gap = 0.3
 
 The game then measures the front of the face and the inner side of the mask. It moves the mask forward or back until the nearest place of the mask is 0.3 mm from the skin. It moves a mask by at most 10 mm. A mask without this key stays where it hangs. A helmet or a hood that does not rest on the face should not have the key.
 
-**The hair.** Hair that would come through the mask is pressed against the head, and it then ends 1.5 mm below the inner side of the mask. The hair beside the mask rises again from the edge of the mask. The mask has no effect on hair that is 5 cm away from it. No hair is left out, so a character with a small mask keeps all of it. The order of the strands stays the same, so an outer strand stays above an inner one. This works for the parts `hd_hair`, `hd_loose`, `hd_gold` and `hd_beard` of a head. The strands that swing start from the pressed shape too.
+**The band around the back of the head.** The backs of two heads differ by up to a centimetre too. The settings file can name the mesh node of a band, and how far the band lies from the skin.
+
+```toml
+# models/i_mask_008.toml
+[wear]
+band = "Object04"
+band_gap = 0.3
+```
+
+The game measures the skin and the inner side of the band at 180 angles around the head. At each angle, it moves the band out or in until it is 0.3 mm from the skin. The band keeps its thickness and its height. It moves by at most 30 mm. From the back of the head to each side, the game measures only until the ear begins. In front of that, the band moves as far as it does just behind the ear, so it does not jump over the rim of the ear. The ends of the band should therefore lie inside the ear pieces of the mask, where nobody sees them slide.
+
+The band of the two smaller models moves by the same distances as the band of the full model. The node of the band has to be the same one in all three models. Each head gives the mask a name of its own, such as `i_mask_008#5f0c91d2a1b3c4d5`, because characters share the meshes of models with the same name.
+
+**The size of the head.** The slider `head_size` makes a head up to 8% larger or smaller, and the sliders of the body change the size of the head a little too. A mask gets the same size as the head. It grows around the node `gogglehook`, which moves with the face. The face file of the head carries this number as `larger`, also for a head that kjk Studio bakes.
+
+**The hair.** Hair that would come through the mask is pressed against the head, and it then ends 1.5 mm below the inner side of the mask. The game measures the hair along lines that go outward. Above the middle of the head, these lines start at the middle. Below it, they are level and start at the upright line through the middle. A ponytail that hangs down behind a mask is therefore not below the mask, and it keeps its form. The hair beside the mask rises again from the edge of the mask. The mask has no effect on hair that is 5 cm away from it. No hair is left out, so a character with a small mask keeps all of it. The order of the strands stays the same, so an outer strand stays above an inner one. This works for the parts `hd_hair`, `hd_loose`, `hd_gold` and `hd_beard` of a head. The strands that swing start from the pressed shape too.
 
 The heads of the original games do not have these parts, and nothing changes on them. The checks are in the group `masks` of `kjk sim probes`. The owner has not approved these checks yet.
 

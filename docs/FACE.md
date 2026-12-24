@@ -41,6 +41,7 @@ use the file of the head when they have none of their own.
 | `control` | 6 rows for each face bone. Each row has one number for each control. |
 | `visemes` | 16 rows, one for each mouth shape of a `.lip` file. Each row has one strength for each control. This key may be left out. |
 | `blink` | `{"left": …, "right": …}`, the controls that close the left and the right eye. This key may be left out. |
+| `larger` | By which part of its size the head is larger than the plain hero head, such as 0.08 for 8%. A smaller head has a number below 0. Masks get the same size (`docs/EQUIPMENT-BUILD.md`). This key may be left out, and it is 0 then. |
 
 Six numbers describe how a bone moved from its rest. The first three are its
 position minus its rest position, in metres. The last three are the rotation

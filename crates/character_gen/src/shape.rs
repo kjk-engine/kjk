@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use asset_odyssey::model::{Matrix, ModelIr, matrix};
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr, matrix};
 use glam::{Quat, Vec3};
 
 use crate::bank::{Bank, BankSum, Changes, Side};
@@ -34,12 +34,15 @@ pub struct Bound {
     surfaces: Vec<Surface>,
 }
 
+/// The mesh of the face, without the packer's ending.
+const FACE: &str = "hd_face";
+
 /// Whether a mesh is skin or underwear, whose normals follow its shape. The
 /// other parts of a head (eyes, teeth, lashes, brows) are open strips and
 /// balls, and take the bank's stored normals. Clothes do the same.
 fn is_surface(name: &str) -> bool {
     let name = whole_name(name);
-    name == "hd_face"
+    name == FACE
         || (!name.starts_with(crate::wardrobe::GARMENT)
             && (name.contains("body") || name.contains("underwear")))
 }
@@ -88,6 +91,19 @@ impl Bound {
             nodes,
             surfaces,
         })
+    }
+
+    /// Whether the bank moves every piece of the face. The head of another person
+    /// has pieces of other sizes, and the bank may still fit its eyes. The eyes
+    /// would then move without the face.
+    pub fn has_whole_face(&self) -> bool {
+        let is_face = |mesh: &MeshIr| {
+            let name = self.base.nodes[mesh.node].name.to_ascii_lowercase();
+            whole_name(&name) == FACE
+        };
+        (self.base.meshes.iter().enumerate())
+            .filter(|(_, mesh)| is_face(mesh))
+            .all(|(at, _)| self.parts.iter().any(|part| part.mesh == at))
     }
 
     /// Where a point of the bank's mesh `bank` lies in the model as its file

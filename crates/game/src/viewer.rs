@@ -5718,16 +5718,10 @@ pub fn hang_headgear(
         return Ok(Some(name.to_string()));
     };
     let on = &models[head];
-    let offset = crate::mask_fit::offset(resolver, (&on.ir, node), &ir);
+    let (ir, place) = crate::mask_fit::on_head(resolver, (&on.ir, node), ir)?;
     let placed = Placed {
         hook: Some((head, node)),
-        hook_local: offset.map(|offset| {
-            let mut local = asset_odyssey::model::IDENTITY;
-            for (row, along) in local.iter_mut().zip(offset.to_array()) {
-                row[3] = along;
-            }
-            local
-        }),
+        hook_local: place.map(|place| [0, 1, 2, 3].map(|row| place.row(row).to_array())),
         facing: on.facing,
         ..Placed::at(ir, on.offset)
     };

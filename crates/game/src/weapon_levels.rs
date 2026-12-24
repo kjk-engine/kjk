@@ -16,14 +16,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MADE, ModelIr};
 use bevy::log::warn;
 use vfs::resolver::Resolver;
+
+use crate::remade::Kept;
 
 /// The smaller models of each weapon by its lowercase name, the larger one
 /// first. The last load of a weapon decides, because the next game or the
 /// next set of mods may have other models under the same name.
 static SMALLER: Mutex<BTreeMap<String, Arc<[ModelIr]>>> = Mutex::new(BTreeMap::new());
+
+/// The same for the masks whose band was moved to a head (`mask_fit`). Each head
+/// gives such a mask another name (`MADE`), so only the last ones are kept.
+static ON_HEADS: Kept<Arc<[ModelIr]>> = Kept::new(24);
 
 /// How far apart the same node of two models may be, in metres.
 const SAME_PLACE: f32 = 1e-4;
@@ -41,13 +47,20 @@ pub(crate) fn note(resolver: &Resolver, ir: &ModelIr) -> Vec<String> {
     if !can_have_smaller(&ir.name) {
         return Vec::new();
     }
-    let smaller = read(resolver, ir);
     let own: BTreeSet<&str> = textures(ir).collect();
-    let others: BTreeSet<&str> = (smaller.iter().flat_map(textures))
-        .filter(|name| !own.contains(name))
-        .collect();
-    let others = others.into_iter().map(str::to_string).collect();
+    let others = |smaller: &[ModelIr]| -> Vec<String> {
+        let others: BTreeSet<&str> = (smaller.iter().flat_map(textures))
+            .filter(|name| !own.contains(name))
+            .collect();
+        others.into_iter().map(str::to_string).collect()
+    };
     let name = ir.name.to_ascii_lowercase();
+    if name.contains(MADE) {
+        let smaller = ON_HEADS.get(name, || Ok(read(resolver, ir).into()));
+        return smaller.map_or(Vec::new(), |smaller| others(&smaller));
+    }
+    let smaller = read(resolver, ir);
+    let others = others(&smaller);
     let mut all = SMALLER.lock().unwrap_or_else(PoisonError::into_inner);
     match smaller.is_empty() {
         true => all.remove(&name),
@@ -63,8 +76,13 @@ pub fn of(ir: &ModelIr) -> Option<Arc<[ModelIr]>> {
     if !can_have_smaller(&ir.name) {
         return None;
     }
+    let name = ir.name.to_ascii_lowercase();
+    if name.contains(MADE) {
+        let found = ON_HEADS.find(&name).filter(|found| !found.is_empty())?;
+        return Some(Arc::clone(&found));
+    }
     let all = SMALLER.lock().unwrap_or_else(PoisonError::into_inner);
-    let found = all.get(&ir.name.to_ascii_lowercase())?;
+    let found = all.get(&name)?;
     (found.iter().all(|smaller| fits(ir, smaller))).then(|| Arc::clone(found))
 }
 
@@ -91,7 +109,12 @@ fn read(resolver: &Resolver, ir: &ModelIr) -> Vec<ModelIr> {
             warn!(target: "viewer", "{}: the smaller model {name} has other nodes", ir.name);
             continue;
         }
-        found.push(without_blades(ir, (*smaller).clone()));
+        let mut smaller = without_blades(ir, (*smaller).clone());
+        if !crate::mask_fit::same_band(&ir.name, &mut smaller) {
+            warn!(target: "viewer", "{}: the band of the smaller model {name} did not move", ir.name);
+            continue;
+        }
+        found.push(smaller);
     }
     found
 }

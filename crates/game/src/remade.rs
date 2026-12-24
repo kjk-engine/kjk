@@ -299,7 +299,7 @@ impl<T> Kept<T> {
     }
 
     /// The thing with this key, if it was made.
-    fn find(&self, key: &str) -> Option<Arc<T>> {
+    pub(crate) fn find(&self, key: &str) -> Option<Arc<T>> {
         let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, slot)) = known.all.iter().find(|(own, _)| own == key) {
             return slot.get()?.as_ref().ok().cloned();
@@ -374,7 +374,15 @@ fn stamp(file: &Location) -> String {
     }
 }
 
+/// Reads the whole file as it is now. The list of a mod's files holds the sizes
+/// from the start of the program, and a tool may have written the file again
+/// since then. With the old size, a table that grew would end in the middle of
+/// a row, and no body would find its outfit.
 fn read(name: &str, file: &Location) -> Result<Vec<u8>, String> {
+    let mut file = file.clone();
+    if let Some((_, _, size, Some(_))) = file.cache_key_with_mtime() {
+        file.size = size;
+    }
     file.read()
         .map_err(|why| format!("The file {name} could not be read. {why}"))
 }

@@ -122,6 +122,8 @@ struct Raw {
     visemes: Option<Vec<Vec<f32>>>,
     #[serde(default)]
     blink: Option<RawBlink>,
+    #[serde(default)]
+    larger: f32,
 }
 
 #[derive(serde::Deserialize)]
@@ -191,6 +193,9 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
             raw.version
         ));
     }
+    if !(-0.5..=0.5).contains(&raw.larger) {
+        return Err(format!("`larger` is {}, not -0.5 to 0.5", raw.larger));
+    }
     let lower = |names: Vec<String>| -> Vec<String> {
         (names.iter())
             .map(|name| name.trim().to_ascii_lowercase())
@@ -253,6 +258,7 @@ pub fn parse(bytes: &[u8]) -> Result<FaceFile, String> {
         control,
         visemes: visemes.into_iter().flatten().collect(),
         blink,
+        larger: raw.larger,
     })
 }
 

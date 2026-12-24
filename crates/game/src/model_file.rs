@@ -143,16 +143,39 @@ pub fn load(resolver: &Resolver, model: &str) -> Option<Settings> {
     parse(std::str::from_utf8(&beside(resolver, model, "toml")?).ok()?)
 }
 
-/// How far the nearest place of the mask `model` lies from the skin of a hero, in
-/// metres (`mask_fit`). The key `face_gap` in the table `[wear]` of its settings
-/// file has it in millimetres. None for a mask that stays where it hangs.
-pub(crate) fn face_gap(resolver: &Resolver, model: &str) -> Option<f32> {
-    let text = beside(resolver, model, "toml")?;
-    let doc = (std::str::from_utf8(&text).ok()?)
-        .parse::<toml_edit::DocumentMut>()
-        .ok()?;
-    let gap = crate::look_file::number(doc.get("wear")?.as_table()?, "face_gap")?;
-    (0.0..=20.0).contains(&gap).then_some(gap / 1000.0)
+/// How a mask lies on the head of a hero (`mask_fit`), from the table `[wear]` of
+/// its settings file. Both gaps are in millimetres there and in metres here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct MaskWear {
+    /// The key `face_gap`: how far the nearest place of the mask lies from the
+    /// skin. None for a mask that stays where it hangs.
+    pub(crate) face_gap: Option<f32>,
+    /// The keys `band` and `band_gap`: the mesh node of the band around the back
+    /// of the head, and how far the band lies from the skin.
+    pub(crate) band: Option<(String, f32)>,
+}
+
+/// How the mask `model` lies on the head of a hero.
+pub(crate) fn mask_wear(resolver: &Resolver, model: &str) -> MaskWear {
+    let read = || {
+        let text = beside(resolver, model, "toml")?;
+        let doc = (std::str::from_utf8(&text).ok()?)
+            .parse::<toml_edit::DocumentMut>()
+            .ok()?;
+        let wear = doc.get("wear")?.as_table()?;
+        let gap = |key: &str| {
+            let gap = crate::look_file::number(wear, key)?;
+            (0.0..=20.0).contains(&gap).then_some(gap / 1000.0)
+        };
+        let band = wear.get("band").and_then(|band| band.as_str());
+        Some(MaskWear {
+            face_gap: gap("face_gap"),
+            band: band
+                .zip(gap("band_gap"))
+                .map(|(band, gap)| (band.to_string(), gap)),
+        })
+    };
+    read().unwrap_or_default()
 }
 
 pub fn load_lod_names(resolver: &Resolver, model: &str) -> LodNames {

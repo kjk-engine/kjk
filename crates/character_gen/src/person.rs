@@ -401,6 +401,7 @@ impl Tailor<'_> {
         };
         let base = read(name)?.ok_or_else(|| format!("The model {name} was not found."))?;
         let bound = Bound::on(self.bank, Side::Head, Arc::new(base))
+            .filter(Bound::has_whole_face)
             .ok_or_else(|| misfit(&self.bank.prefix, name))?;
         let regions = match self.figure.regions.is_empty() {
             true => Regions::default(),

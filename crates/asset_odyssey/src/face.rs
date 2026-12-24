@@ -50,9 +50,18 @@ pub struct FaceFile {
     pub visemes: Vec<f32>,
     /// The controls that close the left and the right eye.
     pub blink: [Option<usize>; 2],
+    /// By which part of its size the head is larger than the head that masks are
+    /// made for: 0.08 for a head that is 8% larger, and less than 0 for a smaller
+    /// one. The sliders of a person change it.
+    pub larger: f32,
 }
 
 impl FaceFile {
+    /// The size of the head, where 1 is the size that masks are made for.
+    pub fn size(&self) -> f32 {
+        1.0 + self.larger
+    }
+
     /// How many numbers a column of `follow` or `control` has.
     pub fn rows(&self) -> usize {
         self.bones.len() * PARTS

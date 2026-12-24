@@ -798,6 +798,7 @@ impl BankSum {
             }
         }
         file.follow.iter_mut().for_each(|x| *x *= scale);
+        file.larger = base.size() * scale - 1.0;
         file
     }
 

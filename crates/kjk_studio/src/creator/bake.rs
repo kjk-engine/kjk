@@ -429,6 +429,7 @@ impl Order {
             serde_json::from_slice(&bytes).map_err(|e| failed(e.to_string()))?;
         text["follow"] = short(&lines(&face.follow));
         text["control"] = short(&lines(&face.control));
+        text["larger"] = face.larger.into();
         let text = serde_json::to_vec(&text).map_err(|e| failed(e.to_string()))?;
         kjk_game::face_rig::file::parse(&text).map_err(|e| failed(e.to_string()))?;
         self.write(

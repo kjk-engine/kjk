@@ -107,9 +107,29 @@ pub fn probes() -> Checks {
         ("a_person_has_colours_of_its_own", colours()),
         ("companions_keep_clothing_of_their_own", companions()),
         ("players_wear_the_remade_clothing", players()),
+        ("a_table_written_again_is_read_whole", written_again()),
     ];
     checks.extend(crate::stow_fit::probes());
     checks
+}
+
+/// A table of a mod that a tool writes again while the program runs. It is
+/// longer the first time and shorter the second time.
+fn written_again() -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!("kjk-written-again-{}", std::process::id()));
+    let texts = ["one row", "one row and another row", "a row"];
+    let write = |text: &str| std::fs::write(&path, text).map_err(|why| why.to_string());
+    write(texts[0])?;
+    let file = Location::on_disk(path.clone(), 0, texts[0].len() as u64);
+    let found: Result<Vec<String>, String> = (texts.iter())
+        .map(|text| {
+            write(text)?;
+            text_of("table", &file)
+        })
+        .collect();
+    std::fs::remove_file(&path).map_err(|why| why.to_string())?;
+    let found = found?;
+    check(found == texts, format!("the program read {found:?}"))
 }
 
 /// The skin tone and the colour of the underwear come from the file of the
