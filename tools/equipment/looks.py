@@ -19,6 +19,7 @@ the two original textures are nearly the same. Run this tool for the man first.
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import numpy as np
@@ -174,7 +175,12 @@ def of_side(texture: str, side: str) -> bool:
 
 def make(name: str) -> list:
     path, man = file_of(name), of_the_man(name)
-    path.unlink(missing_ok=True)           # the old file may belong to other details, and then nobody can read the outfit
+    # The old file may belong to other details, and then nobody can read the outfit. A file that still fits stays until the new one is
+    # ready, because the woman's garment may be painted at the same time, and she takes the paintings of the man's looks.
+    try:
+        outfit_file.load(name, more=True)
+    except (SystemExit, ValueError):
+        path.unlink(missing_ok=True)
     o = outfit_file.load(name)
     first = o["looks"][0]
     c = Canvas(name, 0, 1024)
@@ -246,7 +252,9 @@ def make(name: str) -> list:
         out.append({"name": f"{game}_{number:02}", "label": f"Look {number}", "items": r["places"], "game": game, "texture": texture, "of": first["name"], "details": len(details), "keep": keep, "colours": colours, "average": average})
         say(f"  {r['row']}: {len(colours)} colours, {alike} of them are those of the man, {len(keep)} of {len(details)} details stay")
     path.parent.mkdir(exist_ok=True)
-    path.write_text("[\n" + ",\n".join(json.dumps(x) for x in out) + "\n]\n", encoding="utf-8", newline="\n")
+    new = path.with_suffix(".new")
+    new.write_text("[\n" + ",\n".join(json.dumps(x) for x in out) + "\n]\n", encoding="utf-8", newline="\n")
+    os.replace(new, path)
     say(f"{name}: {len(out)} more looks in {path.name}")
     return out
 
