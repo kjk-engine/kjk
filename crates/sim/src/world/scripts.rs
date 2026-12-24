@@ -1247,7 +1247,11 @@ pub(super) fn scripts(
                 .copied()
                 .unwrap_or(crate::snapshot::ObjectState::GONE)
         };
+        let stays = who.is_none() && from == to;
         let from = from.map(|v| v / collision::UNIT);
+        if stays {
+            return crate::walk::leaves_walkmesh_with_rules(level, from, book);
+        }
         let to = crate::walk::on_floor_walkmesh_with_rules(level, script::standing(to), book);
         if has_links
             && let Some(who) = who
@@ -2839,10 +2843,7 @@ impl SimWorld {
         if left > 0 {
             carried
                 .report
-                .trace
-                .push(crate::script::Traced::Line(format!(
-                    "left behind: {left} scripts and queues waiting"
-                )));
+                .line(format!("left behind: {left} scripts and queues waiting"));
         }
         campaign.party.selection = None;
         campaign.party.restrict = false;

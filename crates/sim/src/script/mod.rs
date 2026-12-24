@@ -71,6 +71,7 @@ mod rare;
 mod rows;
 mod state;
 mod stores;
+mod trace_log;
 mod traps;
 pub mod unbound;
 pub mod workbench;
@@ -2660,6 +2661,8 @@ pub struct View<'a> {
     pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// Whether a way leads a character standing at the first place to the
     /// second (metres), through the doors as they stand (`walk::route`).
+    /// With no character named, a way leads from a place to itself if a walk
+    /// can begin there. Where that is false, no way leads from there at all.
     pub leads: &'a dyn Fn(Option<ObjectId>, [f32; 3], [f32; 3]) -> bool,
     /// Whether sight runs clear from the first place to the second
     /// (metres), through the doors as they stand.
@@ -3373,12 +3376,8 @@ pub struct Report {
     /// Conversations' lines, offers, picks and ends, and the journal's
     /// updates, in order (I18, I19).
     pub talk: Vec<dialogue::Line>,
-    /// One line a run and a call: the first `TRACE_LINES`, then the last
-    /// `TRACE_TAIL` (`tail`), those between dropped. A call is written out
-    /// only when the trace is read (`first_lines`, `trace_lines`).
-    pub trace: Vec<Traced>,
-    pub tail: std::collections::VecDeque<Traced>,
-    pub trace_dropped: usize,
+    /// One line a run and a call (`first_lines`, `trace_lines`).
+    trace: trace_log::TraceLog,
     /// Every script jump, where it was asked and where it landed
     /// (`kjk dialogue check`).
     #[cfg(feature = "probes")]
@@ -3509,126 +3508,29 @@ impl Report {
         program
     }
 
-    fn line(&mut self, text: String) {
-        self.keep(Traced::Line(text));
-    }
-
-    /// A line kept as it is: among the first, else in the tail.
-    fn keep(&mut self, traced: Traced) {
-        if self.trace.len() < TRACE_LINES {
-            self.trace.push(traced);
-        } else {
-            self.tail.push_back(traced);
-            if self.tail.len() > TRACE_TAIL {
-                self.tail.pop_front();
-                self.trace_dropped += 1;
-            }
-        }
+    /// Adds a line of text to the trace.
+    pub(crate) fn line(&mut self, text: String) {
+        self.trace.text(&text);
     }
 
     /// The trace's first lines, as many as `most`.
     pub fn first_lines(&self, most: usize) -> Vec<String> {
-        self.trace.iter().take(most).map(Traced::text).collect()
+        self.trace.first_lines(most)
     }
 
     /// The trace kept: its first lines, how many were dropped, its last.
     pub fn trace_lines(&self) -> Vec<String> {
         let mut lines = self.first_lines(usize::MAX);
-        if self.trace_dropped > 0 {
-            lines.push(format!("… {} lines dropped …", self.trace_dropped));
+        if self.trace_dropped() > 0 {
+            lines.push(format!("… {} lines dropped …", self.trace_dropped()));
         }
-        lines.extend(self.tail.iter().map(Traced::text));
+        lines.extend(self.trace.last_lines());
         lines
     }
-}
 
-/// A line of the trace (`Report::trace`, `Report::tail`): written, or a
-/// routine's call kept as its parts, written out only when the trace is
-/// read (`Report::trace_lines`). Most calls are never read, and writing
-/// each out as it was made was a fifth of a new area's first step.
-#[derive(Debug, Clone)]
-pub enum Traced {
-    Line(String),
-    Run(Box<RunLine>),
-    Call(Box<CallLine>),
-}
-
-/// A script's start for the trace (`Traced::Run`): when (sim ms), whether
-/// it is deferred code, the script and its caller.
-#[derive(Debug, Clone)]
-pub struct RunLine {
-    pub ms: u64,
-    pub deferred: bool,
-    pub script: String,
-    pub caller: ObjectId,
-}
-
-/// A routine's call for the trace (`Traced::Call`): when (sim ms), the
-/// routine, its arguments (`None`: deferred code), whether it is a gap, and
-/// what it gave (`None` for a routine that gives nothing).
-#[derive(Debug, Clone)]
-pub struct CallLine {
-    pub ms: u64,
-    pub routine: String,
-    pub args: Vec<Option<vm::Value>>,
-    pub gap: bool,
-    pub value: Option<vm::Value>,
-}
-
-/// The sim time `ms` as the trace shows it, in seconds.
-fn at(ms: u64) -> String {
-    format!("{:>8.2}", ms as f64 / 1000.0)
-}
-
-impl Traced {
-    /// The line as the trace shows it.
-    pub fn text(&self) -> String {
-        match self {
-            Traced::Line(text) => text.clone(),
-            Traced::Run(run) => {
-                let what = if run.deferred { "deferred" } else { "run" };
-                format!(
-                    "{}s {what} {} for {}",
-                    at(run.ms),
-                    run.script,
-                    name(run.caller)
-                )
-            }
-            Traced::Call(call) => call.text(),
-        }
-    }
-}
-
-impl CallLine {
-    /// The call as the trace shows it: when, the routine and its
-    /// arguments, and what it gave.
-    fn text(&self) -> String {
-        use std::fmt::Write as _;
-        let call = self;
-        let mut line = format!("{}s   {}(", at(call.ms), call.routine);
-        for (n, arg) in call.args.iter().enumerate() {
-            let comma = if n > 0 { ", " } else { "" };
-            let _ = match arg {
-                Some(vm::Value::String(text)) => write!(line, "{comma}{text:?}"),
-                Some(vm::Value::Object(id)) => write!(line, "{comma}{}", name(*id)),
-                Some(vm::Value::Int(v)) => write!(line, "{comma}{v}"),
-                Some(vm::Value::Float(v)) => write!(line, "{comma}{v}"),
-                Some(other) => write!(line, "{comma}{other:?}"),
-                None => write!(line, "{comma}<code>"),
-            };
-        }
-        line.push(')');
-        if call.gap {
-            line.push_str("  (gap)");
-        }
-        let _ = match &call.value {
-            Some(vm::Value::Int(v)) => write!(line, " = {v}"),
-            Some(vm::Value::Float(v)) => write!(line, " = {v}"),
-            Some(vm::Value::Object(id)) => write!(line, " = {}", name(*id)),
-            Some(vm::Value::String(text)) if !text.is_empty() => write!(line, " = {text:?}"),
-            _ => Ok(()),
-        };
-        line
+    /// How many lines the trace dropped between its first and its last.
+    pub fn trace_dropped(&self) -> usize {
+        self.trace.dropped()
     }
 }
 
