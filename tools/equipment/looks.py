@@ -112,6 +112,12 @@ def middle(a: np.ndarray, cloth: bool = False) -> np.ndarray:
     return np.median(a[grey >= np.quantile(grey, 0.25)], 0)
 
 
+def written_as(light: np.ndarray) -> list:
+    """A colour as the outfit files hold it. A colour that is too bright gets darker as a whole. If each of its three channels were
+    held on its own, cream would turn into white."""
+    return [round(float(x), 3) for x in np.maximum(light * min(1.0, 0.72 / max(light.max(), 1e-6)), 0.004) ** (1 / 2.2)]
+
+
 def hard(materials: dict, kind: str) -> bool:
     """Whether a material is a painted plate, or one that was made from it."""
     while kind not in ("plate", "paint") and materials.get(kind, {}).get("like", kind) != kind:
@@ -198,7 +204,7 @@ def make(name: str) -> list:
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
             cloth = not hard(first["materials"], kind)
             light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), 0.8, 1.6)
-            colours[key] = [round(float(x), 3) for x in np.clip(middle(now, cloth) * light, 0.004, 0.72) ** (1 / 2.2)]
+            colours[key] = written_as(middle(now, cloth) * light)
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and key in his["colours"]:
                 other = np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))
@@ -210,7 +216,7 @@ def make(name: str) -> list:
                     # The plates of the woman get the painting of the man's look, and a painting only fits the colour that it was painted
                     # on. So her plate has his colour, changed by the difference of the two textures. A small difference counts nothing.
                     much = np.clip((most - NEAR) / 0.5, 0, 1)
-                    colours[key] = [round(float(x), 3) for x in np.clip(lin(his["colours"][key]) * np.exp(much * other), 0.004, 0.72) ** (1 / 2.2)]
+                    colours[key] = written_as(lin(his["colours"][key]) * np.exp(much * other))
                     alike += much == 0
         keep = []
         for k, (d, i) in enumerate(zip(details, at)):

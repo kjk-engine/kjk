@@ -211,6 +211,10 @@ def textures(name: str, looks: list, n: SimpleNamespace, mod: Path) -> None:
                 source, to = folder / f"{level}_{kind}.png", out.with_name(out.stem + end + ".tpc")
                 if not source.is_file():
                     to.unlink(missing_ok=True)
+                    if kind == "glow" and (BUILD / name / "maps" / looks[0]["name"] / f"{level}_glow.png").is_file():
+                        # The game takes the glow of the first look when a look has none. This look has no lamps, so it gets a black picture.
+                        Image.new("RGB", (4, 4)).save(work / "dark.png")
+                        compiled(work / "dark.png", to, "--format", "bc7")
                     continue
                 if kind != "normal":
                     compiled(source, to, "--format", "bc7", *(["--txi", fine(name, look, level)] if kind == "rm" else []))
