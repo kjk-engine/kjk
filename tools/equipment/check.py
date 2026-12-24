@@ -332,8 +332,8 @@ def tell(what: str, rows) -> dict:
 
 
 def main() -> None:
-    # Two tests run at once on a computer, and each one takes half of its processor cores.
-    nb.set_num_threads(max(1, nb.get_num_threads() // 2))
+    # Two tests run at once on a computer, and each one takes four processor cores at most, so that other programs keep some.
+    nb.set_num_threads(max(1, min(4, nb.get_num_threads() // 2)))
     with one_of(2, "test"):
         run()
 
