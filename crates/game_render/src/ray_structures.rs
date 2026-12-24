@@ -104,8 +104,10 @@ use kjk_game::vram_pool::StreamSlot;
 
 #[cfg(feature = "probes")]
 mod room_probe;
+mod room_table;
 #[cfg(feature = "probes")]
-pub use room_probe::room_probes;
+pub use room_probe::{moved_room_probes, room_probes};
+use room_table::{RoomTable, RowsId};
 
 /// Sentinel room index written into `room_geoms` for non-primary streaming
 /// slots (`M10`) so neighbor-cell room indices never collide with the primary
@@ -290,17 +292,6 @@ const NUMBERS: usize = 8192;
 
 /// Capacity of the merged-room geometry metadata table (`room_geoms`, 8 bytes/entry).
 const ROOM_GEOMS: usize = 8192;
-
-/// How many triangles' surfaces one frame writes into the triangle table for
-/// a new room structure (12 bytes each). An area of 663,000 triangles took
-/// 43 ms in one frame when it was packed and written at once.
-const ROOM_ROWS_PER_FRAME: u32 = 65_536;
-
-/// Initial capacity (in triangles) of the per-triangle room surface table (`room_tris`, 12 bytes/tri).
-const INITIAL_ROOM_TRIS: usize = 131_072;
-
-/// Bytes per GPU triangle record (`RayTri`: 3 x `u32` = 12 bytes).
-const ROOM_TRI_BYTES: u64 = 12;
 
 /// The doors' numbers start here in the numbers buffer. The placeables'
 /// come before them.
@@ -852,8 +843,7 @@ struct MergedProps {
     built: u32,
 }
 
-/// A room mesh's place in its structure's part of the triangle table: its
-/// first triangle there, how many it has, and its room.
+/// A room mesh's rows within those of its structure (`RoomPart::rows`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RoomRows {
     first: u32,
@@ -861,111 +851,157 @@ struct RoomRows {
     room: u8,
 }
 
-/// The rows of the triangle table for one merged room structure.
 #[derive(Debug, Default)]
 struct PackedRooms {
     bytes: Vec<u8>,
     rooms: Vec<RoomRows>,
 }
 
-/// One merged structure of room meshes with its rows of the triangle table,
-/// which start at triangle `at` there (none: the table had no room for them).
+/// One merged structure of room meshes, and its triangles' rows in the
+/// table (`RoomTable`).
 struct RoomPart {
     part: Part,
-    rows: PackedRooms,
-    at: Option<u32>,
+    rooms: Vec<RoomRows>,
+    rows: RowsId,
 }
 
-impl PackedRooms {
-    fn triangles(&self) -> u32 {
-        (self.bytes.len() as u64 / ROOM_TRI_BYTES) as u32
-    }
-}
+/// Packs the rows of the rooms being built. An area of 663,000 triangles
+/// took 43 ms on the render thread.
+static PACKER: kjk_game::worker::Worker = kjk_game::worker::Worker::new("ray rooms");
 
 /// The merged structures being built for a slot, one after another. The rows
-/// of each are packed on a thread and written over several frames
-/// (`ROOM_ROWS_PER_FRAME`), and then the structure is built. They are traced
-/// only once all of them are built (`SlotMergedRooms::parts`).
+/// of each are packed on a thread (`PACKER`) and written into the table over
+/// several frames, and then the structure is built. They are traced only
+/// once all of them are built (`SlotMergedRooms::parts`).
 struct RoomBuild {
     /// The generation of the slot's room list they are built from.
     generation: u64,
     /// The room meshes of each structure still to build.
     pieces: std::collections::VecDeque<Vec<RoomDraw>>,
-    /// Each structure's rows, in the same order, from the thread that packs
-    /// them.
-    packed: std::sync::Mutex<std::sync::mpsc::Receiver<PackedRooms>>,
-    /// The rows being written for the first of `pieces`.
-    writing: Option<RowsWritten>,
+    step: RoomStep,
     parts: Vec<RoomPart>,
     meshes: HashSet<AssetId<Mesh>>,
-    /// Whether the driver refused a structure, so that the slot is built
-    /// again instead of counting as built.
+    /// Whether a structure is missing, because the driver refused it or a
+    /// mesh of it left the graphics card.
     refused: bool,
 }
 
-/// Rows on their way into the triangle table: where they start there (none:
-/// no place yet), and how many of their triangles are written.
-struct RowsWritten {
-    rows: PackedRooms,
-    at: Option<u32>,
-    written: u32,
+/// What the first of `RoomBuild::pieces` waits for.
+enum RoomStep {
+    /// Only one piece of a slot is packed at a time, so that slots that wait
+    /// do not fill the memory with rows.
+    Pack,
+    Packing(std::sync::Mutex<std::sync::mpsc::Receiver<PackedRooms>>),
+    /// The table to hold its rows (`RoomTable::settled`).
+    Write(Vec<RoomRows>, RowsId),
 }
 
 impl RoomBuild {
     fn begin(generation: u64, rooms: &[RoomDraw], per: usize) -> RoomBuild {
-        let pieces: std::collections::VecDeque<Vec<RoomDraw>> =
-            rooms.chunks(per.max(1)).map(<[RoomDraw]>::to_vec).collect();
-        let (send, packed) = std::sync::mpsc::channel();
-        let work = pieces.clone();
-        let pack = move || {
-            for piece in work {
-                if send.send(pack_rooms(&piece)).is_err() {
-                    return;
-                }
-            }
-        };
-        // Without a thread, `packed` is closed at once, and the slot is
-        // built again later (`settle_rooms`).
-        if let Err(error) = std::thread::Builder::new()
-            .name("ray rooms".into())
-            .spawn(pack)
-        {
-            warn!("no thread to pack the ray-traced rooms: {error}");
-        }
         RoomBuild {
             generation,
-            pieces,
-            packed: std::sync::Mutex::new(packed),
-            writing: None,
+            pieces: rooms.chunks(per.max(1)).map(<[RoomDraw]>::to_vec).collect(),
+            step: RoomStep::Pack,
             parts: Vec::new(),
             meshes: HashSet::new(),
             refused: false,
         }
     }
+
+    /// Moves the first piece on as far as the packing thread allows.
+    fn pack(&mut self, table: &mut RoomTable) {
+        if let RoomStep::Pack = self.step
+            && let Some(piece) = self.pieces.front().cloned()
+        {
+            let (send, packed) = std::sync::mpsc::channel();
+            PACKER.run(move || {
+                // The build was given up when nobody waits for the rows.
+                let _ = send.send(pack_rooms(&piece));
+            });
+            self.step = RoomStep::Packing(std::sync::Mutex::new(packed));
+        }
+        let RoomStep::Packing(packed) = &mut self.step else {
+            return;
+        };
+        let packed = packed
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_recv();
+        match packed {
+            Ok(packed) => self.step = RoomStep::Write(packed.rooms, table.add(packed.bytes)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.refused = true;
+                self.pieces.clear();
+            }
+        }
+    }
+
+    /// Makes the first piece's structure once the table holds its rows, and
+    /// returns what it is built from.
+    fn make(
+        &mut self,
+        table: &mut RoomTable,
+        (device, metal): (&RenderDevice, bool),
+        buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
+    ) -> Option<Vec<Input>> {
+        if !matches!(self.step, RoomStep::Write(_, rows) if table.settled(rows)) {
+            return None;
+        }
+        let RoomStep::Write(rooms, rows) = std::mem::replace(&mut self.step, RoomStep::Pack) else {
+            return None;
+        };
+        let piece = self.pieces.pop_front()?;
+        let inputs: Vec<Input> = piece
+            .iter()
+            .filter_map(|room| input_of(room.mesh, buffers, true, self::rows(room.placed)))
+            .collect();
+        // The rows were packed for every mesh of the piece.
+        let part = (inputs.len() == piece.len())
+            .then(|| merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms"))
+            .flatten();
+        let Some(part) = part else {
+            table.remove(rows);
+            self.refused = true;
+            return None;
+        };
+        self.meshes.extend(piece.iter().map(|room| room.mesh));
+        self.parts.push(RoomPart { part, rooms, rows });
+        Some(inputs)
+    }
+
+    fn rows(&self) -> impl Iterator<Item = RowsId> {
+        let writing = match &self.step {
+            RoomStep::Write(_, rows) => Some(*rows),
+            _ => None,
+        };
+        self.parts.iter().map(|part| part.rows).chain(writing)
+    }
+
+    fn give_up(self, table: &mut RoomTable) {
+        for rows in self.rows() {
+            table.remove(rows);
+        }
+        BLAS_DROPPED.fetch_add(self.parts.len() as u64, Ordering::Relaxed);
+    }
 }
 
-/// The rows of the triangle table for `rooms`: 12 bytes a triangle, with
-/// its normal turned into the slot's space.
 fn pack_rooms(rooms: &[RoomDraw]) -> PackedRooms {
     let mut packed = PackedRooms::default();
     for room in rooms {
-        let first = (packed.bytes.len() as u64 / ROOM_TRI_BYTES) as u32;
+        let first = (packed.bytes.len() as u64 / room_table::ROW_BYTES) as u32;
         let tris = room.tris.as_deref().map_or(&[][..], Vec::as_slice);
-        packed.bytes.reserve(tris.len() * ROOM_TRI_BYTES as usize);
+        packed
+            .bytes
+            .reserve(tris.len() * room_table::ROW_BYTES as usize);
         for t in tris {
             let normal = room
                 .placed
                 .transform_vector3(Vec3::from_array(t.local_normal))
                 .normalize_or_zero();
-            packed
-                .bytes
-                .extend_from_slice(&t.albedo_flags.to_le_bytes());
-            packed
-                .bytes
-                .extend_from_slice(&t.emissive_rgb9e5.to_le_bytes());
-            packed
-                .bytes
-                .extend_from_slice(&pack_oct_normal(normal).to_le_bytes());
+            for word in [t.albedo_flags, t.emissive_rgb9e5, pack_oct_normal(normal)] {
+                packed.bytes.extend_from_slice(&word.to_le_bytes());
+            }
         }
         packed.rooms.push(RoomRows {
             first,
@@ -1004,129 +1040,23 @@ struct MergedRooms {
     slots: BTreeMap<StreamSlot, SlotMergedRooms>,
     /// Primary slot last used when uploading `room_geoms` (`NO_ROOM` tagging).
     last_primary: StreamSlot,
-    /// Whether the triangle table had no room for a structure's rows,
-    /// because the driver refused a larger table. It is asked again every
-    /// `STABLE_FRAMES` frames.
-    room_tris_short: bool,
-}
-
-/// The triangle table (`RayStructures::room_tris`), and which of it is used.
-/// Each structure's rows keep their place, so a new structure writes its own
-/// rows alone.
-struct RoomTable {
-    buffer: Buffer,
-    used: RangeAllocator,
-}
-
-impl RoomTable {
-    /// Writes the triangles `range` of `rows`, which start at triangle `at`
-    /// of the table.
-    fn write(&self, rows: &PackedRooms, at: u32, range: std::ops::Range<u32>, queue: &RenderQueue) {
-        if range.is_empty() {
-            return;
-        }
-        let bytes = |triangle: u32| u64::from(triangle) * ROOM_TRI_BYTES;
-        queue.write_buffer(
-            &self.buffer,
-            bytes(at + range.start),
-            &rows.bytes[bytes(range.start) as usize..bytes(range.end) as usize],
-        );
-    }
-
-    fn free(&mut self, at: Option<u32>, rows: &PackedRooms) {
-        if let Some(at) = at {
-            self.used.free(at, rows.triangles());
-        }
-    }
-
-    /// Makes the table hold `triangles`, and says whether the driver had
-    /// the memory. The new buffer is empty, so every structure's rows must
-    /// be written again.
-    fn grow(&mut self, triangles: u32, device: &RenderDevice) -> bool {
-        let grown = device.try_create_buffer(&BufferDescriptor {
-            label: Some("ray_structures_room_tris"),
-            size: u64::from(triangles) * ROOM_TRI_BYTES,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let Some(grown) = grown else {
-            return false;
-        };
-        self.buffer = grown;
-        self.used = RangeAllocator::new(triangles);
-        true
-    }
 }
 
 impl MergedRooms {
     fn drop_part(table: &mut RoomTable, part: &RoomPart) {
-        table.free(part.at, &part.rows);
+        table.remove(part.rows);
         BLAS_DROPPED.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn drop_build(table: &mut RoomTable, build: Option<RoomBuild>) {
-        let Some(build) = build else {
-            return;
-        };
-        if let Some(writing) = &build.writing {
-            table.free(writing.at, &writing.rows);
-        }
-        for part in &build.parts {
-            Self::drop_part(table, part);
-        }
-    }
-
-    /// Makes the table large enough for `more` triangles besides those it
-    /// holds, and writes every built structure's rows into the new one.
-    /// Rows still being written begin again. When the driver refuses the
-    /// memory, the old table stays (`room_tris_short`).
-    fn grow_table(
-        &mut self,
-        table: &mut RoomTable,
-        more: u32,
-        (device, queue): (&RenderDevice, &RenderQueue),
-    ) {
-        let wanted = table
-            .used
-            .capacity()
-            .saturating_add(more)
-            .next_power_of_two();
-        self.room_tris_short = !table.grow(wanted, device);
-        if self.room_tris_short {
-            return;
-        }
-        for entry in self.slots.values_mut() {
-            let next = entry.next.as_mut();
-            let (built, writing) = next.map_or((None, None), |next| {
-                (Some(&mut next.parts), next.writing.as_mut())
-            });
-            if let Some(writing) = writing {
-                writing.at = None;
-                writing.written = 0;
-            }
-            for part in entry.parts.iter_mut().chain(built.into_iter().flatten()) {
-                part.at = table.used.alloc(part.rows.triangles());
-                if let Some(at) = part.at {
-                    table.write(&part.rows, at, 0..part.rows.triangles(), queue);
-                }
-            }
-        }
-    }
-
-    /// How many triangles' rows have no place in the table.
-    fn without_place(&self) -> u32 {
-        self.slots
-            .values()
-            .flat_map(|entry| &entry.parts)
-            .filter(|part| part.at.is_none())
-            .map(|part| part.rows.triangles())
-            .sum()
     }
 
     /// Writes the header of each traced room mesh (`room_geoms`), the
     /// primary slot's first, so that a full table cuts a neighbour's rooms
     /// and not the area's own.
-    fn write_headers(&mut self, primary: StreamSlot, headers: &Buffer, queue: &RenderQueue) {
+    fn write_headers(
+        &mut self,
+        primary: StreamSlot,
+        (headers, table): (&Buffer, &RoomTable),
+        queue: &RenderQueue,
+    ) {
         let mut bytes = Vec::new();
         let mut at = 0usize;
         let mut order: Vec<StreamSlot> = self.slots.keys().copied().collect();
@@ -1137,11 +1067,13 @@ impl MergedRooms {
             };
             for part in &mut entry.parts {
                 part.part.base = at as u32;
-                for rows in part.rows.rooms.iter().take(ROOM_GEOMS.saturating_sub(at)) {
+                let first_row = table.first(part.rows);
+                for rows in part.rooms.iter().take(ROOM_GEOMS.saturating_sub(at)) {
                     // Another slot's rooms write `NO_ROOM`, so that their
                     // numbers never meet the area's own light grid.
                     let room = if slot == primary { rows.room } else { NO_ROOM };
-                    let (first, count) = part.at.map_or((0, 0), |at| (at + rows.first, rows.count));
+                    let (first, count) =
+                        first_row.map_or((0, 0), |at| (at + rows.first, rows.count));
                     bytes.extend_from_slice(&first.to_le_bytes());
                     bytes.extend_from_slice(&((count << 8) | u32::from(room)).to_le_bytes());
                     at += 1;
@@ -1228,7 +1160,7 @@ impl RayStructures {
 
     /// Per-triangle room albedo, emission, and world normals (`rt_gi.wesl`).
     pub(crate) fn room_tris(&self) -> &Buffer {
-        &self.room_tris.buffer
+        self.room_tris.buffer()
     }
 }
 
@@ -1307,10 +1239,7 @@ fn make_structures(device: &RenderDevice, queue: &RenderQueue) -> Option<RayStru
         tlas("ray_structures_empty", 0),
         storage("ray_structures_numbers", (NUMBERS * 4) as u64),
         storage("ray_structures_room_geoms", (ROOM_GEOMS * 8) as u64),
-        storage(
-            "ray_structures_room_tris",
-            (INITIAL_ROOM_TRIS as u64) * ROOM_TRI_BYTES,
-        ),
+        RoomTable::new(device),
     ) else {
         warn!(
             target: "video_memory",
@@ -1328,10 +1257,7 @@ fn make_structures(device: &RenderDevice, queue: &RenderQueue) -> Option<RayStru
         empty_tlas,
         numbers,
         room_geoms,
-        room_tris: RoomTable {
-            buffer: room_tris,
-            used: RangeAllocator::new(INITIAL_ROOM_TRIS as u32),
-        },
+        room_tris,
         rooms_since: BTreeMap::new(),
         posed: HashMap::new(),
         swayed: HashMap::new(),
@@ -1822,10 +1748,10 @@ fn part_bytes(part: &Part) -> usize {
 /// Publishes each slot's estimated structure bytes for the main world's
 /// ledger (`take_slot_bytes`, `CellVramLedger::set_slot_blas_bytes`). The
 /// structures change every frame they are built, so the bytes are published
-/// only when the count of merged structures or their bytes changed.
+/// only when a slot's changed.
 fn publish_slot_bytes(
     structures: Option<Res<RayStructures>>,
-    mut published: Local<(usize, usize)>,
+    mut published: Local<BTreeMap<StreamSlot, usize>>,
 ) {
     let Some(structures) = structures.filter(|structures| structures.is_changed()) else {
         return;
@@ -1834,24 +1760,24 @@ fn publish_slot_bytes(
         .merged_rooms
         .slots
         .iter()
-        .flat_map(|(slot, entry)| entry.parts.iter().map(move |part| (*slot, &part.part)));
+        .flat_map(|(slot, entry)| {
+            let building = entry.next.iter().flat_map(|next| &next.parts);
+            let parts = entry.parts.iter().chain(building);
+            parts.map(move |part| (*slot, &part.part))
+        });
     let props = structures
         .merged_props
         .iter()
         .flat_map(|merged| merged.chunks.iter().flatten())
         .map(|chunk| (chunk.slot, &chunk.part));
-    let parts = || rooms.clone().chain(props.clone());
-    let now = parts().fold((0, 0), |(count, total), (_, part)| {
-        (count + 1, total + part_bytes(part))
-    });
-    if now == *published {
-        return;
-    }
-    *published = now;
     let mut bytes: BTreeMap<StreamSlot, usize> = BTreeMap::new();
-    for (slot, part) in parts() {
+    for (slot, part) in rooms.chain(props) {
         *bytes.entry(slot).or_default() += part_bytes(part);
     }
+    if bytes == *published {
+        return;
+    }
+    published.clone_from(&bytes);
     *SLOT_BYTES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bytes);
@@ -2231,8 +2157,8 @@ fn settle_props(
 }
 
 /// Keeps each `StreamSlot`'s merged room structures up to date independently.
-/// A slot is never built again because another one loads or unloads (`H5`).
-/// Each frame takes one step (`RoomBuild`) for the primary slot and at most
+/// A slot is never built again because another one loads or unloads. Each
+/// frame makes at most one structure for the primary slot and
 /// `max_non_primary_chunks` for the others. A slot's old structures are
 /// traced until all its new ones are built. Returns the structures to build
 /// this frame.
@@ -2262,17 +2188,16 @@ fn settle_rooms(
             for part in &old.parts {
                 MergedRooms::drop_part(table, part);
             }
-            MergedRooms::drop_build(table, old.next);
+            if let Some(next) = old.next {
+                next.give_up(table);
+            }
         }
     }
 
     let mut to_build: Vec<(StreamSlot, usize, Vec<Input>)> = Vec::new();
-    let mut finished: Vec<StreamSlot> = Vec::new();
-    let mut too_small: Option<u32> = None;
-    let mut neighbours_left = max_non_primary_chunks.max(1);
     let mut order: Vec<StreamSlot> = rooms_by_slot.keys().copied().collect();
     order.sort_by_key(|&slot| (slot != primary_slot, slot));
-    for slot in order {
+    for &slot in &order {
         let Some(SlotRoomList {
             list: rooms,
             generation,
@@ -2284,13 +2209,12 @@ fn settle_rooms(
             continue;
         }
         let generation = *generation;
-        let is_primary = slot == primary_slot;
         let entry = merged.slots.entry(slot).or_default();
         if entry.seen != generation {
             entry.seen = generation;
-            // The list changed under a build, which is begun again once the
-            // list stands still.
-            MergedRooms::drop_build(table, entry.next.take());
+            if let Some(next) = entry.next.take() {
+                next.give_up(table);
+            }
             if !entry.meshes.is_empty()
                 && !rooms.iter().any(|room| entry.meshes.contains(&room.mesh))
             {
@@ -2337,116 +2261,70 @@ fn settle_rooms(
             entry.next = Some(RoomBuild::begin(generation, &fit, per));
         }
 
-        let Some(next) = entry.next.as_mut() else {
-            continue;
-        };
-        if !is_primary && neighbours_left == 0 {
-            continue;
-        }
-        if next.writing.is_none() {
-            let packed = next
-                .packed
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .try_recv();
-            match packed {
-                Err(std::sync::mpsc::TryRecvError::Empty) => continue,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    next.refused = true;
-                    next.pieces.clear();
-                }
-                Ok(rows) => {
-                    next.writing = Some(RowsWritten {
-                        rows,
-                        at: None,
-                        written: 0,
-                    });
-                }
-            }
-        }
-        if let Some(writing) = next.writing.as_mut() {
-            if !is_primary {
-                neighbours_left -= 1;
-            }
-            let triangles = writing.rows.triangles();
-            if writing.at.is_none() {
-                writing.at = table.used.alloc(triangles);
-            }
-            if let Some(at) = writing.at {
-                let end = triangles.min(writing.written + ROOM_ROWS_PER_FRAME);
-                table.write(&writing.rows, at, writing.written..end, queue);
-                writing.written = end;
-            } else if !merged.room_tris_short {
-                too_small = Some(triangles);
-                continue;
-            }
-            // Without memory for a larger table, the rooms are built all the
-            // same, and their surfaces are left out until there is some.
-            if writing.at.is_some() && writing.written < triangles {
-                continue;
-            }
-        }
-        if let Some(writing) = next.writing.take() {
-            let piece = next.pieces.pop_front().unwrap_or_else(Vec::new);
-            let inputs: Vec<Input> = piece
-                .iter()
-                .filter_map(|room| input_of(room.mesh, buffers, true, rows(room.placed)))
-                .collect();
-            // The rows were packed for every mesh of the structure, so one
-            // that lost a mesh since is built again with the slot.
-            let part = (inputs.len() == piece.len())
-                .then(|| merged_one_part(device, &inputs, (0, metal), "ray_structures_rooms"))
-                .flatten();
-            if let Some(part) = part {
-                next.meshes.extend(piece.iter().map(|room| room.mesh));
-                to_build.push((slot, next.parts.len(), inputs));
-                next.parts.push(RoomPart {
-                    part,
-                    rows: writing.rows,
-                    at: writing.at,
-                });
-            } else {
-                table.free(writing.at, &writing.rows);
-                next.refused = true;
-            }
-        }
-        if next.pieces.is_empty() {
-            finished.push(slot);
+        if let Some(next) = &mut entry.next {
+            next.pack(table);
         }
     }
 
-    if merged.room_tris_short && frame.is_multiple_of(STABLE_FRAMES) {
-        too_small = Some(merged.without_place());
-    }
-    if let Some(more) = too_small {
-        merged.grow_table(table, more, (device, queue));
-        changed = true;
-    }
-    for slot in finished {
+    let rows: Vec<RowsId> = order
+        .iter()
+        .filter_map(|slot| merged.slots.get(slot))
+        .flat_map(|entry| {
+            let built = entry.parts.iter().map(|part| part.rows);
+            built.chain(entry.next.iter().flat_map(RoomBuild::rows))
+        })
+        .collect();
+    changed |= table.advance(&rows, frame, (device, queue));
+
+    let mut neighbours_left = max_non_primary_chunks.max(1);
+    for &slot in &order {
         let Some(entry) = merged.slots.get_mut(&slot) else {
             continue;
         };
+        let Some(next) = &mut entry.next else {
+            continue;
+        };
+        if slot != primary_slot && neighbours_left == 0 {
+            continue;
+        }
+        if let Some(inputs) = next.make(table, (device, metal), buffers) {
+            if slot != primary_slot {
+                neighbours_left -= 1;
+            }
+            to_build.push((slot, next.parts.len() - 1, inputs));
+        }
+        // The structures traced until now are whole, so they stay when one
+        // of the new ones is missing. A slot without any takes what there is.
+        let keep_old = next.refused && !entry.parts.is_empty();
+        if !next.pieces.is_empty() && !keep_old {
+            continue;
+        }
         let Some(next) = entry.next.take() else {
             continue;
         };
-        for part in std::mem::replace(&mut entry.parts, next.parts) {
-            MergedRooms::drop_part(table, &part);
+        entry.since = frame;
+        if keep_old {
+            to_build.retain(|&(building, ..)| building != slot);
+            next.give_up(table);
+            continue;
         }
-        let meshes: usize = entry
+        let meshes: usize = next
             .parts
             .iter()
             .map(|part| part.part.geometries as usize)
             .sum();
+        for part in std::mem::replace(&mut entry.parts, next.parts) {
+            MergedRooms::drop_part(table, &part);
+        }
         entry.meshes = next.meshes;
-        // A build with a piece missing does not count, so the slot is built
-        // again `STABLE_FRAMES` frames later, once memory may be free.
+        // A build with a structure missing does not count, so the slot is
+        // built again `STABLE_FRAMES` frames later, once memory may be free.
         entry.built = (!next.refused).then_some((next.generation, meshes));
-        entry.since = frame;
         ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
         changed = true;
     }
     if changed {
-        merged.write_headers(primary_slot, headers, queue);
+        merged.write_headers(primary_slot, (headers, table), queue);
     }
     to_build
 }
@@ -3160,7 +3038,7 @@ fn forget(structures: &mut RayStructures, ctx: &mut RenderContext) {
     structures.props.clear();
     structures.merged_props = Default::default();
     structures.merged_rooms = MergedRooms::default();
-    structures.room_tris.used.reset();
+    structures.room_tris.clear();
     structures.rooms.clear();
     structures.rooms_generation = 0;
     ctx.command_encoder()

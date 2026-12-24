@@ -410,8 +410,9 @@ queries, Ultra draws as High does. The GPU spans
 builds. A span `ray_structures/placeables` is there only on a frame that
 builds a placeable's, a door's or a weapon's structure, or the merged
 structures of the placeables or the doors. A span `ray_structures/rooms`
-is there only on a frame that builds the rooms' merged structures, which
-happens once as an area loads.
+is there only on a frame that builds a merged structure of the rooms. An
+area has one for every 1,024 room meshes, and each is built once, on a
+frame of its own, as the area loads.
 A dump's `ray_structures` fact gives the counts, and whether the structures
 are traced. `instances` counts the top-level structure's instances. wgpu
 walks every one of them at the frame's submit, once for each time the

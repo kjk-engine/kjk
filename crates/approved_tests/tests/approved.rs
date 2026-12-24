@@ -498,7 +498,7 @@ fn texture_memory() {
 }
 
 /// A room that moves while the ray tracing structure of its area is built
-/// over several frames (`game_render::ray_structures::room_probes`). The
+/// over several frames (`game_render::ray_structures::moved_room_probes`). The
 /// unfinished structure is given up, and the one built afterwards holds the
 /// room where it moved to. Needs `--features rig`; no installs and no
 /// graphics card (proposed and approved 2026-12-24).
@@ -510,7 +510,7 @@ fn ray_rooms_moved() {
     #[cfg(feature = "rig")]
     probed(
         "ray tracing rooms",
-        &game_render::ray_structures::room_probes(),
+        &game_render::ray_structures::moved_room_probes(),
         1,
     );
 }
