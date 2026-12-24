@@ -119,6 +119,15 @@ struct Glows {
     cut: CutMaterials,
     camera: Option<Entity>,
     mask: Option<Handle<Image>>,
+    /// Whether `sync_copies` has not run since the last frame without a glow.
+    behind: bool,
+}
+
+impl Glows {
+    /// Whether a glow is drawn this frame, at any strength.
+    fn showing(&self) -> bool {
+        self.slots.iter().any(|slot| slot.level > 0.0)
+    }
 }
 
 impl Default for Glows {
@@ -130,6 +139,7 @@ impl Default for Glows {
             cut: std::collections::HashMap::new(),
             camera: None,
             mask: None,
+            behind: false,
         }
     }
 }
@@ -187,7 +197,11 @@ impl Plugin for TargetGlowPlugin {
                 PostUpdate,
                 (
                     fade.after(kjk_game::target_view::TargetViewProjected),
-                    sync_copies.after(fade).after(AssetEventSystems),
+                    sync_copies
+                        .after(fade)
+                        .after(AssetEventSystems)
+                        .run_if(showing),
+                    leave_copies.after(fade).run_if(not(showing)),
                     follow
                         .after(bevy::transform::TransformSystems::Propagate)
                         .before(bevy::camera::CameraUpdateSystems),
@@ -355,7 +369,7 @@ fn fade(
             &mut commands,
         );
     }
-    let showing = glows.slots.iter().any(|slot| slot.level > 0.0);
+    let showing = glows.showing();
     // On a `SceneSwap` frame, keep occluders empty so outgoing-module meshes
     // are not copied right before teardown; background pre-spawning begins on
     // subsequent frames once the new module's scene is settled.
@@ -600,6 +614,25 @@ fn cover(
     }
 }
 
+/// The run condition of `sync_copies`.
+fn showing(glows: Res<Glows>) -> bool {
+    glows.showing()
+}
+
+/// Runs in place of `sync_copies` while no glow shows. It notes that the
+/// copies fall behind their parents, and despawns those that lost their
+/// parent or their mesh, so that `fade` makes them again before a glow shows.
+fn leave_copies(
+    mut commands: Commands,
+    mut glows: ResMut<Glows>,
+    orphans: Query<Entity, (With<MaskCopy>, Or<(Without<ChildOf>, Without<Mesh3d>)>)>,
+) {
+    glows.behind = true;
+    for orphan in &orphans {
+        commands.entity(orphan).try_despawn();
+    }
+}
+
 type ParentComponents<'w, 's> = Query<
     'w,
     's,
@@ -695,9 +728,16 @@ fn sync_one_copy(
 /// It looks at every copy only when a mesh or a material is gone, or when a
 /// see-through material has a new `Surface`. Effects change such materials in
 /// most frames of a large fight, but not their surface.
+///
+/// It runs only while a glow shows (`showing`), since nothing draws the
+/// copies otherwise. The messages about changed assets are gone after two
+/// frames, so it also looks at every copy in the first frame of a glow
+/// (`Glows::behind`). It runs after `fade` in that frame, so the copies are
+/// right before the glow is first drawn.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_copies(
     mut commands: Commands,
+    glows: Option<ResMut<Glows>>,
     (mesh_assets, shapes, odyssey): (
         Res<Assets<Mesh>>,
         Option<Res<Shapes>>,
@@ -748,7 +788,11 @@ fn sync_copies(
         Local<HashMap<AssetId<OdysseyMaterial>, Option<Surface>>>,
     ),
 ) {
-    let mut full_scan = false;
+    let mut full_scan = glows.is_some_and(|mut glows| std::mem::take(&mut glows.behind));
+    if full_scan {
+        // These surfaces may have changed since without a message read here.
+        see_through.clear();
+    }
     for event in mat_events.read() {
         match *event {
             AssetEvent::Removed { id } => {
