@@ -51,6 +51,7 @@ pub struct CameraPipelineKey {
     compute_shadow_rays_in_shaders: bool,
     rt_gi: bool,
     fitted_in_shaders: bool,
+    traced_in_shaders: bool,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -249,6 +250,7 @@ impl SceneCameraFeatures<'_> {
             compute_shadow_rays_in_shaders: crate::render_options::compute_shadow_rays_in_shaders(),
             rt_gi: d.rt_gi_on,
             fitted_in_shaders: crate::light_mode::in_shaders(),
+            traced_in_shaders: crate::render_options::traced_in_shaders(),
         }
     }
 }
