@@ -47,6 +47,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
    A change of the looks in an outfit file only starts the painting and the export.
    While the form is still changing, `$PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the worst in the last full test.
+   The test also names parts that float in front of the part that they sit on, such as a buckle in front of its belt. `check.py <name> leaves` runs
+   only this part of it, which takes less than a minute.
    `check.py` draws on processor cores (`render_cpu.py`) and needs 1 GB of memory, so it runs without `$Q`. A full test takes two to four minutes.
    Two tests run at once on a computer, and further ones wait. Set `CUDA_VISIBLE_DEVICES=-1` for it, so that it leaves the graphics card alone.
 4. Look at it. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form without the game. `$PY overpaint.py views h_m k1_01`

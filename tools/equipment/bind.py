@@ -350,6 +350,7 @@ def make(name: str) -> dict:
         plates[root] = (got, axes, middle, float(np.abs(g).max()))
     say("  growth of the plates: " + ", ".join(f"{names[k]} {100 * p[3]:.0f} %" for k, p in sorted(plates.items(), key=lambda q: -q[1][3])[:8]))
     # ---- the soft parts
+    import clips
     import motion as mo
 
     bones = mo.motion(GENDER[side]).names
@@ -377,6 +378,12 @@ def make(name: str) -> dict:
         if twin is not None and pair[1][2] != other[pair[0][2]]:
             raise SystemExit(f"{names[root]} and {names[twin]} hang on bones that are no pair")
         mix[root], small = hang(side, bones, pair)
+        more = asked(name, names[root], bones, other)
+        if more.any():
+            mix[root] = (1 - more.sum()) * mix[root] + more
+            small = float(np.linalg.svd(np.einsum("fbij,b->fij", clips.moves(side, 3)[:, :, :, :3], mix[root]), compute_uv=False)[:, 2].min())
+            if small < SQUEEZE:
+                raise SystemExit(f"{names[root]} would keep only {100 * small:.0f} % of its size with the bones that the outfit file asks for")
         if twin is not None:
             mix[twin] = mix[root][other]
         if mix[root].max() < 0.999:
@@ -474,6 +481,10 @@ def make(name: str) -> dict:
         # ---- layers that lie on each other
         lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
         lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and k not in sewn and (point == k).any()], move, weight, loose=airy, tied=tied)
+        # ---- cloth that a strap holds, such as trousers that are strapped below the knee
+        for p in pt.load(name)["parts"]:
+            for k in [k for k, x in enumerate(names) if p.get("held") and p["name"] in (x, x[:-2]) and (point == k).any()]:
+                strapped(names, v, point, weight, k, *p["held"])
         # ---- soft things that are sewn on other soft parts, such as pockets. They come last, because what they are sewn on moves with the parts above it.
         for k, base in sewn.items():
             on, below_ = np.nonzero(point == k)[0], np.nonzero((point == base) & (m["deep"] >= 0))[0]
@@ -482,6 +493,31 @@ def make(name: str) -> dict:
             w /= w.sum(1, keepdims=True)
             move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
+
+        # ---- stiff things on these sewn parts, such as a buckle on a strap. The strap goes with the cloth now, so the buckle takes the bones of the strap
+        # below it, as far as it keeps its size with them.
+        import clips
+
+        turns = clips.moves(side, 3)[:, :, :, :3]
+
+        def seat(root):
+            on, below_ = np.nonzero(point == root)[0], np.nonzero((point == under_part(m, names, root)) & (m["deep"] >= 0))[0]
+            d, i = core.B.cKDTree(v[below_]).query(v[on], k=4)
+            w = 1 / (d + 5e-4) ** 2
+            w = np.einsum("pk,pkb->b", w / w.sum(1, keepdims=True), weight[below_[i]])
+            return np.where(w < 0.01 * w.sum(), 0, w)
+
+        seated = [root for root in plates if under_part(m, names, root) in sewn]
+        for root in seated:
+            pair = [r for r in seated if names[r][:-2] == names[root][:-2] and names[root][-2:] in ("_l", "_r") and names[r][-2:] in ("_l", "_r")] or [root]
+            want = sum(seat(r) if r == root else seat(r)[other] for r in pair)
+            alone = np.eye(len(bones))[bones.index(str(m["bone"][root]))]
+            go = lambda s: s * want / want.sum() + (1 - s) * alone  # noqa: B023, E731
+            small = lambda s: np.linalg.svd(np.einsum("fbij,b->fij", turns, go(s)), compute_uv=False)[:, 2].min()  # noqa: B023, E731
+            mix[root] = go(next(s for s in np.arange(1, -0.01, -0.05) if s <= 0.001 or small(s) >= SQUEEZE))
+        for k in low:
+            if low[k] in seated:
+                weight[point == k] = mix[low[k]]
     if "cloth" in m:
         cinch(m, names, v, f, point, weight, move, ring)
         # The hidden ends of a robe's layers lie in the boots and below the tunic. The skirt moves on its own, so it takes no part.
@@ -507,7 +543,7 @@ def make(name: str) -> dict:
     return out
 
 
-def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 4.0) -> None:
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0) -> None:
     """Keeps the soft parts below the plates in the clips.
 
     A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
@@ -731,10 +767,34 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         move[:, on] = blend(own.reshape(len(on), -1), held.reshape(len(on), -1)).reshape(own.shape).transpose(1, 0, 2)
 
 
+def strapped(names: list, v, point, weight, k: int, strap: str, fade: float) -> None:
+    """The cloth of part `k` moves with the strap from the upper edge of the strap downward, on all sides. It takes on this movement over
+    `fade` millimetres above the strap. A strap that lies above the knee joint but hangs on the shin turns around the knee. Trousers that go
+    with the thigh there would come out through the strap and the knee plate."""
+    ring = next(j for j, x in enumerate(names) if x in (strap, strap + names[k][-2:]) and (point == j).any())
+    on, at = np.nonzero(point == k)[0], np.nonzero(point == ring)[0]
+    top = v[at][:, 1].max()
+    much = 1 - core.smoothstep(top, top + fade / 1000, v[on][:, 1])[:, None]
+    weight[on] = (1 - much) * weight[on] + much * weight[at].mean(0)
+
+
 def under_part(m: dict, names: list, k: int) -> int:
     """The number of the part that part `k` is mounted or sewn on, or -1."""
     on = str(m["on"][k]) if "on" in m else ""
     return next((names.index(x) for x in (on, on.rsplit("_", 1)[0], on + "_l") if x in names), -1) if on else -1
+
+
+def asked(name: str, part: str, bones: list, other) -> np.ndarray:
+    """The shares of bones that the outfit file gives a plate, such as `"hang": {"pelvis_g": 0.3}`. It names the bones of the left side.
+
+    `hang` fits the skin below the whole plate. It does not see that the lower end of a back plate cuts into the body when somebody rolls up.
+    """
+    out = np.zeros(len(bones))
+    for p in pt.load(name)["parts"]:
+        if part in (p["name"], p["name"] + "_l", p["name"] + "_r"):
+            for bone, share in p.get("hang", {}).items():
+                out[bones.index(bone)] = share
+    return out[other] if part.endswith("_r") else out
 
 
 def pt_field(name: str, part: str, field: str) -> bool:

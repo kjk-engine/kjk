@@ -1,6 +1,6 @@
 """Tests an outfit on all bodies and in every frame of the 20 clips.
 
-    python check.py h_m [bodies|clips|all|quick] [levels]
+    python check.py h_m [bodies|clips|all|quick|leaves] [levels]
 
 `levels` is one detail level such as 0, or several such as 0,1,2. Several levels in one run take little more time than one.
 
@@ -14,6 +14,11 @@ tunic. This number stands for itself and has the same limit. An inner layer is a
 another part lies over it. It comes through where it is in front, although it lies less than 15 mm above the other part. The other part
 must also lie over the same layer at most `REACH` away on the base body. Farther away, two limbs only pass each other, like a sleeve in
 front of a vest. Loose cloth does not count, because the game moves it with its own simulation.
+
+The last test looks at parts that sit on another part, such as a buckle on a belt. Each of them moves on its own bones, so a buckle can float in
+front of its belt. The test measures how far such a part stands off the part below it, on average over its points, and takes away the distance that
+it has on the base body. In pictures of a buckle, a bar, a stud and a back plate everything looked right up to 3 mm, and from about 7 mm on
+the part floated. So the garment fails when a part stands off more than `FLOATS` in half of the frames, or more than `JUMPS` in any frame.
 
 The numbers go to `check.json` beside the other files of the outfit. `quick` only tests the 24 bodies and the 48 frames that were the
 worst in this file, and writes nothing. It is meant for the time while a garment gets its form. The full test comes after that.
@@ -43,6 +48,8 @@ TUCK = 0, 0.004, 0.008   # The game moves covered skin inward by this much at ea
 ROOM = 0.05              # A part belongs above another one up to this distance on the base body, in metres.
 REACH = 0.12             # An inner layer can only come through a part that lies above it at most this far away on the base body, in metres.
 OPEN = 8e-4              # Open skin below this area, in square metres, does not count as an opening of the garment.
+FLOATS = 0.003           # A part may stand off the part that it sits on by this much in half of the frames, in metres.
+JUMPS = 0.010            # It may stand off by this much in a single frame, in metres.
 
 
 def cameras(x):
@@ -318,6 +325,52 @@ class Check:
         return out
 
 
+def leaves(b: bound.Bound) -> dict:
+    """How far each part stands off the part that it sits on, in all frames of the clips, in metres more than on the base body."""
+    import clips
+    import motion as mo
+    from contact import closest_bary, tensor, torch
+
+    with np.load(BUILD / b.name / "parts.npz") as z:
+        seat = {"on": z["on"]} if "on" in z.files else {}
+    with np.load(BUILD / b.name / "bind.npz") as z:
+        plate = z["plate"]
+    m, loose, rows = clips.motion(b.side), moving(b.name, 0), []
+    names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)]
+    bones = tensor(np.stack([m.bones(i)[b.at] for i in range(len(names))]))
+    for k, part in enumerate(b.parts):
+        base = bind.under_part(seat, b.parts, k)
+        # The parts of one plate move together. The game moves loose cloth with its own simulation.
+        if base < 0 or plate[k] >= 0 and plate[k] == plate[base] or loose[np.isin(b.point, (k, base))].any():
+            continue
+        own, f = np.nonzero(b.point == k)[0], b.f[(b.point[b.f] == base).all(1)]
+        own = own[:: len(own) // 60 + 1]
+        # Only the triangles near the part are looked at. A part that goes further away has failed anyway.
+        f = f[cKDTree(b.v[own]).query(b.v[f].mean(1))[0] < 0.1] if len(own) and len(f) else f[:0]
+        if not len(f):
+            continue
+        used, f = np.unique(f, return_inverse=True)
+        f, far = tensor(f.reshape(-1, 3), torch.long), []
+        (x0, w0), (x1, w1) = ((tensor(b.v[i]), tensor(b.weight[i])) for i in (own, used))
+        still = tensor(np.tile(np.eye(3, 4), (1, bones.shape[1], 1, 1)))
+        for now in (still, *bones.split(64)):
+            p, corners = mo.skin(x0, w0, now), mo.skin(x1, w1, now)[:, f]
+            # The nearest triangle is one of the 16 with the nearest middles.
+            some = torch.cdist(p, corners.mean(2)).topk(min(16, len(f)), largest=False)[1]
+            a, b_, c = (corners[torch.arange(len(p), device=p.device)[:, None, None], some, i] for i in range(3))
+            u, v, w = closest_bary(p[:, :, None], a, b_, c)
+            far.append((u[..., None] * a + v[..., None] * b_ + w[..., None] * c - p[:, :, None]).norm(dim=-1).amin(2).mean(1).cpu())
+        far = torch.cat(far).numpy()
+        far = far[1:] - far[0]
+        i = int(far.argmax())
+        rows.append({"part": part, "on": b.parts[base], "middle": float(np.median(far)), "most": float(far[i]), "frame": names[i]})
+    rows.sort(key=lambda r: -max(r["middle"] / FLOATS, r["most"] / JUMPS))
+    wrong = [r for r in rows if r["middle"] > FLOATS or r["most"] > JUMPS]
+    say(f"  parts that sit on another part: {len(wrong)} of {len(rows)} leave it" + "".join(
+        f"\n    {r['part']} on {r['on']}: {1000 * r['middle']:.1f} mm in half of the frames, at most {1000 * r['most']:.1f} mm in {r['frame']}" for r in (wrong or rows[:2])))
+    return {"over": len(wrong), "of": len(rows), "rows": rows}
+
+
 def tell(what: str, rows) -> dict:
     a = np.array([r[1:] for r in rows])
     total = a[:, 0] + a[:, 1]
@@ -345,6 +398,9 @@ def run() -> None:
         c = Check(name, 0)
         sheet([c.faults(x, y) for _, x, y in c.posed(only=sys.argv[4:])], sys.argv[3])
         return
+    if what == "leaves":
+        leaves(bound.Bound(name, 0))
+        return
     levels = [int(x) for x in sys.argv[3].split(",")] if len(sys.argv) > 3 else [0]
     first = Check(name, 0)
     tests = [Check(name, k, first) if k else first for k in levels]
@@ -363,6 +419,8 @@ def run() -> None:
                 say(f"  Level {level}")
                 out[f"{k} {level}"] = tell(k, r)
             say(f"    {time.time() - t:.0f} s")
+    if what in ("clips", "all", "quick"):
+        out["leaves"] = leaves(first.b)
     if what != "quick":
         write_json(path, out)
 

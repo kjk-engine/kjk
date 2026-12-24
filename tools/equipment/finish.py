@@ -154,6 +154,10 @@ def numbers(row: dict, names: list) -> dict:
                     wrong.append(f"{name}: {what} at level {k}: an inner layer comes through in {c['layers_over']} of {c['of']}")
                 if c:
                     one[f"{what} at level {k}"] = {"tested": c["of"], "over the limit": c["over"], "inner layer comes through": c.get("layers_over"), "most skin in percent": round(100 * max(r[1] + r[2] for r in c["rows"]), 3)}
+        leaves = check.get("leaves")
+        if not leaves or leaves["over"]:
+            wrong.append(f"{name}: " + (f"{leaves['over']} parts float in front of the part that they sit on" if leaves else "nobody tested whether parts leave their place"))
+        one["parts that leave their place"] = leaves and leaves["over"]
         wrong += [f"{name}: {n} triangles at level {k}" for k, (n, (lo, hi)) in enumerate(zip(triangles, BUDGET)) if not lo <= n <= hi]
         if growth > 0.25:
             wrong.append(f"{name}: a plate grows by {100 * growth:.0f} %")

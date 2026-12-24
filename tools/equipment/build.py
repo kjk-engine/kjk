@@ -827,7 +827,9 @@ def build(name: str) -> dict:
             w = STEP(-0.002, 0.02, inside[k])
             close, far = np.maximum(close, w), np.where(w >= close, p.p["snug"] / 1000, far)
             high, hold = snug(high, w, p.p["snug"] / 1000 + SINK), np.maximum(hold, w)
-            cover, bare = (np.where(inside[k] > 0, np.minimum(c, 0.0), c) for c in (cover, bare))
+            # "stays": false on the part lets the suit end below other parts there all the same, such as at an elbow below a ribbed sleeve.
+            if p.p.get("stays", True):
+                cover, bare = (np.where(inside[k] > 0, np.minimum(c, 0.0), c) for c in (cover, bare))
     suit = s.v + fine.fair((high - SINK * STEP(-0.022, -0.004, cover))[:, None], s.f, 0.02, hold, s.v) * n
     suit = lay_on_skin(suit, s.f, skin, close, far, ends)
     suit = out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends)
@@ -837,7 +839,12 @@ def build(name: str) -> dict:
         if p.p.get("layer"):
             made[k] = p, below_plates(q, made, ps, ch, side, hard, bones)
     # The hole below a plate is cut along a smooth line. Small holes stay closed, because they would only cost triangles.
-    room = even(s.v, s.f, HIDE + np.minimum(slides(side, suit, n, inside, hard, bones), SLIDE) - bare, 0.006)
+    room = HIDE + np.minimum(slides(side, suit, n, inside, hard, bones), SLIDE) - bare
+    for k, p in enumerate(ps):
+        # A layer with "stays": false covers the suit on its own, also where a plate slides above both, such as trousers behind a knee plate.
+        if solid[k] and p.p.get("layer") and not p.p.get("stays", True):
+            room = np.minimum(room, HIDE - inside[k])
+    room = even(s.v, s.f, room, 0.006)
     # Inside a cuff the sleeve ends before the glove does, so that the two never lie on each other in sight.
     if o.get("sleeve"):
         for sign in (1, -1):

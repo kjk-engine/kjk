@@ -30,6 +30,15 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                the second, such as a cuff that comes out from a wide guard and ends at the glove
     inside     millimetres; makes the inner side of the part this far in from its edge, for a part that stands off so that one looks into it
     bone       the bone that it follows; without it the bone with the largest share in the original
+    stays      false lets the suit end below this part, as it does below a plate. A zone with `snug` needs it where it lies partly below another
+               part, such as at an elbow below a ribbed sleeve. Without this field the suit of such a zone stays whole, because one looks into
+               a wide cuff there. A `layer` needs it where a plate slides far above both the layer and the suit, such as a knee plate above
+               trousers. The suit then ends 14 mm inside the edge of the layer there too
+    held       a strap and a distance in millimetres, such as ["knee_strap", 60], for a `layer`. The cloth moves with the strap from the upper
+               edge of the strap downward, and it takes on this movement over the distance above it. A strap needs this when it lies above
+               the knee joint but hangs on the shin, because the knee would come out through it in a bent leg
+    hang       bones of the left side with their shares, such as {"pelvis_g": 0.3}, for a plate. It moves with these bones as well, for a plate
+               whose lower end cuts into the body when somebody rolls up. The right plate takes the bones of the right side
     halves     true splits a closed ring into a front and a back half
     open       true for a plate that lifts off when the body moves, such as a shoulder plate. A camera can look under it then, so the suit
                is not left out below it
