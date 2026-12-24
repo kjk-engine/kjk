@@ -103,12 +103,12 @@ impl TraceLog {
                 .back()
                 .is_none_or(|last| last.lines == TRACE_BLOCK)
             {
-                // With the block before it full, the last `TRACE_TAIL` lines
-                // are all in newer blocks than the oldest.
-                let oldest = (self.tail.len() * TRACE_BLOCK > TRACE_TAIL)
+                // Every block is full here. When enough newer ones have the
+                // last `TRACE_TAIL` lines, the oldest is used again.
+                let oldest = (self.tail.len() > TRACE_TAIL.div_ceil(TRACE_BLOCK))
                     .then(|| self.tail.pop_front())
                     .flatten();
-                let mut block = oldest.unwrap_or_default();
+                let mut block = oldest.unwrap_or_else(Block::default);
                 block.bytes.clear();
                 block.lines = 0;
                 self.tail.push_back(block);
@@ -212,7 +212,7 @@ impl<'a> Reader<'a> {
         let mut line = format!("{}   {}(", self.time()?, self.text()?);
         for n in 0..u32::from_le_bytes(self.bytes()?) {
             let comma = if n > 0 { ", " } else { "" };
-            let _ = write!(line, "{comma}{}", self.value()?.unwrap_or_default());
+            let _ = write!(line, "{comma}{}", self.value()??);
         }
         line.push(')');
         if gap {
