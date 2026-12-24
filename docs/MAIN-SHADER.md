@@ -34,9 +34,21 @@ On a first start, the graphics driver compiles every variant that the area needs
 - Call a long function from one place in a loop, instead of once for each value. `ground_line_noises` and the steps of `ground_parallax` do this.
 - Put code that only some areas need behind a switch. `SAND_WIND` holds the code of windy sand. A material has it when its area's ground file sets `sand_wind`.
 
+## On a Mac
+
+Apple's shader compiler crashes on some variants of this shader when enough of its code comes together. kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. This was seen on macOS 26.6 with an M4 Max, in views that trace no rays. No single line is at fault.
+
+kjk therefore keeps three large functions apart in those variants: `near_casters`, `combat_lights_fused` and `room_shadow`. The compiler then does not copy them into their callers. The picture stays the same. What it costs per frame has not been measured.
+
+- The names are in `main_shader::KEPT_APART`. kjk's copy of `wgpu-hal` puts the mark into the Metal text (third_party/README.md).
+- The hub's build script stops the build when no module declares a named function. While kjk runs, the log has an error when none of the first 30 main shaders without rays holds one, for example after a live edit renamed it. So a function that is renamed must be renamed in `KEPT_APART` too.
+- The marks are enough for the saved shaders of the crash with the fitted lights below. They are not enough for see-through ground with 4x MSAA.
+
 ## Under D3D12
 
 On Windows kjk uses Vulkan when the driver offers it, and D3D12 otherwise. Under D3D12, wgpu compiles the shaders with FXC, Microsoft's older compiler. FXC refuses some code that every other compiler takes, and kjk stops at the first shader that is refused.
+
+The remaster does not support D3D12 for now. FXC needed 200 and 274 seconds for two variants of the main shader without a ground, three at a time on an i7-8700K. DXC, the newer compiler, is used when `dxcompiler.dll` lies in the folder that kjk starts from.
 
 - FXC cannot write a part of a vector that is chosen while the shader runs, such as `height[i] = value`. It unrolls the loop around it instead. It refuses the shader when the loop's count is only known while the shader runs. Write `height = with_part(height, i, value)` there (`ground_compose.wesl`). A part of an array may be written with an index.
 - `KJK_SHADER_DUMP=folder` writes the final text of every shader that kjk makes into the folder, which must exist. These texts can be put through FXC outside the game.

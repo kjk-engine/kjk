@@ -166,6 +166,16 @@ pub const LOOKDEV: &str = "LOOKDEV";
 /// is linked, as in players' builds, while the others are wide.
 pub const ONE_COMBINATION: &str = "ONE_COMBINATION";
 
+/// The functions of the main shader that stay functions of their own in the
+/// Metal text of a variant that traces no rays (docs/MAIN-SHADER.md, "On a
+/// Mac"). Copied into their callers, they make Apple's shader compiler crash.
+/// The hub's build script refuses a name that no module declares.
+pub const KEPT_APART: [&str; 3] = ["near_casters", "combat_lights_fused", "room_shadow"];
+
+/// Text that every variant of the main shader for a surface holds in Metal's
+/// language, and no other shader: a call of the root's `finish_surface`.
+pub const METAL_MARK: &str = " finish_surface(";
+
 /// The names of the spare slots of the look-dev build (docs/MAIN-SHADER.md,
 /// "Spare slots"): the module `kjk::lookdev` of the spare values and
 /// textures, a spare switch (`LOOKDEV_` and a name), and the look-dev

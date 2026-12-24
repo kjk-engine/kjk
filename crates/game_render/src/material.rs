@@ -439,6 +439,7 @@ struct FittedHeld(bool);
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        kjk_game::shader_checks::keep_functions_apart();
         app.insert_resource(FittedHeld(kjk_game::light_mode::in_shaders()));
         app.init_resource::<WaterMaterials>()
             .init_resource::<kjk_game::heat_haze::AnyWater>()
