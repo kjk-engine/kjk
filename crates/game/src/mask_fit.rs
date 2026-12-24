@@ -77,17 +77,24 @@ const SMOOTH: usize = 3;
 /// move its back by 28 mm.
 const BAND_MOST: f32 = 0.030;
 
-/// The hair is measured in the directions of the corners of a cube that has this
-/// many squares along each edge. Two directions are then about 5 mm apart on the
-/// surface of a head.
-const SIDE: usize = 32;
-const CORNERS: usize = SIDE + 1;
-const DIRECTIONS: usize = 6 * CORNERS * CORNERS;
+/// The directions in which the hair and the mask are measured. Two directions are
+/// about 5 mm apart on the surface of a head.
+const COARSE: Cube = Cube(32);
+
+/// The directions in which the skin is measured below the pressed hair. The rim of
+/// an ear is 4 mm wide, and two directions are about 1.3 mm apart here.
+const FINE: Cube = Cube(128);
 
 /// The hair stays this far below the inner side of the mask, and at least this
 /// far above the skin, in metres.
 const UNDER_MASK: f32 = 0.0015;
 const OVER_SKIN: f32 = 0.0005;
+
+/// Beside the mask, the hair stays higher above the skin, by half of the distance to
+/// the mask and by at most this much, in metres. Strands have gaps, and a layer that
+/// lies directly on the rim of an ear would show it. Hair that is 1.2 mm higher reaches
+/// the outer side of a thin strap beside it.
+const BESIDE: f32 = 0.0006;
 
 /// A mask may lie this deep in the skin and still cover the hair, in metres.
 const IN_SKIN: f32 = 0.003;
@@ -111,11 +118,13 @@ const EVEN: f32 = 1.5;
 
 /// An edge of the hair is cut in the middle when a place on it would lie more than
 /// `OVER` metres above the pressed hair, or more than `BELOW` metres under it. For
-/// each metre from the edge of the mask, `LOOSE` metres more are allowed. The edge is
-/// looked at every `STEP` metres. An edge that is not longer than `SHORTEST` metres
-/// stays whole.
+/// each metre from the edge of the mask, `LOOSE` metres more are allowed. Beside the
+/// mask, an edge is also cut when it would go more than `THROUGH` metres below the
+/// lowest place of the pressed hair. The edge is looked at every `STEP` metres. An
+/// edge that is not longer than `SHORTEST` metres stays whole.
 const OVER: f32 = 0.0008;
 const BELOW: f32 = 0.003;
+const THROUGH: f32 = 0.001;
 const LOOSE: f32 = 0.3;
 const STEP: f32 = 0.002;
 const SHORTEST: f32 = 0.003;
@@ -502,8 +511,16 @@ pub(crate) fn same_band(full: &str, smaller: &mut ModelIr) -> bool {
     true
 }
 
+/// The directions from the middle of the head to the corners of the squares on a
+/// cube. The number is how many squares an edge of the cube has.
+#[derive(Clone, Copy)]
+struct Cube(usize);
+
 /// One number for each direction from the middle of the head.
-struct Around(Vec<f32>);
+struct Around {
+    cube: Cube,
+    values: Vec<f32>,
+}
 
 /// The direction of a point and how far out it lies. `point` starts at the middle of
 /// the head. Above the middle, all lines out start at the middle. Below it, they are
@@ -537,53 +554,74 @@ fn axes(side: usize) -> [Vec3; 3] {
     [axis * sign, row, column]
 }
 
-/// The place of a direction on the side `side` of the cube, in squares.
-fn on_side(way: Vec3, side: usize) -> Option<[f32; 2]> {
-    let [axis, row, column] = axes(side);
-    let out = way.dot(axis);
-    let square = |along: f32| (along / out + 1.0) * SIDE as f32 / 2.0;
-    (out > 1e-6).then(|| [square(way.dot(row)), square(way.dot(column))])
-}
+impl Cube {
+    fn corners(self) -> usize {
+        self.0 + 1
+    }
 
-fn direction(number: usize) -> Vec3 {
-    let (side, at) = (number / (CORNERS * CORNERS), number % (CORNERS * CORNERS));
-    let [axis, row, column] = axes(side);
-    let along = |at: usize| at as f32 * 2.0 / SIDE as f32 - 1.0;
-    axis + row * along(at / CORNERS) + column * along(at % CORNERS)
-}
+    fn directions(self) -> usize {
+        6 * self.corners() * self.corners()
+    }
 
-/// The four directions around `way` and their shares.
-fn around(way: Vec3) -> [(usize, f32); 4] {
-    let far = way.abs().max_element();
-    let axis = (0..3).find(|&axis| way[axis].abs() == far).unwrap_or(0);
-    let side = 2 * axis + usize::from(way[axis] < 0.0);
-    let [row, column] = on_side(way, side).unwrap_or_default();
-    let cell = |at: f32| {
-        let first = at.clamp(0.0, (SIDE - 1) as f32).floor();
-        (first as usize, (at - first).clamp(0.0, 1.0))
-    };
-    let ((row, down), (column, along)) = (cell(row), cell(column));
-    let number = |r: usize, c: usize| (side * CORNERS + row + r) * CORNERS + column + c;
-    [
-        (number(0, 0), (1.0 - down) * (1.0 - along)),
-        (number(0, 1), (1.0 - down) * along),
-        (number(1, 0), down * (1.0 - along)),
-        (number(1, 1), down * along),
-    ]
+    /// The place of a direction on the side `side` of the cube, in squares.
+    fn on_side(self, way: Vec3, side: usize) -> Option<[f32; 2]> {
+        let [axis, row, column] = axes(side);
+        let out = way.dot(axis);
+        let square = |along: f32| (along / out + 1.0) * self.0 as f32 / 2.0;
+        (out > 1e-6).then(|| [square(way.dot(row)), square(way.dot(column))])
+    }
+
+    fn direction(self, number: usize) -> Vec3 {
+        let corners = self.corners();
+        let (side, at) = (number / (corners * corners), number % (corners * corners));
+        let [axis, row, column] = axes(side);
+        let along = |at: usize| at as f32 * 2.0 / self.0 as f32 - 1.0;
+        axis + row * along(at / corners) + column * along(at % corners)
+    }
+
+    /// The four directions around `way` and their shares.
+    fn around(self, way: Vec3) -> [(usize, f32); 4] {
+        let far = way.abs().max_element();
+        let axis = (0..3).find(|&axis| way[axis].abs() == far).unwrap_or(0);
+        let side = 2 * axis + usize::from(way[axis] < 0.0);
+        let [row, column] = self.on_side(way, side).unwrap_or_default();
+        let cell = |at: f32| {
+            let first = at.clamp(0.0, (self.0 - 1) as f32).floor();
+            (first as usize, (at - first).clamp(0.0, 1.0))
+        };
+        let ((row, down), (column, along)) = (cell(row), cell(column));
+        let corners = self.corners();
+        let number = |r: usize, c: usize| (side * corners + row + r) * corners + column + c;
+        [
+            (number(0, 0), (1.0 - down) * (1.0 - along)),
+            (number(0, 1), (1.0 - down) * along),
+            (number(1, 0), down * (1.0 - along)),
+            (number(1, 1), down * along),
+        ]
+    }
+
+    /// How far out `shell` reaches in each direction, and 0 where it does not.
+    fn farthest(self, shell: &Shell, middle: Vec3) -> Vec<f32> {
+        let mut farthest = vec![0.0f32; self.directions()];
+        rays(shell, middle, self, |at, far| {
+            farthest[at] = farthest[at].max(far);
+        });
+        farthest
+    }
 }
 
 impl Around {
     fn at(&self, way: Vec3) -> f32 {
-        around(way)
-            .iter()
-            .map(|(at, share)| self.0[*at] * share)
+        (self.cube.around(way).iter())
+            .map(|(at, share)| self.values[*at] * share)
             .sum()
     }
 }
 
-/// Calls `hit` for each direction from `middle` that meets a triangle of `shell`,
-/// with the number of the direction and the distance.
-fn rays(shell: &Shell, middle: Vec3, mut hit: impl FnMut(usize, f32)) {
+/// Calls `hit` for each direction of `cube` from `middle` that meets a triangle of
+/// `shell`, with the number of the direction and the distance.
+fn rays(shell: &Shell, middle: Vec3, cube: Cube, mut hit: impl FnMut(usize, f32)) {
+    let count = cube.corners();
     let mut open: Vec<[Vec3; 3]> = (shell.corners())
         .map(|corners| corners.map(|corner| corner - middle))
         .collect();
@@ -607,24 +645,34 @@ fn rays(shell: &Shell, middle: Vec3, mut hit: impl FnMut(usize, f32)) {
         });
         let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
         let height = normal.dot(corners[0]);
+        // A corner of a small triangle lies behind a side only when all of the triangle
+        // is far from the squares of that side.
+        let near = corners
+            .iter()
+            .map(|corner| corner.length())
+            .fold(FAR, f32::min);
+        let small = [(0, 1), (1, 2), (2, 0)]
+            .iter()
+            .all(|&(a, b)| corners[a].distance(corners[b]) < near / 2.0);
         for side in 0..6 {
-            let flat = corners.map(|corner| on_side(corner, side));
+            let flat = corners.map(|corner| cube.on_side(corner, side));
             let (rows, columns) = match flat {
                 [None, None, None] => continue,
                 [Some(a), Some(b), Some(c)] => {
                     let [rows, columns] = [0, 1].map(|n| {
                         let low = a[n].min(b[n]).min(c[n]);
-                        between(low, a[n].max(b[n]).max(c[n]), CORNERS)
+                        between(low, a[n].max(b[n]).max(c[n]), count)
                     });
                     (rows, columns)
                 }
+                _ if small => continue,
                 // One corner lies behind this side, so the triangle may cover all of it.
-                _ => (0..CORNERS, 0..CORNERS),
+                _ => (0..count, 0..count),
             };
             for number in rows.flat_map(|row| {
-                (columns.clone()).map(move |column| (side * CORNERS + row) * CORNERS + column)
+                (columns.clone()).map(move |column| (side * count + row) * count + column)
             }) {
-                let way = direction(number);
+                let way = cube.direction(number);
                 let along = height / normal.dot(way);
                 let at = way * along;
                 // A line along the edge between two triangles has to meet one of them.
@@ -656,10 +704,9 @@ impl Press {
     /// `hair` are places all over the hair. None when the mask covers none of it.
     fn new(skin: &Shell, mask: &Shell, hair: &[Vec3]) -> Option<Self> {
         let middle = middle_of(skin)?;
-        let mut surface = vec![0.0f32; DIRECTIONS];
-        rays(skin, middle, |at, far| surface[at] = surface[at].max(far));
-        let mut inner = vec![FAR; DIRECTIONS];
-        rays(mask, middle, |at, far| {
+        let surface = COARSE.farthest(skin, middle);
+        let mut inner = vec![FAR; COARSE.directions()];
+        rays(mask, middle, COARSE, |at, far| {
             if far > surface[at] - IN_SKIN {
                 inner[at] = inner[at].min(far);
             }
@@ -667,32 +714,23 @@ impl Press {
         // A narrow band can lie between two directions.
         for point in &mask.points {
             let (way, far) = outward(*point - middle);
-            for (at, _) in around(way) {
+            for (at, _) in COARSE.around(way) {
                 if far > surface[at] - IN_SKIN {
                     inner[at] = inner[at].min(far);
                 }
             }
         }
-        // The rim of an ear can lie between two directions too. Hair beside the
-        // mask stays above it.
-        for point in &skin.points {
-            let (way, far) = outward(*point - middle);
-            for (at, _) in around(way) {
-                if inner[at] >= FAR {
-                    surface[at] = surface[at].max(far);
-                }
-            }
-        }
-        let mut reach = vec![0.0f32; DIRECTIONS];
+        let mut reach = vec![0.0f32; COARSE.directions()];
         for point in hair {
             let (way, far) = outward(*point - middle);
-            for (at, _) in around(way) {
+            for (at, _) in COARSE.around(way) {
                 reach[at] = reach[at].max(far);
             }
         }
-        let lines: Vec<(Vec3, f32)> = (0..DIRECTIONS).map(|at| line(direction(at))).collect();
-        let covered: Vec<usize> = (0..DIRECTIONS).filter(|&at| inner[at] < FAR).collect();
-        let grown: Vec<usize> = (0..DIRECTIONS).filter(|&at| reach[at] > 0.0).collect();
+        let all = || 0..COARSE.directions();
+        let lines: Vec<(Vec3, f32)> = all().map(|at| line(COARSE.direction(at))).collect();
+        let covered: Vec<usize> = all().filter(|&at| inner[at] < FAR).collect();
+        let grown: Vec<usize> = all().filter(|&at| reach[at] > 0.0).collect();
         // How far two lines are apart at the distance `far`, when it is little enough
         // to matter.
         let apart = |a: usize, b: usize, far: f32| {
@@ -700,8 +738,8 @@ impl Press {
             let way = ((a - b) * far + Vec3::Z * (high - low)).length_squared();
             (way < REACH * REACH).then(|| way.sqrt())
         };
-        let mut limit = vec![FAR; DIRECTIONS];
-        let mut near = vec![REACH; DIRECTIONS];
+        let mut limit = vec![FAR; COARSE.directions()];
+        let mut near = vec![REACH; COARSE.directions()];
         let mut pressed = false;
         for &at in &grown {
             for &from in &covered {
@@ -728,20 +766,47 @@ impl Press {
                 }
             }
         }
+        let mut fine = FINE.farthest(skin, middle);
+        // The crest of a rim lies between two directions.
+        for point in &skin.points {
+            let (way, far) = outward(*point - middle);
+            for (at, _) in FINE.around(way) {
+                fine[at] = fine[at].max(far);
+            }
+        }
+        // An ear can come close to the outer side of the mask, and the hair stays below
+        // that side.
+        for (skin, mask) in fine.iter_mut().zip(FINE.farthest(mask, middle)) {
+            if mask > 0.0 {
+                *skin = skin.min(mask - 2.0 * OVER_SKIN);
+            }
+        }
+        let coarse = |values| Around {
+            cube: COARSE,
+            values,
+        };
         Some(Self {
             middle,
-            skin: Around(surface),
-            limit: Around(limit),
-            hair: Around(even),
-            way: Around(near),
+            skin: Around {
+                cube: FINE,
+                values: fine,
+            },
+            limit: coarse(limit),
+            hair: coarse(even),
+            way: coarse(near),
         })
+    }
+
+    /// How far out the pressed hair lies at least.
+    fn floor(&self, way: Vec3) -> f32 {
+        self.skin.at(way) + OVER_SKIN + (self.way.at(way) * 0.5).min(BESIDE)
     }
 
     /// Where a point of the hair lies under the mask.
     fn point(&self, point: Vec3) -> Vec3 {
         let from = point - self.middle;
         let (way, far) = outward(from);
-        let floor = self.skin.at(way) + OVER_SKIN;
+        let floor = self.floor(way);
         let limit = self.limit.at(way).max(floor);
         let top = self.hair.at(way).max(far);
         if far <= floor || top <= limit {
@@ -776,7 +841,13 @@ fn cut(points: &mut Vec<Vec3>, triangles: &mut Vec<[u32; 3]>, press: &Press) -> 
             let at = from.lerp(to, part);
             let (now, straight) = (press.point(at), ends[0].lerp(ends[1], part));
             let off = now.distance(straight);
-            let [now, straight] = [now, straight].map(|at| outward(at - press.middle).1);
+            let [(_, now), (way, straight)] = [now, straight].map(|at| outward(at - press.middle));
+            // The skin would come through the hair beside the mask, for example the rim
+            // of an ear.
+            let floor = press.floor(way);
+            if straight < floor - THROUGH && now > floor - OVER_SKIN && press.way.at(way) > 0.0 {
+                return true;
+            }
             let fine = if straight > now { OVER } else { BELOW };
             off > fine && off > fine + LOOSE * press.way.at(outward(at - press.middle).0)
         })
@@ -1128,40 +1199,132 @@ fn band_probe() -> Result<String, String> {
     )
 }
 
+/// The middle of the round head in the checks of the hair.
+#[cfg(feature = "probes")]
+const MIDDLE: Vec3 = Vec3::new(0.0, -0.09, 0.01);
+
+/// A place around the round head. The angle 0 is at the back.
+#[cfg(feature = "probes")]
+fn beside(angle: f32, radius: f32, height: f32) -> Vec3 {
+    let (x, y) = angle.to_radians().sin_cos();
+    MIDDLE + Vec3::new(x * radius, -y * radius, height)
+}
+
+/// Rows of points around the round head, from one angle to another in a number of
+/// steps. Each row has its height and its radius.
+#[cfg(feature = "probes")]
+fn sheet((from, to, steps): (f32, f32, u32), rows: &[(f32, f32)]) -> Shell {
+    let mut shell = Shell::default();
+    for &(height, radius) in rows {
+        let angle = |at: u32| from + (to - from) * at as f32 / steps as f32;
+        (shell.points).extend((0..=steps).map(|at| beside(angle(at), radius, height)));
+    }
+    for row in 0..rows.len() as u32 - 1 {
+        for at in 0..steps {
+            let [a, b] = [row, row + 1].map(|row| row * (steps + 1) + at);
+            (shell.triangles).extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+        }
+    }
+    shell
+}
+
+/// A round head with a radius of 10 cm.
+#[cfg(feature = "probes")]
+fn round_head() -> Shell {
+    let rows: Vec<(f32, f32)> = (-30..=30)
+        .map(|at| at as f32 * 0.003)
+        .map(|z| (z, (0.01 - z * z).max(1e-6).sqrt()))
+        .collect();
+    sheet((-180.0, 180.0, 120), &rows)
+}
+
+/// The rim of an ear beside a mask stays below the pressed hair. The rim is 3 mm wide
+/// at its crest and 6 mm at its foot, and it stands 12 mm out of the head. The ear
+/// piece of the mask begins 1 mm beside it, and its inner side lies 8 mm deeper than
+/// the crest. The hair before the pressing lies 6 mm above the rim, in strands with
+/// points every 32 mm.
+#[cfg(feature = "probes")]
+fn rim_probe() -> Result<String, String> {
+    // One degree is about 2 mm on this head. The crest is at the angle 60.
+    const CREST: f32 = 0.112;
+    let mut head = round_head();
+    let add = |shell: &mut Shell, more: Shell| {
+        let first = shell.points.len() as u32;
+        shell.points.extend(more.points);
+        (shell.triangles).extend(more.triangles.iter().map(|all| all.map(|at| at + first)));
+    };
+    // The rim has a flank, a crest and another flank.
+    let heights: Vec<f32> = (-8..=8).map(|at| at as f32 * 0.002).collect();
+    let across = [(58.5, 0.095), (59.2, CREST), (60.8, CREST), (61.5, 0.095)];
+    for sides in across.windows(2) {
+        let points = (sides.iter())
+            .flat_map(|&(angle, radius)| heights.iter().map(move |&z| beside(angle, radius, z)))
+            .collect();
+        let count = heights.len() as u32;
+        let triangles = (0..count - 1)
+            .flat_map(|at| {
+                [
+                    [at, at + 1, at + count],
+                    [at + 1, at + count, at + count + 1],
+                ]
+            })
+            .collect();
+        add(&mut head, Shell { points, triangles });
+    }
+    let (inner, outer) = (0.104, 0.124);
+    let mut piece = sheet((62.0, 95.0, 30), &[(-0.015, inner), (0.015, inner)]);
+    add(
+        &mut piece,
+        sheet((62.0, 95.0, 30), &[(-0.015, outer), (0.015, outer)]),
+    );
+    let mut seen = Vec::new();
+    // The strands hang at four heights, so the rim crosses them at other places.
+    for down in [0.0, 0.008, 0.016, 0.024] {
+        let rows: Vec<(f32, f32)> = (0..5)
+            .map(|at| (0.07 - down - at as f32 * 0.032, 0.118))
+            .collect();
+        let mut hair = sheet((20.0, 100.0, 27), &rows);
+        let press = Press::new(&head, &piece, &on_hair(&hair.points, &hair.triangles));
+        let press = press.ok_or("the ear piece pressed no hair")?;
+        cut(&mut hair.points, &mut hair.triangles, &press);
+        let mut lowest = f32::INFINITY;
+        for corners in hair.corners() {
+            let corners = corners.map(|at| press.point(at) - MIDDLE);
+            for [a, b] in (0..=20).flat_map(|a| (0..=20 - a).map(move |b| [a, b])) {
+                let [a, b] = [a, b].map(|part| part as f32 / 20.0);
+                let at = corners[0] * a + corners[1] * b + corners[2] * (1.0 - a - b);
+                let angle = at.x.atan2(-at.y).to_degrees();
+                if at.z.abs() < 0.010 && (angle - 60.0).abs() < 0.8 {
+                    lowest = lowest.min(at.truncate().length() - CREST);
+                }
+            }
+        }
+        seen.push(lowest);
+    }
+    sim::probe::check(
+        seen.iter().all(|lowest| (0.0..0.05).contains(lowest)),
+        format!(
+            "the hair stays {} mm or more above the crest of the rim beside the mask, with the \
+             strands at four heights",
+            (seen.iter().map(|lowest| format!("{:.2}", lowest * 1000.0)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+}
+
 /// Strands of hair with points that are 32 mm apart hang behind a round head, and a
 /// band goes around them that is 4.6 mm high and 0.9 mm thick. The pressed strands lie
 /// between the skin and the outer side of the band. Strands far from the band keep
 /// their triangles.
 #[cfg(feature = "probes")]
 fn strand_probe() -> Result<String, String> {
-    const MIDDLE: Vec3 = Vec3::new(0.0, -0.09, 0.01);
     const BAND: f32 = 0.1003;
     const OUTER: f32 = BAND + 0.0009;
-    let around = |angle: f32, radius: f32, height: f32| {
-        let (x, y) = angle.to_radians().sin_cos();
-        MIDDLE + Vec3::new(x * radius, -y * radius, height)
-    };
-    // Rows of points around the head, each row at its height and with its radius.
-    let sheet = |(from, to, steps): (f32, f32, u32), rows: &[(f32, f32)]| {
-        let mut shell = Shell::default();
-        for &(height, radius) in rows {
-            let step = |at: u32| from + (to - from) * at as f32 / steps as f32;
-            (shell.points).extend((0..=steps).map(|at| around(step(at), radius, height)));
-        }
-        for row in 0..rows.len() as u32 - 1 {
-            for at in 0..steps {
-                let [a, b] = [row, row + 1].map(|row| row * (steps + 1) + at);
-                (shell.triangles).extend([[a, b, a + 1], [a + 1, b, b + 1]]);
-            }
-        }
-        shell
-    };
-    let round: Vec<(f32, f32)> = (-30..=30)
-        .map(|at| at as f32 * 0.003)
-        .map(|z| (z, (0.01 - z * z).max(1e-6).sqrt()))
-        .collect();
-    let head = sheet((-180.0, 180.0, 120), &round);
-    let band = sheet((-100.0, 100.0, 90), &[(0.0007, BAND), (0.0053, BAND)]);
+    let head = round_head();
+    let sides = [(0.0007, BAND), (0.0007, OUTER), (0.0053, OUTER)];
+    let around = [sides[0], sides[1], sides[2], (0.0053, BAND), sides[0]];
+    let band = sheet((-100.0, 100.0, 90), &around);
     let (mut out, mut inside) = (f32::NEG_INFINITY, f32::INFINITY);
     let mut counts = Vec::new();
     // The strands hang at four heights, so the band crosses them at other places.
@@ -1361,6 +1524,10 @@ pub fn probes() -> sim::probe::Checks {
         ),
         ("headgear: a band lies on heads of two sizes", band_probe()),
         ("headgear: long strands stay below a band", strand_probe()),
+        (
+            "headgear: the hair beside a mask covers the ear",
+            rim_probe(),
+        ),
         (
             "headgear: a mask lies on the face",
             check(
