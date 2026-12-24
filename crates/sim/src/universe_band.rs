@@ -83,7 +83,7 @@ impl<'a> Combatant<'a> {
         entity: &'a EntityState,
     ) -> Option<Self> {
         let fighter = entity.fighter.as_ref()?;
-        let sheet = instances.sheet_of(entity).unwrap_or_else(Sheet::commoner);
+        let sheet = entity.sheet_in(instances).unwrap_or_else(Sheet::commoner);
         Some(Self {
             at: entity.player.as_ref()?.origin,
             fighter,

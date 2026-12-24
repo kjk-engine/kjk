@@ -1596,6 +1596,11 @@ impl EntityState {
     pub fn is_actor(&self) -> bool {
         is_actor(self.kind)
     }
+
+    /// Its sheet: its own, or that of its facts in `instances`.
+    pub fn sheet_in(&self, instances: &crate::Instances) -> Option<Sheet> {
+        (self.sheet).or_else(|| instances.of_entity(self)?.sheet)
+    }
 }
 
 /// Players and creatures are characters.
@@ -2180,7 +2185,7 @@ impl Snapshot {
         }
         let side = |entity: &EntityState, party: bool| {
             let fighter = entity.fighter.as_ref()?;
-            let sheet = instances.sheet_of(entity)?;
+            let sheet = entity.sheet_in(instances)?;
             Some(crate::module::Side {
                 id: entity.id.0,
                 faction: crate::world::faction_of(fighter, &sheet),
