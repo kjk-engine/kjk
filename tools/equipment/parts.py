@@ -79,6 +79,8 @@ The field `"smallest"` is the number of triangles in the smallest mesh. The usua
 many parts, or with a skirt of plates, may need more than 2,000 so that no gaps open between its parts.
 The field `"middle"` is the number of triangles in the middle mesh. The usual number is 8,000, and 10,000 is the limit. With more than 100 parts,
 a few triangles get too large, and the cloth below comes through them in a bent joint. The woman's armor F has 9,500.
+The field `"largest"` is the number of triangles in the largest mesh. The usual number is 30,000, and 35,000 is the limit. A robe has wide
+cloth and about a hundred small parts, and its round chest shows corners when the cloth gets too few of the triangles.
 The field `"clearance"` is a distance in millimetres, such as 5. It tells how far the cloth stays below the stiff plates in the test clips.
 Without the field, the cloth stays 1.5 mm below them, and the long triangles of the two smaller meshes can still come through. Where the cloth
 lies close to a plate in the base pose, it keeps 70 % of that distance instead. The cloth beside a plate then moves by

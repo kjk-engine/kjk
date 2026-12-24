@@ -241,7 +241,9 @@ def make(name: str) -> dict:
             f = pairs.outer(f, of) if pairs else f
             g, err = budget.simplify(v, f, n, count, weight, (whole if of is None else whole[of])[f[:, 0]], m["worth"], BEND, uv, options, bend, pairs.parts if pairs else ())
             return (pairs.both(g, of, piece) if pairs else g), err
-    g, err = lighter(v, f, n, LEVELS[0], 0.25, bend=bend)
+    # A robe has wide cloth and about a hundred small parts. It may ask for more triangles in its largest mesh, such as "largest": 34000. The
+    # budget ends at 35,000.
+    g, err = lighter(v, f, n, outfit.get("largest", LEVELS[0]), 0.25, bend=bend)
     say(f"  {len(f)} -> {len(g)} triangles, error {1000 * err:.2f} mm")
     used, new = np.unique(g, return_inverse=True)
     g = new.reshape(-1, 3)

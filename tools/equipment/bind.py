@@ -406,6 +406,7 @@ def make(name: str) -> dict:
             own = np.nonzero((point == root) & (m["deep"] >= 0))[0] if "deep" in m else np.nonzero(point == root)[0]
             centre = v[own].mean(0) - core.unit(normal[own].mean(0)) * joint_of(name, names[root]) / 1000
             bones.append(joints.name(names[root], {bones[b]: real[root][b] for b in np.argsort(-real[root]) if real[root][b] > 0}, centre))
+            steady(side, have, bones[-1], names[root])
             mix[root] = np.eye(len(real[root]))[len(have) + i]
         partner = [next((len(have) + k for k, r in enumerate(turned) if names[r] == names[root][:-2] + {"_l": "_r", "_r": "_l"}.get(names[root][-2:], "")), len(have) + i) for i, root in enumerate(turned)]
         other = np.r_[other, partner].astype(int)
@@ -868,6 +869,19 @@ def asked(name: str, part: str, bones: list, other) -> np.ndarray:
             for bone, share in p.get("hang", {}).items():
                 out[bones.index(bone)] = share
     return out[other] if part.endswith("_r") else out
+
+
+def steady(side: str, have: list, joint: str, part: str, most: float = 25.0) -> None:
+    """Stops the build when a helper joint jumps. The nearest pure rotation is not certain when the bones around the joint look in nearly
+    opposite directions, such as the collar and the upper arm in a high kick. The plate would then turn over from one frame to the next."""
+    import clips
+
+    turn = lambda a: np.degrees(np.arccos(np.clip((np.einsum("fij,fij->f", a[1:, :, :3], a[:-1, :, :3]) - 1) / 2, -1, 1)))  # noqa: E731
+    moves, frames = clips.moves(side), [f"{c} {p.split('@')[1]}" for c, p in clips.frames(side)]
+    around = np.max([turn(moves[:, have.index(b)]) for b in joints.read(joint)[1]], 0)
+    beyond = (turn(joints.place(moves, have, [joint])[:, 0]) - around) * [a.split()[0] == b.split()[0] for a, b in zip(frames, frames[1:])]
+    if beyond.max() > most:
+        raise SystemExit(f"The helper joint of {part} jumps by {beyond.max():.0f} degrees more than the bones around it in {frames[beyond.argmax() + 1]}. Give the largest bone a larger share with `hang`.")
 
 
 def joint_of(name: str, part: str):

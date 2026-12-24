@@ -1606,8 +1606,10 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         # These parts follow the body alone, and no buckle that lies on them.
         m["cloth"] = True
         kind = m["name"].rsplit("_", 1)[0]
-        # A part of the outfit file may ask for a more exact shape of its own with `worth`.
+        # A part or a layer of the outfit file may ask for a more exact shape of its own with `worth`. The lapels ask in the layer `tunic`
+        # with `lapel_worth`.
         own = next((p["worth"] for p in o["parts"] if p["name"] == m["name"] and "worth" in p), None)
+        own = own or (o["layers"].get("tunic") or {}).get("lapel_worth") if kind == "lapel" else own or (o["layers"].get(kind) or {}).get("worth")
         m["worth"], m["sink"] = own or SOFT.get(kind, 1.0), SINK.get(kind, 0.0)
     # ---- the parts on top
     plain, x, f = top

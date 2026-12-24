@@ -99,7 +99,8 @@ def distance(p: np.ndarray, line: np.ndarray, closed: bool = True, block: int = 
     a, b = (l, torch.roll(l, -1, 0)) if closed else (l[:-1], l[1:])
     ab = b - a
     size = (ab * ab).sum(1).clamp_min(1e-18)
-    block = max(1000, min(block, 36_000_000 // len(a)))          # a long outline takes the places in smaller steps
+    # A long outline takes the places in smaller steps, so that four garments fit on one graphics card.
+    block = max(1000, min(block, 9_000_000 // len(a)))
     out = []
     for i in range(0, len(q), block):
         x = q[i : i + block, None] - a[None]
