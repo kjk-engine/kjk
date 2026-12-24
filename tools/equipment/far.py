@@ -745,7 +745,14 @@ class Side:
     def endpoint(self, session: str) -> str:
         """The machine behind the name of a session, or nothing."""
         path = Path.home() / ".config/colab-cli/sessions.json"
-        return json.loads(path.read_text(encoding="utf-8")).get(session, {}).get("endpoint", "") if path.is_file() else ""
+        for again in range(10):
+            try:
+                return json.loads(path.read_text(encoding="utf-8")).get(session, {}).get("endpoint", "") if path.is_file() else ""
+            except (ValueError, PermissionError):        # another program writes the file at this moment
+                if again == 9:
+                    raise
+                time.sleep(1)
+        return ""
 
     def turn(self, session: str):
         """Waits until no other run on this computer talks to the machine. A second request would stay in the line over there, also when its

@@ -1759,6 +1759,22 @@
     ],
     [
      186,
+     92
+    ],
+    [
+     144,
+     92
+    ],
+    [
+     144,
+     46
+    ],
+    [
+     186,
+     46
+    ],
+    [
+     186,
      36.5
     ],
     [
@@ -1767,6 +1783,32 @@
     ]
    ],
    "snug": 7
+  },
+  {
+   "name": "trunk_back",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     186,
+     98
+    ],
+    [
+     138,
+     98
+    ],
+    [
+     138,
+     41
+    ],
+    [
+     186,
+     41
+    ]
+   ],
+   "snug": 7,
+   "stays": false
   },
   {
    "name": "base",
@@ -2122,7 +2164,6 @@
    "on": "shin",
    "kind": "layer",
    "material": "boot",
-   "open": true,
    "inside": 55,
    "thick": 3.0,
    "round": 1.5,
@@ -2310,7 +2351,8 @@
      -6,
      45.4
     ]
-   ]
+   ],
+   "grips": 25
   },
   {
    "name": "buckle_plate",

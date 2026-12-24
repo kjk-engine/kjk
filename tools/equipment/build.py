@@ -839,7 +839,7 @@ def build(name: str) -> dict:
         if p.p.get("layer"):
             made[k] = p, below_plates(q, made, ps, ch, side, hard, bones)
     # The hole below a plate is cut along a smooth line. Small holes stay closed, because they would only cost triangles.
-    room = HIDE + np.minimum(slides(side, suit, n, inside, hard, bones), SLIDE) - bare
+    room = HIDE + np.minimum(slides(side, suit, n, inside, hard, bones, ps), SLIDE) - bare
     for k, p in enumerate(ps):
         # A layer with "stays": false covers the suit on its own, also where a plate slides above both, such as trousers behind a knee plate.
         if solid[k] and p.p.get("layer") and not p.p.get("stays", True):
@@ -945,7 +945,7 @@ def below_plates(q: dict, made: list, ps: list, ch: dict, side: str, hard, bones
             if len(i):
                 near[i, ps.index(p)] = np.minimum(p.depth(pt.chart_of(p, ch), q["source"][i]), 0.02 - 2 * gap[i])
     stiff = np.nonzero(hard)[0]
-    room = HIDE + np.minimum(slides(side, q["v"], core.normals(q["v"], q["f"]), near.T, hard, bones), SLIDE) - near[:, [k for k in stiff if not ps[k].p.get("open")]].max(1)
+    room = HIDE + np.minimum(slides(side, q["v"], core.normals(q["v"], q["f"]), near.T, hard, bones, ps), SLIDE) - near[:, [k for k in stiff if not ps[k].p.get("open")]].max(1)
     v, f, (src, deep, near), room = cut(q["v"], q["f"], [q["source"], q["deep"], near], even(q["v"], q["f"], room, 0.006), 4e-4)
     v, f, (src, deep, near), _ = tidy(v, f[~((room[f] <= 0).all(1) & (room[f] < 0).any(1))], [src, deep, near])
     # The wall at the edge is the part whose points lie below the outside.
@@ -973,10 +973,14 @@ def main_bones(ps: list, s, inside) -> list:
     return out
 
 
-def slides(side: str, x, n, inside, hard, bones: list) -> np.ndarray:
-    """How far the suit slides below the plate above it in the clips, in metres. `bind.py` uses the same rule for its weights."""
+def slides(side: str, x, n, inside, hard, bones: list, ps: list) -> np.ndarray:
+    """How far the suit slides below the plate above it in the clips, in metres. `bind.py` uses the same rule for its weights.
+
+    A plate with a helper joint (joints.py) turns away from the plate next to it. A knee guard lifts off the shin plate in a bent leg, and a
+    camera then sees what lies between the two. So below such a plate the whole way counts that the skin moves, and more of the suit stays."""
     import bind
     import clips
+    import joints
 
     out = np.zeros(len(x))
     if not hard.any():
@@ -985,13 +989,13 @@ def slides(side: str, x, n, inside, hard, bones: list) -> np.ndarray:
     top = plates[inside[plates].argmax(0)]
     near = np.nonzero(inside[plates].max(0) > 0)[0]
     mot = clips.motion(side)
-    own, move = list(mot.names), clips.moves(side, 3).astype(np.float32)                           # frames x bones x 3 x 4
+    own_bones, move = list(mot.names), clips.moves(side, 3).astype(np.float32)                           # frames x bones x 3 x 4
     w = bind.body_weights(side, x[near], n[near])[0]
-    main = np.array([own.index(b) if b in own else 0 for b in bones])[top[near]]
+    main = np.array([own_bones.index(b) if b in own_bones else 0 for b in bones])[top[near]]
     one = np.zeros_like(w)
     one[np.arange(len(near)), main] = 1
     agree = STEP(*bind.AGREE, 1 - np.abs(w - one).sum(1) / 2)[:, None]
-    w = agree * one + (1 - agree) * w
+    skin, w = w, agree * one + (1 - agree) * w
     for k in np.unique(main):
         i = np.nonzero(main == k)[0]
         q = np.c_[x[near[i]], np.ones(len(i))].astype(np.float32)
@@ -1000,6 +1004,24 @@ def slides(side: str, x, n, inside, hard, bones: list) -> np.ndarray:
         for f in range(0, len(move), 40):
             m = move[f : f + 40][:, used] - move[f : f + 40, k][:, None]
             d = np.einsum("fbij,pb,pj->fpi", m, w[i][:, used].astype(np.float32), q, optimize=True)
+            far = np.maximum(far, np.linalg.norm(d, axis=2).max(0))
+        out[near[i]] = far
+    for k in plates:
+        i = np.nonzero(top[near] == k)[0]
+        if ps[k].p.get("joint") is None or not len(i):
+            continue
+        # The binding fits the helper joint to the finished plate. Here the skin below the plate has to do.
+        own = np.nonzero(inside[k][near] > 0)[0]
+        own = own[:: len(own) // 300 + 1]
+        at, up = x[near[own]], n[near[own]].mean(0)
+        mix, more = bind.hang(side, own_bones, [(at, skin[own], own_bones.index(bones[k]))], 0.0)[0], ps[k].p.get("hang", {})
+        mix = (1 - sum(more.values())) * mix
+        for b, share in more.items():
+            mix[own_bones.index("r" + b[1:] if ps[k].name.endswith("_r") and b.startswith("l") else b)] += share
+        plate = joints.one(move, mix, at.mean(0) - up / np.linalg.norm(up) * ps[k].p["joint"] / 1000)
+        q, far = np.c_[x[near[i]], np.ones(len(i))], np.zeros(len(i))
+        for f in range(0, len(move), 40):
+            d = np.einsum("fbij,pb,pj->fpi", move[f : f + 40], skin[i], q, optimize=True) - np.einsum("fij,pj->fpi", plate[f : f + 40], q)
             far = np.maximum(far, np.linalg.norm(d, axis=2).max(0))
         out[near[i]] = far
     return out
