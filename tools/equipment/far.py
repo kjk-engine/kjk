@@ -520,11 +520,17 @@ def there_try(spec: dict) -> dict:
     if some:
         with tarfile.open(tar, "w") as t:
             t.add(box / "out", ".")
-    files = put(spec["token"], spec["folder"], tar) if some else []
-    tar.unlink(missing_ok=True)
     shutil.rmtree(box)
     shutil.rmtree(tools)
-    return {"code": code, "files": files}
+    if not some:
+        return {"code": code, "files": []}
+    try:
+        files = put(spec["token"], spec["folder"], tar)
+        tar.unlink()
+        return {"code": code, "files": files}
+    except RuntimeError as e:                 # the key to Drive lasts for an hour, and a job may wait longer for its place
+        print(f"The results wait for a new key to Drive. {str(e)[:100]}", flush=True)
+        return {"code": code, "files": [], "tar": str(tar)}
 
 
 def there(what: str, job: str) -> None:
@@ -948,12 +954,15 @@ def take(side: Side, name: str, got: dict) -> None:
 
 def merge(path: Path, theirs: dict, name: str) -> None:
     """Takes the rows of a garment over into the table of the items."""
-    old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"version": theirs["version"], "outfits": []}
-    old["outfits"] = [x for x in old["outfits"] if x["outfit"] != f"kotor_{name}"] + [x for x in theirs["outfits"] if x["outfit"] == f"kotor_{name}"]
+    from only_one import only_one
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_name(path.name + ".new")
-    new.write_bytes(json.dumps(old, indent=1).encode("utf-8"))
-    os.replace(new, path)
+    with only_one(path):
+        old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"version": theirs["version"], "outfits": []}
+        old["outfits"] = [x for x in old["outfits"] if x["outfit"] != f"kotor_{name}"] + [x for x in theirs["outfits"] if x["outfit"] == f"kotor_{name}"]
+        new = path.with_name(path.name + ".new")
+        new.write_bytes(json.dumps(old, indent=1).encode("utf-8"))
+        os.replace(new, path)
 
 
 def build(side: Side, session: str, names: list[str], always: bool, at_once: int) -> dict:
@@ -1465,6 +1474,9 @@ def attempt(side: Side, session: str, job: Path, send: list[Path], out: Path | N
     token, folder = side.token()
     files = {p.name: base64.b64encode(p.read_bytes().replace(b"\r\n", b"\n") if p.suffix in (".sh", ".py") else p.read_bytes()).decode() for p in (job, *send)}
     got = side.ask(session, "try", {"token": token, "folder": folder, "job": job.name, "files": files, "tools": tools})
+    if got.get("tar"):
+        token, folder = side.token()
+        got["files"] = side.ask(session, "put", {"token": token, "folder": folder, "tar": got["tar"]})["files"]
     if got["files"]:
         path = side.tmp / f"{got['files'][0]}.tar"
         get(side.token()[0], got["files"], path)

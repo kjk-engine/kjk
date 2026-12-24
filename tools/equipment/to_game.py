@@ -27,6 +27,7 @@ import maps
 import outfit_file
 import parts as pt
 from common import BUILD, EQ, GENDER, clothes_tools, core, read_json, run, say
+from only_one import only_one
 
 fitting, wardrobe = clothes_tools("export", "wardrobe")
 
@@ -302,6 +303,11 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
 def table(done: list[str], mod: Path) -> int:
     """Puts the items of these outfits into equipment.json. `items` of a look names the games and the numbers of the textures."""
     path = mod / "mpfb_gear" / "equipment.json"
+    with only_one(path):
+        return _table(done, path)
+
+
+def _table(done: list[str], path: Path) -> int:
     old = read_json(path)["outfits"] if path.is_file() else []
     mine = {names(pt.load(x)).outfit for x in done}
     rows = [r for r in old if r["outfit"] not in mine]

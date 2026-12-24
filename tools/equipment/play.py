@@ -1,8 +1,8 @@
-"""Puts all remade equipment into one mod for each game, with a profile that starts the game with it.
+"""Puts all remade garments, weapons and masks into one mod for each game, with a profile that starts the game with it.
 
     python play.py
 
-The folders are play/k1 and play/tsl. Their files are links to the finished garments and weapons, so they take no room. Run it
+The folders are play/k1 and play/tsl. Their files are links to the finished garments, weapons and masks, so they take no room. Run it
 again after a rebuild. Start the game with `kjk play --profile play/k1.toml`.
 """
 from __future__ import annotations
@@ -15,7 +15,8 @@ from common import EQ, read_json, say, write_json
 from rebuild import MOD
 
 PLAY = EQ / "play"
-WEAPONS = {"k1": [EQ / "weapons/mod"], "tsl": [EQ / "weapons/mod", EQ / "weapons/mod_tsl"]}
+# A folder for KOTOR 2 comes after the folder for both games, because its files replace those.
+MORE = {"k1": [EQ / "weapons/mod", EQ / "masks/mod"], "tsl": [EQ / "weapons/mod", EQ / "weapons/mod_tsl", EQ / "masks/mod", EQ / "masks/mod_tsl"]}
 MANIFEST = """[mod]
 id = "remade-equipment-{0}"
 name = "Remade equipment"
@@ -48,7 +49,7 @@ def main() -> None:
     for game, people in PEOPLE.items():
         to = PLAY / game
         shutil.rmtree(to, ignore_errors=True)
-        for mod in [MOD, *WEAPONS[game]]:
+        for mod in [MOD, *MORE[game]]:
             for p in mod.rglob("*") if mod.is_dir() else ():
                 q = to / p.relative_to(mod)
                 if p.is_file() and p.name not in ("mod.toml", "equipment.json"):
