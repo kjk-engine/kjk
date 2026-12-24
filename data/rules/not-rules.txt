@@ -827,6 +827,7 @@ crates/sim/src/world/locks.rs TAKE_20  # a talk table strref
 crates/sim/src/world/movement.rs SUITED  # a talk table strref
 crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over: a move's stopping gap, no rule
 crates/sim/src/world/slide.rs PIECE  # the length of one piece of a slide, which only decides how closely it follows the floor
+crates/sim/src/world/slide.rs UNDER_FLOOR  # how far under the floor both games look for a blocked face
 crates/sim/src/world/slide.rs ON_CENTRE  # how near the start of a push counts as on it, a tolerance of a grenade's flight
 crates/sim_world/src/world.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick volumes

@@ -519,7 +519,8 @@ In Classic combat, a pushed character slides
 from the one who pushed it, at {force.push.classic.speed_mps:bare} meters per
 second. The character then needs {force.push.classic.rise_ms:s} to get up,
 and cannot act until it stands. A wall, a closed door, an object or another
-character in the way stops the slide.
+character in the way stops the slide. A character that would slide over an
+open edge of the floor, such as a cliff, falls down where it stands.
 """
 detail = """
 Force Push, Force Whirlwind, Force Wave and thermal detonators push their
@@ -541,7 +542,7 @@ value = 5.0
 unit = "m"
 range = [0.0, 30.0]
 summary = "In Classic combat, a pushed character slides {force.push.classic.distance_m:bare} meters."
-detail = "The distance is measured along the ground. It is the same when one of the two characters stands higher than the other. In the original games the slide is shorter then."
+detail = "The distance is measured in a straight line away from the one who pushed. When one of the two characters stands higher than the other, that line slopes, and the slide along the ground is shorter. At a slope of 30 degrees it is 87% of the distance."
 source = "K1's and TSL's executables (the apply routine of `EffectForcePushed`)"
 see = "sim::world::slide::start"
 applies = ["spell:FORCE_POWER_FORCE_PUSH", "spell:FORCE_POWER_FORCE_WHIRLWIND", "spell:FORCE_POWER_FORCE_WAVE"]

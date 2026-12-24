@@ -528,8 +528,11 @@ pub(super) fn hurt(
                     if let (Some(at), Some(centre)) = (at, centre) {
                         // Under Classic movement the push slides its target
                         // back along the floor, as the original games do. It
-                        // does not move a turret.
+                        // does not move a turret. A place that a script names
+                        // is on the floor, so the push starts at a body that
+                        // stands there.
                         if sim_modes.ground_nav() {
+                            let centre = from.map_or(centre, crate::script::standing);
                             let lent = super::lent(&scripts.state.party);
                             let (id, avatar, object, _, player, fighting) = &mut actors[at];
                             let seated = super::keyed_by(avatar.map(|a| a.0), id.0, lent).is_some();

@@ -375,7 +375,7 @@ pub(super) fn cancel_nav_goal_on_manual_input(
 /// keyed walk to the exposed wires met a steep face 0.4 m north of a corner
 /// of its route. The player then slid east along the face's edge and never
 /// reached the wires.
-fn floor_z_at(
+pub(super) fn floor_z_at(
     level: &super::Level,
     world: &dyn CollisionWorld,
     origin: Vec3,

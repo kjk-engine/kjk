@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `22d57f787c76bf4c`.
+Edition `06c2f86d67e4c53d`.
 
 ## Contents
 
@@ -5981,7 +5981,8 @@ In Classic combat, a pushed character slides
 from the one who pushed it, at 25 meters per
 second. The character then needs 2.6 seconds to get up,
 and cannot act until it stands. A wall, a closed door, an object or another
-character in the way stops the slide.
+character in the way stops the slide. A character that would slide over an
+open edge of the floor, such as a cliff, falls down where it stands.
 
 Force Push, Force Whirlwind, Force Wave and thermal detonators push their
 targets this way. The game's own script for each of them decides who is
@@ -5998,7 +5999,7 @@ stands exactly where the push starts slides along the area's X axis.
 
 In Classic combat, a pushed character slides 5 meters.
 
-The distance is measured along the ground. It is the same when one of the two characters stands higher than the other. In the original games the slide is shorter then.
+The distance is measured in a straight line away from the one who pushed. When one of the two characters stands higher than the other, that line slopes, and the slide along the ground is shorter. At a slope of 30 degrees it is 87% of the distance.
 
 <sub>Source: K1's and TSL's executables (the apply routine of `EffectForcePushed`). Code: `sim::world::slide::start`.</sub>
 

@@ -3187,10 +3187,18 @@ names.
   seconds. It stays on the floor. There is no arc.
 - The 5 m are measured in a straight line between the two places. When one of
   them is higher than the other, the slide along the floor is shorter.
+  A target right on the place slides the whole 5 m along the area's X axis.
 - The game looks along the whole way when the push begins, and again at every
-  step of the slide. A wall, a door, a placeable or another creature in the
-  way shortens the slide. The second argument of `EffectForcePushTargeted`
-  skips the look at the beginning.
+  step of the slide. A blocked face of the walkmesh, a door, a placeable or
+  another creature in the way shortens the slide. The target stops when it is
+  within its walking radius of such a face, which is 0.35 m for a person. The
+  second argument of `EffectForcePushTargeted` skips the look at the beginning.
+- The look at the beginning follows the walkmesh (`CSWSArea::TestDirectLine`).
+  When the way leaves the walkmesh at an edge that has no blocked face, door,
+  placeable or creature beside it, the target does not slide at all. It still
+  falls down. In half of the areas of both games, less than 3% of the walkmesh's
+  outline is open like this. It is much more outdoors, such as 79% in K1's
+  `m28ad` and 91% in TSL's `107per`.
 - The scripts of the powers leave out turrets and other creatures that never
   move. K1's `k_sup_grenade` has no such check.
 - When the script's effect ends, the target needs another 2.55 seconds to
@@ -3237,10 +3245,20 @@ names.
   marked `Script`. Their script finds the targets in the shape that it names
   (`script::shapes`), and its push moves them.
 - `world::slide` slides a pushed creature under Classic movement. It looks for
-  walls, doors and the edge of the floor at every step. It looks for objects
-  and other creatures only when the push begins. The slide goes up every step
-  of a stair that a run goes up. The three numbers are rules,
-  `force.push.classic` in `data/rules/force.toml`.
+  walls and doors at every step. It looks for objects, other creatures, blocked
+  faces beside the way and open edges of the floor only when the push begins.
+  The slide goes up every step of a stair that a run goes up. The three numbers
+  are rules, `force.push.classic` in `data/rules/force.toml`.
+- The slide is as long as in both games. It is 5 m on level floor, and shorter
+  when one of the two stands higher than the other. A creature does not slide
+  over an open edge of the floor (`slide::over_open_edge`).
+- This was compared with the original's look on the walkmeshes of 15 areas,
+  seven from K1 and eight from TSL, with 44,694 pushes. 90% of the slides were
+  equally long, to within 0.35 m. 9% were shorter in kjk. Most of these met a
+  placeable, a door or a drawn object. The comparison knew only the walkmesh.
+  340 slides (0.8%) were longer in kjk. 56 of these were pushes over an open
+  edge, where the original does not move the target. kjk agreed on the other 783
+  pushes over an open edge.
 - A Classic cast is aimed at the target's feet, as in both games. A grenade's
   script gets the floor below the place where the grenade bursts.
 - A person or a creature that is knocked down in the Classic mode plays its
@@ -3255,8 +3273,10 @@ names.
   real-time combat this is still so.
 - Real-time combat is not changed.
 - These differences from the original games remain.
-  - A slide is always up to 5 m long. In K1 the slide is shorter when the
-    creature stands higher or lower than the one who pushed it.
+  - A slide goes down a ledge that is less than 1 m high, as a walk in kjk
+    does. In K1 the edge of such a ledge is an open edge.
+  - A wall or an object that is drawn, but that the walkmesh does not have,
+    still stops a slide in the middle of the floor.
   - A creature that never moves, such as a turret, is neither pushed nor
     knocked down by any script. In K1 a grenade's script does not check this.
   - kjk ignores the second argument of `EffectForcePushTargeted`.
