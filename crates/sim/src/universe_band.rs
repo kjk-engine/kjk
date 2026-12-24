@@ -235,16 +235,18 @@ pub(crate) struct Candidate {
     pub at: [f32; 3],
     /// It has left the doorway's box on the far side.
     pub is_past: bool,
-    /// It waits for a player's client, or was just taken into this cell.
+    /// It waits for a player's client, was just taken into this cell, or is a
+    /// ship in front of its own inside.
     pub stays: bool,
     /// The velocity of a bolt.
     pub flies: Option<[f32; 3]>,
 }
 
 impl Candidate {
-    /// Whether `other` is in front of this bolt in the same cell.
+    /// Whether `other` is a character in front of this bolt in the same cell.
     fn flies_to(&self, other: &Candidate) -> bool {
         self.entry.source_cell == other.entry.source_cell
+            && other.flies.is_none()
             && (self.flies).is_some_and(|flies| dot(flies, sub(other.at, self.at)) > 0.0)
     }
 }

@@ -1,13 +1,16 @@
 //! The inside of a ship flies with the ship. Its origin follows an entity in
 //! another cell, and who goes through the airlock keeps the ship's speed.
 
+use std::sync::Arc;
+
 use collision::UNIT;
 use sim::combat::Sheet;
 use sim::combat::fighter::Life;
 use sim::combat::missiles::Missile;
+use sim::interest::{AddedInterest, Doors};
 use sim::{
-    CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, Level, Seat,
-    SimId, StepReason, TickInput, Universe, WorldConfig, frame_xform,
+    CellFrame, CellId, CellKind, Command, EntityState, FRAME_STEP_MM, FrameMotion, Level,
+    PortalSpec, Seat, SimId, StepReason, TickInput, Universe, WorldConfig, frame_xform,
 };
 
 use crate::origins::{millimetres, outside, space};
@@ -314,5 +317,138 @@ fn the_inside_goes_along_when_the_ship_crosses() {
         for axis in 0..3 {
             assert!((now[axis] - was[axis]).abs() <= 1.0, "{now:?}, {was:?}");
         }
+    }
+}
+
+/// Where a ship is that stands in its own doorway, in sim units.
+const HULL: [f32; 3] = [8.0, 8.0, 40.0];
+/// A place that is far from there.
+const FAR: [f32; 3] = [-600.0, 0.0, 40.0];
+
+/// Makes `cell` the inside of the ship `hull`. The doorway to it is around
+/// `middle` in `home`, where the ship is, and leads along x. It is wider than a
+/// character.
+fn aboard(universe: &mut Universe, (home, hull): (CellId, SimId), cell: CellId, middle: [f32; 3]) {
+    let config = WorldConfig::one_seat();
+    (universe.activate_cell(cell, inside(cell, home, hull), Level::arena(), config))
+        .expect("room for it");
+    let corners = |middle: [f32; 3]| [-40.0, 40.0].map(|half| middle.map(|at| at + half));
+    let [a_to_b_min_units, a_to_b_max_units] = corners(middle);
+    let way = frame_xform(universe.frames(), home, cell).expect("known cells");
+    let [x, y, z] = way.apply_units(middle);
+    let [b_to_a_min_units, b_to_a_max_units] = corners([x - 45.0, y, z]);
+    (universe.add_portal(PortalSpec {
+        id: u32::from(cell.0),
+        cell_a: home,
+        cell_b: cell,
+        a_to_b_min_units,
+        a_to_b_max_units,
+        b_to_a_min_units,
+        b_to_a_max_units,
+        band_half_depth_units: 160.0,
+        open: true,
+    }))
+    .expect("a portal within the limits");
+}
+
+/// The ship `hull` is in `home`, and its inside `cell` still moves with it.
+fn flies_on(universe: &Universe, (home, entity): (CellId, SimId), cell: CellId) -> bool {
+    let moves = FrameMotion::Anchored { cell: home, entity };
+    universe.entity_cell(entity) == Some(home) && universe.frames()[&cell].motion == moves
+}
+
+/// A ship whose place is in its own doorway does not go into its own inside,
+/// also when an enemy on board stands at the doorway. The cell with the smaller
+/// number is the one that a fight at the doorway is taken to.
+#[test]
+fn a_ship_never_goes_into_its_own_inside() {
+    for [home, cell] in [[B, A], [B, C]] {
+        for has_enemy in [false, true] {
+            let mut universe = universe(&arenas(&[home]), 1);
+            let hull = (home, commoner(&mut universe, home));
+            aboard(&mut universe, hull, cell, HULL);
+            let player = avatar(&mut universe, Seat(0));
+            if has_enemy {
+                assert!(universe.rehome_entity(player, home, cell));
+            }
+            edit(&mut universe, if has_enemy { cell } else { home }, |cell| {
+                *origin(cell, player) = [100.0, 0.0, 40.0]
+            });
+            for tick in 1..=20 {
+                step(&mut universe, tick);
+                let case = format!("tick {tick}, inside {cell:?}, enemy {has_enemy}");
+                assert!(flies_on(&universe, hull, cell), "{case}");
+            }
+        }
+    }
+}
+
+/// Two ships are each in the doorway of the other in the same tick. The first one
+/// goes on board of the second, and the second one stays where it is.
+#[test]
+fn two_ships_do_not_go_into_each_other() {
+    let mut universe = universe(&arenas(&[A]), 1);
+    step(&mut universe, 1);
+    let places = [FAR, [FAR[0], 300.0, FAR[2]]];
+    let ships = places.map(|place| {
+        let ship = commoner(&mut universe, A);
+        edit(&mut universe, A, |cell| *origin(cell, ship) = place);
+        ship
+    });
+    step(&mut universe, 2);
+    aboard(&mut universe, (A, ships[0]), B, places[1]);
+    aboard(&mut universe, (A, ships[1]), C, places[0]);
+    for tick in 3..=20 {
+        step(&mut universe, tick);
+        assert!(flies_on(&universe, (A, ships[0]), B), "tick {tick}");
+        assert!(flies_on(&universe, (B, ships[1]), C), "tick {tick}");
+    }
+}
+
+/// A shot at a ship hits the ship, although the ship stands in its own doorway.
+#[test]
+fn a_shot_at_a_ship_does_not_fly_into_it() {
+    let mut universe = universe(&arenas(&[A]), 1);
+    let hull = commoner(&mut universe, A);
+    aboard(&mut universe, (A, hull), C, HULL);
+    let player = avatar(&mut universe, Seat(0));
+    edit(&mut universe, A, |cell| *origin(cell, player) = FAR);
+    // A shot whose shooter is gone hits everybody in its way.
+    let gone = SimId(9_000);
+    let flies = shot(gone, [HULL[0] - 60.0, HULL[1], HULL[2]], [200.0, 0.0, 0.0]);
+    let flies = (universe.spawn_bolt_in_cell(A, flies)).expect("the cell has ids left");
+    for tick in 1..=40 {
+        step(&mut universe, tick);
+        assert_ne!(universe.entity_cell(flies), Some(C), "tick {tick}");
+    }
+    assert_eq!(universe.entity_cell(flies), None, "it hit the ship");
+}
+
+/// The client of a player whose character is a ship does not take the character
+/// into the ship, and does not wait for the inside.
+#[test]
+fn a_player_who_is_a_ship_is_told_of_no_way_in() {
+    for is_ship in [true, false] {
+        let mut universe = universe(&arenas(&[A]), 1);
+        let player = avatar(&mut universe, Seat(0));
+        let other = commoner(&mut universe, A);
+        edit(&mut universe, A, |cell| {
+            *origin(cell, player) = HULL;
+            *origin(cell, other) = FAR;
+        });
+        aboard(
+            &mut universe,
+            (A, if is_ship { player } else { other }),
+            C,
+            HULL,
+        );
+        let snapshots = [A, C].map(|id| (id, Arc::new(snapshot(&mut universe, id))));
+        let (doors, snapshots) = (Doors::of(&universe), snapshots.into());
+        let gates = doors.gates(Seat(0), &snapshots);
+        assert_eq!(gates.is_empty(), is_ship, "{gates:?}");
+        let interest = doors.interest(Seat(0), &snapshots, &AddedInterest::default());
+        let behind = interest.cells.iter().find(|seen| seen.cell == C);
+        let behind = behind.expect("the player sees the doorway");
+        assert_eq!(behind.waited_for, !is_ship);
     }
 }

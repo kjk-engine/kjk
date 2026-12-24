@@ -1928,9 +1928,10 @@ impl Universe {
                     .collect();
                 let mut q = world.query::<(&Id, &Player, &Fighting)>();
                 for (id, p, f) in q.iter(world) {
-                    if let Some(waiting) = waiting_now
-                        && waiting.stays(id.0, f.0.mind.leader, other, owner)
-                    {
+                    let waits = waiting_now
+                        .as_ref()
+                        .is_some_and(|all| all.stays(id.0, f.0.mind.leader, other, owner));
+                    if waits || anchor::moves(&self.frames, id.0, owner) {
                         staying.insert(id.0);
                     }
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
@@ -1952,7 +1953,10 @@ impl Universe {
             with_partners(&mut staying, &lock_pairs);
             for sim_id in candidates {
                 if staying.contains(&sim_id) {
-                    pinned.insert(sim_id);
+                    // A ship at its own doorway can still go through another.
+                    if !anchor::moves(&self.frames, sim_id, owner) {
+                        pinned.insert(sim_id);
+                    }
                     continue;
                 }
                 if self.rehome_entity(sim_id, other, owner) {
@@ -2064,8 +2068,8 @@ impl Universe {
                     let passed = || portal.passed(&self.frames, src_cell, pos_units);
                     if let Some(dst_cell) = reached.or_else(passed)
                         && active_set.contains(&dst_cell)
-                        && !anchor::moves(&self.frames, id.0, dst_cell)
                     {
+                        let is_own = |id| anchor::moves(&self.frames, id, dst_cell);
                         let waits = |id, leader| {
                             let waiting = waiting.as_ref();
                             waiting.is_some_and(|all| all.stays(id, leader, src_cell, dst_cell))
@@ -2082,11 +2086,15 @@ impl Universe {
                             at: pos_units,
                             is_past,
                             stays: band_pinned.contains(&id.0)
+                                || is_own(id.0)
                                 || waits(id.0, leader)
-                                || partners.any(|partner| waits(partner, None)),
+                                || partners.any(|one| is_own(one) || waits(one, None)),
                             flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),
                         });
-                        break;
+                        // A ship in its own doorway can be in another one too.
+                        if !is_own(id.0) {
+                            break;
+                        }
                     }
                 }
             }
@@ -2099,6 +2107,11 @@ impl Universe {
         for entry in crossings {
             // M7 (Opus review): 4-tick per-entity crossing cooldown prevents bounce-back!
             if self.crossing_cooldown.contains_key(&entry.sim_id) {
+                continue;
+            }
+            // Of two ships that go into each other, the first one took the inside
+            // of the other along.
+            if anchor::moves(&self.frames, entry.sim_id, entry.target_cell) {
                 continue;
             }
             if self.rehome_entity(entry.sim_id, entry.source_cell, entry.target_cell) {
