@@ -278,6 +278,9 @@ class Tunic:
     bend_wide   over how many millimetres above the belt the cloth changes from the movement of the belt to that of the back, about 100 for a
             belt in the waist. Without the number it is 35 (`bind.py`)
     calm    two numbers in millimetres: how far above the belt the cloth is smoothed, and the size of the folds that disappear there
+    worth   how much error the light meshes of the tunic may have beside other parts. A smaller number keeps more triangles, such as 0.35.
+            `SOFT` has the usual numbers. Any other layer takes this field too. The outfit then often needs more triangles in all (`"largest"`)
+    lapel_worth   the same for the bands along the front edges. They lie only 0.2 mm above the tunic, so a rough tunic comes through them
     """
 
     def __init__(self, w: Work, p: dict, size: float = 0.0075) -> None:
