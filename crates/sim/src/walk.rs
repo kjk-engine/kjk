@@ -329,6 +329,18 @@ pub fn leads_walkmesh_with_links_rules(
     )
 }
 
+/// Whether a walk without links can begin at `from`: a floor of the mesh is
+/// under it, or near enough to step back to. Where it cannot,
+/// [`leads_walkmesh_with_rules`] finds no way to any place.
+pub fn leaves_walkmesh_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> bool {
+    let profile = collision::nav::NavProfile::Walkmesh;
+    level.nav().is_none_or(|nav| {
+        nav.first_face(soles(from), profile).is_some()
+            || face_under_profile(nav, soles(from), profile, book).is_some()
+            || step_back(level, from, profile, book).is_some()
+    })
+}
+
 fn leads_profile(
     level: &Level,
     from: Vec3,
@@ -356,32 +368,28 @@ fn leads_profile(
             book,
         )
         .is_some()
-            || back_on_profile(level, from, profile, book)
-                .filter(|on| math::flat_distance(*on, from) <= REACHED)
-                .is_some_and(|on| {
-                    route_round_avoid_with_links_rules(
-                        level,
-                        on,
-                        to,
-                        state,
-                        &|_| false,
-                        profile,
-                        0,
-                        &[],
-                        caps,
-                        &|_| true,
-                        book,
-                    )
-                    .is_some()
-                });
+            || step_back(level, from, profile, book).is_some_and(|on| {
+                route_round_avoid_with_links_rules(
+                    level,
+                    on,
+                    to,
+                    state,
+                    &|_| false,
+                    profile,
+                    0,
+                    &[],
+                    caps,
+                    &|_| true,
+                    book,
+                )
+                .is_some()
+            });
     }
     route_round_profile_with_rules(level, from, to, state, &|_| false, profile, book).is_some()
-        || back_on_profile(level, from, profile, book)
-            .filter(|on| math::flat_distance(*on, from) <= REACHED)
-            .is_some_and(|on| {
-                route_round_profile_with_rules(level, on, to, state, &|_| false, profile, book)
-                    .is_some()
-            })
+        || step_back(level, from, profile, book).is_some_and(|on| {
+            route_round_profile_with_rules(level, on, to, state, &|_| false, profile, book)
+                .is_some()
+        })
 }
 
 /// `route`, keeping off the faces of the navigation mesh `walled` names (by
@@ -1489,6 +1497,17 @@ pub fn back_on(level: &Level, from: Vec3) -> Option<Vec3> {
 /// [`back_on`] reading a live [`rules::RuleBook`].
 pub fn back_on_with_rules(level: &Level, from: Vec3, book: &rules::RuleBook) -> Option<Vec3> {
     back_on_profile(level, from, collision::nav::NavProfile::JaBox, book)
+}
+
+/// [`back_on`], when that place is no farther than a character reaches.
+fn step_back(
+    level: &Level,
+    from: Vec3,
+    profile: collision::nav::NavProfile,
+    book: &rules::RuleBook,
+) -> Option<Vec3> {
+    back_on_profile(level, from, profile, book)
+        .filter(|on| math::flat_distance(*on, from) <= REACHED)
 }
 
 fn back_on_profile(

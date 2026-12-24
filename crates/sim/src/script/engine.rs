@@ -1058,19 +1058,15 @@ impl Engine<'_> {
     }
 
     pub(super) fn trace(&mut self, text: &str) {
-        let line = format!("{}s {text}", super::at(self.view.now_ms));
+        let line = format!("{} {text}", super::trace_log::time(self.view.now_ms));
         self.report.line(line);
     }
 
     /// Traces that `script` starts for `caller`, as `deferred` code or not.
     pub(super) fn trace_run(&mut self, script: &str, caller: ObjectId, deferred: bool) {
-        let run = super::RunLine {
-            ms: self.view.now_ms,
-            deferred,
-            script: script.to_string(),
-            caller,
-        };
-        self.report.keep(super::Traced::Run(Box::new(run)));
+        self.report
+            .trace
+            .run(self.view.now_ms, script, caller, deferred);
     }
 
     /// The `nth` (from 0) object tagged `tag` (`script::tagged`), of
@@ -1358,14 +1354,16 @@ impl Engine<'_> {
         let mask = category as u32;
         let powers = (0..Powers::ROWS).map(Use::Power);
         let feats = (0..Feats::ROWS).map(Use::Feat);
+        // The category is asked first, because it rules out most talents in
+        // less time than it takes to find out whether the character has one.
         powers
             .chain(feats)
-            .filter(|talent| self.has_talent(who, *talent))
             .filter_map(|talent| {
                 let facts = self.facts(talent);
                 let code = u32::from(facts.category);
                 (code != 0 && code & mask == code).then_some((talent, facts.maxcr))
             })
+            .filter(|(talent, _)| self.has_talent(who, *talent))
             .filter(|(talent, _)| {
                 let (Use::Power(row) | Use::Feat(row)) = *talent;
                 let (kind, id) = (talent_type(self.library, *talent), i32::from(row));
@@ -2058,12 +2056,13 @@ impl Engine<'_> {
     /// (`rules::scripts::moves::away`'s steps), snapped onto the walkmesh if
     /// an edge lies near (`spot`), until a way leads outside `range`, else
     /// shorter or the farthest reachable step away; none when it is that far
-    /// already or no way leads anywhere further.
+    /// already or no way leads anywhere further. A creature that stands where
+    /// no walk can begin has no way in any direction.
     fn away(&self, from: [f32; 3], threat: [f32; 3], range: f32) -> Option<([f32; 3], f32)> {
         let arrival_floor = self.book.scripts.moves.arrival_floor;
         let away = &self.book.scripts.moves.away;
         let here = flat(from, threat);
-        if here >= range {
+        if here >= range || !(self.view.leads)(None, from, from) {
             return None;
         }
         let goal = range + 2.0 * arrival_floor;
@@ -7771,29 +7770,14 @@ impl Host for Engine<'_> {
             true => super::rows::value_out(self.library, &routine.name, talent(&args, 0), value),
             false => value,
         };
-        // Kept as its parts, written out only if the trace keeps it
-        // (`super::Traced`).
         let shown = match &value {
             Value::Int(_) if routine.ret == script_ncs::Type::Void => None,
-            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => {
-                Some(value.clone())
-            }
+            Value::Int(_) | Value::Float(_) | Value::Object(_) | Value::String(_) => Some(&value),
             _ => None,
         };
-        let call = super::CallLine {
-            ms: self.view.now_ms,
-            routine: routine.name.clone(),
-            args: args
-                .into_iter()
-                .map(|arg| match arg {
-                    Value::Action(_) => None,
-                    arg => Some(arg),
-                })
-                .collect(),
-            gap,
-            value: shown,
-        };
-        self.report.keep(super::Traced::Call(Box::new(call)));
+        self.report
+            .trace
+            .call(self.view.now_ms, &routine.name, &args, gap, shown);
         Ok(value)
     }
 }

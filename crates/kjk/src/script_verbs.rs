@@ -858,8 +858,8 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
         outln!(
             "  trace ({} lines{}):",
             lines.len(),
-            if report.trace_dropped > 0 {
-                format!(", {} more dropped", report.trace_dropped)
+            if report.trace_dropped() > 0 {
+                format!(", {} more dropped", report.trace_dropped())
             } else {
                 String::new()
             }

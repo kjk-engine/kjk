@@ -738,9 +738,9 @@ fn two_matches() -> Result<String, String> {
     let refused = ground
         .world
         .script_report()
-        .trace
+        .first_lines(usize::MAX)
         .iter()
-        .any(|line| line.text().contains("no pazaak"));
+        .any(|line| line.contains("no pazaak"));
     let (mut won, mut together, mut both_held) = ([None; 2], false, false);
     for _ in 0..PLAYED_OUT {
         ground.advised();
