@@ -106,6 +106,8 @@ macro_rules! probes {
 // cargo fmt does not follow modules declared through a macro, so new
 // probe modules are declared one by one.
 #[cfg(feature = "probes")]
+mod classic_force_probes;
+#[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
 mod gui_catalogue;

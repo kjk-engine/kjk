@@ -2510,7 +2510,11 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   script's own `ResistForce`, `ReflexSave` and `GetReflexAdjustedDamage`
   on that target answer with the same rolls, so no target rolls twice
   against one throw. Without a script, Force Whirlwind's stun uses the same
-  rolls.
+  rolls. This is about real-time combat. In Classic combat the impact script
+  alone decides who is pushed back, and it rolls for itself. A target that
+  saves against Force Push or Force Wave is pushed back all the same in K1,
+  and is not pushed back in TSL, as each game's own script says (changed on
+  2026-12-23).
 - Ours:       `sim::world::powers::Cast::push_pull`, `sim::script::Cast::rolled`,
   `ResistForce` and `ReflexSave` in `sim::script::engine`
 - Evidence:   `kjk sim probes --only throw_allows_a_save` and
@@ -2530,7 +2534,9 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   script of Force Push, Force Whirlwind or Force Wave applied is not thrown
   by another of these powers. It is left out of the impact script, so it
   takes no damage. The Jedi still pays for the power. Force Repulsion has
-  no throw of its own in kjk, so it is not one of these powers.
+  no throw of its own in kjk, so it is not one of these powers. In Classic
+  combat a target that is still down is pushed and hurt again, as in both
+  original games, whose push does not look at that.
 - Ours:       `sim::world::powers::Cast::thrown_down`
 - Evidence:   `kjk sim probes --only no_second_wave_while_knocked_down`,
   `no_second_wave_while_whirled` and `no_second_wave_while_stunned`

@@ -58,7 +58,7 @@ use script_ncs::vm::ObjectId;
 
 use super::{
     Avatar, Away, Benched, Clock, Fighting, Id, Level, Object, Placed, Player, PlayerSheet,
-    SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of,
+    SimWorld, Static, Streams, door_states, faction_of, in_party, sheet_of, slide,
 };
 use crate::action::Action;
 use crate::combat::idle::Acting;
@@ -666,6 +666,27 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Classic combat has no real-time delivery for powers and items. This
+    // stays so while a conversation stops the world, when real-time combat
+    // plays the scene. A real-time power marks its own casts then
+    // (`powers::force`). Nothing has delivered the casts below, so only their
+    // scripts can find the targets and push them, as in the original games.
+    let delivery = if modes.replaced(crate::hooks::ModeCaps::FORCE_CAST) {
+        script::CastDelivery::Script
+    } else {
+        script::CastDelivery::RealTime
+    };
+    let floor = |at: Vec3| {
+        level
+            .nav()
+            .and_then(|nav| nav.height(at, script::FLOOR_SEARCH_M, script::FLOOR_SEARCH_M))
+    };
+    // Where a cast's script finds its place. A grenade bursts at the middle of
+    // a body, and the original games aim it at the feet.
+    let place = |[x, y, z]: Vec3| match delivery {
+        script::CastDelivery::Script => [x, y, floor([x, y, z]).unwrap_or(z)],
+        script::CastDelivery::RealTime => [x, y, z],
+    };
     // Drain combat-stage impact casts and replay any scripted strike removals
     // performed during `combat.bolts` before early-returning on scriptless levels.
     let bolt_casts: Vec<script::Cast> = bolt_casts
@@ -675,11 +696,12 @@ pub(super) fn scripts(
             caster: ObjectId(cast.caster.0),
             row: cast.row,
             target: cast.target.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
-            at: cast.at,
+            at: place(cast.at),
             caught: cast.caught.into_iter().map(|id| ObjectId(id.0)).collect(),
             rolled: Vec::new(),
             from_item: cast.from_item,
             area_effect: None,
+            delivery,
         })
         .collect();
     for idx in scene_strikes.removed.drain(..) {
@@ -861,6 +883,7 @@ pub(super) fn scripts(
                 || fighter.grapple.is_some()
                 || player.is_some_and(|player| {
                     player.0.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
+                        || modes.ground_nav() && slide::helpless(&player.0, fighter)
                 }),
             struck: fighter.last_attacker.map(|(by, at)| (ObjectId(by.0), at)),
             downed: fighter.downed(),
@@ -934,6 +957,7 @@ pub(super) fn scripts(
                 trap: 0,
                 character: None,
                 persona: None,
+                away: false,
             });
         }
         // Every field is named here and written below: one added to
@@ -952,6 +976,7 @@ pub(super) fn scripts(
             trap: its_trap,
             character: its_character,
             persona: its_persona,
+            away: its_away,
         } = &mut list[filled];
         filled += 1;
         *its_id = sim;
@@ -995,6 +1020,7 @@ pub(super) fn scripts(
             *its_character = character;
         }
         *its_persona = persona;
+        *its_away = away;
         if let Some(avatar) = avatar {
             party.push((avatar.0, sim));
             if object.is_none() {
@@ -1272,11 +1298,6 @@ pub(super) fn scripts(
             ))
         })
     };
-    let floor = |at: Vec3| {
-        level
-            .nav()
-            .and_then(|nav| nav.height(at, script::FLOOR_SEARCH_M, script::FLOOR_SEARCH_M))
-    };
     // A creature's position is its origin (metres); a place is where it
     // stands (`script::standing`).
     let spot = |from: Vec3, to: Vec3| {
@@ -1328,6 +1349,7 @@ pub(super) fn scripts(
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
+        delivery,
         has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
         cell_id,
         party_view: active_party_view,

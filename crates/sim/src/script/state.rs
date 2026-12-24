@@ -2466,6 +2466,7 @@ fn encode_cast(out: &mut Writer, cast: Option<&Cast>) {
         }
         None => out.u8(0),
     }
+    out.u8(u8::from(cast.delivery == super::CastDelivery::Script));
 }
 
 fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
@@ -2499,6 +2500,12 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
     } else {
         (false, None)
     };
+    let by_script = input.since(crate::since::save::CLASSIC_FORCE_PUSH) && input.u8()? != 0;
+    let delivery = if by_script {
+        super::CastDelivery::Script
+    } else {
+        super::CastDelivery::RealTime
+    };
     Ok(Some(Cast {
         caster,
         row,
@@ -2508,6 +2515,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         rolled: Vec::new(),
         from_item,
         area_effect,
+        delivery,
     }))
 }
 

@@ -14,11 +14,12 @@ use super::effects::{self, Applied, Effect, Hold};
 use super::items;
 use super::maths::Maths;
 use super::party;
+use super::shapes::Shape;
 use super::state::{SPELL_EVENT, global, set_global};
 use super::{
-    AREA, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE, MOST_NESTED, Out,
-    Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first, nth_nearest,
-    perception, resref, tagged, twice_average,
+    AREA, CastDelivery, Change, Character, Criterion, Event, HUNDREDTHS, Hook, Library, MODULE,
+    MOST_NESTED, Out, Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first,
+    nth_nearest, perception, resref, tagged, twice_average,
 };
 use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, state};
 use crate::combat::sheet::{Feats, Powers, flags};
@@ -3976,12 +3977,33 @@ impl Engine<'_> {
                     // emitter kills the firaxan sharks round its user). So
                     // is a power JA has no shape for (`force::scripted`):
                     // its script's own shape, radius and origin decide.
+                    // Classic combat has no delivery at all, so its casts
+                    // find their targets as the original games do.
                     _ if let Some(cast) = self.spell.filter(|cast| {
-                        !own_item_use(view, cast)
+                        cast.delivery != CastDelivery::Script
+                            && !own_item_use(view, cast)
                             && !crate::combat::force::scripted(Some(self.library), cast.row)
                     }) =>
                     {
                         (walk::SHAPE, cast.caught.clone())
+                    }
+                    _ if self
+                        .spell
+                        .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
+                    {
+                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+                        let filter = int(args, 4);
+                        let shape = Shape::new(
+                            self.library,
+                            int(args, 0),
+                            float(args, 1),
+                            at,
+                            (self.position(caller).unwrap_or(at), vector(args, 5)),
+                            self.book,
+                        );
+                        let things =
+                            (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
+                        (walk::SHAPE, shape.of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4759,8 +4781,14 @@ impl Engine<'_> {
             // A push outside a cast (a scene's blast, a story's shove) is
             // the script's alone: it throws its target down, away from its
             // centre or its maker. In a cast's impact (a power, a grenade's
-            // burst) the shove is the delivery's, JA's (I22 C10).
-            EffectForcePushed | EffectForcePushTargeted if self.spell.is_none() => {
+            // burst) the shove is the delivery's, JA's (I22 C10), when a
+            // real-time delivery ran. In Classic combat none does, and the
+            // script's push knocks the target back as in the original games.
+            EffectForcePushed | EffectForcePushTargeted
+                if self
+                    .spell
+                    .is_none_or(|cast| cast.delivery == CastDelivery::Script) =>
+            {
                 let from = (bound == EffectForcePushTargeted)
                     .then(|| self.place(args, 0).map(|(at, _)| at))
                     .flatten();
@@ -4770,12 +4798,12 @@ impl Engine<'_> {
                 target: object(args, 0),
                 advanced: int(args, 1),
             }),
-            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides):
-            // the shove and the thrown blade are JA's own delivery, so these
-            // change nothing here. The fizzle's and the resist's own looks
-            // (K1's exe: `v_fizzle_imp` on the hand's `fxfail` hook,
-            // `v_fresist_imp` on `fxresist`, with the resist's animation)
-            // are not drawn yet [verify].
+            // A deliberate deviation (I22 C10: JA delivers, KOTOR decides): in
+            // real-time combat the shove and the thrown blade are JA's own
+            // delivery, so these change nothing here. The fizzle's and the
+            // resist's own looks (K1's exe: `v_fizzle_imp` on the hand's
+            // `fxfail` hook, `v_fresist_imp` on `fxresist`, with the resist's
+            // animation) are not drawn yet [verify].
             EffectForceFizzle
             | EffectForceResisted
             | EffectForcePushed
