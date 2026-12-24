@@ -34,6 +34,16 @@ On a first start, the graphics driver compiles every variant that the area needs
 - Call a long function from one place in a loop, instead of once for each value. `ground_line_noises` and the steps of `ground_parallax` do this.
 - Put code that only some areas need behind a switch. `SAND_WIND` holds the code of windy sand. A material has it when its area's ground file sets `sand_wind`.
 
+## On a Mac
+
+Apple's shader compiler crashes on some variants of this shader when enough of its code comes together. kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. This was seen on macOS 26.6 with an M4 Max, in views that trace no rays. No single line is at fault.
+
+kjk therefore keeps three large functions apart in those variants: `near_casters`, `combat_lights_fused` and `room_shadow`. The compiler then does not copy them into their callers. The picture stays the same. What it costs per frame has not been measured.
+
+- The names are in `main_shader::KEPT_APART`. kjk's copy of `wgpu-hal` puts the mark into the Metal text (third_party/README.md).
+- The hub's build script stops the build when no module declares a named function. While kjk runs, the log has an error when none of the first 30 main shaders without rays holds one, for example after a live edit renamed it. So a function that is renamed must be renamed in `KEPT_APART` too.
+- The marks are enough for the saved shaders of the crash with the fitted lights below. They are not enough for see-through ground with 4x MSAA.
+
 ## Adding to the shader
 
 A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:

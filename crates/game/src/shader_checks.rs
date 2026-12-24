@@ -36,6 +36,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+/// Keeps the functions `main_shader::KEPT_APART` apart in Metal's shaders, or
+/// Apple's compiler crashes on some variants of the main shader
+/// (docs/MAIN-SHADER.md, "On a Mac"). It comes before the first pipeline.
+pub fn keep_functions_apart() {
+    #[cfg(target_os = "macos")]
+    wgpu::hal::metal::keep_apart(main_shader::METAL_MARK, &main_shader::KEPT_APART);
+}
+
 /// This crate's source folder in the checkout (`ui::catalogue::root`).
 fn own_folder() -> PathBuf {
     ui::catalogue::root().join("crates/game/src")

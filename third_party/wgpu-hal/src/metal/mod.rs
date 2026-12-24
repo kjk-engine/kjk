@@ -21,12 +21,15 @@ end of the VS buffer table.
         TODO: Eventually all deprecated features should be abstracted and use new api when available."
 )]
 mod adapter;
+mod apart;
 mod command;
 mod conv;
 mod device;
 mod library_from_metallib;
 mod surface;
 mod time;
+
+pub use apart::keep_apart;
 
 use alloc::{
     string::{String, ToString as _},
