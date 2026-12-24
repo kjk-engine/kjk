@@ -3340,7 +3340,7 @@ pub enum Change {
     /// (`CancelCombat`).
     CancelCombat { who: ObjectId },
     /// A visible acknowledgement of a successful Sandbox customization shot.
-    SandboxFlinch {
+    Flinch {
         who: ObjectId,
         sheet: crate::combat::Sheet,
         health: bool,

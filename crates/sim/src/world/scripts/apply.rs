@@ -168,14 +168,29 @@ pub(in crate::world) fn apply(
         let exact = if spawned || matches!(made.placement, script::Placement::Exact) {
             let fit = level.0.with(states.as_deref(), |world| {
                 if let script::Placement::Search(reach) = made.placement {
-                    let space = crate::world::strikes::humanoid_space(made.facts.personal_space);
-                    return crate::install::stand_among(
+                    let space = crate::world::strikes::humanoid_space_with_rules(
+                        made.facts.personal_space,
+                        &rulebook.0,
+                    );
+                    let shape = crate::sandbox::standing_shape(space, &rulebook.0);
+                    let fits = |at| {
+                        world.fits(
+                            crate::math::scale(at, collision::UNIT),
+                            &shape,
+                            collision::Contents::PLAYER_SOLID,
+                        )
+                    };
+                    // The general relocation search may return a fallback even
+                    // when its preferred predicate rejected every candidate.
+                    return crate::install::stand_among_reachable(
                         &level.0,
                         world,
                         made.at,
                         &stood,
                         (space, reach),
-                    );
+                        &fits,
+                    )
+                    .filter(|at| fits(*at));
                 }
                 crate::sandbox::standing_position(
                     world,
@@ -1036,7 +1051,7 @@ pub(in crate::world) fn apply(
                     fighter.fp = i32::from(now.pool()) * script::HUNDREDTHS;
                 }
             }
-            Change::SandboxFlinch {
+            Change::Flinch {
                 who,
                 sheet,
                 health,

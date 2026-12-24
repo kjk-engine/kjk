@@ -1257,6 +1257,11 @@ impl Action {
                         out.u32(who.0);
                         out.u8(*good_evil);
                     }
+                    ArenaOrder::Restore { who, sheet } => {
+                        out.u8(8);
+                        out.u32(who.0);
+                        sheet.encode(out);
+                    }
                     ArenaOrder::SandboxJedi { who, class } => {
                         out.u8(9);
                         out.u32(who.0);
@@ -1293,11 +1298,6 @@ impl Action {
                         customization.encode(out);
                     }
                     ArenaOrder::SandboxDelete => out.u8(18),
-                    ArenaOrder::Restore { who, sheet } => {
-                        out.u8(8);
-                        out.u32(who.0);
-                        sheet.encode(out);
-                    }
                 }
             }
             Action::Cheat(order) => {
@@ -1597,6 +1597,10 @@ impl Action {
                         who: crate::snapshot::SimId(input.u32()?),
                         good_evil: input.u8()?,
                     },
+                    8 => ArenaOrder::Restore {
+                        who: crate::snapshot::SimId(input.u32()?),
+                        sheet: Box::new(crate::combat::Sheet::decode(input)?),
+                    },
                     9 => ArenaOrder::SandboxJedi {
                         who: crate::snapshot::SimId(input.u32()?),
                         class: input.u8()?,
@@ -1628,10 +1632,6 @@ impl Action {
                         ArenaOrder::SandboxCustomize(crate::sandbox::Customization::decode(input)?)
                     }
                     18 => ArenaOrder::SandboxDelete,
-                    8 => ArenaOrder::Restore {
-                        who: crate::snapshot::SimId(input.u32()?),
-                        sheet: Box::new(crate::combat::Sheet::decode(input)?),
-                    },
                     _ => return Err(input.invalid("arena order", at)),
                 })
             }

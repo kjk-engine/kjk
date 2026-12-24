@@ -196,13 +196,20 @@ pub(super) fn orders(
             }
             ArenaOrder::SandboxClearNpcs if state.sandbox.is_some() && rules.is_some() => {
                 feedback(out, "Cleared spawned NPCs on this map.");
+                // Sandbox areas start without native creatures. Their synthetic
+                // remains are separate placeables after a body fades away.
                 for actor in view.things {
-                    if state
+                    let spawned = state
                         .sandbox
                         .as_ref()
                         .is_some_and(|sandbox| sandbox.actors.contains_key(&actor.id.0))
-                        && actor.character.is_some_and(|character| !character.party)
-                    {
+                        && actor.character.is_some_and(|character| !character.party);
+                    let remains = actor
+                        .facts
+                        .as_ref()
+                        .is_some_and(|facts| super::remains::bag_row(&facts.template).is_some());
+                    if spawned || remains {
+                        state.corpses.remove(&actor.id.0);
                         out.changes.push(Change::Destroy {
                             who: actor.id,
                             ms: 0,
@@ -784,7 +791,7 @@ fn customize(
         out.changes.push(Change::CancelCombat { who });
     }
     out.changes.push(Change::Sheet { who, sheet });
-    out.changes.push(Change::SandboxFlinch {
+    out.changes.push(Change::Flinch {
         who,
         sheet,
         health,
@@ -809,6 +816,9 @@ pub(super) fn tool_commands(
     inputs: &TickInput,
     out: &mut Out,
 ) -> Option<TickInput> {
+    if sandbox_commands.paused {
+        return None;
+    }
     let mut tool_input = None;
     if state.sandbox.is_some() {
         for &(seat, _, body) in bodies {

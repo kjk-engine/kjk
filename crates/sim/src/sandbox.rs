@@ -372,13 +372,16 @@ impl State {
 /// consume their inputs. Rebuilt at the start of every simulation step.
 #[derive(bevy_ecs::prelude::Resource, Default)]
 pub(crate) struct Commands {
+    /// Pausing suppresses input without releasing a held Tool Blaster.
+    pub paused: bool,
     pub inputs: BTreeMap<crate::Seat, crate::Command>,
     /// Derived from inventory, never serialized. A changed stamp also catches a loaded save.
     pub equipped: BTreeSet<u32>,
     pub stamp: Option<u64>,
 }
 
-pub use crate::world::scripts::{crosshair_floor, standing_position};
+pub(crate) use crate::world::scripts::placement::standing_shape;
+pub use crate::world::scripts::placement::{crosshair_floor, standing_position};
 
 /// Stable key for the combat template and visual appearance in a spawned object.
 pub(crate) fn appearance_key(template: &str, appearance: &str) -> String {

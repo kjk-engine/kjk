@@ -139,6 +139,7 @@ pub(super) fn restrict_seats(
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
     // commands pass untouched.
+    sandbox_commands.paused = held.world;
     sandbox_commands.inputs.clear();
     if scripts.state.sandbox.is_some() {
         let items = &scripts.state.items;
