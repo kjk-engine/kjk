@@ -255,7 +255,13 @@ def by_colour(c: Canvas, kind: str, i: torch.Tensor, p: dict, look: dict):
     """The dots of a material, once for each colour. A look from `looks.py` has a colour of its own for each part (`colours`)."""
     own = look.get("colours")
     if own:
-        names = [n[:-2] if n[-2:] in ("_l", "_r") else n for n in c.names] + ["suit"]
+        short = lambda n: n[:-2] if n[-2:] in ("_l", "_r") else n  # noqa: E731
+        for n, dots in c.stripes():
+            mine = torch.isin(i, dots) if f"{short(n)}/{kind}" in own else None
+            if mine is not None and bool(mine.any()):
+                yield i[mine], {**p, "colour": own[f"{short(n)}/{kind}"]}
+                i = i[~mine]
+        names = [short(n) for n in c.names] + ["suit"]
         for k in torch.unique(c.part[i]).tolist():
             colour = own.get(f"{names[k]}/{kind}")
             if colour:

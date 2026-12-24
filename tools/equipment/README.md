@@ -233,7 +233,19 @@ with other stripes, signs and panel lines. Nobody writes these down.
    `equipment/pictures/LOOK.md`. The hard plates take their whole colour from the painting. Cloth keeps its weave and its colour, and takes
    only what is painted on it. On dark paint most of the light in a picture is shine. So the tool also measures how much light a painted
    line adds, and divides it by the light of the lamps of `render.py`. Without that, gold lines on black plates were almost lost.
+   A painter adds a little light to the folds of plain cloth, so the tool weakens wide changes on it. Mottled leather and prints have much
+   stronger changes. The tool measures them on each soft part and takes such a pattern whole (`patterned`).
 4. `$PY rebuild.py h_m h_f` brings the painting onto both garments and writes the files of the game.
+
+The colours of a look may change after its pictures were painted, for example when `looks.py` reads a strap better. The tool compares the
+pictures below the paintings with the colours of today and finds such parts (`older`). There it takes the colour of the painting and not a
+factor on a colour that no longer exists. When the painter gave a part of one colour another hue, that hue wins (`another_hue`). Each sewn
+stripe has a colour of its own in `outfits/looks`, such as `arm_piping/yellow_stripe`.
+
+Some looks have lamps, such as the blue tubes on the chest of C look 7. The field `lights` in the first look of the outfit file names the
+look, the parts with lamps and the colour of the light. Bright dots with this hue on these parts then glow in their painted colour:
+
+    "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad"], "glow": [0.2, 0.7, 1.0]}}
 
 No picture shows the inner side of a shin or of a forearm. There the tool continues the painted pattern of the plate, turned around like
 a cloth that is folded back.

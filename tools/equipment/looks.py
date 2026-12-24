@@ -93,6 +93,10 @@ def groups(c: Canvas) -> dict:
     for p in np.unique(c.part.cpu().numpy()):
         for k in torch.unique(c.kind[c.part == int(p)]).tolist():
             out.setdefault(f"{names[p]}/{c.kinds[k]}", []).append(torch.nonzero((c.part == int(p)) & (c.kind == k))[:, 0])
+    # The piping on the arms can have another colour than the piping on the legs. So each sewn stripe also counts on its own.
+    for n, i in c.stripes():
+        for k in torch.unique(c.kind[i]).tolist():
+            out.setdefault(f"{shared(n)}/{c.kinds[k]}", []).append(i[c.kind[i] == k])
     return {k: torch.cat(v).cpu().numpy() for k, v in out.items()}
 
 

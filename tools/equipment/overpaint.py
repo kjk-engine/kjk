@@ -51,14 +51,18 @@ SOFT = np.log(2.6)       # The strongest change on cloth and other soft things.
 TINT = 0.9, 0.85, 0.35   # How much of the painted average hue of a part is taken over, and of its brightness when it gets darker or lighter.
 DIRT = 0.9, 0.35         # How much of broad darkening is taken over on plates and on cloth. A painter lightens shade, but only dirt darkens.
 FOLDS = 0.45             # How much stays of changes on cloth that are wider than a seam. They are mostly painted light on folds.
+BOLD = 0.24, 0.42       # A soft part is plain below this spread of its painted brightness, and it has a pattern of its own above the second one.
 FADE = 0.22              # A picture counts less and less this close to its border, in metres. There the next picture takes over.
 # How steeply a picture may see a place, as the cosine of the angle, and how much all pictures together must show of it. In the first look
 # of a garment the painting only adds detail, so a badly seen place keeps our own wear. In the other looks the painting carries the pattern.
 STEEP = {False: (0.25, 0.75), True: (0.15, 0.5)}
 ENOUGH = {False: (0.02, 0.25), True: (0.0008, 0.008)}
 GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
+SHINE = 0.045            # The most white shine that a matt or half matt plate shows in our pictures in the middle, as a share of white paint.
+LAMPS = 0.2             # How much more shine the lamps of our pictures give in one colour than in another, at most.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
 RELIEF = 0.0003          # The depth of a thin painted line that is almost black, in metres.
+FAINT = 0.15            # A painted line below this strength gives no relief.
 GLOSS = 0.2, 0.05        # A painter may make the shine on a surface this much lighter or darker, as a share of it, without a new colour.
 GAIN = 0.72              # The light of the pictures. White paint stays below pure white, so that a painter can also make it lighter.
 # For each picture the views that stand side by side in it: the turn and the tilt of the camera, the middle, and the width in metres.
@@ -299,11 +303,12 @@ def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = Fal
 def gather(name: str, look: dict | None, auto: bool) -> tuple:
     """Reads the painted pictures: the garment as the painter saw it, and for its dots the fine change, the whole change and how sure it is.
 
-    For a whole look the whole change has six numbers. The first three are the factor, and the others are added to the colour of the paint."""
+    For a whole look the whole change has twelve numbers. The first three are the factor, and the next three are added to the colour of the
+    paint. The last six are the light from the surface below the painting and from the painting itself."""
     from render import camera
 
     c, at_home = Seen(name, look), folder(name, look)
-    total, broad, light, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (), ()))
+    total, broad, light, both, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (6,), (), ()))
     done = []
     for k, tiles in PLACES.items():
         path = at_home / f"{k}_painted.png"
@@ -339,13 +344,16 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             total += take(d) * w[:, None] ** SHARP
             broad += take(whole) * w[:, None] ** SHARP
             light += take(more) * w[:, None] ** SHARP
+            if auto:
+                both += take(np.concatenate([cv2.GaussianBlur(light_of(a[cut]), (0, 0), 1.2) for a in (was, now)], 2)) * w[:, None] ** SHARP
             sharp += w**SHARP
             weight += w
         done.append(k)
     if not done:
         raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
-    broad = torch.cat([broad / sharp, light / sharp / diffuse(c.nor).clamp_min(0.25)], 1) if auto else broad / sharp
+    white = diffuse(c.nor).clamp_min(0.25)
+    broad = torch.cat([broad / sharp, light / sharp / white, both[:, :3] / sharp / white, both[:, 3:] / sharp / white], 1) if auto else broad / sharp
     return c, total / sharp, broad, ramp(weight, *ENOUGH[auto]), done
 
 
@@ -373,8 +381,8 @@ def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tenso
     return whole, sure
 
 
-def plain(name: str, look: dict, c: Seen) -> torch.Tensor:
-    """The colour that each dot of the pictures had before anybody painted on it.
+def plain(name: str, look: dict, c: Seen) -> tuple[torch.Tensor, torch.Tensor]:
+    """The colour that each dot of the pictures had before anybody painted on it, and the number of its part or stripe.
 
     The two bodies can have different fields of colour on the same plate. The man's chest plate has a stripe in the middle and the woman's has
     none. A factor that belongs to the dark stripe would make her plate glare there."""
@@ -383,23 +391,19 @@ def plain(name: str, look: dict, c: Seen) -> torch.Tensor:
     same = {n: k for k, n in enumerate(d.names)}
     part = np.array([same.get(n, -9) for n in c.names] + [-1])[c.part]
     tree = core.B.cKDTree(np.c_[d.pos.cpu().numpy(), 0.5 * d.part.cpu().numpy()])
-    return d.base[T(tree.query(np.c_[c.pos.cpu().numpy(), 0.5 * part], workers=-1)[1], torch.long)]
+    at, zone = T(tree.query(np.c_[c.pos.cpu().numpy(), 0.5 * part], workers=-1)[1], torch.long), d.part.long().clone()
+    for k, (i, deep) in enumerate(d.zones.values()):
+        zone[i[deep > 0]] = len(d.names) + k
+    return d.base[at], zone[at]
 
 
 def back(name: str, look: dict | None = None) -> None:
-    auto = bool(look and look.get("auto"))
-    who = painter_of(name, look) or name
-    c, detail, broad, sure, done = gather(who, look, auto)
-    now = canvas_of(name)
-    if auto:
-        shown = 100 * float((sure > 0.5).float().mean())
-        broad, sure = go_on(c, broad, sure)
-        if who != name:
-            broad = torch.cat([broad, plain(who, look, c)], 1)
-        broad, sure = c.carry(now, broad, sure)
-        save(detail_file(name, look), whole=maps.spread(now.image(broad).cpu().numpy(), now.seen).astype(np.float16), sure=maps.spread(now.image(sure[:, None]).cpu().numpy(), now.seen).astype(np.float16))
-        say(f"{name}, {look['name']}: {len(done)} paintings of {who} show {shown:.0f} % of the texture, and {100 * float((sure > 0.5).float().mean()):.0f} % take their colour from them")
+    if look and look.get("auto"):
+        back_whole(name, look)
         return
+    who = painter_of(name, look) or name
+    c, detail, broad, sure, done = gather(who, look, False)
+    now = canvas_of(name)
     # The light of a painting may differ, but over a whole part that does not matter. So its average colour is real.
     wide = broad - detail
     exposure = wide[sure > 0.8].mean(1).median()
@@ -434,6 +438,99 @@ def back(name: str, look: dict | None = None) -> None:
     say(f"{name}: {len(done)} paintings of {who} cover {100 * float((sure > 0.5).float().mean()):.0f} % of the texture, change {float(out.abs().mean()):.3f}")
 
 
+def back_whole(name: str, look: dict) -> None:
+    """Brings the paintings of a look from `looks.py` onto a garment. Where its own paintings show nothing, those of the other body count."""
+    now, whole, sure = canvas_of(name), None, None
+    for who in (n for n in (name, name[:-1] + {"m": "f", "f": "m"}[name[-1]]) if any(folder(n, look).glob("*_painted.png"))):
+        a, b = laid(now, name, look, who)
+        if whole is None:
+            whole, sure = a, b
+        else:
+            w = (1 - sure) * b
+            whole, sure = (whole * sure[:, None] + a * w[:, None]) / (sure + w).clamp_min(1e-6)[:, None], torch.maximum(sure, b)
+    whole, known = (maps.spread(now.image(x).cpu().numpy(), now.seen).astype(np.float16) for x in (whole, sure[:, None]))
+    # Most of the sixteen numbers are the same over whole plates, so the packed file is a third as large.
+    path = detail_file(name, look)
+    new = path.with_name(path.stem + ".new.npz")
+    np.savez_compressed(new, whole=whole, sure=known)
+    new.replace(path)
+    say(f"{name}, {look['name']}: {100 * float((sure > 0.5).float().mean()):.0f} % of the texture take their colour from the paintings")
+
+
+def laid(now: Canvas, name: str, look: dict, who: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """The paintings of one body on the dots of a garment: sixteen numbers for each dot, as `lay_whole` reads them, and how sure they are."""
+    c, _, broad, sure, done = gather(who, look, True)
+    shown = 100 * float((sure > 0.5).float().mean())
+    under, zone = plain(who, look, c)
+    older_, hue = older(zone, broad[:, 6:9], under, sure), another_hue(zone, broad[:, 9:], under, sure)
+    for k in np.unique(c.part[c.part >= 0]):
+        mine = T(c.part == k, torch.bool) & (sure > 0.5)
+        much = float((older_[mine].abs().max(1).values > 0.3).float().mean()) if int(mine.sum()) > 200 else 0
+        if much > 0.03:
+            say(f"    {c.names[k]}: {100 * much:.0f} % had another colour when the pictures were drawn")
+    if bool(hue.any()):
+        say(f"    fields that take another hue from the painting: {', '.join(sorted({zone_names(who)[k] for k in zone[hue.abs().max(1).values > 0].unique().tolist()}))}")
+    broad, sure = go_on(c, torch.cat([broad[:, :6], older_], 1), sure)
+    broad, sure = c.carry(now, torch.cat([broad, hue, under], 1), sure)
+    if who == name:
+        broad[:, -3:] = now.base        # `plain` has just painted this canvas. Its borders between two colours are sharper than carried ones.
+    say(f"{name}, {look['name']}: {len(done)} paintings of {who} show {shown:.0f} % of its texture")
+    return broad, sure
+
+
+def zone_names(name: str) -> dict:
+    d = HOME[name]
+    return dict(enumerate([*d.names, *d.zones])) | {-1: "suit"}
+
+
+def older(zone: torch.Tensor, below: torch.Tensor, now: torch.Tensor, sure: torch.Tensor) -> torch.Tensor:
+    """How the plain colours of this look were different when its pictures were drawn, as the logarithm of a factor.
+
+    A painting is a factor on the colour below it. `looks.py` can find a better colour for a plate later, or a detail can go away. Without
+    this step the factor for the old colour would then lie on the new one, and a grey patch on an orange strap would turn green.
+    The picture shows the old colour with some white shine on it. So only two things count: another hue at a place, because shine has none,
+    and another brightness of a whole field of one colour. Metal shows no colour without shine, so `lay_whole` leaves it out."""
+    shine = (below - now).min(1).values.clamp_min(0)[:, None]
+    # The lamps are not quite white. In a strong highlight on black paint their tint is much more than the light of the paint itself.
+    hue = off(now + (below - shine - now - LAMPS * shine).clamp_min(0) + (below - now).clamp_max(0), now)
+    hue = (hue - hue.mean(1, keepdim=True)).abs().max(1).values
+    out = off(below, now) * ramp(hue, 0.25, 0.45)[:, None]
+    for mine, step in steps(zone, below, now, sure):
+        if float(step.mean().abs()) > 0.35:
+            out[mine] = torch.where(hue[mine, None] > 0.35, out[mine], step)
+    return (out * (sure > 0.05)[:, None]).clamp(-3, 3)
+
+
+def another_hue(zone: torch.Tensor, after: torch.Tensor, now: torch.Tensor, sure: torch.Tensor) -> torch.Tensor:
+    """The fields of one colour that the painter gave another hue, as the logarithm of a factor for the whole field.
+
+    `looks.py` reads the colours from the texture of the game. That goes wrong on a thin piping or a small patch. The painter saw them in
+    the picture of the original, so the painting decides there, also for cloth and leather, which otherwise keep their colour."""
+    out = torch.zeros_like(now)
+    for mine, step in steps(zone, after, now, sure):
+        if float((step - step.mean()).abs().max()) > 0.3:
+            out[mine] = step
+    return out.clamp(-2.5, 2.5)
+
+
+def off(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    return torch.log((a.clamp_min(0) + 0.006) / (b + 0.006))
+
+
+def steps(zone: torch.Tensor, light: torch.Tensor, now: torch.Tensor, sure: torch.Tensor):
+    """For each field of one colour on a part: its dots, and how far the light from it is off its plain colour."""
+    q = torch.log(now + 0.006)
+    q = torch.round(torch.stack([q.mean(1) * 0.8, (q[:, 0] - q[:, 1]) * 3, (q[:, 2] - q[:, 1]) * 3], 1)).long().clamp(-15, 15) + 16
+    field = (((zone + 2) * 32 + q[:, 0]) * 32 + q[:, 1]) * 32 + q[:, 2]
+    known = sure > 0.6
+    for k, many in zip(*(x.tolist() for x in field[known].unique(return_counts=True))):
+        if many < 150:
+            continue
+        mine = field == k
+        a, b = (x[mine & known].median(0).values for x in (light, now))
+        yield mine, off(a - (a - b).min().clamp(0, SHINE), b)
+
+
 def painted(name: str, look: dict) -> bool:
     """Whether this look has painted detail."""
     return detail_file(name, look).is_file() and bool(look.get("painted", 1.0))
@@ -447,18 +544,29 @@ def lay_whole(c: Canvas, look: dict) -> None:
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
-    d, sure, more, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:]
+    d, sure, more, old, hue, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:10], a[:, 10:13], a[:, 13:]
     worn = c.base.clone()
     keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
     maps.paint(c.fresh(), maps.clean(look))
     new = c.base.clone()
     c.rough, c.metal, c.height, c.glow, c.coat = keep
     hard = ((c.family == materials.HARD) & (c.metal < 0.5)).float()[:, None]
+    # The factor and the added light belong to the colour that lay below the painting when it was made. Fields with another hue take it whole.
+    solid = (c.metal < 0.5).float()[:, None]
+    base, turn = lent if lent.shape[1] else new, torch.exp(hue * solid)
+    more = more + base * (torch.exp(old * solid) - turn)
+    d = d + (old - hue) * solid
+    new, lent, worn = new * turn, lent * turn if lent.shape[1] else lent, worn * turn
     around = torch.stack([c.blur(d[:, k], 0.05) for k in range(3)], 1)
     mark = ramp((d - around).mean(1), 0.5, 1.1)[:, None]        # A line or a sign on cloth is much lighter than a painted fold.
-    d = torch.where(hard > 0, d, (d - 0.7 * around).clamp(-SOFT, SOFT) * 0.6)
+    bold = patterned(c, d - around, sure, hard[:, 0] > 0)[:, None]
+    most = SOFT + (STRONG - SOFT) * bold
+    d = torch.where(hard > 0, d, torch.minimum(torch.maximum(d - (0.7 - 0.6 * bold) * around, -most), most) * (0.6 + 0.4 * bold))
+    mark = torch.maximum(mark, bold)
     grey = d.mean(1)
-    c.height += RELIEF * (grey - c.blur(grey, 0.003)).clamp(-1, 0.4)
+    # A painted highlight is never quite the same as ours, and such faint changes must not become bumps on a smooth plate.
+    line = grey - c.blur(grey, 0.003)
+    c.height += RELIEF * (line.sign() * (line.abs() - FAINT).clamp_min(0)).clamp(-1, 0.4)
     under = new
     if lent.shape[1]:
         # The painting belongs to the other body, so its changes count from the plain colours over there. The usual colour of each plate
@@ -477,6 +585,43 @@ def lay_whole(c: Canvas, look: dict) -> None:
         painted_on = torch.where(more > 0, torch.maximum(painted_on, lighter), torch.where(hard > 0, torch.maximum(torch.minimum(painted_on, own), 0.5 * painted_on), painted_on))
     painted_on = painted_on.clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5
     c.base = (worn * (1 - sure[:, None]) + painted_on * sure[:, None]).clamp(0, 1)
+    if look["name"] in look.get("lights", {}):
+        light_up(c, look["lights"][look["name"]], sure)
+
+
+def patterned(c: Canvas, fine: torch.Tensor, sure: torch.Tensor, hard: torch.Tensor) -> torch.Tensor:
+    """How far the painting of each soft part is a pattern of its own, from 0 to 1, such as mottled suede or a print.
+
+    A painter adds a little light to the folds of plain cloth, and that light must not lie on the cloth twice. It changes the brightness by at
+    most 25 % between the light and the dark places of a part. On mottled leather the difference is 40 to 70 %."""
+    grey, out = fine.mean(1), torch.zeros(c.n, device=DEV)
+    for k in c.part.unique():
+        mine = (c.part == k) & ~hard
+        known = grey[mine & (sure > 0.6)]
+        if len(known) > 800:
+            # Millions of dots are too many for `quantile`, and every tenth one tells the same.
+            known = known[:: len(known) // 100000 + 1]
+            out[mine] = ramp(torch.quantile(known, 0.9) - torch.quantile(known, 0.1), *BOLD)
+    return out
+
+
+def light_up(c: Canvas, lamp: dict, sure: torch.Tensor) -> None:
+    """Lets painted lamps glow, such as the light tubes on a chest plate. The outfit file names them in its first look, for example
+    `"lights": {"k1_07": {"in": ["chest_flap"], "glow": [0.2, 0.7, 1.0], "strength": 1.0}}`. A dot on one of these parts belongs to a lamp when it
+    is bright and has nearly the hue of `glow`. It shines in its painted colour, so the bright middle and the dark rim of a tube stay."""
+    those = [k for k, n in enumerate(c.names) if n in lamp["in"] or (n[-2:] in ("_l", "_r") and n[:-2] in lamp["in"])]
+    mine = torch.isin(c.part.long(), T(those, torch.long))
+    # The hue is what is left of a colour without its grey.
+    hue = lambda a: (a - a.min(-1, keepdim=True).values) / (a - a.min(-1, keepdim=True).values).norm(dim=-1, keepdim=True).clamp_min(1e-6)  # noqa: E731
+    most = c.base.max(1).values
+    rich = (most - c.base.min(1).values) / most.clamp_min(1e-6)
+    m = mine * sure * ramp(hue(c.base) @ hue(T(materials.lin(lamp["glow"]))), 0.88, 0.95) * ramp(most, 0.08, 0.25) * ramp(rich, 0.35, 0.55)
+    # The middle of a bright tube is almost white. It lies between dots with the right hue.
+    m = torch.maximum(m, mine * sure * ramp(most, 0.4, 0.6) * ramp(c.blur(m, 0.002), 0.12, 0.35))
+    c.glow = torch.maximum(c.glow, (c.base * lamp.get("strength", 1.0) * m[:, None]).clamp(0, 1))
+    c.rough = c.rough * (1 - m) + 0.25 * m          # The tube is smooth glass.
+    lit = m > 0.5
+    say(f"    lamps: {int(lit.sum())} dots of {', '.join(sorted({c.names[k] for k in c.part[lit].long().unique().tolist()}))} glow")
 
 
 def lay_on(c: Canvas, look: dict) -> None:

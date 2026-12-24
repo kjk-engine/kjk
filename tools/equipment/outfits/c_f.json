@@ -17,6 +17,7 @@
  ],
  "looks": [
   {"name": "k1_01", "label": "Brown", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbc01",
+   "lights": {"k1_07": {"in": ["chest_flap", "vest", "back_pad", "pouch", "pouch_flap", "chest_strap"], "glow": [0.2, 0.7, 1.0]}},
    "materials": {
     "vest": {"like": "leather", "colour": [0.47, 0.28, 0.12], "rough": 0.5, "stains": 0.7},
     "suede": {"like": "leather", "colour": [0.6, 0.45, 0.28], "rough": 0.72, "stains": 0.6},

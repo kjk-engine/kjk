@@ -437,6 +437,10 @@ class Canvas(Dots):
             self.kind[hit] = kinds.index(p.p["material"])
             self.xy[hit] = spot[hit]
 
+    def stripes(self) -> list:
+        """The sewn stripes of the suit with their dots, such as a piping."""
+        return [(n, i[(d > 0) & (self.kind[i] == self.kinds.index(p.p["material"]))]) for n, (_, p) in self.parts.items() if p.p["thick"] <= 0 and p.p.get("stripe") for i, d in [self.zones[n]]]
+
     # -- choosing dots ----------------------------------------------------------------------------------------------------
 
     def of(self, *names) -> torch.Tensor:
