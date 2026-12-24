@@ -13,6 +13,10 @@ The details of a look stand in the outfit's .json file, in the numbers of the ch
 `inset` draws a line that runs inside the edge of the part all around, at this distance. A detail of a part that both sides of the
 body have is drawn on both, unless `side` is "l" or "r".
 
+A bag has a flat front, but the chart of the body below it is bent. `seen` draws a detail as in a photo of the part instead: it has the
+angle that one looks from (0 is the front, 90 the left side of the body, 270 the right side) and a point in metres. The numbers of the
+detail are then millimetres to the right of this point and above it. Only the faces that this photo shows get the detail.
+
     groove   the gap between two panels, at least 2.4 mm wide; the game draws it from distances (`fine_gaps`), so it is always sharp
     step     the inside of an outline is raised by `height`; it can get another `material`
     slot     a deep hole with a dark ground; `material` can name what lies in it, such as "webbing" behind a buckle
@@ -83,6 +87,12 @@ def drawn(c: Canvas, d: dict):
             yield n, i, *(c.place(n, i, d["on"]) if "on" in d else (c.xy[i], None))
             continue
         i = c.zones[n][0][c.zones[n][1] > 0] if n in c.zones else torch.nonzero(c.part == c.parts[n][0])[:, 0]
+        if "seen" in d:
+            turn, middle = np.radians(d["seen"][0]), T(d["seen"][1:])
+            i = i[c.nor[i] @ T([np.sin(turn), 0.0, np.cos(turn)]) > 0.2]
+            away = c.pos[i] - middle
+            yield n, i, torch.stack([away @ T([np.cos(turn), 0.0, -np.sin(turn)]), away[:, 1]], 1), lambda q: q / 1000
+            continue
         yield n, i, *c.place(n, i)
 
 
@@ -109,7 +119,9 @@ def relief(c: Canvas, details: list) -> list:
 
     def even(i, e, metres: float):
         """Takes the wobble out of a distance to a line. The numbers of a chart run unevenly where the surface is bent, but a panel line
-        has a clean course there too."""
+        has a clean course there too. The flat numbers of `seen` have no wobble."""
+        if "seen" in d:
+            return e
         full, there = torch.zeros(c.n, device=DEV), torch.zeros(c.n, device=DEV)
         full[i], there[i] = e, 1.0
         return (c.blur(full, metres) / c.blur(there, metres).clamp_min(1e-3))[i]

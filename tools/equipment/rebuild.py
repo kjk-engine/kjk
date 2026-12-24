@@ -16,6 +16,7 @@ the export. A change in the man's file starts the woman's garment only when her 
 
 The weapons have their own scripts, which are not in the repository, because they are made from KOTOR's models. Their folder is
 WEAPONS, with one file for each design in `designs` (the hilts) and `designs/guns` (blasters and swords).
+The masks have their scripts in MASKS, with one file for each design in `shapes`.
 
 The command ends with an error when a step fails or when a garment or a weapon does not pass its tests.
 """
@@ -58,6 +59,7 @@ MOD = BUILD.parent / "mod_remade"
 TABLE = "mpfb_gear/equipment.json"          # Every garment writes its rows into it, so a new row must not make the other garments due.
 (MOD / "override").mkdir(parents=True, exist_ok=True)          # a new trial folder has no mod yet
 WEAPONS = EQ / "weapons"
+MASKS = EQ / "masks"
 LEVELS = 0, 1, 2
 # What all garments are made from. These caches hold numbers that were worked out from the body, so they go when it changes.
 BODY = ("h4_body/mod2/mpfb_morphs/*.mpfbm", "h4_body/mod2_tmp/*/*/*_mhr.glb", "hero/body_ring_*.npz")
@@ -73,6 +75,8 @@ def weapons() -> dict[str, tuple[str, str]]:
         for p in sorted((WEAPONS / folder).glob("*.py")):
             if not p.stem.startswith("_") and (folder != "designs" or p.stem.startswith("w_")):
                 found[p.stem] = scripts
+    for p in sorted((MASKS / "shapes").glob("i_mask_*.py")):
+        found[p.stem] = str(MASKS / "make_mask.py"), str(MASKS / "check_mask.py")
     return found
 
 
@@ -492,6 +496,7 @@ def run_steps(name: str, show: bool, always: bool) -> str:
         return ""
     check = json.loads((BUILD / name / "check.json").read_text(encoding="utf-8"))
     bad = [f"{k}: {check[k]['over']} of {check[k]['of']} over the limit" for k in (f"{a} {b}" for b in LEVELS for a in ("bodies", "clips")) if k not in check or check[k]["over"]]
+    bad += [f"{k}: an inner layer comes through in {x['layers_over']} of {x['of']}" for k, x in check.items() if x.get("layers_over")]
     if any(step == "cloth" for step, _, _ in steps(name)):
         cloth = json.loads((BUILD / name / "cloth_check.json").read_text(encoding="utf-8"))
         bad += [f"cloth: {len(cloth['wrong'])} numbers over the limit"] if cloth["wrong"] else []

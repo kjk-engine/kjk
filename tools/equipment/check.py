@@ -9,6 +9,11 @@ be seen. It counts two things as seen. The first is skin that shows through the 
 place where the skin is left out because the garment should cover it, but where the garment is open. The limit is 0.1 % of
 the covered skin that the same cameras see without the garment.
 
+The test also counts places where an inner layer comes through an outer layer of the same garment, such as trousers through the back of a
+tunic. This number stands for itself and has the same limit. An inner layer is a triangle that no camera sees on the base body while
+another part lies over it. It comes through where it is in front, although it lies less than 15 mm above the other part. Loose cloth does
+not count, because the game moves it with its own simulation.
+
 The numbers go to `check.json` beside the other files of the outfit. `quick` only tests the 24 bodies and the 48 frames that were the
 worst in this file, and writes nothing. It is meant for the time while a garment gets its form. The full test comes after that.
 """
@@ -31,6 +36,7 @@ VIEWS = [(yaw, 0) for yaw in (0, 90, 180, 270)] + [(0, 89.9), (0, -89.9)] + [(ya
 SIZE = 512
 RIM = 0.025              # The skin is drawn up to this far inside the edge of the garment, in metres.
 TUCK = 0, 0.004, 0.008   # The game moves covered skin inward by this much at each detail level, in metres (`Tuck` in dressing.rs).
+ROOM = 0.05              # A part belongs above another one up to this distance on the base body, in metres.
 OPEN = 8e-4              # Open skin below this area, in square metres, does not count as an opening of the garment.
 
 
@@ -62,6 +68,17 @@ def below(p, way, v, f, under=0.015, room=0.03):
     return torch.cat(out).cpu().numpy()
 
 
+def moving(name: str, level: int):
+    """How far each point of a light mesh follows the moving cloth, from 0 to 1. The files of the guides tell it."""
+    with np.load(BUILD / name / "light.npz") as z:
+        out, at = np.zeros(len(z["v"])), z[f"k{level}"]
+    for path in sorted((BUILD / name).glob("cloth*.npz")):
+        with np.load(path) as z:
+            if "share" in z.files and len(z["share"]) == len(out):
+                out = np.maximum(out, z["share"])
+    return out[at]
+
+
 class Check:
     def __init__(self, name: str, level: int = 0, first: Check | None = None) -> None:
         self.name, self.level, self.b, self.r = name, level, bound.Bound(name, level), renderer()
@@ -78,7 +95,57 @@ class Check:
         # At the smaller levels the game moves the skin below the garment inward, so that flat triangles do not cut through each other.
         self.depth = TUCK[level] * below(self.body, core.normals(self.body, self.skin_f), self.v, self.f) if TUCK[level] else None
         # The plates of the smallest model have no inner side, and the game draws it from both sides.
-        self.tally = Tally(self.r, self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2)
+        self.layers = self.find_layers()
+        self.tally = Tally(self.r, self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2, self.layers)
+
+    def find_layers(self):
+        """Which triangles lie below another part of the garment, which ones may lie above, the part of each triangle, and the table of the
+        parts that lie above each other."""
+        from contact import tensor, torch
+
+        v, f = self.v, self.f
+        part = self.b.point[f[:, 0]] + 1              # the tight suit is part 0
+        count, corners = int(part.max()) + 1, v[f]
+        way = core.unit(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]))
+        area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2
+        lo, hi = v.min(0), v.max(0)
+        cams = [camera(y, p, (lo + hi) / 2, float(np.linalg.norm(hi - lo)) * 1.02)[0] for y, p in VIEWS + [(y, p) for y in range(0, 360, 30) for p in (-60, -20, 20, 60)]]
+        shown = np.zeros(len(f))
+        for i in range(0, len(cams), 8):
+            shown += seen(self.r.numbers([(v, f)], cams[i : i + 8], 1024)[0], 0, len(f))
+        a, b, c, n, own = tensor(corners[:, 0]), tensor(corners[:, 1]), tensor(corners[:, 2]), tensor(way), tensor(part, torch.long)
+        ab, ac, table = b - a, c - a, torch.nn.functional.one_hot(own, count).float()
+        above, seen_ = [], tensor(shown > 0, torch.bool)
+        for q, w, k in zip(tensor(corners.mean(1)).split(512), n.split(512), own.split(512)):
+            to = q[:, None] - a
+            side, turned = torch.linalg.cross(w[:, None], ac[None]), torch.linalg.cross(to, ab[None])
+            flat = (ab * side).sum(2)
+            flat = torch.where(flat.abs() < 1e-12, torch.nan, flat)
+            s, t, far = (to * side).sum(2) / flat, (w[:, None] * turned).sum(2) / flat, (ac * turned).sum(2) / flat
+            hit = (s >= 0) & (t >= 0) & (s + t <= 1) & (far > 0) & (far <= ROOM) & (w @ n.T > 0.3) & (own[None] != k[:, None]) & seen_
+            above.append((hit.float() @ table > 0).cpu().numpy())
+        above = np.concatenate(above)
+        inner = above.any(1) & (shown == 0)
+        pairs = np.stack([np.bincount(part, above[:, k] & inner, count) for k in range(count)], 1) > 0
+        # A small place that can be seen in the middle of an inner layer has already come through on the base body. It counts as inner too.
+        # The top of a rivet or of a buckle is no such place, because it is a large share of its part.
+        point = np.unique(np.round(v, 5), axis=0, return_inverse=True)[1].ravel()
+        e = np.sort(np.stack([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]], 1).reshape(-1, 2), 1)
+        code = np.sort(point[e], 1) @ np.array([len(v), 1])
+        turn = np.argsort(code, kind="stable")
+        k = np.nonzero(code[turn][1:] == code[turn][:-1])[0]
+        a_, b_ = turn[k] // 3, turn[k + 1] // 3
+        flat_ = (part[a_] == part[b_]) & ((way[a_] * way[b_]).sum(1) > 0.5)
+        a_, b_ = a_[flat_], b_[flat_]
+        same = ~inner[a_] & ~inner[b_]
+        who = cg.connected_components(sp.coo_matrix((np.ones(same.sum()), (a_[same], b_[same])), (len(f), len(f))), directed=False)[1]
+        rim = np.zeros(len(f))                        # how many neighbours of each patch are inner
+        for p_, q_ in ((a_, b_), (b_, a_)):
+            np.add.at(rim, who[p_[~inner[p_] & inner[q_]]], 1)
+        size = np.bincount(who, area, len(f))[who]
+        inner |= (size < OPEN) & (size < 0.1 * np.bincount(part, area, count)[part]) & (rim[who] > 2) & ~inner
+        loose = moving(self.name, self.level)[f].max(1) > 0.1
+        return inner & ~loose, ~inner & ~loose & (shown > 0), part, pairs
 
     def find_cover(self) -> None:
         """Which skin the garment covers, and which skin is left out in the game."""
@@ -146,8 +213,8 @@ class Check:
         return ~open_[who] & empty
 
     def one(self, x, body, keep=False):
-        """Four shares: covered skin that can be seen, holes, suit that comes through plates, and skin that is left out and would
-        stick out past the outline. The last one cannot be seen in the game and has no limit. With `keep` it also gives the pictures,
+        """Five shares: covered skin that can be seen, holes, suit that comes through plates, skin that is left out and would stick out
+        past the outline, and inner layers that come through outer ones. The fourth one cannot be seen in the game and has no limit. With `keep` it also gives the pictures,
         which it then counts in a second and slower way."""
         if not keep:
             return self.many([x], [body])[0]
@@ -178,14 +245,25 @@ class Check:
                 closed[i] = tensor(self.enclosed(game[i] < 0, full[i] < 0), torch.bool)
             hole, past = hole | (past & closed), past & ~closed
         through = long(np.r_[self.under, no(len(drawn) + 1)], torch.bool)[g] & front
-        out = int(skin.sum()) / base, int(hole.sum()) / base, int(through.sum()) / max(int((g >= 0).sum()), 1), int(past.sum()) / base
+        inner, outer, part, pairs = self.layers
+        order, layer = np.r_[np.nonzero(~inner)[0], np.nonzero(inner)[0]], np.zeros(game.shape, bool)
+        for i, cam in enumerate(cams):
+            back = -core.unit(np.linalg.inv(cam)[:3, 2]) * Tally.PUSH
+            back = back if (cam @ np.r_[back, 0])[2] > 0 else -back
+            pushed, face = self.r.numbers([(x, self.f[~inner]), (x + back, self.f[inner])], [cam], SIZE)
+            p, o = game[i], order[np.maximum(pushed[0], 0)]
+            on = (p >= 0) & (p < n) & (pushed[0] >= 0)
+            t = np.where(on, p, 0)
+            layer[i] = on & inner[t] & front[i].cpu().numpy() & outer[o] & (face[0] | (self.level == 2)) & pairs[part[t], part[o]]
+        self.layer = layer
+        out = int(skin.sum()) / base, int(hole.sum()) / base, int(through.sum()) / max(int((g >= 0).sum()), 1), int(past.sum()) / base, int(layer.sum()) / base
         return out, (game, full, *(q.cpu().numpy() for q in (skin, hole, through)))
 
     def many(self, xs, bodies) -> list:
         """The shares of `one` for several poses."""
         few = self.f.ravel()[::7]
         got = self.tally([(x, y, cameras(np.concatenate([x[few], y[::7]]).astype(float))) for x, y in zip(xs, bodies)])
-        return [(n[1] / max(n[0], 1), n[2] / max(n[0], 1), n[3] / max(n[4], 1), n[5] / max(n[0], 1)) for n in got]
+        return [(n[1] / max(n[0], 1), n[2] / max(n[0], 1), n[3] / max(n[4], 1), n[5] / max(n[0], 1), n[6] / max(n[0], 1)) for n in got]
 
     def bodies(self, others=(), only=None):
         """The shares on every body, or on those that `only` names. With more tests of the same outfit in `others` it gives a list for
@@ -239,7 +317,8 @@ class Check:
         return rows if others else rows[0]
 
     def faults(self, x, body, views=4):
-        """Pictures from the views with the most faults. Skin that shows is red, a hole is yellow, and suit above a plate is blue."""
+        """Pictures from the views with the most faults. Skin that shows is red, a hole is yellow, suit above a plate is blue, and an inner layer
+        that has come through is green."""
         _, (game, full, skin, hole, through) = self.one(x, body, True)
         cams = cameras(np.concatenate([x[self.f].reshape(-1, 3)[::7], body[::7]]))
         fs = np.concatenate([self.f, self.skin_f + len(x)])
@@ -247,12 +326,12 @@ class Check:
         n = core.unit(np.cross(*(np.concatenate([x, body])[fs[drawn]][:, k] - np.concatenate([x, body])[fs[drawn]][:, 0] for k in (1, 2))))
         paint = np.r_[self.b.paint[self.f[:, 0]], np.tile([[0.75, 0.55, 0.45]], (len(self.skin_f), 1))][drawn]
         out = []
-        for i in np.argsort(-(skin.sum((1, 2)) + hole.sum((1, 2))))[:views]:
+        for i in np.argsort(-(skin.sum((1, 2)) + hole.sum((1, 2)) + self.layer.sum((1, 2))))[:views]:
             to = core.unit(np.linalg.inv(cams[i])[:3, 2])
             g = game[i]
             c = paint[g] * (0.25 + 0.75 * np.abs(n[g] @ to))[..., None]
             c[g < 0] = 0.3
-            for m, k in ((through[i], (0.2, 0.4, 1)), (skin[i], (1, 0, 0)), (hole[i], (1, 1, 0))):
+            for m, k in ((through[i], (0.2, 0.4, 1)), (skin[i], (1, 0, 0)), (hole[i], (1, 1, 0)), (self.layer[i], (0, 1, 0))):
                 c[m] = k
             out.append((255 * np.clip(c, 0, 1)).astype(np.uint8)[::-1])
         return out
@@ -265,7 +344,10 @@ def tell(what: str, rows) -> dict:
     k = np.argsort(-total)[:6]
     say(f"  {what}: {bad} of {len(rows)} are over the limit. Skin that shows is at most {100 * a[:, 0].max():.3f} %, holes at most {100 * a[:, 1].max():.3f} %, suit through plates at most {100 * a[:, 2].max():.3f} %, skin past the outline at most {100 * a[:, 3].max():.3f} %")
     say("    worst: " + ", ".join(f"{rows[i][0]} {100 * total[i]:.3f} %" for i in k))
-    return {"over": bad, "of": len(rows), "worst_skin": float(a[:, 0].max()), "worst_hole": float(a[:, 1].max()), "worst_suit": float(a[:, 2].max()), "worst_past": float(a[:, 3].max()), "rows": [[r[0], *(round(float(x), 6) for x in r[1:])] for r in rows]}
+    layers, high = a[:, 4], np.argsort(-a[:, 4])[:4]
+    many = int((layers > LIMIT).sum())
+    say(f"    inner layers through outer ones: {many} of {len(rows)} are over the limit. Worst: " + ", ".join(f"{rows[i][0]} {100 * layers[i]:.3f} %" for i in high))
+    return {"layers_over": many, "worst_layers": float(layers.max()), "over": bad, "of": len(rows), "worst_skin": float(a[:, 0].max()), "worst_hole": float(a[:, 1].max()), "worst_suit": float(a[:, 2].max()), "worst_past": float(a[:, 3].max()), "rows": [[r[0], *(round(float(x), 6) for x in r[1:])] for r in rows]}
 
 
 def main() -> None:
@@ -286,7 +368,7 @@ def main() -> None:
             if what == "quick":
                 worst = {}
                 for r in (r for level in levels for r in out.get(f"{k} {level}", {}).get("rows", [])):
-                    worst[r[0]] = max(worst.get(r[0], 0), r[1] + r[2])
+                    worst[r[0]] = max(worst.get(r[0], 0), r[1] + r[2], *r[5:])
                 only = set(sorted(worst, key=worst.get)[-24 if k == "bodies" else -48 :]) or None
             rows = getattr(tests[0], k)(others=tests[1:], only=only)
             for level, r in zip(levels, rows if len(levels) > 1 else [rows]):

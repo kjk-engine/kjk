@@ -265,6 +265,43 @@ def calm(v, f, high, reach: float, hold, most: float = 0.006):
     return tight + most * np.tanh((fine.fair(high[:, None], f, reach, hold, v)[:, 0] - tight) / most)
 
 
+def keep_off_skin(v, f, before, high, n, skin, far: float):
+    """Gives a smoothed zone back what the smoothing took away, where it came nearer to the skin than `far` metres.
+
+    Smoothing goes straight over the hollows of the body, but also straight through its bulges, such as the lower edge of the chest. Only
+    places that lay clear of the skin before are lifted, and only where the surface faces the same way as the skin. In the armpit of a
+    wide sleeve, the original folds back below itself. Smoothing takes these folds away, and they must not come back.
+    """
+    surf = core.B.Surface(skin.v, skin.f, 16)
+    i = np.nonzero(before - high > 1e-4)[0]
+    if not len(i):
+        return high
+
+    def room(x):
+        _, tri, _, d = surf.closest(v[i] + x[i, None] * n[i], n[i], 0.2)
+        return d, (surf.fn[tri] * n[i]).sum(1)
+
+    (d, facing), (_, still) = room(before), room(high)
+    clear, out, most = (d > far - 0.001) & (np.minimum(facing, still) > 0.7), high.copy(), 0.0
+    long = float(np.median(np.linalg.norm(v[f[:, 0]] - v[f[:, 1]], axis=1)))
+    solve = solver(sp.eye(len(v)) + (0.02 / long) ** 2 / 6 * core.edge_laplacian(v, f)).solve
+    for _ in range(4):
+        need = np.zeros(len(v))
+        need[i] = np.where(clear, np.clip(np.minimum(far - room(out)[0], before[i] - out[i]), 0, None), 0)
+        if need.max() < (3e-4 if most else 0.0015):          # A millimetre of room is enough below the parts, which have a lift of their own.
+            break
+        most = max(most, need.max())
+        # Smoothing lowers the peaks, so the lift is made larger until it reaches them again.
+        up = need.copy()
+        for _ in range(12):
+            soft = np.maximum(solve(up), 0)
+            up += np.maximum(need - soft, 0)
+        out += soft
+    if most:
+        say(f"  a smoothed zone came up to {1000 * most:.0f} mm too near to the skin and was lifted off it")
+    return out
+
+
 def pull_to_skin(v, f, high, n, skin, share, far: float):
     """Changes how far a surface stands out, so that it lies `far` metres above the skin where `share` is 1."""
     surf = core.B.Surface(skin.v, skin.f, 16)
@@ -719,7 +756,9 @@ def build(name: str) -> dict:
     for k, p in enumerate(ps):
         if p.p["thick"] <= 0 and p.p["fair"] > 0:
             w = STEP(0.0, 0.015, inside[k])
-            high = calm(s.v, s.f, high, p.p["fair"] / 1000, 2e-3 + 1e2 * (1 - w))
+            before, high = high, calm(s.v, s.f, high, p.p["fair"] / 1000, 2e-3 + 1e2 * (1 - w))
+            if p.p.get("keep_off", True):
+                high = keep_off_skin(s.v, s.f, before, high, n, skin, 0.0025)
     snug = lambda x, w, far: pull_to_skin(s.v, s.f, x, n, skin, w, far)  # noqa: E731
     for k, p in enumerate(ps):
         if "snug" in p.p and p.p["thick"] > 0:

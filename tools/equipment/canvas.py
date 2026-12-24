@@ -346,6 +346,19 @@ class Canvas(Dots):
                 out[i] = 1 - self.blur(i.float(), 0.5 * reach)[i]
         return (2.2 * out).clamp(0, 1)
 
+    def to_next_limb(self) -> torch.Tensor:
+        """How far each dot lies from the lines where the suit goes over from one limb to the next one, in metres. 1 is far away."""
+        if not hasattr(self, "beside"):
+            m, s = self.mesh, build.plain(self.o, self.name)
+            limb = charts.parts_of(s, self.side)[core.B.cKDTree(s.v).query(m["source"].astype(float), workers=-1)[1]]
+            e = np.concatenate([m["f"][:, [0, 1]], m["f"][:, [1, 2]], m["f"][:, [2, 0]]])
+            e = e[(limb[e[:, 0]] != limb[e[:, 1]]) & (m["point_part"][e] < 0).all(1)]
+            self.beside = torch.ones(self.n, device=DEV)
+            if len(e):
+                far = core.B.cKDTree(m["v"][e].mean(1)).query(self.pos.cpu().numpy(), workers=-1, distance_upper_bound=0.05)[0]
+                self.beside = T(far).clamp(max=1.0)
+        return self.beside
+
     def suit_folds(self, i: torch.Tensor):
         """The folds that `suit_folds.py` has laid, in metres for the dots `i`, or None."""
         path = BUILD / self.name / "folds.npz"

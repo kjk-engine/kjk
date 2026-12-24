@@ -4006,6 +4006,32 @@
    "corner": 0.5
   },
   {
+   "name": "trousers",
+   "on": "thigh",
+   "kind": "cloth",
+   "material": "trousers",
+   "form": "layer",
+   "worth": 0.35,
+   "outline": [
+    [
+     -20,
+     40
+    ],
+    [
+     20,
+     40
+    ],
+    [
+     20,
+     60
+    ],
+    [
+     -20,
+     60
+    ]
+   ]
+  },
+  {
    "name": "neckcloth",
    "on": "trunk",
    "kind": "cloth",

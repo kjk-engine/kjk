@@ -10,6 +10,7 @@ The result is build/<name>/folds.npz: places on the plain form of `build.py`, an
 there. `materials.py` puts it into the height of the suit. The outfit file can change the amount with "suit_folds": {"loose": 1.7,
 "shake": 6.0, "bend": 6e-5, "off": false}. `loose` multiplies the additional length of the table MORE, and `shake` is the height of the soft
 bumps in millimetres that the cloth has at the start.
+With "inside": 4, cloth that lies 4 millimetres or more inside the skin of our body stays where it is.
 """
 from __future__ import annotations
 
@@ -85,6 +86,9 @@ def make(name: str) -> dict:
     # A plate, a belt or a strap presses on the cloth from its edge on. Near the edge the cloth can still move a little.
     held = np.maximum(STEP(0.001, 0.008, cover), 0.25 * tight)
     held[np.unique(layout.rim_of(f))] = 1.0
+    if "inside" in p:
+        # The lid of a hole in the original can lie deep inside our body. The body would push it out through the cloth that one sees.
+        held = np.maximum(held, STEP(0.0, p["inside"] / 1000, -core.B.Surface(skin.v, skin.f, 16).closest(x)[3]))
     body = drape.Solid(skin.v, skin.f, wall=0.0026, grid=0.005)
     c = drape.Cloth(x, f, held, way, more, bend=p.get("bend", 6e-5), flat=0.75, mass=0.32)
     got = c.settle([body], seconds=p.get("seconds", 1.3), steps=1300, damp=4.0, pull=45.0, shake=p.get("shake", 6.0) / 1000, seed=p.get("seed", 5), gravity=(0, -0.45 * drape.GRAVITY, 0))

@@ -159,14 +159,17 @@ def glass(c, i, p):
 
 
 def folds(c, i, deep: float, where=None, seed: int = 100, size: float = 1.0):
-    """Creases of thick cloth. They run around the limb where it bends, and they meet at sharp angles."""
+    """Creases of thick cloth. They run around the limb where it bends, and they meet at sharp angles.
+
+    On the tight suit each limb has its own pattern, because each has its own chart. The creases run out before the next limb begins, or
+    there would be a step in the cloth. A loose layer such as a skirt is one piece of cloth, whichever limb is below it."""
     x, y = c.xy[i, 0], c.xy[i, 1]
     w1, w2 = c.noise(i, 0.055 * size, seed, 2) - 0.5, c.noise(i, 0.075 * size, seed + 1, 2) - 0.5
-    out = torch.zeros(len(i), device=i.device)
+    out, suit = torch.zeros(len(i), device=i.device), c.part[i] < 0
     for k, (angle, wide, long, share) in enumerate(((14, 0.017, 0.085, 1.0), (-22, 0.021, 0.075, 0.9), (4, 0.010, 0.060, 0.45))):
         a = np.radians(angle)
         s, t = -np.sin(a) * x + np.cos(a) * y + 0.030 * size * w1, np.cos(a) * x + np.sin(a) * y + 0.03 * size * w2
-        q = torch.stack([s / (wide * size), t / (long * size), c.part[i] * 3.1 + c.limb[i] * 5.7], 1)
+        q = torch.stack([s / (wide * size), t / (long * size), c.part[i] * 3.1 + c.limb[i] * 5.7 * suit], 1)
         from canvas import raw_noise
 
         n = raw_noise(q, seed + 10 + k, turn=False)
@@ -175,6 +178,8 @@ def folds(c, i, deep: float, where=None, seed: int = 100, size: float = 1.0):
         out = torch.maximum(out, ridge.clamp(0, 1) ** 1.6 * some * share)
     if where is not None:
         out = out * where
+    if bool(suit.any()):
+        out = torch.where(suit, out * ramp(c.to_next_limb()[i], 0.001, 0.018), out)
     c.height[i] += deep * out
     return out
 
@@ -252,10 +257,11 @@ def leather(c, i, p):
     """Thick leather with fine creases and worn edges.
 
     `folds` from 0 to 1 gives it creases where the body bends, for trousers and long cuffs. `stains` from 0 to 1 gives it
-    dark blotches from oil and sweat, and pale places where it is rubbed, for work clothes.
+    dark blotches from oil and sweat, and pale places where it is rubbed, for work clothes. `grain` says how strong the fine
+    creases are. The usual value is 1, and smooth leather has less.
     """
     cell, mid = c.noise(i, 0.0035, 161, 2), c.noise(i, 0.03, 162)
-    crease = ramp((cell - 0.5).abs(), 0.10, 0.0)
+    crease = p.get("grain", 1.0) * ramp((cell - 0.5).abs(), 0.10, 0.0)
     c.fill(i, lin(p["colour"]), p.get("rough", 0.58), 0.0)
     c.tint(i, (0.70 + 0.5 * mid) * (1 - 0.3 * crease))
     c.roughen(i, (mid - 0.5) * 0.22)

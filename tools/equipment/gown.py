@@ -505,7 +505,9 @@ def join(out: dict, more: dict) -> dict:
     """The parts of `build.py` and the parts of cloth in one garment."""
     at, k, n, count = len(out["v"]), len(out["names"]), len(out["v"]), len(out["names"])
     move = {"f": at, "part": k, "point_part": k}
-    plain = {"thighs": np.full((n, 2), np.nan), "pair": np.full(n, -1), "worth": np.full(count, cl.WORTH), "sink": np.zeros(count), "cloth": np.zeros(count, bool)}
+    # A glove whose fingers get too thin shows its inner side in a fist, so it may lose only half as much as the other parts.
+    worth = np.where([str(q).startswith("glove") for q in out["names"]], 0.5 * cl.WORTH, cl.WORTH)
+    plain = {"thighs": np.full((n, 2), np.nan), "pair": np.full(n, -1), "worth": worth, "sink": np.zeros(count), "cloth": np.zeros(count, bool)}
     more = {**more, "pair": np.where(more["pair"] >= 0, more["pair"], -1)}
     return {key: np.concatenate([out.get(key, plain.get(key)), a + move.get(key, 0) if key in move else a]) for key, a in more.items()}
 

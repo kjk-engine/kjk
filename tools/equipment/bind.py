@@ -466,8 +466,11 @@ def make(name: str) -> dict:
             w /= w.sum(1, keepdims=True)
             move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
+        # ---- layers that lie on each other
+        lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
+        lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and (point == k).any()], move, weight)
     if "cloth" in m:
-        cinch(m, names, v, f, point, weight, ring)
+        cinch(m, names, v, f, point, weight, move, ring)
     from weights import strongest
 
     weight = strongest(weight)
@@ -479,7 +482,7 @@ def make(name: str) -> dict:
     return out
 
 
-def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015) -> None:
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 4.0) -> None:
     """Keeps the soft parts below the plates in the clips.
 
     A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
@@ -507,6 +510,18 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     got, total, said = np.zeros((len(on), weight.shape[1]), np.float32), np.zeros(len(on)), []
     outside = {root: f[np.isin(m["part"], [k for k, r in low.items() if r == root]) & (m["face"] == 0)] for root in mix}
     away = {root: np.minimum(core.B.cKDTree(v[np.unique(t)]).query(x, distance_upper_bound=2 * reach)[0], 2 * reach) for root, t in outside.items() if len(t)}
+    # The suit can only be seen beside the plates. `inside` tells for each place below a plate how far it is to the nearest place that no
+    # plate covers.
+    hidden = np.zeros(len(x), bool)
+    for root, d in away.items():
+        i = np.nonzero(d < reach)[0]
+        if len(i) and root not in whole:
+            used, new = np.unique(outside[root], return_inverse=True)
+            plate = core.B.Surface(v[used], new.reshape(-1, 3), 8)
+            q, tri, _, _ = plate.closest(x[i])
+            up = ((x[i] - q) * plate.fn[tri]).sum(1)
+            hidden[i] |= (up < 0) & (((x[i] - q) ** 2).sum(1) - up**2 < 0.003**2)
+    inside = core.B.cKDTree(x[~hidden]).query(x)[0] if hidden.any() else np.zeros(len(x))
     for root, one in mix.items():
         if root in whole or root not in away:
             continue
@@ -547,7 +562,9 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
         # reaches far, and it would tear if the plate held it. So no point is moved by more than `most` metres in any frame.
         # A plate that is mounted on a layer of clothing, such as a back plate on a vest, takes the cloth along up to 3.5 cm.
         base = under_part(m, [str(n) for n in m["names"]], root)
-        cap = 0.035 if base >= 0 and base not in low else most
+        # Far below a plate nobody sees how much the cloth stretches, so there it may go along much further. A stomach plate hangs on the
+        # upper spine, and the suit behind it on the pelvis. They move up to 25 cm apart when the body kneels.
+        cap = (0.035 if base >= 0 and base not in low else most) + deeper * np.maximum(inside[i] - 0.01, 0)
         share = np.minimum(share, cap / np.maximum(np.sqrt(((y - x[i]) ** 2).sum(2).max(0)), cap))
         share *= (1 - core.smoothstep(0.015, reach, d[i])) * mine[i]
         if share.max() < 0.05:
@@ -569,8 +586,67 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     say("  the cloth was tied closer to these plates, so that it stays below them: " + (", ".join(names[r] for _, r in sorted(said, reverse=True)[:12]) or "none"))
 
 
-def cinch(m: dict, names: list, v, f, point, weight, ring=(), near: float = 0.014, far: float = 0.035) -> None:
+def lie_together(m: dict, names: list, point, parts: list, move, weight=None, root: dict | None = None, fade: float = 0.02, room: float = 0.025) -> None:
+    """Lets the hidden edge of a part move like the part that lies on it.
+
+    Two layers that move on their own cut through each other at a bent joint or on another body. So a point that lies up to `room` metres
+    below the outside of another part takes the movement of the place above it. From there on this share runs out over `fade` metres,
+    so nearly all that can be seen keeps its movement.
+
+    `parts` are the parts that take part in it. Stiff plates come without `weight`, because they only take the shape of the body from each
+    other, and each of them stays stiff in the clips. Parts with the same number in `root` are one piece and never follow each other.
+    """
+    v, f, part, count = m["v"], m["f"], m["part"], len(names) + 1
+    height, tri_of, share_of, above = np.full(len(v), np.inf), np.zeros((len(v), 3), int), np.zeros((len(v), 3)), np.zeros(len(v), bool)
+    pairs, found, root = np.zeros((count, count), int), {}, root or {}
+    for j in parts:
+        t = f[(part == j) & (m["face"] == 0)]
+        if not len(t):
+            continue
+        x = v[np.unique(t)]
+        others = [k for k in parts if k != j and (k not in root or root[k] != root.get(j))]
+        near = np.nonzero(np.isin(point, others) & (v > x.min(0) - room).all(1) & (v < x.max(0) + room).all(1))[0]
+        if not len(near):
+            continue
+        used, new = np.unique(t, return_inverse=True)
+        top = core.B.Surface(v[used], new.reshape(-1, 3), 8)
+        q, tri, share, _ = top.closest(v[near])
+        up = ((q - v[near]) * top.fn[tri]).sum(1)
+        ok = (up > 0) & (up < room) & (((q - v[near]) ** 2).sum(1) - up**2 < 0.002**2)
+        found[j] = near[ok], up[ok], t[tri[ok]], share[ok]
+        pairs[:, j + 1] = np.bincount(point[near[ok]] + 1, minlength=count)
+    # A part lies below another one when more of its points lie below it than above it.
+    over = {k: {j for j in found if pairs[k + 1, j + 1] > max(pairs[j + 1, k + 1], 20)} for k in parts}
+    for j, (i, up, t, share) in found.items():
+        q = np.array([j in over[k] for k in point[i]], bool) & (up < height[i])
+        height[i[q]], tri_of[i[q]], share_of[i[q]], above[i[q]] = up[q], t[q], share[q], True
+    # The outer parts come first, so that a part between two others already moves like the outermost one.
+    left, told = list(parts), []
+    while left:
+        k = min(left, key=lambda k: len(over[k] & set(left)))
+        left.remove(k)
+        on = np.nonzero(point == k)[0]
+        u = on[above[on]]
+        if len(u) < 20:
+            continue
+        d, i = core.B.cKDTree(v[u]).query(v[on], k=4)
+        c = 1 / (d + 1e-4) ** 2
+        c /= c.sum(1, keepdims=True)
+        s = 1 - core.smoothstep(0, fade, d[:, 0])
+        q = s > 0
+        on, s, c, i = on[q], s[q], c[q], i[q]
+        take = lambda x: np.einsum("pk,pk...->p...", c, np.einsum("pk,pk...->p...", share_of[u], x[tri_of[u]])[i])  # noqa: E731
+        if weight is not None:
+            weight[on] = (1 - s)[:, None] * weight[on] + s[:, None] * take(weight)
+        for a in move:
+            a[on] = (1 - s)[:, None] * a[on] + s[:, None] * take(a)
+        told.append(f"{names[k] if k >= 0 else 'suit'} below {', '.join(names[j] if j >= 0 else 'suit' for j in sorted(over[k], key=lambda j: -pairs[k + 1, j + 1])[:3])}")
+    say("  the hidden edges follow the part above them: " + ("; ".join(told) or "none"))
+
+
+def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float = 0.014, far: float = 0.035) -> None:
     """A belt or a strap holds the cloth below it. So the cloth moves like the strap there, and from `far` metres on by itself.
+    This also counts for the sliders. A belt grows less than a heavy body, and the top of a skirt would otherwise come out through it.
     An undershirt lies on the body, and no strap holds it."""
     strap = np.nonzero([not c and not n.startswith(("sole", "glove")) for c, n in zip(m["cloth"], names)])[0]
     ids = np.nonzero(np.isin(point, strap))[0]
@@ -592,8 +668,13 @@ def cinch(m: dict, names: list, v, f, point, weight, ring=(), near: float = 0.01
         one = agree * np.where(q, 1 - core.smoothstep(near, far, np.minimum(d[:, 0], 1)), 0)
         g = np.full(len(v), -1)
         g[on] = np.arange(len(on))
-        w = np.clip(Blend(v[on], g[f[m["part"] == k]], 0.02 + 0.98 * (1 - one), 50.0 * one**2, 0.006)(w, plate), 0, None)
+        blend = Blend(v[on], g[f[m["part"] == k]], 0.02 + 0.98 * (1 - one), 50.0 * one**2, 0.006)
+        w = np.clip(blend(w, plate), 0, None)
         weight[on] = w / w.sum(1, keepdims=True)
+        own = move[:, on].transpose(1, 0, 2)
+        held = own.copy()
+        held[q] = np.einsum("pk,cpki->pci", c / c.sum(1, keepdims=True), move[:, ids[np.minimum(i[q], len(ids) - 1)]])
+        move[:, on] = blend(own.reshape(len(on), -1), held.reshape(len(on), -1)).reshape(own.shape).transpose(1, 0, 2)
 
 
 def under_part(m: dict, names: list, k: int) -> int:

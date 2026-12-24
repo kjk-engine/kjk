@@ -5,7 +5,8 @@
 An outfit file holds one look that somebody has written by hand. The other looks have the same parts and another texture. For each part and
 each material this tool reads the middle colour of the original texture at the same place. The first look tells where to read: only places
 where its texture has the colour that somebody wrote down for this part. So a vest does not take the colour of the plate that covers it. The
-first look also tells how much lighter our colours are than the painted textures of the game.
+first look also tells how much lighter our colours are than the painted textures of the game. A look gets at least 0.8 and at most 1.6 times
+the brightness of its texture. A material can name another lower limit with "least_light", such as a black suit that looks too grey in the game.
 
 The panel lines, stripes and signs of a look are not written down at all. A painter paints them (`overpaint.py views h_m k1_02`), and the
 colour of a plate then comes from the painting. The details of the first look stay only where the original texture shows the same thing at
@@ -203,7 +204,7 @@ def make(name: str) -> list:
                 continue
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
             cloth = not hard(first["materials"], kind)
-            light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), 0.8, 1.6)
+            light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), p.get("least_light", 0.8), 1.6)
             colours[key] = written_as(middle(now, cloth) * light)
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and key in his["colours"]:

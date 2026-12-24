@@ -32,6 +32,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    for each plate, strap and box on its chart, in the numbers of the grid. `parts.py` describes the fields.
    Finish the man's file first. `$Q --gb 2 -- $PY transfer.py e_m e_f pfbem pfbe01` then drafts the woman's file. It bends the man's drawing until
    it lies on the woman's original. `transfer.py --draw e_f <folder>` shows the outlines over her original. Correct the small parts by hand.
+   Check outlines that join two charts, such as armholes and straps from the hip to the thigh, with `$PY covers.py e_f out.png 0.17 1.3 0 0.3 0,0 180,0 --parts vest`.
+   It draws them on the smoothed surface that the build uses, needs no graphics card and builds nothing.
    A woman's file can also have `"like": "<name of the man's file>"`. It then takes the parts from there, and only the outlines that differ are written again.
    The armors C, D and E have the same trousers, boots, gloves, belt and holster. These parts lie in `crew_man.json` and `crew_woman.json`, and their `"shared"` field holds the materials and the details.
    So a man's file of these armors begins with `"like": "crew_man"`, and a woman's file with `"like": ["<name of the man's file>", "crew_woman"]`.
@@ -126,7 +128,12 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
   plate keeps the suit whole below it, and the suit then moves with the body and not with the plate. The plate also needs a complete inner
   side, so give it `"inside": 200`. Otherwise one looks at the back of its outer side, where the game draws nothing.
 - Cloth comes out through a plate when the body bends. `stay_below` in `bind.py` gives the cloth a part of the plate's movement, up to
-  1.5 cm. Below a plate that is mounted on a layer of clothing with `on_top_of` it is up to 3.5 cm.
+  1.5 cm. Below a plate that is mounted on a layer of clothing with `on_top_of` it is up to 3.5 cm. Far below a plate nobody sees the
+  cloth, so there it may go along further. It gets 4 mm more for each millimetre between the point and the nearest place that no plate
+  covers, and the first centimetre does not count.
+- The hidden edge of one layer comes through the layer above it. `lie_together` in `bind.py` gives the hidden edge the movement of the
+  part above it, up to 2.5 cm below that part. This share runs out over 2 cm, so what can be seen keeps its own movement. It works on
+  garments without loose cloth. Robes and tunics have `cinch` for the cloth below a belt, for the bones and for the sliders.
 - Spots of a plate show on the thin panel that lies on it. `pressed` in `light.py` lowers the plate below the panel by 2.5 mm.
 - A neck that bends comes through a scarf. A `cloth` with a `snug` lies on the skin. `ride` in `bind.py` gives it the weights with which it
   stays above the skin in the clips. In the smallest mesh `rim_points` in `light.py` keeps enough points at the openings, and `off_skin`
@@ -174,6 +181,8 @@ A material in an outfit file can have these numbers for its wear.
 
 - `wear` says how much paint has come off and how many scratches there are. The usual value is 0.5.
 - `dirt` says how much dirt lies in hollows, along the edges of plates and on the lower legs. The usual value is 1.
+- `least_light` is for the other looks. `looks.py` makes a colour at most this much darker than the original texture. The usual value is 0.8.
+- `grain` says how strong the fine creases of leather are. The usual value is 1, and smooth leather has less, such as 0.4.
 - `stained` covers whole faces of hard plates with dull grey and brown patches of 1 to 6 centimetres, with more of them on the legs.
   The usual value is 0, which gives clean faces. H1 has 1 on its white plates, because the plates of its original are stained like that.
   Compare the median brightness of the plates with the original before you change the colour of a plate.
@@ -188,7 +197,8 @@ with other stripes, signs and panel lines. Nobody writes these down.
 2. `$Q --gb 3 -- $PY overpaint.py views h_m k1_02` draws the six pictures of one look into `build/h_m/paint/k1_02`.
 3. The painter paints the pattern of the original onto our plates, and the wear with it. The brief for the painter is
    `equipment/pictures/LOOK.md`. The hard plates take their whole colour from the painting. Cloth keeps its weave and its colour, and takes
-   only what is painted on it.
+   only what is painted on it. On dark paint most of the light in a picture is shine. So the tool also measures how much light a painted
+   line adds, and divides it by the light of the lamps of `render.py`. Without that, gold lines on black plates were almost lost.
 4. `$PY rebuild.py h_m h_f` brings the painting onto both garments and writes the files of the game.
 
 No picture shows the inner side of a shin or of a forearm. There the tool continues the painted pattern of the plate, turned around like

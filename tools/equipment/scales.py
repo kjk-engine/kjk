@@ -25,6 +25,8 @@ is their mirror image.
     legs       how much the hem follows the thighs when no cloth is simulated, from 0 to 1
     room       the least distance to the clothes below the skirt in millimetres
     guide      the simple sheet that the game simulates, with the keys of `guides.py`: columns, rows, first, ease, slip and soft
+               edge says how firmly the hips hold the two front edges, from the second row of points down, with numbers from 0 to 1.
+               edge_columns is the number of columns of points at each edge that are held in this way
 """
 from __future__ import annotations
 
@@ -373,6 +375,10 @@ def guide(name: str, o: dict) -> dict:
         near, far, much = g["slip"]
         away = np.abs((angle.reshape(aa.shape)[:, 0] + 180) % 360 - 180)
         held[grid[(away >= near) & (away <= far), 0]] = much
+    # A hand swings past the front edges. Without a hold there, it gets below the edge and throws the whole skirt up.
+    for k, much in enumerate(g.get("edge", [])):
+        for side in range(g.get("edge_columns", 1)):
+            held[grid[[side, columns - 1 - side], k + 1]] = much
     move, weight = np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]), np.einsum("pk,pkb->pb", w, b["weight"][ids[i]])
     out = {"name": np.array("skirt"), "kind": np.array("skirt"), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": held, "bones": b["bones"], "weight": weight.astype("f4"), "channels": b["channels"],
            "moves": move.astype("f4"), "thickness": np.array((HIGH + INNER[0]) / 2)}

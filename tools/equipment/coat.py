@@ -525,9 +525,9 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     outer = x + core.normals(x, f) * thick / 2
     q = p["shawl"]
     for name, (v, g), lift, own in [("shawl", c.shawl(), c.shawl_lift, q["thick"] / 1000)] + [(f"cuff_{t}", a, None, p.get("cuff_thick", 4) / 1000) for t, a in zip("lr", c.cuffs())]:
-        # They follow the folds of the coat, and stay a little above its outer side.
+        # They follow the folds of the coat, and stay 1.5 mm above its outer side. With less room the coat comes through them in the light meshes.
         n = core.unit(build.even(v, g, core.normals(v, g), 0.012))
-        y = cl.above(v + n * (thick / 2 + own / 2 + 0.0012), g, outer, f, 0.0004 + own / 2, 0.02)
+        y = cl.above(v + n * (thick / 2 + own / 2 + 0.0020), g, outer, f, 0.0015 + own / 2, 0.02)
         n = core.unit(build.even(y, g, core.normals(y, g), 0.012))
         y = y + n * (lift(v) if lift else np.zeros(len(v)))[:, None]
         m = sh.thicken(y, g, own, own / 2.2, source=v)
@@ -694,9 +694,11 @@ def guide(name: str) -> list:
         on = mine[part] & ~arm
         links, much = ring.links(x, np.zeros(len(x)))
         share = np.where(on, STEP(0.0, g.get("soft", 40) / 1000, ring.top - x[:, 1]), 0)
-        # The coat above its held row, its sleeves and the sash lie on top of the cloth, and not below it (see `guides.make`).
-        above = kind("coat", "shawl", "cuff", "skirt", "belt", "sash", "clip")[part]
+        # The coat above its held row and its sleeves lie on top of the cloth, and not below it (see `guides.make`).
+        above = kind("coat", "shawl", "cuff", "skirt")[part]
         if sort == "skirt":
+            # The belt and all that is worn on it lie on the skirt. The coat hangs over them, so for the coat they count as things below.
+            above |= kind("belt", "sash", "clip", "strap")[part]
             above |= (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
         share[above & (share <= 0) & ~((sort == "cape") & kind("skirt")[part])] = guides.ABOVE
         got = {"name": np.array(file), "kind": np.array(sort), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),

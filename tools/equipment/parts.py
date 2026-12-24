@@ -61,6 +61,8 @@ A part of the trunk whose outline crosses the middle line is mirrored into one s
 A `zone` has no thickness. It is a place on the suit with its own material. A zone with a `fair` above 0 also smooths the form of the original
 there before any part is made. It takes away things that the original has as bumps and that become parts of their own, such as
 a belt or pockets, and creases where the original is broken.
+Where the smoothing comes too near to the skin, the build lifts the cloth again. With `"keep_off": false`, a zone goes without this lift.
+An armpit needs this when the lid of a hole lies deep inside the body there, because the lift would bring it out in patches.
 
 A zone with `form` forgets the form of the original there. The surface is laid smoothly over our body before any part is made, and all parts
 lie on it. The field holds rows with a place along the limb and the distance to the skin in millimetres, such as [[20, 8], [38, 17], [112, 12]].

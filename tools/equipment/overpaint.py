@@ -59,6 +59,7 @@ ENOUGH = {False: (0.02, 0.25), True: (0.0008, 0.008)}
 GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
 RELIEF = 0.0003          # The depth of a thin painted line that is almost black, in metres.
+GLOSS = 0.2, 0.05        # A painter may make the shine on a surface this much lighter or darker, as a share of it, without a new colour.
 GAIN = 0.72              # The light of the pictures. White paint stays below pure white, so that a painter can also make it lighter.
 # For each picture the views that stand side by side in it: the turn and the tilt of the camera, the middle, and the width in metres.
 # The two sides of the body are narrow, so they share a picture.
@@ -133,9 +134,9 @@ def moved(w, x: np.ndarray, by: np.ndarray) -> np.ndarray:
     """The same as `Warp.move`. It first works out what the moves of the anchors do to the warp, so millions of points take seconds."""
     wide = lambda q: torch.as_tensor(q, dtype=torch.float64, device=DEV)  # noqa: E731
     at, to, middle, out = wide(w.a), wide(w.inv @ by), wide(w.middle), x.copy()
-    for i in range(0, len(x), 100000):
-        q = wide(x[i : i + 100000])
-        out[i : i + 100000] += (torch.cat([-torch.cdist(q, at), torch.ones_like(q[:, :1]), q - middle], 1) @ to).cpu().numpy()
+    for i in range(0, len(x), 25000):
+        q = wide(x[i : i + 25000])
+        out[i : i + 25000] += (torch.cat([-torch.cdist(q, at), torch.ones_like(q[:, :1]), q - middle], 1) @ to).cpu().numpy()
     return out
 
 
@@ -247,33 +248,52 @@ def light_of(a: np.ndarray) -> np.ndarray:
     return (-b - np.sqrt(np.maximum(b * b - 0.56 * a * y, 0))) / (2 * a) + 0.004
 
 
-def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = False) -> np.ndarray:
-    """The painted detail as the logarithm of a factor on each colour, the same with the broad changes, and where the garment is."""
+def diffuse(nor: torch.Tensor) -> torch.Tensor:
+    """How much light a matt white surface sends out in our pictures, for each normal. The numbers are the lamps of `render.py`."""
+    lamps = ((0.6, 0.75, 0.55), (2.6, 2.5, 2.35), (2.6, 2.5, 2.3)), ((-0.85, 0.35, 0.25), (0.55, 0.62, 0.75), (1.1, 1.3, 1.6)), ((-0.2, 0.5, -0.9), (1.0, 0.95, 0.9), (1.3, 1.2, 1.1))
+    up = ((nor[:, 1:2] + 1.25) / 2.6).clamp(0, 1)
+    up = up * up * (3 - 2 * up)
+    sky, out = T((0.10, 0.095, 0.09)) * (1 - up) + T((0.42, 0.44, 0.48)) * up, 0
+    for at, strength, glow in lamps:
+        x = (nor @ T(np.array(at) / np.linalg.norm(at)))[:, None]
+        sky = sky + T(glow) * torch.exp(3 * (x - 1)) * 0.35
+        out = out + 0.96 / np.pi * T(strength) * x.clamp_min(0)
+    return (out + 0.55 * 0.85 * sky) * GAIN
+
+
+def change(was: np.ndarray, now: np.ndarray, wide: float, whole_look: bool = False) -> tuple:
+    """The painted detail as the logarithm of a factor on each colour, the same with the broad changes, where the garment is, and for a whole
+    look also how much more light comes from each place. The factor alone is wrong on dark paint, because most of the light there is shine."""
     lin = light_of if whole_look else lambda a: (a.astype(np.float32) / 255) ** 2.2 + 0.004  # noqa: E731
     seen = (np.abs(was.astype(int) - 128).max(2) > 2).astype(np.float32)
     seen = cv2.erode(seen, np.ones((5, 5)))
     before = np.log(lin(was))
     d = np.log(lin(now)) - before
+    more = lin(now) - lin(was)
+    more = np.sign(more) * np.maximum(np.abs(more) - np.where(more > 0, *GLOSS) * lin(was), 0)
     # A painted line is never at exactly the same dot as ours. On our own lines the change of their surroundings counts.
     slope = np.hypot(*(cv2.Sobel(before.mean(2), cv2.CV_32F, *k, ksize=3, scale=0.25) for k in ((1, 0), (0, 1))))
     line = np.clip((cv2.dilate(slope, np.ones((3, 3))) - 0.10) / 0.15, 0, 1) * seen
     free = np.maximum(seen * (1 - line), 1e-4)
     around = cv2.GaussianBlur(d * free[..., None], (0, 0), 4) / np.maximum(cv2.GaussianBlur(free, (0, 0), 4), 1e-4)[..., None]
     d += 0.85 * line[..., None] * (around - d)
+    more *= 1 - 0.85 * line[..., None]
     soft = lambda a: cv2.GaussianBlur(a, (0, 0), BROAD / wide * was.shape[1] / 2.5)  # noqa: E731
     whole = np.clip(d, -2 * STRONG, 2 * STRONG) if whole_look else np.clip(d, -STRONG, STRONG)
     d = d - soft(d * seen[..., None]) / np.maximum(soft(seen), 1e-3)[..., None]
     # Colours change less than the brightness. A painter likes to change the hue of the light.
     grey = d.mean(2, keepdims=True)
-    return np.clip(grey + 0.5 * (d - grey), -STRONG, STRONG), whole, seen
+    return np.clip(grey + 0.5 * (d - grey), -STRONG, STRONG), whole, seen, more
 
 
 def gather(name: str, look: dict | None, auto: bool) -> tuple:
-    """Reads the painted pictures: the garment as the painter saw it, and for its dots the fine change, the whole change and how sure it is."""
+    """Reads the painted pictures: the garment as the painter saw it, and for its dots the fine change, the whole change and how sure it is.
+
+    For a whole look the whole change has six numbers. The first three are the factor, and the others are added to the colour of the paint."""
     from render import camera
 
     c, at_home = Seen(name, look), folder(name, look)
-    total, broad, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (), ()))
+    total, broad, light, sharp, weight = (torch.zeros(c.n, *k, device=DEV) for k in ((3,), (3,), (3,), (), ()))
     done = []
     for k, tiles in PLACES.items():
         path = at_home / f"{k}_painted.png"
@@ -288,7 +308,7 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
         part, now = big // len(tiles), lined_up(was, now)
         for i, (yaw, pitch, middle, wide) in enumerate(tiles):
             cut = np.s_[:, i * part : (i + 1) * part]
-            d, whole, seen = change(was[cut], now[cut], wide, auto)
+            d, whole, seen, more = change(was[cut], now[cut], wide, auto)
             m, eye = camera(yaw, pitch, middle, wide, part / big)
             q = torch.cat([c.pos, torch.ones(c.n, 1, device=DEV)], 1) @ T(m).T
             x, y = (q[:, 0] * 0.5 + 0.5) * part, (0.5 - q[:, 1] * 0.5) * big
@@ -308,13 +328,15 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             # Two paintings never agree on a scratch. Almost everywhere only one of them counts, so nothing gets blurred.
             total += take(d) * w[:, None] ** SHARP
             broad += take(whole) * w[:, None] ** SHARP
+            light += take(more) * w[:, None] ** SHARP
             sharp += w**SHARP
             weight += w
         done.append(k)
     if not done:
         raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
-    return c, total / sharp, broad / sharp, ramp(weight, *ENOUGH[auto]), done
+    broad = torch.cat([broad / sharp, light / sharp / diffuse(c.nor).clamp_min(0.25)], 1) if auto else broad / sharp
+    return c, total / sharp, broad, ramp(weight, *ENOUGH[auto]), done
 
 
 def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -395,11 +417,11 @@ def lay_whole(c: Canvas, look: dict) -> None:
     """Gives the plates of a look from `looks.py` the colour of its painting. Cloth keeps its weave and its colour, and takes only what is
     painted on it. The wear of `materials.py` lies over the painting at half its strength, because a painter adds wear too."""
     with np.load(detail_file(c.name, look)) as z:
-        a = np.concatenate([z["whole"], z["sure"]], 2).astype(np.float32)
+        a = np.concatenate([z["whole"][..., :3], z["sure"], z["whole"][..., 3:]], 2).astype(np.float32)
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
-    d, sure = a[:, :3], a[:, 3].clamp(0, 1)
+    d, sure, more = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:]
     worn = c.base.clone()
     keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
     maps.paint(c.fresh(), maps.clean(look))
@@ -407,10 +429,17 @@ def lay_whole(c: Canvas, look: dict) -> None:
     c.rough, c.metal, c.height, c.glow, c.coat = keep
     hard = ((c.family == materials.HARD) & (c.metal < 0.5)).float()[:, None]
     around = torch.stack([c.blur(d[:, k], 0.05) for k in range(3)], 1)
+    mark = ramp((d - around).mean(1), 0.5, 1.1)[:, None]        # A line or a sign on cloth is much lighter than a painted fold.
     d = torch.where(hard > 0, d, (d - 0.7 * around).clamp(-SOFT, SOFT) * 0.6)
     grey = d.mean(1)
     c.height += RELIEF * (grey - c.blur(grey, 0.003)).clamp(-1, 0.4)
-    painted_on = (new * torch.exp(d)).clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5
+    painted_on = new * torch.exp(d)
+    if more.shape[1]:
+        # On dark paint a line of gold is much lighter than the factor says, and a black line on red paint is darker.
+        own = new + more
+        lighter = torch.where(hard > 0, own, new + mark * more)
+        painted_on = torch.where(more > 0, torch.maximum(painted_on, lighter), torch.where(hard > 0, torch.maximum(torch.minimum(painted_on, own), 0.5 * painted_on), painted_on))
+    painted_on = painted_on.clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5
     c.base = (worn * (1 - sure[:, None]) + painted_on * sure[:, None]).clamp(0, 1)
 
 
