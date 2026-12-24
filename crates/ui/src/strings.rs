@@ -113,9 +113,9 @@ pub const SHORTER: [(&str, &[&str]); 5] = [
     ("First/Third Person: ", &["View: "]),
     ("Camera: Over the Shoulder", &["Camera: Shoulder"]),
 ];
-pub const ENTER_HELP: &str = "The view you start in when you put your weapons away (Default Camera only).\n\nKeep Current View: The view does not change.\nRemember: The view you last used with your weapons away.\nFirst Person or Third Person: Always that view.\n\nYou can still switch views at any time.\n\nDefault: Keep Current View.";
-pub const MELEE_ENTER_HELP: &str = "The view you start in when you draw a melee weapon or raise your fists (Melee Camera only).\n\nKeep Current View: The view does not change.\nRemember: The view you last used with a melee weapon or your fists ready.\nFirst Person or Third Person: Always that view.\n\nYou can still switch views at any time.\n\nDefault: Keep Current View.";
-pub const GUN_ENTER_HELP: &str = "The view you start in when you draw a gun (Guns Camera only).\n\nKeep Current View: The view does not change.\nRemember: The view you last used with a gun ready.\nFirst Person or Third Person: Always that view.\n\nYou can still switch views at any time.\n\nDefault: Keep Current View.";
+pub const ENTER_HELP: &str = "The view you start in when you put your weapons away (Default Camera only). You can still switch views.\n\nKeep Current View: No change.\n\nRemember: Your last view with your weapons away.\n\nFirst Person: Always first person.\n\nThird Person: Always third person.\n\nDefault: Keep Current View.";
+pub const MELEE_ENTER_HELP: &str = "The view you start in with a melee weapon or fists ready (Melee Camera only). You can still switch views.\n\nKeep Current View: No change.\n\nRemember: Your last view with a melee weapon or fists.\n\nFirst Person: Always first person.\n\nThird Person: Always third person.\n\nDefault: Keep Current View.";
+pub const GUN_ENTER_HELP: &str = "The view you start in when you draw a gun (Guns Camera only). You can still switch views.\n\nKeep Current View: No change.\n\nRemember: Your last view with a gun ready.\n\nFirst Person: Always first person.\n\nThird Person: Always third person.\n\nDefault: Keep Current View.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
