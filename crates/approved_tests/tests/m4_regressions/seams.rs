@@ -5,15 +5,17 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use collision::{BoxWorld, Solid, UNIT};
-use sim::combat::sheet::Sheet;
+use sim::combat::sheet::{Sheet, factions};
+use sim::determinism::ground_point;
 use sim::interest::{Doors, goes_through};
+use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::motion::AnimTable;
 use sim::{
-    CellFrame, CellId, Command, Level, PortalSpec, Seat, SimId, SimWorld, StepReason, TickInput,
-    Universe, WorldConfig, buttons,
+    CellFrame, CellId, Command, EntityState, Kind, Level, PortalSpec, Seat, SimId, SimWorld,
+    StepReason, TickInput, Universe, WorldConfig, buttons,
 };
 
-use crate::{A, B, avatar, edit, origin, portal, shot, universe_of};
+use crate::{A, B, at_war, avatar, edit, origin, portal, shot, universe_of};
 
 /// How long the fight takes: 20 seconds.
 const FIGHT: u64 = 2_500;
@@ -267,12 +269,83 @@ fn a_portal_without_a_direction_is_refused() {
     assert!(universe.add_portal(portal()).is_ok());
 }
 
+/// A doorway in a box of 20 units around `own` in A, where the player goes. The
+/// box in B is 100 units before the one in A.
+fn doorway_around(universe: &mut Universe, own: [f32; 3]) -> SimId {
+    let corner = |half: f32, x: f32| [own[0] + x + half, own[1] + half, own[2] + half];
+    let [here, there] = [0.0, -100.0 - APART as f32];
+    universe
+        .add_portal(PortalSpec {
+            a_to_b_min_units: corner(-20.0, here),
+            a_to_b_max_units: corner(20.0, here),
+            b_to_a_min_units: corner(-20.0, there),
+            b_to_a_max_units: corner(20.0, there),
+            ..portal()
+        })
+        .unwrap();
+    let player = avatar(universe, Seat(0));
+    edit(universe, A, |cell| *origin(cell, player) = own);
+    player
+}
+
+/// Whether an enemy keeps the player in the doorway in which it stands. The
+/// client is told the same as the host decides.
+fn is_kept(universe: &mut Universe, case: &str) -> bool {
+    let snapshots = [A, B].map(|id| (id, Arc::new(crate::snapshot(universe, id))));
+    let gates = Doors::of(universe).gates(Seat(0), &snapshots.into());
+    crate::step(universe, 1);
+    let kept = universe.seat_cell(Seat(0)) == Some(A);
+    assert_eq!(gates.is_empty(), kept, "the gates, {case}");
+    kept
+}
+
+/// The module and the scripts decide who is an enemy at a doorway, as they do in
+/// every other fight.
+#[test]
+fn the_module_decides_who_is_an_enemy_at_a_doorway() {
+    use factions::{FRIENDLY_1, HOSTILE_1, HOSTILE_2};
+    // The faction at war with the players, that of the creature in the module,
+    // and that which a script gave it.
+    for (hostile, own, given, kept) in [
+        (HOSTILE_1, HOSTILE_1, None, true),
+        (HOSTILE_2, HOSTILE_2, None, true),
+        (HOSTILE_1, FRIENDLY_1, None, false),
+        (HOSTILE_1, HOSTILE_2, None, false),
+        (HOSTILE_1, FRIENDLY_1, Some(HOSTILE_1), true),
+        (HOSTILE_1, HOSTILE_1, Some(FRIENDLY_1), false),
+    ] {
+        let level = crate::with_module(&at_war(hostile), |module| {
+            module.placements.push(Placement::Own(ObjectData {
+                kind: ObjectKind::Creature,
+                sheet: Some(Sheet {
+                    faction: own,
+                    ..Sheet::commoner()
+                }),
+                ..ObjectData::unknown("foe", ground_point(-6.0, 0.0, 0.0), 0.0)
+            }));
+        });
+        let mut universe = jedi_in(level);
+        let mut foe = [0.0; 3];
+        edit(&mut universe, A, |cell| {
+            let creature =
+                |one: &&mut EntityState| matches!(one.kind, Kind::Object(ObjectKind::Creature, _));
+            let creature = cell.entities.iter_mut().find(creature);
+            let creature = creature.expect("the creature");
+            creature.fighter.as_mut().expect("it can fight").faction = given;
+            foe = creature.player.expect("it has a body").origin;
+        });
+        doorway_around(&mut universe, [foe[0] + 60.0, foe[1], foe[2]]);
+        let case = format!("war with {hostile}, a creature of {own}, then of {given:?}");
+        assert_eq!(is_kept(&mut universe, &case), kept, "{case}");
+    }
+}
+
 /// An enemy behind a closed door does not keep a character in a doorway, and one
-/// behind an open door does. The client is told the same as the host decides.
+/// behind an open door does.
 #[test]
 fn a_closed_door_ends_a_fight_at_a_doorway() {
     for is_open in [false, true] {
-        let level = approved_tests::proving_ground();
+        let level = at_war(factions::HOSTILE_1);
         let module = level.module().expect("a module");
         let entry = module.entry.position;
         let door = module.object(0).expect("the door").position;
@@ -283,39 +356,18 @@ fn a_closed_door_ends_a_fight_at_a_doorway() {
         };
         let (own, enemy) = (beside(1.0), beside(-1.0));
         let mut universe = jedi_in(level);
-        // The box in B is 100 units before the one in A.
-        let corner = |half: f32, x: f32| [own[0] + x + half, own[1] + half, own[2] + half];
-        let [here, there] = [0.0, -100.0 - APART as f32];
-        universe
-            .add_portal(PortalSpec {
-                a_to_b_min_units: corner(-20.0, here),
-                a_to_b_max_units: corner(20.0, here),
-                b_to_a_min_units: corner(-20.0, there),
-                b_to_a_max_units: corner(20.0, there),
-                ..portal()
-            })
-            .unwrap();
-        let player = avatar(&mut universe, Seat(0));
+        doorway_around(&mut universe, own);
         let made = universe.spawn_npc_in_cell(A, "ENEMY", "n_enemy", enemy, 60_000, 1);
         assert!(made.is_some(), "the cell has ids left");
         edit(&mut universe, A, |cell| {
-            *origin(cell, player) = own;
             let mut objects = cell
                 .entities
                 .iter_mut()
                 .filter_map(|one| one.object.as_mut());
             objects.next().expect("the door").state = u8::from(is_open);
         });
-        let snapshots = [A, B].map(|id| (id, Arc::new(crate::snapshot(&mut universe, id))));
-        let gates = Doors::of(&universe).gates(Seat(0), &snapshots.into());
-        assert_eq!(gates.is_empty(), is_open, "the gates, door open {is_open}");
-        crate::step(&mut universe, 1);
-        let home = if is_open { A } else { B };
-        assert_eq!(
-            universe.seat_cell(Seat(0)),
-            Some(home),
-            "door open {is_open}"
-        );
+        let case = format!("door open {is_open}");
+        assert_eq!(is_kept(&mut universe, &case), is_open, "{case}");
     }
 }
 

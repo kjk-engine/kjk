@@ -2180,8 +2180,7 @@ impl Snapshot {
         }
         let side = |entity: &EntityState, party: bool| {
             let fighter = entity.fighter.as_ref()?;
-            let sheet = (entity.sheet)
-                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))?;
+            let sheet = instances.sheet_of(entity)?;
             Some(crate::module::Side {
                 id: entity.id.0,
                 faction: fighter.faction.unwrap_or(sheet.faction),

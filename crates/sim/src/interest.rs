@@ -11,12 +11,12 @@ use collision::UNIT;
 use sim_core::universe::{CellFrame, FramePos, Portal};
 use sim_core::{CellId, SimId};
 
+use crate::Instances;
 use crate::input::Seat;
-
-use crate::snapshot::Snapshot;
+use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
-use crate::universe_band::{Band, fighter_of, leads_on};
+use crate::universe_band::{Band, Combatant, Place, leads_on};
 pub use crate::universe_near::near;
 pub use crate::universe_traveller::take_through;
 
@@ -135,27 +135,32 @@ impl<'a> Doors<'a> {
 
     /// Whether an enemy at `portal` keeps the character of `seat` in `cell`.
     fn is_kept(&self, seat: Seat, cell: CellId, portal: &Portal, snapshots: &Snapshots) -> bool {
+        if cell != portal.spec.band_owner() {
+            return false;
+        }
         let (Some(there), Some(world)) = (snapshots.get(&cell), self.universe.cell(cell)) else {
             return false;
         };
-        let Some((at, own)) = there.body(seat).and_then(fighter_of) else {
+        let is_near = |body: &EntityState| {
+            let at = body.player.as_ref().map(|player| player.origin);
+            at.is_some_and(|at| portal.in_seam_band(cell, at))
+        };
+        let Some(own) = there.body(seat).filter(|body| is_near(body)) else {
             return false;
         };
-        if cell != portal.spec.band_owner() || !portal.in_seam_band(cell, at) {
-            return false;
-        }
-        let fighters = there.entities.iter().filter_map(fighter_of);
         let level = world.sim().level().clone();
-        let doors = level.states_in(there);
+        let instances = Instances::in_snapshot(&level, there);
+        let combatant = |entity| Combatant::of_entity(there, &instances, entity);
+        let place = Place {
+            doors: level.states_in(there),
+            reputation: Arc::clone(&there.standing),
+            level,
+        };
         let now_ms = self.universe.campaign().clock.time_ms;
-        Band::of(
-            portal,
-            self.universe.frames(),
-            (level, doors),
-            fighters,
-            now_ms,
-        )
-        .is_some_and(|band| band.enemy_keeps(own, at))
+        let fighters = there.entities.iter().filter_map(combatant);
+        Band::of(portal, self.universe.frames(), place, fighters, now_ms)
+            .zip(combatant(own))
+            .is_some_and(|(band, own)| band.enemy_keeps(own))
     }
 
     /// What `seat` is sent after a tick with these `snapshots`.

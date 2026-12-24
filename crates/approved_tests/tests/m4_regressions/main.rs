@@ -30,8 +30,9 @@ use script_ncs::catalog::Catalog;
 use script_ncs::compile::compile;
 use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
-use sim::combat::sheet::Weapon;
+use sim::combat::sheet::{Weapon, factions};
 use sim::inventory::Item;
+use sim::module::Repute;
 use sim::script::{Library, Pending};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
@@ -295,6 +296,13 @@ fn with_module(level: &Level, change: impl FnOnce(&mut sim::module::ModuleData))
     let mut data = sim::module::ModuleData::clone(level.module().expect("a module"));
     change(&mut data);
     level.clone().with_module(data)
+}
+
+/// The proving ground, where the faction `hostile` fights the players.
+fn at_war(hostile: u8) -> Level {
+    with_module(&approved_tests::proving_ground(), |module| {
+        module.repute = Repute::at_war([factions::PLAYER, hostile]);
+    })
 }
 
 /// A component of a mod: its name, how long its rows last, and where they store

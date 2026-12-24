@@ -453,6 +453,11 @@ impl Instances {
         }
     }
 
+    /// The sheet of `entity`: its own, or that of its facts.
+    pub fn sheet_of(&self, entity: &EntityState) -> Option<crate::combat::Sheet> {
+        (entity.sheet).or_else(|| self.of_entity(entity)?.sheet)
+    }
+
     /// Every instance with facts, by number.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &ObjectData)> {
         let made = self.made_facts.iter().map(Option::as_ref);

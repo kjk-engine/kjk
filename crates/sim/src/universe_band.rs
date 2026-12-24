@@ -4,7 +4,9 @@
 //! a portal, or attacks near anybody there, is therefore taken into one of the
 //! portal's two cells, its owner (`PortalSpec::band_owner`), if the owner has a
 //! floor at that place. An enemy counts only when neither a wall nor a closed
-//! door of the owner's level is between the two.
+//! door of the owner's level is between the two. Who is an enemy is decided as in
+//! every other fight (`object::relation`), with the factions of the owner's
+//! module.
 //!
 //! The same rule keeps a character in the owner cell, although it stands in the
 //! doorway. Otherwise it would go through and be taken back again and again. The
@@ -15,28 +17,129 @@
 //! side. It goes to the other cell when nothing keeps it any more
 //! (`Portal::passed`). So does one whose player's client loaded the cell late.
 //!
+//! A creature stays in its cell when the other cell's module lacks one of its
+//! scripts or its conversation (`Libraries`). Its death script would never run
+//! there.
+//!
 //! A bolt goes through when it flies towards the other cell. While somebody who
 //! stays in the doorway is in front of it, it stays too, or it could never hit
 //! that character.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use collision::UNIT;
 use sim_core::math::{dot, sub};
 use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
-use sim_world::{Fighter, Fighting, Id, Object, Player};
+use sim_world::object::{Adjustments, Side, party_faction, relation};
+use sim_world::world::{in_party, sheet_of, side_of};
+use sim_world::{Avatar, Fighter, Fighting, Id, Object, Player, PlayerSheet};
 
-use crate::Level;
 use crate::cell_world::CellWorld;
+use crate::combat::damage::Relation;
+use crate::combat::sheet::{Sheet, factions};
 use crate::motion::EYE_HEIGHT;
-use crate::snapshot::EntityState;
+use crate::script::Library;
+use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::{Universe, seam_engagement};
+use crate::world::scripts::Scripts;
+use crate::{Instances, Level};
 
 /// A character that an enemy keeps in the owner cell goes when the enemy is so
 /// many times as far away as when it was taken. Without a difference it would go
 /// to and fro at that distance.
 const LETS_GO: f32 = 1.25;
+
+/// The components of a character that can fight.
+pub(crate) type Body<'a> = (
+    &'a Id,
+    Option<&'a Avatar>,
+    &'a Player,
+    &'a Fighting,
+    Option<&'a PlayerSheet>,
+    Option<&'a Object>,
+);
+
+/// A character that can fight, as the rule at a portal reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct Combatant<'a> {
+    /// Its place in sim units.
+    pub at: [f32; 3],
+    pub fighter: &'a Fighter,
+    pub side: Side,
+}
+
+impl<'a> Combatant<'a> {
+    pub fn of_body((id, avatar, body, fighting, sheet, object): Body<'a>) -> Self {
+        let fighter = &fighting.0;
+        Self {
+            at: body.0.origin,
+            fighter,
+            side: side_of(id.0, avatar, fighter, &sheet_of(sheet, object)),
+        }
+    }
+
+    /// The same from a snapshot, if `entity` can fight. `instances` is
+    /// `Instances::in_snapshot` of it.
+    pub fn of_entity(
+        snapshot: &Snapshot,
+        instances: &Instances,
+        entity: &'a EntityState,
+    ) -> Option<Self> {
+        let fighter = entity.fighter.as_ref()?;
+        let sheet = instances.sheet_of(entity).unwrap_or_else(Sheet::commoner);
+        Some(Self {
+            at: entity.player.as_ref()?.origin,
+            fighter,
+            side: Side {
+                id: entity.id.0,
+                faction: fighter.faction.unwrap_or(sheet.faction),
+                party: snapshot.in_party(entity),
+            },
+        })
+    }
+}
+
+/// The scripts and conversations of each cell. A cell without a module runs none.
+pub(crate) struct Libraries(BTreeMap<CellId, Arc<Library>>);
+
+impl Libraries {
+    pub fn of(cells: &BTreeMap<CellId, CellWorld>) -> Self {
+        let of_one = |cell: &CellWorld| {
+            let level = cell.sim().level();
+            level.module().and_then(|_| level.scripts().cloned())
+        };
+        let all = cells.iter().map(|(id, cell)| Some((*id, of_one(cell)?)));
+        Self(all.flatten().collect())
+    }
+
+    /// Whether a character can go from one cell to another with all that its
+    /// scripts and its conversation do. A member of the party always can.
+    pub fn go_along(
+        &self,
+        [from, to]: [CellId; 2],
+        avatar: Option<&Avatar>,
+        fighter: Option<&Fighting>,
+        object: Option<&Object>,
+    ) -> bool {
+        let facts = object.and_then(|object| object.facts.as_deref());
+        let (Some(facts), Some(here)) = (facts, self.0.get(&from)) else {
+            return true;
+        };
+        fighter.is_some_and(|fighter| in_party(avatar, &fighter.0))
+            || here.shares(facts, self.0.get(&to).map(Arc::as_ref))
+    }
+}
+
+/// The owner of a portal, as the fight there needs it.
+pub(crate) struct Place {
+    pub level: Level,
+    /// How its doors stand (`Level::states`).
+    pub doors: Option<Vec<u8>>,
+    /// What scripts changed about how the factions stand to each other.
+    pub reputation: Arc<Adjustments>,
+}
 
 /// The fight at one portal in one tick.
 pub(crate) struct Band<'a> {
@@ -45,24 +148,21 @@ pub(crate) struct Band<'a> {
     pub other: CellId,
     /// The way from the other cell to the owner.
     way: RigidXform,
-    /// The level of the owner, and how its doors stand (`Level::states`).
-    level: Level,
-    doors: Option<Vec<u8>>,
-    /// The place and the faction of each living fighter of the owner near the
+    place: Place,
+    /// The place and the side of each living fighter of the owner near the
     /// portal.
-    fighters: Vec<([f32; 3], u8)>,
+    fighters: Vec<([f32; 3], Side)>,
     now_ms: u64,
 }
 
 impl<'a> Band<'a> {
-    /// `level` is the level of the owner cell with the states of its doors, and
-    /// `fighters` are the fighters there, with their places in sim units. There
-    /// is no answer for a closed portal or an unknown cell.
+    /// `place` is the owner cell, and `fighters` are the fighters there. There is
+    /// no answer for a closed portal or an unknown cell.
     pub fn of<'b>(
         portal: &'a Portal,
         frames: &BTreeMap<CellId, CellFrame>,
-        (level, doors): (Level, Option<Vec<u8>>),
-        fighters: impl Iterator<Item = ([f32; 3], &'b Fighter)>,
+        place: Place,
+        fighters: impl Iterator<Item = Combatant<'b>>,
         now_ms: u64,
     ) -> Option<Self> {
         portal.spec.open.then_some(())?;
@@ -70,16 +170,15 @@ impl<'a> Band<'a> {
         let other = portal.other_side(owner)?;
         let way = frame_xform(frames, other, owner)?;
         let near = fighters
-            .filter(|(at, fighter)| fighter.alive() && portal.in_seam_band(owner, *at))
-            .map(|(at, fighter)| (at, faction(fighter)))
+            .filter(|one| one.fighter.alive() && portal.in_seam_band(owner, one.at))
+            .map(|one| (one.at, one.side))
             .collect();
         Some(Self {
             portal,
             owner,
             other,
             way,
-            level,
-            doors,
+            place,
             fighters: near,
             now_ms,
         })
@@ -96,54 +195,72 @@ impl<'a> Band<'a> {
         let world = cell.peek();
         let mut objects = world.query::<&Object>();
         let doors = level.states(objects.iter(world).map(|one| (one.index, &one.state)));
-        let mut bodies = world.query::<(&Player, &Fighting)>();
-        let fighters = (bodies.iter(world)).map(|(body, fighter)| (body.0.origin, &fighter.0));
-        Self::of(portal, frames, (level, doors), fighters, now_ms)
+        let mut bodies = world.query::<Body<'static>>();
+        let fighters = bodies.iter(world).map(Combatant::of_body);
+        let place = Place {
+            level,
+            doors,
+            reputation: Arc::clone(&world.resource::<Scripts>().state.reputation),
+        };
+        Self::of(portal, frames, place, fighters, now_ms)
     }
 
-    /// Whether the owner cell takes `fighter`, who is at `at` in the other cell.
-    pub fn takes(&self, fighter: &Fighter, at: [f32; 3]) -> bool {
-        let there = self.way.apply_units(at);
-        fighter.alive()
-            && self.portal.in_seam_band(self.other, at)
-            && (self.is_near(there, 1.0, |other| are_enemies(fighter, other))
-                || seam_engagement(fighter, self.now_ms) && self.is_near(there, 1.0, |_| true))
-            && has_floor(&self.level, there)
+    /// Whether the owner cell takes `who`, who is in the other cell.
+    pub fn takes(&self, who: Combatant) -> bool {
+        let there = self.way.apply_units(who.at);
+        who.fighter.alive()
+            && self.portal.in_seam_band(self.other, who.at)
+            && (self.is_near(there, 1.0, |other| self.are_enemies(who.side, other))
+                || seam_engagement(who.fighter, self.now_ms) && self.is_near(there, 1.0, |_| true))
+            && has_floor(&self.place.level, there)
     }
 
-    /// Whether the owner cell keeps `fighter`, who is at `at` in it.
-    pub fn keeps(&self, fighter: &Fighter, at: [f32; 3]) -> bool {
-        self.enemy_keeps(fighter, at)
+    /// Whether the owner cell keeps `who`, who is in it.
+    pub fn keeps(&self, who: Combatant) -> bool {
+        self.enemy_keeps(who)
             || attack_keeps(
                 self.portal,
                 self.owner,
-                &self.level,
-                fighter,
-                at,
+                &self.place.level,
+                who.fighter,
+                who.at,
                 self.now_ms,
             )
     }
 
-    /// Whether an enemy near `fighter` keeps it in the owner cell.
-    pub fn enemy_keeps(&self, fighter: &Fighter, at: [f32; 3]) -> bool {
-        fighter.alive()
-            && self.portal.in_seam_band(self.owner, at)
-            && self.is_near(at, LETS_GO, |other| are_enemies(fighter, other))
-            && has_floor(&self.level, at)
+    /// Whether an enemy near `who` keeps it in the owner cell.
+    pub fn enemy_keeps(&self, who: Combatant) -> bool {
+        who.fighter.alive()
+            && self.portal.in_seam_band(self.owner, who.at)
+            && self.is_near(who.at, LETS_GO, |other| self.are_enemies(who.side, other))
+            && has_floor(&self.place.level, who.at)
     }
 
-    /// Whether one of the owner's fighters that `counts`, by its faction, is
-    /// closer to `at` than `times` half of the band's depth, and in sight from
-    /// there. The line of sight is asked for last, because it takes longest.
-    fn is_near(&self, at: [f32; 3], times: f32, counts: impl Fn(u8) -> bool) -> bool {
+    /// Whether one of the two is hostile to the other. In an area without a
+    /// module, that is so for the party and the first hostile faction.
+    fn are_enemies(&self, one: Side, other: Side) -> bool {
+        let Some(module) = self.place.level.module() else {
+            let both = [one, other].map(party_faction);
+            return both.contains(&factions::PLAYER) && both.contains(&factions::HOSTILE_1);
+        };
+        let standing = module.repute.with(&self.place.reputation);
+        [(one, other), (other, one)]
+            .iter()
+            .any(|(from, to)| relation(Some(standing), *from, *to) == Relation::Hostile)
+    }
+
+    /// Whether one of the owner's fighters that `counts`, by its side, is closer
+    /// to `at` than `times` half of the band's depth, and in sight from there.
+    /// The line of sight is asked for last, because it takes longest.
+    fn is_near(&self, at: [f32; 3], times: f32, counts: impl Fn(Side) -> bool) -> bool {
         let near = times * self.portal.spec.band_half_depth_units;
         let sees = |place| {
             let eye = |[x, y, z]: [f32; 3]| [x, y, z + EYE_HEIGHT];
-            (self.level).sees(self.doors.as_deref(), eye(at), eye(place))
+            (self.place.level).sees(self.place.doors.as_deref(), eye(at), eye(place))
         };
-        self.fighters.iter().any(|&(place, faction)| {
+        self.fighters.iter().any(|&(place, side)| {
             let apart = sub(at, place);
-            counts(faction) && dot(apart, apart) <= near * near && sees(place)
+            dot(apart, apart) <= near * near && counts(side) && sees(place)
         })
     }
 }
@@ -200,21 +317,6 @@ pub(crate) fn leads_on(
     let passed = || portal.passed(frames, cell, at);
     (portal.crossing_target(cell, at))
         .or_else(|| passed().filter(|_| portal.nearest(cell, at).is_some_and(sees)))
-}
-
-/// The place of a character in sim units, if it can fight.
-pub(crate) fn fighter_of(entity: &EntityState) -> Option<([f32; 3], &Fighter)> {
-    Some((entity.player.as_ref()?.origin, entity.fighter.as_ref()?))
-}
-
-fn faction(fighter: &Fighter) -> u8 {
-    fighter.faction.unwrap_or(0)
-}
-
-/// Whether `fighter` and somebody of the faction `other` are enemies. The hostile
-/// faction and the players' one are.
-fn are_enemies(fighter: &Fighter, other: u8) -> bool {
-    [(1, 0), (0, 1)].contains(&(faction(fighter), other))
 }
 
 fn metres(at: [f32; 3]) -> [f32; 3] {
@@ -306,10 +408,10 @@ impl Universe {
             return BTreeSet::new();
         };
         let world = cell.peek();
-        let mut all = world.query::<(&Id, &Player, &Fighting)>();
+        let mut all = world.query::<Body<'static>>();
         (all.iter(world))
             .filter(|(id, ..)| asked.contains(&id.0))
-            .filter(|(_, body, fighter)| band.keeps(&fighter.0, body.0.origin))
+            .filter(|body| band.keeps(Combatant::of_body(*body)))
             .map(|(id, ..)| id.0)
             .collect()
     }
