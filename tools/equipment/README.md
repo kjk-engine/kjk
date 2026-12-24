@@ -107,6 +107,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   outline are rounded, in steps of 1.2 degrees around the neck. The usual value is 4, and 1.2 keeps a pointed collar pointed.
 - The details `step`, `paint`, `slot` and `ribs` can follow a `line`. `width` then says how wide they are in millimetres.
 - `suit_folds` makes the folds of trousers and sleeves. `{"seconds": 0.9, "loose": 2.3}` gives cloth that hangs loosely.
+  `{"soft": 22}` evens out the places where the cloth folds over itself, over 22 millimetres. A height cannot show such a fold. Without the
+  entry it becomes a hard edge, such as above the elbow of a wide sleeve.
   `{"inside": 4}` holds the cloth where it lies 4 mm or more inside the body. An original with an open armhole needs it, because the cover of
   the hole lies deep in the armpit, and the folds would push it out in patches.
 - In the smallest mesh the suit lies 11 mm lower near plates, pads and layers, so that it stays below them. Where no such part is near, it
@@ -268,7 +270,8 @@ finished. After that `rebuild.py --show` finds nothing to do on this PC. A garme
 The owner's account allows one machine with a graphics card at a time, and another computer of the owner may take that place as soon as it is
 free. So never stop the machine to get a larger one, unless you can do without any machine for some hours.
 `$PY far.py up mac-gear-cpu --gpu none` starts a machine that has only processor cores. It can run beside the one with a graphics card, and it
-costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. The painting steps take very long on it.
+costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. `far.py` leaves out the painting steps there.
+The account allows three machines of all kinds at the same time.
 
 The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
 `$PY rebuild.py <garments>` runs it. With `rebuild --cloth`, `far.py` starts this test itself and waits for it.
@@ -311,11 +314,15 @@ $PY far.py try job.sh --send bind.py h_f.json pairs.py --out F:/trial/result
 ```
 
 - The job starts in an empty folder with the sent files. `python` is the environment of the tools.
-- `$TOOLS` is a copy of `tools/equipment` that belongs to this job alone. A sent file replaces the tool or the outfit file of the same name in it.
+- `$TOOLS` is a copy of `tools/equipment` that belongs to this job alone. `far.py` compares it with this PC first and sends every tool and every
+  outfit file that has changed. A file after `--send` replaces the tool or the outfit file of the same name in it.
 - `$EQ` is the data folder, as the last `rebuild` has left it. Never write into it. Copy what you need from `$EQ/build/h_f` into the folder
   `build/h_f` of the job. The tools use this folder for their results.
+- A garment that no `rebuild` has sent to the machine is missing in `$EQ`. `$PY far.py give e_m e_f --session <name>` sends the files that the
+  step `build` of these garments reads, and the pictures and models of their originals. It builds nothing.
 - Whatever the job puts into its folder `out` arrives in the folder after `--out`. Everything else is deleted.
-- At most three of these jobs run at once, beside the garments of `rebuild`. The others wait. A job should need less than 3 GB of video memory
+- At most three of these jobs run at once on a machine with a graphics card, beside the garments of `rebuild`. Without a graphics card there
+  are places for five. The other jobs wait. A job should need less than 3 GB of video memory
   and only a few minutes.
 - The program here only asks for news every few seconds. Do not start it with a limit of time, because the job over there would go on
   without anybody who takes its results.
