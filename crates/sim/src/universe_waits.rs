@@ -97,6 +97,14 @@ pub(crate) fn locked_with(fighter: &Fighter) -> impl Iterator<Item = SimId> {
     lock.into_iter().chain(grapple)
 }
 
+/// `id` and everybody who is locked together with it. `fighter` is how it fights.
+pub(crate) fn with_locked(
+    id: SimId,
+    fighter: Option<&Fighter>,
+) -> impl Iterator<Item = SimId> + use<'_> {
+    std::iter::once(id).chain(fighter.into_iter().flat_map(locked_with))
+}
+
 /// Adds to `staying` everybody who is locked together with one of them.
 pub(crate) fn with_partners(staying: &mut BTreeSet<SimId>, pairs: &[(SimId, SimId)]) {
     let mut found = true;

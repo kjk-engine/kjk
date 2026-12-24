@@ -14,12 +14,13 @@ use sim_core::{CellId, SimId};
 use crate::anchor;
 use crate::input::Seat;
 
-use crate::snapshot::Snapshot;
+use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::Universe;
 pub use crate::universe_band::goes_through;
 use crate::universe_band::{Band, fighter_of, leads_on};
 pub use crate::universe_near::near;
 pub use crate::universe_traveller::take_through;
+use crate::universe_waits::with_locked;
 
 /// The most cells that one player is sent.
 pub const MAX_SEEN_CELLS: usize = 4;
@@ -125,7 +126,6 @@ impl<'a> Doors<'a> {
             return Vec::new();
         };
         let body = snapshots.get(&cell).and_then(|there| there.body(seat));
-        let body = body.map(|body| body.id);
         let mut gates: Vec<u32> = self
             .out_of(cell)
             .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
@@ -137,9 +137,13 @@ impl<'a> Doors<'a> {
         gates
     }
 
-    /// Whether `body` can ever go into `cell`.
-    fn can_enter(&self, body: Option<SimId>, cell: CellId) -> bool {
-        !body.is_some_and(|body| anchor::moves(self.universe.frames(), body, cell))
+    /// Whether `cell` moves neither with `body` nor with somebody who is locked
+    /// together with it.
+    fn can_enter(&self, body: Option<&EntityState>, cell: CellId) -> bool {
+        body.is_none_or(|body| {
+            with_locked(body.id, body.fighter.as_ref())
+                .all(|one| !anchor::moves(self.universe.frames(), one, cell))
+        })
     }
 
     /// Whether an enemy at `portal` keeps the character of `seat` in `cell`.
@@ -194,11 +198,10 @@ impl<'a> Doors<'a> {
         let at = body.map(|body| body.position);
         let near = at.map_or_else(Vec::new, |at| self.nearest_open(home, at));
         let level = self.universe.cell(home).map(|cell| cell.sim().level());
-        let own = body.map(|body| body.id);
         let (waits, others): (Vec<_>, Vec<_>) = near.into_iter().partition(|(portal, other)| {
             let there = at.map(|at| at.map(units)).zip(level);
             there.is_some_and(|(at, level)| leads_on(portal, frames, level, home, at).is_some())
-                && self.can_enter(own, *other)
+                && self.can_enter(body, *other)
         });
         let add_near = |set: &mut Set, near: &[(&Portal, CellId)]| {
             for (portal, other) in near {
@@ -220,6 +223,7 @@ impl<'a> Doors<'a> {
             has.waited_for = waits.iter().any(|(_, other)| *other == has.cell);
         }
 
+        let own = body.map(|body| body.id);
         let more = added.always.get(&seat).into_iter().flatten().copied();
         for id in own.into_iter().chain(craft).chain(more) {
             // The body can be in its cell's snapshot and not in the index yet.
