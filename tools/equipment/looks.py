@@ -55,6 +55,7 @@ class Original:
         o = c.o
         g = originals.garment(o["game"], o["model"])
         x = onto_body.carry(c.side, g.v)
+        x = onto_body.centre_legs(c.side, x, g.f) if o.get("centre_legs") else x
         # Places all over the original, for a part that lies higher or lower on our body, such as a collar.
         rng, (p, q, r) = np.random.default_rng(1), (x[g.f[:, k]] for k in range(3))
         size = np.linalg.norm(np.cross(q - p, r - p), axis=1)

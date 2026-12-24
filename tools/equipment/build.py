@@ -1212,6 +1212,8 @@ def without_flaps(s):
 def surface(o: dict):
     """The original of an outfit, ready for its parts: without holes, and open at the neck and at the wrists."""
     s = fine.load(*o.get("surface", (o["game"], o["model"])), o["side"])
+    if o.get("centre_legs"):
+        s = fine.Surface(s.v0, onto_body.centre_legs(o["side"], s.v, s.f), s.f, s.uv, s.old, s.piece, s.w, s.bones)
     if not o.get("loose", True):
         size = np.bincount(s.piece[s.f[:, 0]])
         v, f, (v0, w), _ = tidy(s.v, s.f[s.piece[s.f[:, 0]] == size.argmax()], [s.v0, s.w])

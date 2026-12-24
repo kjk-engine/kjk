@@ -366,9 +366,10 @@ class Canvas(Dots):
             return None
         if not hasattr(self, "laid"):
             with np.load(path) as z:
-                self.laid = core.B.cKDTree(np.c_[z["at"], 0.01 * z["n"]]), z["high"]
-        tree, high = self.laid
-        far, near = tree.query(np.c_[self.source[i].cpu().numpy(), 0.01 * self.fine[i].cpu().numpy()], k=6, workers=-1)
+                mine = "place" in z.files              # the places on our body in place of those on the plain form
+                self.laid = core.B.cKDTree(np.c_[z["place" if mine else "at"], 0.01 * z["n"]]), z["high"], self.pos if mine else self.source
+        tree, high, dots = self.laid
+        far, near = tree.query(np.c_[dots[i].cpu().numpy(), 0.01 * self.fine[i].cpu().numpy()], k=6, workers=-1)
         w = 1 / (far + 5e-4) ** 2
         return T((high[near] * w).sum(1) / w.sum(1) * (far[:, 0] < 0.012))
 

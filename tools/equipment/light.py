@@ -14,6 +14,7 @@ import numpy as np
 import build
 import charts
 import layout
+import parts as pt
 from common import BUILD, core, save, say
 
 LEVELS = (30000, 8000, 2000)           # the triangles of the three detail levels of a whole outfit
@@ -40,12 +41,23 @@ def turns(v, f, n, moves, keep, own=None):
     g = put(g.reshape(-1, 3), torch.long)
     x, old, at = put(v[used], torch.float64), put(n, torch.float64), put(own[1], torch.long)
     out = np.empty((len(moves), len(keep), 3), np.float32)
+    # A graphics card adds up in any order, so two runs would differ in the last digit, and all later steps would run again.
+    before = torch.are_deterministic_algorithms_enabled()
+    torch.use_deterministic_algorithms(True)
     for i, m in enumerate(moves):
         p = (x + put(m[used], torch.float64))[g]
         c = torch.linalg.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
         s = torch.zeros_like(old).index_add_(0, at, c)
         out[i] = (s / s.norm(dim=1, keepdim=True).clamp_min(1e-12) - old).cpu().numpy()
+    torch.use_deterministic_algorithms(before)
     return out
+
+
+def patterns(weight, count: int = 14) -> np.ndarray:
+    """The strongest patterns in the weights of the bones. The library takes only some numbers for each point."""
+    c = weight - weight.mean(0)
+    axes = np.linalg.eigh(c.T @ c)[1][:, ::-1][:, :count]
+    return (weight @ axes).astype("f4")
 
 
 def library():
@@ -196,10 +208,17 @@ def make(name: str) -> dict:
     v = pressed(m, names, v, n)
     with np.load(BUILD / name / "bind.npz") as z:
         weight, bones = z["weight"].astype(float), [str(x) for x in z["bones"]]
-    # The strongest patterns in the weights of the bones. The library takes only some numbers for each point.
-    c = weight - weight.mean(0)
-    axes = np.linalg.eigh(c.T @ c)[1][:, ::-1][:, :14]
-    bend = (weight @ axes).astype("f4")
+    bend = patterns(weight)
+    # The fingers are too small for the patterns of a whole garment, and so their joints get no triangles of their own. At the smaller
+    # levels, the fingers of a closed hand would then turn some triangles around, and these are holes in the game. So each glove has its own
+    # patterns, which count twice as much. "gloves": {"fingers": 1} in an outfit file would count them once, and 0 leaves them out.
+    outfit = pt.load(name)
+    closed, fingers = bend, (outfit.get("gloves") or {}).get("fingers", 2)
+    if fingers:
+        closed = bend.copy()
+        for k in [k for k, x in enumerate(names) if x.startswith("glove")]:
+            i = np.nonzero(point_part(m) == k)[0]
+            closed[i] = fingers * patterns(weight[i])
     if "merge" in m:
         f = solid(m["merge"][f])
     # Garments with many thin parts tell how much each part may lose.
@@ -236,18 +255,20 @@ def make(name: str) -> dict:
     # and the plates have no walls and no inner sides. Only at the openings, such as the neck, the walls stay. Things as deep as a
     # backpack keep their walls too.
     # The layers of a robe tell with `sink` how much lower each of them lies.
-    deeper = np.append(m["sink"] if "sink" in m else stacked(m, names), 0.011)
-    far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
+    deeper = np.append(m["sink"] if "sink" in m else stacked(m, names), 0.011)[point_part(m)]
+    deeper = open_cloth(m, v, names, outfit, deeper)
+    far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
     edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
-    for i, count in enumerate(LEVELS[1:]):
+    # A garment with very many parts or a skirt of plates can ask for a few more triangles in its smallest mesh, such as "smallest": 2400.
+    for i, count in enumerate((LEVELS[1], outfit.get("smallest", LEVELS[2]))):
         if i and "flat" in m:
             # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
             h, of = moved(v, h, of, m["flat"], uv, point_piece)
-            far = v[of] - n[of] * deeper[point_part(m)[of]][:, None]
+            far = v[of] - n[of] * deeper[of][:, None]
         src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
         more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
-        q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=bend[of] * (1, 0.5)[i], **more)
+        q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=closed[of] * (1, 0.5)[i], **more)
         q = clean(q, of)
         say(f"  {len(q)} triangles, error {1000 * err:.2f} mm")
         k, new = np.unique(q, return_inverse=True)
@@ -266,7 +287,7 @@ def make(name: str) -> dict:
     out = {"piece": piece}
     for i, (a, b, c) in enumerate(levels):
         out.update({f"of{i}": a, f"f{i}": b, f"uv{i}": c})
-    low = rims_up(m, levels[2], deeper[point_part(m)[out["of2"]]])
+    low = rims_up(m, levels[2], deeper[out["of2"]])
     out["low2"] = off_skin(name[-1], v, n, weight, bones, levels[2], low, near)
     # The smallest mesh is shaded by its own form. The points at the edge of a plate look sideways in the fine form, and without the walls
     # this would darken whole plates.
@@ -393,6 +414,24 @@ def stacked(m, names) -> np.ndarray:
     return out
 
 
+def open_cloth(m, v, names, outfit, low, near: float = 0.03, far: float = 0.08) -> np.ndarray:
+    """The sink `low` of the smallest mesh with less of it where the suit lies open. The suit lies lower so that it stays below the plates.
+    Where no part is near, that only makes the limbs thinner than the body, and straps hang in the air around them. A camera then looks
+    through the garment between a leg and its strap. So the suit sinks by only 3 mm where every part except zones and straps is at least
+    `far` metres away. It has the full sink up to `near` metres from a part. "open_sink" in the outfit file is another number for the 3 mm."""
+    least = outfit.get("open_sink", 3) / 1000
+    kind = {p["name"]: p.get("kind") for p in outfit["parts"]}
+    thin = [kind.get(x[:-2] if x[-2:] in ("_l", "_r") else x) in ("zone", "strap") for x in names]
+    point = point_part(m)
+    plates, suit = np.nonzero(~np.append(thin, True)[point])[0], point < 0
+    if not len(plates):
+        return np.where(suit, least, low)
+    away = core.B.cKDTree(v[plates[::5]]).query(v[suit], distance_upper_bound=1.01 * far)[0]
+    out = low.copy()
+    out[suit] += (least - out[suit]) * core.smoothstep(near, far, np.minimum(away, far))
+    return out
+
+
 def rims_up(m, level, low, up: float = 0.002) -> np.ndarray:
     """The sink `low` of the smallest mesh with less of it where the suit or a layer of clothing ends below another part. The plates of
     this mesh have no walls. If the suit also lay low there, a camera could look between the two and through the garment."""
@@ -409,6 +448,7 @@ def over(x, f, p, way, back: float = 0.02, far: float = 0.03):
 
     mesh = trimesh.Trimesh(x, f, process=False)
     q, ray, tri = mesh.ray.intersects_location(p - back * way, way, multiple_hits=True)
+    q = np.reshape(q, (-1, 3))          # without any hit the list has no columns
     d = ((q - p[ray]) * way[ray]).sum(1)
     # A surface that the direction only grazes tells nothing.
     ok = (d < far) & (np.abs((mesh.face_normals[tri] * way[ray]).sum(1)) > 0.3)

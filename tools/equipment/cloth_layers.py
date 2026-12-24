@@ -1195,7 +1195,7 @@ class Boots:
 # ------------------------------------------------ everything together
 
 WORTH = 0.4               # Belts, buckles and trims may lose this share of the form that cloth may lose in the light meshes.
-SOFT = {"skirt": 0.35, "shirt": 0.25, "tunic": 0.7, "lapel": 0.5, "boot": 0.8, "neckcloth": 0.4}         # Layers that lie close together may lose less.
+SOFT = {"skirt": 0.35, "shirt": 0.25, "tunic": 0.7, "trousers": 0.7, "lapel": 0.5, "boot": 0.8, "neckcloth": 0.4}         # Layers that lie close together may lose less.
 SINK = {"shirt": 0.012, "trousers": 0.006, "neckcloth": 0.003, "tunic": 0.004, "boot": 0.002}
 HIDE = 0.016              # Cloth is left out where it lies this far inside the edge of a part that covers it, in metres.
 ROOM = 0.0016             # The room between a part and the cloth that lies over it, in metres.

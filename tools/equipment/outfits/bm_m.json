@@ -2121,6 +2121,7 @@
    "on": "shin",
    "kind": "layer",
    "material": "boot",
+   "open": true,
    "inside": 55,
    "thick": 3.0,
    "round": 1.5,

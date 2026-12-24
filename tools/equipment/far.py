@@ -189,6 +189,8 @@ TORCH = "torch==2.14.1"
 REMESHER = "gpytoolbox==0.3.8"           # sheets.py finds it in a folder of its own
 # The test of moving cloth plays clips out of the installed games. The games are not sent, so this step runs on the PC.
 AT_HOME = "cloth",
+# These steps need up to 7 GB of video memory. Two of them fit on a card with 15 GB, and the others wait for their turn.
+HUNGRY = "overpaint.py", "maps.py"
 # Starts rebuild.py on Linux without a change in the garment tools: file locks, OpenGL without a screen, and Windows programs through wine.
 INSIDE = f"""
 import fcntl, subprocess, sys, types
@@ -203,6 +205,21 @@ import rebuild
 del sys.modules["msvcrt"]          # other libraries take this module for a sign of Windows
 steps = rebuild.steps
 rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME}]
+alone = rebuild.run_here
+def shared(argv, stamp, log):
+    if argv[0] not in {HUNGRY}:
+        return alone(argv, stamp, log)
+    import os, torch
+    sys.path.append("{ROOT.as_posix()}")
+    import far
+    with far.place(2, "hungry"):
+        # With a limit, PyTorch gives unused memory back before it asks for more. A second try goes without the limit.
+        torch.cuda.set_per_process_memory_fraction(0.46 if os.environ.get("TRY", "1") == "1" else 1.0)
+        try:
+            return alone(argv, stamp, log)
+        finally:
+            torch.cuda.set_per_process_memory_fraction(1.0)
+rebuild.run_here = shared
 sys.exit(rebuild.main())
 """
 
@@ -227,15 +244,15 @@ def machine() -> dict:
 
 
 @contextlib.contextmanager
-def place(places: int):
+def place(places: int, kind: str = "places"):
     """Holds one of the places on the graphics card. All runs of this program on the machine share them."""
     import fcntl
 
-    (ROOT / "places").mkdir(parents=True, exist_ok=True)
+    (ROOT / kind).mkdir(parents=True, exist_ok=True)
     time.sleep(1.5)            # whoever has just given a place back comes after the ones that already wait
     while True:
         for i in range(places):
-            with open(ROOT / "places" / str(i), "w") as f:
+            with open(ROOT / kind / str(i), "w") as f:
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -315,7 +332,7 @@ def there_rebuild(spec: dict) -> dict:
         t = time.time()
         cmd, more = [str(PYTHON), "-u", "-c", INSIDE, name, "--inside"], ["--all"] if name in spec["all"] else []
         for n in range(1, 9):
-            code = subprocess.run([*cmd, *more], cwd=HOME / "tools/equipment", env=env, stderr=subprocess.STDOUT).returncode
+            code = subprocess.run([*cmd, *more], cwd=HOME / "tools/equipment", env=env | {"TRY": str(n)}, stderr=subprocess.STDOUT).returncode
             logs = sorted((HOME / E / "stamps" / name).glob("*.log"), key=os.path.getmtime)
             if not code or not logs or "OutOfMemoryError" not in logs[-1].read_text(encoding="utf-8", errors="replace"):
                 break

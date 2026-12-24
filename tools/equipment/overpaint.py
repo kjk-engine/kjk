@@ -93,6 +93,7 @@ def original(o: dict, side: str, texture: str, game: str | None = None):
 
     g = originals.garment(o["game"], o["model"])
     x = onto_body.carry(side, g.v)
+    x = onto_body.centre_legs(side, x, g.f) if o.get("centre_legs") else x
     return Mesh(x[g.f].reshape(-1, 3), np.arange(g.f.size).reshape(-1, 3), core.normals(x, g.f)[g.f].reshape(-1, 3), g.uv[g.fuv].reshape(-1, 2), (1, 1, 1),
                 texture=originals.picture(game or o["game"], texture)[..., :3], two=True)
 

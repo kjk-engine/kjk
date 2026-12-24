@@ -97,7 +97,9 @@ def make(name: str) -> dict:
     high = ((y - x) * n).sum(1)
     # What is wide belongs to the form of the suit. The folds keep their crests.
     high = high - build.even(x, f, high, CALM)
-    save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32))
+    # At such a lid, the plain form is pressed together, so there the paint finds the folds by their place on our body.
+    place = {"place": x.astype(np.float32)} if "inside" in p else {}
+    save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32), **place)
     save(BUILD / name / "folds_mesh.npz", x=x, y=y, f=f, held=held)
     say(f"{name}: folds with {len(f)} triangles, " + ", ".join(f"{k} {q:.3f}" for k, q in got.items()) + f", folds from {1000 * np.quantile(high, 0.02):.1f} to {1000 * np.quantile(high, 0.98):.1f} mm, {time.time() - t0:.0f} s")
     return got

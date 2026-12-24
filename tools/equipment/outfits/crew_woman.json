@@ -1,4 +1,4 @@
-{"like": "crew_man", "gloves": {"start": 0.86, "material": "glove"}, "wrist": 97, "sleeve": 91,
+{"like": "crew_man", "centre_legs": true, "gloves": {"start": 0.86, "material": "glove"}, "wrist": 97, "sleeve": 91,
  "parts": [
   {"name": "leg_piping", "line": [[63, 16], [63, 28], [70, 40], [74, 52], [76, 62], [82, 75], [88, 85]], "width": 40, "also": [{"on": "trunk", "line": [[86, 34], [84, 28], [79, 21]], "width": 40}, {"on": "shin", "line": [[77, 6], [77, 20], [76, 45], [75, 70], [77, 82]], "width": 40}]},
   {"name": "leg_stripe", "line": [[63, 16], [63, 28], [70, 40], [74, 52], [76, 62], [82, 75], [88, 85]], "width": 30, "also": [{"on": "trunk", "line": [[86, 34], [84, 28], [79, 21]], "width": 30}, {"on": "shin", "line": [[77, 6], [77, 20], [76, 45], [75, 70], [77, 82]], "width": 30}]},

@@ -69,6 +69,9 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   right half for both sides of the body, and `"mirror": "left"` uses the left half.
 - Many originals fold over themselves at a hem, in the crotch or below a shoulder pad. Black patches or a torn scrap of cloth are seen
   there. `"patch_folds": true` at the top of the file puts new cloth over these places. New garments should say it.
+- The female armors of both games have their legs 1.5 to 2.5 cm farther out than our woman, and her trousers then get too wide.
+  `"centre_legs": true` at the top of the file moves the legs of the original until they stand around our legs. Do not use it with a
+  skirt that lies over both legs, because the skirt would get wider.
 - A detail with `inset` follows the edge of its part, which suits stitches along a seam and a groove along a rim.
 
 ## The edge of a hard part
@@ -104,6 +107,10 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   outline are rounded, in steps of 1.2 degrees around the neck. The usual value is 4, and 1.2 keeps a pointed collar pointed.
 - The details `step`, `paint`, `slot` and `ribs` can follow a `line`. `width` then says how wide they are in millimetres.
 - `suit_folds` makes the folds of trousers and sleeves. `{"seconds": 0.9, "loose": 2.3}` gives cloth that hangs loosely.
+  `{"inside": 4}` holds the cloth where it lies 4 mm or more inside the body. An original with an open armhole needs it, because the cover of
+  the hole lies deep in the armpit, and the folds would push it out in patches.
+- In the smallest mesh the suit lies 11 mm lower near plates, pads and layers, so that it stays below them. Where no such part is near, it
+  lies 3 mm lower, so that legs and arms keep their width there. `open_cloth` in `light.py` does this.
 
 ## Rules that every garment keeps
 

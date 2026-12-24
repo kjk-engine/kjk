@@ -51,6 +51,13 @@ crotch or below a shoulder pad (`build.patch_folds`). New garments should say it
 The file itself can say `"sew_slits": true`. Many originals have a slit around the arm below the shoulder, and its edge often passes one point
 twice. With this field such a slit is sewn together. Without it, the slit gets a cover like a hole, and the suit is torn there when it is
 lifted off the skin. New garments should say it. Garments without it keep their form.
+The file itself can say `"open_sink"`. In the smallest mesh the suit lies 11 mm lower, so that it stays below the plates. Where no plate, pad or
+layer is near, it lies only 3 mm lower, so that a bare trouser leg keeps its width and a strap does not hang in the air around it. This field
+is another number for these 3 mm. No garment has needed it yet.
+The field `"smallest"` is the number of triangles in the smallest mesh. The usual number is 2,000, and 2,500 is the limit. A garment with very
+many parts, or with a skirt of plates, may need more than 2,000 so that no gaps open between its parts.
+The field `gloves` can say `"fingers"`. It tells how much the joints of the fingers count in the two smaller meshes. The usual value is 2, so
+that a closed hand has no holes.
 The file itself can have `neck_fill`, which is a line like `neck`. It helps when a hood or a wide collar of the original stands far away from
 the neck of our body. The original is cut along that line, and the opening gets a smooth cover. The cover is then cut where it comes
 `neck_gap` millimetres near the skin of the neck (default 4). The line `neck` still cuts as before, so it can stay far up where the cover ends.
