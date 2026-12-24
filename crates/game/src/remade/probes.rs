@@ -18,7 +18,7 @@ const STILL: Matrix = [
 
 /// A bent strip of skin with `rows` rows of two points, which goes from the
 /// first of its bones to the second one.
-fn strip(node: usize, joints: [usize; 2], rows: u32) -> MeshIr {
+pub(crate) fn strip(node: usize, joints: [usize; 2], rows: u32) -> MeshIr {
     let at = |row: u32, side: u32| {
         [
             side as f32 * 0.1,

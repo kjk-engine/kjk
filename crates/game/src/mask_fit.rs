@@ -12,7 +12,8 @@
 //!   skin at each angle around the head (`Band`).
 //! - Hair that would come through the mask is pressed against the head
 //!   (`wear`). The hair beside the mask rises from its edge as hair does beside
-//!   the band of a pair of headphones. All other hair stays as it is.
+//!   the band of a pair of headphones. All other hair stays as it is. Triangles
+//!   that are too long to follow this form are cut into smaller ones (`cut`).
 //!
 //! The heads of the original games have none of the parts that this file looks
 //! for, so nothing changes on them.
@@ -20,10 +21,13 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::hash::{BuildHasher, Hasher};
+use std::time::Instant;
 
 use asset_odyssey::hooks;
 use asset_odyssey::model::{MADE, MeshIr, ModelIr};
+use bevy::log::info;
 use bevy::math::{FloatExt, Mat4, Vec3};
+use bevy::platform::collections::HashMap;
 use bevy::platform::hash::FixedHasher;
 use vfs::resolver::Resolver;
 
@@ -104,6 +108,21 @@ const STRAIGHT: f32 = 0.008;
 /// The height of the hair falls by at most this much for each metre along the
 /// head. The hair is pressed evenly then, and not strand by strand.
 const EVEN: f32 = 1.5;
+
+/// An edge of the hair is cut in the middle when a place on it would lie more than
+/// `OVER` metres above the pressed hair, or more than `BELOW` metres under it. For
+/// each metre from the edge of the mask, `LOOSE` metres more are allowed. The edge is
+/// looked at every `STEP` metres. An edge that is not longer than `SHORTEST` metres
+/// stays whole.
+const OVER: f32 = 0.0008;
+const BELOW: f32 = 0.003;
+const LOOSE: f32 = 0.3;
+const STEP: f32 = 0.002;
+const SHORTEST: f32 = 0.003;
+
+/// How far apart the places are at which the hair is measured, in metres. It is less
+/// than the squares of the directions are wide on a head.
+const BETWEEN: f32 = 0.004;
 
 /// More than the radius of any head with its hair, in metres. A much larger
 /// number would make the values between two directions inexact.
@@ -608,9 +627,10 @@ fn rays(shell: &Shell, middle: Vec3, mut hit: impl FnMut(usize, f32)) {
                 let way = direction(number);
                 let along = height / normal.dot(way);
                 let at = way * along;
+                // A line along the edge between two triangles has to meet one of them.
                 let inside = [(0, 1), (1, 2), (2, 0)].iter().all(|&(a, b)| {
                     let edge = corners[b] - corners[a];
-                    edge.cross(at - corners[a]).dot(normal) >= 0.0
+                    edge.cross(at - corners[a]).dot(normal) >= -1e-4 * normal.length_squared()
                 });
                 if along.is_finite() && along > 0.0 && inside {
                     hit(number, at.length());
@@ -628,10 +648,12 @@ struct Press {
     limit: Around,
     /// How far out the hair reaches now.
     hair: Around,
+    /// How far it is to the mask, and `REACH` at most.
+    way: Around,
 }
 
 impl Press {
-    /// `hair` are the points of the hair. None when the mask covers none of it.
+    /// `hair` are places all over the hair. None when the mask covers none of it.
     fn new(skin: &Shell, mask: &Shell, hair: &[Vec3]) -> Option<Self> {
         let middle = middle_of(skin)?;
         let mut surface = vec![0.0f32; DIRECTIONS];
@@ -679,12 +701,14 @@ impl Press {
             (way < REACH * REACH).then(|| way.sqrt())
         };
         let mut limit = vec![FAR; DIRECTIONS];
+        let mut near = vec![REACH; DIRECTIONS];
         let mut pressed = false;
         for &at in &grown {
             for &from in &covered {
                 let Some(way) = apart(at, from, inner[from]) else {
                     continue;
                 };
+                near[at] = near[at].min(way);
                 let rise = RISE * way / (1.0 - way / REACH).max(1e-3);
                 limit[at] = limit[at].min(inner[from] - UNDER_MASK + rise);
             }
@@ -709,6 +733,7 @@ impl Press {
             skin: Around(surface),
             limit: Around(limit),
             hair: Around(even),
+            way: Around(near),
         })
     }
 
@@ -733,6 +758,199 @@ impl Press {
     }
 }
 
+/// Cuts the triangles of the hair where they would not follow the pressed hair. The
+/// points of a strand can be 3 cm apart, and a straight piece between two of them
+/// would run over a narrow band. `points` gets the new points at its end. The answer
+/// has the two points between which each new point lies in the middle. The points are
+/// not pressed yet.
+fn cut(points: &mut Vec<Vec3>, triangles: &mut Vec<[u32; 3]>, press: &Press) -> Vec<[u32; 2]> {
+    let strays = |from: Vec3, to: Vec3| {
+        let long = from.distance(to);
+        if long <= SHORTEST {
+            return false;
+        }
+        let ends = [from, to].map(|end| press.point(end));
+        let steps = (long / STEP).ceil();
+        (1..steps as usize).any(|step| {
+            let part = step as f32 / steps;
+            let at = from.lerp(to, part);
+            let (now, straight) = (press.point(at), ends[0].lerp(ends[1], part));
+            let off = now.distance(straight);
+            let [now, straight] = [now, straight].map(|at| outward(at - press.middle).1);
+            let fine = if straight > now { OVER } else { BELOW };
+            off > fine && off > fine + LOOSE * press.way.at(outward(at - press.middle).0)
+        })
+    };
+    let mut parents = Vec::new();
+    // The new point on each edge that was looked at. Two triangles with the same
+    // edge get the same point, so the cut leaves no gap between them.
+    let mut known: HashMap<[u32; 2], Option<u32>> = HashMap::default();
+    let edges = |[a, b, c]: [u32; 3]| {
+        [[a, b], [b, c], [c, a]].map(|[from, to]| [from.min(to), from.max(to)])
+    };
+    // The triangles that may still have to be cut. The others are done.
+    let mut open = std::mem::take(triangles);
+    loop {
+        if open.is_empty() {
+            // A triangle was cut later than the one beside it, at the same edge.
+            let (again, done) = (std::mem::take(triangles).into_iter())
+                .partition(|triangle| edges(*triangle).iter().any(|edge| known[edge].is_some()));
+            (open, *triangles) = (again, done);
+            if open.is_empty() {
+                return parents;
+            }
+        }
+        for edge in open.iter().flat_map(|triangle| edges(*triangle)) {
+            known.entry(edge).or_insert_with(|| {
+                let [low, high] = edge.map(|end| points[end as usize]);
+                strays(low, high).then(|| halve(points, &mut parents, edge))
+            });
+        }
+        // Where an edge of a triangle is cut, its longest edge is cut too. Without
+        // this rule, a thin triangle gets a new edge as long as the old one, and the
+        // cutting never ends.
+        loop {
+            let before = points.len();
+            for triangle in &open {
+                let own = edges(*triangle);
+                if own.iter().any(|edge| known[edge].is_some()) {
+                    let longest = own[longest(points, *triangle)];
+                    if known[&longest].is_none() {
+                        known.insert(longest, Some(halve(points, &mut parents, longest)));
+                    }
+                }
+            }
+            if points.len() == before {
+                break;
+            }
+        }
+        let mut smaller = Vec::new();
+        for triangle in open {
+            let turn = longest(points, triangle);
+            let [a, b, c] = [0, 1, 2].map(|at| triangle[(turn + at) % 3]);
+            // The longest edge goes from a to b now.
+            match edges([a, b, c]).map(|edge| known[&edge]) {
+                [None, ..] => triangles.push(triangle),
+                [Some(ab), None, None] => smaller.extend([[a, ab, c], [ab, b, c]]),
+                [Some(ab), Some(bc), None] => {
+                    smaller.extend([[a, ab, c], [ab, b, bc], [ab, bc, c]]);
+                }
+                [Some(ab), None, Some(ca)] => {
+                    smaller.extend([[a, ab, ca], [ab, c, ca], [ab, b, c]]);
+                }
+                [Some(ab), Some(bc), Some(ca)] => {
+                    smaller.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                }
+            }
+        }
+        open = smaller;
+    }
+}
+
+/// Places all over the triangles of the hair, at most `BETWEEN` metres apart.
+fn on_hair(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<Vec3> {
+    let mut all = points.to_vec();
+    for triangle in triangles {
+        let [a, b, c] = triangle.map(|at| points[at as usize]);
+        let long = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let steps = (long / BETWEEN).ceil().clamp(1.0, 100.0);
+        if steps > 1.0 {
+            for one in 0..=steps as usize {
+                all.extend(
+                    (0..=steps as usize - one)
+                        .map(|other| a + ((b - a) * one as f32 + (c - a) * other as f32) / steps),
+                );
+            }
+        }
+    }
+    all
+}
+
+/// Adds the point in the middle of an edge, and gives its number.
+fn halve(points: &mut Vec<Vec3>, parents: &mut Vec<[u32; 2]>, edge: [u32; 2]) -> u32 {
+    let [from, to] = edge.map(|end| points[end as usize]);
+    points.push(from.midpoint(to));
+    parents.push(edge);
+    points.len() as u32 - 1
+}
+
+/// Which edge of the triangle is the longest one. The first edge goes from the first
+/// corner to the second one. Of two edges with the same length, both triangles
+/// beside them choose the same one.
+fn longest(points: &[Vec3], triangle: [u32; 3]) -> usize {
+    let long = |at: usize| {
+        let [a, b] = [triangle[at], triangle[(at + 1) % 3]];
+        let far = points[a as usize].distance_squared(points[b as usize]);
+        (far, a.min(b), a.max(b))
+    };
+    let mut most = 0;
+    for at in 1..3 {
+        let (one, other) = (long(at), long(most));
+        if one
+            .0
+            .total_cmp(&other.0)
+            .then((one.1, one.2).cmp(&(other.1, other.2)))
+            .is_gt()
+        {
+            most = at;
+        }
+    }
+    most
+}
+
+/// Gives the mesh the points that `cut` made. Each one is the mean of its parents.
+fn grow(mesh: &mut MeshIr, parents: &[[u32; 2]]) {
+    /// Adds the new values to a list with one value for each point.
+    fn add<T: Copy>(list: &mut Vec<T>, old: usize, parents: &[[u32; 2]], mean: impl Fn(T, T) -> T) {
+        if list.len() == old {
+            for pair in parents {
+                let [a, b] = pair.map(|at| list[at as usize]);
+                list.push(mean(a, b));
+            }
+        }
+    }
+    fn mean<const N: usize>(a: [f32; N], b: [f32; N]) -> [f32; N] {
+        std::array::from_fn(|at| (a[at] + b[at]) / 2.0)
+    }
+    let old = mesh.positions.len();
+    add(&mut mesh.positions, old, parents, mean);
+    add(&mut mesh.normals, old, parents, |a, b| {
+        let sum = Vec3::from_array(a) + Vec3::from_array(b);
+        sum.try_normalize().map_or(a, |normal| normal.to_array())
+    });
+    add(&mut mesh.uv1, old, parents, mean);
+    add(&mut mesh.uv2, old, parents, mean);
+    if let Some(dangly) = &mut mesh.dangly {
+        add(&mut dangly.constraints, old, parents, |a, b| (a + b) / 2.0);
+        add(&mut dangly.rest, old, parents, mean);
+    }
+    if let Some(skin) = &mut mesh.skin
+        && skin.vertex_joints.len() == old
+        && skin.vertex_weights.len() == old
+    {
+        for pair in parents {
+            let mut held: Vec<(u16, f32)> = Vec::with_capacity(8);
+            for at in pair.map(|at| at as usize) {
+                for (joint, weight) in skin.vertex_joints[at]
+                    .into_iter()
+                    .zip(skin.vertex_weights[at])
+                {
+                    match held.iter_mut().find(|(own, _)| *own == joint) {
+                        Some((_, own)) => *own += weight,
+                        None => held.push((joint, weight)),
+                    }
+                }
+            }
+            held.sort_by(|a, b| b.1.total_cmp(&a.1));
+            held.resize(4, (0, 0.0));
+            let sum: f32 = held.iter().map(|(_, weight)| weight).sum();
+            let at = |slot: usize| held[slot];
+            skin.vertex_joints.push([0, 1, 2, 3].map(|slot| at(slot).0));
+            (skin.vertex_weights).push([0, 1, 2, 3].map(|slot| at(slot).1 / sum.max(1e-6)));
+        }
+    }
+}
+
 /// The head `ir` with its hair below the mask. None when the hair is clear of it.
 fn pressed(
     ir: &ModelIr,
@@ -742,15 +960,15 @@ fn pressed(
 ) -> Option<ModelIr> {
     let place = |mesh: &MeshIr| from_model * to_mat4(&ir.nodes[mesh.node].world);
     let hairs = || (ir.meshes.iter().enumerate()).filter(|(_, mesh)| part_of(ir, mesh, &HAIR));
-    let points: Vec<Vec3> = hairs()
-        .flat_map(|(_, mesh)| {
-            let place = place(mesh);
-            (mesh.positions.iter()).map(move |at| place.transform_point3(Vec3::from_array(*at)))
-        })
-        .collect();
-    let press = Press::new(skin, mask, &points)?;
+    let start = Instant::now();
+    let mut hair = Shell::default();
+    for (_, mesh) in hairs() {
+        hair.add(mesh, place(mesh));
+    }
+    let press = Press::new(skin, mask, &on_hair(&hair.points, &hair.triangles))?;
     let mut made = ir.clone();
     made.name = name;
+    let (mut before, mut after) = (0, 0);
     for (number, mesh) in hairs() {
         let place = place(mesh);
         let back = place.inverse();
@@ -761,11 +979,28 @@ fn pressed(
             }
         };
         let mesh = &mut made.meshes[number];
+        let mut points: Vec<Vec3> = (mesh.positions.iter())
+            .map(|at| place.transform_point3(Vec3::from_array(*at)))
+            .collect();
+        let mut triangles = mesh.indices.as_chunks::<3>().0.to_vec();
+        before += triangles.len();
+        let parents = cut(&mut points, &mut triangles, &press);
+        after += triangles.len();
+        if !parents.is_empty() {
+            grow(mesh, &parents);
+            mesh.indices = triangles.into_flattened();
+        }
         move_all(&mut mesh.positions);
         if let Some(dangly) = &mut mesh.dangly {
             move_all(&mut dangly.rest);
         }
     }
+    info!(
+        target: "viewer",
+        "pressed the hair of {} below a mask in {} ms; triangles of the hair: {before}, now {after}",
+        ir.name,
+        start.elapsed().as_millis()
+    );
     Some(made)
 }
 
@@ -890,6 +1125,108 @@ fn band_probe() -> Result<String, String> {
     sim::probe::check(
         wrong.is_empty(),
         format!("radius in mm, inside, outside and with fewer corners: {said:?}, wrong {wrong:?}"),
+    )
+}
+
+/// Strands of hair with points that are 32 mm apart hang behind a round head, and a
+/// band goes around them that is 4.6 mm high and 0.9 mm thick. The pressed strands lie
+/// between the skin and the outer side of the band. Strands far from the band keep
+/// their triangles.
+#[cfg(feature = "probes")]
+fn strand_probe() -> Result<String, String> {
+    const MIDDLE: Vec3 = Vec3::new(0.0, -0.09, 0.01);
+    const BAND: f32 = 0.1003;
+    const OUTER: f32 = BAND + 0.0009;
+    let around = |angle: f32, radius: f32, height: f32| {
+        let (x, y) = angle.to_radians().sin_cos();
+        MIDDLE + Vec3::new(x * radius, -y * radius, height)
+    };
+    // Rows of points around the head, each row at its height and with its radius.
+    let sheet = |(from, to, steps): (f32, f32, u32), rows: &[(f32, f32)]| {
+        let mut shell = Shell::default();
+        for &(height, radius) in rows {
+            let step = |at: u32| from + (to - from) * at as f32 / steps as f32;
+            (shell.points).extend((0..=steps).map(|at| around(step(at), radius, height)));
+        }
+        for row in 0..rows.len() as u32 - 1 {
+            for at in 0..steps {
+                let [a, b] = [row, row + 1].map(|row| row * (steps + 1) + at);
+                (shell.triangles).extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+            }
+        }
+        shell
+    };
+    let round: Vec<(f32, f32)> = (-30..=30)
+        .map(|at| at as f32 * 0.003)
+        .map(|z| (z, (0.01 - z * z).max(1e-6).sqrt()))
+        .collect();
+    let head = sheet((-180.0, 180.0, 120), &round);
+    let band = sheet((-100.0, 100.0, 90), &[(0.0007, BAND), (0.0053, BAND)]);
+    let (mut out, mut inside) = (f32::NEG_INFINITY, f32::INFINITY);
+    let mut counts = Vec::new();
+    // The strands hang at four heights, so the band crosses them at other places.
+    for down in [0.0, 0.008, 0.016, 0.024] {
+        let rows: Vec<(f32, f32)> = (0..5)
+            .map(|at| (0.07 - down - at as f32 * 0.032, 0.115))
+            .collect();
+        let mut hair = sheet((-60.0, 60.0, 30), &rows);
+        let places = on_hair(&hair.points, &hair.triangles);
+        let press = Press::new(&head, &band, &places).ok_or("the band pressed no hair")?;
+        let (points, triangles) = (hair.points.len(), hair.triangles.len());
+        let parents = cut(&mut hair.points, &mut hair.triangles, &press);
+        if hair.points.len() != points + parents.len() {
+            return Err("a new point has no parents".into());
+        }
+        counts.push((triangles, hair.triangles.len()));
+        for corners in hair.corners() {
+            let corners = corners.map(|at| press.point(at) - MIDDLE);
+            for [a, b] in (0..=20).flat_map(|a| (0..=20 - a).map(move |b| [a, b])) {
+                let [a, b] = [a, b].map(|part| part as f32 / 20.0);
+                let at = corners[0] * a + corners[1] * b + corners[2] * (1.0 - a - b);
+                if (0.0007..=0.0053).contains(&at.z) {
+                    let far = at.truncate().length();
+                    out = out.max(far - OUTER);
+                    inside = inside.min(far - (0.01 - at.z * at.z).sqrt());
+                }
+            }
+        }
+    }
+    let mut far = sheet((-60.0, 60.0, 30), &[(-0.08, 0.115), (-0.112, 0.115)]);
+    let press = Press::new(
+        &head,
+        &band,
+        &sheet((-60.0, 60.0, 30), &[(0.02, 0.115)]).points,
+    );
+    let press = press.ok_or("the band pressed no hair")?;
+    let whole = cut(&mut far.points, &mut far.triangles, &press).is_empty();
+
+    let mut mesh = crate::remade::probes::strip(0, [0, 1], 3);
+    grow(&mut mesh, &[[0, 2], [2, 4]]);
+    let skin = mesh.skin.as_ref().ok_or("the skin is gone")?;
+    let lists = [
+        mesh.positions.len(),
+        mesh.normals.len(),
+        mesh.uv1.len(),
+        skin.vertex_joints.len(),
+        skin.vertex_weights.len(),
+    ];
+    let held = skin.vertex_weights[6..].to_vec();
+    let grown = lists == [8; 5]
+        && mesh.uv2.is_empty()
+        && held
+            .iter()
+            .all(|all| (all.iter().sum::<f32>() - 1.0).abs() < 1e-5)
+        && (held[0][0] - 0.75).abs() < 1e-5
+        && (held[1][0] - 0.75).abs() < 1e-5;
+    sim::probe::check(
+        out < -2e-4 && inside > 0.0 && whole && grown,
+        format!(
+            "the strands lie {:.2} mm or more inside of the outer side of the band and {:.2} mm \
+             or more above the skin, triangles before and after {counts:?}, strands far away stay \
+             whole: {whole}, lists {lists:?} with weights {held:?}",
+            out * -1000.0,
+            inside * 1000.0
+        ),
     )
 }
 
@@ -1023,6 +1360,7 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
         ("headgear: a band lies on heads of two sizes", band_probe()),
+        ("headgear: long strands stay below a band", strand_probe()),
         (
             "headgear: a mask lies on the face",
             check(
