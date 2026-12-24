@@ -16,8 +16,8 @@ use super::limb::smooth;
 use super::pattern::{Carried, Pattern, Rest, SOFT, axes, walk};
 use super::relax::{LAST, LONGEST, strain};
 use super::skin::{Field, Found, Patch, Seen, at_least, dot, measure, out, unit};
-use super::solve::{AWAY, free, held_on, limit, seams, turns, walk_side};
-use super::{Drape, TICK};
+use super::solve::{AWAY, BELOW, below, free, held_on, limit, seams, turns, walk_side};
+use super::{Drape, TICK, orthogonal};
 use crate::Frame;
 
 /// A drawn point is pushed all the way out of the body up to the first depth, in metres. A
@@ -280,14 +280,16 @@ impl Plane {
 
 impl Placed {
     /// Cloth that is pushed out lies on the body there, so it turns to the body's
-    /// normal.
+    /// normal. Cloth that spans a gap faces another way than the body next to it, and it keeps
+    /// its own normal. The same is true for the sides of a fold.
     fn lean(&mut self, way: Vec3A, push: f32) {
-        let side = if self.normal.dot(way) < 0.0 {
-            -way
-        } else {
-            way
-        };
-        let lean = (push / 0.012).min(0.7);
+        /// The cosine of the angle between the two normals, from which cloth starts to lie on
+        /// the body, and from which it lies on it fully.
+        const LIES: [f32; 2] = [0.4, 0.8];
+        let along = self.normal.dot(way);
+        let side = way * along.signum();
+        let lies = smooth((along.abs() - LIES[0]) / (LIES[1] - LIES[0]));
+        let lean = (push / 0.012).min(0.7) * lies;
         self.normal = self.normal.lerp(side, lean).normalize_or(self.normal);
     }
 }
@@ -348,17 +350,19 @@ impl Drape {
                 }
             }
             shown.guide.truncate(count);
-            for (g, (_, all)) in cut.skin.groups.iter().enumerate() {
+            for (g, (middle, all)) in cut.skin.groups.iter().enumerate() {
                 if self.awake[g] == 0 {
                     all.iter()
                         .for_each(|&k| shown.skin.place[usize::from(k)] = Vec3A::splat(AWAY));
                     continue;
                 }
+                let load = (pattern.skin_load).matrix(usize::from(*middle), &shown.bones);
+                shown.skin.back[g] = orthogonal(load.matrix3).transpose();
                 for &k in all {
                     let k = usize::from(k);
-                    let load = pattern.skin_load.matrix(k, &shown.bones);
-                    shown.skin.place[k] = load.transform_point3a(pattern.skin.place[k]);
-                    shown.skin.normal[k] = unit(load.transform_vector3a(pattern.skin.normal[k]));
+                    let (p, n) = (pattern.skin.place[k], pattern.skin.normal[k]);
+                    let (p, n) = pattern.skin_load.carry(k, &shown.bones, p, n);
+                    (shown.skin.place[k], shown.skin.normal[k]) = (p, unit(n));
                 }
             }
         }
@@ -560,8 +564,8 @@ impl Drape {
         for found in [&self.found[s][limb], last] {
             match found.seen(skin, middle, size) {
                 Seen::Away => return None,
-                Seen::At(far) => {
-                    let found = (usize::from(found.point), far, found.normal.into());
+                Seen::At(far, normal) => {
+                    let found = (usize::from(found.point), far, normal);
                     return (far < size).then_some(found);
                 }
                 Seen::Lost => {}
@@ -588,6 +592,13 @@ impl Drape {
             return None;
         }
         if far > size + own.reach[k] {
+            *last = Found::away(skin, k as u16, middle, at_least(far, own.reach[k]).max(0.0));
+            return None;
+        }
+        // Next to the border of a limb, the cloth can lie beside its skin and not above it. At
+        // the seat, the skin of the thigh ends below the trunk and faces down there.
+        let way = middle - skin.place[k];
+        if !below(way, skin.normal[k], size + 0.02, BELOW * own.reach[k]) {
             *last = Found::away(skin, k as u16, middle, at_least(far, own.reach[k]).max(0.0));
             return None;
         }

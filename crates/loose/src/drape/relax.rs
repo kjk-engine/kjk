@@ -24,6 +24,13 @@ const ENDS: u32 = 12;
 /// A sample may stay this deep below a surface, in metres.
 const GOOD: f32 = 0.001;
 
+/// In the closed fold between a thigh and the belly, two surfaces press on the same cloth and
+/// both cannot hold. More rounds only push it to and fro there. So the rounds stop when a
+/// sample is still deeper than this, in metres, and the last rounds left at least this share of
+/// the depth.
+const PINCHED: f32 = 0.020;
+const STAYS: f32 = 0.9;
+
 /// Where both cannot hold, the lengths count. These are the most passes for them alone,
 /// and the greatest length after them, as a share of the length at rest.
 pub(super) const LAST: u32 = 40;
@@ -303,6 +310,7 @@ impl Drape {
             }
         }
         let most = 1.0 + 1.6 * wool.stretch;
+        let mut before = f32::MAX;
         for round in 0..ENDS {
             let way = Some(down).filter(|_| round % 2 == 0);
             let long = strain(&mut place, edges, way, short, most);
@@ -310,6 +318,14 @@ impl Drape {
             let deep = deep.max(push_cores(cores, &mut place, pushed));
             if long <= LONGEST && deep < GOOD {
                 break;
+            }
+            // The two kinds of rounds take turns, and each is compared with the last one of
+            // its kind.
+            if round % 2 == 1 {
+                if deep > PINCHED && deep > STAYS * before {
+                    break;
+                }
+                before = deep;
             }
         }
         for pass in 0..LAST {

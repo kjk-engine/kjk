@@ -11,8 +11,8 @@ use super::cut::{Hangs, LIMBS, NONE, Part};
 use super::fine::Layer;
 use super::limb::{CREASED, Crease, Swing, pieces, smooth};
 use super::pattern::{Carried, Pattern, line, walk};
-use super::skin::{Field, Found, Seen, at_least, dot, measure, on_line, out, unit};
-use super::{Drape, TICK};
+use super::skin::{Field, Found, Seen, at_least, dot, far_squared, measure, on_line, out, unit};
+use super::{Drape, TICK, orthogonal};
 use crate::Frame;
 
 /// After this time without any movement, the cloth stops until the body
@@ -338,6 +338,11 @@ impl Drape {
         }
         let turn = Vec3A::from(way.to_scaled_axis()) / TICK;
         let middle = Vec3A::from(old.translation);
+        self.ride = Ride {
+            from: middle,
+            turn: Mat3A::from_quat(way),
+            to: new.translation.into(),
+        };
         let (mut push, mut twist) = (speed - self.felt.speed, turn - self.felt.turn);
         if !self.felt.fresh {
             push -= limit(push, FELT * TICK);
@@ -515,7 +520,7 @@ impl Drape {
                 .map(|(a, b)| a.distance_squared(*b))
                 .fold(0.0, f32::max);
             fastest = fastest.max(went.sqrt() / TICK);
-            self.lines[at] = pieces(&self.axes[at], &now);
+            self.lines[at] = pieces(&self.axes[at], &now, &self.ride);
             self.axes[at] = now;
         }
         self.swings = [self.swings[1], Swing::of(&self.lines)];
@@ -571,19 +576,23 @@ impl Drape {
             }
             self.awake[g] = u32::from(near);
             if near {
+                let turn = orthogonal(load.matrix3);
+                self.skin.back[g] = turn.transpose();
                 for &k in all {
                     let k = usize::from(k);
-                    let load = pattern.skin_load.matrix(k, &self.bones);
-                    let new = load.transform_point3a(pattern.skin.place[k]);
+                    let (p, n) = (pattern.skin.place[k], pattern.skin.normal[k]);
+                    let (new, normal) = pattern.skin_load.carry(k, &self.bones, p, n);
                     self.slid[k] = if was {
                         new - self.skin.place[k]
                     } else {
                         Vec3A::ZERO
                     };
                     self.skin.place[k] = new;
-                    self.skin.normal[k] = unit(load.transform_vector3a(pattern.skin.normal[k]));
+                    self.skin.normal[k] = unit(normal);
                 }
+                self.nearby.put(g, &self.skin, turn, self.slid[m]);
             } else if was {
+                self.nearby.leave(g);
                 for &k in all {
                     self.skin.place[usize::from(k)] = Vec3A::splat(AWAY);
                     self.slid[usize::from(k)] = Vec3A::ZERO;
@@ -679,6 +688,9 @@ impl Drape {
         let thick = cut.thickness[usize::from(part.guide)];
         let ground = floor + thick + 0.002;
         let waist = self.waist(pattern, usize::from(part.guide));
+        let rods: Vec<Rods> = self.capsules.chunks(4).map(Rods::of).collect();
+        self.behind.clear();
+        self.behind.resize(self.place.len(), f32::NAN);
         for s in part.samples.clone() {
             let sample = &cut.samples[s];
             let (offset, normal) = self.hold(pattern, s);
@@ -755,13 +767,18 @@ impl Drape {
                     self.ways[s][limb] = Vec3::ZERO;
                     continue;
                 }
-                if let Seen::At(far) = seen {
+                // The side of the limb turns with the limb.
+                if self.ways[s][limb] != Vec3::ZERO
+                    && let Some(way) = found.way_out(&self.skin)
+                {
+                    self.ways[s][limb] = way.into();
+                }
+                if let Seen::At(far, normal) = seen {
                     let mut room = pattern.sample_room[s][limb];
                     if far <= room + SLACK {
                         if limb == arm {
                             room -= CREASED * self.creases[limb - 1].at(p);
                         }
-                        let normal = Vec3A::from(found.normal);
                         let contact = Contact {
                             normal,
                             from: was + self.slid[usize::from(found.point)],
@@ -841,7 +858,7 @@ impl Drape {
                     .any(|c| matches!(c.limb, 1 | 2));
             if !self.capsules.is_empty() {
                 let before = self.contacts.len();
-                self.touch_props(pattern, (s, thick), was, p, &base);
+                self.touch_props(pattern, (s, thick), (&rods, was, p), &base);
                 pinched |= skirt && self.contacts.len() > before;
             }
             if pinched {
@@ -874,10 +891,8 @@ impl Drape {
         let mut seed = self.seeds[s][limb];
         // Most samples are far from the limb, and then its groups tell enough.
         if way == Vec3A::ZERO
-            && let Some((g, clear)) = self.apart(pattern, limb, p, room + SLACK + 0.015)
-            && clear > room + SLACK + p.distance(was) + self.slid[usize::from(middle)].length()
+            && let Some((point, clear)) = self.nearby.apart(limb, (was, p), room + SLACK)
         {
-            let point = skin.groups[g].0;
             self.found[s][limb] = Found::away(&self.skin, point, p, clear.min(0.8 * NEAR));
             if seed == NONE {
                 self.seeds[s][limb] = middle;
@@ -886,10 +901,6 @@ impl Drape {
         }
         if seed == NONE || self.skin.place[usize::from(seed)].x > 0.5 * AWAY {
             (seed, way) = (middle, Vec3A::ZERO);
-        } else if way != Vec3A::ZERO {
-            // The side turns with the limb.
-            let last = &self.found[s][limb];
-            way = (way + last.turned(&self.skin)).normalize_or(way);
         }
         let from = was + self.slid[usize::from(seed)];
         let path = p - from;
@@ -927,7 +938,7 @@ impl Drape {
                 from + path * (piece as f32 / pieces as f32)
             };
             seed = if way == Vec3A::ZERO {
-                self.nearest(pattern, (limb, side), seed, q)
+                self.nearby.nearest(limb, side, seed, q)
             } else {
                 walk_side(&skin.near, &self.skin, seed, q, way)
             };
@@ -938,7 +949,7 @@ impl Drape {
                 gap,
                 self.skin.normal[k],
                 room + SLACK + 0.02,
-                0.75 * skin.reach[k],
+                BELOW * skin.reach[k],
             ) {
                 way = Vec3A::ZERO;
                 clear = at_least(gap.length(), skin.reach[k]);
@@ -977,13 +988,14 @@ impl Drape {
             if far < room || piece == pieces {
                 if let Some(bed) = &bed {
                     let out = q.dot(bed.way) + (room - far) / normal.dot(bed.way).max(FACES);
-                    let most = p.dot(bed.way) + bed.left;
+                    let here = p.dot(bed.way);
+                    let most = here + self.give_way(pattern, s, out - here, bed.left);
                     self.ceded[s][limb] = (out - most).max(0.0);
                     self.contacts.push(
                         Contact {
                             normal: bed.way,
                             from: was + self.slid[k],
-                            plane: out.min(most),
+                            plane: most,
                             limb: limb as u8,
                             ..*base
                         }
@@ -1067,9 +1079,43 @@ impl Drape {
     /// and the arm would push the skirt out to its front and to its back. The ring of cloth
     /// around the hips gets too narrow then, and it climbs up to the waist.
     fn bed(&self, pattern: &Pattern, s: usize, p: Vec3A) -> Bed {
+        self.bed_at(pattern, s, usize::from(pattern.cut.samples[s].main), p)
+    }
+
+    /// How far an arm or a weapon that wants to push a sample by `push` toward the body may
+    /// push it. `left` is the room behind the sample.
+    ///
+    /// Only the guide points move, and a sample between two of them has more room behind it
+    /// than they have. Next to the belt, one of the two is held, and the other one goes twice
+    /// as far as the sample. So none of them may go into the body for the sample either. The
+    /// body would push it back, and the cloth between the two would climb up.
+    fn give_way(&mut self, pattern: &Pattern, s: usize, push: f32, left: f32) -> f32 {
+        let mut most = push.min(left);
+        if most <= 0.0 {
+            return most;
+        }
+        let own = &pattern.sample_rest[s];
+        let scale = (1.0 / pattern.sample_free[s]).min(4.0);
+        for (&k, &w) in own.links.iter().zip(&own.carry) {
+            let k = usize::from(k);
+            let gives = w * free(pattern.cut.held[k]) * scale;
+            let nearest = pattern.guide_sample[k] as usize;
+            if gives < 0.1 || nearest >= pattern.cut.samples.len() {
+                continue;
+            }
+            if self.behind[k].is_nan() {
+                self.behind[k] = self.bed_at(pattern, nearest, k, self.place[k]).left;
+            }
+            most = most.min(self.behind[k] / gives);
+        }
+        most
+    }
+
+    /// As `bed`, for a single place with the room of the sample `s`. `main` is the guide
+    /// point next to it.
+    fn bed_at(&self, pattern: &Pattern, s: usize, main: usize, p: Vec3A) -> Bed {
         let cut = &pattern.cut;
-        let sample = &cut.samples[s];
-        let (guide, main) = (usize::from(sample.guide), usize::from(sample.main));
+        let guide = usize::from(cut.samples[s].guide);
         let mut best: Option<(f32, Vec3A)> = None;
         for limb in (0..LIMBS).filter(|&limb| cut.encloses(guide, limb)) {
             let known = |&k: &u16| k != NONE && self.skin.place[usize::from(k)].x < 0.5 * AWAY;
@@ -1077,9 +1123,14 @@ impl Drape {
             let Some(start) = starts.into_iter().find(known) else {
                 continue;
             };
+            // No part of this limb is as close as the one that was found.
+            let room = pattern.sample_room[s][limb];
+            if best.is_some_and(|(left, _)| self.gap[main][limb] - HOLLOW - room > left.max(0.0)) {
+                continue;
+            }
             let k = usize::from(walk(&cut.skin.near, &self.skin.place, start, p, 12));
             let (far, normal) = measure(&self.skin, &cut.skin.patch[k], cut.skin.reach[k], p);
-            let left = far - pattern.sample_room[s][limb];
+            let left = far - room;
             if best.is_none_or(|(least, _)| left < least) {
                 best = Some((left, normal));
             }
@@ -1105,65 +1156,6 @@ impl Drape {
         cut.hangs[usize::from(cut.samples[s].guide)] == Hangs::Skirt && self.turned_over(pattern, k)
     }
 
-    /// The least distance that a place can have from the skin of a limb, and the group of
-    /// skin points that tells it. None when this is less than `least`.
-    fn apart(&self, pattern: &Pattern, limb: usize, p: Vec3A, least: f32) -> Option<(usize, f32)> {
-        let skin = &pattern.cut.skin;
-        let mut best = None;
-        let mut clear = f32::MAX;
-        for g in skin.of_limb[limb].clone() {
-            if self.awake[g] == 0 {
-                continue;
-            }
-            let reach = skin.reach[usize::from(skin.groups[g].0)];
-            let far = at_least(self.middles[g].distance(p) - pattern.group_size[g], reach);
-            if far < clear {
-                if far < least {
-                    return None;
-                }
-                (clear, best) = (far, Some(g));
-            }
-        }
-        best.map(|g| (g, clear))
-    }
-
-    /// The point of a limb's skin that is nearest to a place, starting from `seed`. A bent
-    /// limb has several folds, and a search from one of them does not find the others. So
-    /// each group of points that may lie closer gets a search of its own. Only skin on the
-    /// right side counts.
-    pub(super) fn nearest(
-        &self,
-        pattern: &Pattern,
-        (limb, side): (usize, Facing),
-        seed: u16,
-        p: Vec3A,
-    ) -> u16 {
-        let skin = &pattern.cut.skin;
-        let place = &self.skin.place;
-        let search = |seed: u16| {
-            if side.any() {
-                walk(&skin.near, place, seed, p, 12)
-            } else {
-                walk_facing(pattern, &self.skin, seed, p, side)
-            }
-        };
-        let mut best = search(seed);
-        let mut far = place[usize::from(best)].distance(p);
-        for g in skin.of_limb[limb].clone() {
-            let least = far.min(NEAR) + pattern.group_size[g];
-            if self.awake[g] == 0 || self.middles[g].distance_squared(p) > least * least {
-                continue;
-            }
-            let other = search(skin.groups[g].0);
-            let there = place[usize::from(other)].distance(p);
-            let faces = |k: u16| side.wrong(pattern, k, self.skin.normal[usize::from(k)]) <= 0.1;
-            if (there < far || !faces(best)) && faces(other) {
-                (far, best) = (there, other);
-            }
-        }
-        best
-    }
-
     /// Finds the other cloth below a sample.
     #[allow(clippy::too_many_arguments)]
     fn touch_cloth(
@@ -1184,11 +1176,11 @@ impl Drape {
         if let Seen::Away = seen {
             return;
         }
-        if let Seen::At(far) = seen {
+        if let Seen::At(far, normal) = seen {
             let contact = Contact {
-                normal: found.normal.into(),
+                normal,
                 from: was + self.sample_slid[usize::from(found.point)],
-                plane: p.dot(found.normal.into()) - far + room,
+                plane: p.dot(normal) - far + room,
                 grip: 0.6 * base.grip,
                 ..*base
             };
@@ -1387,29 +1379,30 @@ impl Drape {
         &mut self,
         pattern: &Pattern,
         (s, thick): (usize, f32),
-        was: Vec3A,
-        p: Vec3A,
+        (rods, was, p): (&[Rods], Vec3A, Vec3A),
         base: &Contact,
     ) {
         let skirt = pattern.cut.hangs[usize::from(pattern.cut.samples[s].guide)] == Hangs::Skirt;
         let mut bed = None;
-        let long = p.distance(was);
+        let thick = thick + 0.004;
+        let mut near = 0;
         for at in 0..self.capsules.len() {
+            if at % 4 == 0 {
+                near = rods[at / 4].near(p, p - was, thick + SLACK);
+            }
+            let slot = s * self.capsules.len() + at;
+            if near & (1 << (at % 4)) == 0 {
+                self.aside[slot] = Vec3::ZERO;
+                continue;
+            }
             let Capsule {
                 was: old,
                 now: new,
                 radius,
-                most,
             } = self.capsules[at];
-            let room = radius + thick + 0.004;
-            let slot = s * self.capsules.len() + at;
+            let room = radius + thick;
             let a = on_line(p, new);
             let far = (p - a).length();
-            // Neither of the two moved far enough to come past the other one.
-            if far > (room + SLACK).max(2.0 * (long + most)) {
-                self.aside[slot] = Vec3::ZERO;
-                continue;
-            }
             // The place that the sample had against the weapon.
             let b = on_line(was, old);
             let share = if old[0].distance_squared(old[1]) > 1e-9 {
@@ -1424,7 +1417,7 @@ impl Drape {
             // A weapon on the belt hangs outside of a skirt, so it presses the skirt against
             // the body and never to its side.
             if self.belted[at] && skirt {
-                let bed = bed.get_or_insert_with(|| self.bed(pattern, s, p));
+                let bed = *bed.get_or_insert_with(|| self.bed(pattern, s, p));
                 let along = (new[1] - new[0]).normalize_or_zero();
                 let gap = p - a;
                 let inner = (bed.way - along * along.dot(bed.way)).normalize_or_zero();
@@ -1443,12 +1436,13 @@ impl Drape {
                 }
                 let out = (room * room - beside).sqrt() - up;
                 let most = bed.left / inner.dot(bed.way).max(FACES);
+                let push = self.give_way(pattern, s, out, most);
                 self.aside[slot] = inner.into();
                 self.contacts.push(
                     Contact {
                         normal: inner,
                         from,
-                        plane: p.dot(inner) + out.min(most),
+                        plane: p.dot(inner) + push,
                         yields: true,
                         ..*base
                     }
@@ -1540,6 +1534,7 @@ impl Drape {
         let guide = usize::from(part.guide);
         for k in usize::from(cut.first[guide])..usize::from(cut.first[guide + 1]) {
             self.gone[k] = self.place[k] - self.start[k];
+            self.strayed[k] = self.place[k] - self.ride.at(self.start[k]);
         }
     }
 
@@ -1609,11 +1604,15 @@ impl Drape {
     }
 }
 
+/// The width of the area below a place that still counts as below it, against the distance
+/// between the points of the skin.
+pub(super) const BELOW: f32 = 0.75;
+
 /// Whether the nearest point of a surface lies below a place at the way `way`
 /// from it, no farther than `most`. A place beside the open edge of a surface
 /// has nothing below it. `reach` is the width of the area around the point.
 #[inline]
-fn below(way: Vec3A, normal: Vec3A, most: f32, reach: f32) -> bool {
+pub(super) fn below(way: Vec3A, normal: Vec3A, most: f32, reach: f32) -> bool {
     let up = way.dot(normal);
     up <= most && way.length_squared() - up * up <= reach * reach
 }
@@ -1626,13 +1625,9 @@ pub(super) fn walk_side(near: &[[u16; 8]], skin: &Field, start: u16, p: Vec3A, w
     let mut far = skin.place[usize::from(at)].distance_squared(p);
     for _ in 0..8 {
         let mut best = at;
-        for &k in &near[usize::from(at)] {
-            if k == NONE {
-                break;
-            }
-            let there = usize::from(k);
-            let d = skin.place[there].distance_squared(p);
-            if d < far && skin.normal[there].dot(way) > 0.1 {
+        let ids = &near[usize::from(at)];
+        for (&k, d) in ids.iter().zip(far_squared(&skin.place, ids, p)) {
+            if d < far && skin.normal[usize::from(k)].dot(way) > 0.1 {
                 (far, best) = (d, k);
             }
         }
@@ -1649,9 +1644,9 @@ pub(super) fn walk_side(near: &[[u16; 8]], skin: &Field, start: u16, p: Vec3A, w
 /// `hem` at rest.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Facing {
-    way: Vec3A,
-    least: f32,
-    hem: f32,
+    pub way: Vec3A,
+    pub least: f32,
+    pub hem: f32,
 }
 
 impl Facing {
@@ -1675,32 +1670,6 @@ impl Facing {
         }
         (self.least - normal.dot(self.way)).max(0.0)
     }
-}
-
-/// As `walk`, but only for the skin on the right side.
-fn walk_facing(pattern: &Pattern, skin: &Field, start: u16, p: Vec3A, side: Facing) -> u16 {
-    /// How much farther away skin seems that faces the other way, in square metres.
-    const TURNED: f32 = 0.05;
-    let near = &pattern.cut.skin.near;
-    let cost = |k: u16| {
-        let at = usize::from(k);
-        skin.place[at].distance_squared(p) + TURNED * side.wrong(pattern, k, skin.normal[at])
-    };
-    let (mut at, mut least) = (start, cost(start));
-    for _ in 0..16 {
-        let mut best = at;
-        for &k in near[usize::from(at)].iter().take_while(|&&k| k != NONE) {
-            let own = cost(k);
-            if own < least {
-                (least, best) = (own, k);
-            }
-        }
-        if best == at {
-            break;
-        }
-        at = best;
-    }
-    at
 }
 
 /// Finds how far the bones carry each seam point from the place that the guides give
@@ -1837,6 +1806,22 @@ pub(super) fn turns(
     }
 }
 
+/// How the whole body moved in a step, by the bone that the cloth hangs from.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Ride {
+    from: Vec3A,
+    turn: Mat3A,
+    to: Vec3A,
+}
+
+impl Ride {
+    /// Where a place on the body went.
+    #[inline]
+    pub(super) fn at(&self, p: Vec3A) -> Vec3A {
+        self.turn * (p - self.from) + self.to
+    }
+}
+
 /// A weapon in motion: where its two ends were in the last step, and where
 /// they are now.
 #[derive(Debug, Clone, Copy)]
@@ -1844,8 +1829,55 @@ pub(super) struct Capsule {
     pub was: [Vec3A; 2],
     pub now: [Vec3A; 2],
     pub radius: f32,
-    /// The longer way of its two ends in this step.
-    pub most: f32,
+}
+
+/// Four weapons side by side, to find the ones that a sample may meet.
+struct Rods {
+    from: [f32x4; 3],
+    way: [f32x4; 3],
+    /// 1 divided by the square of the length.
+    per: f32x4,
+    /// How far the two ends went in this step.
+    went: [[f32x4; 3]; 2],
+    radius: f32x4,
+}
+
+impl Rods {
+    fn of(capsules: &[Capsule]) -> Rods {
+        let all = |get: &dyn Fn(&Capsule) -> f32, none: f32| {
+            f32x4::new(std::array::from_fn(|k| capsules.get(k).map_or(none, get)))
+        };
+        let long = |c: &Capsule| c.now[0].distance_squared(c.now[1]);
+        Rods {
+            from: std::array::from_fn(|axis| all(&|c| c.now[0][axis], AWAY)),
+            way: std::array::from_fn(|axis| all(&|c| c.now[1][axis] - c.now[0][axis], 0.0)),
+            per: all(&|c| if long(c) > 1e-12 { 1.0 / long(c) } else { 0.0 }, 0.0),
+            went: [0, 1].map(|end| {
+                std::array::from_fn(|axis| all(&|c| c.now[end][axis] - c.was[end][axis], 0.0))
+            }),
+            radius: all(&|c| c.radius, 0.0),
+        }
+    }
+
+    /// The weapons that are closer to the sample than `room`, or that moved so far against it
+    /// that the two may have come past one another. Each has one bit in the answer. The sample
+    /// is at `p` and came there by `path`.
+    #[inline]
+    fn near(&self, p: Vec3A, path: Vec3A, room: f32) -> u32 {
+        let (p, path) = (p.to_array(), path.to_array());
+        let from: [f32x4; 3] = std::array::from_fn(|k| f32x4::splat(p[k]) - self.from[k]);
+        let at = (dot(from, self.way) * self.per)
+            .fast_max(f32x4::ZERO)
+            .fast_min(f32x4::ONE);
+        let gap: [f32x4; 3] = std::array::from_fn(|k| from[k] - self.way[k] * at);
+        let past = self.went.map(|went| {
+            let way: [f32x4; 3] = std::array::from_fn(|k| f32x4::splat(path[k]) - went[k]);
+            dot(way, way)
+        });
+        let room = self.radius + f32x4::splat(room);
+        let most = (past[0].fast_max(past[1]) * f32x4::splat(4.0)).fast_max(room * room);
+        dot(gap, gap).simd_le(most).to_bitmask()
+    }
 }
 
 /// The ends of a prop that hangs on `frame`.

@@ -39,6 +39,7 @@ mod clock;
 mod cut;
 mod fine;
 mod limb;
+mod nearby;
 mod pattern;
 mod relax;
 mod skin;
@@ -55,6 +56,7 @@ pub use pattern::Pattern;
 use crate::Frame;
 use crate::air::{Air, Gusts, Puff};
 use cut::NONE;
+use nearby::Nearby;
 use skin::{Field, Found};
 
 /// The length of a step in seconds of game time.
@@ -269,6 +271,7 @@ pub struct Drape {
     slid: Vec<Vec3A>,
     /// In which step each group of the skin was worked out last.
     awake: Vec<u32>,
+    nearby: Nearby,
     clock: u32,
     capsules: Vec<solve::Capsule>,
     /// Whether each weapon hangs on the trunk or on a leg.
@@ -321,6 +324,10 @@ pub struct Drape {
     below: Vec<u16>,
     /// The way of each guide point in the last step.
     gone: Vec<Vec3A>,
+    /// How the whole body moved in the last step, and how far each guide point went
+    /// besides that.
+    ride: solve::Ride,
+    strayed: Vec<Vec3A>,
     /// How each triangle of the present guide moves before the passes, and the limbs that
     /// it may meet.
     moves: Vec<limb::Moves>,
@@ -338,6 +345,9 @@ pub struct Drape {
     found: Vec<[Found; LIMBS]>,
     /// The same for the skin of the other half of a bent arm.
     found_beyond: Vec<Found>,
+    /// How far each guide point of a skirt can go toward the body in this step, in metres.
+    /// It is not a number until something asks for it.
+    behind: Vec<f32>,
     found_below: Vec<Found>,
     /// For each guide, what the samples below it found of it above them.
     found_above: Vec<Found>,
@@ -415,6 +425,7 @@ impl Drape {
             skin: pattern.skin.clone(),
             slid: vec![Vec3A::ZERO; pattern.skin.place.len()],
             awake: vec![0; pattern.cut.skin.groups.len()],
+            nearby: Nearby::new(&pattern.cut.skin, &pattern.skin.place),
             clock: 1,
             capsules: Vec::new(),
             belted: Vec::new(),
@@ -444,6 +455,7 @@ impl Drape {
             rows: Vec::new(),
             found: vec![[Found::NOTHING; LIMBS]; samples],
             found_beyond: vec![Found::NOTHING; samples],
+            behind: Vec::new(),
             found_below: vec![Found::NOTHING; below.len()],
             found_above: vec![
                 Found::NOTHING;
@@ -452,6 +464,8 @@ impl Drape {
                     .sum()
             ],
             gone: vec![Vec3A::ZERO; count],
+            ride: solve::Ride::default(),
+            strayed: vec![Vec3A::ZERO; count],
             moves: Vec::new(),
             swings: Default::default(),
             below,
@@ -459,6 +473,8 @@ impl Drape {
             cloth: Field {
                 place: vec![Vec3A::ZERO; samples],
                 normal: vec![Vec3A::Z; samples],
+                group: Vec::new(),
+                back: vec![Mat3A::IDENTITY],
             },
             sample_slid: vec![Vec3A::ZERO; samples],
             offsets: vec![Vec3A::ZERO; samples],
@@ -834,6 +850,7 @@ impl Drape {
         self.axes.iter_mut().for_each(|line| move_all(line));
         turn_all(&mut self.speed);
         turn_all(&mut self.gone);
+        turn_all(&mut self.strayed);
         turn_all(&mut self.sample_slid);
         turn_all(&mut self.own);
         turn_all(&mut self.normal);
@@ -905,11 +922,13 @@ impl Drape {
     fn lie(&mut self, pattern: &Pattern) {
         self.forget();
         self.gone.fill(Vec3A::ZERO);
+        self.strayed.fill(Vec3A::ZERO);
         self.back.fill(solve::Back::default());
         self.folded.fill(0.0);
         self.before.clone_from(&self.target);
         self.axes.iter_mut().for_each(Vec::clear);
         self.awake.fill(0);
+        self.nearby.clear();
         self.skin.place.fill(Vec3A::splat(solve::AWAY));
         self.slid.fill(Vec3A::ZERO);
         self.turns(pattern);
@@ -1038,14 +1057,11 @@ impl Drape {
             match self.capsules.get_mut(k) {
                 Some(capsule) => {
                     (capsule.was, capsule.now, capsule.radius) = (capsule.now, now, radius);
-                    let ends = capsule.was.iter().zip(&now);
-                    capsule.most = ends.map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
                 }
                 None => self.capsules.push(solve::Capsule {
                     was: now,
                     now,
                     radius,
-                    most: 0.0,
                 }),
             }
         }
@@ -1112,6 +1128,7 @@ impl Drape {
         self.stirred = 0.5;
         self.speed.fill(Vec3A::ZERO);
         self.gone.fill(Vec3A::ZERO);
+        self.strayed.fill(Vec3A::ZERO);
         self.before.clone_from(&self.target);
         self.own.fill(Vec3A::ZERO);
         self.felt.fresh = true;

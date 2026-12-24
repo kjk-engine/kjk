@@ -1265,8 +1265,9 @@ pub(super) fn ball(p: Vec3, n: Vec3, q: Vec3) -> f32 {
 
 /// Joins the open edges of a surface to the parts of it that lie next to them
 /// without a common point. The skin ends below the hem of the underwear in
-/// this way.
-fn seams(mesh: &Skinned, triangles: &[[u32; 3]]) -> Vec<[u32; 2]> {
+/// this way. A hand that hangs beside a thigh has no common skin with it, so only parts of
+/// the same limb are joined, or a limb and the trunk. `limb` tells the limb of a point.
+fn seams(mesh: &Skinned, triangles: &[[u32; 3]], limb: impl Fn(u32) -> u8) -> Vec<[u32; 2]> {
     /// How far a hem may lie from the skin, in metres.
     const FAR: f32 = 0.025;
     let n = mesh.points.len();
@@ -1310,10 +1311,11 @@ fn seams(mesh: &Skinned, triangles: &[[u32; 3]]) -> Vec<[u32; 2]> {
     for i in open {
         let (p, n) = (mesh.points[i as usize], mesh.normals[i as usize]);
         let own = top(&mut part, i);
+        let joins = |k: u32| limb(i) == limb(k) || limb(i) == 0 || limb(k) == 0;
         let best = cube(cell(p))
             .filter_map(|key| boxes.get(&key))
             .flatten()
-            .filter(|&&k| mesh.normals[k as usize].dot(n) > 0.3)
+            .filter(|&&k| mesh.normals[k as usize].dot(n) > 0.3 && joins(k))
             .map(|&k| (mesh.points[k as usize].distance_squared(p), k))
             .filter(|&(far, k)| far < FAR * FAR && top(&mut part, k) != own)
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -1360,10 +1362,6 @@ impl Skin {
             .map(|t| t.map(|k| one[k as usize]))
             .filter(|[a, b, c]| a != b && b != c && c != a)
             .collect();
-        let around = around(n, &triangles, &seams(mesh, &triangles));
-        let used: Vec<u32> = (0..n as u32)
-            .filter(|&i| around.0[i as usize] < around.0[i as usize + 1])
-            .collect();
         let node = |i: u32| {
             let (joints, weights) = (mesh.joints[i as usize], mesh.weights[i as usize]);
             let most = (0..4)
@@ -1372,6 +1370,11 @@ impl Skin {
             joints[most] as usize
         };
         let joint = |i: u32| dress.joints[node(i)];
+        let seams = seams(mesh, &triangles, |i| joint(i).limb);
+        let around = around(n, &triangles, &seams);
+        let used: Vec<u32> = (0..n as u32)
+            .filter(|&i| around.0[i as usize] < around.0[i as usize + 1])
+            .collect();
         // The first pass takes the points farthest from the middle of the
         // body's thin parts first, so that finger tips and toes are kept.
         let mut boxes: HashMap<[i32; 3], Vec<u32>> = HashMap::new();

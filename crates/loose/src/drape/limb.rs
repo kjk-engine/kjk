@@ -11,7 +11,7 @@ use wide::f32x4;
 use super::cut::{LIMBS, NONE, Part};
 use super::pattern::Pattern;
 use super::skin::{Found, Seen, dot, measure, on_line};
-use super::solve::{AWAY, Contact, Facing, NEAR, SLACK, free};
+use super::solve::{AWAY, Contact, Facing, NEAR, Ride, SLACK, free};
 use super::{Drape, TICK};
 
 /// The line through a limb has at most this many pieces. The arm of a hero body
@@ -267,9 +267,9 @@ impl Drape {
         let found = self.found_beyond[s];
         match found.seen(&self.skin, p, room + SLACK) {
             Seen::Away => return,
-            Seen::At(far) => {
+            Seen::At(far, normal) => {
                 if far <= room + SLACK {
-                    let contact = contact(found.point, found.normal.into(), far);
+                    let contact = contact(found.point, normal, far);
                     self.contacts.push(contact);
                 }
                 return;
@@ -298,7 +298,7 @@ impl Drape {
         if start == NONE {
             return;
         }
-        let point = self.nearest(pattern, (limb, Facing::ANY), start, p);
+        let point = self.nearby.nearest(limb, Facing::ANY, start, p);
         let k = usize::from(point);
         if along(line, usize::from(pattern.skin_piece[k])).dot(own) > SAME_WAY {
             return;
@@ -339,7 +339,8 @@ impl Drape {
         }
         let guide = usize::from(part.guide);
         // A triangle does not meet a limb in this step when the two are farther apart than
-        // they move against each other.
+        // they move against each other. So all ways are those besides the way of the whole
+        // body, which in a flip is much longer.
         let [last, now] = self.swings;
         let clears = self.core_clear[part.triangles.clone()].iter_mut();
         self.moves.clear();
@@ -348,8 +349,8 @@ impl Drape {
                 .zip(clears)
                 .map(|(ids, clear)| {
                     let ids = ids.map(usize::from);
-                    let gone = Moves::of(ids.map(|k| self.gone[k]));
-                    let goes = Moves::of(ids.map(|k| self.place[k] - self.start[k]));
+                    let gone = Moves::of(ids.map(|k| self.strayed[k]));
+                    let goes = Moves::of(ids.map(|k| self.place[k] - self.ride.at(self.start[k])));
                     let left = f32x4::new(*clear) - last.against(&gone);
                     *clear = left.to_array();
                     Moves {
@@ -451,9 +452,7 @@ impl Drape {
                 }
                 // How far the two move against each other.
                 let went = moves.apart
-                    + [0, 1]
-                        .map(|end| (piece.now[end] - piece.was[end]).distance(moves.way))
-                        .into_iter()
+                    + (piece.strays.map(|way| way.distance(moves.way)).into_iter())
                         .fold(0.0, f32::max);
                 if gap > went && !passed {
                     least = least.min(gap);
@@ -637,7 +636,7 @@ impl Side {
     }
 }
 
-/// How a triangle of a guide moves in a step.
+/// How a triangle of a guide moves in a step besides the way of the whole body.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Moves {
     /// The way of its middle with its length, and how much its points differ from that
@@ -675,10 +674,7 @@ pub(super) struct Swing {
 impl Swing {
     pub(super) fn of(lines: &[Vec<Piece>; LIMBS - 1]) -> Swing {
         let all = lines.each_ref().map(|line| {
-            let ways = || {
-                line.iter()
-                    .flat_map(|piece| [0, 1].map(|k| piece.now[k] - piece.was[k]))
-            };
+            let ways = || line.iter().flat_map(|piece| piece.strays);
             let way = ways().sum::<Vec3A>() / (2 * line.len()).max(1) as f32;
             (way, ways().map(|own| own.distance(way)).fold(0.0, f32::max))
         });
@@ -703,8 +699,10 @@ pub(super) struct Piece {
     /// Its two ends at the start and at the end of the step.
     was: [Vec3A; 2],
     now: [Vec3A; 2],
-    /// How it turned, and the longer way of its two ends.
+    /// How it turned.
     turn: Quat,
+    /// The ways of its two ends besides the way of the whole body, and the longer one.
+    strays: [Vec3A; 2],
     most: f32,
     /// Its direction at the end of the step.
     along: Vec3A,
@@ -761,16 +759,18 @@ impl Rows {
 
 /// The pieces between the joints `now` of the line through a limb. The joints
 /// were at the places in `was` at the start of the step.
-pub(super) fn pieces(was: &[Vec3A], now: &[Vec3A]) -> Vec<Piece> {
+pub(super) fn pieces(was: &[Vec3A], now: &[Vec3A], ride: &Ride) -> Vec<Piece> {
     let was = if was.len() == now.len() { was } else { now };
     (was.windows(2).zip(now.windows(2)))
         .map(|(was, now)| {
             let way = |p: &[Vec3A]| (p[1] - p[0]).normalize_or(Vec3A::Z).into();
+            let strays = [0, 1].map(|k| now[k] - ride.at(was[k]));
             Piece {
                 was: [was[0], was[1]],
                 now: [now[0], now[1]],
                 turn: Quat::from_rotation_arc(way(was), way(now)),
-                most: was[0].distance(now[0]).max(was[1].distance(now[1])),
+                strays,
+                most: strays[0].length().max(strays[1].length()),
                 along: (now[1] - now[0]).normalize_or_zero(),
             }
         })

@@ -1,7 +1,7 @@
 //! Points on bones, and the smooth surface through a few points that stand
 //! for a body or for a layer of cloth.
 
-use glam::{Affine3A, Vec3, Vec3A};
+use glam::{Affine3A, Mat3A, Vec3, Vec3A};
 use wide::f32x4;
 
 use super::cut::{NONE, PATCH};
@@ -33,6 +33,23 @@ impl Loads {
                 0
             }
         }));
+    }
+
+    /// Where the bones carry the point `k` with the normal `n`. This takes all four bones,
+    /// because a question about each of them takes longer.
+    #[inline]
+    pub(super) fn carry(&self, k: usize, bones: &[Affine3A], p: Vec3A, n: Vec3A) -> (Vec3A, Vec3A) {
+        let w = self.weights[k];
+        let [a, b, c, d] = self.bones[k].map(|bone| &bones[usize::from(bone)]);
+        let sum = |get: fn(&Affine3A) -> Vec3A| {
+            (get(a) * w[0] + get(b) * w[1]) + (get(c) * w[2] + get(d) * w[3])
+        };
+        let turn = Mat3A::from_cols(
+            sum(|m| m.matrix3.x_axis),
+            sum(|m| m.matrix3.y_axis),
+            sum(|m| m.matrix3.z_axis),
+        );
+        (turn * p + sum(|m| m.translation), turn * n)
     }
 
     /// The matrix that carries the point `k`.
@@ -78,6 +95,10 @@ pub(super) fn add(out: &mut Affine3A, m: &Affine3A, w: f32) {
 pub(super) struct Field {
     pub place: Vec<Vec3A>,
     pub normal: Vec<Vec3A>,
+    /// The group of each point, and the turn that brings each group back to how it lay at
+    /// rest. Cloth has a single group that never turns.
+    pub group: Vec<u16>,
+    pub back: Vec<Mat3A>,
 }
 
 /// As `Patch::measure`, for a single question. `patch` names the points of the
@@ -100,13 +121,27 @@ pub(super) struct Patch {
 
 /// Four vectors as their x, y and z.
 #[inline]
-fn four(list: &[Vec3A], ids: &[u16], none: Vec3A) -> [f32x4; 3] {
+pub(super) fn four(list: &[Vec3A], ids: &[u16], none: Vec3A) -> [f32x4; 3] {
     let get = |k: usize| {
         let v = list.get(usize::from(ids[k])).copied().unwrap_or(none);
         f32x4::new(v.extend(0.0).to_array())
     };
     let [x, y, z, _] = f32x4::transpose([get(0), get(1), get(2), get(3)]);
     [x, y, z]
+}
+
+/// The squares of the distances from a place to eight points of a list. A point that is
+/// missing lies very far away.
+#[inline]
+pub(super) fn far_squared(place: &[Vec3A], ids: &[u16; 8], p: Vec3A) -> [f32; 8] {
+    let at = [p.x, p.y, p.z].map(f32x4::splat);
+    let row = |ids: &[u16]| {
+        let [x, y, z] = four(place, ids, Vec3A::splat(AWAY));
+        let way = [x - at[0], y - at[1], z - at[2]];
+        dot(way, way).to_array()
+    };
+    let ([a, b, c, d], [e, f, g, h]) = (row(&ids[..4]), row(&ids[4..]));
+    [a, b, c, d, e, f, g, h]
 }
 
 #[inline]
@@ -188,23 +223,27 @@ const TURNED: f32 = 0.1;
 pub(super) enum Seen {
     /// It is farther away than the distance that was asked for.
     Away,
-    /// The sample is this far above it.
-    At(f32),
+    /// The sample is this far above it, and this is the way out.
+    At(f32, Vec3A),
     /// The two moved so far that the sample must look again.
     Lost,
 }
 
 /// The surface that a sample found. While the two hardly move against each other, this
 /// still tells how far apart they are, and nothing has to be looked for.
+///
+/// All directions are those of the surface at rest. In a roll or a flip, the cloth and the
+/// skin below it turn together, and the sample does not have to look again for that.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Found {
-    /// The point of the surface next to the sample, or `NONE`.
+    /// The point of the surface next to the sample, or `NONE`, and its group.
     pub point: u16,
+    group: u16,
     /// Whether the height above the surface is known, and not only `clear`.
     known: bool,
     /// How far the sample was above the surface, and the way out.
     far: f32,
-    pub normal: Vec3,
+    normal: Vec3,
     /// The way from the point to the sample at that time, and the normal of the point.
     way: Vec3,
     up: Vec3,
@@ -215,6 +254,7 @@ pub(super) struct Found {
 impl Found {
     pub(super) const NOTHING: Found = Found {
         point: NONE,
+        group: 0,
         known: false,
         far: 0.0,
         normal: Vec3::ZERO,
@@ -225,13 +265,16 @@ impl Found {
 
     pub(super) fn new(field: &Field, point: u16, p: Vec3A, (far, normal): (f32, Vec3A)) -> Found {
         let k = usize::from(point);
+        let group = field.group.get(k).copied().unwrap_or(0);
+        let back = field.back[usize::from(group)];
         Found {
             point,
+            group,
             known: true,
             far,
-            normal: normal.into(),
-            way: (p - field.place[k]).into(),
-            up: field.normal[k].into(),
+            normal: (back * normal).into(),
+            way: (back * (p - field.place[k])).into(),
+            up: (back * field.normal[k]).into(),
             // Another part of the surface may be a little closer than the plane there.
             clear: if far < AWAY {
                 (0.8 * far).clamp(0.0, 0.8 * NEAR)
@@ -262,34 +305,38 @@ impl Found {
         if self.point == NONE {
             return Seen::Lost;
         }
-        let (moved, turn) = self.moved(field, p);
-        let (way, angle) = (moved.length_squared(), turn.length_squared());
-        if self.clear > most && self.clear * (1.0 - angle.sqrt()) - way.sqrt() > most {
+        let k = usize::from(self.point);
+        let back = &field.back[usize::from(self.group)];
+        // How the sample moved against the surface since then.
+        let moved = *back * (p - field.place[k]) - Vec3A::from(self.way);
+        let way = moved.length_squared();
+        let left = self.clear - most;
+        let (away, at) = (
+            left > 0.0 && way < left * left,
+            self.known && way < SAME * SAME,
+        );
+        if !away && !at {
+            return Seen::Lost;
+        }
+        // How the normal changed.
+        let turn = *back * field.normal[k] - Vec3A::from(self.up);
+        let angle = turn.length_squared();
+        if away && left - self.clear * angle.sqrt() > way.sqrt() {
             Seen::Away
-        } else if self.known && way < SAME * SAME && angle < TURNED * TURNED {
-            Seen::At(self.far + moved.dot(self.normal.into()))
+        } else if at && angle < TURNED * TURNED {
+            let normal = Vec3A::from(self.normal);
+            Seen::At(self.far + moved.dot(normal), back.transpose() * normal)
         } else {
             Seen::Lost
         }
     }
 
-    /// How the normal of the surface changed since then.
+    /// The way out of the surface that was found, turned with the surface. None when no
+    /// surface is known.
     #[inline]
-    pub(super) fn turned(&self, field: &Field) -> Vec3A {
-        match field.normal.get(usize::from(self.point)) {
-            Some(up) if self.up != Vec3::ZERO => *up - Vec3A::from(self.up),
-            _ => Vec3A::ZERO,
-        }
-    }
-
-    /// How the sample moved against the surface since then, and how the normal changed.
-    #[inline]
-    fn moved(&self, field: &Field, p: Vec3A) -> (Vec3A, Vec3A) {
-        let k = usize::from(self.point);
-        (
-            p - field.place[k] - Vec3A::from(self.way),
-            field.normal[k] - Vec3A::from(self.up),
-        )
+    pub(super) fn way_out(&self, field: &Field) -> Option<Vec3A> {
+        (self.known && self.point != NONE)
+            .then(|| field.back[usize::from(self.group)].transpose() * Vec3A::from(self.normal))
     }
 }
 

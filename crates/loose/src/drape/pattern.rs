@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use glam::{Affine3A, Mat4, Quat, Vec3, Vec3A};
+use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec3A};
 use wide::f32x4;
 
 use super::bent::Bones as Bent;
@@ -15,7 +15,7 @@ use super::cut::{Cut, Dress, Hangs, LIMBS, NONE, PATCH, Part, Skinned, WORN, bal
 use super::limb::smooth;
 use super::limb::{BENT, PIECES, across};
 use super::orthogonal;
-use super::skin::{Field, Loads, measure, on_line};
+use super::skin::{Field, Loads, far_squared, measure, on_line};
 use super::solve::free;
 use crate::Frame;
 
@@ -217,6 +217,8 @@ pub struct Pattern {
     pub(super) sample_rest: Vec<Carried>,
     /// How freely each sample moves, from 0 to 1.
     pub(super) sample_free: Vec<f32>,
+    /// The sample that lies closest to each guide point, or `NONE`.
+    pub(super) guide_sample: Vec<u32>,
     /// Whether a sample touches a limb at rest, one bit for each limb.
     pub(super) sample_rests: Vec<u8>,
     /// How far a sample keeps from the cloth below it, for each guide in
@@ -342,6 +344,7 @@ impl Pattern {
             sample_room: Vec::with_capacity(cut.samples.len()),
             sample_rest: Vec::with_capacity(cut.samples.len()),
             sample_free: Vec::with_capacity(cut.samples.len()),
+            guide_sample: Vec::new(),
             sample_rests: Vec::with_capacity(cut.samples.len()),
             sample_layer: Vec::new(),
             prime: Vec::with_capacity(cut.prime.len()),
@@ -697,6 +700,16 @@ impl Pattern {
                 .push(own.links.iter().zip(&own.carry).map(free).sum());
             self.sample_rest.push(own);
         }
+        let mut most = vec![0.0; self.guide.len()];
+        self.guide_sample = vec![NONE.into(); self.guide.len()];
+        for (s, own) in self.sample_rest.iter().enumerate() {
+            for (k, &w) in own.links.iter().zip(&own.carry) {
+                let k = usize::from(*k);
+                if w > most[k] {
+                    (most[k], self.guide_sample[k]) = (w, s as u32);
+                }
+            }
+        }
         for (&(start, end), sample) in cut.flocks.iter().zip(&cut.samples) {
             let middle = self.prime[sample.prime as usize].place;
             let far = (self.prime[start as usize..end as usize].iter())
@@ -895,7 +908,11 @@ fn bones(dress: &Dress) -> Result<Bones, String> {
 fn body(cut: &Cut, dress: &Dress, slot: &[u16]) -> (Field, Loads) {
     let mesh = &dress.skin;
     let count = cut.skin.source.len();
-    let mut field = Field::default();
+    let mut field = Field {
+        group: cut.skin.group.clone(),
+        back: vec![Mat3A::IDENTITY; cut.skin.groups.len()],
+        ..Field::default()
+    };
     let mut load = Loads::default();
     let mut normals = vec![Vec3A::ZERO; count];
     let own = &cut.skin.home[..mesh.points.len()];
@@ -956,11 +973,8 @@ pub(super) fn walk(near: &[[u16; 8]], place: &[Vec3A], start: u16, p: Vec3A, mos
     let mut far = place[usize::from(at)].distance_squared(p);
     for _ in 0..most {
         let mut best = at;
-        for &k in &near[usize::from(at)] {
-            if k == NONE {
-                break;
-            }
-            let d = place[usize::from(k)].distance_squared(p);
+        let ids = &near[usize::from(at)];
+        for (&k, d) in ids.iter().zip(far_squared(place, ids, p)) {
             if d < far {
                 (far, best) = (d, k);
             }
