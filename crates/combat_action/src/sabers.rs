@@ -80,7 +80,7 @@ const VIEW_REACH: f32 = 4096.0;
 
 /// A character as the blades see it, copied out for the step and written
 /// back at its end.
-struct Man {
+struct Man<'a> {
     id: SimId,
     avatar: bool,
     /// A seat's keys act through it: a player's own character, or the
@@ -101,12 +101,13 @@ struct Man {
     sheet: Sheet,
     kit: Kit,
     ps: MotionState,
-    f: Fighter,
+    /// Not a copy: a fighter is more than 4 KB.
+    f: &'a mut Fighter,
     /// Where its model is drawn, if JA does not pose it (`world::body`).
     bulk: Option<Bulk>,
 }
 
-impl Man {
+impl Man<'_> {
     /// How far past its origin its body reaches across (units): JA's half
     /// width, or its model's (`Bulk::reach`).
     fn reach(&self) -> f32 {
@@ -204,7 +205,7 @@ struct Step<'a> {
     /// How the factions stand (none without a module).
     standing: Option<Standing<'a>>,
     states: Option<Vec<u8>>,
-    men: Vec<Man>,
+    men: Vec<Man<'a>>,
     now: u64,
     tick: u64,
     msec: u32,
@@ -282,7 +283,7 @@ pub(crate) fn sabers(
     // player; under Jedi Academy's it is as it always was.
     let lent = party_leader.0.filter(|_| rules.0.duel());
     let men: Vec<Man> = rows
-        .iter()
+        .iter_mut()
         .map(|(id, avatar, object, sheet, player, fighting)| {
             // The companion leading the party answers to the leader's seat
             // as a player's own character does.
@@ -307,7 +308,7 @@ pub(crate) fn sabers(
                 sheet,
                 kit,
                 ps: player.0,
-                f: fighting.0,
+                f: &mut fighting.0,
                 bulk: object_bulk(*object).copied(),
             }
         })
@@ -397,9 +398,9 @@ pub(crate) fn sabers(
     cache.0 = step.boxes();
     let fences = if authority { step.fences() } else { Vec::new() };
     step.trails();
-    for (row, man) in rows.iter_mut().zip(step.men) {
-        row.4.0 = man.ps;
-        row.5.0 = man.f;
+    let bodies: Vec<MotionState> = step.men.iter().map(|man| man.ps).collect();
+    for (row, body) in rows.iter_mut().zip(bodies) {
+        row.4.0 = body;
     }
     for (id, fence) in fences {
         history.fence(clock.tick, id, fence);

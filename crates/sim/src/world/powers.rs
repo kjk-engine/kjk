@@ -444,7 +444,8 @@ pub(super) fn force(
         })
         .collect();
     let mut bodies: Vec<MotionState> = people.iter().map(|person| person.ps).collect();
-    let mut fighters: Vec<Fighter> = actors.iter().map(|row| row.5.0).collect();
+    // Not copies: a fighter is more than 4 KB.
+    let mut fighters: Vec<&mut Fighter> = actors.iter_mut().map(|row| &mut row.5.0).collect();
     let states = level.0.states(
         objects
             .iter()
@@ -564,9 +565,8 @@ pub(super) fn force(
     for at in 0..people.len() {
         cast.upkeep(at);
     }
-    for (at, row) in actors.iter_mut().enumerate() {
-        row.4.0 = bodies[at];
-        row.5.0 = fighters[at];
+    for (row, body) in actors.iter_mut().zip(bodies) {
+        row.4.0 = body;
     }
 }
 
@@ -651,11 +651,11 @@ fn regenerate_k1(
     fighter.hp = fighter.hp.saturating_add(gained).min(max);
 }
 
-/// One step's casting over copies of everyone's movement and fight.
+/// One step's casting over a copy of everyone's movement and over their fights.
 struct Cast<'a, 'b> {
     scene: &'a Scene<'b>,
     bodies: &'a mut [MotionState],
-    fighters: &'a mut [Fighter],
+    fighters: &'a mut [&'b mut Fighter],
     hits: &'a mut Vec<Hit>,
     /// Whom powers reached (`scripts::SpellsAt`), and the `spells.2da` row
     /// the one acting now uses.

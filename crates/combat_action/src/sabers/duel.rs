@@ -66,7 +66,7 @@ fn chance(rng: &mut SimRng, percent: i32) -> bool {
     roll_between(rng, 1, 100) <= percent
 }
 
-impl Man {
+impl Man<'_> {
     /// A master of the blade: `master::LEVEL` levels or more. It wins saber
     /// locks against a character of a lower level, and its double-bladed
     /// lightsaber never wears down.
