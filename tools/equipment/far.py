@@ -314,12 +314,14 @@ def there_rebuild(spec: dict) -> dict:
     def steps(name: str) -> None:
         t = time.time()
         cmd, more = [str(PYTHON), "-u", "-c", INSIDE, name, "--inside"], ["--all"] if name in spec["all"] else []
-        for _ in range(3):
+        for n in range(1, 9):
             code = subprocess.run([*cmd, *more], cwd=HOME / "tools/equipment", env=env, stderr=subprocess.STDOUT).returncode
             logs = sorted((HOME / E / "stamps" / name).glob("*.log"), key=os.path.getmtime)
             if not code or not logs or "OutOfMemoryError" not in logs[-1].read_text(encoding="utf-8", errors="replace"):
                 break
-            print(f"{name}: the graphics card was full, so this step runs again", flush=True)
+            # Another garment holds the memory for the length of one step, which is up to a few minutes.
+            print(f"{name}: the graphics card was full, so this step runs again in {20 * n} s", flush=True)
+            time.sleep(20 * n)
             more = []
         got = {"name": name, "code": code, "seconds": round(time.time() - t), "files": [], "tar": str(ROOT / f"back-{name}-{spec['id']}.tar")}
         out = Path(got["tar"])

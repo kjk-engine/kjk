@@ -21,7 +21,8 @@ wear of `materials.py` stays.
 
 A look from `looks.py` has stripes, signs and panel lines that nobody has written down. So its painter also paints the design of the original
 onto our mesh, and the hard plates take their whole colour from the painting. The tool knows how much light lay on each dot of the picture
-below, because both pictures have the same light. The paint is what is left when this light is taken out.
+below, because both pictures have the same light. The paint is what is left when this light is taken out. Where no picture shows a plate,
+its pattern goes on from the nearest place that is painted.
 
 The games paint the same pattern on the man and on the woman. So one set of pictures of such a look serves both. When a garment has no
 pictures of its own for a look, `back` takes those of the other body and moves every painted dot over to this one, part by part.
@@ -51,6 +52,11 @@ TINT = 0.9, 0.85, 0.35   # How much of the painted average hue of a part is take
 DIRT = 0.9, 0.35         # How much of broad darkening is taken over on plates and on cloth. A painter lightens shade, but only dirt darkens.
 FOLDS = 0.45             # How much stays of changes on cloth that are wider than a seam. They are mostly painted light on folds.
 FADE = 0.22              # A picture counts less and less this close to its border, in metres. There the next picture takes over.
+# How steeply a picture may see a place, as the cosine of the angle, and how much all pictures together must show of it. In the first look
+# of a garment the painting only adds detail, so a badly seen place keeps our own wear. In the other looks the painting carries the pattern.
+STEEP = {False: (0.25, 0.75), True: (0.15, 0.5)}
+ENOUGH = {False: (0.02, 0.25), True: (0.0008, 0.008)}
+GOES_ON = 0.16           # So far the pattern of a plate goes on where no picture shows it, in metres.
 SHARP = 4                # How strongly the picture with the better view of a place wins over the others.
 RELIEF = 0.0003          # The depth of a thin painted line that is almost black, in metres.
 GAIN = 0.72              # The light of the pictures. White paint stays below pure white, so that a painter can also make it lighter.
@@ -298,7 +304,7 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
             take = lambda a, grid=grid: torch.nn.functional.grid_sample(T(a).permute(2, 0, 1)[None], grid, mode="bicubic", align_corners=False)[0, :, 0].T  # noqa: E731
             # A picture that looks straight at the surface counts more.
             border = torch.minimum(torch.minimum(x, part - x), torch.minimum(y, big - y)) * wide / part
-            w = inside * free * ramp(face, 0.25, 0.75) * face**3 * take(seen[..., None])[:, 0].clamp(0, 1) * (border / FADE).clamp(0, 1)
+            w = inside * free * ramp(face, *STEEP[auto]) * face**3 * take(seen[..., None])[:, 0].clamp(0, 1) * (border / FADE).clamp(0, 1)
             # Two paintings never agree on a scratch. Almost everywhere only one of them counts, so nothing gets blurred.
             total += take(d) * w[:, None] ** SHARP
             broad += take(whole) * w[:, None] ** SHARP
@@ -308,7 +314,31 @@ def gather(name: str, look: dict | None, auto: bool) -> tuple:
     if not done:
         raise SystemExit(f"There are no painted pictures in {at_home}.")
     sharp = sharp.clamp_min(1e-12)[:, None]
-    return c, total / sharp, broad / sharp, ramp(weight, 0.02, 0.25), done
+    return c, total / sharp, broad / sharp, ramp(weight, *ENOUGH[auto]), done
+
+
+def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Continues the painting of each plate into the places that no picture shows, such as the inner side of a shin.
+
+    The plain colour of the look would leave a hard border there. So the pattern goes on behind the last place that is known, turned
+    around like a cloth that is folded back. That keeps its lines, its dirt and its colour without a step."""
+    pos, part = c.pos.cpu().numpy().astype(float), c.part
+    whole, sure = whole.clone(), sure.clone()
+    known = (sure > 0.6).cpu().numpy()
+    for k in np.unique(part[part >= 0]):
+        have, open_ = np.nonzero((part == k) & known)[0], np.nonzero((part == k) & ~known)[0]
+        if len(have) < 400 or not len(open_):
+            continue
+        tree = core.B.cKDTree(pos[have])
+        far, i = tree.query(pos[open_], k=24, workers=-1)
+        w = 1 / (far + 0.002) ** 2
+        border = (pos[have[i]] * w[..., None]).sum(1) / w.sum(1, keepdims=True)
+        there = T(have[tree.query(2 * border - pos[open_], workers=-1)[1]], torch.long)
+        i, s = T(open_, torch.long), ramp(T(far[:, 0]), GOES_ON, GOES_ON / 2)
+        mine = sure[i, None]
+        whole[i] = whole[i] * mine + whole[there] * (1 - mine)
+        sure[i] = torch.maximum(sure[i], s)
+    return whole, sure
 
 
 def back(name: str, look: dict | None = None) -> None:
@@ -317,9 +347,10 @@ def back(name: str, look: dict | None = None) -> None:
     c, detail, broad, sure, done = gather(who, look, auto)
     now = Canvas(name, 0, maps.SIZES[0][0])
     if auto:
-        broad, sure = c.carry(now, broad, sure)
+        shown = 100 * float((sure > 0.5).float().mean())
+        broad, sure = c.carry(now, *go_on(c, broad, sure))
         save(detail_file(name, look), whole=maps.spread(now.image(broad).cpu().numpy(), now.seen).astype(np.float16), sure=maps.spread(now.image(sure[:, None]).cpu().numpy(), now.seen).astype(np.float16))
-        say(f"{name}, {look['name']}: {len(done)} paintings of {who} cover {100 * float((sure > 0.5).float().mean()):.0f} % of the texture")
+        say(f"{name}, {look['name']}: {len(done)} paintings of {who} show {shown:.0f} % of the texture, and {100 * float((sure > 0.5).float().mean()):.0f} % take their colour from them")
         return
     # The light of a painting may differ, but over a whole part that does not matter. So its average colour is real.
     wide = broad - detail

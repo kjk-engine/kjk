@@ -191,6 +191,9 @@ with other stripes, signs and panel lines. Nobody writes these down.
    only what is painted on it.
 4. `$PY rebuild.py h_m h_f` brings the painting onto both garments and writes the files of the game.
 
+No picture shows the inner side of a shin or of a forearm. There the tool continues the painted pattern of the plate, turned around like
+a cloth that is folded back.
+
 One set of pictures serves the man and the woman, because the games paint the same pattern on both. `overpaint.py` moves the painted dots
 from one body to the other, and then moves and stretches each part until its edges lie on the same part of the other garment. When a
 garment has pictures of its own for a look, it uses those. When the legs of a look only have other colours, the painter can leave out the
@@ -205,6 +208,11 @@ A look that nobody has painted yet does not go into the game, so its item keeps 
 
 `cloth_layers.py` builds garments of cloth, `drape.py` lays the cloth in folds, and `guides.py` makes the sheets that move in the game.
 `outfits/i_m.json` is the example.
+
+The light meshes of a layer may lose too much form at a joint, so that the cloth gets thin over a bent knee and the empty skin below it counts
+as a hole. A part with the same name as the layer can ask for a more exact form there. It has the kind `cloth`, `"form": "layer"`, a limb in
+`on`, and the field `worth`. The usual value is 1, and a smaller value keeps more triangles in that layer. This part draws nothing itself.
+`trousers` in `outfits/b_f.json` has the value 0.35.
 
 ## A finished look
 
