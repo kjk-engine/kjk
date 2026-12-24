@@ -481,12 +481,13 @@ fn fade(
         Handle::Uuid(..) => true,
     });
     if showing && glows.camera.is_none() {
-        let mask = images.add(Image::new_target_texture(
-            1,
-            1,
-            TextureFormat::Rgba16Float,
-            None,
-        ));
+        // Without data: the camera draws the whole mask, so a screen's worth
+        // of zeros would be filled, copied and uploaded for nothing.
+        let mask = images.add(Image {
+            data: None,
+            copy_on_resize: false,
+            ..Image::new_target_texture(1, 1, MASK_FORMAT, None)
+        });
         let camera = commands
             .spawn((
                 Camera3d::default(),
