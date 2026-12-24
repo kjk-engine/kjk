@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy_ecs::prelude::With;
 use bevy_ecs::query::Allow;
-use collision::{UNIT, player};
+use collision::UNIT;
 use sim_core::hooks::ComponentLifetime;
 use sim_core::universe::{
     CellFrame, CrossingEntry, FrameMotion, ModuleTransition, Portal, PortalSpec, RigidXform,
@@ -2034,6 +2034,7 @@ impl Universe {
         let mut candidates: Vec<Candidate> = Vec::new();
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
         let waiting = Waiting::of(&self.waits, &mut self.cells);
+        let speeds = anchor::speeds(&self.frames, &mut self.cells);
 
         for (&src_cell, cell) in &mut self.cells {
             let world = cell.peek();
@@ -2080,8 +2081,9 @@ impl Universe {
                         && active_set.contains(&dst_cell)
                     {
                         // Nobody goes into the ship that they are, or that they
-                        // are locked together with. They stand in the way of
-                        // shots there, and can go through another doorway.
+                        // are locked together with. They can go through another
+                        // doorway. In their own one they are in the way of shots,
+                        // but not behind it, where all shots would fly to them.
                         let is_ship = with_locked(id.0, fighter)
                             .any(|one| anchor::moves(&self.frames, one, dst_cell));
                         let is_skipped = if is_ship { is_past } else { has_way };
@@ -2110,9 +2112,11 @@ impl Universe {
                                 || is_ship
                                 || waits(id.0, leader)
                                 || partners.any(|partner| waits(partner, None)),
-                            is_ship,
-                            flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),
-                            half: bolt.map_or(player::HALF_WIDTH, |bolt| bolt.0.half_size),
+                            flies: bolt.map(|bolt| {
+                                let moves = speeds.get(&[src_cell, dst_cell]);
+                                let door = moves.copied().unwrap_or_default();
+                                math::sub(bolt.0.velocity_at(now_ms), door)
+                            }),
                         });
                     }
                 }

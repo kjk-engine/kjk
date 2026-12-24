@@ -455,61 +455,93 @@ fn a_ship_and_whoever_is_locked_with_it_stay_together() {
     }
 }
 
+/// A shot flies on board of a ship that flies itself, with it or against it.
+#[test]
+fn a_shot_flies_into_a_flying_ship() {
+    for metres_per_second in [0.0, 3_000.0, -3_000.0] {
+        let mut ship = Ship::new(metres_per_second);
+        let [player, _] = ship.aboard;
+        let speed = metres_per_second / UNIT + 2_000.0;
+        let flies = Missile {
+            from_ms: ship.universe.campaign().clock.time_ms,
+            ..shot(player, [60.0, 60.0, 105.0], [speed, 0.0, 0.0])
+        };
+        let flies = (ship.universe.spawn_bolt_in_cell(A, flies)).expect("the cell has ids left");
+        for tick in 2..=6 {
+            ship.step(tick);
+        }
+        let cell = ship.universe.entity_cell(flies);
+        assert_eq!(cell, Some(B), "{metres_per_second} m/s");
+    }
+}
+
+/// What a ship is: a character, a character that waits at another doorway, or a
+/// missile.
+#[derive(Clone, Copy, PartialEq)]
+enum Hull {
+    Stands,
+    Waits,
+    Missile,
+}
+
+/// Where a shot at a ship ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// It goes on board before it reaches the ship's own place.
+    OnBoard,
+    /// It goes on board when it is past the ship.
+    OnBoardLater,
+    InTheShip,
+}
+
 /// A shot at a ship hits the ship, although the ship stands in its own doorway,
-/// and also when it stands in another one that it waits at. A shot that flies
-/// past the ship goes on board at once. So does every shot when the ship is
-/// behind its own doorway, or when it is a missile, because shots do not hit
-/// missiles.
+/// and also when it stands in another one that it waits at. A shot beside the
+/// ship goes on board when it is past it. When the ship is behind its own
+/// doorway, every shot goes on board at once. It does so too when the ship is a
+/// missile, because shots do not hit missiles.
 #[test]
 fn a_shot_goes_on_board_only_past_the_ship() {
-    for (case, is_missile, waits, beside, behind, goes_in) in [
-        ("at the ship", false, false, 0.0, 0.0, false),
-        ("at a ship that waits", false, true, 0.0, 0.0, false),
-        ("past the ship", false, false, 35.0, 0.0, true),
-        (
-            "at a ship behind its doorway",
-            false,
-            false,
-            0.0,
-            50.0,
-            true,
-        ),
-        ("at a missile", true, false, 0.0, 0.0, true),
+    for (case, hull, [behind, beside], expected) in [
+        ("at the ship", Hull::Stands, [0.0, 0.0], Ends::InTheShip),
+        ("it waits", Hull::Waits, [0.0, 0.0], Ends::InTheShip),
+        ("beside", Hull::Stands, [0.0, 35.0], Ends::OnBoardLater),
+        ("doorway ahead", Hull::Stands, [50.0, 0.0], Ends::OnBoard),
+        ("at a missile", Hull::Missile, [0.0, 0.0], Ends::OnBoard),
     ] {
         let mut universe = universe(&arenas(&[A, B]), 1);
         let player = avatar(&mut universe, Seat(0));
-        let hull = if waits {
-            // Only the ship is in this doorway, and it comes before its own.
-            doorway(&mut universe, 1, [A, B], HULL, 10.0);
-            universe.set_portals_wait(true);
-            edit(&mut universe, A, |cell| *origin(cell, player) = HULL);
-            player
-        } else {
-            edit(&mut universe, A, |cell| *origin(cell, player) = FAR);
-            if is_missile {
-                let hull = shot(player, HULL, [0.0; 3]);
-                (universe.spawn_bolt_in_cell(A, hull)).expect("the cell has ids left")
-            } else {
-                commoner(&mut universe, A)
+        let place = if hull == Hull::Waits { HULL } else { FAR };
+        edit(&mut universe, A, |cell| *origin(cell, player) = place);
+        let ship = match hull {
+            Hull::Stands => commoner(&mut universe, A),
+            Hull::Waits => {
+                // Only the ship is in this doorway, and it comes before its own.
+                doorway(&mut universe, 1, [A, B], HULL, 10.0);
+                universe.set_portals_wait(true);
+                player
             }
+            Hull::Missile => (universe.spawn_bolt_in_cell(A, shot(player, HULL, [0.0; 3])))
+                .expect("the cell has ids left"),
         };
         let middle = [HULL[0] - behind, HULL[1], HULL[2]];
-        aboard(&mut universe, (A, hull), C, middle);
-        // A shot whose shooter is gone hits everybody in its way.
+        aboard(&mut universe, (A, ship), C, middle);
+        // A shot whose shooter is gone hits everybody in its way. It is at the
+        // ship's place after 37.5 ticks.
         let from = [HULL[0] - 60.0, HULL[1] + beside, HULL[2]];
         let flies = shot(SimId(9_000), from, [200.0, 0.0, 0.0]);
         let flies = (universe.spawn_bolt_in_cell(A, flies)).expect("the cell has ids left");
-        let mut went_in = false;
-        // It has not passed the ship by then.
-        for tick in 1..=36 {
+        let mut ends = None;
+        for tick in 1..=50 {
             universe.step(tick, &ready(B, false), 8, StepReason::Authority);
-            went_in |= universe.entity_cell(flies) == Some(C);
-            assert!(flies_on(&universe, (A, hull), C), "{case}, tick {tick}");
+            assert!(flies_on(&universe, (A, ship), C), "{case}, tick {tick}");
+            ends = ends.or(match universe.entity_cell(flies) {
+                Some(A) => None,
+                None => Some(Ends::InTheShip),
+                Some(_) if tick <= 37 => Some(Ends::OnBoard),
+                Some(_) => Some(Ends::OnBoardLater),
+            });
         }
-        assert_eq!(went_in, goes_in, "{case}");
-        if !goes_in {
-            assert_eq!(universe.entity_cell(flies), None, "{case}: it hit the ship");
-        }
+        assert_eq!(ends, Some(expected), "{case}");
     }
 }
 

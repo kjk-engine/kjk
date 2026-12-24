@@ -22,11 +22,10 @@
 //! that character.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f32::consts::SQRT_2;
 use std::sync::Arc;
 
 use collision::UNIT;
-use sim_core::math::{dot, flat_length, sub};
+use sim_core::math::{dot, sub};
 use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
 use sim_world::object::{Adjustments, Side, party_faction, relation};
@@ -305,29 +304,16 @@ pub(crate) struct Candidate {
     /// It waits for a player's client, was just taken into this cell, or is a
     /// ship in front of its own inside.
     pub stays: bool,
-    /// It is a ship in the doorway to its own inside, or is locked together with
-    /// one. It stays for as long as it is there.
-    pub is_ship: bool,
-    /// The velocity of a bolt.
+    /// The velocity of a bolt, as the doorway measures it.
     pub flies: Option<[f32; 3]>,
-    /// Half of its width, in sim units.
-    pub half: f32,
 }
 
 impl Candidate {
-    /// Whether `other` is a character in front of this bolt in the same cell. A
-    /// ship has to be in the bolt's way, as seen from above. It never leaves its
-    /// own doorway, and would keep every bolt out of its inside.
+    /// Whether `other` is a character in front of this bolt in the same cell.
     fn flies_to(&self, other: &Candidate) -> bool {
-        let Some(flies) = self.flies.filter(|_| other.flies.is_none()) else {
-            return false;
-        };
-        let to = sub(other.at, self.at);
-        let beside = (flies[0] * to[1] - flies[1] * to[0]).abs();
-        let reach = SQRT_2 * (self.half + other.half) * flat_length(flies);
         self.entry.source_cell == other.entry.source_cell
-            && dot(flies, to) > 0.0
-            && (!other.is_ship || beside <= reach)
+            && other.flies.is_none()
+            && (self.flies).is_some_and(|flies| dot(flies, sub(other.at, self.at)) > 0.0)
     }
 }
 
