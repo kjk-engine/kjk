@@ -308,7 +308,7 @@ fn ground_weights_at(game: vec2<f32>, lit: f32) -> vec4<f32> {
     for (var i = 0u; i < 4u; i++) {
         let s = ground.shade[i];
         if s.z > 0.5 {
-            w[i] *= 1.0 - smoothstep(s.x, s.y, lit);
+            w = with_part(w, i, w[i] * (1.0 - smoothstep(s.x, s.y, lit)));
         }
     }
     return w;
@@ -512,6 +512,13 @@ fn ground_split_height(height: f32, game: vec2<f32>, width: f32, dusty: f32) -> 
     let worn = (0.05 + 0.08 * max(dusty, split.y)) * exp(-max(split.z, 0.0) / mix(0.014, 0.035, split.y)) * min(line.share, 1.0);
     return clamp(mix(lifted - worn, bottom, split.x), 0.0, 1.0);
 }
+// `v` with `value` as its part `i`. A loop whose count is only known while the
+// shader runs must write a vector this way: Direct3D's older compiler refuses
+// `v[i] = value` there (docs/MAIN-SHADER.md, "Under D3D12").
+fn with_part(v: vec4<f32>, i: u32, value: f32) -> vec4<f32> {
+    return select(v, vec4<f32>(value), vec4<u32>(0u, 1u, 2u, 3u) == vec4<u32>(i));
+}
+
 // The ground's blended height at `game`, from 0 (its deepest) to 1 (its
 // top), with the layers' weights `w` of the pixel and its footprint.
 fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>) -> f32 {
@@ -522,9 +529,11 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > GROUND_LAYER_COUNTS {
             let t = ground.tiles[i];
-            height[i] = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
-            stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
-            highest = max(highest, stand[i]);
+            let tall = ground_layer_texel(game * t, i, across * t, along * t, false).colour.a;
+            let top = min(w[i], 1.0) + tall * ground.blend.x;
+            height = with_part(height, i, tall);
+            stand = with_part(stand, i, top);
+            highest = max(highest, top);
         }
     }
     var sum = 0.0;
@@ -1277,7 +1286,6 @@ fn ground_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: u32, hex: f3
     let verts = array<vec2<f32>, 3>(base + vec2<f32>(s, s), base + vec2<f32>(s, 1.0 - s), base + vec2<f32>(1.0 - s, s));
     var colours: array<vec4<f32>, 3>;
     var pbrs: array<vec4<f32>, 3>;
-    var heights = vec3<f32>(0.0);
     for (var i = 0; i < 3; i++) {
         let v = verts[i];
         let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / k;
@@ -1301,8 +1309,8 @@ fn ground_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: u32, hex: f3
             let n = p.rg * 2.0 - 1.0;
             pbrs[i] = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
         }
-        heights[i] = colours[i].a;
     }
+    let heights = vec3<f32>(colours[0].a, colours[1].a, colours[2].a);
     var w = bary * mix(vec3<f32>(1.0), heights, 0.9 * min(contrast / 7.0, 1.0));
     w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(contrast));
     w /= max(w.x + w.y + w.z, 1.0e-6);

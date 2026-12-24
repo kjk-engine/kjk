@@ -44,6 +44,15 @@ kjk therefore keeps three large functions apart in those variants: `near_casters
 - The hub's build script stops the build when no module declares a named function. While kjk runs, the log has an error when none of the first 30 main shaders without rays holds one, for example after a live edit renamed it. So a function that is renamed must be renamed in `KEPT_APART` too.
 - The marks are enough for the saved shaders of the crash with the fitted lights below. They are not enough for see-through ground with 4x MSAA.
 
+## Under D3D12
+
+On Windows kjk uses Vulkan when the driver offers it, and D3D12 otherwise. Under D3D12, wgpu compiles the shaders with FXC, Microsoft's older compiler. FXC refuses some code that every other compiler takes, and kjk stops at the first shader that is refused.
+
+The remaster does not support D3D12 for now. FXC needed 200 and 274 seconds for two variants of the main shader without a ground, three at a time on an i7-8700K. DXC, the newer compiler, is used when `dxcompiler.dll` lies in the folder that kjk starts from.
+
+- FXC cannot write a part of a vector that is chosen while the shader runs, such as `height[i] = value`. It unrolls the loop around it instead. It refuses the shader when the loop's count is only known while the shader runs. Write `height = with_part(height, i, value)` there (`ground_compose.wesl`). A part of an array may be written with an index.
+- `KJK_SHADER_DUMP=folder` writes the final text of every shader that kjk makes into the folder, which must exist. These texts can be put through FXC outside the game.
+
 ## Adding to the shader
 
 A new system writes its shader code in a module of its own, not in `odyssey.wesl`. It does these things:

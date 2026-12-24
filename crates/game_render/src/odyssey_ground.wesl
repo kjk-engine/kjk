@@ -11,7 +11,7 @@ import kjk::odyssey_helpers::{safe_normalize};
     CoverPiece, GroundParams, ground, ground_cover, ground_cover_data, ground_cover_piece, ground_layer_texel,
     ground_height, ground_mask, ground_sampler, ground_surface_sampler, ground_surfaces,
     ground_surfaces_pbr, ground_value_noise, ground_loose, ground_weights, ground_layer_share, GROUND_LAYER_COUNTS, print_look,
-    ground_dusty, ground_line, ground_line_band, ground_line_noises, ground_lines_on, ground_split, ground_windy, BAND_NOISES, LINE_NOISES
+    ground_dusty, ground_line, ground_line_band, ground_line_noises, ground_lines_on, ground_split, ground_windy, BAND_NOISES, LINE_NOISES, with_part
 };
 @if(GROUND_LAYERS) import kjk::odyssey_sand::{sand_facet};
 @if(GROUND_LAYERS && (SAND_WIND || SAND_RELIEF)) import kjk::odyssey_sand::{sand_drift};
@@ -182,9 +182,10 @@ fn ground_surface_at(
             let texel = both.colour;
             pbr[i] = both.pbr;
             colour[i] = texel.rgb;
-            tall[i] = texel.a;
-            stand[i] = min(w[i], 1.0) + texel.a * ground.blend.x;
-            highest = max(highest, stand[i]);
+            let top = min(w[i], 1.0) + texel.a * ground.blend.x;
+            tall = with_part(tall, i, texel.a);
+            stand = with_part(stand, i, top);
+            highest = max(highest, top);
         }
     }
     // Find the visible material for the fine grain. This also keeps
