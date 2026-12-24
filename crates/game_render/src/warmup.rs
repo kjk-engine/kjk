@@ -196,7 +196,9 @@ impl WarmedSet {
 /// they were spawned.
 #[derive(Resource)]
 pub(crate) struct Warmup {
-    stand_ins: Vec<Entity>,
+    /// Each stand-in with the pair it draws (empty: the screens' stand-ins
+    /// and the pre-warm's camera).
+    stand_ins: Vec<(String, Entity)>,
     started: Instant,
     frame: u64,
     ready: usize,
@@ -215,7 +217,7 @@ pub(crate) struct Warmup {
 impl Warmup {
     fn begin(
         compiled: &Compiled,
-        stand_ins: Vec<Entity>,
+        stand_ins: Vec<(String, Entity)>,
         phase: &'static str,
         scene: bool,
         camera_key: kjk_game::scene_camera::CameraPipelineKey,
@@ -540,7 +542,7 @@ fn spawn_pair_stand_ins(
     meshes: &mut Assets<Mesh>,
     bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
     materials: &mut WarmMaterials,
-) -> Vec<Entity> {
+) -> Vec<(String, Entity)> {
     let mut spawned = Vec::new();
     let mut shapes: HashMap<(String, String, String), Sample> = HashMap::new();
     let capsule_box = pairs
@@ -579,7 +581,7 @@ fn spawn_pair_stand_ins(
                             .add(OdysseyMaterial::warmup_stand_in(spec))
                     })
                     .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+                spawned.push((pair.clone(), spawn_one_stand_in(commands, &sample, handle)));
             }
             ["heat_haze", topo, skinned, attrs] => {
                 let (Some(hazes), Some(sample)) = (
@@ -591,7 +593,7 @@ fn spawn_pair_stand_ins(
                 let handle = heat_haze_handle
                     .get_or_insert_with(|| hazes.add(HeatHazeMaterial::new(None)))
                     .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+                spawned.push((pair.clone(), spawn_one_stand_in(commands, &sample, handle)));
             }
             ["rain", topo, skinned, attrs] => {
                 let (Some(rain), Some(sample)) =
@@ -602,7 +604,7 @@ fn spawn_pair_stand_ins(
                 let handle = rain_handle
                     .get_or_insert_with(|| rain.add(RainMaterial::stand_in()))
                     .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+                spawned.push((pair.clone(), spawn_one_stand_in(commands, &sample, handle)));
             }
             [kind @ ("runoff" | "sheet"), topo, skinned, attrs] => {
                 let (Some(runoff), Some(sample)) =
@@ -615,7 +617,7 @@ fn spawn_pair_stand_ins(
                     .entry(sheet)
                     .or_insert_with(|| runoff.add(RunoffMaterial::stand_in(sheet)))
                     .clone();
-                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+                spawned.push((pair.clone(), spawn_one_stand_in(commands, &sample, handle)));
             }
             ["capsule"] => {
                 if let Some(mesh) = &capsule_box {
@@ -629,7 +631,10 @@ fn spawn_pair_stand_ins(
                                 },
                                 ..Default::default()
                             });
-                        spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                        spawned.push((
+                            pair.clone(),
+                            spawn_one_stand_in(commands, &(mesh.clone(), None), handle),
+                        ));
                     }
                 }
             }
@@ -656,7 +661,7 @@ fn spawn_pair_stand_ins(
                     let words: Vec<&str> = own.iter().map(String::as_str).collect();
                     maker(&words, entity, world);
                 });
-                spawned.push(entity);
+                spawned.push((pair.clone(), entity));
             }
             [] => {}
         }
@@ -675,10 +680,31 @@ fn spawn_pair_stand_ins(
         for mat in screens {
             let entity = spawn_one_stand_in(commands, &quad, mat);
             commands.entity(entity).insert(layer.clone());
-            spawned.push(entity);
+            spawned.push((String::new(), entity));
         }
     }
     spawned
+}
+
+/// The stand-ins of `pair` alone (`spawn_pair_stand_ins`).
+fn spawn_stand_ins_of(
+    pair: &str,
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    materials: &mut WarmMaterials,
+) -> Vec<Entity> {
+    spawn_pair_stand_ins(
+        commands,
+        &[pair.to_string()],
+        false,
+        meshes,
+        bindposes,
+        materials,
+    )
+    .into_iter()
+    .map(|(_, entity)| entity)
+    .collect()
 }
 
 type OdysseyEntity<'w, 's, F> = Query<
@@ -974,8 +1000,34 @@ fn collect_pairs<'a>(
     out
 }
 
+/// The pairs that the meshes given draw with as they stand, and the pair of
+/// a lightsaber's blade, which the player may light at once. The loading
+/// screen waits for these alone where pipelines can compile in the
+/// background (`SHOWN_PAIRS_FIRST`). The other pairs of `collect_pairs` are
+/// of looks a mesh may take later, such as the fade of a body.
+fn shown_pairs<'a>(
+    read: (&Assets<Mesh>, &Shapes),
+    odyssey_assets: &Assets<OdysseyMaterial>,
+    odyssey: impl Iterator<
+        Item = (
+            &'a Mesh3d,
+            &'a MeshMaterial3d<OdysseyMaterial>,
+            Option<&'a RenderLayers>,
+        ),
+    >,
+    marked: impl Iterator<Item = (&'a Mesh3d, &'a WarmupMesh, Option<&'a RenderLayers>)>,
+) -> HashSet<String> {
+    own_meshes(read, odyssey_assets, odyssey, marked)
+        .into_iter()
+        .flat_map(|mesh| mesh.lines)
+        .chain(std::iter::once("capsule".to_string()))
+        .collect()
+}
+
 /// Spawns stand-ins only for the exact `(MaterialSpec, MeshLayout)` pairs the
 /// spawned scene uses (or skips in 0 ms when already warm in `WarmedSet`).
+/// The pairs that no mesh of the scene shows yet (`shown_pairs`) go in the
+/// background lane, and the loading screen does not wait for them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     mut commands: Commands,
@@ -992,7 +1044,11 @@ pub(crate) fn start(
     shapes: Option<Res<Shapes>>,
     features: kjk_game::scene_camera::SceneCameraFeatures,
     warmed: Res<WarmedSet>,
-    module: Option<Res<WarmupModule>>,
+    (module, watch, mut drawing): (
+        Option<Res<WarmupModule>>,
+        Res<PipelineWatch>,
+        ResMut<HeldStandIns>,
+    ),
 ) {
     let (Some(compiled), Some(shapes)) = (compiled, shapes) else {
         return;
@@ -1006,7 +1062,10 @@ pub(crate) fn start(
         odyssey.iter(),
         marked.iter(),
     );
-    pairs.extend(rain_pairs(read, materials.runoff.as_deref(), &rainy));
+    let rain = rain_pairs(read, materials.runoff.as_deref(), &rainy);
+    let mut shown = shown_pairs(read, &materials.odyssey, odyssey.iter(), marked.iter());
+    shown.extend(rain.iter().cloned());
+    pairs.extend(rain);
     let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
     if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
@@ -1016,6 +1075,47 @@ pub(crate) fn start(
 
     let known = warmed.of(camera_key);
     let is_warm = |pair: &String| known.is_some_and(|known| known.lines.contains(pair));
+    let mut previous = previous;
+    if SHOWN_PAIRS_FIRST {
+        let (now, later): (Vec<String>, Vec<String>) =
+            pairs.into_iter().partition(|pair| shown.contains(pair));
+        pairs = now;
+        drawing.for_camera(&mut commands, &watch, camera_key);
+        if let Some(prewarm) = previous
+            .as_deref_mut()
+            .filter(|prewarm| !prewarm.scene && prewarm.camera_key == camera_key)
+        {
+            let mut unshown: HashMap<String, Vec<Entity>> = HashMap::new();
+            for (pair, entity) in std::mem::take(&mut prewarm.stand_ins) {
+                if pair.is_empty() || shown.contains(&pair) {
+                    prewarm.stand_ins.push((pair, entity));
+                } else {
+                    unshown.entry(pair).or_default().push(entity);
+                }
+            }
+            prewarm.lines.retain(|pair| shown.contains(pair));
+            if let Some(queue) = queue.as_deref_mut() {
+                queue.0.retain(|pair| shown.contains(pair));
+            }
+            for held in unshown {
+                drawing.adopt(&mut commands, held, &watch);
+            }
+        }
+        info!(
+            target: "pipelines",
+            shown = pairs.len(),
+            later = later.len(),
+            "the loading screen waits for the pairs shown, and the others go in the background"
+        );
+        for pair in later {
+            if is_warm(&pair) {
+                continue;
+            }
+            drawing.draw(&mut commands, (pair, true), &watch, |commands, pair| {
+                spawn_stand_ins_of(pair, commands, &mut meshes, &mut bindposes, &mut materials)
+            });
+        }
+    }
     if let Some(mut prev) = previous {
         let opt = session::load_pace_opt_enabled();
         if !prev.scene && prev.camera_key == camera_key {
@@ -1058,7 +1158,7 @@ pub(crate) fn start(
                 return;
             }
         }
-        for &entity in &prev.stand_ins {
+        for &(_, entity) in &prev.stand_ins {
             commands.entity(entity).try_despawn();
         }
         commands.remove_resource::<PrewarmQueue>();
@@ -1160,7 +1260,7 @@ fn finish(
         && warmup
             .stand_ins
             .iter()
-            .any(|&entity| cameras.get(entity).is_ok_and(|camera| !camera.is_active))
+            .any(|&(_, entity)| cameras.get(entity).is_ok_and(|camera| !camera.is_active))
     {
         return;
     }
@@ -1182,7 +1282,7 @@ fn finish(
     // need pipelines of its own (`shadow_tiles`), so the scene's warm-up
     // waits for those after a pre-warm (`start`).
     known.scene = warmup.scene;
-    for &entity in &warmup.stand_ins {
+    for &(_, entity) in &warmup.stand_ins {
         commands.entity(entity).try_despawn();
     }
     commands.remove_resource::<Warmup>();
@@ -1482,7 +1582,11 @@ fn extend(
     compiled: Option<Res<Compiled>>,
     mut warmup: ResMut<Warmup>,
     warmed: Res<WarmedSet>,
-    module: Option<Res<WarmupModule>>,
+    (module, watch, mut drawing): (
+        Option<Res<WarmupModule>>,
+        Res<PipelineWatch>,
+        ResMut<HeldStandIns>,
+    ),
     odyssey: OdysseyEntity<(
         Without<StandIn>,
         Without<DormantCell>,
@@ -1521,6 +1625,28 @@ fn extend(
     if added.is_empty() {
         return;
     }
+    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+        remember_pairs(module, &added);
+    }
+    let shown = shown_pairs(
+        (&*meshes, &*shapes),
+        &materials.odyssey,
+        odyssey.iter(),
+        marked.iter(),
+    );
+    let (added, later): (Vec<String>, Vec<String>) = added
+        .into_iter()
+        .partition(|pair| !SHOWN_PAIRS_FIRST || shown.contains(pair));
+    // A pair that was not shown when the warm-up began may be now.
+    drawing.hurry(&mut commands, |pair| shown.contains(pair));
+    for pair in later {
+        drawing.draw(&mut commands, (pair, true), &watch, |commands, pair| {
+            spawn_stand_ins_of(pair, commands, &mut meshes, &mut bindposes, &mut materials)
+        });
+    }
+    if added.is_empty() {
+        return;
+    }
     let spawned = spawn_pair_stand_ins(
         &mut commands,
         &added,
@@ -1532,9 +1658,6 @@ fn extend(
     warmup.stand_ins.extend(spawned);
     warmup.lines.extend(added.iter().cloned());
     warmup.frame = compiled.frames();
-    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
-        remember_pairs(module, &added);
-    }
 }
 
 /// Remembers exact pairs of meshes spawned after a scene's warm-up.
@@ -1704,6 +1827,25 @@ impl HeldStandIns {
             pair,
             stand_ins,
             background,
+        });
+    }
+
+    /// Takes over the stand-ins a pre-warm draws `pair` with, in the
+    /// background lane.
+    fn adopt(
+        &mut self,
+        commands: &mut Commands,
+        (pair, stand_ins): (String, Vec<Entity>),
+        watch: &PipelineWatch,
+    ) {
+        for &entity in &stand_ins {
+            commands.entity(entity).try_insert(Background);
+        }
+        watch.ask(&stand_ins);
+        self.drawn.push(Drawn {
+            pair,
+            stand_ins,
+            background: true,
         });
     }
 
@@ -2139,17 +2281,20 @@ fn show_when_compiled(
         .chain(later.into_iter().map(|pair| (pair, true)));
     for pair in lanes {
         drawing.draw(&mut commands, pair, &watch, |commands, pair| {
-            spawn_pair_stand_ins(
-                commands,
-                &[pair.to_string()],
-                false,
-                &mut meshes,
-                &mut bindposes,
-                &mut materials,
-            )
+            spawn_stand_ins_of(pair, commands, &mut meshes, &mut bindposes, &mut materials)
         });
     }
 }
+
+/// Whether a loading screen waits only for the pairs its area shows, and the
+/// others compile in the background lane. On macOS it waits for every pair,
+/// and a pair first needed in play is only remembered for the next loading
+/// screen. The background lane creates its pipelines off the render thread
+/// there too (`PipelineCache::set_background`), but an urgent pipeline is
+/// still created on the render thread and stops the picture. A pair left for
+/// later would do that when a mesh on screen needs it before the background
+/// lane has started it.
+const SHOWN_PAIRS_FIRST: bool = !cfg!(target_os = "macos");
 
 /// Whether the pairs of creatures that play may make (`Forecast`) are read
 /// and compiled during play. On macOS they are only remembered, and the next
@@ -2295,14 +2440,7 @@ fn warm_dormant(
     drawing.for_camera(&mut commands, &watch, camera_key);
     for pair in missing {
         drawing.draw(&mut commands, (pair, true), &watch, |commands, pair| {
-            spawn_pair_stand_ins(
-                commands,
-                &[pair.to_string()],
-                false,
-                &mut meshes,
-                &mut bindposes,
-                &mut materials,
-            )
+            spawn_stand_ins_of(pair, commands, &mut meshes, &mut bindposes, &mut materials)
         });
     }
 }
@@ -2482,7 +2620,7 @@ pub(crate) fn abort(world: &mut World) {
     world.remove_resource::<Forecast>();
     let mut stand_ins = Vec::new();
     if let Some(warmup) = world.remove_resource::<Warmup>() {
-        stand_ins.extend(warmup.stand_ins);
+        stand_ins.extend(warmup.stand_ins.into_iter().map(|(_, entity)| entity));
     }
     if let Some(mut drawing) = world.get_resource_mut::<HeldStandIns>() {
         let drawing = std::mem::take(&mut *drawing);
@@ -2561,7 +2699,7 @@ impl PrewarmStands<'_, '_, '_, '_> {
         }
         kjk_game::scene_camera::attach_camera_features(&mut camera, features);
         let camera = camera.id();
-        spawned.push(camera);
+        spawned.push((String::new(), camera));
         let mut warmup = Warmup::begin(
             compiled,
             spawned,
@@ -2722,7 +2860,7 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         ));
     }
     let materials = world.resource::<Assets<OdysseyMaterial>>();
-    for (entity, line) in spawned.iter().zip(&pairs) {
+    for ((_, entity), line) in spawned.iter().zip(&pairs) {
         let handle = world
             .get::<MeshMaterial3d<OdysseyMaterial>>(*entity)
             .ok_or_else(|| format!("missing material on stand-in for {line}"))?;

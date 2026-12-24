@@ -518,7 +518,7 @@ impl PipelineCache {
 
     /// kjk: makes `ids` the render pipelines created in the background. A
     /// background pipeline that is queued starts only after every urgent
-    /// one has started, and only while fewer than `background_limit`
+    /// one is created, and only while fewer than `background_limit`
     /// background ones are being created. Every other pipeline is urgent,
     /// so a pipeline left out of a later call moves to the urgent lane.
     pub fn set_background(&mut self, ids: impl IntoIterator<Item = CachedRenderPipelineId>) {
@@ -1185,8 +1185,9 @@ impl PipelineCache {
         }
 
         // kjk: the urgent pipelines start first. A queued background one
-        // starts only while fewer than `background_limit` background ones
-        // are being created, and otherwise waits for a later frame
+        // starts only once no urgent one is queued or being created, and
+        // while fewer than `background_limit` background ones are being
+        // created, and otherwise waits for a later frame
         // (`set_background`). A shader reload (`set_shader`, `remove_shader`)
         // queues a pipeline that is being created again, so the running set
         // keeps only the pipelines that are being created now. Otherwise a
@@ -1196,7 +1197,21 @@ impl PipelineCache {
             .retain(|&id| matches!(pipelines[id].state, CachedPipelineState::Creating(_)));
         let mut waiting: Vec<CachedPipelineId> = waiting_pipelines.into_iter().collect();
         waiting.sort_unstable_by_key(|id| self.background.contains(id));
-        let limit = background_limit(self.synchronous_pipeline_compilation);
+        // Beside an urgent pipeline that takes seconds, a background one
+        // would take processor time from it, and a loading screen that waits
+        // for the urgent one would lift later.
+        let urgent_left = waiting.iter().any(|&id| {
+            !self.background.contains(&id)
+                && matches!(
+                    pipelines[id].state,
+                    CachedPipelineState::Queued | CachedPipelineState::Creating(_)
+                )
+        });
+        let limit = if urgent_left {
+            0
+        } else {
+            background_limit(self.synchronous_pipeline_compilation)
+        };
         let mut started = 0;
         for id in waiting {
             let background = self.background.contains(&id);

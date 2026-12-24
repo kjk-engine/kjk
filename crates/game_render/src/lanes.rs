@@ -12,7 +12,7 @@
 //! pipelines of each such stand-in go into the pipeline cache's background
 //! lane (`PipelineCache::set_background`), unless a mesh that is not such a
 //! stand-in draws with them too. The cache starts a background pipeline
-//! only after every urgent one has started, and creates 1 or 2 of them at
+//! only after every urgent one is created, and creates 1 or 2 of them at
 //! once, so the other async compute threads stay free. A pipeline that is
 //! in the background lane holds back no warm-up and no picture
 //! (`pipelines::watch`).

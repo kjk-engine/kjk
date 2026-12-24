@@ -302,7 +302,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
     two lanes for creating pipelines. A program names the render pipelines
     of the background lane with `set_background`, and every other pipeline
     is urgent. `process_queue` starts every queued urgent pipeline first. A
-    queued background pipeline starts only while fewer than 1 or 2
+    queued background pipeline starts only once no urgent pipeline is
+    queued or being created, so it takes no processor time from one that a
+    loading screen waits for. It also starts only while fewer than 1 or 2
     background pipelines are being created: half of the async compute
     threads, at least 1 and at most 2. Background pipelines are created on
     those threads on macOS too, where upstream creates every pipeline on the
