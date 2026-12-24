@@ -10883,6 +10883,17 @@ fn sandbox_picker_confirmation() {
 /// All Sandbox operations survive the same replay encoding that gameplay uses.
 #[test]
 fn sandbox_order_round_trip() {
+    // Recordings store no independent save version for the script section.
+    let root = approved_tests::workspace();
+    let pending = bumps::pending(&root).unwrap();
+    if let Some((_, place)) = bumps::pending_since(&pending, "replay")
+        .into_iter()
+        .find(|(name, _)| name == "SANDBOX_PROGRESSION")
+    {
+        let base = bumps::base(&root, bumps::format("replay").unwrap()).unwrap();
+        assert_eq!(sim::Recording::SANDBOX_PROGRESSION, base + place);
+    }
+
     use sim::action::{Action, ArenaOrder};
     use sim::sandbox::{
         Customization, Hostility, NpcSettings, Operation, Spawn, ToolSelection, Weapons,

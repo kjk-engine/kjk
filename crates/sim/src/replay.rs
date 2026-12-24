@@ -784,6 +784,9 @@ impl Recording {
     /// fails when it is not the number of the bump.
     pub const CLASSIC_FORCE_PUSH: u32 = 71;
 
+    /// First recording with the optional Sandbox block at the end of scripts.
+    pub const SANDBOX_PROGRESSION: u32 = 72;
+
     fn decode_inner(bytes: &[u8], converting: bool) -> Result<Self, DecodeError> {
         let mut input = Reader::new("recording", bytes);
         let replay_version = if converting {
@@ -811,6 +814,8 @@ impl Recording {
             versions.save = crate::since::save::M4_WORLD_STREAMING.1 - 1;
         } else if replay_version < Self::CLASSIC_FORCE_PUSH {
             versions.save = crate::since::save::CLASSIC_FORCE_PUSH.1 - 1;
+        } else if replay_version < Self::SANDBOX_PROGRESSION {
+            versions.save = crate::since::save::SANDBOX_PROGRESSION.1 - 1;
         }
         let mut section =
             Reader::new("recording's scripts", input.section()?).with_versions(versions);
