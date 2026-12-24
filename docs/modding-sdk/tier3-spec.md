@@ -1,9 +1,12 @@
 # Tier-3 mods: code in WebAssembly
 
 A Tier-3 mod is a Tier-1 mod (`tier1-spec.md`) that also brings code. The
-code is a WebAssembly module that offers one or more of the sim's nine
-hooks. The game runs the module inside the sim, on every co-op peer and in
-every replay, and gets the same result on Windows, macOS and Linux.
+code is a WebAssembly module that offers one or more of the sim's hooks,
+hears the events of the game, or answers the questions of other mods. The
+game runs the module inside the sim, on every co-op peer and in every replay,
+and gets the same result on Windows, macOS and Linux. Three of the functions
+run only on the host, `kjk_on_event`, `kjk_service_call` and
+`kjk_on_save_upgrade`.
 
 This file says what a mod must contain and what the game does with it.
 `docs/WASM.md` says what a module may do, how the host calls it, and what
@@ -70,6 +73,9 @@ The hook functions are these:
 | `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
 | `kjk_combat_tick` | combat tick | Runs once per step on the host while the game is running. It reads characters through the `"kjk_sim"` imports and sends commands such as blows, paired combat exchanges, walks and Force Leaps. Sim ABI v7 only. |
 | `kjk_on_mode_change` | mode change | Runs on the host when a player turns the mod's switchable `[sim]` mode on or off. Sim ABI v7 only. |
+| `kjk_on_event` | event | Runs on the host when an event of `[events.subscribe]` happens, for example when a creature dies. It can keep values in the save and send events of its own (`docs/WASM.md`, "Values, events and services"). |
+| `kjk_service_call` | service | Runs on the host when another mod asks an interface of `[[provides]]` something. It can only read. |
+| `kjk_on_save_upgrade` | save upgrade | Runs on the host when a save of an older `[mod].schema_version` is loaded. |
 
 Every module must also export `kjk_abi_version() -> u32`. The game runs
 modules that return any version from 3 (`mod_abi::wasm::ABI_VERSION_V3`)
@@ -201,8 +207,9 @@ A module in Rust:
 
 `samples/mods/sith-bleed/wasm/src/lib.rs` is a module of 178 lines that
 does all of this. A sim module must not keep state between calls, must not
-recurse deeply, and may import only the three trig functions of
-`docs/WASM.md`.
+recurse deeply, and may import only the functions that `docs/WASM.md` names.
+`samples/mods/bounty-prices/wasm/src/lib.rs` is a smaller module, which hears
+events and answers other mods.
 
 ## Client-side presentation modules
 

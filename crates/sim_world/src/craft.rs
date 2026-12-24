@@ -583,6 +583,10 @@ pub struct CraftSystems {
 }
 
 impl CraftSystems {
+    /// The value of [`Self::spent_ms`] of a craft that was a wreck already when it came into
+    /// its cell. Such a craft does not break up.
+    pub const OLD_WRECK: u32 = u32::MAX;
+
     fn encode(&self, out: &mut Writer) {
         out.u8(self.parts.len().min(MAX_PARTS) as u8);
         for part in self.parts.iter().take(MAX_PARTS) {
@@ -1291,6 +1295,9 @@ pub struct CraftShot {
     /// The shot flies as if it had been fired that much earlier. The gunner then
     /// sees it hit what the host says that it hits.
     pub lag_ms: u16,
+    /// How many shots of the gun it stands for. Each of them does its damage. In a large
+    /// battle, a craft that no player sees well fires several shots as one.
+    pub count: u8,
 }
 
 impl CraftShot {
@@ -1322,6 +1329,7 @@ impl CraftShot {
         }
         out.u64(self.start_ms);
         out.u16(self.lag_ms);
+        out.u8(self.count);
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -1342,6 +1350,7 @@ impl CraftShot {
             vel,
             start_ms: input.u64()?,
             lag_ms: input.u16()?,
+            count: input.u8()?.max(1),
         })
     }
 

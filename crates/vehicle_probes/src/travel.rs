@@ -10,6 +10,8 @@ use std::sync::Arc;
 use collision::BoxWorld;
 use record::{ContentRecords, parse_record_toml};
 use sim::action::{Action, Goal, TravelOrder};
+use sim::math::atan2_deg;
+use sim::moves::view_angles;
 use sim::probe::{Checks, check};
 use sim::{
     Command, FIRST_OWN_CELL, Level, Origin, RecordedCellLifecycle, Seat, SnapshotHash, StepReason,
@@ -21,6 +23,7 @@ use sim_core::{CellId, InternId, Medium, SimId};
 use sim_world::craft::CraftSystems;
 use sim_world::engine::EngineBuilder;
 use sim_world::notice::Notice;
+use sim_world::object::Repute;
 use sim_world::travel::{Refusal, Travel};
 use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::apart;
@@ -28,7 +31,9 @@ use vehicle_api::apart;
 use crate::boarding::stand_in;
 use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
 use crate::guns::{WHOLE, put, put_as};
-use crate::{CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, checked, soles};
+use crate::{
+    CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, checked, soles, traffic,
+};
 
 pub(crate) const PILOT: Seat = Seat(0);
 /// The second player walks about in the ship.
@@ -177,7 +182,11 @@ impl Trip {
     ) -> Result<Self, String> {
         let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
         let void = level_of("void", BoxWorld::new(), &vehicles);
-        let void = void.with_universe(Arc::clone(&universe));
+        // Raiders and everybody else are at war, and both leave the players alone.
+        let repute = Repute::at_war([traffic::RAIDERS, traffic::OTHERS]);
+        let void = void
+            .with_universe(Arc::clone(&universe))
+            .with_factions(repute);
         let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
         (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
         frame.origin_mm = away_m.map(|part| (part * 1_000.0) as i64);
@@ -400,6 +409,19 @@ impl Trip {
         }))
     }
 
+    /// What a pilot presses who looks at the place `to` and flies there with full speed.
+    pub fn toward(&mut self, to: &str) -> Result<Command, String> {
+        let way = self.seen_from(to)?.map(|part| -part);
+        let cell = (self.drive.universe.entity_cell(self.ship)).ok_or("no ship")?;
+        let back = self.drive.universe.frames()[&cell].rot.inverse();
+        let [x, y, z] = back.turn(way).map(|part| part as f32);
+        let (up, left) = (atan2_deg(z, (x * x + y * y).sqrt()), atan2_deg(y, x));
+        Ok(Command {
+            angles: view_angles(-up, left),
+            ..ahead(1.0)
+        })
+    }
+
     /// How high the ship is above a body with the radius `radius_km`.
     pub fn above(&mut self, body: &str, radius_km: f64) -> Result<f64, String> {
         Ok(long(self.seen_from(body)?) - radius_km)
@@ -615,7 +637,8 @@ fn repeats() -> Result<String, String> {
     )
 }
 
-/// The pilot chooses the sun, and the ship flies there by itself.
+/// The pilot chooses the sun, and the ship flies there by itself. Dantooine is in the way, so
+/// the ship flies around it.
 fn to_the_sun() -> Result<String, String> {
     let sun = id(DANTOOINE_SUN);
     let sun_km = 670_000.0;
@@ -624,8 +647,9 @@ fn to_the_sun() -> Result<String, String> {
     trip.until_told(10.0, TravelStep::Started(Some(sun)))?;
     let from_km = trip.above(DANTOOINE_SUN, sun_km)?;
     let started = trip.drive.tick;
-    let (mut top_km_s, mut nearest) = (0.0f64, f64::MAX);
+    let (mut top_km_s, mut nearest, mut lowest) = (0.0f64, f64::MAX, f64::MAX);
     trip.until(Command::default(), 300.0, |trip| {
+        lowest = lowest.min(trip.above(DANTOOINE, DANTOOINE_KM)?);
         nearest = nearest.min(trip.above(DANTOOINE_SUN, sun_km)?);
         if let Some(Travel::Cruise(cruise)) = trip.travel()? {
             top_km_s = top_km_s.max(long(cruise.vel_mm_s.map(|part| part as f64)) / 1.0e6);
@@ -643,11 +667,12 @@ fn to_the_sun() -> Result<String, String> {
         high_km > 0.0
             && high_km <= sun_km / 10.0
             && nearest > 0.0
+            && lowest > 400.0
             && craft.helm.is_none()
             && took_s < 150.0
             && trip.moved < 0.003,
         format!(
-            "{from_km:.0} km in {took_s:.0} s with at most {top_km_s:.0} km/s. The ship came out {high_km:.0} km above the sun and let go of the helm: {}",
+            "{from_km:.0} km in {took_s:.0} s with at most {top_km_s:.0} km/s, and never lower than {lowest:.0} km above Dantooine. The ship came out {high_km:.0} km above the sun and let go of the helm: {}",
             craft.helm.is_none()
         ),
     )

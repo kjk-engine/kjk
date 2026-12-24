@@ -286,6 +286,7 @@ impl SimWorld {
             authority_kv: sim_world::SharedSections::new(),
             deferred_mod_events: Vec::new(),
             contacts: Default::default(),
+            mod_data: Default::default(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -428,8 +429,11 @@ impl SimWorld {
         let needs_full_prune = !mod_components.is_empty();
         world.resource_mut::<DespawnedIds>().track = needs_full_prune;
         let mut mod_kv =
-            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
+            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone())
+                .with_tables(hooks.table_specs.clone());
         mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+        mod_kv.replace_data(&snapshot.mod_data);
+        let rows_gone = mod_kv.data_mut().tables.fit();
         let deferred_mod_events =
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
@@ -451,6 +455,10 @@ impl SimWorld {
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
         world.insert_resource(deferred_mod_events);
+        world.insert_resource(crate::mod_systems::RowsGone(rows_gone));
+        world.init_resource::<crate::mod_systems::SystemTallies>();
+        world.init_resource::<crate::events::EventTallies>();
+        world.init_resource::<crate::events::KeptEvents>();
         world.insert_resource(snapshot.contacts.clone());
         populate_resources(&mut world, snapshot, &level, &instances);
         let allow_hybrid = world
@@ -796,6 +804,40 @@ impl SimWorld {
         outcome.map(|val| (val, notices))
     }
 
+    /// How many events each mod received, dropped and failed at, by its index.
+    pub fn event_tallies(&self) -> &crate::events::EventTallies {
+        self.world.resource::<crate::events::EventTallies>()
+    }
+
+    /// What the code of each mod cost since the world was made, and how many events it
+    /// received, in the order of the mods.
+    pub fn mod_costs(&self) -> Vec<crate::events::ModCost> {
+        let (hooks, tallies) = (self.hooks(), self.event_tallies());
+        let mods = hooks.mod_ids.iter().map(|(index, id)| {
+            let cost = hooks.costs.get(index).map(|meter| meter.read());
+            crate::events::ModCost {
+                mod_index: *index,
+                mod_id: id.clone(),
+                cost: cost.unwrap_or_default(),
+                events: tallies.0.get(index).cloned().unwrap_or_default(),
+            }
+        });
+        mods.collect()
+    }
+
+    /// Keeps every event of the following ticks for `take_mod_events`, or stops it. A host in
+    /// native code reads the events so. No filter and no limit of the mods counts for them.
+    pub fn keep_mod_events(&mut self, on: bool) {
+        self.world.resource_mut::<crate::events::KeptEvents>().0 = on.then(Vec::new);
+    }
+
+    /// The events since the last call, in the order in which the mods got them. A host that
+    /// keeps events should take them every tick.
+    pub fn take_mod_events(&mut self) -> Vec<sim_core::cold_cx::DeferredModEvent> {
+        let mut kept = self.world.resource_mut::<crate::events::KeptEvents>();
+        kept.0.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     /// The world's mod hooks.
     pub fn hooks(&self) -> &crate::hooks::Hooks {
         self.world.resource::<crate::hooks::Hooks>()
@@ -957,6 +999,9 @@ impl SimWorld {
             kv.set_world_seed(snapshot.shared.stream_seed());
             if !kv.is_empty() || !snapshot.mod_kv.is_empty() || !snapshot.authority_kv.is_empty() {
                 kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+            }
+            if *kv.data() != snapshot.mod_data {
+                kv.replace_data(&snapshot.mod_data);
             }
         }
         {
@@ -1277,6 +1322,7 @@ impl SimWorld {
                 .world
                 .resource::<sim_world::contacts::Contacts>()
                 .clone(),
+            mod_data: (self.world.resource::<crate::kv::ModKvStore>().data()).clone(),
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
@@ -1465,6 +1511,8 @@ fn populate_resources(
     world.insert_resource(sim_world::craft::CraftHits::default());
     world.insert_resource(history::crafts_of(snapshot));
     world.insert_resource(super::craft_seats::Insides::default());
+    world.insert_resource(super::craft_detail::SimpleCrafts::default());
+    world.insert_resource(super::craft_detail::LastPressed::default());
     world.insert_resource(super::craft_repairs::FromInside::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
@@ -1918,26 +1966,91 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Sched
     schedule
 }
 
+/// The moment that the mods' events of this tick get.
+fn moment_of(
+    clock: &Clock,
+    party_view: Option<&sim_world::UniversePartyView>,
+    area: &super::Module,
+) -> sim_core::cold_cx::Moment {
+    sim_core::cold_cx::Moment {
+        now_ms: clock.time_ms,
+        tick: clock.tick,
+        cell: party_view
+            .filter(|view| !view.entities.is_empty())
+            .map(|view| view.local_cell)
+            .or_else(|| area.place.as_ref().map(|place| place.cell))
+            .unwrap_or(crate::CellId::ROOT),
+    }
+}
+
+/// `moment_of` for code that has the whole world.
+pub(super) fn moment(world: &World) -> sim_core::cold_cx::Moment {
+    moment_of(
+        world.resource::<Clock>(),
+        world.get_resource::<sim_world::UniversePartyView>(),
+        world.resource::<super::Module>(),
+    )
+}
+
 /// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5).
+#[allow(clippy::too_many_arguments)]
 fn mod_events(
     hooks: Res<crate::hooks::Hooks>,
     seats: Res<SeatsHeld>,
+    (clock, area, party_view): (
+        Res<Clock>,
+        Res<super::Module>,
+        Option<Res<sim_world::UniversePartyView>>,
+    ),
+    mut scripts: ResMut<scripts::Scripts>,
     mut pending: ResMut<crate::kv::DeferredModEvents>,
     mut kv: ResMut<crate::kv::ModKvStore>,
     mut tables: ResMut<crate::components::ModComponentTables>,
+    (mut tallies, mut kept): (
+        ResMut<crate::events::EventTallies>,
+        ResMut<crate::events::KeptEvents>,
+    ),
     mut notices: ResMut<crate::notice::Notices>,
+    bodies: Query<(&Id, &Avatar)>,
+    crafts: Query<(&Id, &sim_world::craft::Seats)>,
 ) {
+    let moment = moment_of(&clock, party_view.as_deref(), &area);
+    if !scripts.told.is_empty() {
+        let told = std::mem::take(&mut scripts.told);
+        crate::events::announce(&mut pending.0, &hooks, kept.0.is_some(), told, moment);
+    }
     if pending.0.is_empty() {
         return;
+    }
+    // A lent companion is played as well, and the character that lent it still belongs to a
+    // player.
+    let mut players: std::collections::BTreeSet<SimId> = std::collections::BTreeSet::new();
+    if !hooks.event_hooks.is_empty() {
+        players.extend(bodies.iter().map(|(id, _)| id.0));
+        players.extend(super::lent(&scripts.state.party));
+        let steered: Vec<SimId> = (crafts.iter())
+            .filter(|(_, seats)| {
+                let sits = |seat: &sim_world::craft::SeatState| seat.occupant;
+                (seats.0.iter().filter_map(sits)).any(|who| players.contains(&who))
+            })
+            .map(|(id, _)| id.0)
+            .collect();
+        players.extend(steered);
     }
     let mut sink = crate::hooks::ModNoticeSink::new();
     let _ = crate::events::drain_tick_events(
         &mut pending.0,
         &hooks,
-        &mut kv,
-        &mut tables,
-        &mut sink,
-        seats.0,
+        crate::events::Drain {
+            kv: &mut kv,
+            components: &mut tables,
+            notices: &mut sink,
+            tallies: &mut tallies,
+            kept: &mut kept,
+            players: &players,
+            moment,
+            seat_count: seats.0,
+        },
     );
     for (seat, notice) in sink.drain() {
         notices.0.push((seat, crate::notice::Notice::Mod(notice)));
@@ -1995,7 +2108,7 @@ pub(super) fn combat_level(level: &Level) -> sim_world::CombatLevel {
         placed: Arc::clone(&level.placed),
         friendly_fire: level.friendly_fire,
         game: level.game(),
-        repute: level.module.as_ref().map(|module| module.repute.clone()),
+        repute: level.repute().cloned(),
         traps: level
             .module
             .as_ref()

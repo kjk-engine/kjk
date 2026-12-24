@@ -20,6 +20,7 @@
 
 #![no_std]
 
+pub mod interop;
 pub mod sim_v7;
 pub mod view;
 pub mod wasm;

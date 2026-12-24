@@ -150,3 +150,96 @@ impl VehicleDef {
         }
     }
 }
+
+/// How many lines along each side of a hull say how large it is.
+const LINES: u8 = 32;
+
+/// A sphere that is stretched along the axes of a vehicle. From the front, from the side and
+/// from above it is as large as the boxes that a shot can hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ball {
+    /// The middle, in metres from the middle of the vehicle.
+    at: [f32; 3],
+    /// How far it goes from there along each axis.
+    half: [f32; 3],
+}
+
+impl Ball {
+    /// The ball that is as large as `boxes`. There is none without a box.
+    pub(crate) fn around<'a, I: Iterator<Item = &'a HitBox>>(
+        boxes: impl Fn() -> I,
+    ) -> Option<Self> {
+        let reach = boxes().fold(0.0, |reach, one| fmax(reach, one.reach()));
+        if reach <= 0.0 {
+            return None;
+        }
+        let step = 2.0 * reach / f32::from(LINES);
+        let line = |nth: u8| (f32::from(nth) + 0.5) * step - reach;
+        // The area that the boxes cover, and the middle of it, along each axis.
+        let mut areas = [0.0_f32; 3];
+        let mut middles = [[0.0_f32; 3]; 3];
+        for axis in 0..3 {
+            let sides = [(axis + 1) % 3, (axis + 2) % 3];
+            let mut count = 0.0;
+            for (nth, other) in (0..LINES).flat_map(|a| (0..LINES).map(move |b| (a, b))) {
+                let mut from = [0.0; 3];
+                (from[sides[0]], from[sides[1]]) = (line(nth), line(other));
+                let mut to = from;
+                (from[axis], to[axis]) = (-reach, reach);
+                if boxes().any(|one| one.crossed(from, to, 0.0).is_some()) {
+                    count += 1.0;
+                    for side in sides {
+                        middles[axis][side] += from[side];
+                    }
+                }
+            }
+            // Something that is thinner than the lines are apart still has a size.
+            areas[axis] = fmax(count, 0.25) * step * step / std::f32::consts::PI;
+            for side in sides {
+                middles[axis][side] /= fmax(count, 1.0);
+            }
+        }
+        let [front, side, top] = areas;
+        Some(Self {
+            at: std::array::from_fn(|axis| {
+                let (one, other) = ((axis + 1) % 3, (axis + 2) % 3);
+                (middles[one][axis] + middles[other][axis]) * 0.5
+            }),
+            half: [side * top / front, front * top / side, front * side / top]
+                .map(|square| fmin(square.sqrt(), reach)),
+        })
+    }
+
+    /// The radius of a sphere that is as large from all sides together, in metres.
+    pub fn radius(&self) -> f32 {
+        let [x, y, z] = self.half;
+        ((x * y + y * z + z * x) / 3.0).sqrt()
+    }
+
+    /// Where a shot of `radius` on its way from `from` to `to` meets the ball, as a fraction
+    /// of the way. Both places are in metres from the middle of the vehicle, along its axes.
+    pub fn struck(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<Struck> {
+        // In lengths of the ball it is a sphere with the radius 1.
+        let scaled = |point: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|axis| (point[axis] - self.at[axis]) / (self.half[axis] + radius))
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (from, to) = (scaled(from), scaled(to));
+        let way: [f32; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
+        let (long, along) = (dot(way, way), dot(from, way));
+        let outside = dot(from, from) - 1.0;
+        let hit = |fraction: f32| Struck {
+            fraction,
+            part: None,
+        };
+        if outside <= 0.0 {
+            return Some(hit(0.0));
+        }
+        let root = along * along - long * outside;
+        if along >= 0.0 || root < 0.0 {
+            return None;
+        }
+        let fraction = (-along - root.sqrt()) / long;
+        (fraction <= 1.0).then(|| hit(fraction))
+    }
+}

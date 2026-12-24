@@ -113,8 +113,8 @@ pub struct Cruising<'a> {
 }
 
 impl Cruising<'_> {
-    /// How far the ship is from the surface of the nearest body or from the nearest
-    /// station, in metres, and which one that is. It is less than 0 inside of a body.
+    /// How far the ship is from the surface of the nearest body, or from the nearest
+    /// station or point of interest, in metres, and which one that is. It is less than 0 inside of a body.
     /// Belts and rings do not count.
     pub fn nearest(&self) -> Option<(f64, InternId)> {
         (self.catalog.system(self.system)?.places.iter())
@@ -124,13 +124,12 @@ impl Cruising<'_> {
 
     /// How far the ship is from the surface of `place`, in metres.
     pub fn away_m(&self, place: InternId) -> Option<f64> {
-        let radius_m = match (self.catalog.body(place), self.catalog.station(place)) {
-            (Some(body), _) if matches!(body.record.kind, BodyKind::Belt | BodyKind::Ring) => {
+        let radius_m = match self.catalog.body(place) {
+            Some(body) if matches!(body.record.kind, BodyKind::Belt | BodyKind::Ring) => {
                 return None;
             }
-            (Some(body), _) => body.record.radius_km * 1_000.0,
-            (None, Some(_)) => 0.0,
-            (None, None) => return None,
+            Some(body) => body.record.radius_km * 1_000.0,
+            None => 0.0,
         };
         let at = self.catalog.place_mm(place, self.galaxy_ms)?;
         let squared: f64 = (at.iter().zip(self.at_mm))

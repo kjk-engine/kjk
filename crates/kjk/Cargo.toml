@@ -92,7 +92,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = { version = "0.10", optional = true }
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "script-mods", "steam", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
@@ -114,6 +114,7 @@ probes = [
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",
     "commands/probes",
+    "session/probes",
     "dep:original_hook",
     "dep:sha2",
     "dep:ui_probes",
@@ -137,6 +138,9 @@ dlss = ["game/dlss", "game_render/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
 # (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
 wasm-mods = ["game/wasm-mods"]
+# The scripts of mods (`game/script-mods`, docs/MODS.md). The players' build
+# has it. A build without it refuses a profile with a mod that has a script.
+script-mods = ["game/script-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
 fsr = ["game/fsr"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).

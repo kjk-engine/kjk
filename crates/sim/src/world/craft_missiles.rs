@@ -113,6 +113,7 @@ pub(super) fn fly(
                 vel,
                 start_ms: missile.start_ms,
                 lag_ms: 0,
+                count: 1,
             };
             let way = Way::whole([from, to]);
             if let Some((fraction, struck)) = meets(&shot, kind, &way) {

@@ -9,6 +9,7 @@ use vehicle_api::records::{ENCOUNTER, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
 use crate::SpacePlugins;
+use crate::encounters::{EncounterProvider, Provider};
 use crate::generator::sector_of;
 use crate::market::{DEFAULT_ECONOMY, EconomyDef, GoodDef, MarketDef};
 use crate::orbit::{Orbit, Spin};
@@ -178,6 +179,7 @@ pub struct UniverseCatalog {
     economies: BTreeMap<InternId, EconomyDef>,
     traffic: BTreeMap<InternId, TrafficDef>,
     places: BTreeMap<InternId, Place>,
+    provider: Provider,
     wants: Wants,
 }
 
@@ -243,6 +245,19 @@ impl Faults {
     }
 }
 
+impl Faults {
+    /// Checks the fight in open space that the field `path` of `record` names.
+    fn find_fight(&mut self, record: &str, path: &str, name: &str, vehicles: &VehicleCatalog) {
+        let fight = |id: InternId| vehicles.encounter(id);
+        let known = |id: InternId| fight(id).is_some();
+        let found = self.find(record, path, name, &[ENCOUNTER], known);
+        if (found.and_then(fight)).is_some_and(|fight| fight.record.ship.is_some()) {
+            let says = format!("`{name}` is a fight in a module and not in open space");
+            self.add(record, path, says);
+        }
+    }
+}
+
 /// A number of kilometres in millimetres. A place has to be within
 /// [`MAX_ORIGIN_MM`] of its star.
 fn mm(km: f64) -> Option<i64> {
@@ -295,15 +310,18 @@ fn read<T: FromRecord, D>(
 impl UniverseCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. `vehicles` has the vehicles that the
-    /// stations are and the fights that wait on the lanes, and `plugins` the travel rules
-    /// and the economies of the engine. Every wrong record is reported, and not only the
+    /// stations are and the fights that wait on the lanes and at the points of interest, and
+    /// `plugins` the travel rules, the economies and the encounter provider of the engine. Every wrong record is reported, and not only the
     /// first one.
     pub fn build<'a>(
         records: impl IntoIterator<Item = (&'a str, &'a Value)>,
         vehicles: &VehicleCatalog,
         plugins: &SpacePlugins,
     ) -> Result<Self, Vec<CatalogError>> {
-        let mut all = Self::default();
+        let mut all = Self {
+            provider: Provider::from(&plugins.encounters),
+            ..Self::default()
+        };
         let mut faults = Faults::default();
         let mut names: BTreeMap<InternId, &str> = BTreeMap::new();
         for (name, value) in records {
@@ -427,6 +445,7 @@ impl UniverseCatalog {
         self.find_sites(faults);
         self.find_travels(faults);
         self.find_lanes(vehicles, faults);
+        self.find_encounters(vehicles, faults);
         self.find_ports(vehicles, faults);
         self.find_markets(faults);
         self.find_traffic(vehicles, faults);
@@ -675,16 +694,7 @@ impl UniverseCatalog {
                 );
             }
             if let Some(ambush) = &lane.record.ambush {
-                let fight = |id: InternId| vehicles.encounter(id);
-                let known = |id: InternId| fight(id).is_some();
-                let found = faults.find(&lane.name, "ambush", ambush, &[ENCOUNTER], known);
-                if (found.and_then(fight)).is_some_and(|fight| fight.record.ship.is_some()) {
-                    faults.add(
-                        &lane.name,
-                        "ambush",
-                        format!("`{ambush}` is a fight in a module and not on a lane"),
-                    );
-                }
+                faults.find_fight(&lane.name, "ambush", ambush, vehicles);
             }
             let known = |id: InternId| {
                 self.systems.contains_key(&id)
@@ -712,6 +722,18 @@ impl UniverseCatalog {
         for (lane, systems) in joined {
             if let Some(lane) = self.lanes.get_mut(&lane) {
                 lane.systems = systems;
+            }
+        }
+    }
+
+    /// Checks the ships that wait at the points of interest.
+    fn find_encounters(&self, vehicles: &VehicleCatalog, faults: &mut Faults) {
+        for poi in self.pois.values() {
+            if let Some(fight) = &poi.record.encounter {
+                faults.find_fight(&poi.name, "encounter", fight, vehicles);
+            }
+            if poi.record.again_h.is_some_and(|hours| hours <= 0.0) {
+                faults.add(&poi.name, "again_h", "expected more than 0 hours");
             }
         }
     }
@@ -866,6 +888,11 @@ impl UniverseCatalog {
         self.stations.get(&id)
     }
 
+    /// Decides which ships are at the points of interest.
+    pub fn encounters(&self) -> &dyn EncounterProvider {
+        self.provider.get()
+    }
+
     pub fn poi(&self, id: InternId) -> Option<&PoiDef> {
         self.pois.get(&id)
     }
@@ -989,8 +1016,8 @@ impl UniverseCatalog {
         Some(sum)
     }
 
-    /// What a ship at `at_mm` in a system moves along with: the nearest body or
-    /// station whose space it is in. Far from everything there is nothing.
+    /// What a ship at `at_mm` in a system moves along with: the nearest body, station or
+    /// point of interest whose space it is in. Far from everything there is nothing.
     pub fn moves_with(
         &self,
         system: InternId,
@@ -1001,9 +1028,6 @@ impl UniverseCatalog {
         (system.places.iter())
             .filter_map(|id| {
                 let place = self.places.get(id)?;
-                if place.kind == PlaceKind::Poi {
-                    return None;
-                }
                 let of = self.place_mm(*id, galaxy_ms)?;
                 let away = squared_mm(of, at_mm);
                 let radius = i128::from(place.space_radius_mm);
@@ -1083,12 +1107,13 @@ impl UniverseCatalog {
         Some(home.unwrap_or([1.0, 0.0, 0.0]))
     }
 
-    /// The body or the station that a ship goes to when its pilot chose `goal`. For a
+    /// The body, the station or the point of interest that a ship goes to when its pilot chose
+    /// `goal`. For a
     /// system it is its first planet, or its first star when it has none.
     pub fn arrival_at(&self, goal: InternId) -> Option<InternId> {
         if let Some(place) = self.places.get(&goal) {
             let is_rock = matches!(place.kind, PlaceKind::Body(BodyKind::Belt | BodyKind::Ring));
-            return (!is_rock && place.kind != PlaceKind::Poi).then_some(goal);
+            return (!is_rock).then_some(goal);
         }
         let system = self.systems.get(&goal)?;
         let of_kind = |kind: BodyKind| {

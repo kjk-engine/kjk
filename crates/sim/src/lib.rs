@@ -100,6 +100,7 @@ mod universe_band;
 mod universe_boarding;
 mod universe_crossing;
 mod universe_docks;
+mod universe_encounters;
 mod universe_handoff;
 pub mod universe_io;
 mod universe_landing;

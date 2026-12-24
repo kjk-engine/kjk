@@ -108,6 +108,39 @@ pub struct Hooks {
         std::collections::BTreeMap<u32, (String, Box<dyn sim_core::cold_cx::SaveUpgradeHook>)>,
     /// Authority-only `ModEventBus` subscribers dispatched in `Stage::ModEvents` (PR 4.5).
     pub event_hooks: Vec<sim_core::events::EventSubscription>,
+    /// The conditions of conversations that a mod answers in the place of the game's script,
+    /// by the script's name in lower case letters.
+    pub conditions: std::collections::BTreeMap<String, sim_core::cold_cx::Condition>,
+    /// The campaign tables that the mods declare (`[tables.<name>]`).
+    pub table_specs: Vec<sim_core::tables::TableSpec>,
+    /// The systems of mods that run at a fixed rate (`[wasm.system]`), in the order of the
+    /// mods.
+    pub systems: Vec<sim_core::systems::System>,
+    /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never
+    /// reads it.
+    pub costs: std::collections::BTreeMap<u32, std::sync::Arc<sim_core::costs::Meter>>,
+}
+
+/// What a mod answers to the condition `script` of a conversation whose owner is `speaker`.
+/// `None` when no mod answers it. A call that fails counts as "no", like a script that the
+/// game does not have.
+pub(crate) fn condition(
+    hooks: &Hooks,
+    script: &str,
+    speaker: SimId,
+    kv: &crate::kv::ModKvStore,
+    moment: sim_core::cold_cx::Moment,
+) -> Option<bool> {
+    if hooks.conditions.is_empty() {
+        return None;
+    }
+    let name = script.to_ascii_lowercase();
+    let of = hooks.conditions.get(&name)?;
+    let mut reader = crate::kv::KvReader(kv);
+    let mut cx =
+        sim_core::cold_cx::ColdCx::new(of.mod_id.as_str(), of.mod_index, 0, true, &mut reader)
+            .at(moment);
+    Some(of.hook.holds(&name, speaker, &mut cx).unwrap_or(false))
 }
 
 impl Hooks {

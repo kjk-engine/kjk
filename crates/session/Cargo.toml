@@ -23,7 +23,9 @@ miniz_oxide.workspace = true
 lz4_flex.workspace = true
 # A profile's WASM mods (`mod_hooks`).
 blake3.workspace = true
+mod_abi.workspace = true
 record.workspace = true
+sim_core.workspace = true
 wasm_host = { workspace = true, optional = true }
 script_host = { workspace = true, optional = true }
 
@@ -33,6 +35,12 @@ script_host = { workspace = true, optional = true }
 wasm-mods = ["dep:wasm_host"]
 # Tier-2 Rhai cold event scripts (`script_host`, PR 4.6).
 script-mods = ["dep:script_host"]
+# The checks of the mods' events and services (`interop_probes`).
+probes = ["wasm-mods", "script-mods", "sim/probes"]
+
+[[example]]
+name = "interop"
+required-features = ["probes"]
 
 [lints]
 workspace = true

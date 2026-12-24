@@ -34,6 +34,19 @@ pub trait ScriptRpcBridge {
         req_payload: &str,
         fuel_budget: u64,
     ) -> ScriptRpcOutcome;
+
+    /// `service_call` with the context of the running hook, from which the service can read
+    /// the values of its own mod.
+    fn service_call_in(
+        &self,
+        interface: &str,
+        method: &str,
+        req_payload: &str,
+        fuel_budget: u64,
+        _cx: &mut ColdCx<'_>,
+    ) -> ScriptRpcOutcome {
+        self.service_call(interface, method, req_payload, fuel_budget)
+    }
 }
 
 /// Immutable read-only lookup table of custom records keyed by
@@ -256,8 +269,10 @@ pub(crate) fn host_service_call(
             return Err(rhai_err("Tier-2 op budget exhausted before service_call"));
         }
         let fuel_budget = rem_ops.saturating_mul(TIER2_OP_FUEL_WEIGHT);
-        // SAFETY: `BridgeGuard` guarantees `rpc` is live and read-only.
-        let outcome = unsafe { (&*rpc).service_call(interface, method, req_payload, fuel_budget) };
+        // SAFETY: `BridgeGuard` guarantees that `rpc` and `cx` are live and that nothing else
+        // uses `cx` during this call.
+        let (rpc, cx) = unsafe { (&*rpc, &mut *active.cx) };
+        let outcome = rpc.service_call_in(interface, method, req_payload, fuel_budget, cx);
         let charged_ops = outcome
             .fuel_consumed
             .saturating_add(TIER2_OP_FUEL_WEIGHT - 1)

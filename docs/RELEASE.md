@@ -72,7 +72,7 @@ The package holds:
 - A sibling `kjk` (`kjk.app` on macOS) that Studio launches for test play,
   lightmap bakes, collision audits, and script or conversation trials.
   This `kjk` is built with `--no-default-features --features
-  wasm-mods,editor_tools,fsr`. The `editor_tools` feature adds the four
+  wasm-mods,script-mods,editor_tools,fsr`. The `editor_tools` feature adds the four
   verbs Studio runs (`detail-bake`, `collision audit`, `try-script`, and
   `try-conversation`), which are absent from the player's release `kjk`.
 - `data/lights`, the built-in lighting tables read by Studio and bakes.

@@ -118,6 +118,8 @@ mod gui_monkey;
 #[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]
+mod mod_event_probes;
+#[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
 mod saber_styles_probes;
@@ -807,6 +809,12 @@ enum Command {
         /// `kjk-artifacts/checkpoints/<game>-hybrid/`
         #[arg(long, conflicts_with_all = ["droids", "coop"])]
         hybrid: bool,
+        /// Play with this mod folder on top of the clean install. It can be given more than
+        /// once, and the last one is the highest. The run folder then also gets
+        /// `mod_events.txt` with every event that mods can hear, and `facts.json` says what the
+        /// code of each mod cost
+        #[arg(long = "mod", value_name = "FOLDER")]
+        mods: Vec<std::path::PathBuf>,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -1597,6 +1605,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             coop,
             coop_netem,
             hybrid,
+            mods,
         }) => {
             if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
                 eprintln!("--coop-netem: {error}");
@@ -1656,6 +1665,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                         coop,
                         coop_netem,
                         hybrid,
+                        mods,
                     },
                 ),
                 Err(error) => {

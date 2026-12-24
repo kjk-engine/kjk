@@ -22,6 +22,7 @@ use vehicle_api::records::DisconnectPolicy;
 use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
 
 use super::craft_around::{Around, Hull};
+use super::craft_detail::LastPressed;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, Object, Player, RuleBookRes, Static, StepReason, door_states};
 use super::{craft_systems, craft_travel, craft_turrets};
@@ -204,6 +205,7 @@ fn takeover(
 
 /// The crafts that people sit in.
 type Manned = (
+    &'static Id,
     Entity,
     &'static mut CraftBody,
     &'static mut Seats,
@@ -234,7 +236,11 @@ pub(super) fn vehicle_controls(
         Res<RuleBookRes>,
         Res<CellPhysics>,
     ),
-    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
+    (mut inputs, mut seat_inputs, mut last): (
+        ResMut<Inputs>,
+        ResMut<sim_world::SeatInputs>,
+        ResMut<LastPressed>,
+    ),
     mut crafts: Query<Manned>,
     mut people: Query<(&Id, Option<&Avatar>, &mut Fighting, &mut Player, &Attached)>,
     mut commands: Commands,
@@ -282,11 +288,17 @@ pub(super) fn vehicle_controls(
         Some(&asked[at])
     };
     let predicting = clock.reason == StepReason::Predict;
-    for (entity, mut craft, mut seats, systems, pilot, helm) in &mut crafts {
+    let most = usize::try_from(rulebook.0.vehicles.detail.crafts).unwrap_or(usize::MAX);
+    let is_large = !predicting && crafts.iter().count() > most;
+    last.clear();
+    for (id, entity, mut craft, mut seats, systems, pilot, helm) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
             continue;
         };
         let is_disabled = vehicle.is_disabled(systems);
+        if is_large && !is_disabled {
+            last.note(id.0, &craft.control, &seats);
+        }
         let steering = vehicle.steering(&seats);
         let mut control = None;
         // What the seats besides that of the pilot press.
@@ -375,6 +387,7 @@ pub(super) fn vehicle_controls(
             None => {}
         }
     }
+    last.sort();
 }
 
 /// `Stage::MoveSpaceFrames`: what depends on where the frame of the cell is.

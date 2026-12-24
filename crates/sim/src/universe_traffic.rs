@@ -5,7 +5,9 @@
 //! cell of that player as crafts with AI pilots. They fly on along the same way from there.
 //! When they are far from every player again, or when their way is over, the crafts are taken
 //! away, and the group goes on as before. A ship that was lost stays lost, and a damaged one
-//! stays damaged.
+//! stays damaged. When the group is in the middle of a fight, all ships of the fight become
+//! real together, and those that are out of action drift there. A fight that the last player
+//! leaves goes on without crafts.
 //!
 //! The stations of a star system become crafts too when a player comes near. A station stays
 //! in its cell after that, and the cell is stored like every other one.
@@ -17,14 +19,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim_core::quat::{DVec3, dot};
-use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId, UniverseId};
-use sim_world::craft::{Cargo, CraftPilot, Order, RigidState, Wing};
+use sim_core::{CellId, CraftPos, DetQuat, InternId, SimId, SimRng, UniverseId};
+use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState, Wing};
 use sim_world::travel::Travel;
 use space_api::records::TrafficWork;
 use space_api::{
     Fleet, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep, Trip, UniverseCatalog,
     Whereabouts,
 };
+use vehicle_api::skirmish::Fate;
 use vehicle_api::turned;
 
 use crate::universe::Universe;
@@ -40,6 +43,16 @@ const THERE_M: f64 = 150.0;
 /// A ship that leaves aims at a point this far past the end of its way, in metres, so that it
 /// does not slow down.
 const PAST_M: f64 = 2_000.0;
+
+/// The ships of a fight that becomes real are at most so far from the middle of it along
+/// each axis, in metres.
+const FIGHT_M: f32 = 700.0;
+
+/// A ship that has fled from this fight already is so far away, in metres.
+const FLED_M: f64 = 7_000.0;
+
+/// They fly with this share of their top speed.
+const FIGHT_SPEED: f64 = 0.7;
 
 const MM_PER_M: f64 = 1_000.0;
 
@@ -131,13 +144,13 @@ impl Skyways {
 
 /// The ship of a player in open space.
 #[derive(Debug, Clone, Copy)]
-struct Watcher {
-    cell: CellId,
+pub(crate) struct Watcher {
+    pub cell: CellId,
     /// Its place in the universe.
-    at: Place,
-    origin: Origin,
+    pub at: Place,
+    pub origin: Origin,
     /// Where the middle of its zone is in the universe.
-    middle: Place,
+    pub middle: Place,
 }
 
 /// A group of ships that comes close to a player.
@@ -145,6 +158,8 @@ struct Nearing {
     /// How far it is from the player, in metres, squared.
     far: f64,
     fleet: UniverseId,
+    /// The number of the fight in which it takes part.
+    fight: Option<UniverseId>,
     cell: CellId,
     at: Place,
     vel: DVec3,
@@ -185,7 +200,7 @@ fn is_over(trip: &Trip, is_leaving: bool, far_m: f64) -> bool {
     }
 }
 
-fn moved(from: Place, way: DVec3) -> Place {
+pub(crate) fn moved(from: Place, way: DVec3) -> Place {
     std::array::from_fn(|axis| from[axis] + (way[axis] * MM_PER_M).round() as i64)
 }
 
@@ -194,7 +209,7 @@ fn long(way: DVec3) -> f64 {
 }
 
 /// How far it is from `from` to `to`, in metres.
-fn between(from: Place, to: Place) -> f64 {
+pub(crate) fn between(from: Place, to: Place) -> f64 {
     long(std::array::from_fn(|axis| {
         (to[axis] - from[axis]) as f64 / MM_PER_M
     }))
@@ -241,22 +256,39 @@ impl Universe {
         if !self.space.on || !self.space.skyways.on || clock.msec == 0 {
             return;
         }
-        let sky = (self.active_cell_ids().into_iter()).find_map(|cell| self.sky(cell));
-        let Some(catalog) = sky.map(|sky| sky.catalog) else {
+        // The inside of a ship knows no star systems.
+        let known = (self.active_cell_ids().into_iter()).find_map(|cell| {
+            let catalog = self.sky(cell)?.catalog;
+            let has_systems = catalog.systems().next().is_some();
+            has_systems.then_some((cell, catalog))
+        });
+        let Some((cell, catalog)) = known else {
             return;
         };
-        // The catalogue and the time stay the same until the end of this.
         let now_ms = self.galaxy_ms();
-        let seed = self.universe_seed();
+        let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
+        let looks = before / LOOKS_MS != clock.time_ms / LOOKS_MS;
+        self.traffic_told.clear();
+        if !looks && !self.space.skyways.traffic.is_due(now_ms) {
+            self.space.skyways.traffic.wait_until(now_ms);
+            return;
+        }
+        // The catalogues and the time stay the same until the end of this.
+        let Some(world) = self.cell(cell).map(|cell| cell.sim()) else {
+            return;
+        };
+        let vehicles = Arc::clone(world.level().vehicles());
+        let at_war = craft_fleets::wars(&world.world);
         let skies = Skies {
             catalog: &catalog,
-            seed,
+            vehicles: &vehicles,
+            at_war: &at_war,
+            seed: self.universe_seed(),
         };
         // The numbers of new groups come from the universe, so it lends its traffic out.
         let mut traffic = std::mem::take(&mut self.space.skyways.traffic);
         let mut told = traffic.catch_up_to(skies, now_ms);
-        let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
-        if before / LOOKS_MS != clock.time_ms / LOOKS_MS {
+        if looks {
             let watchers = self.watchers();
             traffic.begin(skies, now_ms, &mut || self.name_thing());
             for system in self.visited(&catalog, &watchers) {
@@ -264,7 +296,8 @@ impl Universe {
             }
             self.build_stations(&catalog, &watchers);
             self.look_after((skies, now_ms), &mut traffic, &watchers, &mut told);
-            self.bring_near((skies, now_ms), &mut traffic, &watchers);
+            self.bring_near((skies, now_ms), &mut traffic, &watchers, &mut told);
+            self.play_scenes((skies, now_ms), &watchers);
             self.clear_wrecks(&watchers);
         }
         self.space.skyways.traffic = traffic;
@@ -353,20 +386,20 @@ impl Universe {
 
     /// The place `at` of the universe in `cell`, and the turn from the axes of the universe to
     /// those of the cell.
-    fn into_cell(&self, cell: CellId, at: Place) -> Option<(CraftPos, DetQuat)> {
+    pub(crate) fn into_cell(&self, cell: CellId, at: Place) -> Option<(CraftPos, DetQuat)> {
         let frame = self.frames().get(&cell)?;
         let away = std::array::from_fn(|axis| (at[axis] - frame.origin_mm[axis]) as f64 / MM_PER_M);
         let rot = frame.rot.inverse();
         Some((CraftPos::from_metres(rot.turn(away))?, rot))
     }
 
-    fn put_ship(&mut self, cell: CellId, new: &Coming) -> Option<SimId> {
+    pub(crate) fn put_ship(&mut self, cell: CellId, new: &Coming) -> Option<SimId> {
         let level = self.cell(cell)?.sim().level().clone();
         let world = &mut self.cell_mut(cell)?.sim_mut().world;
         craft_fleets::put(world, &level, new)
     }
 
-    fn take_ship(&mut self, cell: CellId, id: SimId) {
+    pub(crate) fn take_ship(&mut self, cell: CellId, id: SimId) {
         if let Some(cell) = self.cell_mut(cell) {
             craft_fleets::take(&mut cell.sim_mut().world, id);
         }
@@ -378,19 +411,33 @@ impl Universe {
         let ids: BTreeSet<SimId> = (ways.crafts.values().flatten().map(|(id, _)| *id))
             .chain(ways.wrecks.keys().copied())
             .collect();
+        self.look_at(&ids)
+    }
+
+    /// How many ships that nobody but the galaxy sent are in `cell`.
+    pub(crate) fn guests_in(&self, cell: CellId) -> usize {
+        let fleets = self.space.skyways.crafts.values().flatten();
+        let cells = fleets
+            .map(|(_, cell)| *cell)
+            .chain(self.space.scenes.cells());
+        cells.filter(|own| *own == cell).count()
+    }
+
+    /// The crafts of `ids` in the active cells.
+    pub(crate) fn look_at(&mut self, ids: &BTreeSet<SimId>) -> BTreeMap<SimId, (CellId, Seen)> {
         let mut all = BTreeMap::new();
         if ids.is_empty() {
             return all;
         }
         for cell in self.active_cell_ids() {
-            let seen = (self.cell_mut(cell)).map(|cell| craft_fleets::look(cell.peek(), &ids));
+            let seen = (self.cell_mut(cell)).map(|cell| craft_fleets::look(cell.peek(), ids));
             all.extend((seen.into_iter().flatten()).map(|(id, seen)| (id, (cell, seen))));
         }
         all
     }
 
     /// Whether `cell` is stored and can come back.
-    fn is_stored(&self, cell: CellId) -> bool {
+    pub(crate) fn is_stored(&self, cell: CellId) -> bool {
         self.cell(cell).is_none() && self.frames().contains_key(&cell)
     }
 
@@ -403,6 +450,10 @@ impl Universe {
         told: &mut Vec<TrafficEvent>,
     ) {
         let seen = self.seen();
+        let fights = self.real_fights(&seen);
+        let near = self.near_fleets(&seen, &fights, watchers);
+        // The groups that are no longer real, and where they were.
+        let mut folded: BTreeMap<UniverseId, (InternId, [i64; 3])> = BTreeMap::new();
         for (fleet, mut crafts) in self.space.skyways.crafts.clone() {
             let is_away = |(id, cell): &Craft| !seen.contains_key(id) && self.is_stored(*cell);
             if crafts.iter().any(is_away) {
@@ -447,17 +498,26 @@ impl Universe {
                 self.space.skyways.crafts.remove(&fleet);
                 continue;
             };
-            match self.next((skies, now_ms), traffic, fleet, (&there, watchers)) {
+            let is_seen = near.contains(&fleet);
+            match self.next((skies, now_ms), traffic, fleet, (&there, is_seen)) {
                 Next::Go(way) => self.steer((lead.0, lead.1), way),
                 Next::GoOn => {
                     told.extend(traffic.go_on(skies, fleet));
                     if let Next::Go(way) =
-                        self.next((skies, now_ms), traffic, fleet, (&there, watchers))
+                        self.next((skies, now_ms), traffic, fleet, (&there, is_seen))
                     {
                         self.steer((lead.0, lead.1), way);
                     }
                 }
                 Next::Fold(gone) => {
+                    let at = (self.frames().get(&lead.1))
+                        .map(|frame| crate::universe_space::place(frame, lead.2.at));
+                    if let (Some(at), Some((Origin::At(place), middle))) =
+                        (at, self.zone_at(lead.1))
+                    {
+                        let away = std::array::from_fn(|axis| at[axis] - middle[axis]);
+                        folded.insert(fleet, (place, away));
+                    }
                     for (id, cell, _) in &there {
                         self.take_ship(*cell, *id);
                     }
@@ -481,6 +541,57 @@ impl Universe {
             let crafts = there.into_iter().map(|(id, cell, _)| (id, cell)).collect();
             self.space.skyways.crafts.insert(fleet, crafts);
         }
+        // Who fought until now goes on with it.
+        for (own, enemy) in fights {
+            if let (Some(at), true) = (folded.get(&own), folded.contains_key(&enemy)) {
+                traffic.attack(skies, [own, enemy], *at, now_ms, told);
+            }
+        }
+    }
+
+    /// Which groups attack each other: who attacks, and who is attacked.
+    fn real_fights(
+        &self,
+        seen: &BTreeMap<SimId, (CellId, Seen)>,
+    ) -> BTreeSet<(UniverseId, UniverseId)> {
+        let crafts = &self.space.skyways.crafts;
+        let groups: BTreeMap<SimId, UniverseId> = (crafts.iter())
+            .flat_map(|(fleet, crafts)| crafts.iter().map(|(id, _)| (*id, *fleet)))
+            .collect();
+        (seen.iter())
+            .filter_map(|(id, (_, craft))| {
+                let (own, enemy) = (groups.get(id)?, groups.get(&craft.target?)?);
+                (own != enemy).then_some((*own, *enemy))
+            })
+            .collect()
+    }
+
+    /// The groups that a player is near to. Two groups that fight count as one.
+    fn near_fleets(
+        &self,
+        seen: &BTreeMap<SimId, (CellId, Seen)>,
+        fights: &BTreeSet<(UniverseId, UniverseId)>,
+        watchers: &[Watcher],
+    ) -> BTreeSet<UniverseId> {
+        let far_m = self.rules().space.traffic.far_m;
+        let is_near = |(id, _): &Craft| {
+            let place = seen.get(id).and_then(|(cell, craft)| {
+                let frame = self.frames().get(cell)?;
+                Some(crate::universe_space::place(frame, craft.at))
+            });
+            place.is_some_and(|at| watchers.iter().any(|one| within(one.at, at, far_m)))
+        };
+        let crafts = self.space.skyways.crafts.iter();
+        let mut near: BTreeSet<UniverseId> = crafts
+            .filter(|(_, crafts)| crafts.iter().any(is_near))
+            .map(|(fleet, _)| *fleet)
+            .collect();
+        let more: Vec<UniverseId> = (fights.iter())
+            .filter(|(a, b)| near.contains(a) || near.contains(b))
+            .flat_map(|(a, b)| [*a, *b])
+            .collect();
+        near.extend(more);
+        near
     }
 
     /// The goods that a ship of the group `fleet` threw away or had on board when it
@@ -583,17 +694,11 @@ impl Universe {
         (skies, now_ms): (Skies<'_>, u64),
         traffic: &mut Traffic,
         fleet: UniverseId,
-        (there, watchers): (&[(SimId, CellId, Seen)], &[Watcher]),
+        (there, is_seen): (&[(SimId, CellId, Seen)], bool),
     ) -> Next {
-        let far_m = self.rules().space.traffic.far_m;
         let place = |cell: CellId, at: CraftPos| {
             (self.frames().get(&cell)).map(|frame| crate::universe_space::place(frame, at))
         };
-        let is_near = |(_, cell, craft): &(SimId, CellId, Seen)| {
-            place(*cell, craft.at)
-                .is_some_and(|at| watchers.iter().any(|one| within(one.at, at, far_m)))
-        };
-        let is_seen = there.iter().any(is_near);
         let is_bound = there.iter().any(|(.., craft)| craft.is_bound);
         let is_busy = is_seen && there.iter().any(|(.., craft)| craft.is_busy);
         let (_, cell, lead) = there[0];
@@ -670,6 +775,7 @@ impl Universe {
         (skies, now_ms): (Skies<'_>, u64),
         traffic: &mut Traffic,
         watchers: &[Watcher],
+        told: &mut Vec<TrafficEvent>,
     ) {
         let places: BTreeSet<InternId> = (watchers.iter())
             .filter_map(|watcher| match watcher.origin {
@@ -692,6 +798,10 @@ impl Universe {
         let (near_m, most) = (rules.space.traffic.near_m, rules.space.traffic.most);
         let mut found: Vec<Nearing> = Vec::new();
         for id in ids {
+            let fight = traffic.fight_of(id).map(|(key, _)| key);
+            if fight.is_some() && found.iter().any(|other| other.fight == fight) {
+                continue;
+            }
             let Some(Whereabouts::Near {
                 place,
                 from_m,
@@ -702,7 +812,7 @@ impl Universe {
                 continue;
             };
             // A group that was just taken away at the end of its way would come back.
-            let trip = traffic.trip(skies, id);
+            let trip = traffic.trip(skies, id).filter(|_| fight.is_none());
             if trip.is_some_and(|trip| is_over(&trip, is_leaving, long(from_m))) {
                 continue;
             }
@@ -720,6 +830,7 @@ impl Universe {
             found.push(Nearing {
                 far,
                 fleet: id,
+                fight,
                 cell,
                 at,
                 vel,
@@ -727,15 +838,24 @@ impl Universe {
         }
         found.sort_by(|a, b| a.far.total_cmp(&b.far).then(a.fleet.cmp(&b.fleet)));
         let mut there: BTreeMap<CellId, usize> = BTreeMap::new();
-        for (_, cell) in self.space.skyways.crafts.values().flatten() {
-            *there.entry(*cell).or_default() += 1;
+        for near in &found {
+            let count = self.guests_in(near.cell);
+            there.entry(near.cell).or_insert(count);
         }
         for near in found {
-            let count = traffic
-                .fleet(near.fleet)
-                .map_or(0, |fleet| fleet.ships.len());
+            let groups = near.fight.and_then(|_| traffic.fight_of(near.fleet));
+            let groups = groups.map_or_else(
+                || vec![near.fleet],
+                |(_, fight)| fight.groups().map(|(id, _)| id).collect(),
+            );
+            let ships = groups.iter().filter_map(|id| traffic.fleet(*id));
+            let count: usize = ships.map(|fleet| fleet.ships.len()).sum();
             let own = there.entry(near.cell).or_default();
             if *own + count > most as usize {
+                continue;
+            }
+            if let Some(key) = near.fight {
+                *own += self.make_fight_real((skies, now_ms), traffic, (&near, key), told);
                 continue;
             }
             let crafts = self.make_real(skies, traffic, &near);
@@ -804,6 +924,112 @@ impl Universe {
             crafts.push((id, near.cell));
         }
         crafts
+    }
+
+    /// Puts all ships of a fight into a cell as they are now. The answer is how many there
+    /// are, and it is 0 when one of them has no place there.
+    fn make_fight_real(
+        &mut self,
+        (skies, now_ms): (Skies<'_>, u64),
+        traffic: &mut Traffic,
+        (near, key): (&Nearing, UniverseId),
+        told: &mut Vec<TrafficEvent>,
+    ) -> usize {
+        let fighters = traffic.fighters(skies, key, now_ms);
+        let mut dice = SimRng::new(key.0, now_ms);
+        let places: Vec<DVec3> = (fighters.iter())
+            .map(|ship| {
+                let way = [(); 3].map(|()| f64::from(dice.range(-FIGHT_M, FIGHT_M)));
+                let share = FLED_M / long(way).max(1.0);
+                match ship.end.fate {
+                    Fate::Fled => way.map(|part| part * share),
+                    _ => way,
+                }
+            })
+            .collect();
+        let mut crafts: Vec<Option<SimId>> = Vec::new();
+        for (nth, ship) in fighters.iter().enumerate() {
+            let def =
+                (traffic.fleet(ship.fleet)).and_then(|fleet| skies.catalog.traffic_of(fleet.of));
+            // Who attacks flies towards the target, and everybody else away from the fight.
+            let ahead: DVec3 = match ship.target {
+                Some(target) => {
+                    std::array::from_fn(|axis| places[target][axis] - places[nth][axis])
+                }
+                None => places[nth],
+            };
+            let is_out = ship.end.fate == Fate::Down;
+            let speed = match def {
+                Some(def) if !is_out => f64::from(def.speed_m_s) * FIGHT_SPEED,
+                _ => 0.0,
+            };
+            let fast = (speed / long(ahead).max(1.0)) as f32;
+            let first = (fighters.iter().zip(&crafts))
+                .find(|(other, _)| other.fleet == ship.fleet && other.end.fate != Fate::Down)
+                .and_then(|(_, id)| *id);
+            let id = def.and_then(|def| {
+                let (at, turn) = self.into_cell(near.cell, moved(near.at, places[nth]))?;
+                let ahead = turn.turn(ahead).map(|part| part as f32);
+                let pilot = CraftPilot {
+                    wing: first.map(|leader| Wing {
+                        leader,
+                        slot: u8::try_from(ship.nth).unwrap_or(u8::MAX),
+                        formation: def.formation,
+                    }),
+                    choice: match ship.end.fate {
+                        Fate::Surrendered => Choice::Surrender,
+                        _ => ship.choice,
+                    },
+                    has_called: ship.end.has_called,
+                    // What was thrown away is on board of the raiders already.
+                    cargo: match ship.cargo {
+                        Cargo::Dropped => Cargo::None,
+                        cargo => cargo,
+                    },
+                    ..CraftPilot::new(def.pilot, def.record.faction)
+                };
+                let new = Coming {
+                    ship: def.ship,
+                    body: RigidState {
+                        vel: ahead.map(|part| part * fast),
+                        ..RigidState::at(at, craft_travel::along(ahead))
+                    },
+                    hull: match is_out {
+                        true => 0,
+                        false => ((ship.end.hull * 1_000.0) as u16).clamp(1, 1_000),
+                    },
+                    pilot: (!is_out).then_some(pilot),
+                };
+                self.put_ship(near.cell, &new)
+            });
+            crafts.push(id);
+        }
+        if crafts.contains(&None) {
+            for id in crafts.into_iter().flatten() {
+                self.take_ship(near.cell, id);
+            }
+            return 0;
+        }
+        let crafts: Vec<SimId> = crafts.into_iter().flatten().collect();
+        if let Some(cell) = self.cell_mut(near.cell) {
+            for (ship, id) in fighters.iter().zip(&crafts) {
+                if let Some(target) = ship.target {
+                    craft_fleets::aim(&mut cell.sim_mut().world, *id, crafts[target]);
+                }
+            }
+        }
+        traffic.end_fight(skies, key, now_ms, told);
+        for (ship, id) in fighters.iter().zip(&crafts) {
+            let ways = &mut self.space.skyways;
+            if matches!(ship.end.fate, Fate::Down | Fate::Surrendered) {
+                ways.wrecks.insert(*id, near.cell);
+            } else {
+                let group = ways.crafts.entry(ship.fleet).or_default();
+                group.push((*id, near.cell));
+                traffic.change(ship.fleet, |fleet| fleet.is_real = true);
+            }
+        }
+        crafts.len()
     }
 
     /// Takes the wrecks away that no player is near to.

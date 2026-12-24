@@ -1,6 +1,7 @@
 //! Unified world-scoped mod KV store codecs, mount-time quota checks, deferred
 //! mod events, and cold-hook savepoint backend.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::Resource;
@@ -316,6 +317,67 @@ fn decode_deferred_events_with_seam6(
 #[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
 pub struct DeferredModEvents(pub Vec<DeferredModEvent>);
 
+/// The values that mods keep, for a hook that can only read. It has no components.
+pub struct KvReader<'a>(pub &'a ModKvStore);
+
+impl ColdCxBackend for KvReader<'_> {
+    fn kv_get(&self, mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
+        self.0.get(mod_id, sync, key)
+    }
+
+    fn kv_get_exported(&self, target_mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
+        self.0.get_exported(target_mod_id, sync, key)
+    }
+
+    fn kv_set(
+        &mut self,
+        _: &str,
+        _: KvSync,
+        _: &str,
+        _: KvValue,
+    ) -> Result<Option<KvValue>, KvError> {
+        Err(KvError::ReadOnlyContext)
+    }
+
+    fn kv_remove(&mut self, _: &str, _: KvSync, _: &str) -> Option<KvValue> {
+        None
+    }
+
+    fn comp_table_index(&self, _: u32, _: u16) -> Option<usize> {
+        None
+    }
+
+    fn comp_get(&self, _: usize, _: SimId) -> Option<&[u8]> {
+        None
+    }
+
+    fn comp_set_raw(&mut self, _: usize, _: SimId, _: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+        Err("this context can only read".to_string())
+    }
+
+    fn comp_remove_raw(&mut self, _: usize, _: SimId) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn rng_counter(&self, mod_id: &str) -> u64 {
+        self.0.rng_counter(mod_id)
+    }
+
+    fn rng_set_counter(&mut self, _: &str, _: u64) {}
+
+    fn rng_next_u32(&mut self, _: &str) -> u32 {
+        0
+    }
+
+    fn push_event(&mut self, _: DeferredModEvent) {}
+
+    fn pop_event(&mut self) {}
+
+    fn push_notice(&mut self, _: PendingModNotice) {}
+
+    fn pop_notice(&mut self) {}
+}
+
 /// Concrete [`ColdCxBackend`] tying together live [`ModKvStore`],
 /// [`ModComponentTables`], deferred events, and pending notices for atomic
 /// savepoint execution (used by `Save::world_with_policy`, PR 4.5 WASM cold
@@ -418,4 +480,47 @@ impl ColdCxBackend for WorldColdBackend<'_> {
     fn pop_notice(&mut self) {
         let _ = self.notices.pop();
     }
+}
+
+/// How many bytes of each mod's shared values differ between two blocks of
+/// `encode_kv_sections_arc`. A value counts with its key when it is new or changed, and a
+/// removed value counts with its key alone.
+pub fn changed_mod_bytes(before: &[u8], now: &[u8]) -> BTreeMap<String, usize> {
+    let mut changed = BTreeMap::new();
+    if before == now {
+        return changed;
+    }
+    let read = |bytes| decode_kv_sections_blob(bytes, false).unwrap_or_default();
+    let (before, now) = (read(before), read(now));
+    let none: &[(String, KvValue)] = &[];
+    let of = |sections: &[KvSection], id: &str| {
+        let found = sections.iter().position(|section| section.mod_id == id);
+        found.unwrap_or(usize::MAX)
+    };
+    let ids: std::collections::BTreeSet<&str> = (before.iter().chain(&now))
+        .map(|section| section.mod_id.as_str())
+        .collect();
+    for id in ids {
+        let entries = |sections: &'_ [KvSection]| -> BTreeMap<String, KvValue> {
+            let section = sections.get(of(sections, id));
+            let entries = section.map_or(none, |section| section.entries.as_slice());
+            entries.iter().cloned().collect()
+        };
+        let (old, new) = (entries(&before), entries(&now));
+        let mut bytes = 0;
+        for (key, value) in &new {
+            if old.get(key) != Some(value) {
+                let mut out = Writer::default();
+                encode_kv_value(value, &mut out);
+                bytes += key.len() + out.0.len();
+            }
+        }
+        for key in old.keys().filter(|key| !new.contains_key(*key)) {
+            bytes += key.len();
+        }
+        if bytes > 0 {
+            changed.insert(id.to_string(), bytes);
+        }
+    }
+    changed
 }

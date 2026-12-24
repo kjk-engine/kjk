@@ -7,4 +7,6 @@ Demonstrates:
 - Frozen top-level constants preserved across calls via pooled `Scope::rewind`
 - Unified `ModKvStore` (`authority_only` + `all_peers` HUD-readable keys + `exported_prefixes`)
 - Isolated per-mod deterministic `rng_u32()` and lossless `ModEventBus` (`emit_event`)
+- A question to a service of another mod (`service_has`, `service_call`): the sample Bounty Prices (`samples/mods/bounty-prices`) says what a bounty is worth
+- A condition of conversations that the script answers (`conditions = ["has_bounty"]`)
 - Atomic `ColdCx` rollback on script fault and save-schema upgrade (`schema_version = 2`)

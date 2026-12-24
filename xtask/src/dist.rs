@@ -1,8 +1,8 @@
 //! `cargo xtask dist`: the player's build of this machine's OS, packed
 //! (docs/RELEASE.md). `kjk` built with the `dist` profile and without the
 //! verbs that check and measure or Steam (`--no-default-features`: nothing
-//! but MIT code and the crates' own licences ships), with WASM mods
-//! (`--features wasm-mods`), then staged with the
+//! but MIT code and the crates' own licences ships), with the WASM
+//! modules and the scripts of mods (`--features wasm-mods,script-mods`), then staged with the
 //! player's readme, the licences and the crates' licences (`cargo about`,
 //! `about.toml`) and packed:
 //! - Windows: `kjk-<version>-windows-<arch>.zip`, the folder inside;
@@ -369,19 +369,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
         ]
     } else if dlss {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,dlss,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,dlss,fsr,relay",
         ]
     } else {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,fsr,relay",
         ]
     };
     // Each program of the package and the features it is built (and its

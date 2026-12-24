@@ -1,7 +1,8 @@
 # WASM mods (`wasm_host`, `mod_abi`)
 
-A WASM mod is a WebAssembly module that offers one or more of the five
-hooks of `sim_core::hooks` (`docs/SIM.md`, section "Hooks"). The base game
+A WASM mod is a WebAssembly module that offers one or more of the hooks of
+`sim_core::hooks` (`docs/SIM.md`, section "Hooks"), hears events, or answers
+the questions of other mods. The base game
 stays native Rust. WebAssembly is only for mods. The crate `wasm_host`
 loads and runs such a module in Wasmtime, and its adapters put the module's
 hooks into a `HookList` beside native hooks.
@@ -65,9 +66,11 @@ The engine (`Host::with_cache`) is configured like this:
 - It is not valid WebAssembly with the features of `FEATURES`. Threads,
   atomics, shared memory, relaxed SIMD, SIMD, 64-bit memory, several
   memories, exceptions and garbage-collected types are therefore refused.
-- It imports anything other than the three trig functions below, or imports
-  one of them with another type. A module that imports a clock, a random
-  number, WASI or a memory is refused.
+- It imports a function that this document does not name, or imports one
+  with another type. The functions are the three trig functions below, those
+  of `kjk.store@1` and `kjk.interop@1` (section "Values, events and
+  services"), and those of the module `"kjk_sim"` (section "Sim ABI v7"). A
+  module that imports a clock, WASI or a memory is refused.
 - It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
   both imported and defined functions.
 - It has a mutable global that it does not export. The host could not
@@ -301,6 +304,95 @@ which is 512 KiB (`wasm_host::WASM_STACK_BYTES`). The depth at which this happen
 so such a guest could trap on one system and not on another. The fuel
 limit does not prevent this. A mod must not recurse deeply.
 
+## Values, events and services
+
+Two sets of functions let a module keep values in the save and work together
+with other mods. Each set is a capability with a version. A mod names the
+ones that it uses in its `mod.toml`:
+
+```toml
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1"]
+```
+
+A profile is refused when this kjk does not have a capability that a mod
+names. A module is refused when it uses a capability that its mod does not
+name. Both messages name the capability. The version is also part of the name
+of the import module, so a module that was built for version 1 goes on
+working when a version 2 is added. The crate `mod_abi` has safe functions for
+both sets (`mod_abi::interop`). An older Sim ABI number is not affected.
+
+`kjk.store@1` is the import module `kjk_store_v1`.
+
+| Function of `mod_abi::interop::store` | What it does | Fuel |
+|---|---|---|
+| `get(scope, key, buffer)` | Reads a value of the mod. | 100 |
+| `set(scope, key, value)` | Keeps a value. | 200 |
+| `remove(scope, key)` | Forgets a value. | 200 |
+| `read_exported(mod, scope, key, buffer)` | Reads a value of another mod, which has to export it (`[kv].exported_prefixes`). | 100 |
+| `component(component, entity, row)` | Reads the row of one of the mod's components. | 100 |
+| `set_component(component, entity, row)` | Changes the row. | 200 |
+| `remove_component(component, entity)` | Removes the row. | 200 |
+| `random()` | Gives a random number. A replay gets the same one. | 200 |
+
+A value with the scope `SCOPE_HOST` stays with the host. A value with
+`SCOPE_EVERYBODY` goes to every player's game. The limits are those of the
+mod's section `[kv]` (`docs/modding-sdk/tier2-spec.md`).
+
+`kjk.interop@1` is the import module `kjk_interop_v1`.
+
+| Function of `mod_abi::interop::interop` | What it does | Fuel |
+|---|---|---|
+| `has_service(interface)` | Whether a mod of the profile answers questions to `interface`. | 100 |
+| `call(interface, method, request, out)` | Asks that mod. Question and answer have at most 4,096 bytes each. | 200, and what the other mod uses |
+| `send(topic, payload, actors)` | Sends an event. | 200 |
+| `notify(seat, tag, payload)` | Tells one player's game something, or all of them. | 200 |
+
+Only the host runs these functions. They work in `kjk_on_event`,
+`kjk_service_call`, `kjk_on_save_upgrade`, `kjk_on_action`,
+`kjk_combat_tick` and `kjk_on_mode_change`. In every other hook they answer
+`SIM_ERR_UNAVAILABLE`, because those hooks also run in the prediction of a
+player's own game or inside a hit.
+
+### Hearing events (`kjk_on_event`)
+
+The mod names the topics under `[events.subscribe]` and lists `kjk_on_event`
+in `[wasm.hooks]`. The table of topics, the filters and the limits are in
+`docs/modding-sdk/tier2-spec.md`. The input is an `EventCtx` (48 bytes), then
+the topic, then the text of the event. `mod_abi::interop::Event::read` reads
+all three. The function has no output, and 250,000 units of fuel. When it
+fails or returns an error, the host undoes everything that this call did.
+
+### Answering other mods (`kjk_service_call`)
+
+The mod names its interface under `[[provides]]` and lists
+`kjk_service_call` in `[wasm.hooks]`. It calls
+`mod_abi::export_service_buffer!()` once, because a question can be larger
+than the I/O buffer. `mod_abi::interop::question` reads the arguments, and
+`Question::answer` or `Question::refuse` writes the answer.
+
+- The method is a number. `mod_abi::interop::method("price")` turns a name
+  into it. A script uses the same rule, so both sides only agree about the
+  name.
+- A service runs in an instance of its own. It can read its mod's values and
+  cannot change anything. A function that changes something answers
+  `SIM_ERR_PERMISSION` there.
+- The questions can be nested 4 deep. A service that is already waiting for
+  an answer in the same chain is not called again, and the caller gets
+  `RPC_ERR_CYCLE`.
+- The fuel of the service is taken from the fuel of the caller.
+
+`samples/mods/bounty-prices` hears two events and answers one question. Its
+module has 2.5 KiB.
+
+### What each mod costs
+
+A meter counts the calls, the fuel, the time and the failed calls of each
+mod. `SimWorld::mod_costs` gives the numbers, together with the events that
+the mod received and lost. The simulation never reads them, so they cannot
+change a result. The console command `mods costs` shows them, and
+`kjk playthrough --mod FOLDER` writes them into `facts.json`.
+
 ## The adapters
 
 `WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic`,
@@ -337,7 +429,7 @@ kjk_on_damage = 0
 - `module` is the module's file, a `.wasm` file inside the mod's folder.
 - `[wasm.hooks]` lists each hook function the module offers, with its
   priority. A hook with a lower priority runs first. The section must list
-  at least one function, and only the seven names of the table above.
+  at least one function, and only names that `record::WASM_HOOKS` has.
 - `rules` and `rows` name the init numbers (section "Init numbers").
   Together they may name at most 64.
 
@@ -529,7 +621,10 @@ tests on Linux, Windows, and macOS when `crates/wasm_host`,
 notice sources, `crates/record/src/manifest.rs`, `crates/session/src/mod_hooks.rs`,
 these tests, the manifest of `approved_tests`, `crates/collision/src/trig.rs`,
 `rust-toolchain.toml`, `Cargo.lock`, or the workflow change. A pull request
-that changes any of them therefore runs the WASM tests there. The `ci`
+that changes any of them therefore runs the WASM tests there. The same
+workflow also runs the checks of events, values and services
+(`session::interop_probes`) with the two bounty samples and the guest
+`relay`, and compares what they say and the hash of the run. The `ci`
 workflow runs the non-WASM tests (`phase2a3_mod_abi_layout`,
 `phase3_handshake`, `phase3_net_notices`, `phase3_ui_data_bus`, and
 `phase3_ui_tokens_vfs`), which need no Wasmtime, and its clippy job checks

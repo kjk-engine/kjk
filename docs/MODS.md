@@ -118,7 +118,17 @@ The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
 
 ## Code in a mod made for kjk
 
-A mod made for kjk can bring code that runs inside the game's rules. The
+A mod made for kjk can bring two kinds of code.
+
+A script reacts to the story. The game calls it when a creature dies, when
+somebody walks into a trigger, when a quest changes, when an item is used or
+when a line of a conversation runs a script. It can keep values in the save,
+answer the condition of a line in a conversation, and work together with other
+mods. A script is a text file, so it needs no compiler.
+`docs/modding-sdk/tier2-spec.md` describes it, and the sample mod Bounty Board
+shows it.
+
+The other kind runs inside the game's rules. The
 code is a WebAssembly module, built from Rust or another language that
 compiles to WebAssembly. It can change the damage of a hit, deal damage
 over time from a lasting effect, add to what a Force power does, bid for
@@ -157,6 +167,12 @@ made without the cargo feature `wasm-mods` refuses a profile with such a
 mod and says so.
 
 The sample mod Sith Bleed adds its lightsaber bonus with such a module.
+The sample mod Bounty Prices answers the questions of another mod with one.
+
+The console command `mods costs` lists what the code of each mod costs. It
+shows the time and the fuel per tick, the events that the mod got and lost,
+the calls that failed, and the bytes that go to the other players. The log
+names a mod that lost events or whose code failed.
 
 ## Mod keys and mod actions
 

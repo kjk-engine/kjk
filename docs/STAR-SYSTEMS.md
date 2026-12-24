@@ -84,7 +84,11 @@ text editor show the fields of every kind.
 | `lane` | A way between two systems. |
 | `travel` | How ships travel in a galaxy. |
 | `port` | A docking port of a station that leads to an area. |
-| `poi` | A point of interest, such as a wreck. |
+| `poi` | A point of interest, such as a wreck. Ships can wait or fight there. |
+| `good` | Something that markets sell and that ships carry. |
+| `market` | What a body or a station buys and sells. |
+| `economy` | How the markets of a galaxy make their prices. |
+| `traffic` | Ships that fly between places on their own. |
 | `look` | The colours, the air, the clouds and the light of a body, or the sky of a system. |
 
 ### Where things are
@@ -126,7 +130,9 @@ A ship has two ways to travel far.
 - A **fast flight** goes through one star system. The pilot chooses a planet, a moon, a
   star or a station, and the ship flies there by itself. Without a choice it flies to
   where its nose points. The ship is slower the closer it is to something, so it does not
-  fly past its goal. It returns to its usual speed when it is close.
+  fly past its goal. It returns to its usual speed when it is close. On its way the ship
+  moves along with the planet or the station that is nearest to it, because these go
+  around their star at many kilometres per second.
 - A **jump** goes to another star system. The ship needs a part with `jump_drive`, such as
   `kjk.vehicles:part/hyperdrive`. It cannot begin a jump close to a planet, a moon, a star
   or a station.
@@ -267,6 +273,149 @@ count = 2
 A ship that was pulled out is between the two systems. It can fight there, and it can
 charge its drive again and jump on.
 
+## Trade and traffic
+
+Ships can fly between the places of a galaxy on their own. They do this while no player is
+near, too. A host has to turn it on (`Universe::set_space_traffic`). The game itself does not
+do that yet.
+
+This mod has ore for sale at kjk's waystation, a second market, 20 traders and 2 groups of
+raiders.
+
+```toml
+[[records]]
+record = "my_mod:good/ore"
+[records.fields]
+name = "Ore"
+price = 40
+
+[[records]]
+record = "my_mod:market/waystation"
+[records.fields]
+at = "kjk.space:station/halvane_waystation"
+goods.ore = { good = "my_mod:good/ore", stock = 900, most = 1_000, per_hour = 20 }
+
+[[records]]
+record = "my_mod:market/moon"
+[records.fields]
+at = "kjk.space:body/orsk"
+goods.ore = { good = "my_mod:good/ore", stock = 100, most = 1_000, per_hour = -20 }
+
+[[records]]
+record = "my_mod:traffic/traders"
+[records.fields]
+name = "Trader"
+fleets = 20
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/trader"
+places = ["kjk.space:station/halvane_waystation", "kjk.space:body/orsk"]
+
+[[records]]
+record = "my_mod:traffic/raiders"
+[records.fields]
+name = "Raider"
+does = "raid"
+fleets = 2
+count = 2
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+faction = 1
+places = ["kjk.space:station/halvane_waystation", "kjk.space:body/orsk"]
+```
+
+A market asks more for a good when it has little of it, and less when it has much. The
+economy `kjk.space:economy/market` has the numbers for this. A `galaxy` record can name
+another one with `economy`.
+
+These are the fields of a `market`.
+
+| Field | Meaning |
+|---|---|
+| `at` | The body or the station. |
+| `goods` | The goods. Each one has a name that the market chooses. |
+| `good` | A record of the kind `good`. |
+| `stock`, `most` | How many units there are at the start, and for how many the market has room. |
+| `per_hour` | How many units the place makes in an hour. With a number below 0 it uses so many up. |
+
+These are the fields of a `traffic` record.
+
+| Field | Meaning |
+|---|---|
+| `does` | `trade` ships carry goods from market to market. `patrol` ships fly from place to place. `raid` ships wait outside of a place for others. |
+| `fleets`, `count` | How many groups there are, and how many ships are in each of them. |
+| `ship`, `pilot`, `formation`, `faction` | The ships, their AI pilots, how they fly together, and their row in `repute.2da`. |
+| `places` | The bodies and the stations between which they fly. A trader needs a market at each of them. |
+| `hold`, `credits` | How many units each ship carries at most, and how many credits a group has at the start. |
+| `stay_s` | How long a group stays at a place, in seconds. Each time it is between half as long and half as long again. |
+| `again_s` | How long it takes until a new group comes for one that was lost, in seconds. With 0 none comes. |
+| `meets` | How likely it is that a waiting group attacks an enemy that comes past, from 0 to 1. |
+| `repair_h` | How many hours a crew needs to repair a hull of which nothing was left. |
+| `always` | With `true` the ships fly from the start of the game on. Otherwise they begin when a player comes into one of their star systems for the first time. |
+
+A group that comes within 9 km of a player becomes real ships with AI pilots. The ships go
+on without being seen when they are more than 12 km away from every player. At most 24 such
+ships are in one cell. The section `traffic` of the rulebook for open space has these
+numbers.
+
+Groups whose factions are enemies fight. When no player is near, the engine works the fight
+out quickly. The section about fights without a player in [`VEHICLES.md`](VEHICLES.md) says
+how. A player who comes to a fight finds the ships as they are at that moment. The fight goes
+on without real ships when the last player leaves.
+
+## Points of interest
+
+A record of the kind `poi` is a place in a star system without a body or a station. A ship can
+fly or jump there like to a station. With `encounter` the place has ships.
+
+```toml
+[[records]]
+record = "my_mod:poi/old_battle"
+[records.fields]
+name = "Old Battle"
+parent = "kjk.space:body/halvane_prime"
+orbit = { radius_km = 60_000, period_days = 2 }
+encounter = "my_mod:encounter/old_battle"
+again_h = 48
+
+[[records]]
+record = "my_mod:encounter/old_battle"
+[records.fields.groups.raiders]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+count = 2
+at_m = [1_500, 0, 200]
+hull = [1.0, 0.6]
+faction = 1
+attacks = "traders"
+[records.fields.groups.traders]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/trader"
+count = 2
+adrift = 1
+at_m = [0, 0, 0]
+hull = [0.7, 0.7]
+faction = 5
+```
+
+Two raiders attack a trader there, and a second trader is out of action already. The fight
+begins at the moment when a player comes within 9 km of one of the ships.
+
+| Field of a `poi` | Meaning |
+|---|---|
+| `parent`, `orbit`, `at_km` | Where the place is, as for a station. |
+| `radius_km` | A ship within this distance is at the place and moves along with it. It is 50 without this field. |
+| `what` | A word for what the place is. A crate or a script can look for it. |
+| `encounter` | The ships: a record of the kind `encounter` without `ship` and without `replaces`. [`VEHICLES.md`](VEHICLES.md) has all of its fields. |
+| `again_h` | After so many hours without a player at the place, everything is there again as at first. Without this field it happens only once. |
+
+When all players are more than 12 km away, the ships are taken away. The game keeps where
+each of them was and how much of its hull was left. Nothing happens there until a player
+comes back. A ship that was destroyed, that got away or that a player took does not come
+back.
+
+A crate can decide by itself which ships are at such a place
+(`space_api::EncounterProvider`). Only one crate of a build can do this.
+
 ## Galaxies that a generator fills
 
 A `galaxy` record can name a generator. The generator writes the systems of one
@@ -289,9 +438,9 @@ that is built on kjk can add its own (`space_api::SystemGenerator`).
 
 | Crate | What it has |
 |---|---|
-| `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, and those of travel rules (`TravelRules`). |
-| `space_core` | The usual travel rules (`Hyperdrive`). |
-| `space_builtin` | The records of Halvane and of the usual travel rules, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
+| `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, those of travel rules (`TravelRules`) and of economies (`EconomyModel`), the ships that fly on their own (`Traffic`) and the trait `EncounterProvider`. |
+| `space_core` | The usual travel rules (`Hyperdrive`) and the usual economy. |
+| `space_builtin` | The records of Halvane, of the usual travel rules and of the usual economy, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
 | `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL. |
 
 None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
@@ -345,6 +494,21 @@ probes`. The second one needs the installed games, because it compares the recor
 
 The checks are the group `travel` of `kjk sim probes`.
 
+### Ships that fly on their own in the simulation
+
+`space_api::Traffic` knows where every group of ships is at each moment, and what the markets
+have. It has no crafts. It works with the time of the galaxy, and it can go forward by any
+time at once. A gap of up to an hour goes by in steps of a second, up to a day in steps of a
+minute, and a longer one in steps of 10 minutes.
+
+`crates/sim/src/universe_traffic.rs` looks once a second whether a group is close to the ship
+of a player. It puts the ships into the cell of the player and takes them away later. The
+crafts of the stations come from there too. `crates/sim/src/universe_encounters.rs` does the
+same for the ships at the points of interest. Everything is saved with the game.
+
+The checks are the groups `traffic`, `traffic near a player`, `raids near a player` and
+`points of interest` of `kjk sim probes`.
+
 ### A trip from the galaxy map
 
 1. A script calls `ShowGalaxyMap`. The host works out which sites are open and sends
@@ -360,8 +524,10 @@ The checks are the group `travel` of `kjk sim probes`.
 - Fast flights and jumps in the game itself. The simulation has them, but the game does
   not have cells in open space yet.
 - Landing places in most areas of the games, and buttons for landing and taking off.
-- `port` and `poi` are read and checked, but nothing uses them in play.
-- Other ships that travel on their own.
+- `port` is read and checked, but nothing uses it in play.
+- Ships that fly on their own in the game itself, and trade for the player. The simulation
+  has the traffic and the markets, but the game does not turn them on yet.
+- Fights at a point of interest that go on while no player is there.
 - A server with a universe for each planet. The simulation can move a ship from one universe
   to another (`docs/NET.md`), but no host does it yet.
 - A galaxy map that shows the games' own planets from their records. It still takes

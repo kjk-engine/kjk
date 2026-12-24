@@ -932,6 +932,10 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let view_wasm_modules =
         match crate::cli_mod_wasm::view_mods_checked(&mods, false, &mut warnings) {
             Ok(modules) => modules,
@@ -1087,6 +1091,7 @@ fn check_single_mod(
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
@@ -1100,7 +1105,7 @@ fn check_single_mod(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s){}, {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -1115,6 +1120,7 @@ fn check_single_mod(
             power_count,
             style_count,
             wasm_hooks.len(),
+            script_clause(&script_hooks),
             text_count,
             level.files,
             ja_clause,
@@ -1128,6 +1134,15 @@ fn check_single_mod(
         _ => out,
     };
     (code, out)
+}
+
+/// What the check says about the functions of the mods' own scripts. It is empty when no mod
+/// has a script.
+fn script_clause(hooks: &[String]) -> String {
+    match hooks.len() {
+        0 => String::new(),
+        count => format!(", {count} script function(s)"),
+    }
 }
 
 /// The `spells.2da` label that `record` adds or changes, if it is a row of
@@ -1403,6 +1418,10 @@ fn check_profile(
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let view_wasm_modules = match crate::cli_mod_wasm::view_mods_checked(&mods, true, &mut warnings)
     {
         Ok(modules) => modules,
@@ -1505,6 +1524,7 @@ fn check_profile(
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
@@ -1519,7 +1539,7 @@ fn check_profile(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s){}, {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -1531,6 +1551,7 @@ fn check_profile(
             power_count,
             style_count,
             wasm_hooks.len(),
+            script_clause(&script_hooks),
             text_count,
             level_files,
             level_changes.len(),
@@ -2786,6 +2807,7 @@ pub fn exec_bench(
                 section: wasm_section.clone(),
                 digest,
                 bytes: bytes.into(),
+                requires: manifest.requires_interfaces.clone(),
             };
             let solved = vec![record::SolvedMod {
                 manifest: manifest.clone(),

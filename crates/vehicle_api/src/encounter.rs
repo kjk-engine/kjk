@@ -1,8 +1,10 @@
-//! Fights between ships. A mod puts one in the place of a turret fight of the game, or on a
-//! lane between two star systems.
+//! Fights between ships. A mod puts one in the place of a turret fight of the game, on a
+//! lane between two star systems, or at a point of interest.
 //!
 //! The simulation takes the ships of the fight from here, and it tells the scripts of the
 //! module how the fight goes.
+
+use std::collections::BTreeMap;
 
 use record_types::{FieldError, FromRecord, Value, join};
 use sim_core::{CraftPos, InternId, Medium};
@@ -43,6 +45,72 @@ impl EncounterGroup {
     fn is_enemy(&self) -> bool {
         self.side == EncounterSide::Enemy
     }
+
+    /// How many ships of the group are not out of action when it comes.
+    pub fn fighting(&self) -> u8 {
+        self.count.saturating_sub(self.adrift)
+    }
+
+    /// How much of its hull the ship `nth` of the group has when it comes, in thousandths.
+    /// A ship that is out of action has 0.
+    pub fn hull_of(&self, nth: u8) -> u16 {
+        if nth >= self.fighting() {
+            return 0;
+        }
+        let last = f32::from(self.count.saturating_sub(1).max(1));
+        let share = f32::from(nth) / last;
+        let hull = self.hull[0] + (self.hull[1] - self.hull[0]) * share;
+        ((hull * 1_000.0) as u16).clamp(1, 1_000)
+    }
+
+    /// Finds a mistake in the numbers of the group.
+    fn check(&self) -> Result<(), FieldError> {
+        let wrong = |field: &str, says: String| Err(FieldError::new(field, says));
+        if !(1..=MOST_SHIPS).contains(&self.count) {
+            let says = format!("it is {} and must be 1 to {MOST_SHIPS}", self.count);
+            return wrong("count", says);
+        }
+        if !(0.0..=LATEST_S).contains(&self.after_s) {
+            let says = format!("it is {} and must be 0 to {LATEST_S}", self.after_s);
+            return wrong("after_s", says);
+        }
+        if self.hull.iter().any(|share| !(0.0..=1.0).contains(share)) {
+            return wrong("hull", "a share of the hull goes from 0 to 1".into());
+        }
+        if self.adrift > self.count {
+            let says = format!("the group has only {} ships", self.count);
+            return wrong("adrift", says);
+        }
+        if self.faction.is_some() && !self.is_enemy() {
+            return wrong("faction", "allies have the faction of the players".into());
+        }
+        Ok(())
+    }
+}
+
+/// Finds a mistake in the groups of ships that a record or a crate wants to have together.
+pub fn check_groups(groups: &BTreeMap<String, EncounterGroup>) -> Result<(), FieldError> {
+    for (name, ships) in groups {
+        let field = |field: &str| join(&join("groups", name), field);
+        ships
+            .check()
+            .map_err(|wrong| FieldError::new(field(&wrong.path), wrong.says))?;
+        let Some(other) = &ships.attacks else {
+            continue;
+        };
+        let wrong = |says: String| Err(FieldError::new(field("attacks"), says));
+        match groups.get(other).filter(|_| other != name) {
+            None => return wrong(format!("there is no other group `{other}`")),
+            Some(them) if them.after_ms() != ships.after_ms() => {
+                return wrong(format!("`{other}` comes at another time"));
+            }
+            Some(them) if them.fighting() == 0 => {
+                return wrong(format!("all ships of `{other}` are out of action"));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 impl EncounterDef {
@@ -68,26 +136,25 @@ impl EncounterDef {
             }
             _ => {}
         }
-        for (group, ships) in &record.groups {
-            let field = |field: &str| join(&join("groups", group), field);
-            if !(1..=MOST_SHIPS).contains(&ships.count) {
-                return wrong(
-                    &field("count"),
-                    format!("it is {} and must be 1 to {MOST_SHIPS}", ships.count),
-                );
-            }
-            if !(0.0..=LATEST_S).contains(&ships.after_s) {
-                return wrong(
-                    &field("after_s"),
-                    format!("it is {} and must be 0 to {LATEST_S}", ships.after_s),
-                );
-            }
+        check_groups(&record.groups)?;
+        if record.groups.is_empty() {
+            return wrong("groups", "there is no group of ships".into());
         }
-        if !record.groups.values().any(EncounterGroup::is_enemy) {
-            return wrong(
-                "groups",
-                "there is no group of enemies, so the fight would never end".into(),
-            );
+        if !record.replaces.is_empty() {
+            let fights = |group: &EncounterGroup| group.is_enemy() && group.fighting() > 0;
+            if !record.groups.values().any(fights) {
+                return wrong(
+                    "groups",
+                    "there is no group of enemies, so the fight would never end".into(),
+                );
+            }
+            let own = |(_, group): &(&String, &EncounterGroup)| group.faction.is_some();
+            if let Some((group, _)) = record.groups.iter().find(own) {
+                return wrong(
+                    &join(&join("groups", group), "faction"),
+                    "a fight in a module is over when all other ships are out of action, so they are all enemies".into(),
+                );
+            }
         }
         Ok(Self {
             id,
@@ -98,12 +165,17 @@ impl EncounterDef {
 
     /// The groups that come when the fight has gone on for at least `from_ms` and less
     /// than `to_ms`.
-    pub fn coming(&self, from_ms: u64, to_ms: u64) -> impl Iterator<Item = &EncounterGroup> {
-        (self.record.groups.values())
-            .filter(move |group| (from_ms..to_ms).contains(&group.after_ms()))
+    pub fn coming(
+        &self,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> impl Iterator<Item = (&String, &EncounterGroup)> {
+        (self.record.groups.iter())
+            .filter(move |(_, group)| (from_ms..to_ms).contains(&group.after_ms()))
     }
 
-    /// How many enemies there are in all.
+    /// How many enemies there are in all. Those that were out of action from the beginning
+    /// do not count.
     pub fn enemies(&self) -> usize {
         self.enemies_before(u64::MAX)
     }
@@ -111,8 +183,8 @@ impl EncounterDef {
     /// How many enemies came before the fight had gone on for `to_ms`.
     pub fn enemies_before(&self, to_ms: u64) -> usize {
         (self.coming(0, to_ms))
-            .filter(|group| group.is_enemy())
-            .map(|group| usize::from(group.count))
+            .filter(|(_, group)| group.is_enemy())
+            .map(|(_, group)| usize::from(group.fighting()))
             .sum()
     }
 

@@ -16,6 +16,7 @@ kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mo
 ## Guides and Specifications
 
 - [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api = "0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
+- [Tier-2 Modding Specification](tier2-spec.md) — scripts (`[scripts]`) that react to the story, events (`[events.subscribe]`), values in the save (`[kv]`), conditions of conversations, and services of other mods.
 - [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), `kjk mod build`, and co-op/replay verification.
 - [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
 - [kjk Studio Agent Link](studio/AGENT.md) — driving kjk Studio through the unified command bus and Agent workspace.
@@ -31,7 +32,8 @@ A mod folder (`mod.toml`) can combine declarative and visual layers:
    - Post-merge row references (`{ ref_row = "spells:kjk_force_push" }`) resolve after all 2DA rows are numbered.
 3. **Override Assets and Source Scripts (`override/`)** — textures, models, sounds, GUI layouts, conversations, templates, edited `.git`/`.are` files, and `.nss` script sources compiled automatically when the profile loads (`k1` and `tsl`).
 4. **Level, Lighting, and Map Data (`engine_api = "0.4"`)** — area additions (`areas/<module>.toml`), new map recipes (`maps/<module>.toml`), custom light fitting kinds (`lighting/kinds.toml`), kept lightmap bakes (`bakes/<module>/`), and Jedi Academy room cuts (`ja/cuts/<level>.toml`), declared under `[capabilities]` (`areas`, `lighting`, `maps`, `ja_assets`).
-5. **WebAssembly Modules (Tier 3)** — custom simulation and view hooks in `[wasm]`, covered in [tier3-spec.md](tier3-spec.md).
+5. **Scripts (Tier 2)** — text files in the language Rhai that react to deaths, triggers, quests, items and conversations, covered in [tier2-spec.md](tier2-spec.md).
+6. **WebAssembly Modules (Tier 3)** — custom simulation and view hooks in `[wasm]`, covered in [tier3-spec.md](tier3-spec.md).
 
 A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
 

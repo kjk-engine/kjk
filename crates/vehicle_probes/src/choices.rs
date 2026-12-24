@@ -4,12 +4,13 @@
 //! The ships are 20 km from the player, who sees and does nothing.
 
 use sim::Command;
-use sim::fight_groups::{self, Fate, Group};
+use sim::fight_groups::{self, Fate, Group, Terms};
 use sim::probe::{Checks, check};
 use sim::{StepReason, TickInput, Universe, UniverseHead, UniverseLoadPolicy};
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{Cargo, Choice, CraftPilot, Order, RigidState};
+use vehicle_api::Detail;
 
 use crate::guns::{Fight, Hull, WHOLE, put};
 use crate::parts::change_of;
@@ -235,7 +236,7 @@ fn goes_on() -> Result<String, String> {
 }
 
 /// Whole fights without a game: the same seed gives the same fight, and a trader against
-/// three raiders loses its cargo.
+/// three raiders loses its cargo and gets away while they take it.
 fn whole_fights() -> Result<String, String> {
     let catalog = crate::matchups::catalog()?;
     let group = |pilot: &str, count: u8, cargo: Cargo| Group {
@@ -245,7 +246,14 @@ fn whole_fights() -> Result<String, String> {
         cargo,
     };
     let groups = [group(TRADER, 1, Cargo::Own), group(RAIDER, 3, Cargo::None)];
-    let run = |seed: u64| fight_groups::run(&catalog, &groups, seed, 600);
+    let run = |seed: u64| {
+        let terms = Terms {
+            seed,
+            most_s: 600,
+            detail: Detail::Full,
+        };
+        fight_groups::run(&catalog, &groups, terms)
+    };
     let first = run(1)?;
     let is_same = first == run(1)?;
     let mut courses = vec![first];
@@ -259,9 +267,14 @@ fn whole_fights() -> Result<String, String> {
         .collect();
     let is_other = courses[1..].iter().any(|course| *course != courses[0]);
     check(
-        is_same && is_other && dropped == 6 && fates.iter().all(|(fate, _)| *fate != Fate::Fights),
+        is_same
+            && is_other
+            && dropped == 6
+            && fates
+                .iter()
+                .all(|(fate, _)| matches!(fate, Fate::Fled | Fate::Fights)),
         format!(
-            "{dropped} of 6 traders dropped the cargo. They ended after so many seconds: {fates:?}"
+            "{dropped} of 6 traders dropped the cargo. The fights ended after so many seconds: {fates:?}"
         ),
     )
 }

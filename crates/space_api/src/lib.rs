@@ -15,11 +15,15 @@
 //! - [`EconomyModel`] is what a crate implements to make the prices of the markets and to
 //!   tell traders where to go. An [`EconomyDef`] is such a model with the numbers of a
 //!   record.
+//! - [`EncounterProvider`] is what a crate implements to decide which ships a player finds at
+//!   a point of interest.
 //! - [`Traffic`] has the ships that fly while no player is near, and what the markets have
 //!   in stock.
-//! - [`SpacePlugins`] has the generators, the travel rules and the economies of an engine.
+//! - [`SpacePlugins`] has the generators, the travel rules, the economies and the encounter
+//!   provider of an engine.
 
 mod catalog;
+mod encounters;
 mod generator;
 mod market;
 mod orbit;
@@ -34,6 +38,9 @@ pub use catalog::{
     BodyDef, GalaxyDef, LaneDef, LookDef, Place, PlaceKind, PoiDef, PortDef, SiteDef, StationDef,
     SystemDef, UniverseCatalog,
 };
+pub use encounters::{
+    EncounterEngine, EncounterProvider, OwnEncounters, RecordedEncounters, Visit,
+};
 pub use generator::{
     GeneratedGalaxies, GeneratedRecord, Generation, GeneratorRegistry, LIGHT_YEAR_KM, MadeBy,
     SECTOR_KM, SpaceEngine, SystemGenerator, sector_of,
@@ -44,7 +51,10 @@ pub use market::{
 };
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
-pub use traffic::{Fleet, FleetShip, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep};
+pub use traffic::{
+    Fight, Fighter, Fleet, FleetShip, Helper, Skies, Stay, Traffic, TrafficDef, TrafficEvent,
+    TrafficStep,
+};
 pub use travel::{
     Arrival, Cruising, DEFAULT_TRAVEL, Departure, JumpPlan, Refusal, Spot, Stage, TravelDef,
     TravelEngine, TravelRegistry, TravelRules,
@@ -57,6 +67,7 @@ pub struct SpacePlugins {
     pub generators: GeneratorRegistry,
     pub travels: TravelRegistry,
     pub economies: EconomyRegistry,
+    pub encounters: OwnEncounters,
 }
 
 impl SpacePlugins {
@@ -65,6 +76,7 @@ impl SpacePlugins {
             generators: engine.registry().cloned().unwrap_or_default(),
             travels: engine.registry().cloned().unwrap_or_default(),
             economies: engine.registry().cloned().unwrap_or_default(),
+            encounters: engine.registry().cloned().unwrap_or_default(),
         }
     }
 }

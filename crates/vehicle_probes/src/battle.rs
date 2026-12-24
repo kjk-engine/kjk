@@ -73,14 +73,14 @@ fn start(nth: usize, side: f32) -> [f32; 3] {
     ]
 }
 
-/// `ships` couriers with all of their parts fight for `seconds` in two sides. A ship that
-/// is out of action gets all its points back within a second, so the battle stays as
-/// large as it is.
-pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
-    let mut fight = Fight::new()?;
-    let catalog = std::sync::Arc::clone(fight.drive.level.vehicles());
-    let courier = InternId::of(COURIER);
-    let vehicle = catalog.vehicle(courier).ok_or("there is no courier")?;
+/// Puts `ships` couriers with all of their parts in two sides into the space of `fight`. The
+/// middle of the battle is `ahead_m` metres in front of the player. The ships, each with its
+/// systems.
+pub(crate) fn line_up(
+    fight: &mut Fight,
+    ships: usize,
+    ahead_m: f32,
+) -> Result<Vec<(SimId, CraftSystems)>, String> {
     let mut crafts: Vec<(SimId, CraftSystems)> = Vec::new();
     // The friends of the player fight against the player's enemies.
     for (side, party) in [(-1.0, true), (1.0, false)] {
@@ -110,11 +110,24 @@ pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
                 craft.pilot = Some(pilot);
                 whole = craft.systems.clone().unwrap_or_default();
             };
-            let id = put_as(&mut fight.drive, COURIER, start(nth, side), way, change)?;
+            let [x, y, z] = start(nth, side);
+            let at = [x + ahead_m, y, z];
+            let id = put_as(&mut fight.drive, COURIER, at, way, change)?;
             leader = leader.or(Some(id));
             crafts.push((id, whole));
         }
     }
+    Ok(crafts)
+}
+
+/// `ships` couriers fight for `seconds` around the player. A ship that is out of action gets
+/// all its points back within a second, so the battle stays as large as it is.
+pub fn run(ships: usize, seconds: u32) -> Result<Battle, String> {
+    let mut fight = Fight::new()?;
+    let catalog = std::sync::Arc::clone(fight.drive.level.vehicles());
+    let courier = InternId::of(COURIER);
+    let vehicle = catalog.vehicle(courier).ok_or("there is no courier")?;
+    let crafts = line_up(&mut fight, ships, 0.0)?;
     let mut battle = Battle {
         ships,
         ..Battle::default()

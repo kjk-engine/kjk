@@ -11,18 +11,19 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 use script_ncs::vm::ObjectId;
+use sim_core::cold_cx::{ColdCx, DeferredModEvent, Moment, PausedCx};
 use sim_core::hooks::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN, SIM_ERR_PERMISSION,
 };
 use sim_core::hooks::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
     ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModeChangeCtx, NO_ID,
-    OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary, SimSettingValue, SimV7Host,
-    UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status, blow_flags, cast_flags,
-    cc_flags, combat_ctx_flags, combatant_flags, consumable_flags, consumable_kind, exchange_flags,
-    mode_change_flags, nav_flags, pause_flags, relation, script_action_kind, script_event_flags,
-    script_event_kind, script_queue_flags, sheet_flags, temp_mod_flags, weapon_flags,
-    weapon_flags_ext,
+    OnHitView, PendingModNotice, RoundAnimResult, ScriptQueueHead, SimActorSummary,
+    SimSettingValue, SimV7Host, UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status,
+    blow_flags, cast_flags, cc_flags, combat_ctx_flags, combatant_flags, consumable_flags,
+    consumable_kind, exchange_flags, mode_change_flags, nav_flags, pause_flags, relation,
+    script_action_kind, script_event_flags, script_event_kind, script_queue_flags, sheet_flags,
+    temp_mod_flags, weapon_flags, weapon_flags_ext,
 };
 use sim_world::classic_bridge::{
     CREATURE_SIZE_MEDIUM, DEFAULT_EXCHANGE_DURATION_MS, MAX_EXCHANGE_DURATION_MS,
@@ -242,6 +243,49 @@ pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     level.states(q.iter(world).map(|object| (object.index, &object.state)))
 }
 
+/// The events and the notices of hooks that ran with a [`WorldSimV7Host`].
+#[derive(Default)]
+struct ColdOut {
+    events: Vec<DeferredModEvent>,
+    /// The notices of finished calls, each with the index of its mod.
+    notices: Vec<(u32, PendingModNotice)>,
+    /// The notices of the running call.
+    current: Vec<PendingModNotice>,
+    /// What undoes the changes of the running call.
+    paused: PausedCx,
+}
+
+impl ColdOut {
+    /// Puts the events into the queue for `Stage::ModEvents`, and the notices among those of
+    /// the tick.
+    fn tell(self, world: &mut World) {
+        if !self.events.is_empty() {
+            let mut queue = world.resource_mut::<crate::kv::DeferredModEvents>();
+            queue.0.extend(self.events);
+        }
+        if self.notices.is_empty() {
+            return;
+        }
+        let seats = world.resource::<SeatsHeld>().0;
+        let mut sink = ModNoticeSink::new();
+        for (mod_index, notice) in self.notices {
+            if let Ok(mod_index) = u16::try_from(mod_index) {
+                sink.push(
+                    notice.seat.map(Seat),
+                    mod_index,
+                    notice.tag,
+                    notice.payload,
+                    seats,
+                );
+            }
+        }
+        let mut notices = world.resource_mut::<Notices>();
+        for (seat, notice) in sink.drain() {
+            notices.0.push((seat, Notice::Mod(notice)));
+        }
+    }
+}
+
 /// Deterministic `SimV7Host` backed by an authoritative snapshot of the ECS
 /// world plus live `ModComponentTables` and `ModKvStore`.
 pub(crate) struct WorldSimV7Host<'a> {
@@ -260,6 +304,12 @@ pub(crate) struct WorldSimV7Host<'a> {
     components: &'a mut crate::components::ModComponentTables,
     mod_kv: &'a mut crate::kv::ModKvStore,
     pending_cmds: Vec<(u32, ValidatedSimCmd)>,
+    /// What the hooks told with `emit_event` and `emit_notice`.
+    cold: ColdOut,
+    /// The moment that an event of a hook gets.
+    moment: Moment,
+    /// The priority of the hook that runs. It orders the events of a tick.
+    priority: i32,
     /// Seat calling the currently executing `kjk_on_action` hook, if any
     /// (used by [`SimV7Host::may_command`]).
     caller_seat: Option<Seat>,
@@ -305,11 +355,39 @@ impl<'a> WorldSimV7Host<'a> {
             components,
             mod_kv,
             pending_cmds: Vec::new(),
+            cold: ColdOut::default(),
+            moment: Moment::default(),
+            priority: 0,
             caller_seat: None,
             pazaak_busy: Vec::new(),
             combatants: OnceCell::new(),
             portal_neighbors: None,
         }
+    }
+
+    fn at(mut self, moment: Moment) -> Self {
+        self.moment = moment;
+        self
+    }
+
+    /// Runs `f` with the context of the running call of the mod `mod_index`.
+    fn cold_cx<R>(&mut self, mod_index: u32, f: impl FnOnce(ColdCx<'_>) -> R) -> Option<R> {
+        let mod_id = self.mod_ids.get(&mod_index)?;
+        let mut backend = crate::kv::WorldColdBackend {
+            kv: self.mod_kv,
+            components: self.components,
+            events: &mut self.cold.events,
+            notices: &mut self.cold.current,
+        };
+        let cx = ColdCx::new(
+            mod_id.as_str(),
+            mod_index,
+            self.priority,
+            false,
+            &mut backend,
+        );
+        let earlier = std::mem::take(&mut self.cold.paused);
+        Some(f(cx.at(self.moment).resume(earlier)))
     }
 
     fn with_portal_neighbors(
@@ -589,6 +667,23 @@ impl<'a> WorldSimV7Host<'a> {
 }
 
 impl SimV7Host for WorldSimV7Host<'_> {
+    fn with_cold(&mut self, mod_index: u32, f: &mut dyn FnMut(&mut ColdCx<'_>)) {
+        let paused = self.cold_cx(mod_index, |mut cx| {
+            f(&mut cx);
+            cx.pause()
+        });
+        self.cold.paused = paused.unwrap_or_default();
+    }
+
+    fn end_cold(&mut self, mod_index: u32, is_good: bool) {
+        self.cold_cx(mod_index, |cx| match is_good {
+            true => cx.commit(),
+            false => cx.rollback(),
+        });
+        let told = self.cold.current.drain(..);
+        (self.cold.notices).extend(told.map(|notice| (mod_index, notice)));
+    }
+
     fn is_paused(&self) -> bool {
         self.paused
     }
@@ -3819,7 +3914,8 @@ pub(crate) fn dispatch_mode_changes(
     let mut mod_kv = world
         .remove_resource::<crate::kv::ModKvStore>()
         .expect("ModKvStore resource missing");
-    let cmds = {
+    let moment = super::state::moment(world);
+    let (cmds, told) = {
         let hooks = world.resource::<Hooks>();
         let scripts = world.resource::<super::scripts::Scripts>();
         let settings = world.resource::<ModSettings>();
@@ -3840,7 +3936,8 @@ pub(crate) fn dispatch_mode_changes(
             &mut components,
             &mut mod_kv,
         )
-        .with_portal_neighbors(portal_neighbors);
+        .with_portal_neighbors(portal_neighbors)
+        .at(moment);
         for &(mod_index, is_active, is_initial) in transitions {
             let mut flags = 0u32;
             if is_initial {
@@ -3859,14 +3956,16 @@ pub(crate) fn dispatch_mode_changes(
             };
             for (key, hook) in hooks.mode_change.keyed() {
                 if key.mod_index == u32::from(mod_index) {
+                    host.priority = key.priority;
                     hook.on_mode_change(&ctx, is_active, &mut host);
                 }
             }
         }
-        host.take_cmds()
+        (host.take_cmds(), std::mem::take(&mut host.cold))
     };
     world.insert_resource(components);
     world.insert_resource(mod_kv);
+    told.tell(world);
     apply_sim_cmds(world, cmds, now, paused);
 }
 
@@ -4526,7 +4625,8 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 let mut mod_kv = world
                     .remove_resource::<crate::kv::ModKvStore>()
                     .expect("ModKvStore resource missing");
-                let cmds = {
+                let moment = super::state::moment(world);
+                let (cmds, told) = {
                     let hooks = world.resource::<Hooks>();
                     let scripts = world.resource::<super::scripts::Scripts>();
                     let settings = world.resource::<ModSettings>();
@@ -4548,19 +4648,22 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                         &mut mod_kv,
                     )
                     .with_pazaak_busy(pazaak_busy)
-                    .with_portal_neighbors(portal_neighbors);
+                    .with_portal_neighbors(portal_neighbors)
+                    .at(moment);
                     for (key, hook) in hooks.combat_tick.keyed() {
                         if active_wasm_combat_mods
                             .iter()
                             .any(|&idx| u32::from(idx) == key.mod_index)
                         {
+                            host.priority = key.priority;
                             hook.combat_tick(&ctx, &mut host);
                         }
                     }
-                    host.take_cmds()
+                    (host.take_cmds(), std::mem::take(&mut host.cold))
                 };
                 world.insert_resource(components);
                 world.insert_resource(mod_kv);
+                told.tell(world);
                 apply_sim_cmds(world, cmds, now, false);
             }
         }
@@ -4723,7 +4826,8 @@ fn run_mod_actions_with_v7(
         .remove_resource::<super::scripts::Scripts>()
         .expect("Scripts resource missing");
 
-    let (cmds, pending_applied, pending_removed, pending_next_effect) = {
+    let moment = super::state::moment(world);
+    let (cmds, told, pending_applied, pending_removed, pending_next_effect) = {
         let hooks = world.resource::<Hooks>();
         let settings = world.resource::<ModSettings>();
         let weapon_sets = world.resource::<ModWeaponSets>();
@@ -4746,7 +4850,8 @@ fn run_mod_actions_with_v7(
             &mut components,
             &mut mod_kv,
         )
-        .with_portal_neighbors(portal_neighbors);
+        .with_portal_neighbors(portal_neighbors)
+        .at(moment);
         for (seat, action) in actions {
             let Action::Mod {
                 mod_index,
@@ -4782,6 +4887,7 @@ fn run_mod_actions_with_v7(
             host.caller_seat = Some(*seat);
             for (key, hook) in hooks.action.keyed() {
                 if key.mod_index == u32::from(*mod_index) {
+                    host.priority = key.priority;
                     crate::hooks::run_one_mod_action_v7(
                         hooks,
                         key,
@@ -4800,7 +4906,14 @@ fn run_mod_actions_with_v7(
             }
             host.caller_seat = None;
         }
-        (host.take_cmds(), applied_out, removed_out, next_effect)
+        let told = std::mem::take(&mut host.cold);
+        (
+            host.take_cmds(),
+            told,
+            applied_out,
+            removed_out,
+            next_effect,
+        )
     };
     scripts.state.next_effect = pending_next_effect;
     let base_applied = scripts.state.applied.len() as u32;
@@ -4814,5 +4927,6 @@ fn run_mod_actions_with_v7(
     world.insert_resource(scripts);
     world.insert_resource(components);
     world.insert_resource(mod_kv);
+    told.tell(world);
     apply_sim_cmds(world, cmds, now, paused);
 }

@@ -15,6 +15,7 @@ use sim_world::craft_history::Moment;
 use sim_world::{Fighting, History, Id, SHOT, Targets, body, in_party, object_bulk};
 use vehicle_api::{Blow, ShotDef, VehicleCatalog, VehicleDef};
 
+use super::craft_detail::SimpleCrafts;
 use super::craft_stages::MAX_DEPTH;
 use super::{Avatar, Object, Player};
 use crate::combat::FriendlyFire;
@@ -83,6 +84,8 @@ struct Craft<'a> {
     /// Where it is at the start and at the end of the tick.
     way: [RigidState; 2],
     crew: Vec<SimId>,
+    /// A shot meets the ball of the vehicle and not the hull.
+    is_simple: bool,
 }
 
 impl Craft<'_> {
@@ -224,14 +227,14 @@ pub(super) fn sides(friendly_fire: FriendlyFire, actors: &Query<ActorParts>) -> 
 impl<'c> Range<'c> {
     /// Who can be hit in the tick that runs now.
     pub fn now(
-        catalog: &'c VehicleCatalog,
+        (catalog, simple): (&'c VehicleCatalog, &SimpleCrafts),
         (crafts, actors): (&Crafts<'_, '_>, &Query<ActorParts>),
         holders: &Holders,
         msec: u32,
     ) -> Self {
         let seconds = msec as f32 / 1_000.0;
         Self {
-            crafts: crafts_in(catalog, crafts, msec, holders),
+            crafts: crafts_in((catalog, simple), crafts, msec, holders),
             people: people_in(catalog, crafts, actors, seconds, holders),
         }
     }
@@ -298,7 +301,11 @@ impl<'c> Range<'c> {
             if !passes(start, end, craft.vehicle.reach + radius) {
                 continue;
             }
-            let struck = craft.vehicle.struck(start, end, radius, depth);
+            let ball = (craft.vehicle.ball.as_ref()).filter(|_| craft.is_simple);
+            let struck = match ball {
+                Some(ball) => ball.struck(start, end, radius),
+                None => craft.vehicle.struck(start, end, radius, depth),
+            };
             if let Some(struck) = struck.filter(|struck| is_first(&first, struck.fraction)) {
                 let blow = Blow {
                     at: mad(start, struck.fraction, sub(end, start)),
@@ -325,7 +332,7 @@ impl<'c> Range<'c> {
 }
 
 fn crafts_in<'c>(
-    catalog: &'c VehicleCatalog,
+    (catalog, simple): (&'c VehicleCatalog, &SimpleCrafts),
     crafts: &Crafts<'_, '_>,
     msec: u32,
     holders: &Holders,
@@ -336,6 +343,7 @@ fn crafts_in<'c>(
             Some(Craft {
                 id: id.0,
                 root: holders.root(id.0),
+                is_simple: simple.has(id.0),
                 vehicle,
                 way: way_of(&craft.body, on.is_some(), msec),
                 crew: (seats.iter())

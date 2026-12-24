@@ -67,6 +67,11 @@ impl Fight {
         Self::with(Drive::on_foot(solids, vehicles()?, true)?, state)
     }
 
+    /// Open space with the vehicles of `catalog`.
+    pub(crate) fn among_vehicles(catalog: VehicleCatalog) -> Result<Self, String> {
+        Self::with(Drive::on_foot(BoxWorld::new(), catalog, true)?, WHOLE)
+    }
+
     /// A level without a module, as real open space is. The origin of its cell can
     /// move.
     pub fn in_the_void() -> Result<Self, String> {

@@ -31,6 +31,7 @@ use crate::cell_world::CellWorld;
 use crate::handoff::Handoffs;
 use crate::input::Seat;
 use crate::universe::Universe;
+use crate::universe_encounters::Scenes;
 use crate::universe_riders::Riders;
 use crate::universe_traffic::Skyways;
 use crate::universe_travel::Journeys;
@@ -77,6 +78,8 @@ pub struct SpaceLife {
     pub(crate) handoffs: Handoffs,
     /// The ships that fly on their own.
     pub(crate) skyways: Skyways,
+    /// The ships at the points of interest.
+    pub(crate) scenes: Scenes,
 }
 
 /// Ships that will go into another cell soon.
@@ -106,12 +109,14 @@ impl SpaceLife {
     pub(crate) fn encode(&self, out: &mut Writer) {
         self.encode_cells(out);
         self.skyways.encode(out);
+        self.scenes.encode(out);
     }
 
     /// What two universes that are equal have in common, for the hash of a tick.
     pub(crate) fn encode_facts(&self, out: &mut Writer) {
         self.encode_cells(out);
         self.skyways.encode_facts(out);
+        self.scenes.encode(out);
     }
 
     fn encode_cells(&self, out: &mut Writer) {
@@ -200,6 +205,7 @@ impl SpaceLife {
             journeys: Journeys::decode(input)?,
             handoffs: Handoffs::decode(input)?,
             skyways: Skyways::decode(input)?,
+            scenes: Scenes::decode(input)?,
         })
     }
 

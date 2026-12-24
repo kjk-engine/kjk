@@ -21,6 +21,8 @@
 //! the approved tests can load a profile's mods without building Bevy.
 
 use std::path::PathBuf;
+#[cfg(feature = "wasm-mods")]
+use std::sync::Arc;
 
 #[cfg(feature = "wasm-mods")]
 use sim::hooks::HookKey;
@@ -29,6 +31,8 @@ use sim::hooks::{
     ComponentSync, Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec,
     SimSettingValue,
 };
+
+use crate::mod_scripts::{CompiledInterop, Interop};
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -897,6 +901,8 @@ pub struct WasmMod {
     pub bytes: std::sync::Arc<[u8]>,
     /// The BLAKE3 hash of `bytes`.
     pub digest: [u8; 32],
+    /// The mod's `[requires] interfaces`. A module may use only the capabilities named there.
+    pub requires: Vec<String>,
 }
 
 /// Whether this build of kjk can run WASM mods (the cargo feature
@@ -944,6 +950,7 @@ pub fn wasm_mods_with_indices(
             section: section.clone(),
             digest: *blake3::hash(&bytes).as_bytes(),
             bytes: bytes.into(),
+            requires: solved.manifest.requires_interfaces.clone(),
         });
     }
     Ok(mods)
@@ -1034,6 +1041,12 @@ pub struct ProfileMods {
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
+    /// The scripts, the events and the services.
+    #[cfg_attr(
+        not(any(feature = "wasm-mods", feature = "script-mods")),
+        allow(dead_code)
+    )]
+    interop: CompiledInterop,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -1065,6 +1078,31 @@ impl ProfileMods {
         self.kv_specs = kv_specs;
         self.mod_records = mod_records;
         self
+    }
+
+    /// Compiles the scripts of `interop` and attaches it with its events and services. A mod
+    /// whose script and whose module both upgrade its saved values is refused.
+    pub fn with_interop(mut self, interop: Interop) -> Result<Self, String> {
+        for script in &interop.scripts {
+            self.mod_ids
+                .entry(script.load_index)
+                .or_insert_with(|| script.id.clone());
+        }
+        self.interop = interop.compiled()?;
+        #[cfg(all(feature = "wasm-mods", feature = "script-mods"))]
+        for script in &self.interop.scripts {
+            let of_module = (self.modules.iter())
+                .filter(|module| module.load_index == script.load_index)
+                .flat_map(|module| &module.hooks)
+                .any(|(hook, _)| hook == sim::hooks::wasm::EXPORT_SAVE_UPGRADE);
+            if of_module && script.handle.has_function("on_save_upgrade") {
+                return Err(format!(
+                    "The mod {} upgrades its saved values both in `on_save_upgrade` of its script and in `kjk_on_save_upgrade` of its module. Only one of them can do it.",
+                    script.handle.mod_id()
+                ));
+            }
+        }
+        Ok(self)
     }
 
     /// Attaches resolved `[settings.<key>]` defaults to this profile (PR 5.2).
@@ -1479,12 +1517,13 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                interop: CompiledInterop::default(),
                 modules,
             });
         }
         let host = shared_host()?;
         for wasm in mods {
-            let validated = validated(&wasm.id, &wasm.bytes, &wasm.section)?;
+            let validated = validated(&wasm.id, &wasm.bytes, &wasm.section, &wasm.requires)?;
             let numbers = init_numbers(wasm, rules, rows);
             let compiled = wasm_host::Compiled::new(host, &validated, &numbers)
                 .and_then(|compiled| compiled.guest().map(|_| compiled))
@@ -1511,6 +1550,7 @@ pub fn hooks_of_full_with_mirrors(
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
+            interop: CompiledInterop::default(),
             modules,
         })
     }
@@ -1535,10 +1575,79 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                interop: CompiledInterop::default(),
             }),
         }
     }
 }
+
+#[cfg(feature = "wasm-mods")]
+impl ProfileMods {
+    /// Registers the services of `module` in `hub`. They run in a guest of their own, because
+    /// another mod can ask them while the module's hooks run.
+    fn provide(
+        &self,
+        module: &Module,
+        meter: &Arc<sim_core::costs::Meter>,
+        hub: &wasm_host::RpcHub,
+    ) {
+        use sim::hooks::wasm::EXPORT_SERVICE_CALL;
+        if !(module.hooks.iter()).any(|(export, _)| export == EXPORT_SERVICE_CALL) {
+            return;
+        }
+        let provided = self.interop.services.iter();
+        for (interface, _) in provided.filter(|(_, index)| **index == module.load_index) {
+            let (meter, own) = (Arc::clone(meter), Some(hub.clone()));
+            let mod_index = module.load_index;
+            match wasm_host::WasmServiceProvider::metered(mod_index, &module.compiled, meter, own) {
+                Ok(provider) => hub.register(interface.as_str(), Box::new(provider)),
+                Err(fault) => eprintln!("{fault}. The mod's service {interface} is left out."),
+            }
+        }
+    }
+
+    /// Subscribes `kjk_on_event` of `module` to the events of the mod, and mounts
+    /// `kjk_on_save_upgrade`.
+    fn listen(&self, module: &Module, handle: &wasm_host::GuestHandle, hooks: &mut Hooks) {
+        use sim::hooks::wasm::{EXPORT_ON_EVENT, EXPORT_SAVE_UPGRADE};
+        let mod_index = module.load_index;
+        let mod_id = module.compiled.mod_id();
+        for (export, priority) in &module.hooks {
+            if export == EXPORT_SAVE_UPGRADE {
+                let hook = wasm_host::WasmSaveUpgrade::new(handle.clone(), mod_index);
+                (hooks.save_upgrades).insert(mod_index, (mod_id.to_string(), Box::new(hook)));
+            }
+            let Some(subscribed) =
+                (self.interop.events.get(&mod_index)).filter(|_| export == EXPORT_ON_EVENT)
+            else {
+                continue;
+            };
+            // The entries of a script of the same mod start at 0.
+            for (nth, (topic, _)) in subscribed.0.iter().enumerate() {
+                let hook = wasm_host::WasmEvents::new(
+                    handle.clone(),
+                    mod_index,
+                    Arc::clone(subscribed),
+                    nth,
+                );
+                hooks.event_hooks.push(sim_core::events::EventSubscription {
+                    key: HookKey {
+                        priority: *priority,
+                        mod_index,
+                        entry: MODULE_ENTRY + nth as u32,
+                    },
+                    mod_id: mod_id.to_string(),
+                    topic_filter: topic.clone(),
+                    hook: Box::new(hook),
+                });
+            }
+        }
+    }
+}
+
+/// `HookKey::entry` of the first event subscription of a module.
+#[cfg(feature = "wasm-mods")]
+const MODULE_ENTRY: u32 = 1 << 16;
 
 impl ModHooks for ProfileMods {
     /// The hooks of new guests of the profile's modules, one guest per
@@ -1566,12 +1675,19 @@ impl ModHooks for ProfileMods {
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
+        let hub = wasm_host::RpcHub::new();
+        #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             if module.hooks.is_empty() {
                 continue;
             }
+            let meter = Arc::clone(hooks.costs.entry(module.load_index).or_default());
+            self.provide(module, &meter, &hub);
             let handle = match module.compiled.guest() {
-                Ok(guest) => wasm_host::GuestHandle::new(guest),
+                Ok(mut guest) => {
+                    guest.set_hub(hub.clone());
+                    wasm_host::GuestHandle::metered(guest, meter)
+                }
                 Err(fault) => {
                     eprintln!("{fault}. The mod's hooks are left out of this world.");
                     continue;
@@ -1585,7 +1701,15 @@ impl ModHooks for ProfileMods {
                 };
                 insert(&mut hooks, key, export, &handle);
             }
+            self.listen(module, &handle, &mut hooks);
         }
+        #[cfg(feature = "script-mods")]
+        crate::mod_scripts::mount(
+            &self.interop,
+            &mut hooks,
+            #[cfg(feature = "wasm-mods")]
+            &hub,
+        );
         hooks
     }
 
@@ -1691,7 +1815,8 @@ impl ModHooks for ProfileMods {
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
         EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK,
-        EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ON_EVENT, EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE,
+        EXPORT_SAVE_UPGRADE, EXPORT_SERVICE_CALL, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -1724,6 +1849,8 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_ON_MODE_CHANGE => wasm_host::WasmModeChange::new(handle, key.mod_index)
             .ok()
             .map(|hook| hooks.mode_change.insert(key, Box::new(hook))),
+        // `ProfileMods::provide` and `ProfileMods::listen` mount these.
+        EXPORT_ON_EVENT | EXPORT_SAVE_UPGRADE | EXPORT_SERVICE_CALL => Some(Ok(())),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");
@@ -1738,6 +1865,7 @@ pub fn validated(
     id: &str,
     bytes: &[u8],
     section: &record::WasmSection,
+    requires: &[String],
 ) -> Result<wasm_host::Validated, String> {
     let validated = wasm_host::validate(id, bytes).map_err(|fault| fault.to_string())?;
     let exported = validated.hooks();
@@ -1751,6 +1879,22 @@ pub fn validated(
             exported.join(", ")
         ));
     }
+    let is_required = |name: &&&str| requires.iter().any(|of| of == **name);
+    let used = validated.capabilities();
+    let unnamed: Vec<String> = (used.iter().filter(|of| !is_required(of)))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if !unnamed.is_empty() {
+        let word = if unnamed.len() == 1 {
+            "capability"
+        } else {
+            "capabilities"
+        };
+        return Err(format!(
+            "The module of the mod {id} uses the {word} {}. Name every capability that it uses in `interfaces` under `[requires]` in the mod's `mod.toml`.",
+            unnamed.join(" and ")
+        ));
+    }
     Ok(validated)
 }
 
@@ -1761,10 +1905,11 @@ pub fn checked_module(
     id: &str,
     bytes: &[u8],
     section: &record::WasmSection,
+    requires: &[String],
 ) -> Result<Vec<String>, String> {
     #[cfg(feature = "wasm-mods")]
     {
-        let validated = validated(id, bytes, section)?;
+        let validated = validated(id, bytes, section, requires)?;
         Ok(validated
             .hooks()
             .iter()
@@ -1773,7 +1918,7 @@ pub fn checked_module(
     }
     #[cfg(not(feature = "wasm-mods"))]
     {
-        let _ = (bytes, section);
+        let _ = (bytes, section, requires);
         Err(unsupported(id))
     }
 }

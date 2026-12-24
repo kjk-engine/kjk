@@ -830,6 +830,7 @@ impl State {
         let pressed =
             target == who && crate::combat::items::use_of(row).is_some_and(|known| !known.thrown());
         let shield = facts.shield;
+        let template = held.template.clone();
         // A kind a button takes leaves the goods as its use lands
         // (`combat::items::press`); any other now.
         if library.impact(row).is_none() || (!pressed && !self.spend(catalog, out, item)) {
@@ -845,6 +846,11 @@ impl State {
             out.changes.push(Change::UseItem { who, row });
             return Ok(None);
         }
+        out.told.push(crate::events::Told::new(
+            sim_core::events::topics::ITEM_USED,
+            [Some(who.0), Some(target.0)],
+            &[("item", &template)],
+        ));
         out.changes.push(Change::ItemCast { who, row });
         Ok(Some(Cast {
             caster: who,

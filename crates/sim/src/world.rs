@@ -64,6 +64,7 @@ pub mod coop_items;
 pub mod coop_talk;
 mod craft_around;
 mod craft_choices;
+mod craft_detail;
 pub(crate) mod craft_docks;
 pub(crate) mod craft_fleets;
 mod craft_guns;

@@ -117,12 +117,12 @@ pub(super) fn choose(
     chosen
 }
 
-/// The gunner of a seat of the craft `own` turns the turrets and fires. Returns the
-/// new state of the seat.
+/// The gunner of a seat of the craft `own` turns the turrets for `msec` and fires. Returns
+/// the new state of the seat.
 ///
 /// Without a target the turrets go back to where they point in a new craft.
 pub(super) fn shoot(
-    clock: &Clock,
+    msec: u32,
     flight: &Flight<'_>,
     own: &Flown<'_>,
     gunning: &Gunning<'_>,
@@ -130,7 +130,7 @@ pub(super) fn shoot(
     let mut state = gunning.state;
     state.fires = 0;
     let (vehicle, body) = (own.seen.vehicle, &own.seen.body);
-    let turned = |aim: [i16; 2], wanted: Vec3| turn(vehicle, gunning.seat, aim, wanted, clock.msec);
+    let turned = |aim: [i16; 2], wanted: Vec3| turn(vehicle, gunning.seat, aim, wanted, msec);
     let target = (state.prey.and_then(|prey| flight.find(prey)))
         .filter(|target| !target.seen.is_disabled)
         .map(|target| &target.seen.body);

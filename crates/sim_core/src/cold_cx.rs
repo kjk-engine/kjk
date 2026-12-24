@@ -6,7 +6,9 @@
 //! rollback-safe state mutation contract.
 
 use crate::SimId;
+use crate::campaign::{Campaign, MOST_REQUESTS_OF_MOD, ModRequest, Request};
 use crate::hooks::PendingModNotice;
+use crate::tables::{Table, TableError, Tables};
 
 /// Maximum UTF-8 byte length of a single KV key.
 pub const MAX_KV_KEY_BYTES: usize = 128;
@@ -240,6 +242,13 @@ pub enum ColdUndoEntry {
     },
     EventPushed,
     NoticePushed,
+    /// The campaign table number `nth` as it was before the call changed it.
+    Table {
+        nth: usize,
+        previous: Table,
+    },
+    /// The call asked the host for a change (`Request`).
+    Requested,
 }
 
 /// Storage backend plugged into [`ColdCx`] by `sim` (and reused verbatim by
@@ -275,6 +284,64 @@ pub trait ColdCxBackend {
 
     fn push_notice(&mut self, notice: PendingModNotice);
     fn pop_notice(&mut self);
+
+    /// The campaign tables, where the context has them.
+    fn tables(&self) -> Option<&Tables> {
+        None
+    }
+
+    fn tables_mut(&mut self) -> Option<&mut Tables> {
+        None
+    }
+
+    /// What the running game says about its campaign, where the context has it.
+    fn campaign(&self) -> Option<&dyn Campaign> {
+        None
+    }
+
+    /// Keeps a request until the hooks of the tick are done.
+    fn push_request(&mut self, _request: ModRequest) -> Result<(), String> {
+        Err("this hook cannot change the campaign".to_string())
+    }
+
+    fn pop_request(&mut self) {}
+
+    /// How many requests of the mod wait in this tick.
+    fn requests_of(&self, _mod_index: u32) -> usize {
+        0
+    }
+}
+
+/// The moment in which a cold hook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    /// The time of the simulation in milliseconds.
+    pub now_ms: u64,
+    /// The time of the campaign in milliseconds. It is the time of the simulation and all time
+    /// that the campaign skipped.
+    pub campaign_ms: u64,
+    pub tick: u64,
+    /// The cell whose events the hook receives.
+    pub cell: crate::CellId,
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self {
+            now_ms: 0,
+            campaign_ms: 0,
+            tick: 0,
+            cell: crate::CellId::ROOT,
+        }
+    }
+}
+
+/// What a [`ColdCx`] has to remember between two parts of one call (see [`ColdCx::pause`]).
+#[derive(Debug, Default)]
+pub struct PausedCx {
+    undo: Vec<ColdUndoEntry>,
+    event_seq: u32,
+    changed_tables: Vec<usize>,
 }
 
 /// Unified transactional cold-hook context with atomic savepoint rollback.
@@ -290,8 +357,11 @@ pub struct ColdCx<'a> {
     priority: i32,
     read_only: bool,
     event_seq: u32,
+    moment: Moment,
     backend: &'a mut dyn ColdCxBackend,
     undo: Vec<ColdUndoEntry>,
+    /// The tables that the call changed. The undo list has each of them once.
+    changed_tables: Vec<usize>,
     committed: bool,
 }
 
@@ -309,10 +379,52 @@ impl<'a> ColdCx<'a> {
             priority,
             read_only,
             event_seq: 0,
+            moment: Moment::default(),
             backend,
             undo: Vec::new(),
+            changed_tables: Vec::new(),
             committed: false,
         }
+    }
+
+    /// The same context in the moment `moment`. The events that the hook sends carry its
+    /// tick and its cell.
+    #[must_use]
+    pub fn at(mut self, moment: Moment) -> Self {
+        self.moment = moment;
+        self
+    }
+
+    /// The context goes on after an earlier part of the same call. `commit` and `rollback`
+    /// then count for both parts.
+    #[must_use]
+    pub fn resume(mut self, earlier: PausedCx) -> Self {
+        self.undo = earlier.undo;
+        self.event_seq = earlier.event_seq;
+        self.changed_tables = earlier.changed_tables;
+        self
+    }
+
+    /// Ends this part of the call. The changes stay until the call is over, and
+    /// [`Self::resume`] can still undo them.
+    pub fn pause(mut self) -> PausedCx {
+        self.committed = true;
+        PausedCx {
+            undo: std::mem::take(&mut self.undo),
+            event_seq: self.event_seq,
+            changed_tables: std::mem::take(&mut self.changed_tables),
+        }
+    }
+
+    /// The moment in which the hook runs.
+    pub fn moment(&self) -> Moment {
+        self.moment
+    }
+
+    /// A context for the mod `mod_id` that can only read. A service of that mod runs in it
+    /// while this hook waits for the answer.
+    pub fn reader(&mut self, mod_id: &str, mod_index: u32) -> ColdCx<'_> {
+        ColdCx::new(mod_id, mod_index, 0, true, &mut *self.backend).at(self.moment)
     }
 
     pub fn mod_id(&self) -> &str {
@@ -458,8 +570,8 @@ impl<'a> ColdCx<'a> {
             emitter_mod_index: self.mod_index,
             emitter_priority: self.priority,
             sequence: seq,
-            tick: 0,
-            cell: crate::CellId::ROOT,
+            tick: self.moment.tick,
+            cell: self.moment.cell,
             actors: [None, None],
             topic,
             payload,
@@ -477,6 +589,9 @@ impl<'a> ColdCx<'a> {
         topic: String,
         payload: Vec<u8>,
     ) -> Result<(), String> {
+        if self.read_only {
+            return Err("event emission forbidden in read-only context".to_string());
+        }
         if topic.is_empty() || topic.len() > MAX_EVENT_TOPIC_BYTES {
             return Err(format!(
                 "event topic length {} outside 1..={MAX_EVENT_TOPIC_BYTES}",
@@ -517,6 +632,72 @@ impl<'a> ColdCx<'a> {
         self.backend
             .push_notice(PendingModNotice { seat, tag, payload });
         self.undo.push(ColdUndoEntry::NoticePushed);
+        Ok(())
+    }
+
+    /// The mod's campaign table with this number (`mod_abi::interop::method` of its name).
+    pub fn table(&self, number: u32) -> Result<&Table, TableError> {
+        let tables = self.backend.tables().ok_or(TableError::Unknown)?;
+        let nth = tables.find(&self.mod_id, number);
+        nth.and_then(|nth| tables.table(nth))
+            .ok_or(TableError::Unknown)
+    }
+
+    /// The place of a table that the call is about to change. Keeps the table as it was, once
+    /// for each call.
+    fn table_to_change(&mut self, number: u32) -> Result<usize, TableError> {
+        if self.read_only {
+            return Err(TableError::ReadOnly);
+        }
+        let tables = self.backend.tables().ok_or(TableError::Unknown)?;
+        let nth = tables
+            .find(&self.mod_id, number)
+            .ok_or(TableError::Unknown)?;
+        if !self.changed_tables.contains(&nth) {
+            let previous = tables.table(nth).ok_or(TableError::Unknown)?.clone();
+            self.changed_tables.push(nth);
+            self.undo.push(ColdUndoEntry::Table { nth, previous });
+        }
+        Ok(nth)
+    }
+
+    /// Writes a row of one of the mod's tables.
+    pub fn table_set(&mut self, number: u32, key: &[u8], value: &[u8]) -> Result<(), TableError> {
+        let nth = self.table_to_change(number)?;
+        let tables = self.backend.tables_mut().ok_or(TableError::Unknown)?;
+        tables.set(nth, key, value)
+    }
+
+    /// Removes a row of one of the mod's tables. Whether it was there.
+    pub fn table_remove(&mut self, number: u32, key: &[u8]) -> Result<bool, TableError> {
+        let nth = self.table_to_change(number)?;
+        let tables = self.backend.tables_mut().ok_or(TableError::Unknown)?;
+        tables.remove(nth, key)
+    }
+
+    /// What the running game says about its campaign.
+    pub fn campaign(&self) -> Result<&dyn Campaign, String> {
+        let campaign = self.backend.campaign();
+        campaign.ok_or_else(|| "this hook cannot read the campaign".to_string())
+    }
+
+    /// Asks the host for a change of the campaign. The host carries it out after the hooks of
+    /// the tick, or refuses it. A call that fails asks for nothing.
+    pub fn request(&mut self, request: Request) -> Result<(), String> {
+        if self.read_only {
+            return Err("a context that can only read cannot ask for a change".to_string());
+        }
+        if self.backend.requests_of(self.mod_index) >= MOST_REQUESTS_OF_MOD {
+            return Err(format!(
+                "the mod asked for more than {MOST_REQUESTS_OF_MOD} changes in one tick"
+            ));
+        }
+        self.backend.push_request(ModRequest {
+            mod_index: self.mod_index,
+            cell: self.moment.cell,
+            request,
+        })?;
+        self.undo.push(ColdUndoEntry::Requested);
         Ok(())
     }
 
@@ -575,6 +756,12 @@ impl<'a> ColdCx<'a> {
                 ColdUndoEntry::NoticePushed => {
                     self.backend.pop_notice();
                 }
+                ColdUndoEntry::Table { nth, previous } => {
+                    if let Some(tables) = self.backend.tables_mut() {
+                        tables.restore(nth, previous);
+                    }
+                }
+                ColdUndoEntry::Requested => self.backend.pop_request(),
             }
         }
     }
@@ -586,6 +773,22 @@ impl Drop for ColdCx<'_> {
             self.apply_rollback();
         }
     }
+}
+
+/// Answers conditions of conversations in the place of the scripts that the conversations
+/// name. It can only read.
+pub trait ConditionHook: Send + Sync {
+    /// Whether the condition `name` holds. `name` has lower case letters. `speaker` is the
+    /// owner of the conversation.
+    fn holds(&self, name: &str, speaker: SimId, cx: &mut ColdCx<'_>) -> Result<bool, String>;
+}
+
+/// The mod that answers a condition of a conversation.
+#[derive(Clone)]
+pub struct Condition {
+    pub mod_index: u32,
+    pub mod_id: String,
+    pub hook: std::sync::Arc<dyn ConditionHook>,
 }
 
 /// Authority-only hook run during save load before `fit_components()` in

@@ -447,6 +447,32 @@ fn fill(save: &mut Save, ground: &Level) {
             scan_ms: 40,
         }],
     ));
+    let mut ledger = sim_core::tables::Tables::declared(
+        &Default::default(),
+        &[sim_core::tables::TableSpec {
+            mod_id: "fixture-mod".into(),
+            name: "ledger".into(),
+            key: sim_core::tables::KeyKind::Text(32),
+            value: sim_core::tables::RowSize::Most(8),
+            max_rows: 4,
+        }],
+    );
+    let _ = ledger.set(0, b"spice", &[7, 0, 0, 0]);
+    snapshot.mod_data = sim_world::ModData {
+        tables: ledger,
+        systems: vec![sim_core::systems::SystemState {
+            mod_id: "fixture-mod".into(),
+            job: Some(sim_core::systems::Job {
+                work: sim_core::systems::Work::Skip { seconds: 60 },
+                cursor: [3; 16],
+                calls: 2,
+            }),
+            owed: 1,
+            since: 10,
+            cursor: [0; 16],
+            skipped_s: 5,
+        }],
+    };
     save.mods.push(crate::SavedModRecord {
         id: "fixture-mod".into(),
         version: "1.0.0".into(),
@@ -502,6 +528,7 @@ fn fill(save: &mut Save, ground: &Level) {
         ship: Some(crate::SimId(2)),
         hit_points: vec![Some(3_000), None],
     });
+    script.mods = mods();
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -777,6 +804,7 @@ pub fn name_everywhere(snapshot: &mut Snapshot, who: crate::SimId) {
             vel: [1.0, 2.0, 3.0],
             start_ms: snapshot.time_ms,
             lag_ms: 250,
+            count: 4,
         })
         .to_vec();
 
@@ -999,6 +1027,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         authority_kv: _,
         deferred_mod_events: _,
         contacts: _,
+        mod_data: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
@@ -1006,7 +1035,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, crafts, shots, shared, authority, ids, next_cell,
-        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events, contacts,
+        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events, contacts, mod_data,
     );
     let State {
         numbers: _,
@@ -1100,6 +1129,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         current_cell: _,
         time_runs_on: _,
         ship_fight: _,
+        mods: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -1115,7 +1145,54 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
-        load_from_save, ship_fight,
+        load_from_save, ship_fight, mods,
     );
     out
+}
+
+/// Everything that mods can add to a campaign.
+fn mods() -> crate::script::mods::ModCampaign {
+    use sim_core::campaign::{Good, Leg, Owner, PurseId, Trade, credits};
+    let own = Owner::Holder(crate::SimId(1));
+    let guild = Owner::Faction(sim_core::InternId::of("fixture-mod:guild"));
+    let money = Leg {
+        from: Some(own),
+        to: Some(guild),
+        good: Good::Money {
+            currency: credits(),
+            amount: 40,
+        },
+    };
+    let goods = Leg {
+        from: Some(Owner::Holder(crate::SimId(2))),
+        to: Some(own),
+        good: Good::Items {
+            template: "g_i_medeqpmnt01".into(),
+            count: 2,
+        },
+    };
+    let held = crate::script::mods::HeldTrade {
+        mod_id: "fixture-mod".into(),
+        trade: Trade {
+            number: 7,
+            actor: crate::SimId(1),
+            legs: vec![money, goods],
+        },
+        until_ms: 12_000,
+        money: vec![(PurseId::credits_of(own), 40)],
+        items: vec![(crate::inventory::FIRST_ITEM, 2)],
+    };
+    crate::script::mods::ModCampaign {
+        skipped_ms: 3_600_000,
+        own_purses: Some(vec![1]),
+        money: [
+            (PurseId::credits_of(own), 60),
+            (PurseId::credits_of(guild), 0),
+        ]
+        .into(),
+        approval_ms: Some(10_000),
+        trades: [(3, held)].into(),
+        next_trade: 4,
+        made: [(2, "fixture-mod".to_string())].into(),
+    }
 }

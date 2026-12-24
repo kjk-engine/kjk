@@ -56,8 +56,8 @@ pub static SPECS: &[Spec] = &[
         name: "mods",
         aliases: &[],
         args: &[Arg::optional("COMMANDS", ArgKind::Word)],
-        help: "List active override folders and Steam Workshop mods in load order. Use \"mods commands\" to list custom mod commands and any skipped kjkconsole.2da rows.",
-        example: "mods commands",
+        help: "List active override folders and Steam Workshop mods in load order. Use \"mods commands\" to list custom mod commands and any skipped kjkconsole.2da rows. Use \"mods costs\" to list the simulation time, fuel, events and network bytes of each mod with code.",
+        example: "mods costs",
         group: Group::Session,
         place: Place::Anywhere,
         kind: Kind::Local,
@@ -152,8 +152,13 @@ fn mods(parsed: &Parsed, facts: &Facts) -> Ran {
         Some("commands") => Ok((facts.mods.listed().into_iter())
             .map(Effect::Print)
             .collect()),
+        Some("costs") if !facts.loaded => Err(Refusal::new("Load a game first.")),
+        Some("costs") => match host_refusal(facts) {
+            Some(refusal) => Err(refusal),
+            None => Ok(vec![Effect::ModCosts]),
+        },
         Some(other) => Err(Refusal(format!(
-            "Unknown option \"{other}\". Usage: mods [commands]"
+            "Unknown option \"{other}\". Usage: mods [commands|costs]"
         ))),
     }
 }

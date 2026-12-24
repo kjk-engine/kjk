@@ -5,7 +5,8 @@
 //! Wasmtime with these steps:
 //! - `validate` checks the module's bytes and refuses a module that could
 //!   keep state the host cannot reset, change a table, import anything but
-//!   the trig functions, or use threads.
+//!   the trig functions, the queries of `kjk_sim` and the functions of a
+//!   capability (`cold`), or use threads.
 //! - `Compiled::new` compiles the module (through the compiled-module
 //!   cache in `crates/store`) and links its imports. `Compiled::guest`
 //!   starts a guest from it: it writes the init numbers, runs
@@ -24,6 +25,7 @@
 //! game reaches it only through its cargo feature `wasm-mods`.
 
 mod adapters;
+mod cold;
 mod fault;
 mod flat;
 mod guest;
@@ -34,8 +36,9 @@ mod validate;
 pub mod view;
 
 pub use adapters::{
-    GuestHandle, WasmAiTactic, WasmCombatTick, WasmComponentTick, WasmDamageHook, WasmModAction,
-    WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
+    GuestHandle, WasmAiTactic, WasmCombatTick, WasmComponentTick, WasmDamageHook, WasmEvents,
+    WasmModAction, WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmSaberMove, WasmSaveUpgrade,
+    WasmStatusEffect,
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};

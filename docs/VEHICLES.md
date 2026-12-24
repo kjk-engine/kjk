@@ -616,6 +616,22 @@ away when it gets too close, flies around other ships, and comes back. Its numbe
 say how far the pilot sees, how quickly the pilot notices a turn, and how well the
 pilot aims.
 
+A pilot with the model `fighter` can also decide to give a fight up. These fields say
+when. A pilot whose record has none of them fights until its ship is out of action.
+
+| Field of a `pilot` with the model `fighter` | Meaning |
+|---|---|
+| `flee_hull_share` | The pilot gives up when less than this share of the hull is left. |
+| `flee_odds` | The pilot gives up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one. |
+| `calls_for_help` | With `yes` a pilot who would give up first calls the ships of its side that are close. It fights on until they come. |
+| `drops_cargo` | With `yes` a pilot who gives up throws the cargo away, so that the enemies stop to take it. |
+| `yield_hull_share` | A pilot who gives up and cannot get away surrenders when less than this share of the hull is left. |
+
+A pilot who gives up flees when its ship is fast enough to get away. The enemies leave a
+ship alone that has surrendered. kjk has the pilots `kjk.vehicles:pilot/trader`,
+`kjk.vehicles:pilot/raider` and `kjk.vehicles:pilot/patrol`, which decide like this. The
+pilot `kjk.vehicles:pilot/regular` never gives up.
+
 The model `captain` commands a large ship. The captain keeps one side of the ship to the
 nearest enemy, so that the turrets on that side can fire. These are its numbers.
 
@@ -676,7 +692,7 @@ The fight is a record of the kind `encounter`.
 
 | Field | Meaning |
 |---|---|
-| `replaces` | The modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems has neither this field nor `ship`. |
+| `replaces` | The modules whose turret fight this fight takes the place of. Two mods cannot replace the same one. A fight that waits on a lane between two star systems or at a point of interest has neither this field nor `ship`. |
 | `ship.ship` | The ship of the players: a record of the kind `vehicle` or `loadout`. |
 | `ship.at_m`, `ship.facing_deg` | Where the ship is at the beginning, in metres in the area of the module, and where it looks. |
 | `ship.seat` | The seat of the first player. Without this field it is the seat that steers. |
@@ -691,6 +707,16 @@ These are the fields of a group.
 | `at_m`, `facing_deg` | Where the first ship comes, in metres forward, to the left and up from the ship of the players, and where it looks. |
 | `after_s` | How many seconds after the beginning of the fight the group comes. |
 | `formation` | How the ships of the group fly together. |
+| `hull` | How much of its hull the first ship and the last ship of the group have left, such as `[0.9, 0.4]`. The ships between them have something in between. |
+| `adrift` | How many ships of the group are out of action already when it comes. They are the last ones of the group, and they float in space. |
+| `faction` | The faction of the ships, as the number of a row in `repute.2da`. Without this field enemies have the hostile faction 1. Only a fight in open space can have this field. |
+| `attacks` | The name of another group that these ships attack from the beginning. That group has to come at the same time, and the two factions have to be enemies. |
+
+At a point of interest three of these fields have another meaning. `at_m` is measured
+from the point of interest, along the axes of the star system. `facing_deg` is measured
+from the X axis of the star system. `after_s` counts from the moment when the first
+player comes there. The section "Points of interest" in
+[STAR-SYSTEMS.md](STAR-SYSTEMS.md) has an example.
 
 The first player gets the seat in `seat`. The other players and the companions who
 follow get the other seats, and seats with turrets come first. A companion never gets a
@@ -716,6 +742,44 @@ connection, and its crew fires the turrets. For each time the command prints whe
 fight was won, how long it took, how much of the hull was left and when the first enemy
 was out of action. A player who flies well does better than the pilot of the test. With
 `--runs 20` it plays the fight 20 times.
+
+### Fights that no player sees
+
+The ships of the traffic also fight where no player is. kjk does not simulate such a
+fight shot by shot. It works the whole fight out at once, in steps of a second. Each
+ship attacks one enemy, and its attacks take away points from the shields and the hull.
+The pilots decide with the same fields as above whether they flee, call for help or
+surrender.
+
+How well one ship hits another one is in a record of the kind `duel`. A mod that adds a
+ship should measure these records, because without them the numbers are only estimated
+from the guns and the pilot.
+
+| Field of a `duel` | Meaning |
+|---|---|
+| `ship`, `pilot`, `target` | The ship that attacks, its AI pilot, and the ship that it attacks. |
+| `pass` | How well the ship hits when both groups pass each other at the beginning. |
+| `turn_s` | How many seconds pass from the beginning until its first attack run after that. |
+| `meet_s` | How many seconds pass until two ships meet, after one has turned on the other. |
+| `keeps_s` | How many seconds the ship keeps its target in sight on average. |
+| `open` | How well it hits a target that attacks nobody, or that attacks a third ship which does not fight back. |
+| `busy` | How well it hits a target while that target and a third ship attack each other. |
+| `held` | How well it hits a target that has just turned on it, when the two meet. |
+| `late` | How well it hits a target that attacked it first, when it has turned on that target and the two meet. |
+| `duel` | How well it hits when both have attacked each other for more than 15 seconds. |
+| `chase` | How well it hits a target that flees. |
+| `beside` | How well its turrets hit other enemies than the target of its pilot. |
+
+The fields from `open` to `beside`, and `pass`, have four fields of their own.
+
+| Field | Meaning |
+|---|---|
+| `points` | How many points the shots take away in a second, on average over many attacks and the pauses between them. For `pass`, `held` and `late` it is the number for the whole attack instead. |
+| `hit` | How many points a single hit takes away. |
+| `runs` | How many points a single attack run takes away. A run has one of five sizes, and each is as likely as the others. |
+| `lasts` | How many seconds a run of each size takes. |
+
+A ship never hits with a kind of attack that its record leaves out.
 
 ### Handling models
 
@@ -844,7 +908,7 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `traffic`, `traffic near a player`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `traffic`, `traffic near a player`, `raids near a player`, `points of interest`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `simple detail`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -964,6 +1028,26 @@ origin near the camera (`RenderOrigin`). The origin follows when the camera is m
 than 4 km away from it. The places of ships, and of the camera behind them, are
 subtracted from it with all their digits. The check `a ship far away does not
 tremble` of the group `vehicle keys` measures this.
+
+### Many ships in one battle
+
+A battle can have more ships than the simulation can work out in full. In a cell with
+more than 64 vehicles, some of them therefore have simple detail. The vehicles of the
+players keep full detail. So do their targets, and all ships that attack them. After
+these the ships within 3 km of a player keep full detail, the nearest first, until 64
+vehicles have it.
+
+A ship with simple detail differs from the others in three ways.
+
+- Its AI pilot and its gunners move the controls in every fifth tick only.
+- Its guns fire four shots as one, in four times the usual time. The damage stays the
+  same.
+- A shot meets it as a stretched sphere instead of its boxes. Such a hit damages the
+  shield and the hull, but no parts.
+
+The simulation chooses these ships anew in every tick, and no saved game contains the
+choice. The numbers are in the section `detail` of `data/rules/vehicles.toml`. A Rust
+crate can choose the ships in another way with the trait `DetailPolicy`.
 
 ### Many ships in one star system
 

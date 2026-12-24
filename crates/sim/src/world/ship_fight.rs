@@ -4,6 +4,8 @@
 //! area. The other ships come in groups. What the scripts of the area hear of the fight is
 //! in [`crate::minigame::ShipFight`]. Only the authority runs this.
 
+use std::collections::BTreeMap;
+
 use bevy_ecs::prelude::World;
 use sim_core::math::{add, scale};
 use sim_core::{CraftPos, InternId, Medium, PartInstanceId, SimId};
@@ -16,7 +18,7 @@ use vehicle_api::{EncounterDef, SeatDef, VehicleDef, turned};
 
 use super::craft_around::Hull;
 use super::scripts::Scripts;
-use super::{Level, NextId, Static, StepReason, craft_spawn, crafts};
+use super::{Level, NextId, Static, StepReason, craft_fleets, craft_spawn, crafts};
 use crate::combat::sheet::factions;
 use crate::minigame::{Score, pending};
 
@@ -119,9 +121,8 @@ pub(super) fn step(world: &mut World) {
         fight.ship = ship_of_players(world);
     }
     let until = fight.time_ms + u64::from(msec);
-    for group in encounter.coming(fight.time_ms, until) {
-        bring(world, &level, group, fight.ship);
-    }
+    let groups: Vec<_> = encounter.coming(fight.time_ms, until).collect();
+    bring(world, &level, &groups, fight.ship);
     let score = score(world, &level, encounter, (fight.ship, until));
     let raised = fight.step(rules, msec, score);
     let state = &mut world.resource_mut::<Scripts>().state;
@@ -170,8 +171,38 @@ fn score(
     }
 }
 
-/// The ships of `group` come. Allies follow the ship of the players.
-pub(crate) fn bring(world: &mut World, level: &Level, group: &EncounterGroup, ship: Option<SimId>) {
+/// The ships of all `groups`, which have their names, come at the same time. Those of a group
+/// that attacks another one begin with it.
+pub(crate) fn bring(
+    world: &mut World,
+    level: &Level,
+    groups: &[(&String, &EncounterGroup)],
+    ship: Option<SimId>,
+) {
+    let mut came: BTreeMap<&String, Vec<SimId>> = BTreeMap::new();
+    for (name, group) in groups {
+        came.insert(name, bring_group(world, level, group, ship));
+    }
+    for (name, group) in groups {
+        let them = group.attacks.as_ref().and_then(|other| came.get(other));
+        let them = them.filter(|them| !them.is_empty());
+        for (nth, id) in came[name].iter().enumerate() {
+            if let Some(them) = them {
+                craft_fleets::aim(world, *id, them[nth % them.len()]);
+            }
+        }
+    }
+}
+
+/// The ships of `group` come. Allies follow the ship of the players. The answer has the ships
+/// that are not out of action.
+fn bring_group(
+    world: &mut World,
+    level: &Level,
+    group: &EncounterGroup,
+    ship: Option<SimId>,
+) -> Vec<SimId> {
+    let mut came = Vec::new();
     let catalog = level.vehicles();
     let formation = InternId::of(&group.formation);
     let body_of = |world: &mut World, id: SimId| {
@@ -182,11 +213,11 @@ pub(crate) fn bring(world: &mut World, level: &Level, group: &EncounterGroup, sh
     };
     let own = ship.and_then(|ship| Some((ship, body_of(world, ship)?)));
     let (Some((ship, own)), Some(fitted)) = (own, catalog.named(InternId::of(&group.ship))) else {
-        return;
+        return came;
     };
     let is_ally = group.side == EncounterSide::Ally;
     let mut leader = is_ally.then_some((ship, own));
-    for _ in 0..group.count {
+    for nth in 0..group.count {
         let wing = leader.map(|(leader, _)| Wing {
             leader,
             slot: craft_spawn::free_slot(world, leader),
@@ -204,18 +235,27 @@ pub(crate) fn bring(world: &mut World, level: &Level, group: &EncounterGroup, sh
         let Some(body) = place.map(|body| with_room(world, level, fitted.0, body)) else {
             continue;
         };
+        let hull = group.hull_of(nth);
         let mut craft = catalog.craft_with(fitted, body, Medium::Vacuum, PartInstanceId::default);
-        craft.pilot = Some(CraftPilot {
+        craft_fleets::wear(fitted.0, &mut craft, hull);
+        craft.pilot = (hull > 0).then(|| CraftPilot {
             party: is_ally,
             wing,
-            ..CraftPilot::new(InternId::of(&group.pilot), factions::HOSTILE_1)
+            ..CraftPilot::new(
+                InternId::of(&group.pilot),
+                group.faction.unwrap_or(factions::HOSTILE_1),
+            )
         });
         let Some(id) = world.resource_mut::<NextId>().take() else {
-            return;
+            return came;
         };
         crafts::put(&mut world.spawn(Id(id)), Some(&craft));
-        leader = leader.or(Some((id, body)));
+        if hull > 0 {
+            leader = leader.or(Some((id, body)));
+            came.push(id);
+        }
     }
+    came
 }
 
 /// `body`, or a place above it where no other craft is.
