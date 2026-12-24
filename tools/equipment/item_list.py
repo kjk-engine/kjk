@@ -89,7 +89,7 @@ def kind_of(label: str, model: str, row: dict) -> str | None:
         return "hilt"
     if slots & 1:
         return "mask"
-    if "grenade" in label.lower() or "grenade" in model:
+    if "grenade" in label.lower() or "grenade" in model or "detonator" in label.lower():
         return "grenade"
     if slots & 0x30:
         return "blaster" if row.get("rangedweapon") not in ("", "0", None) else "melee"
@@ -147,7 +147,8 @@ def make() -> list:
             if int(b.get("equipableslots") or "0", 16) & 2 and letter in CLOTHES and "droid" not in b.get("label", "").lower():
                 users["body", letter, it.get("TextureVar", 1)].append((tag, worn))
                 continue
-            stem = (b.get("defaultmodel") or b.get("itemclass") or "").lower()
+            # The game builds the name of the model from the class. The default model only lies on the ground, and it can be another weapon.
+            stem = (b.get("itemclass") or b.get("defaultmodel") or "").lower()
             kind = kind_of(b.get("label", ""), stem, b)
             if kind and stem:
                 users[kind, re.sub(r"_?\d{3}$", "", stem) + f"_{it.get('ModelVariation', 1):03d}"].append((tag, worn))
