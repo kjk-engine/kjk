@@ -30,7 +30,7 @@ A strong lamp far above a room is a sun too. When it shines through a turning fa
 [sun.stencil]
 mesh = "fanbladez01"     # the node of the room's mesh that turns; the shadow has its middle and its turn
 blades = 8
-reach = 3.62             # how far the blades reach from the middle, in metres
+reach = 4.0              # how far the blades reach from the middle, in metres; past `opening`, no thin ring of light stays around them
 hub = 0.5                # the radius of the hub
 hub_half_width = 0.28    # half a blade's width at the hub
 half_width = 0.62        # half a blade's width at its widest

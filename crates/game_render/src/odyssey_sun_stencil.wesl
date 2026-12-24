@@ -23,7 +23,9 @@ fn sun_stencil(position: vec3<f32>) -> f32 {
     let from_axis = position.xz + way.xz * below - at.xz;
     let radius = length(from_axis);
     let soft = max(hub.w * below, 0.005);
-    if radius > hub.z + soft {
+    // The top of the shaft hangs higher than the fan, so its edge is softer.
+    let rim = 2.0 * soft;
+    if radius > hub.z + rim {
         return 0.0;
     }
     // The nearest blade, turned to lie along x.
@@ -34,5 +36,5 @@ fn sun_stencil(position: vec3<f32>) -> f32 {
     let half_width = mix(blade.z, blade.w, saturate((along - hub.x) / (hub.y - hub.x)));
     let in_blade = stencil_covers(half_width - radius * abs(sin(angle)), soft) * stencil_covers(blade.y - along, soft);
     let blocked = max(in_blade, stencil_covers(hub.x - radius, soft));
-    return (1.0 - blocked) * stencil_covers(hub.z - radius, soft);
+    return (1.0 - blocked) * stencil_covers(hub.z - radius, rim);
 }
