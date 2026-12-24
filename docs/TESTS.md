@@ -257,8 +257,8 @@ time. A compiled script, a changed compiled script, a script source and a
 compiled script in `override/` each change the profile's simulation digest,
 because the game compiles a mod's sources itself. A script's debug notes
 (`*.ndb`) and a commit in the mod's `.git/` folder leave it the same.
-The 267 tests of the mod manager were proposed on 2026-12-23 and await
-approval. They are in the 17 files `mod_manager_*.rs` in
+The 267 tests of the mod manager were proposed on 2026-12-23 and approved on
+2026-12-24. They are in the 17 files `mod_manager_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its
 tests check. `mod_manager_m1` has the library of mods, the profiles and undo.
 `mod_manager_export` has the export and the import of profiles, and
@@ -268,7 +268,7 @@ tests check. `mod_manager_m1` has the library of mods, the profiles and undo.
 mode, the Override folder and the Steam Workshop. `mod_manager_m4_coop` has
 co-op with such a profile. The other files that start with `mod_manager_m5`
 have the tools for makers of mods. The two tests of `mod_assets_memory`,
-proposed on the same day, count the memory that the conversion of models and
+proposed and approved on the same days, count the memory that the conversion of models and
 pictures reserves. The tests that open the game or its data need
 `--features rig`, and CI does not run those.
 The 116 tests of kjk Studio in the mod manager were proposed on 2026-12-23 and
