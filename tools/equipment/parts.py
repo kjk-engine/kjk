@@ -43,6 +43,8 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                the knee joint but hangs on the shin, because the knee would come out through it in a bent leg
     hang       bones of the left side with their shares, such as {"pelvis_g": 0.3}, for a plate. It moves with these bones as well, for a plate
                whose lower end cuts into the body when somebody rolls up. The right plate takes the bones of the right side
+    shelter    true for a belt or another strap. The cloth below the strap counts as covered then, like the cloth below a plate. A stomach plate
+               that ends just above the belt needs it. Without it, the cloth comes out through the lower end of the plate when the body bends
     halves     true splits a closed ring into a front and a back half
     open       true for a plate that lifts off when the body moves, such as a shoulder plate. A camera can look under it then, so the suit
                is not left out below it
@@ -71,6 +73,10 @@ The field `"smallest"` is the number of triangles in the smallest mesh. The usua
 many parts, or with a skirt of plates, may need more than 2,000 so that no gaps open between its parts.
 The field `"middle"` is the number of triangles in the middle mesh. The usual number is 8,000, and 10,000 is the limit. With more than 100 parts,
 a few triangles get too large, and the cloth below comes through them in a bent joint. The woman's armor F has 9,500.
+The field `"clearance"` is a distance in millimetres, such as 5. It tells how far the cloth stays below the stiff plates in the test clips.
+Without the field, the cloth stays 1.5 mm below them, and the long triangles of the two smaller meshes can still come through. Where the cloth
+lies close to a plate in the base pose, it keeps 70 % of that distance instead. The cloth beside a plate then moves by
+a few millimetres at most, and the plates stay where they are.
 The field `gloves` can say `"fingers"`. It tells how much the joints of the fingers count in the two smaller meshes. The usual value is 2, so
 that a closed hand has no holes.
 The file itself can have `neck_fill`, which is a line like `neck`. It helps when a hood or a wide collar of the original stands far away from

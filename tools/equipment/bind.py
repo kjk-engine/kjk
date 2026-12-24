@@ -471,13 +471,15 @@ def make(name: str) -> dict:
         sewn = {k: under_part(m, names, k) for k in range(len(names)) if k not in low and (point == k).any()}
         sewn = {k: b for k, b in sewn.items() if b >= 0 and b not in low}
         soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
-        stay_below(side, m, point, soft, weight, low, mix, whole)
+        straps = [k for k, x in enumerate(names) if k not in low and any(p.get("shelter") and p["name"] in (x, x[:-2]) for p in pt.load(name)["parts"])]
+        clear = pt.load(name).get("clearance", 0) / 1000
+        stay_below(side, m, point, soft, weight, low, mix, whole, straps, clear)
         # A pad that lies below a plate has to stay there too. A pad that is sewn on another part goes with that part.
         kind = {p["name"]: p.get("kind") for p in pt.load(name)["parts"]}
         pads = [k for k in range(len(names)) if k not in low and k not in sewn and k not in soft and k not in tied and (point == k).any() and (kind.get(names[k]) or kind.get(names[k].rsplit("_", 1)[0])) == "pad"]
         # The pad hangs further down than the suit, so it may go along up to 3.5 cm, like the cloth below a plate that is mounted on it.
         if pads and mix:
-            stay_below(side, m, point, pads, weight, low, mix, whole, most=0.035)
+            stay_below(side, m, point, pads, weight, low, mix, whole, straps, clear, most=0.035)
         # ---- layers that lie on each other
         lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
         lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and k not in sewn and (point == k).any()], move, weight, loose=airy, tied=tied)
@@ -547,7 +549,7 @@ def make(name: str) -> dict:
     return out
 
 
-def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0) -> None:
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, straps: list = (), clear: float = 0.0, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0) -> None:
     """Keeps the soft parts below the plates in the clips.
 
     A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
@@ -556,6 +558,10 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     frames. From 1.5 cm to `reach` metres away from the plate the share runs out, so an arm can still lie in front of a chest plate.
     A point follows only the plate that is nearest to it. The suit between a stomach plate and a belt would otherwise go with one
     of them and slip out from under the other one.
+
+    The point gets no more than it needs, so a higher plate alone does not help. In the worst frame the point is still `room` metres below
+    the outside, and the long triangles of the light meshes come through there. With `clear` it stays that many metres below, or 70 % of the
+    distance that it has on the base body where this is less.
     """
     import clips
 
@@ -575,8 +581,11 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     got, total, said = np.zeros((len(on), weight.shape[1]), np.float32), np.zeros(len(on)), []
     outside = {root: f[np.isin(m["part"], [k for k, r in low.items() if r == root]) & (m["face"] == 0)] for root in mix}
     away = {root: np.minimum(core.B.cKDTree(v[np.unique(t)]).query(x, distance_upper_bound=2 * reach)[0], 2 * reach) for root, t in outside.items() if len(t)}
+    # A buckle on such a strap has no hold on the cloth below the strap.
+    away = {root: d for root, d in away.items() if under_part(m, [str(n) for n in m["names"]], root) not in straps}
     # The suit can only be seen beside the plates. `inside` tells for each place below a plate how far it is to the nearest place that no
-    # plate covers.
+    # plate covers. A strap with `"shelter": true` covers the cloth below it as well. A stomach plate often ends just above the belt, and
+    # without the belt a strip of the suit would stay free there and come out through the lower end of the plate.
     hidden = np.zeros(len(x), bool)
     for root, d in away.items():
         i = np.nonzero(d < reach)[0]
@@ -586,6 +595,15 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
             q, tri, _, _ = plate.closest(x[i])
             up = ((x[i] - q) * plate.fn[tri]).sum(1)
             hidden[i] |= (up < 0) & (((x[i] - q) ** 2).sum(1) - up**2 < 0.003**2)
+    for k in straps:
+        t = f[(m["part"] == k) & (m["face"] == 0)]
+        i = np.nonzero((point[some] != k) & (np.abs(x - v[t].mean((0, 1))) < np.ptp(v[t], (0, 1)) / 2 + 0.1).all(1))[0] if len(t) else []
+        if len(i):
+            used, new = np.unique(t, return_inverse=True)
+            strap = core.B.Surface(v[used], new.reshape(-1, 3), 8)
+            q, tri, _, _ = strap.closest(x[i])
+            up = ((x[i] - q) * strap.fn[tri]).sum(1)
+            hidden[i] |= (up < 0) & (up > -0.04) & (((x[i] - q) ** 2).sum(1) - up**2 < 0.003**2)
     inside = core.B.cKDTree(x[~hidden]).query(x)[0] if hidden.any() else np.zeros(len(x))
     for root, one in mix.items():
         if root in whole or root not in away:
@@ -601,13 +619,17 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
         used, new = np.unique(outside[root], return_inverse=True)
         plate = core.B.Surface(v[used], new.reshape(-1, 3), 8)
 
-        def comes_out(y):
+        def comes_out(y, room=room):
             """Which places lie on or above the outside of the plate, seen straight from above."""
             q, tri, _, _ = plate.closest(y)
             up = ((y - q) * plate.fn[tri]).sum(1)
             return (up > -room) & (((y - q) ** 2).sum(1) - up**2 < 0.002**2)
 
         i = i[~comes_out(x[i])]
+        gap = np.full(len(i), room)
+        if clear > room:
+            q, tri, _, _ = plate.closest(x[i])
+            gap = np.maximum(gap, np.minimum(clear, -0.7 * ((x[i] - q) * plate.fn[tri]).sum(1)))
         w = weight[some[i]]
         b = np.nonzero(w.max(0) > 0)[0]
         # Where the point lies in each frame, as the plate sees it.
@@ -618,8 +640,8 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
         for s in (0.0, 0.2, 0.4, 0.6, 0.8):
             z = (1 - s) * y[:, live] + s * x[i[live]]
             # A point that moves less than its distance to the outside of the plate can not come out.
-            fr, p = np.nonzero(((z - x[i[live]]) ** 2).sum(2) > np.maximum(d[i[live]] - room - 0.001, 0.001) ** 2)
-            live = live[np.unique(p[comes_out(z[fr, p])])] if len(p) else live[:0]
+            fr, p = np.nonzero(((z - x[i[live]]) ** 2).sum(2) > np.maximum(d[i[live]] - gap[live] - 0.001, 0.001) ** 2)
+            live = live[np.unique(p[comes_out(z[fr, p], gap[live[p]])])] if len(p) else live[:0]
             share[live] = s + 0.2
             if not len(live):
                 break

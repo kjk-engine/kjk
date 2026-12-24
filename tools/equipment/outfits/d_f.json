@@ -1,4 +1,4 @@
-{"name": "d", "label": "Jacket with plates", "game": "k1", "model": "pfbdm", "side": "f", "texture": "pfbd01", "like": ["d_m", "crew_woman"], "without": ["shirt_hem", "cinch", "loop", "ring", "hem_under"], "mirror": "left", "sew_slits": true, "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
+{"name": "d", "label": "Jacket with plates", "game": "k1", "model": "pfbdm", "side": "f", "clearance": 5, "texture": "pfbd01", "like": ["d_m", "crew_woman"], "without": ["shirt_hem", "cinch", "loop", "ring", "hem_under"], "mirror": "left", "sew_slits": true, "neck": [[0, 107], [30, 107.9], [60, 110], [90, 112.8], [130, 116.4], [180, 117.6]],
  "parts": [
   {"name": "arm_piping", "line": [[80, 6], [80, 28], [79, 50], [78, 65], [77, 80], [74, 92]]},
   {"name": "arm_stripe", "line": [[80, 6], [80, 28], [79, 50], [78, 65], [77, 80], [74, 92]]},
@@ -14,7 +14,7 @@
   {"name": "shield", "outline": [[186, 113.8], [150, 113.2], [126, 112], [106, 110.8], [87.4, 110.4], [87, 108.4], [88, 106], [104.8, 104.6], [116, 102.2], [128, 99], [137, 95.6], [142.4, 90], [147, 83], [164, 78.6], [186, 73]]},
   {"name": "housing", "outline": [[186, 102], [150.4, 101.4], [156.6, 86.6], [186, 85.8]]},
   {"name": "arm_under", "on": "upperarm", "kind": "zone", "material": "suit", "snug": 6, "outline": [[-180, 11], [-145, 13.4], [-50, 14.4], [-25, 13.4], [-5, 10.4], [15, 6.4], [40, 5.4], [140, 5.4], [165, 8], [180, 11], [180, -7], [165, -9], [140, -11], [40, -11], [15, -9], [-5, -6], [-25, -3], [-50, -2], [-145, -3], [-180, -7]]},
-  {"name": "belt", "over": ["jacket"]}
+  {"name": "belt", "shelter": true, "over": ["jacket"]}
  ],
  "looks": [
   {"name": "k1_01", "label": "Orange", "items": [["k1", 1], ["tsl", 1]], "texture": "pfbd01",
