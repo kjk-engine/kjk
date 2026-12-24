@@ -6874,12 +6874,13 @@ fn made_waypoint_is_an_arrival() {
 
 /// A playthrough's character up on a raised floor its walk's goal is not
 /// on steps down where it can walk straight over to, not into a wall on
-/// the goal's side: `sim::step_down_probes` (Dantooine's Enclave sublevel,
-/// the ledge round the dung pit).
+/// the goal's side, and onto floor from which a way leads to the goal, not
+/// into a pocket that a placeable shuts in: `sim::step_down_probes`
+/// (Dantooine's Enclave sublevel, the ledge round the dung pit).
 #[test]
 fn steps_down_where_it_can_walk() {
     approved_tests::init_stage_plugins();
-    probed("step down", &sim::step_down_probes::probes(), 1);
+    probed("step down", &sim::step_down_probes::probes(), 2);
 }
 
 /// A route through a doorway whose walkable floor runs on under the wall

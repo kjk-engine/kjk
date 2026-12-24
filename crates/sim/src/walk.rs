@@ -1509,10 +1509,35 @@ fn back_on_profile(
     Some(math::scale([x, y, z], 1.0 / UNIT)).map(|[x, y, z]| [x, y, z - motion::SOLE_Z])
 }
 
+/// The faces of the navigation mesh from which a way leads to `goal` (an
+/// origin, units) through the objects `state` says (`passable`), a flag for
+/// each face (`JaBox`). Empty without a mesh, or with the goal off it.
+pub fn leading_to(level: &Level, goal: Vec3, state: &dyn Fn(u32) -> ObjectState) -> Vec<bool> {
+    level.nav().map_or(Vec::new(), |nav| {
+        nav.reached(soles(goal), &|index| passable(level, index, state(index)))
+    })
+}
+
+/// Whether a character at `at` (its origin, units) stands on one of `faces`
+/// of the navigation mesh (`leading_to`).
+pub fn on_faces(level: &Level, at: Vec3, faces: &[bool]) -> bool {
+    level
+        .nav()
+        .and_then(|nav| face_under(nav, soles(at), &rules::DEFAULTS))
+        .is_some_and(|face| faces.get(face as usize).copied().unwrap_or(false))
+}
+
 /// Where a character standing at `from` (its origin, units) on an island
 /// of the navigation mesh its `goal` (an origin, units) is not on steps
 /// down to (`JaBox`).
 pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
+    down_to_leading(level, from, goal, &[])
+}
+
+/// [`down_to`], onto one of the faces `leading` (`leading_to` the goal) when
+/// one is near enough. The floor nearest the goal may be a pocket that
+/// placeables shut in on every side.
+pub fn down_to_leading(level: &Level, from: Vec3, goal: Vec3, leading: &[bool]) -> Option<Vec3> {
     let book = &rules::DEFAULTS;
     let nav = level.nav()?;
     let (here, there) = (soles(from), soles(goal));
@@ -1526,12 +1551,16 @@ pub fn down_to(level: &Level, from: Vec3, goal: Vec3) -> Option<Vec3> {
     let origin = |[x, y, z]: Vec3| [x / UNIT, y / UNIT, z / UNIT - motion::SOLE_Z];
     nav.faces
         .iter()
-        .filter(|face| !face.steep && face.ja_island == goal_island && !face.covered)
-        .filter(|face| collision::nav::flat_length(face.centre, here) <= back_on_m)
-        .map(|face| {
+        .enumerate()
+        .filter(|(_, face)| !face.steep && face.ja_island == goal_island && !face.covered)
+        .filter(|(_, face)| collision::nav::flat_length(face.centre, here) <= back_on_m)
+        .map(|(index, face)| {
             let spot = origin(face.centre);
             (
-                !level.passes(from, spot),
+                (
+                    !leading.get(index).copied().unwrap_or(false),
+                    !level.passes(from, spot),
+                ),
                 collision::nav::flat_length(face.centre, there),
                 spot,
             )
