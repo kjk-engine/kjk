@@ -6,8 +6,8 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use sim_core::CellId;
@@ -55,9 +55,11 @@ impl CellPool {
 
     /// Does `work` on every cell and returns what it made of each.
     ///
-    /// While the same cells are active, each is always on the same thread,
-    /// because a thread keeps parts of its last snapshots
-    /// (`Instances::of`). When `work` panics, the panic goes on in the caller,
+    /// While the same cells are active, each belongs to the same thread, because
+    /// a thread keeps parts of its last snapshots (`Instances::of`). A thread
+    /// begins with its own cells. Then it takes one that nobody has begun. That
+    /// helps when there are more cells than threads, and when a busy machine
+    /// starts a thread late. When `work` panics, the panic goes on in the caller,
     /// and all cells are back.
     pub fn each<R: Send + 'static>(
         &mut self,
@@ -70,32 +72,23 @@ impl CellPool {
                 .map(|(id, cell)| (*id, work(cell)))
                 .collect();
         }
-        let work = Arc::new(work);
-        let (done, others) = channel();
-        let mut own = Vec::new();
-        for (place, (id, mut cell)) in std::mem::take(cells).into_iter().enumerate() {
-            let Some(worker) = (place % width).checked_sub(1) else {
-                own.push((id, cell));
-                continue;
-            };
-            let (work, done) = (Arc::clone(&work), done.clone());
-            let job = move || {
-                let made = catch_unwind(AssertUnwindSafe(|| work(&mut cell)));
-                // What `work` shares with the caller is free again before the
-                // caller hears of this cell.
-                drop(work);
-                let _ = done.send((id, cell, made));
-            };
-            (self.workers[worker].send(Box::new(job))).expect("the thread runs until it is let go");
+        let (done, returned) = channel();
+        let waiting = Arc::new(Mutex::new(Waiting {
+            cells: std::mem::take(cells).into_iter().enumerate().collect(),
+            width,
+            tools: Some((Arc::new(work), done)),
+        }));
+        for (own, worker) in (1..width).zip(&self.workers) {
+            let waiting = Arc::clone(&waiting);
+            let job = Box::new(move || work_on(&waiting, own));
+            worker
+                .send(job)
+                .expect("the thread runs until it is let go");
         }
-        drop(done);
-        let own = own.into_iter().map(|(id, mut cell)| {
-            let made = catch_unwind(AssertUnwindSafe(|| work(&mut cell)));
-            (id, cell, made)
-        });
+        work_on(&waiting, 0);
         let mut all = BTreeMap::new();
         let mut panicked: Option<Box<dyn Any + Send>> = None;
-        for (id, cell, made) in own.chain(others) {
+        for (id, cell, made) in returned {
             cells.insert(id, cell);
             match made {
                 Ok(made) => {
@@ -130,5 +123,45 @@ impl CellPool {
             self.workers.push(jobs);
         }
         self.width.min(cells)
+    }
+}
+
+/// A cell that is back, and what the work made of it.
+type Returned<R> = (CellId, CellWorld, thread::Result<R>);
+
+/// The cells that no thread has begun yet.
+struct Waiting<W, R> {
+    /// Each with its place among all cells.
+    cells: Vec<(usize, (CellId, CellWorld))>,
+    /// How many threads there are.
+    width: usize,
+    /// The work and the way back to the caller. They go with the last cell. A
+    /// thread that the system starts after that keeps nothing which the caller
+    /// waits for.
+    tools: Option<(Arc<W>, Sender<Returned<R>>)>,
+}
+
+/// Works on the cells of the thread `own`, and then on others that still wait.
+fn work_on<W: Fn(&mut CellWorld) -> R, R>(waiting: &Mutex<Waiting<W, R>>, own: usize) {
+    let next = || {
+        let mut waiting = waiting
+            .lock()
+            .expect("no thread panics while it takes a cell");
+        let (work, done) = match waiting.cells.len() {
+            1 => waiting.tools.take(),
+            _ => waiting.tools.clone(),
+        }?;
+        let width = waiting.width;
+        let mut places = waiting.cells.iter().map(|(place, _)| place % width);
+        let at = places.position(|thread| thread == own).unwrap_or(0);
+        let (_, cell) = waiting.cells.remove(at);
+        Some((cell, work, done))
+    };
+    while let Some(((id, mut cell), work, done)) = next() {
+        let made = catch_unwind(AssertUnwindSafe(|| work(&mut cell)));
+        // What `work` shares with the caller is free again before the caller
+        // hears of this cell.
+        drop(work);
+        let _ = done.send((id, cell, made));
     }
 }
