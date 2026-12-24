@@ -63,7 +63,7 @@ import kjk::odyssey_helpers::{lamp_strength, max3, safe_normalize, sanitize_hdr,
 @if(MOVING_BUILT) import kjk::odyssey_built::{MovedPlace, built_place, built_surface_moved};
 import kjk::odyssey_micro_shadow::{surface_open};
 import kjk::odyssey_remaster_helpers::{tex_glow_share, with_ground_map};
-import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr};
+import kjk::odyssey_material_maps::{PbrProps, compute_shading_normal, derive_pbr, fold_squeeze};
 @if(HAS_EMISSIVE_MAP) import kjk::odyssey_material_maps::{add_glow};
 @if(RAY_QUERIES || COMPUTE_SHADOW_RAYS) import kjk::odyssey_ray_gi::{ddgi_sample, rt_direct_sample};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{ray_pixel};
@@ -258,7 +258,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     var colour = base.rgb;
 @if(VERTEX_COLORS) {
-    colour = colour * in.color.rgb;
+    if params.diffuse.w != 4.0 {
+        colour = colour * in.color.rgb;
+    }
 }
 @if(ADDITIVE_BLEND) {
     if (params.flags & FOG) == 0u && max3(colour) <= 0.001 {
@@ -399,6 +401,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 // The flags of a surface that `shade` draws from its texture, tint and
 // vertex colour alone: it is unlit and blended, and none of the other
 // flags here is set.
+// How much deeper creases get for each share of area the pose takes away.
+const FOLD_DEPTH: f32 = 7.0;
 const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPAQUE_WATER
     | SHORE_WATER | SHADOWED | HAS_PBR_RM | OPAQUE_SURFACE;
 
@@ -424,7 +428,8 @@ fn finish_surface(
     // saber trail); on additive surfaces the alpha scales what is added,
     // on vertex-alpha ones it fades the blend. A placeable's baked light is
     // no colour of its surface (`VERTEX_LIGHT`).
-    if (params.flags & VERTEX_LIGHT) != 0u {
+    // A creature's colours hold its places at rest (`fold_squeeze`).
+    if (params.flags & VERTEX_LIGHT) != 0u || params.diffuse.w == 4.0 {
     } else if (params.flags & VERTEX_ALPHA) != 0u {
         var vcol = in.color.rgb;
         if linear_output {
@@ -1055,6 +1060,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 }
 @if(ENHANCED_LIGHTING || WATER_SURFACE) {
+    var squeeze = 0.0;
     var dp1 = vec3<f32>(0.0);
     var dp2 = vec3<f32>(0.0);
     var duv1 = vec2<f32>(0.0);
@@ -1062,6 +1068,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP | WATER | OPAQUE_WATER | SHORE_WATER)) != 0u {
         dp1 = dpdx(in.world_position.xyz);
         dp2 = dpdy(in.world_position.xyz);
+@if(VERTEX_COLORS) {
+        if params.diffuse.w == 4.0 {
+            squeeze = fold_squeeze(dp1, dp2, dpdx(in.color.rgb), dpdy(in.color.rgb));
+        }
+}
         duv1 = dpdx(uv_surface);
         duv2 = dpdy(uv_surface);
     }
@@ -1125,6 +1136,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(ENHANCED_LIGHTING) {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
+        // Squeezed skin creases deeper, and stretched skin smooths out.
+        let crease = max(1.0 + FOLD_DEPTH * squeeze, 0.15);
+        shade_normal = safe_normalize(geom_normal + (shade_normal - geom_normal) * crease, geom_normal);
     }
 @if(BUILT_SURFACE) {
     if pbr_on && raw_has_normal {
@@ -1711,7 +1725,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // A lightmapped surface starts from its baked light plus its own glow;
     // anything else from full light. An unlit surface keeps this as it is.
-    let skin_on = enhanced && params.diffuse.w == 2.0;
+    let skin_on = enhanced && (params.diffuse.w == 2.0 || params.diffuse.w == 4.0);
     var skin = vec3<f32>(0.0);
     var surface_shine = vec3<f32>(0.0);
     let eye_on = enhanced && params.diffuse.w == 3.0;
@@ -1723,6 +1737,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
     if skin_on {
         skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
+        // The creases close, so less light reaches their floor.
+        skin.b = saturate(1.0 - (1.0 - skin.b) * max(1.0 + FOLD_DEPTH * squeeze, 0.15));
+        if params.diffuse.w == 4.0 {
+            base = vec4<f32>(base.rgb * mix(1.0, skin.b, 0.6), base.a);
+        }
     }
     var lighting = vec3<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {

@@ -378,6 +378,17 @@ fn skin_needs_an_explicit_txi_flag() {
 }
 
 #[test]
+fn moving_folds_need_skin() {
+    use asset_odyssey::texture::TextureFacts;
+    use fmt_odyssey::txi::Txi;
+
+    let facts = |bytes| TextureFacts::from_txi(&Txi::parse(bytes), false);
+    assert!(!facts(b"kjkskin 1").folds);
+    assert!(!facts(b"kjkfolds 1").folds);
+    assert!(facts(b"kjkskin 1\nkjkfolds 1").folds);
+}
+
+#[test]
 fn the_eye_flag_is_independent_of_skin() {
     use asset_odyssey::texture::TextureFacts;
     use fmt_odyssey::txi::Txi;

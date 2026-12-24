@@ -3199,7 +3199,8 @@ impl<'t> Spawner<'t> {
                     // slot for the diffusion table and the RM slot for its
                     // curvature, thinness and cavity. Neither is a PBR map.
                     if !any_water && let Some((skin, table)) = skin_maps {
-                        material.params.diffuse.w = 2.0;
+                        let folds = skinned.is_some() && diffuse.is_some_and(|facts| facts.folds);
+                        material.params.diffuse.w = if folds { 4.0 } else { 2.0 };
                         material.pbr_rm = Some(skin);
                         material.dir_lightmap = Some(table);
                     } else if enhanced
@@ -3546,6 +3547,15 @@ impl<'t> Spawner<'t> {
         }
         let mut whole_skin = false;
         if let Some(skin) = skinned {
+            // The shader measures how far the pose squeezes the skin from
+            // each point's place at rest. No tint is read from these colours
+            // (`fold_squeeze`).
+            if light.is_none() && diffuse.is_some_and(|facts| facts.folds) {
+                let rest: Vec<[f32; 4]> = (part.positions.iter())
+                    .map(|&[x, y, z]| [x, y, z, 1.0])
+                    .collect();
+                base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, rest);
+            }
             base_mesh.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_INDEX,
                 VertexAttributeValues::Uint16x4(skin.vertex_joints.clone()),

@@ -64,6 +64,17 @@ fn derive_pbr(base_rgb: vec3<f32>, texel_a: f32, rm_texel: vec4<f32>) -> PbrProp
     return PbrProps(roughness, metalness, f0, cavity, shiny);
 }
 
+// How far the pose squeezes a creature's skin here: 0.2 where it has 80% of
+// its area at rest, and below 0 where it is stretched. `dr1` and `dr2` are the
+// screen derivatives of the place at rest, `dp1` and `dp2` of the posed place.
+fn fold_squeeze(dp1: vec3<f32>, dp2: vec3<f32>, dr1: vec3<f32>, dr2: vec3<f32>) -> f32 {
+    let rest = length(cross(dr1, dr2));
+    if rest <= 1e-14 {
+        return 0.0;
+    }
+    return clamp(1.0 - length(cross(dp1, dp2)) / rest, -0.35, 0.35);
+}
+
 fn compute_shading_normal(
     geom_n: vec3<f32>,
     uv: vec2<f32>,

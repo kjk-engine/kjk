@@ -40,6 +40,8 @@ pub struct TextureFacts {
     pub decal: bool,
     /// The TXI can select a specialised surface under Enhanced lighting.
     pub skin: bool,
+    /// A `skin` whose creases deepen where the posed mesh is squeezed and flatten where it is stretched.
+    pub folds: bool,
     pub eye: bool,
     /// Drawn from both sides though not a decal (a JA shader's `cull
     /// none`); KOTOR's TXI has no such word.
@@ -138,6 +140,7 @@ impl TextureFacts {
             blending,
             decal,
             skin: bool_flag("kjkskin"),
+            folds: bool_flag("kjkskin") && bool_flag("kjkfolds"),
             eye: bool_flag("kjkeye"),
             two_sided: false,
             alpha_mean: txi.number("alphamean"),
