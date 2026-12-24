@@ -338,7 +338,7 @@ fn aboard(universe: &mut Universe, (home, hull): (CellId, SimId), cell: CellId, 
     let [x, y, z] = way.apply_units(middle);
     let [b_to_a_min_units, b_to_a_max_units] = corners([x - 45.0, y, z]);
     (universe.add_portal(PortalSpec {
-        id: u32::from(cell.0),
+        id: cell.0,
         cell_a: home,
         cell_b: cell,
         a_to_b_min_units,
