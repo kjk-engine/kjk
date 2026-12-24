@@ -4986,6 +4986,7 @@ pub(crate) use activate_area as spawn_scene;
 #[cfg(feature = "probes")]
 pub(crate) fn add_spawn_systems(app: &mut App) {
     app.init_resource::<ActiveScenes>()
+        .init_resource::<BakedLightMeshes>()
         .init_resource::<PrimarySceneRev>()
         .init_resource::<kjk_game::scene::DeferredPrimaryRev>()
         .init_resource::<kjk_game::scene::RenderOrigin>()
