@@ -515,6 +515,25 @@ fn ray_rooms_moved() {
     );
 }
 
+/// The table of the room triangles' surfaces and the structures that read it
+/// (`game_render::ray_structures::room_table_probes`). The table grows
+/// without losing a row, and never past what a shader can read. Rooms get
+/// their surfaces once the graphics card has memory again, and an area whose
+/// new structure is refused keeps the old one. Needs `--features rig`; no
+/// installs and no graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_room_table() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_room_table skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing room table",
+        &game_render::ray_structures::room_table_probes(),
+        4,
+    );
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a

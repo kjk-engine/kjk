@@ -25,7 +25,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// `kjk sim probes --only "ray tracing rooms"`.
 pub fn room_probes() -> sim::probe::Checks {
     let mut checks = moved_room_probes();
-    checks.extend([
+    checks.extend(room_table_probes());
+    checks
+}
+
+/// The part of `room_probes` that is the approved test `ray_room_table`.
+pub fn room_table_probes() -> sim::probe::Checks {
+    vec![
         (
             "a table that grows keeps its rows and writes no more in a frame",
             grown_table(),
@@ -39,11 +45,10 @@ pub fn room_probes() -> sim::probe::Checks {
             refused_structure(),
         ),
         ("a table stays as small as a shader can read", bound_table()),
-    ]);
-    checks
+    ]
 }
 
-/// The part of `room_probes` that is an approved test (`ray_rooms_moved`).
+/// The part of `room_probes` that is the approved test `ray_rooms_moved`.
 pub fn moved_room_probes() -> sim::probe::Checks {
     vec![(
         "a room that moves while its structure is built ends up where it moved to",

@@ -106,7 +106,7 @@ use kjk_game::vram_pool::StreamSlot;
 mod room_probe;
 mod room_table;
 #[cfg(feature = "probes")]
-pub use room_probe::{moved_room_probes, room_probes};
+pub use room_probe::{moved_room_probes, room_probes, room_table_probes};
 use room_table::{RoomTable, RowsId};
 
 /// Sentinel room index written into `room_geoms` for non-primary streaming
