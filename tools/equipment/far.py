@@ -688,7 +688,10 @@ class Side:
         """The files of one garment. Pictures at the top of its folder are only made for people to look at."""
         r = self.r
         found = {p for p in (r.BUILD / name).rglob("*") if p.suffix != ".png" or p.parent != r.BUILD / name}
-        found |= set((r.STAMPS / name).glob("*.json")) | set(r.paintings(name)) | self.listed(r.STAMPS / name) | self.originals(name)
+        painted = set(r.paintings(name))
+        # Pictures that the other body lends come with the garment as their painter saw it.
+        found |= painted | {p.parent / "dots.npz" for p in painted if (p.parent / "dots.npz").is_file()}
+        found |= set((r.STAMPS / name).glob("*.json")) | self.listed(r.STAMPS / name) | self.originals(name)
         found |= {p for p in r.MOD.rglob("*") if self.owner(self.rel(p)) == name}
         table = r.MOD / "mpfb_gear/equipment.json"
         return self.numbered([*found, table])

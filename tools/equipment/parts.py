@@ -34,6 +34,10 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                part, such as at an elbow below a ribbed sleeve. Without this field the suit of such a zone stays whole, because one looks into
                a wide cuff there. A `layer` needs it where a plate slides far above both the layer and the suit, such as a knee plate above
                trousers. The suit then ends 14 mm inside the edge of the layer there too
+    seal       millimetres, for a `layer`. The suit ends this far inside its edge, also where it slides in the clips. Two layers that overlap by
+               only a centimetre or two need it, such as the trousers and the boot at a knee. A narrow ring of the suit would stay between them
+               and come through the boot when the knee bends far. A hard plate above such a place needs `open`, because the layers are left out
+               below a plate and nothing would close the gap
     held       a strap and a distance in millimetres, such as ["knee_strap", 60], for a `layer`. The cloth moves with the strap from the upper
                edge of the strap downward, and it takes on this movement over the distance above it. A strap needs this when it lies above
                the knee joint but hangs on the shin, because the knee would come out through it in a bent leg
@@ -65,6 +69,8 @@ layer is near, it lies only 3 mm lower, so that a bare trouser leg keeps its wid
 is another number for these 3 mm. No garment has needed it yet.
 The field `"smallest"` is the number of triangles in the smallest mesh. The usual number is 2,000, and 2,500 is the limit. A garment with very
 many parts, or with a skirt of plates, may need more than 2,000 so that no gaps open between its parts.
+The field `"middle"` is the number of triangles in the middle mesh. The usual number is 8,000, and 10,000 is the limit. With more than 100 parts,
+a few triangles get too large, and the cloth below comes through them in a bent joint. The woman's armor F has 9,500.
 The field `gloves` can say `"fingers"`. It tells how much the joints of the fingers count in the two smaller meshes. The usual value is 2, so
 that a closed hand has no holes.
 The file itself can have `neck_fill`, which is a line like `neck`. It helps when a hood or a wide collar of the original stands far away from

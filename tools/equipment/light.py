@@ -275,8 +275,9 @@ def make(name: str) -> dict:
     far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
     edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
-    # A garment with very many parts or a skirt of plates can ask for a few more triangles in its smallest mesh, such as "smallest": 2400.
-    for i, count in enumerate((LEVELS[1], outfit.get("smallest", LEVELS[2]))):
+    # A garment with very many parts or a skirt of plates can ask for a few more triangles in its two smaller meshes, such as "middle": 9500
+    # and "smallest": 2400.
+    for i, count in enumerate((outfit.get("middle", LEVELS[1]), outfit.get("smallest", LEVELS[2]))):
         if i and "flat" in m:
             # From far away nobody sees the slope at the edge of a plate, and its triangles are missing elsewhere.
             h, of = moved(v, h, of, m["flat"], uv, point_piece)

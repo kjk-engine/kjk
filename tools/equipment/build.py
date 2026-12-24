@@ -844,6 +844,9 @@ def build(name: str) -> dict:
         # A layer with "stays": false covers the suit on its own, also where a plate slides above both, such as trousers behind a knee plate.
         if solid[k] and p.p.get("layer") and not p.p.get("stays", True):
             room = np.minimum(room, HIDE - inside[k])
+        # "seal": 3 lets it end 3 mm inside the edge. Then no narrow ring of the suit stays where two layers overlap by a centimetre at a knee.
+        if p.p.get("seal"):
+            room = np.minimum(room, p.p["seal"] / 1000 - inside[k])
     room = even(s.v, s.f, room, 0.006)
     # Inside a cuff the sleeve ends before the glove does, so that the two never lie on each other in sight.
     if o.get("sleeve"):

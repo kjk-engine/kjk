@@ -520,6 +520,10 @@ def make(name: str) -> dict:
                 weight[point == k] = mix[low[k]]
     if "cloth" in m:
         cinch(m, names, v, f, point, weight, move, ring)
+        wide = pt.load(name).get("layers", {}).get("tunic", {}).get("bend_wide")
+        if wide and ring:
+            for k in [k for k in range(len(names)) if names[k].rsplit("_", 1)[0] in ("tunic", "lapel")]:
+                bend_wide(v, point, weight, k, ring, wide / 1000)
         # The hidden ends of a robe's layers lie in the boots and below the tunic. The skirt moves on its own, so it takes no part.
         kinds = "shirt", "trousers", "tunic", "boot"
         ends = [k for k in np.nonzero(m["cloth"])[0].tolist() if names[k].rsplit("_", 1)[0] in kinds and (point == k).any()]
@@ -765,6 +769,17 @@ def cinch(m: dict, names: list, v, f, point, weight, move, ring=(), near: float 
         held = own.copy()
         held[q] = np.einsum("pk,cpki->pci", c / c.sum(1, keepdims=True), move[:, ids[np.minimum(i[q], len(ids) - 1)]])
         move[:, on] = blend(own.reshape(len(on), -1), held.reshape(len(on), -1)).reshape(own.shape).transpose(1, 0, 2)
+
+
+def bend_wide(v, point, weight, k: int, ring: list, far: float, near: float = 0.014) -> None:
+    """Spreads the bend above a belt over `far` metres of cloth. `cinch` lets go of the cloth within two centimetres. That is right for a belt
+    on the hips, but a belt in the waist sits where the body bends, and the cloth then folded over right above it in a hard ledge. The
+    sliders are not changed, so the cloth still grows with the body."""
+    on, ids = np.nonzero(point == k)[0], np.nonzero(np.isin(point, ring))[0]
+    if len(on):
+        d, i = core.B.cKDTree(v[ids]).query(v[on])
+        share = (1 - core.smoothstep(near, far, d))[:, None]
+        weight[on] = share * weight[ids[i]] + (1 - share) * weight[on]
 
 
 def strapped(names: list, v, point, weight, k: int, strap: str, fade: float) -> None:

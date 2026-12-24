@@ -216,7 +216,8 @@ Somebody writes the first look of a design by hand, with its materials and detai
 with other stripes, signs and panel lines. Nobody writes these down.
 
 1. `looks.py h_m` reads the colour of each part from the original textures and writes `outfits/looks/h_m.json` with one entry for each
-   look. A small strap or patch that is sewn on a part changes its colour as much as the original does around this place. `rebuild.py` runs it by itself when the list of all items has more looks than the outfit file. Its step has the name `looks`.
+   look. A small strap or patch that is sewn on a part changes its colour as much as the original does around this place. The colour of a
+   narrow strap can come out wrong, because it is hard to find in a texture. `"colour_of": "belt"` on the strap then gives it the colour that the belt has in each look. `rebuild.py` runs it by itself when the list of all items has more looks than the outfit file. Its step has the name `looks`.
 2. `$Q --gb 3 -- $PY overpaint.py views h_m k1_02` draws the six pictures of one look into `build/h_m/paint/k1_02`.
 3. The painter paints the pattern of the original onto our plates, and the wear with it. The brief for the painter is
    `equipment/pictures/LOOK.md`. The hard plates take their whole colour from the painting. Cloth keeps its weave and its colour, and takes

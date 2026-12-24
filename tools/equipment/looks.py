@@ -221,6 +221,11 @@ def make(name: str) -> list:
                     much = np.clip((most - NEAR) / 0.5, 0, 1)
                     colours[key] = written_as(lin(his["colours"][key]) * np.exp(much * other))
                     alike += much == 0
+        for p in o["parts"]:
+            # A narrow strap is hard to find in a texture. Its outfit file can name a part of the same cloth, such as `"colour_of": "belt"`.
+            mine, other = (f"{shared(x)}/{p.get('material', '')}" for x in (p["name"], p.get("colour_of", "")))
+            if other in colours:
+                colours[mine], average[mine] = colours[other], average[other]
         sewn: dict = {}
         for d, i in zip(details, at):
             sewn.setdefault((d["in"], d.get("material")), []).append(i[to.good[i]])

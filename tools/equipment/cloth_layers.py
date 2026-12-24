@@ -272,6 +272,12 @@ class Tunic:
     hem     the height at which the cloth ends below the belt, a number or a line over the angle
     belt    the height of the upper edge of the belt, in the same way
     sleeve  the end of the sleeves over the angle
+    taut    places on the front where the cloth is stretched, so that it has no folds: centimetres to the side, centimetres above the floor and
+            the size in millimetres. Each one counts on both sides. The highest places of a chest are such places. The heights of folds that
+            meet there add up, and made a knob
+    bend_wide   over how many millimetres above the belt the cloth changes from the movement of the belt to that of the back, about 100 for a
+            belt in the waist. Without the number it is 35 (`bind.py`)
+    calm    two numbers in millimetres: how far above the belt the cloth is smoothed, and the size of the folds that disappear there
     """
 
     def __init__(self, w: Work, p: dict, size: float = 0.0075) -> None:
@@ -320,6 +326,15 @@ class Tunic:
         x = w.out(x, f, room + bands(x) + bulge, 0.02)
         x, f = sh.evenly(x, f, size, 4)
         self.v, self.f = self.crossed(x, f, size)
+
+    def calm(self, x, f):
+        """Smooths the cloth right above the belt, where it would otherwise lie on the belt as a thick roll."""
+        high, wide = (a / 1000 for a in self.p["calm"])
+        u, t = self.trunk.place(x)
+        up = (t - level(self.p["belt"], u)) / 100 * self.trunk.length
+        share = STEP(0.0, 0.012, up) * (1 - STEP(0.5 * high, high, up)) * (np.abs(x[:, 0]) < 0.25)
+        n = core.normals(x, f)
+        return self.w.out(x + (share * ((fine.fair(x, f, wide) - x) * n).sum(1))[:, None] * n, f, 0.003, 0.02)
 
     def flat(self, x):
         u, t = self.trunk.place(x)
@@ -541,6 +556,10 @@ def tunic_folds(t: Tunic, x, seed: int = 5):
     lean = lambda u: np.interp(u, [-half, -0.6 * half, -0.1 * half, 0.4 * half, 0.75 * half, half], [0, 0.15, -0.5, -0.9, -0.2, 0])  # noqa: E731
     front = fo.gathers(rng, (-half, half), waist, lean, space=(0.030, 0.060), long=(0.015, 0.06), high=(0.002, 0.0038))
     lift = fo.lifted(q, [*front, *beside(pulls), *beside(back)]) * (1 - arm) * (0.12 + 0.88 * STEP(-0.004, 0.010, q[:, 1] - top))
+    for aside, high, size in p.get("taut", []):
+        for sign in (1, -1):
+            d = np.linalg.norm(x[:, :2] - np.array([sign * aside, high]) / 100, axis=1)
+            lift = lift * np.where((x[:, 2] > 0) & (arm < 0.5), STEP(0.3 * size / 1000, size / 1000, d), 1)
     # The lapels are stiff bands, so the folds end beside them.
     near = np.where(x[:, 2] > 0, np.minimum(t.band(x, -1), t.band(x, 1)), 1.0)
     wide = p.get("lapel", [0, p.get("hemmed", 10)])[1] / 1000
@@ -1537,6 +1556,8 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     p = layers["skirt"]
     hoop = once("belt", (p, [b for b in o["parts"] if b.get("ring")], layers["trousers"], layers["tunic"]), lambda: Hoop(w, o, leg[1], top[1]))
     top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000), top[2])
+    if layers["tunic"].get("calm"):
+        top = turn((lambda q: (q[0], tun.calm(q[1], q[2]), q[2]))(turn(top)))
     ski = once("skirt", (p, layers["trousers"], [b for b in o["parts"] if b.get("ring")]), lambda: Skirt(w, p, leg[1], hoop))
     boot = once("boots", layers["boots"], lambda: Boots(w, layers["boots"]))
     vest = once("undershirt", layers["shirt"], lambda: shirt(w, layers["shirt"]))

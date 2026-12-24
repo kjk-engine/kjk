@@ -54,6 +54,8 @@ class Coat:
     room      millimetres between the coat and the skin of the trunk
     arm_room  the same for the sleeves
     below     points of the clothes below the coat. The coat hangs around them with `clear` millimetres of room
+    above     millimetres between the coat and the outside of the tunic, the belt and the skirt below it (default 3)
+    lining    closes the sleeves inside with gathered cloth, see `lining`
     join      two heights. Below the first one the coat hangs free, and above the second one it lies on the shoulders
     """
 
@@ -424,7 +426,7 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     p = layers["coat"]
     beside = [ski.v, top[1][cl.arm_place(side, top[1]) < 0.02], *[hoop.axis + np.c_[np.sin(np.radians(hoop.u)) * (r + 0.007), 0 * r + y, np.cos(np.radians(hoop.u)) * (r + 0.007)]
               for r, y in ((hoop.r_low, hoop.low), (0.5 * (hoop.r_low + hoop.r_high), 0.5 * (hoop.low + hoop.high)), (hoop.r_high, hoop.top))]]
-    c = once("coat", ({k: v for k, v in p.items() if k not in ("hang", "guide", "legs", "cuff_thick", "arm_fold")}, layers["skirt"], layers["tunic"], rings), lambda: Coat(whole, p, np.concatenate(beside)))
+    c = once("coat", ({k: v for k, v in p.items() if k not in ("hang", "guide", "legs", "cuff_thick", "arm_fold", "lining", "above")}, layers["skirt"], layers["tunic"], rings), lambda: Coat(whole, p, np.concatenate(beside)))
     c.p = p
 
     # ---- thickness
@@ -480,16 +482,16 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
         if m["name"].startswith(("tunic", "lapel", "belt", "sash", "skirt")):
             f = m["f"][m["face"] == 0]
             f = f[(cl.arm_place(side, m["v"])[f] < 0.02).all(1)]
-            over.append((*build.tidy(m["v"], f, [])[:2], 0.003 + p["thick"] / 2000))
+            over.append((*build.tidy(m["v"], f, [])[:2], p.get("above", 3) / 1000 + p["thick"] / 2000))
     coat_parts(c, p, over, pile)
     for k, m in enumerate(pile.rows):
         m.pop("face_points", None)
         m.pop("sheet", None)
-        if k < count or m["name"].startswith(("coat", "shawl", "cuff")):
+        if k < count or m["name"].startswith(("coat", "shawl", "cuff", "lining")):
             m["cloth"] = True
             kind = m["name"].rsplit("_", 1)[0]
             own = next((q["worth"] for q in o["parts"] if q["name"] == m["name"] and "worth" in q), None)
-            m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003}.get(kind, 0.0)
+            m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "lining": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003}.get(kind, 0.0)
     if o.get("gloves"):
         import gloves
 
@@ -501,6 +503,59 @@ def make(name: str, o: dict, keep: dict | None = None) -> dict:
     m = pile.out()
     say(f"{name}: {len(pile.rows)} parts, {len(m['f'])} triangles, {time.time() - t0:.0f} s")
     return m
+
+
+def first_hit(at, way, v, f, last: bool = False):
+    """How far rays from the points `at` along the directions `way` go to the surface v, f. With `last` it is the last surface that they meet."""
+    a, b, c = (v[f[:, k]] for k in range(3))
+    side = np.cross(way[:, None], (c - a)[None])
+    flat = (side * (b - a)).sum(2)
+    flat = np.where(np.abs(flat) < 1e-14, np.nan, flat)
+    to = at[:, None] - a
+    s = (to * side).sum(2) / flat
+    turned = np.cross(to, (b - a)[None])
+    t, far = (way[:, None] * turned).sum(2) / flat, ((c - a) * turned).sum(2) / flat
+    far = np.where((s >= 0) & (t >= 0) & (s + t <= 1) & (far > 0), far, -np.inf if last else np.inf)
+    return far.max(1) if last else far.min(1)
+
+
+def lining(c: Coat, x, f, thick: float, p: dict, around: int = 72, rows: int = 9) -> dict:
+    """The lining of the left sleeve: cloth that is gathered around the glove and widens up to the sleeve, so that nobody looks up a wide sleeve
+    at the bare elbow. The skin above it can then be left out, and it no longer comes through the sleeve when the arm bends.
+
+    glove     the place along the arm where the lining lies on the glove, 1 is the elbow and 2 the wrist
+    sleeve    the place where it meets the sleeve
+    """
+    j, skin = cl.joints(c.w.side), c.w.skin
+    start, way = j["forearm_l"], core.unit(j["hand_l"] - j["forearm_l"])
+    long = np.linalg.norm(j["hand_l"] - j["forearm_l"])
+    one = core.unit(np.cross(way, [0.0, 0.0, 1.0]))
+    a = np.linspace(0, 2 * np.pi, around, endpoint=False)
+    out = np.cos(a)[:, None] * one + np.sin(a)[:, None] * np.cross(way, one)
+    near = lambda v, f: f[(np.linalg.norm(v[f].mean(1) - start, axis=1) < 0.35) & (v[f][:, :, 0] > 0.05).all(1)]  # noqa: E731
+    place = lambda k: np.tile(start + way * long * (k - 1), (around, 1))  # noqa: E731
+    even = lambda r, k: ndimage.gaussian_filter1d(r, k, mode="wrap")  # noqa: E731
+    body, coat = near(skin.v, skin.f), near(x, f)
+    # At the glove it starts just above the skin, so its edge lies in the glove. At the sleeve it ends 3 mm inside the cloth.
+    low = first_hit(place(p["glove"]), out, skin.v, body, True) + 0.0008
+    high = first_hit(place(p["sleeve"]), out, x, coat) - thick / 2 - 0.003
+    if not (np.isfinite(low) & np.isfinite(high)).all() or low.max() > 0.09 or high.max() > 0.25:
+        raise SystemExit("The lining does not find the glove or the sleeve all around the arm")
+    high = np.minimum(high, even(high, 1.0))
+    s = np.linspace(0, 1, rows)[:, None]
+    k = p["glove"] + (p["sleeve"] - p["glove"]) * s ** 0.8
+    skin_at = np.stack([even(first_hit(place(q), out, skin.v, body, True), 1.0) for q in k[:, 0]])
+    r = np.maximum(low + (high - low) * s, np.minimum(skin_at + 0.0025, high))
+    r[0] = low
+    # Small gathers that run from the glove to the sleeve.
+    fold = p.get("fold", 2.5) / 1000 * np.sin(17 * a + 0.6 * np.sin(3 * a)) * np.sin(np.pi * s)
+    v = (start + way * (long * (k - 1) + fold)[..., None] + out * r[..., None]).reshape(-1, 3)
+    i, e = np.arange(around), np.roll(np.arange(around), -1)
+    g = np.concatenate([np.r_[np.c_[i + q, e + q, e + q + around], np.c_[i + q, e + q + around, i + q + around]] for q in range(0, (rows - 1) * around, around)])
+    n = np.cross(v[g[:, 1]] - v[g[:, 0]], v[g[:, 2]] - v[g[:, 0]])
+    g = g if (n @ way).sum() > 0 else g[:, ::-1]          # It is seen from the hand.
+    v, g, _ = sh.finer(v, g, [])
+    return sh.thicken(v, g, 0.0016, 0.0008, inside=np.zeros(len(v), bool), source=v, body=0.5)
 
 
 def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
@@ -522,12 +577,17 @@ def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
     m = sh.thicken(x, f, thick, thick / 2.2, inside=see, source=plain)
     m["pair"] = m["sheet"].copy()
     pile.add("coat", "coat", m)
+    if "lining" in p:
+        m = lining(c, x, f, thick, p["lining"])
+        for tag, go in (("l", dict), ("r", cl.mirrored)):
+            pile.add(f"lining_{tag}", "coat", go(m))
     outer = x + core.normals(x, f) * thick / 2
     q = p["shawl"]
     for name, (v, g), lift, own in [("shawl", c.shawl(), c.shawl_lift, q["thick"] / 1000)] + [(f"cuff_{t}", a, None, p.get("cuff_thick", 4) / 1000) for t, a in zip("lr", c.cuffs())]:
-        # They follow the folds of the coat, and stay 1.5 mm above its outer side. With less room the coat comes through them in the light meshes.
+        # They follow the folds of the coat, and stay 1.5 mm above its outer side, or `above` mm for the collar. With less room the coat comes through them in the light meshes.
+        room = (q.get("above", 1.5) if name == "shawl" else 1.5) / 1000
         n = core.unit(build.even(v, g, core.normals(v, g), 0.012))
-        y = cl.above(v + n * (thick / 2 + own / 2 + 0.0020), g, outer, f, 0.0015 + own / 2, 0.02)
+        y = cl.above(v + n * (thick / 2 + own / 2 + room + 0.0005), g, outer, f, room + own / 2, 0.02)
         n = core.unit(build.even(y, g, core.normals(y, g), 0.012))
         y = y + n * (lift(v) if lift else np.zeros(len(v)))[:, None]
         m = sh.thicken(y, g, own, own / 2.2, source=v)
