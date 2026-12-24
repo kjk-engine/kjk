@@ -55,6 +55,27 @@ pub(super) struct TrailMaterial {
     sky: Handle<Image>,
 }
 
+/// What the warm-up calls the trails' mesh.
+const WARMUP_KIND: &str = "sky_trails";
+
+fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let point = Point {
+        at: Vec4::ZERO,
+        look: Vec4::ZERO,
+    };
+    let points = world
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(kjk_game::shader_data::buffer_of(&vec![point]));
+    let material = world
+        .resource_mut::<Assets<TrailMaterial>>()
+        .add(TrailMaterial {
+            light: Light::default(),
+            points,
+            sky: SKY_TABLE,
+        });
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
+}
+
 impl Material for TrailMaterial {
     fn vertex_shader() -> ShaderRef {
         ShaderRef::Handle(SHADERS[4].handle())
@@ -98,6 +119,7 @@ pub(super) struct Ribbons(usize, usize);
 
 pub(super) fn add(app: &mut App) {
     game_render::extract_gates::gate_material::<TrailMaterial>(app);
+    game_render::warmup::register_stand_ins(app, WARMUP_KIND, 0, stand_in);
     app.add_plugins(MaterialPlugin::<TrailMaterial>::default());
 }
 
@@ -427,6 +449,7 @@ pub(super) fn draw(
     commands.spawn((
         Ribbons(trails, glints),
         Name::new("sky trails"),
+        game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
         Mesh3d(meshes.add(mesh(trails, glints))),
         MeshMaterial3d(materials.add(TrailMaterial {
             light,

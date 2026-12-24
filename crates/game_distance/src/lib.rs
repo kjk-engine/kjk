@@ -60,6 +60,7 @@ struct DistancePlugin;
 impl Plugin for DistancePlugin {
     fn build(&self, app: &mut App) {
         game_render::extract_gates::gate_material::<LandMaterial>(app);
+        game_render::warmup::register_stand_ins(app, WARMUP_KIND, 0, stand_in);
         app.add_plugins(MaterialPlugin::<LandMaterial>::default())
             .add_systems(
                 Update,
@@ -432,6 +433,21 @@ struct LandMaterial {
     light: Option<Handle<Image>>,
 }
 
+/// What the warm-up calls the far land's meshes.
+const WARMUP_KIND: &str = "far_land";
+
+fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let material = world
+        .resource_mut::<Assets<LandMaterial>>()
+        .add(LandMaterial {
+            params: LandParams::default(),
+            sky: SKY_TABLE,
+            picture: None,
+            light: None,
+        });
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
+}
+
 impl Material for LandMaterial {
     fn vertex_shader() -> ShaderRef {
         ShaderRef::Handle(SHADERS[0].handle())
@@ -524,6 +540,7 @@ fn spawn(
             let drawn = commands
                 .spawn((
                     FarLand,
+                    game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
                     Mesh3d(meshes.add(mesh_of(piece))),
                     MeshMaterial3d(material.clone()),
                     Transform::IDENTITY,

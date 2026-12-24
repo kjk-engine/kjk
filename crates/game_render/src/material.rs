@@ -2654,6 +2654,7 @@ impl OdysseyMaterial {
         let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
         let area_lights = self.lights.id() == AREA_LIGHTS.id();
         let flag = |bit: u32| self.params.flags & bit != 0;
+        let ground = !particles && self.ground;
         WarmupSpec {
             surface: self.surface,
             culled: self.culled,
@@ -2693,6 +2694,11 @@ impl OdysseyMaterial {
             built: self.built.is_some() && !self.ground,
             room: !particles && flag(ROOM),
             unlit: !particles && flag(UNLIT),
+            ground,
+            sand_relief: ground && !self.wall && self.sand_relief,
+            rock_wall: ground && self.wall,
+            own_surface: ground && self.wall && self.own_surface,
+            bark: ground && self.wall && self.bark,
         }
     }
 
@@ -2814,6 +2820,11 @@ impl OdysseyMaterial {
         if spec.built {
             mat.built = Some(Box::new(crate::built_material::BuiltBound::stand_in()));
         }
+        mat.ground = spec.ground;
+        mat.sand_relief = spec.sand_relief;
+        mat.wall = spec.rock_wall;
+        mat.own_surface = spec.own_surface;
+        mat.bark = spec.bark;
         mat
     }
 
@@ -4296,6 +4307,18 @@ pub(crate) struct WarmupSpec {
     /// The material is unlit (`UNLIT`). It is always off for particles,
     /// because their pipelines read the flag only through `plain_unlit`.
     pub unlit: bool,
+    /// The material draws the ground's layers (`OdysseyMaterial::ground`).
+    pub ground: bool,
+    /// The material's ground is sand with the ripples' height
+    /// (`OdysseyMaterial::sand_relief`).
+    pub sand_relief: bool,
+    /// The material's ground is a rock wall (`OdysseyMaterial::wall`).
+    pub rock_wall: bool,
+    /// The material's rock is its own texture
+    /// (`OdysseyMaterial::own_surface`).
+    pub own_surface: bool,
+    /// The material's rock is the area's bark (`OdysseyMaterial::bark`).
+    pub bark: bool,
 }
 
 /// The flags a substitute may change (`OdysseyMaterial::substituted`): the
@@ -4338,6 +4361,11 @@ impl WarmupSpec {
         WarmupSpec {
             cut: discards,
             motion_only: true,
+            ground: false,
+            sand_relief: false,
+            rock_wall: false,
+            own_surface: false,
+            bark: false,
             maps: false,
             emissive_map: false,
             height_map: false,

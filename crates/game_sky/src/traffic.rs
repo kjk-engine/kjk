@@ -96,6 +96,24 @@ fn shader() -> ShaderRef {
     ShaderRef::Handle(SHADERS[3].handle())
 }
 
+/// What the warm-up calls the ships' meshes.
+const WARMUP_KIND: &str = "sky_ships";
+
+fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let ships = world
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .add(kjk_game::shader_data::buffer_of(&vec![ShipNow::default()]));
+    let material = world
+        .resource_mut::<Assets<ShipMaterial>>()
+        .add(ShipMaterial {
+            light: Light::default(),
+            colour: SKY_TABLE,
+            ships,
+            sky: SKY_TABLE,
+        });
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
+}
+
 impl Material for ShipMaterial {
     fn vertex_shader() -> ShaderRef {
         shader()
@@ -201,6 +219,7 @@ pub(crate) fn add(app: &mut App) {
                 .after(SkySet)
                 .before(kjk_game::pipelines::WarmupStart),
         );
+    game_render::warmup::register_stand_ins(app, WARMUP_KIND, 0, stand_in);
     trails::add(app);
 }
 
@@ -526,6 +545,7 @@ fn build(
             commands.spawn((
                 Fleet,
                 Name::new("sky ships"),
+                game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
                 Mesh3d(meshes.add(corners.mesh())),
                 MeshMaterial3d(materials.add(ShipMaterial {
                     light: Light::default(),

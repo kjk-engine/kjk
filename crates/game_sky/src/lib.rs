@@ -63,6 +63,7 @@ impl Plugin for SkyPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&SKY_TABLE, sky_table());
+        game_render::warmup::register_stand_ins(app, WARMUP_KIND, 0, stand_in);
         app.add_plugins(MaterialPlugin::<DomeMaterial>::default())
             .add_systems(
                 Update,
@@ -121,6 +122,19 @@ struct DomeMaterial {
     #[texture(1)]
     #[sampler(2)]
     table: Handle<Image>,
+}
+
+/// What the warm-up calls the calculated sky's mesh.
+const WARMUP_KIND: &str = "sky_dome";
+
+fn stand_in(_words: &[&str], entity: Entity, world: &mut World) {
+    let material = world
+        .resource_mut::<Assets<DomeMaterial>>()
+        .add(DomeMaterial {
+            params: DomeParams::default(),
+            table: SKY_TABLE,
+        });
+    world.entity_mut(entity).insert(MeshMaterial3d(material));
 }
 
 impl Material for DomeMaterial {
@@ -252,6 +266,7 @@ fn follow(
     commands.spawn((
         Dome,
         Name::new("calculated sky"),
+        game_render::warmup::WarmupMesh(&[WARMUP_KIND]),
         Mesh3d(meshes.add(Cuboid::from_length(2.0 * BOX_M))),
         MeshMaterial3d(materials.add(DomeMaterial {
             params,
