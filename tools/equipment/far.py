@@ -143,7 +143,7 @@ def put(token: str, folder: str, path: Path) -> list[str]:
             r = drive(token, "POST", "/upload/drive/v3/files?uploadType=resumable&fields=id", json.dumps({"name": f"{path.name}.{at // PART}", "parents": [folder]}).encode(), **{"Content-Type": "application/json", "X-Upload-Content-Length": str(len(data))})
             try:
                 return json.load(drive(token, "PUT", r.headers["Location"], data, 0))["id"]
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError, ValueError):
                 if time.time() - began > WAIT:
                     raise
 
@@ -705,7 +705,14 @@ class Side:
                 sys.path.append(str(Path.home() / ".claude/skills/kjk-colab/scripts"))
                 self._drive = importlib.import_module("drive-helper")
             d = self._drive
-            token = d.get_access_token("gdrive", force_refresh=d._needs_refresh(d._read_token_dict("gdrive"), 3000))
+            for again in range(10):
+                try:
+                    token = d.get_access_token("gdrive", force_refresh=d._needs_refresh(d._read_token_dict("gdrive"), 3000))
+                    break
+                except ValueError:        # another program writes the key at this moment
+                    if again == 9:
+                        raise
+                    time.sleep(1)
             path = self.folder / "drive.json"
             if not path.is_file():
                 root = json.loads((Path(d.__file__).parent / "drive-ids.json").read_text(encoding="utf-8"))["root_id"]
@@ -794,7 +801,12 @@ class Side:
                     last = line or last
                     say(line if re.match(r"\w+_[mf]: ", line) else f"{session}: {line}")
                     continue
-                got = json.loads(line[2:])
+                try:
+                    got = json.loads(line[2:])
+                except ValueError:        # the connection broke in the middle of this line, so the next one gives it again
+                    seen -= 1
+                    p.kill()
+                    break
                 if "last" in got:
                     answer = got
                 else:
