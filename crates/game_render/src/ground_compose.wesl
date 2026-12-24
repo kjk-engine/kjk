@@ -1286,7 +1286,6 @@ fn ground_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: u32, hex: f3
     let verts = array<vec2<f32>, 3>(base + vec2<f32>(s, s), base + vec2<f32>(s, 1.0 - s), base + vec2<f32>(1.0 - s, s));
     var colours: array<vec4<f32>, 3>;
     var pbrs: array<vec4<f32>, 3>;
-    var heights = vec3<f32>(0.0);
     for (var i = 0; i < 3; i++) {
         let v = verts[i];
         let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / k;
@@ -1310,8 +1309,8 @@ fn ground_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: u32, hex: f3
             let n = p.rg * 2.0 - 1.0;
             pbrs[i] = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
         }
-        heights[i] = colours[i].a;
     }
+    let heights = vec3<f32>(colours[0].a, colours[1].a, colours[2].a);
     var w = bary * mix(vec3<f32>(1.0), heights, 0.9 * min(contrast / 7.0, 1.0));
     w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(contrast));
     w /= max(w.x + w.y + w.z, 1.0e-6);
