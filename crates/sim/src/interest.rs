@@ -11,6 +11,7 @@ use collision::UNIT;
 use sim_core::universe::{CellFrame, FramePos, Portal};
 use sim_core::{CellId, SimId};
 
+use crate::anchor;
 use crate::input::Seat;
 
 use crate::snapshot::Snapshot;
@@ -116,21 +117,29 @@ impl<'a> Doors<'a> {
     /// The numbers of the portals through which the character of `seat` can go
     /// now. A closed portal is not one of them, and neither is one to a cell
     /// that the player's client has not loaded, when portals wait for clients.
-    /// Neither is one at which an enemy keeps the character in its cell. The
-    /// client moves its character ahead of the host, and asks `goes_through`
-    /// where it goes.
+    /// Neither is one at which an enemy keeps the character in its cell, nor one
+    /// to a cell that moves with the character. The client moves its character
+    /// ahead of the host, and asks `goes_through` where it goes.
     pub fn gates(&self, seat: Seat, snapshots: &Snapshots) -> Vec<u32> {
         let Some(cell) = self.universe.seat_cell(seat) else {
             return Vec::new();
         };
+        let body = snapshots.get(&cell).and_then(|there| there.body(seat));
+        let body = body.map(|body| body.id);
         let mut gates: Vec<u32> = self
             .out_of(cell)
             .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
+            .filter(|(_, other)| self.can_enter(body, *other))
             .filter(|(portal, _)| !self.is_kept(seat, cell, portal, snapshots))
             .map(|(portal, _)| portal.spec.id)
             .collect();
         gates.sort_unstable();
         gates
+    }
+
+    /// Whether `body` can ever go into `cell`.
+    fn can_enter(&self, body: Option<SimId>, cell: CellId) -> bool {
+        !body.is_some_and(|body| anchor::moves(self.universe.frames(), body, cell))
     }
 
     /// Whether an enemy at `portal` keeps the character of `seat` in `cell`.
@@ -185,9 +194,11 @@ impl<'a> Doors<'a> {
         let at = body.map(|body| body.position);
         let near = at.map_or_else(Vec::new, |at| self.nearest_open(home, at));
         let level = self.universe.cell(home).map(|cell| cell.sim().level());
-        let (waits, others): (Vec<_>, Vec<_>) = near.into_iter().partition(|(portal, _)| {
+        let own = body.map(|body| body.id);
+        let (waits, others): (Vec<_>, Vec<_>) = near.into_iter().partition(|(portal, other)| {
             let there = at.map(|at| at.map(units)).zip(level);
             there.is_some_and(|(at, level)| leads_on(portal, frames, level, home, at).is_some())
+                && self.can_enter(own, *other)
         });
         let add_near = |set: &mut Set, near: &[(&Portal, CellId)]| {
             for (portal, other) in near {
@@ -209,7 +220,6 @@ impl<'a> Doors<'a> {
             has.waited_for = waits.iter().any(|(_, other)| *other == has.cell);
         }
 
-        let own = body.map(|body| body.id);
         let more = added.always.get(&seat).into_iter().flatten().copied();
         for id in own.into_iter().chain(craft).chain(more) {
             // The body can be in its cell's snapshot and not in the index yet.
