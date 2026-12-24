@@ -2366,6 +2366,19 @@ struct Wield {
     settle: bool,
 }
 
+impl Wield {
+    /// Whether the place of a hilt on the belt is worked out for `slot`'s
+    /// side (`fit::ready`). Any other weapon needs none.
+    fn fitted(&self, slot: usize) -> bool {
+        match (&self.stow, &self.hip) {
+            (Some(shape), Some(hip)) => {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1))
+            }
+            _ => true,
+        }
+    }
+}
+
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
 /// is carried (`Stow`), or the left slot's item at rest in the left hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2705,6 +2718,14 @@ impl Wielded {
             let rest = hands.held[1]
                 .filter(|_| !dual && !pair && !hybrid && slot == 1)
                 .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
+            let hip = hands
+                .hip
+                .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some());
+            // Its fit is begun now, so that it is most often done before the
+            // hilt is first drawn.
+            if let (Some(hip), Some(shape)) = (hip, &armed.stow) {
+                crate::hilt_stow::fit::ready(hip.rig, shape, usize::from(slot == 1));
+            }
             Some(Wield {
                 root: armed.root,
                 name: armed.name,
@@ -2723,9 +2744,7 @@ impl Wielded {
                 hung: Hung::Hand,
                 lay: armed.lay,
                 stow: armed.stow,
-                hip: hands
-                    .hip
-                    .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
+                hip,
                 swing: None,
                 settle: false,
             })
@@ -2999,8 +3018,11 @@ impl Wielded {
                 && at.alive
                 && saber.thrown.is_none()
                 && wield.belt.is_some();
+            // A hilt is not shown on the belt before its fit is worked out
+            // (`fit::ready`), as it would then jump to its place.
+            let fitted = !belted || wield.fitted(slot);
             if let Ok(mut visibility) = props.visibility.get_mut(wield.root) {
-                visibility.set_if_neq(if shown || belted {
+                visibility.set_if_neq(if shown || (belted && fitted) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -3159,7 +3181,7 @@ impl Wielded {
             let (Some(shape), Some(hip)) = (wield.stow, wield.hip) else {
                 continue;
             };
-            if wield.hung != Hung::Belt || wield.away {
+            if wield.hung != Hung::Belt || wield.away || !wield.fitted(slot) {
                 wield.swing = None;
                 continue;
             }

@@ -196,27 +196,69 @@ pub fn fit(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
 /// the hilt's kind, length, radius and loop.
 type Key = (usize, u32, usize, usize, u8, [u32; 3]);
 
-static FITTED: Mutex<Vec<(Key, Fit)>> = Mutex::new(Vec::new());
+/// The fits worked out so far, and `None` for each one that a thread of its
+/// own is working out (`ready`).
+static FITTED: Mutex<Vec<(Key, Option<Fit>)>> = Mutex::new(Vec::new());
 
-/// The fit of `shape` on `side` of `rig` (`fit`), worked out once for each
-/// body and hilt. A fit takes some milliseconds, and it is asked for on
-/// every frame.
-pub fn of(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
-    let key: Key = (
+fn key(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Key {
+    (
         std::ptr::from_ref(rig) as usize,
         rig.belt[0].x.to_bits(),
         rig.cloth.len(),
         side,
         shape.kind as u8,
         [shape.length, shape.radius, shape.d_above].map(f32::to_bits),
-    );
+    )
+}
+
+fn known(key: &Key) -> Option<Option<Fit>> {
+    FITTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(known, _)| known == key)
+        .map(|&(_, fit)| fit)
+}
+
+fn keep(key: Key, fit: Option<Fit>) {
     let mut fitted = FITTED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, fit)) = fitted.iter().find(|(known, _)| *known == key) {
-        return *fit;
+    match fitted.iter_mut().find(|(known, _)| *known == key) {
+        Some((_, kept)) => *kept = fit.or(*kept),
+        None => fitted.push((key, fit)),
     }
-    let fit = fit(rig, shape, side);
-    fitted.push((key, fit));
-    fit
+}
+
+/// The fit of `shape` on `side` of `rig` (`fit`), worked out once for each
+/// body and hilt. A fit takes 20 milliseconds or more, so what is drawn asks
+/// `ready` first.
+pub fn of(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
+    let key = key(rig, shape, side);
+    known(&key).flatten().unwrap_or_else(|| {
+        let fit = fit(rig, shape, side);
+        keep(key, Some(fit));
+        fit
+    })
+}
+
+/// Whether the fit of `shape` on `side` of `rig` is known, so that `of`
+/// takes no time. The first call has a thread of its own work it out. The
+/// async compute threads are not used, because on a first start they
+/// compile shaders for many seconds.
+pub fn ready(rig: &'static HipRig, shape: &HiltStowShape, side: usize) -> bool {
+    let key = key(rig, shape, side);
+    if let Some(fit) = known(&key) {
+        return fit.is_some();
+    }
+    keep(key, None);
+    let shape = *shape;
+    let worker = std::thread::Builder::new()
+        .name("hilt fit".into())
+        .spawn(move || keep(key, Some(fit(rig, &shape, side))));
+    if worker.is_err() {
+        of(rig, &shape, side);
+        return true;
+    }
+    false
 }
