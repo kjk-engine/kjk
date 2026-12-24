@@ -402,6 +402,7 @@ pub(crate) fn update(
     mut list: Local<List>,
     mut frame: ResMut<GroundCanvasFrame>,
     mut sand: ResMut<crate::sand_relief::SandPrints>,
+    mut gusts: ResMut<crate::sand_gust::SandGustNow>,
 ) {
     let canvas = frame.levels.checked_sub(1).map(|level| {
         let texel = GroundCanvasFrame::texel(level);
@@ -425,7 +426,12 @@ pub(crate) fn update(
         changes.clear =
             ground.is_some_and(|g| g.stamps.as_ref().is_some_and(|s| s.boots.is_some()));
         sand.0 = None;
+        crate::sand_gust::start(
+            ground.and_then(|g| g.ground.sand_gust),
+            time.elapsed_secs_wrapped(),
+        );
     }
+    gusts.0 = crate::sand_gust::at(time.elapsed_secs_wrapped());
     let Some(g) = ground.filter(|g| g.stamps.as_ref().is_some_and(|s| s.boots.is_some())) else {
         return;
     };
@@ -460,7 +466,12 @@ pub(crate) fn update(
         let mut flat = Vec::new();
         for (i, p) in list.prints.iter_mut().enumerate() {
             let Some(p) = p else { continue };
-            p.filled += dt / p.lasts_s * blows(&wind, p.sole.at, seconds);
+            // The area's strong gust does the most of it, where it has one.
+            let blows = gusts.0.map_or_else(
+                || blows(&wind, p.sole.at, seconds),
+                |(gust, now)| 0.12 + 0.88 * gust.strength(p.sole.at, now) / gust.mean(),
+            );
+            p.filled += dt / p.lasts_s * blows;
             if p.filled >= 1.0 {
                 flat.push(i);
             } else if p.filled - p.told > 0.0015 {

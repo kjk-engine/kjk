@@ -301,6 +301,7 @@ struct FileToml {
     #[serde(default)]
     sand_wakes: Vec<crate::sand_relief::SandWake>,
     sand_rise: Option<crate::sand_rise::SandRiseToml>,
+    sand_gust: Option<crate::sand_gust::SandGustToml>,
     line_map: Option<crate::line_map::LineMapToml>,
     drawn_map: Option<crate::drawn_map::DrawnMapToml>,
     /// The floor shape bake's numbers (`floor_shape::FloorShape`), or none
@@ -533,6 +534,8 @@ pub struct Ground {
     /// The real height of the sand's swells (`sand_rise`), from the file's
     /// `[sand_rise]` table, or none.
     pub sand_rise: Option<crate::sand_rise::SandRise>,
+    /// The strong gusts over the sand (`sand_gust`), or none.
+    pub sand_gust: Option<crate::sand_gust::SandGust>,
     /// The map of the distances to its long cracks (`line_map`), from the
     /// file's `[line_map]` table, or none.
     pub line_map: Option<crate::line_map::LineMap>,
@@ -821,6 +824,14 @@ impl Ground {
                 crate::sand_rise::SandRise::read(table, sand.as_ref(), parsed.sand_wind)
             })
             .transpose()?;
+        let sand_gust = match (parsed.sand_gust, sand.as_ref()) {
+            (Some(table), Some(sand)) => Some(crate::sand_gust::SandGust::read(
+                table,
+                sand,
+                parsed.sand_wind,
+            )?),
+            _ => None,
+        };
         Ok(Ground {
             file: file.to_path_buf(),
             textures: parsed
@@ -860,6 +871,7 @@ impl Ground {
             dunes: parsed.dunes,
             sand_wakes: parsed.sand_wakes,
             sand_rise,
+            sand_gust,
             line_map,
             drawn_map,
             shape: parsed.shape,
@@ -2424,6 +2436,7 @@ impl Plugin for GroundPlugin {
         app.init_resource::<GroundView>()
             .init_resource::<GroundCanvasFrame>()
             .init_resource::<crate::sand_relief::SandPrints>()
+            .init_resource::<crate::sand_gust::SandGustNow>()
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 GroundCanvasFrame,
             >::default())

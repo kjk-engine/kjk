@@ -338,10 +338,16 @@ impl RippleField {
     }
 
     /// The field's unit count at sample `at`, kept inside the field.
-    fn at(&self, at: IVec2) -> u16 {
+    pub(crate) fn at(&self, at: IVec2) -> u16 {
         let x = at.x.clamp(0, self.width as i32 - 1) as usize;
         let y = at.y.clamp(0, self.height as i32 - 1) as usize;
         self.heights[y * self.width as usize + x]
+    }
+
+    /// The height between the crests and the troughs that sunken ripples ease
+    /// to, in the field's steps.
+    pub fn mean(&self) -> f32 {
+        0.3755 * f32::from(self.highest)
     }
 
     /// The field as the shaders read it (`sand_ripples`, binding 77).
@@ -356,6 +362,11 @@ impl RippleField {
             TextureFormat::R16Uint,
             RenderAssetUsages::RENDER_WORLD,
         );
+        // The strong gust redraws a part of it (`sand_gust`).
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST
+            | TextureUsages::COPY_SRC
+            | TextureUsages::RENDER_ATTACHMENT;
         image.data = Some(self.heights.iter().flat_map(|h| h.to_le_bytes()).collect());
         image
     }
@@ -693,12 +704,17 @@ impl SandFloor<'_> {
         let (wx, wy) = (spline(u.x), spline(u.y));
         let dw = [u.x - 0.5, -2.0 * u.x, u.x + 0.5];
         let unit = s.unit_m * s.height;
+        let gust = crate::sand_gust::at(self.now);
         let mut height = 0.0;
         let mut grade = 0.0;
         for (i, (wx, dw)) in wx.into_iter().zip(dw).enumerate() {
             for (j, wy) in wy.into_iter().enumerate() {
                 let at = c.as_ivec2() + IVec2::new(i as i32 - 1, j as i32 - 1);
-                let row = wy * f32::from(s.field.at(at)) * unit;
+                let steps = gust.map_or_else(
+                    || f32::from(s.field.at(at)),
+                    |(gust, seconds)| gust.field(&s.field, at, seconds),
+                );
+                let row = wy * steps * unit;
                 height += wx * row;
                 grade += s.per_m * dw * row;
             }

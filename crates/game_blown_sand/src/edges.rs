@@ -47,7 +47,7 @@ pub struct Wanted {
 }
 
 /// The highest thing at each place, in game space.
-struct Tops {
+pub(crate) struct Tops {
     low: Vec2,
     wide: usize,
     deep: usize,
@@ -55,7 +55,7 @@ struct Tops {
 }
 
 impl Tops {
-    fn of(rooms: &[Room], left_out: &dyn Fn(&str) -> bool) -> Option<Tops> {
+    pub(crate) fn of(rooms: &[Room], left_out: &dyn Fn(&str) -> bool) -> Option<Tops> {
         let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
         for corner in rooms.iter().flat_map(|room| &room.floor).flatten() {
             low = low.min(*corner);
@@ -139,7 +139,7 @@ impl Tops {
     }
 
     /// The highest thing at `p`, far below everything where there is none.
-    fn at(&self, p: Vec2) -> f32 {
+    pub(crate) fn at(&self, p: Vec2) -> f32 {
         let cell = ((p - self.low) / CELL_M).floor();
         if cell.min_element() < 0.0 {
             return f32::NEG_INFINITY;
