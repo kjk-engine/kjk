@@ -34,7 +34,7 @@ pub const DEFAULT_KOTOR_RUN_MPS: f32 = 4.0;
 pub const GROUND_NAV_TURN_DEG_S: f32 = 540.0;
 
 /// Minimum horizontal step considered actual motion (units).
-const GROUND_NAV_MOVE_EPS: f32 = 1e-4;
+pub(super) const GROUND_NAV_MOVE_EPS: f32 = 1e-4;
 
 /// Maximum `ForceLeap` reach (metres).
 const FORCE_LEAP_MAX_RANGE_M: f32 = 30.0;
@@ -375,7 +375,7 @@ pub(super) fn cancel_nav_goal_on_manual_input(
 /// keyed walk to the exposed wires met a steep face 0.4 m north of a corner
 /// of its route. The player then slid east along the face's edge and never
 /// reached the wires.
-fn floor_z_at(
+pub(super) fn floor_z_at(
     level: &super::Level,
     world: &dyn CollisionWorld,
     origin: Vec3,
@@ -522,7 +522,7 @@ pub(crate) fn waist_passes(world: &dyn CollisionWorld, from: Vec3, to: Vec3) -> 
 /// Attempts a horizontal step `[dx, dy]` (units) from `origin` with step-up,
 /// collision sweep, and walkmesh clamping. Returns `(new_origin, hit_normal)` if
 /// the step succeeds (possibly shortened by collision).
-fn try_ground_step(
+pub(super) fn try_ground_step(
     level: &super::Level,
     world: &dyn CollisionWorld,
     origin: Vec3,
@@ -1552,6 +1552,9 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
     let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
         let ps = &mut player.0;
+        // A pushed body stops where it is. The other way to move does not
+        // slide a body (`world::slide`).
+        super::slide::end(ps);
         let was_crossing = had_link
             .get(&id.0.0)
             .is_some_and(|c| c.phase != walk::LinkPhase::Approach)

@@ -211,6 +211,7 @@ fn make_thing(id: u32, sheet: Sheet, lasting: Vec<Lasting>) -> Thing {
             spawn_player_level: 0,
         }),
         persona: None,
+        away: false,
     }
 }
 
@@ -258,6 +259,7 @@ fn run_cast_global(
         minigame: None,
         held: false,
         combat_ai_replaced: false,
+        delivery: sim::script::CastDelivery::RealTime,
         has_nav_links: false,
         cell_id: sim::CellId::ROOT,
         party_view: None,
@@ -432,6 +434,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         };
         assert_eq!(
             run_cast_global(&lib, &module, &[], no_caster, &mut rng, "dc"),
@@ -455,6 +458,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
                 last_power: Some(159),
                 level: 10,
             }),
+            delivery: sim::script::CastDelivery::RealTime,
         };
         assert_eq!(
             run_cast_global(
@@ -1092,6 +1096,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: sim::script::CastDelivery::RealTime,
         };
         let mut resisted_count = 0;
         let mut rng = sim::rng::SimRng::new(42, 0);

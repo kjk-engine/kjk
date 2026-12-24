@@ -824,6 +824,7 @@ impl Cast<'_, '_> {
             rolled: Vec::new(),
             from_item: false,
             area_effect: None,
+            delivery: crate::script::CastDelivery::RealTime,
         }
     }
 
