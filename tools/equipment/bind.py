@@ -357,7 +357,7 @@ def make(name: str) -> dict:
     import clips
     import motion as mo
 
-    bones = mo.motion(GENDER[side]).names
+    bones = list(mo.motion(GENDER[side]).names)          # a list of its own, because the helper joints are added to it
     weight = np.zeros((len(v), len(bones)), np.float32)
     mix, other = {}, mirrored(bones)
 
@@ -475,7 +475,7 @@ def make(name: str) -> dict:
             d = Blend(v[on], h, free, hold, reach)(d.transpose(1, 0, 2).reshape(len(on), -1), want.reshape(len(on), -1)).reshape(len(on), c, 3).transpose(1, 0, 2)
         if k >= 0 and pt_field(name, names[k], "snug"):
             # A scarf lies on the neck. If the stiff plates around it held it, a neck that bends would come through it.
-            w = wide(ride(side, v[on], outward[on], h))
+            w = gripped(name, m, names, v, point, on, wide(ride(side, v[on], outward[on], h)), mix, k)
         elif not bone:
             # Where the body hangs on other bones than the plate, the soft part goes with the body and slides below the plate.
             agree = core.smoothstep(*AGREE, 1 - np.abs(w - plain).sum(1) / 2)
@@ -826,6 +826,18 @@ def bend_wide(v, point, weight, k: int, ring: list, far: float, near: float = 0.
         d, i = core.B.cKDTree(v[ids]).query(v[on])
         share = (1 - core.smoothstep(near, far, d))[:, None]
         weight[on] = share * weight[ids[i]] + (1 - share) * weight[on]
+
+
+def gripped(name: str, m: dict, names: list, v, point, on, weight, mix: dict, k: int, near: float = 0.008):
+    """The weights of a strap that rides on the skin, with the bones of the stiff things that hold it, such as a buckle with `"grips": 25`.
+
+    The strap goes with the body, and a stiff buckle cannot bend with it. In a somersault a belt slid a centimetre away from its buckle. So the
+    strap takes the bones of the buckle up to `near` metres from it, and gives them up over the millimetres that the outfit file names."""
+    for p in pt.load(name)["parts"]:
+        for root in [r for r in mix if p.get("grips") and names[r] in (p["name"], p["name"] + "_l", p["name"] + "_r") and under_part(m, names, r) == k]:
+            much = 1 - core.smoothstep(near, near + p["grips"] / 1000, core.B.cKDTree(v[point == root]).query(v[on])[0])[:, None]
+            weight = much * mix[root] + (1 - much) * weight
+    return weight
 
 
 def strapped(names: list, v, point, weight, k: int, strap: str, fade: float) -> None:

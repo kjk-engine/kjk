@@ -2151,7 +2151,7 @@
    "material": "pants",
    "thick": 2.4,
    "round": 1.1,
-   "lift": 0.4,
+   "lift": 1.4,
    "over": [
     "shoe",
     "sole",
@@ -2184,7 +2184,7 @@
    "material": "stripe",
    "thick": 2.4,
    "round": 1.1,
-   "lift": 0.4,
+   "lift": 1.4,
    "over": [
     "shoe",
     "sole",
@@ -2288,7 +2288,8 @@
      -6,
      35
     ]
-   ]
+   ],
+   "grips": 25
   },
   {
    "name": "inlay",
@@ -2740,7 +2741,8 @@
       ]
      ]
     }
-   ]
+   ],
+   "stays": false
   },
   {
    "name": "binding",
@@ -2937,7 +2939,7 @@
   {
    "name": "clasp_b_bar",
    "on": "trunk",
-   "kind": "box",
+   "kind": "pad",
    "material": "steel",
    "side": "right",
    "on_top_of": "clasp_b",
