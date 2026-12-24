@@ -4,16 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value};
 use sim_core::{DetQuat, InternId, MAX_ORIGIN_MM};
-use vehicle_api::records::VEHICLE;
+use vehicle_api::records::{ENCOUNTER, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
-use crate::generator::{LIGHT_YEAR_KM, sector_of};
+use crate::generator::sector_of;
 use crate::orbit::{Orbit, Spin};
 use crate::records::{
     BODY, BodyKind, BodyRecord, GALAXY, GalaxyRecord, LANE, LOOK, LaneRecord, LookRecord,
     MapEntryRecord, OrbitRecord, POI, PORT, PoiRecord, PortRecord, SITE, STATION, SYSTEM, SiteKind,
-    SiteRecord, StationRecord, SystemRecord, TransitionKind,
+    SiteRecord, StationRecord, SystemRecord, TRAVEL, TransitionKind,
 };
+use crate::travel::{DEFAULT_TRAVEL, TravelDef, TravelRegistry, light_years};
 
 const MM_PER_KM: f64 = 1_000_000.0;
 
@@ -162,6 +163,7 @@ pub struct UniverseCatalog {
     ports: BTreeMap<InternId, PortDef>,
     pois: BTreeMap<InternId, PoiDef>,
     looks: BTreeMap<InternId, LookDef>,
+    travels: BTreeMap<InternId, TravelDef>,
     places: BTreeMap<InternId, Place>,
 }
 
@@ -273,10 +275,12 @@ fn read<T: FromRecord, D>(
 impl UniverseCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. `vehicles` has the vehicles that the
-    /// stations are. Every wrong record is reported, and not only the first one.
+    /// stations are and the fights that wait on the lanes, and `travels` the travel rules
+    /// of the engine. Every wrong record is reported, and not only the first one.
     pub fn build<'a>(
         records: impl IntoIterator<Item = (&'a str, &'a Value)>,
         vehicles: &VehicleCatalog,
+        travels: &TravelRegistry,
     ) -> Result<Self, Vec<CatalogError>> {
         let mut all = Self::default();
         let mut faults = Faults::default();
@@ -291,7 +295,7 @@ impl UniverseCatalog {
                 );
                 continue;
             }
-            if let Err(field) = all.read_one(id, name, value) {
+            if let Err(field) = all.read_one(id, name, value, travels) {
                 faults.unread.insert(id);
                 faults.errors.push(CatalogError {
                     record: name.to_string(),
@@ -308,7 +312,13 @@ impl UniverseCatalog {
         }
     }
 
-    fn read_one(&mut self, id: InternId, name: &str, value: &Value) -> Result<(), FieldError> {
+    fn read_one(
+        &mut self,
+        id: InternId,
+        name: &str,
+        value: &Value,
+        travels: &TravelRegistry,
+    ) -> Result<(), FieldError> {
         let own = name.to_string();
         match kind_of(name) {
             GALAXY => read(id, name, value, &mut self.galaxies, &|id, _, record| {
@@ -358,6 +368,11 @@ impl UniverseCatalog {
                 })
             }),
             LOOK => read(id, name, value, &mut self.looks, &look),
+            TRAVEL => {
+                let travel = TravelDef::read(id, name, value, travels)?;
+                self.travels.insert(id, travel);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -368,7 +383,8 @@ impl UniverseCatalog {
         self.find_places(faults);
         self.find_systems(faults);
         self.find_sites(faults);
-        self.find_lanes(faults);
+        self.find_travels(faults);
+        self.find_lanes(vehicles, faults);
         self.find_ports(vehicles, faults);
     }
 
@@ -589,10 +605,39 @@ impl UniverseCatalog {
         }
     }
 
-    /// Finds out which systems each lane joins.
-    fn find_lanes(&mut self, faults: &mut Faults) {
+    /// Checks the travel rules that the galaxies name.
+    fn find_travels(&self, faults: &mut Faults) {
+        for galaxy in self.galaxies.values() {
+            if let Some(travel) = &galaxy.record.travel {
+                let known = |id: InternId| self.travels.contains_key(&id);
+                faults.find(&galaxy.name, "travel", travel, &[TRAVEL], known);
+            }
+        }
+    }
+
+    /// Finds out which systems each lane joins, and checks the fight that waits on it.
+    fn find_lanes(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
         let mut joined = Vec::new();
         for lane in self.lanes.values() {
+            if lane.record.danger_thousandths > 1_000 {
+                faults.add(
+                    &lane.name,
+                    "danger_thousandths",
+                    "it goes from 0 to 1000 thousandths",
+                );
+            }
+            if let Some(ambush) = &lane.record.ambush {
+                let fight = |id: InternId| vehicles.encounter(id);
+                let known = |id: InternId| fight(id).is_some();
+                let found = faults.find(&lane.name, "ambush", ambush, &[ENCOUNTER], known);
+                if (found.and_then(fight)).is_some_and(|fight| fight.record.ship.is_some()) {
+                    faults.add(
+                        &lane.name,
+                        "ambush",
+                        format!("`{ambush}` is a fight in a module and not on a lane"),
+                    );
+                }
+            }
             let known = |id: InternId| {
                 self.systems.contains_key(&id)
                     || self.bodies.contains_key(&id)
@@ -730,6 +775,17 @@ impl UniverseCatalog {
             .filter_map(|name| self.sites.get(&InternId::of(name)))
     }
 
+    /// The sites where ships can land, by the numbers of their names.
+    pub fn landable(&self) -> impl Iterator<Item = &SiteDef> {
+        (self.sites.values()).filter(|site| site.of.is_some() && !site.record.landings.is_empty())
+    }
+
+    /// The site where ships can land in the area `area`, which is a module or a map.
+    pub fn landable_in(&self, area: &str) -> Option<&SiteDef> {
+        self.landable()
+            .find(|site| site.record.module.eq_ignore_ascii_case(area))
+    }
+
     /// The sites that the galaxy map of KOTOR can offer, each with what its
     /// record says about the map. A site that no place lists is not among them.
     pub fn on_galaxy_map(&self) -> impl Iterator<Item = (&SiteDef, &MapEntryRecord)> {
@@ -774,6 +830,11 @@ impl UniverseCatalog {
 
     pub fn look(&self, name: Option<&str>) -> Option<&LookDef> {
         self.looks.get(&InternId::of(name?))
+    }
+
+    /// Every body, station and point of interest.
+    pub fn places(&self) -> impl Iterator<Item = &Place> {
+        self.places.values()
     }
 
     /// The body, the station or the point of interest with this number.
@@ -844,13 +905,39 @@ impl UniverseCatalog {
     /// How far two systems are from each other, in light years.
     pub fn light_years(&self, from: InternId, to: InternId) -> Option<f64> {
         let (from, to) = (self.systems.get(&from)?, self.systems.get(&to)?);
-        let squared: f64 = (from.record.galaxy_km.iter().zip(to.record.galaxy_km))
-            .map(|(from, to)| {
-                let away = (i128::from(*from) - i128::from(to)) as f64 / LIGHT_YEAR_KM as f64;
-                away * away
-            })
-            .sum();
-        Some(squared.sqrt())
+        Some(light_years(from.record.galaxy_km, to.record.galaxy_km))
+    }
+
+    /// The rules for ships in a system: those of its galaxy, or the usual ones. A game
+    /// without any has none.
+    pub fn travel_in(&self, system: InternId) -> Option<&TravelDef> {
+        let galaxy = self.systems.get(&system)?.record.galaxy.as_deref();
+        let own = (galaxy.and_then(|galaxy| self.galaxies.get(&InternId::of(galaxy))))
+            .and_then(|galaxy| galaxy.record.travel.as_deref());
+        self.travels
+            .get(&InternId::of(own.unwrap_or(DEFAULT_TRAVEL)))
+    }
+
+    /// The body or the station that a ship goes to when its pilot chose `goal`. For a
+    /// system it is its first planet, or its first star when it has none.
+    pub fn arrival_at(&self, goal: InternId) -> Option<InternId> {
+        if let Some(place) = self.places.get(&goal) {
+            let is_rock = matches!(place.kind, PlaceKind::Body(BodyKind::Belt | BodyKind::Ring));
+            return (!is_rock && place.kind != PlaceKind::Poi).then_some(goal);
+        }
+        let system = self.systems.get(&goal)?;
+        let of_kind = |kind: BodyKind| {
+            let mut places = system.places.iter();
+            places.find(|id| self.places[*id].kind == PlaceKind::Body(kind))
+        };
+        (of_kind(BodyKind::Planet).or_else(|| of_kind(BodyKind::Star))).copied()
+    }
+
+    /// How far the surface of a body is from its middle, in millimetres. A station has
+    /// none.
+    pub fn radius_mm(&self, place: InternId) -> i64 {
+        let body = self.bodies.get(&place);
+        body.and_then(|body| mm(body.record.radius_km)).unwrap_or(0)
     }
 }
 
@@ -904,6 +991,12 @@ fn body(id: InternId, name: &str, record: BodyRecord) -> Result<BodyDef, FieldEr
     })
 }
 
+/// How many places for ships an area has at most.
+const MOST_LANDINGS: usize = 256;
+
+/// How far from the middle of an area a ship can land, in metres.
+const FARTHEST_LANDING_M: f32 = 100_000.0;
+
 fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldError> {
     if record.module.is_empty() {
         return Err(FieldError::new("module", "a site names an area"));
@@ -920,6 +1013,21 @@ fn site(id: InternId, name: &str, record: SiteRecord) -> Result<SiteDef, FieldEr
             "transition",
             "no version of kjk can fly down to a planet without a break yet. Use `loading` or `masked`",
         ));
+    }
+    if record.landings.len() > MOST_LANDINGS {
+        return Err(FieldError::new(
+            "landings",
+            format!("an area has at most {MOST_LANDINGS} places for ships"),
+        ));
+    }
+    for (nth, landing) in record.landings.iter().enumerate() {
+        let is_inside = |metres: &f32| metres.is_finite() && metres.abs() <= FARTHEST_LANDING_M;
+        if !landing.at.iter().all(is_inside) || !landing.facing_deg.is_finite() {
+            return Err(FieldError::new(
+                format!("landings[{nth}].at"),
+                format!("a ship lands at most {FARTHEST_LANDING_M} m from the middle of the area"),
+            ));
+        }
     }
     if let Some(entry) = &record.galaxy_map {
         if !entry.at.iter().all(|part| (0.0..=1.0).contains(part)) {

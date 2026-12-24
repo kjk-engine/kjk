@@ -13,7 +13,7 @@ use sim_world::craft::{
     CraftBody, CraftMissile, CraftStats, CraftSystems, Seats, triggers, vehicle_buttons,
 };
 use sim_world::{Clock, Id};
-use vehicle_api::{Channel, Effect, PartRules, VehicleCatalog, VehicleDef};
+use vehicle_api::{Channel, Effect, PartRules, Supply, VehicleCatalog, VehicleDef};
 
 use super::{RuleBookRes, Static, StepReason, Streams};
 use rules::RuleBook;
@@ -50,13 +50,9 @@ pub fn part_rules(book: &RuleBook) -> PartRules {
 
 /// How many times as long a gun needs between two shots because of the power of the
 /// weapons.
-pub(super) fn slower_guns(
-    catalog: &VehicleCatalog,
-    systems: &CraftSystems,
-    rules: &PartRules,
-) -> f32 {
+pub(super) fn slower_guns(supply: &Supply, rules: &PartRules) -> f32 {
     // Without any power the guns do not work at all.
-    1.0 / fmax(catalog.boosted(systems, Channel::Weapons, rules), 0.1)
+    1.0 / fmax(supply.boosted(Channel::Weapons, rules), 0.1)
 }
 
 /// The parts of every craft do their work for one tick, and what each craft can do

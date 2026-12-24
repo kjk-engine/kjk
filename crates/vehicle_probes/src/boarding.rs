@@ -18,7 +18,6 @@ use sim::{Command, Seat, TickInput};
 use sim_core::quat::DVec3;
 use sim_core::{CellId, SimId};
 use sim_world::craft::CraftBody;
-use universe_host::probes::rig::change_world;
 
 use crate::crew::{
     Crew, Docking, Doing, FRAME_S, Goal, Leaving, PILOT, StandUp, WALKER, Walk, craft_in, later,
@@ -108,7 +107,7 @@ impl Group {
         voyage.drive.tick(&input);
         let mut voyage = voyage.with_insides()?;
         for (nth, place) in PLACES_ABOARD.iter().enumerate().skip(2) {
-            stand_in(&mut voyage, Seat(nth as u8), *place)?;
+            stand_in(&mut voyage.drive, Seat(nth as u8), *place)?;
         }
         let levels = [SPACE, ABOARD, INSIDE]
             .map(|cell| (cell, level_at(cell, &space, &catalog)))
@@ -170,28 +169,16 @@ impl Group {
 }
 
 /// Puts the character of `seat` on the deck of the ship.
-fn stand_in(voyage: &mut Voyage, seat: Seat, place: [f32; 2]) -> Result<(), String> {
-    let body = voyage
-        .drive
-        .snapshot()?
-        .body(seat)
-        .ok_or("a player is gone")?
-        .id;
-    let universe = &mut voyage.drive.universe;
+pub(crate) fn stand_in(drive: &mut Drive, seat: Seat, place: [f32; 2]) -> Result<(), String> {
+    let body = drive.snapshot()?.body(seat).ok_or("a player is gone")?.id;
+    let universe = &mut drive.universe;
     if !universe.rehome_entity(body, SPACE, ABOARD) {
         return Err(format!("{seat:?} does not get into the ship"));
     }
     let mut origin = [place[0], place[1], FLOOR_M].map(|metres| metres / UNIT);
     origin[2] -= sim::motion::SOLE_Z;
-    let mut is_there = false;
-    change_world(universe, ABOARD, |world| {
-        let own = world.entities.iter_mut().find(|one| one.id == body);
-        if let Some(player) = own.and_then(|own| own.player.as_mut()) {
-            player.origin = origin;
-            player.velocity = [0.0; 3];
-            is_there = true;
-        }
-    });
+    let inside = universe.cell_mut(ABOARD).ok_or("the ship has no inside")?;
+    let is_there = inside.sim_mut().put_character(body, origin);
     (is_there.then_some(())).ok_or(format!("{seat:?} is not in the ship"))
 }
 

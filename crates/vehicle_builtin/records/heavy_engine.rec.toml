@@ -1,0 +1,10 @@
+schema = 1
+record = "kjk.vehicles:part/heavy_engine"
+
+[fields]
+name = "Heavy engine"
+kind = "engine"
+size = 5
+mass_kg = 45000
+points = 3500
+power_draw = 12

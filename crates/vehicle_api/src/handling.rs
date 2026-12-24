@@ -93,6 +93,14 @@ pub trait Surroundings {
     /// What a sphere of `radius` metres meets first on its way from `from` to
     /// `to`.
     fn sweep(&self, from: [f32; 3], to: [f32; 3], radius: f32) -> Option<Touch>;
+
+    /// Whether there is certainly nothing within `radius` metres of `at`, as in
+    /// open space. A model can leave out its sweeps then. `false` stands for
+    /// something and for an answer that nobody worked out.
+    fn is_clear(&self, at: [f32; 3], radius: f32) -> bool {
+        let _ = (at, radius);
+        false
+    }
 }
 
 /// Everything that a handling model knows besides the craft itself.

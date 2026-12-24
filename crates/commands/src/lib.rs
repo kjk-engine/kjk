@@ -125,6 +125,8 @@ pub enum ArgKind {
     Vehicle,
     /// An AI pilot of vehicles, by the id of its record in the same way.
     Pilot,
+    /// A star, a planet, a moon or a station, by the id of its record in the same way.
+    SpacePlace,
     /// One of these words.
     OneOf(&'static [&'static str]),
     /// A command's name.
@@ -322,6 +324,8 @@ pub struct Facts {
     pub vehicles: Option<Vec<String>>,
     /// The ids of the records of all AI pilots of vehicles.
     pub pilots: Option<Vec<String>>,
+    /// The ids of the records of all stars, planets, moons and stations.
+    pub places: Option<Vec<String>>,
     /// The commands that mods add (`kjkconsole.2da`).
     pub mods: Arc<mods::Table>,
     /// What the player's crosshair is on.
@@ -587,6 +591,9 @@ fn value(
             record_known(&lower, facts.vehicles.as_ref(), "vehicle").map(Value::Word)
         }
         ArgKind::Pilot => record_known(&lower, facts.pilots.as_ref(), "pilot").map(Value::Word),
+        ArgKind::SpacePlace => {
+            record_known(&lower, facts.places.as_ref(), "place").map(Value::Word)
+        }
         ArgKind::Who => match lower.as_str() {
             "me" => Ok(Value::Who(Who::Me)),
             _ => match lower.parse::<u8>() {

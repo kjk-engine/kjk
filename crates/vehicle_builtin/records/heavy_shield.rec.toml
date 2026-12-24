@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:part/heavy_shield"
+
+[fields]
+name = "Heavy shield generator"
+kind = "shield"
+size = 4
+mass_kg = 12000
+points = 1500
+power_draw = 24
+
+[fields.shield]
+points = 2500
+recharge_per_s = 60
+recharge_after_ms = 8000

@@ -127,7 +127,7 @@ impl VehicleCatalog {
             all.recharge_per_s = all.recharge_per_s.saturating_add(per_s as u32);
             all.recharge_after_ms = all.recharge_after_ms.max(shield.recharge_after_ms);
         }
-        let mut faster = self.boosted(systems, Channel::Shields, rules);
+        let mut faster = supply.boosted(Channel::Shields, rules);
         if self.has_effect(systems, Effect::ShieldOvercharge) {
             faster *= rules.overcharge;
             all.recharge_after_ms = 0;

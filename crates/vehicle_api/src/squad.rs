@@ -6,7 +6,7 @@
 use record_types::{FieldError, FromRecord, Value};
 use sim_core::math::{Vec3, dot, fmax};
 use sim_core::{CraftPos, DetQuat, SimId};
-use sim_world::craft::RigidState;
+use sim_world::craft::{Helm, RigidState};
 
 use crate::records::FormationRecord;
 
@@ -34,7 +34,7 @@ pub enum Targets {
     Nobody,
 }
 
-/// What the squad and the orders tell an AI pilot.
+/// What the squad, the players on the bridge and the orders tell an AI pilot.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Orders {
     pub targets: Targets,
@@ -43,6 +43,9 @@ pub struct Orders {
     /// Which place of the formation the craft has. Crafts that attack the same enemy
     /// come from different sides.
     pub slot: u8,
+    /// The order for the helm that the pilot carries out. Only a pilot who stands in for
+    /// a player has one.
+    pub helm: Option<Helm>,
 }
 
 /// A craft of a squad.

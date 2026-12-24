@@ -5,28 +5,34 @@
 //! the authority. In every tick the pilot then moves the same controls that a
 //! player has ([`vehicle_steer`]). How a pilot decides and how it flies comes from the
 //! crates that plug into the engine (`vehicle_api::PilotModel`).
+//!
+//! A ship with a [`Helm`] carries out the order of a player in the same way. A helmsman who
+//! has no body moves the controls until somebody steers by hand.
 
-use bevy_ecs::prelude::{Query, Res, ResMut, Without};
+use bevy_ecs::prelude::{Commands, Entity, Query, Res, ResMut, Without};
 use bevy_ecs::system::ParamSet;
 use sim_core::SimId;
-use sim_core::math::{dot, sub};
+use sim_core::math::{dot, fclamp, short_to_degrees};
 use sim_world::contacts::Contacts;
 use sim_world::craft::CellPhysics;
 use sim_world::craft::{
-    AttachSlot, Attached, CraftBody, CraftMissile, CraftPilot, SeatState, Seats,
+    AttachSlot, Attached, ControlFrame, Course, CraftBody, CraftMissile, CraftPilot, Helm,
+    SeatState, Seats,
 };
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Fighting, Id};
-use vehicle_api::{PilotDef, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef};
+use vehicle_api::{
+    PilotDef, PilotView, SeenCraft, SensorNumbers, VehicleCatalog, VehicleDef, apart, turned,
+};
 
 use super::craft_guns::most_lag;
 use super::craft_missiles::{Gunner, Locking, lock};
 use super::craft_sensors::{Afloat, look_around};
-use super::craft_sky::{Crafts, Flight, Flown, Sky};
+use super::craft_sky::{Crafts, Flight, Known, Sky};
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, StepReason, Streams, craft_squads, craft_turrets};
-use crate::action::Action;
+use crate::action::{Action, HelmOrder};
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
 
@@ -47,25 +53,47 @@ fn each(
     mut with: impl FnMut(&PilotDef, CraftPilot, &PilotView<'_>),
 ) {
     let mut others: Vec<SeenCraft<'_>> = Vec::new();
-    for own in &flight.list {
+    let courses = (!plans).then(|| flight.courses());
+    let (mut marks, mut found) = (Vec::new(), Vec::new());
+    for (nth, own) in flight.list.iter().enumerate() {
         let (Some(pilot), Some(stats)) = (own.pilot, &own.stats) else {
             continue;
         };
         let Some(skill) = catalog.pilot(pilot.skill) else {
             continue;
         };
-        if !is_due(own.seen.id) {
+        // A helmsman has the order already and plans nothing.
+        if !is_due(own.seen.id) || plans && own.helm.is_some() {
             continue;
         }
         let ahead = skill.model.looks_ahead_s(&skill.numbers);
-        let matters = |other: &&Flown<'_>| {
-            other.seen.id != own.seen.id
-                && (plans || pilot.target == Some(other.seen.id) || can_meet(own, other, ahead))
-        };
+        let known = Known::by(contacts, own);
         others.clear();
-        others.extend(
-            (flight.list.iter().filter(matters)).map(|other| flight.seen_by(contacts, own, other)),
-        );
+        match &courses {
+            None => {
+                known.all(flight, &mut found);
+                let all = flight.list.iter().zip(&found).enumerate();
+                others.extend(
+                    (all.filter(|(at, _)| *at != nth))
+                        .map(|(_, (other, is_known))| flight.seen_by(|| *is_known, own, other)),
+                );
+            }
+            Some(courses) => {
+                let seen = |at: usize| {
+                    let other = &flight.list[at];
+                    flight.seen_by(|| known.has(other.seen.id), own, other)
+                };
+                let near = courses.meet(nth, ahead, &mut marks);
+                others.extend(near.filter(|at| *at != nth).map(seen));
+                // The list is by rising number, also with the target.
+                let target = pilot.target.and_then(|id| Some((id, flight.place_of(id)?)));
+                if let Some((id, at)) = target
+                    && let Err(before) = others.binary_search_by_key(&id, |other| other.id)
+                {
+                    others.insert(before, seen(at));
+                }
+            }
+        }
         let orders = match plans {
             true => craft_squads::new_orders((flight, contacts), catalog, own),
             false => craft_squads::standing_orders(flight, catalog, own),
@@ -88,22 +116,12 @@ fn each(
     }
 }
 
-/// Whether `other` can come close to `own` in the next `ahead` seconds when both fly on
-/// as they do now. Pilots keep more room than the sizes of both, so it counts twice.
-fn can_meet(own: &Flown<'_>, other: &Flown<'_>, ahead: f32) -> bool {
-    let way = other.seen.body.pos.minus(own.seen.body.pos);
-    let closing = sub(own.seen.body.vel, other.seen.body.vel);
-    let room = 2.0 * (own.seen.vehicle.reach + other.seen.vehicle.reach);
-    let most = room + dot(closing, closing).sqrt() * ahead;
-    dot(way, way) <= most * most
-}
-
 /// Whether a cell can have an AI gunner now. A cell without one and without an AI pilot
 /// leaves all of this out.
 fn has_guns(catalog: &VehicleCatalog, crafts: &Crafts<'_, '_>) -> bool {
     crafts.iter().any(|(_, craft, seats, ..)| {
         let vehicle = catalog.vehicle(craft.class).filter(|_| seats.is_some());
-        vehicle.is_some_and(|own| (0..own.seats.len()).any(|nth| own.has_gunner(nth)))
+        vehicle.is_some_and(VehicleDef::has_gunners)
     })
 }
 
@@ -119,7 +137,9 @@ pub(super) fn vehicle_pilots(
         Crafts<'_, '_>,
         Query<(&Id, &mut CraftPilot)>,
         Locking<'_, '_>,
+        Query<(Entity, &Id, &CraftBody, Option<&Helm>), Without<CraftMissile>>,
     )>,
+    mut commands: Commands,
 ) {
     let level = sky.level.0.clone();
     let catalog = &**level.vehicles();
@@ -130,7 +150,14 @@ pub(super) fn vehicle_pilots(
     if !has_sensors && !contacts.is_empty() {
         contacts.clear();
     }
-    if !has_sensors && crafts.p1().is_empty() && !has_guns(catalog, &crafts.p0()) {
+    let is_helm = |(_, action): &&(Seat, Action)| matches!(action, Action::OrderHelm(_));
+    let orders: Vec<(Seat, Action)> = (inputs.0.actions().iter())
+        .filter(is_helm)
+        .cloned()
+        .collect();
+    let has_helm = !orders.is_empty() || crafts.p3().iter().any(|(.., helm)| helm.is_some());
+    let has_pilots = !crafts.p1().is_empty() || has_guns(catalog, &crafts.p0());
+    if !has_sensors && !has_helm && !has_pilots {
         return;
     }
     let mut flight = sky.flight(catalog, &crafts.p0());
@@ -170,11 +197,63 @@ pub(super) fn vehicle_pilots(
         _ => None,
     };
     for (seat, order) in inputs.0.actions().iter().filter_map(is_order) {
-        let ship = sky.ship_of(seat, &crafts.p0());
-        let marks = ship.map_or_else(Vec::new, |ship| flight.marks(&contacts, ship, fresh_ms));
+        let ship = sky.ship_of(seat, &crafts.p0()).map(|(ship, _)| ship);
+        let marks = ship.map_or_else(Vec::new, |ship| {
+            flight.marks(&contacts, (ship, None), fresh_ms)
+        });
         match ship.and_then(|ship| craft_squads::order(&mut flight, ship, order, &marks)) {
             Some(told) => decided.extend(told),
             None => notices.0.push((seat, Notice::CannotUse)),
+        }
+    }
+    if has_helm {
+        let given: Vec<(SimId, Option<Helm>)> = (orders.iter())
+            .filter_map(|(seat, action)| {
+                let Action::OrderHelm(order) = action else {
+                    return None;
+                };
+                let ship = sky.ship_of(*seat, &crafts.p0());
+                let view = inputs.0.get(*seat).map(|command| command.angles);
+                let ship = ship.filter(|(ship, _)| {
+                    let all = crafts.p3();
+                    (all.iter().find(|(_, id, ..)| id.0 == *ship))
+                        .is_some_and(|(_, _, body, _)| catalog.flies(body))
+                });
+                let given = ship.and_then(|ship| {
+                    Some((
+                        ship.0,
+                        helm_order(&flight, &contacts, (ship, view), *order)?,
+                    ))
+                });
+                if given.is_none() {
+                    notices.0.push((*seat, Notice::CannotUse));
+                }
+                given
+            })
+            .collect();
+        for (entity, id, _, helm) in &crafts.p3() {
+            let told = given.iter().rev().find(|(ship, _)| *ship == id.0);
+            // An order about a craft that is gone or out of action ends.
+            let is_over = || {
+                let target = helm.and_then(Helm::target);
+                target.is_some_and(|target| {
+                    flight
+                        .find(target)
+                        .is_none_or(|craft| craft.seen.is_disabled)
+                })
+            };
+            match told {
+                Some((_, Some(helm))) => {
+                    commands.entity(entity).insert(*helm);
+                }
+                Some((_, None)) => {
+                    commands.entity(entity).remove::<Helm>();
+                }
+                None if is_over() => {
+                    commands.entity(entity).remove::<Helm>();
+                }
+                None => {}
+            }
         }
     }
     each(
@@ -232,7 +311,8 @@ pub(super) fn vehicle_pilots(
             only: Some(pilot?.target?),
         })
     };
-    let marks = |craft: SimId| flight.marks(&contacts, craft, fresh_ms);
+    let marks =
+        |craft: SimId, only: Option<SimId>| flight.marks(&contacts, (craft, only), fresh_ms);
     let book = &sky.rulebook.0;
     let mut all = crafts.p2();
     for (id, _, mut seats, _) in &mut all {
@@ -253,6 +333,67 @@ pub(super) fn vehicle_pilots(
         gunner,
         marks,
     );
+}
+
+/// What the ship `ship` does when somebody in its seat `nth` who looks at `view` gives the
+/// order `order`. `Some(None)` ends the order that it had. There is no answer when the seat
+/// gives no orders, or when there is no craft that the order can be about.
+fn helm_order(
+    flight: &Flight<'_>,
+    contacts: &Contacts,
+    ((ship, nth), view): ((SimId, u8), Option<[i16; 3]>),
+    order: HelmOrder,
+) -> Option<Option<Helm>> {
+    let own = flight.find(ship)?;
+    let seat = own.seen.vehicle.seats.get(usize::from(nth))?;
+    if !seat.commands() {
+        return None;
+    }
+    let (course, speed) = match order {
+        HelmOrder::End => return Some(None),
+        HelmOrder::Course { speed } => {
+            let [down, left, _] = view?.map(short_to_degrees);
+            (Course::Heading(turned([left, -down, 0.0])), speed)
+        }
+        HelmOrder::Keep {
+            to,
+            side,
+            far_m,
+            speed,
+        } => {
+            let body = &own.seen.body;
+            let nose = body.rot.turn_f32([1.0, 0.0, 0.0]);
+            let known = Known::by(contacts, own);
+            let others = || {
+                (flight.list.iter()).filter(|other| {
+                    other.seen.id != ship && !other.seen.is_disabled && known.has(other.seen.id)
+                })
+            };
+            let ahead = || {
+                others()
+                    .map(|other| (apart(nose, other.seen.body.pos.minus(body.pos)), other))
+                    .reduce(|a, b| if b.0 < a.0 { b } else { a })
+                    .map(|(_, other)| other)
+            };
+            let to = match to.or(own.lock) {
+                Some(id) => others().find(|other| other.seen.id == id)?,
+                None => ahead()?,
+            };
+            let way = to.seen.body.pos.minus(body.pos);
+            let most = f32::from(u16::MAX);
+            let far_m = match far_m {
+                0 => fclamp(dot(way, way).sqrt(), 1.0, most) as u16,
+                far_m => far_m,
+            };
+            let to = to.seen.id;
+            (Course::Keep { to, side, far_m }, speed)
+        }
+    };
+    Some(Some(Helm {
+        course,
+        speed,
+        is_let_go: false,
+    }))
 }
 
 /// `Stage::MoveVehicleSteer`: what a companion in a seat decided about its own
@@ -286,6 +427,7 @@ type Steered = (
     &'static mut CraftBody,
     Option<&'static mut Seats>,
     Option<&'static CraftPilot>,
+    Option<&'static Helm>,
 );
 
 /// Who sits in a seat and is not played by anybody does nothing with its body.
@@ -301,7 +443,8 @@ fn rest(scripts: &Scripts, mut people: Query<'_, '_, Riders>) {
 }
 
 /// The AI pilots steer, and the AI gunners aim and fire. A client that runs ahead of
-/// the host leaves this out, because it moves only the crafts of its own player.
+/// the host moves only the crafts of its own player, so it carries out only the orders for
+/// their helms.
 fn steer(
     sky: &Sky<'_, '_>,
     contacts: &Contacts,
@@ -314,38 +457,57 @@ fn steer(
         ),
     >,
 ) {
-    if sky.clock.reason == StepReason::Predict {
-        return;
-    }
+    let predicting = sky.clock.reason == StepReason::Predict;
     let level = sky.level.0.clone();
     let catalog = &**level.vehicles();
-    let flies = crafts.p1().iter().any(|(.., pilot)| pilot.is_some());
-    if !flies && !has_guns(catalog, &crafts.p0()) {
+    let has_helm = crafts.p1().iter().any(|(.., helm)| helm.is_some());
+    let mut flies = || {
+        crafts
+            .p1()
+            .iter()
+            .any(|(_, _, _, pilot, _)| pilot.is_some())
+    };
+    if !has_helm && (predicting || !flies() && !has_guns(catalog, &crafts.p0())) {
         return;
     }
     let flight = sky.flight(catalog, &crafts.p0());
     let mut steered = Vec::new();
+    let by_order = |id: SimId| flight.find(id).is_some_and(|craft| craft.helm.is_some());
     each(
         (sky, catalog),
         (&flight, contacts),
-        (|_| true, false),
+        (|id| !predicting || by_order(id), false),
         |skill, pilot, view| {
             let seat = view.own.vehicle.pilot_seat();
             steered.push((view.own.id, seat, skill.model.steer(&pilot, view)));
         },
     );
-    for (id, mut craft, seats, _) in &mut crafts.p1() {
+    for (id, mut craft, seats, ..) in &mut crafts.p1() {
         let Some(own) = flight.find(id.0) else {
             continue;
         };
+        let steering = steered.binary_search_by_key(&id.0, |(id, ..)| *id);
+        if own.helm.is_some() {
+            // The player at the helm still looks around, fires and presses the buttons.
+            if let Ok(at) = steering {
+                let (.., steering) = steered[at];
+                craft.control = ControlFrame {
+                    look: craft.control.look,
+                    buttons: craft.control.buttons | steering.control.buttons,
+                    ..steering.control
+                };
+            }
+        }
+        if predicting {
+            continue;
+        }
         let mut states: Vec<(usize, SeatState)> = (own.gunners.iter())
             .map(|gunning| {
                 let state = craft_turrets::shoot(&sky.clock, &flight, own, gunning);
                 (gunning.seat, state)
             })
             .collect();
-        let steering = steered.binary_search_by_key(&id.0, |(id, ..)| *id);
-        if let Ok(at) = steering {
+        if let (Ok(at), None) = (steering, own.helm) {
             let (_, seat, steering) = steered[at];
             craft.control = steering.control;
             let state = seat.and_then(|seat| Some((seat, *seats.as_ref()?.0.get(seat)?)));

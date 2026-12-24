@@ -10,6 +10,7 @@ use sim_world::Id;
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, CraftBody, CraftPilot, CraftSystems, RigidState, Seats, Wing,
 };
+use space_api::records::LandingRecord;
 use vehicle_api::{VehicleDef, turned};
 
 use super::cheats::Outcome;
@@ -122,7 +123,7 @@ fn ship_of(world: &mut World, who: SimId) -> Option<SimId> {
 }
 
 /// The place behind the last one that somebody has in the squad of `leader`.
-fn free_slot(world: &mut World, leader: SimId) -> u8 {
+pub(super) fn free_slot(world: &mut World, leader: SimId) -> u8 {
     let mut pilots = world.query::<&CraftPilot>();
     let last = (pilots.iter(world))
         .filter_map(|pilot| pilot.wing)
@@ -201,8 +202,34 @@ fn formed_up(
     })
 }
 
+/// Where the craft `id` stands when it lands at `landing` in this cell. It comes from
+/// another cell and is of the class `class`. There is no answer while another craft is in
+/// its way.
+pub(crate) fn landed(
+    world: &mut World,
+    (id, class): (SimId, InternId),
+    landing: &LandingRecord,
+) -> Option<RigidState> {
+    let level = world.resource::<Static>().0.clone();
+    let vehicle = level.vehicles().vehicle(class)?;
+    let hulls = hulls(world, &level);
+    let mut objects = world.query::<&Object>();
+    let states = level.states((objects.iter(world)).map(|object| (object.index, &object.state)));
+    let rot = turned([landing.facing_deg, 0.0, 0.0]);
+    let above = sim_core::math::fmax(LIFT_M - vehicle.bounds.0[2], vehicle.rest_height);
+    level.with(states.as_deref(), |collision| {
+        // The ground under the ends of a large ship can be higher than under its middle.
+        let highest = clear_height(collision, vehicle, rot, landing.at);
+        let height = sim_core::math::fmax(highest, landing.at[2] + above);
+        let middle = [landing.at[0], landing.at[1], height].map(f64::from);
+        let body = RigidState::at(CraftPos::from_metres(middle)?, rot);
+        let hull = Hull::of(id, vehicle, &body);
+        (!hulls.iter().any(|other| other.touches(&hull))).then_some(body)
+    })
+}
+
 /// The hulls of all vehicles.
-fn hulls<'l>(world: &mut World, level: &'l Level) -> Vec<Hull<'l>> {
+pub(super) fn hulls<'l>(world: &mut World, level: &'l Level) -> Vec<Hull<'l>> {
     (world.query::<(&Id, &CraftBody)>().iter(world))
         .filter_map(|(id, craft)| {
             let def = level.vehicles().vehicle(craft.class)?;

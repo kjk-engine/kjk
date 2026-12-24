@@ -19,7 +19,7 @@ use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
 use crate::snapshot::{Kind, Stash};
 use crate::universe::Universe;
-use crate::universe_space::SpaceLife;
+use crate::universe_space::{FIRST_OWN_CELL, SpaceLife};
 use crate::universe_stash::{
     IncrementalStash, StashedCellEntry, decode_cell_frame, encode_cell_frame,
 };
@@ -954,8 +954,15 @@ impl Universe {
     where
         F: FnMut(CellId) -> Level,
     {
-        // The host does not know the cells that the universe made by itself.
-        let mut level_for_cell = |cell| level_for_cell(head.space.like(cell));
+        // The host does not know the cells that the universe made by itself. All of them are
+        // open space.
+        let mut level_for_cell = |cell: CellId| {
+            let level = level_for_cell(head.space.like(cell));
+            match cell.0 >= FIRST_OWN_CELL {
+                true => level.as_open_space(),
+                false => level,
+            }
+        };
         // Decode all active cells first to inspect live seat placement for `M9`/`S13`.
         let mut decoded_cells: BTreeMap<CellId, (CellState, &CellParts)> = BTreeMap::new();
         let mut seat_cells: BTreeMap<Seat, CellId> = BTreeMap::new();

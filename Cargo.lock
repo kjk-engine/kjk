@@ -7834,6 +7834,16 @@ dependencies = [
  "serde_json",
  "sim_world",
  "space_api",
+ "space_core",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_core"
+version = "0.0.0"
+dependencies = [
+ "sim_core",
+ "space_api",
  "vehicle_api",
 ]
 

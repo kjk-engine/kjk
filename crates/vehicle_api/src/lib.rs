@@ -2,8 +2,9 @@
 //! the crates that move them.
 //!
 //! - [`records`] has the typed form of the records `vehicle`, `handling`, `part`,
-//!   `loadout`, `pilot`, `shot`, `damage_type`, `guidance`, `path` and `mount`. `kjk mod check` and
-//!   editors read their schemas from it.
+//!   `loadout`, `pilot`, `gunner`, `formation`, `encounter`, `shot`, `damage_type`,
+//!   `guidance`, `path` and `mount`. `kjk mod check` and editors read their schemas
+//!   from it.
 //! - [`HandlingModel`] is what a crate implements to move a craft, and
 //!   [`PilotModel`] what it implements to fly one without a player.
 //!   [`VehicleModels`] has every model of a build. A crate adds its models with
@@ -25,11 +26,15 @@
 //! - [`VehicleCatalog::misfits`] says why a vehicle cannot have certain parts, and
 //!   [`VehicleCatalog::refit`] changes the parts of a craft. A [`LoadoutDef`] is a
 //!   set of parts from a record.
+//! - [`EncounterDef`] is a fight between ships that takes the place of a turret fight of
+//!   the game.
 //! - [`trial`] drives a vehicle without a level and measures how it handles.
 
+mod by_id;
 mod catalog;
 mod damage;
 mod docking;
+mod encounter;
 mod fitting;
 mod guidance;
 mod handling;
@@ -47,10 +52,11 @@ mod wheels;
 
 pub use catalog::{
     Bumper, GUN, Gun, HardpointDef, ModelPlace, PartDef, PilotDef, SHIELD, SeatDef, Shapes,
-    ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, shapes, turned,
+    ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
 };
 pub use damage::{Blow, MOST_SIDES, Shield};
-pub use docking::{DOCK, DockPort};
+pub use docking::{DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
+pub use encounter::EncounterDef;
 pub use fitting::{LoadoutDef, Misfit, PartNames};
 pub use guidance::{Launcher, along, meeting};
 pub use handling::{
@@ -60,7 +66,7 @@ pub use handling::{
 pub use hull::Struck;
 pub use mount::{Gait, MountDef, Riding, heading_of};
 pub use path::{OnPath, PathDef};
-pub use pilot::{GunReach, PilotModel, PilotRegistry, PilotView, SeenCraft, Steering};
+pub use pilot::{GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotView, SeenCraft, Steering};
 pub use power::{ActiveDef, BALANCED, Channel, Effect, PartRules, Ran, Supply};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use sensors::{PlainSensors, Reading, Senses, SensorLook, SensorNumbers, SensorRules};

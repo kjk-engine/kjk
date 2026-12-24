@@ -14,8 +14,8 @@ use record_types::{FieldError, FromRecord, Value};
 use sim_core::math::{Vec3, cross, dot, fclamp, fmin, mad, scale};
 use sim_core::{InternId, SimId};
 
-use crate::catalog::{HardpointDef, VehicleDef, turned};
-use crate::records::{ArcRecord, GunnerRecord, TURRET};
+use crate::catalog::{HardpointDef, SeatDef, VehicleDef, turned};
+use crate::records::{ArcRecord, GunnerRecord};
 
 /// The gunner who fires for a companion in a seat whose record names none.
 pub const REGULAR_GUNNER: &str = "kjk.vehicles:gunner/regular";
@@ -143,23 +143,26 @@ impl HardpointDef {
 impl VehicleDef {
     /// The hardpoints whose guns the seat `nth` fires.
     pub fn guns_of(&self, nth: usize) -> impl Iterator<Item = &HardpointDef> {
-        let groups: Vec<u8> = (self.seats.get(nth))
-            .map(|seat| seat.guns().collect())
-            .unwrap_or_default();
-        (self.hardpoints.iter()).filter(move |hardpoint| groups.contains(&hardpoint.record.group))
+        let seat = self.seats.get(nth);
+        (self.hardpoints.iter()).filter(move |hardpoint| {
+            seat.is_some_and(|seat| seat.guns().any(|group| group == hardpoint.record.group))
+        })
     }
 
     /// Whether the seat `nth` turns the turrets that it fires.
     pub fn turns(&self, nth: usize) -> bool {
-        self.seats
-            .get(nth)
-            .is_some_and(|seat| seat.controls(TURRET))
+        self.seats.get(nth).is_some_and(SeatDef::turns)
     }
 
     /// Whether an AI gunner can fire the guns of the seat `nth`. A seat that steers has
     /// an AI pilot instead.
     pub fn has_gunner(&self, nth: usize) -> bool {
         (self.seats.get(nth)).is_some_and(|seat| seat.guns().next().is_some() && !seat.steers())
+    }
+
+    /// Whether an AI gunner can fire the guns of one of the seats.
+    pub fn has_gunners(&self) -> bool {
+        (0..self.seats.len()).any(|nth| self.has_gunner(nth))
     }
 
     /// The first turret that the seat `nth` turns.

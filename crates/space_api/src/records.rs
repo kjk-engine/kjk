@@ -1,6 +1,7 @@
 //! The records of space, in the form that a mod writes them.
 
 use record_types::{FromRecord, Shape, ShownText, Value, choice, record};
+use vehicle_api::records::ModelRecord;
 
 /// The kind in the id of a galaxy's record (`kjk.space:galaxy/frontier`).
 pub const GALAXY: &str = "galaxy";
@@ -21,9 +22,11 @@ pub const PORT: &str = "port";
 pub const POI: &str = "poi";
 /// The kind in the id of the record of a sky.
 pub const LOOK: &str = "look";
+/// The kind in the id of the record that says how ships travel.
+pub const TRAVEL: &str = "travel";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 9] {
+pub fn schemas() -> [(&'static str, Shape); 10] {
     [
         (GALAXY, GalaxyRecord::shape()),
         (SYSTEM, SystemRecord::shape()),
@@ -34,6 +37,7 @@ pub fn schemas() -> [(&'static str, Shape); 9] {
         (PORT, PortRecord::shape()),
         (POI, PoiRecord::shape()),
         (LOOK, LookRecord::shape()),
+        (TRAVEL, ModelRecord::shape()),
     ]
 }
 
@@ -51,6 +55,8 @@ record! {
         /// The number that the generator starts from. Another number makes
         /// another galaxy.
         seed: u32 = 0,
+        /// How ships travel in the galaxy: a record of the kind `travel`.
+        travel: Option<String> = None,
     }
 }
 
@@ -212,9 +218,23 @@ record! {
         least_ms: u32 = 0,
         /// Where on the body it is: the latitude and the longitude in degrees.
         at_deg: [f32; 2] = [0.0; 2],
+        /// The places where ships land. Every ship there needs one for itself, and a ship
+        /// that finds none waits above the area. Nobody can fly down to a site without
+        /// such a place.
+        landings: Vec<LandingRecord> = Vec::new(),
         /// How the galaxy map of KOTOR offers the site. The map does not show a
         /// site without it.
         galaxy_map: Option<MapEntryRecord> = None,
+    }
+}
+
+record! {
+    /// A place in an area where a ship lands.
+    pub struct LandingRecord {
+        /// The ground under the middle of the ship, in metres of the area.
+        at: [f32; 3],
+        /// Where the ship looks, in degrees to the left of the area's X axis.
+        facing_deg: f32 = 0.0,
     }
 }
 
@@ -266,6 +286,13 @@ record! {
         /// How long a ship takes, in seconds. With 0 the ship and its drive
         /// decide.
         time_s: u32 = 0,
+        /// How likely it is that something pulls a ship out of its jump on this way, in
+        /// thousandths. It counts once for each part of the jump, and the travel rules
+        /// say how many parts a jump has.
+        danger_thousandths: u16 = 0,
+        /// The fight that waits for a ship that was pulled out of its jump: a record of
+        /// the kind `encounter`.
+        ambush: Option<String> = None,
     }
 }
 

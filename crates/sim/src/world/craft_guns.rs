@@ -216,7 +216,7 @@ fn fire(
         let steering = vehicle.steering(seats);
         let held = triggers_held(vehicle, seats, is_ours);
         let supply = catalog.supply(systems, &part_rules);
-        let slower = craft_systems::slower_guns(catalog, systems, &part_rules);
+        let slower = craft_systems::slower_guns(&supply, &part_rules);
         for nth in 0..systems.parts.len() {
             let part = systems.parts[nth];
             let Some(gun) = catalog.gun(part.part) else {

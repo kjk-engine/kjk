@@ -21,7 +21,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 30] = [
+const FILES: [(&str, &str); 41] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -29,6 +29,10 @@ const FILES: [(&str, &str); 30] = [
     (
         "arrowhead.rec.toml",
         include_str!("../records/arrowhead.rec.toml"),
+    ),
+    (
+        "captain.rec.toml",
+        include_str!("../records/captain.rec.toml"),
     ),
     (
         "chaff_launcher.rec.toml",
@@ -70,10 +74,50 @@ const FILES: [(&str, &str); 30] = [
         "freighter_space.rec.toml",
         include_str!("../records/freighter_space.rec.toml"),
     ),
+    (
+        "frigate.rec.toml",
+        include_str!("../records/frigate.rec.toml"),
+    ),
+    (
+        "frigate_space.rec.toml",
+        include_str!("../records/frigate_space.rec.toml"),
+    ),
+    (
+        "heavy_engine.rec.toml",
+        include_str!("../records/heavy_engine.rec.toml"),
+    ),
+    (
+        "heavy_laser.rec.toml",
+        include_str!("../records/heavy_laser.rec.toml"),
+    ),
+    (
+        "heavy_laser_turret.rec.toml",
+        include_str!("../records/heavy_laser_turret.rec.toml"),
+    ),
+    (
+        "heavy_shield.rec.toml",
+        include_str!("../records/heavy_shield.rec.toml"),
+    ),
+    (
+        "helmsman.rec.toml",
+        include_str!("../records/helmsman.rec.toml"),
+    ),
+    (
+        "hyperdrive.rec.toml",
+        include_str!("../records/hyperdrive.rec.toml"),
+    ),
     ("ion.rec.toml", include_str!("../records/ion.rec.toml")),
     (
         "ion_engine.rec.toml",
         include_str!("../records/ion_engine.rec.toml"),
+    ),
+    (
+        "large_hyperdrive.rec.toml",
+        include_str!("../records/large_hyperdrive.rec.toml"),
+    ),
+    (
+        "large_reactor.rec.toml",
+        include_str!("../records/large_reactor.rec.toml"),
     ),
     (
         "light_ion.rec.toml",
@@ -154,7 +198,9 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
     engine.handling_model(vehicle_handling::Space)?;
     engine.handling_model(vehicle_handling::Walker)?;
     engine.handling_model(vehicle_handling::Wheeled)?;
+    engine.pilot_model(vehicle_ai::Captain)?;
     engine.pilot_model(vehicle_ai::Fighter)?;
+    engine.pilot_model(vehicle_ai::Helmsman)?;
     engine.turret_policy(vehicle_ai::Threat)?;
     records()
         .and_then(|own| engine.registry::<ContentRecords>().add(own))

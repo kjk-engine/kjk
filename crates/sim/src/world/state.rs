@@ -1083,6 +1083,13 @@ impl SimWorld {
 
     /// The state as plain values, entities ordered by id.
     pub fn snapshot(&mut self) -> Snapshot {
+        self.snapshot_in(Vec::new())
+    }
+
+    /// [`Self::snapshot`] with the memory of an older list of entities. The list of a
+    /// large battle has several megabytes, and new memory for it in every tick costs more
+    /// time than its content.
+    pub(crate) fn snapshot_in(&mut self, mut entities: Vec<EntityState>) -> Snapshot {
         let clock = self.world.resource::<Clock>();
         let (tick, time_ms) = (clock.tick, clock.time_ms);
         let streams = self.world.resource::<Streams>();
@@ -1151,10 +1158,8 @@ impl SimWorld {
         // is made; ids are unique, so an unstable sort orders them one way.
         let mut rows: Vec<_> = self.rows.iter(&self.world).collect();
         rows.sort_unstable_by_key(|row| row.0.0);
-        let entities: Vec<EntityState> = rows
-            .into_iter()
-            .map(|row| entity_state(row, time_ms))
-            .collect();
+        entities.clear();
+        entities.extend(rows.into_iter().map(|row| entity_state(row, time_ms)));
         let (mod_components, authority_components) = {
             let tables = self
                 .world
@@ -1460,6 +1465,7 @@ fn populate_resources(
     world.insert_resource(sim_world::craft::CraftHits::default());
     world.insert_resource(history::crafts_of(snapshot));
     world.insert_resource(super::craft_seats::Insides::default());
+    world.insert_resource(super::craft_repairs::FromInside::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));

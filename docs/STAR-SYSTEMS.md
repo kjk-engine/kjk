@@ -16,10 +16,13 @@ crates" on, is for people who work on kjk.
   goes there as to any other planet.
 - The space stage (`kjk play --stage space`) paints its sky from the records. The
   suns, planets and moons are where they are around the waystation.
+- Ships fly fast from one planet to another, and they jump to other star systems. This
+  works only in a session whose host turned on cells in open space
+  (`Universe::set_space_lives`). The game does not do that yet, so a player cannot
+  try it out so far. The checks of kjk fly these ways.
 - `kjk mod check` checks every record and names each mistake.
 
-Ships cannot fly from one planet to another yet. "What is not built yet" at the end
-of this page has the full list.
+"What is not built yet" at the end of this page says what is missing.
 
 ## Adding a planet to the galaxy map
 
@@ -79,6 +82,7 @@ text editor show the fields of every kind.
 | `station` | A space station. It can name the vehicle that it is in space. |
 | `site` | An area where the party can arrive. |
 | `lane` | A way between two systems. |
+| `travel` | How ships travel in a galaxy. |
 | `port` | A docking port of a station that leads to an area. |
 | `poi` | A point of interest, such as a wreck. |
 | `look` | The colours, the air, the clouds and the light of a body, or the sky of a system. |
@@ -115,6 +119,150 @@ A new record can name a planet of the game as its `parent`. The IDs of the games
 planets are in `crates/space_kotor/records/k1.rec.toml` and `tsl.rec.toml`. A site
 with `galaxy_map` on such a planet gives the galaxy map a second place to go to there.
 
+## How ships travel
+
+A ship has two ways to travel far.
+
+- A **fast flight** goes through one star system. The pilot chooses a planet, a moon, a
+  star or a station, and the ship flies there by itself. Without a choice it flies to
+  where its nose points. The ship is slower the closer it is to something, so it does not
+  fly past its goal. It returns to its usual speed when it is close.
+- A **jump** goes to another star system. The ship needs a part with `jump_drive`, such as
+  `kjk.vehicles:part/hyperdrive`. It cannot begin a jump close to a planet, a moon, a star
+  or a station.
+
+Both begin with a charge of a few seconds. During that time the ship flies as usual, and
+others can shoot at it. The charge ends early when the ship docks, when it is out of
+action, or when its drive breaks. The ships of its squad come along when they are within
+10 km. The crew can walk around in the ship all the time, and it can repair parts.
+
+The seats with the channel `flight` or `helm` give these orders. The console has the
+command `travel`. `travel cruise dantooine` flies to Dantooine, `travel jump tatooine`
+jumps to Tatooine, and `travel stop` ends a fast flight or a charge. Nobody can stop a
+jump.
+
+### Landing and taking off
+
+A ship can fly down to an area of a planet or of a station when it is close to it. The
+usual rules allow this within 100 km of the surface, or within a quarter of the planet's
+radius when that is more. The ship prepares for 2 seconds, leaves space, and stands on a
+landing place of the area. The crew stays in the ship all the time. The other ships of a
+squad stay in space, because each ship needs a landing place of its own.
+
+A ship waits above the area until the area is loaded and a landing place is free. So a
+ship that stands on the only landing place keeps others from landing.
+
+A ship that stands in such an area can take off from any spot there. It prepares for 4
+seconds and comes out above the planet, on the side of its star.
+
+The console has `travel land dantooine_courtyard` and `travel launch` for this.
+
+The landing places belong to the record of the area.
+
+```toml
+[[records]]
+record = "my_planet_mod:site/landing"
+[records.fields]
+module = "my_map"
+least_ms = 3000
+landings = [
+    { at = [10, 20, 0], facing_deg = 90 },
+    { at = [60, 20, 0], facing_deg = 90 },
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `at` | The ground under the middle of the ship, in metres of the area. A ship is put higher when the ground around it is higher. |
+| `facing_deg` | Where the nose points, in degrees to the left of the area's X axis. |
+| `least_ms` | How long the way down or up takes at least, in milliseconds. |
+
+A site without `landings` cannot be reached with a ship. Of the areas of the games, only the
+courtyard on Dantooine in KOTOR has a landing place so far.
+
+### Rules for travel
+
+A record of the kind `travel` has the numbers. Every galaxy uses
+`kjk.space:travel/hyperdrive` unless its field `travel` names another record. This record
+makes a small galaxy in which jumps take long and need lanes.
+
+```toml
+schema = 1
+
+[[records]]
+record = "my_mod:galaxy/rim"
+[records.fields]
+name = "The Rim"
+travel = "my_mod:travel/slow"
+
+[[records]]
+record = "my_mod:travel/slow"
+[records.fields]
+model = "hyperdrive"
+light_years_per_s = 5
+most_s = 600
+lanes_only = 1
+```
+
+| Field | Usual value | Meaning |
+|---|---|---|
+| `charge_s` | 6 | How long the drive charges before a jump, in seconds. |
+| `light_years_per_s` | 600 | How far a ship comes in a second of its jump. |
+| `least_s`, `most_s` | 15, 90 | How long a jump takes at least and at most, in seconds. |
+| `range_light_years` | 0 | How far a ship can jump. With 0 it can jump to every system. |
+| `well_radii` | 0.5 | How far from the surface of a body a jump can begin, in radii of the body. |
+| `well_km` | 5 | How far from every body and every station a jump can begin at least, in kilometres. |
+| `lanes_only` | 0 | With 1 a ship can jump only along lanes. |
+| `gate_km` | 50 | How close a ship has to be to a gate to jump through it, in kilometres. |
+| `stages` | 3 | How often something can pull a ship out of its jump. |
+| `danger_thousandths` | 0 | How likely that is each time, in thousandths. The danger of the lane is added to it. |
+| `cruise_charge_s` | 4 | How long the engines charge before a fast flight, in seconds. |
+| `cruise_most_km_s` | 30,000,000 | The top speed of a fast flight, in kilometres per second. |
+| `cruise_least_m_s` | 1,000 | A ship that would be slower than this returns to its usual speed. The number is in metres per second. |
+| `cruise_share_per_s` | 0.3 | The share of the way to the nearest surface that a ship flies in a second. |
+| `cruise_settle_s` | 1 | How long a ship takes to get close to another speed, in seconds. |
+| `land_km`, `land_radii` | 100, 0.25 | How close to a surface or to a station a ship has to be before it can land there. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
+| `land_charge_s` | 2 | How long a ship prepares before it flies down, in seconds. |
+| `launch_charge_s` | 4 | How long a ship prepares before it takes off, in seconds. |
+| `arrive_km`, `arrive_radii` | 15, 0.1 | How far from a surface a ship comes out. The first number is in kilometres and the second one in radii of the body. The larger distance counts. |
+
+A `jump_drive` of 1.5 makes every jump take 1.5 times as long, within `least_s` and
+`most_s`. A damaged drive takes longer, up to twice as long.
+
+### Lanes and ambushes
+
+A record of the kind `lane` joins two systems. It counts for a ship that jumps from one of
+them to the other.
+
+```toml
+[[records]]
+record = "my_mod:lane/pirate_run"
+[records.fields]
+from = "kjk.space:system/dantooine"
+to = "kjk.space:system/tatooine"
+danger_thousandths = 200
+ambush = "my_mod:encounter/pirates"
+
+[[records]]
+record = "my_mod:encounter/pirates"
+[records.fields.groups.first]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+count = 2
+```
+
+| Field | Meaning |
+|---|---|
+| `from`, `to` | A system, or a body or a station in it. |
+| `one_way` | With `true` the lane leads only from `from` to `to`. |
+| `kind` | A lane of the kind `gate` begins at the body or the station that `from` names. A ship has to fly there first. |
+| `time_s` | How long the jump takes. Without this field the travel rules say it. |
+| `danger_thousandths` | How likely it is at each stage that something pulls the ship out, in thousandths. |
+| `ambush` | The fight that waits then: a record of the kind `encounter` without `ship` and without `replaces`. Its groups come around the ship ([`VEHICLES.md`](VEHICLES.md)). |
+
+A ship that was pulled out is between the two systems. It can fight there, and it can
+charge its drive again and jump on.
+
 ## Galaxies that a generator fills
 
 A `galaxy` record can name a generator. The generator writes the systems of one
@@ -137,11 +285,12 @@ that is built on kjk can add its own (`space_api::SystemGenerator`).
 
 | Crate | What it has |
 |---|---|
-| `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), and the trait and the registry of generators. |
-| `space_builtin` | The records of Halvane, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
+| `space_api` | The typed records (`records`), the checked catalogue (`UniverseCatalog`), the places and speeds of orbits (`Orbit`, `Spin`), the trait and the registry of generators, and those of travel rules (`TravelRules`). |
+| `space_core` | The usual travel rules (`Hyperdrive`). |
+| `space_builtin` | The records of Halvane and of the usual travel rules, the generator `kjk.space:frontier`, and the registration with `EngineBuilder`. |
 | `space_kotor` | The records of the planets, moons, stations and areas of KOTOR and TSL. |
 
-None of the three depends on `sim`. `Level::with_universe` gives a level its catalogue.
+None of the four depends on `sim`. `Level::with_universe` gives a level its catalogue.
 `crates/sim/src/script/sites.rs` decides which sites the galaxy map offers and takes
 the party there. `crates/ui/src/screens/galaxy_map.rs` makes the buttons.
 `crates/game/src/space_sky.rs` paints the sky.
@@ -160,6 +309,35 @@ probes`. The second one needs the installed games, because it compares the recor
 - A record's ID gets a number (`InternId`). The catalogue refuses two IDs with the
   same number.
 
+### Travelling ships in the simulation
+
+`crates/sim/src/universe_travel.rs` moves the ships.
+
+- The coordinates of the universe are divided into zones, which are cubes with sides of 40
+  million kilometres. The middle of a zone is a body, a station, a fixed place in a system
+  or a place between the stars (`Origin`). A cell near Dantooine is measured from the zone
+  of Dantooine, and it moves along with the planet. So two cells are close to each other
+  only when they are close to each other in the galaxy. The code that lets cells meet and
+  part knows nothing of planets.
+- A host puts its first cells into a zone with `Universe::space_zone`. It says with
+  `Universe::set_home_in_space` where the root of the universe is.
+- A ship on its way has the component `Travel`. It has a cell for itself, its crew and its
+  squad, and it rests in there. That cell is nowhere until the ship arrives.
+- When something else is in the ship's cell, the universe makes the cell for the journey as
+  soon as the charge begins (a berth). The clients of the players on board have the time of
+  the charge to load it. The ship then waits for them for at most 4 seconds.
+- `crates/sim/src/universe_landing.rs` moves ships between space and an area. A ship that
+  lands rests in its cell until the area is an active cell (`Universe::wanted_sites` tells
+  the host which areas are needed), the clients have it, and a landing place is free. Then
+  the ship's cell is moved over that place, and the ship crosses into the area with
+  everybody on board. A ship that takes off gets a cell of open space with the vehicles and
+  the star systems of the area.
+- Only the host asks the travel rules. The random numbers of a jump come from the seed of
+  the universe, the number of the ship and the time. A replay gets the same ones.
+- `Universe::last_travels` says what happened to travelling ships in the last tick.
+
+The checks are the group `travel` of `kjk sim probes`.
+
 ### A trip from the galaxy map
 
 1. A script calls `ShowGalaxyMap`. The host works out which sites are open and sends
@@ -172,9 +350,11 @@ probes`. The second one needs the installed games, because it compares the recor
 
 ## What is not built yet
 
-- Flying between planets, cruise, jumps, landing with a ship, and lanes that a ship
-  can use. `lane`, `port` and `poi` are read and checked, but nothing uses them in
-  play.
+- Fast flights and jumps in the game itself. The simulation has them, but the game does
+  not have cells in open space yet.
+- Landing places in most areas of the games, and buttons for landing and taking off.
+- `port` and `poi` are read and checked, but nothing uses them in play.
+- Other ships that travel on their own.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.

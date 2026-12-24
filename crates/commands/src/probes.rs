@@ -2,7 +2,10 @@
 //! test `commands`).
 
 use sim::SimId;
-use sim::action::{Action, ArenaOrder, Call, CheatOrder, Mark, ScriptParams, WingOrder};
+use sim::action::{
+    Action, ArenaOrder, Call, CheatOrder, Goal, HelmOrder, HelmSide, Mark, ScriptParams,
+    TravelOrder, WingOrder,
+};
 use sim::cheats::Rule;
 
 use crate::{Effect, Facts, Place, complete, help, run, table, words};
@@ -47,6 +50,11 @@ fn story() -> Facts {
             "modder.swoops:vehicle/speeder_bike".into(),
         ]),
         pilots: Some(vec!["kjk.vehicles:pilot/regular".into()]),
+        places: Some(vec![
+            "kjk.space:body/dantooine".into(),
+            "kjk.space:body/tatooine".into(),
+            "kjk.space:site/dantooine_courtyard".into(),
+        ]),
         scripts: Some(vec!["k_test".into(), "k_mod_heal".into()]),
         target: Some(SimId(12)),
         xp: Some(1000),
@@ -580,6 +588,7 @@ fn cheat_orders() -> Result<String, String> {
             is_ally: false,
         }))
     };
+    let travel = |order| Ok(vec![Effect::Order(Action::OrderTravel(order))]);
     let courier = |count, is_ally| {
         cheat(CheatOrder::Vehicle(Call {
             vehicle: sim::InternId::of("kjk.vehicles:vehicle/courier"),
@@ -685,6 +694,51 @@ fn cheat_orders() -> Result<String, String> {
                 "wing attack",
                 Ok(vec![Effect::Order(Action::OrderWing(WingOrder::Attack))]),
             ),
+            (
+                "helm left 100 3000",
+                Ok(vec![Effect::Order(Action::OrderHelm(HelmOrder::Keep {
+                    to: None,
+                    side: HelmSide::Left,
+                    far_m: 3_000,
+                    speed: 255,
+                }))]),
+            ),
+            (
+                "helm course",
+                Ok(vec![Effect::Order(Action::OrderHelm(HelmOrder::Course {
+                    speed: 127,
+                }))]),
+            ),
+            ("travel stop", travel(TravelOrder::Stop)),
+            ("travel cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
+            (
+                "travel cruise Dantooine",
+                travel(TravelOrder::Go(Goal::Cruise(Some(sim::InternId::of(
+                    "kjk.space:body/dantooine",
+                ))))),
+            ),
+            (
+                "travel jump tatooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:body/tatooine",
+                )))),
+            ),
+            (
+                "travel jump",
+                Err("Say where the ship jumps to, such as travel jump tatooine.".into()),
+            ),
+            (
+                "travel land dantooine_courtyard",
+                travel(TravelOrder::Go(Goal::Land(sim::InternId::of(
+                    "kjk.space:site/dantooine_courtyard",
+                )))),
+            ),
+            (
+                "travel land",
+                Err("Say where the ship lands, such as travel land dantooine_courtyard.".into()),
+            ),
+            ("travel launch", travel(TravelOrder::Go(Goal::Launch))),
+            ("travel jump hoth", Err("Unknown place \"hoth\".".into())),
             (
                 "vehicle courier ace",
                 Err("Unknown pilot \"ace\".".into()),

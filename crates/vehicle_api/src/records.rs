@@ -28,12 +28,14 @@ pub const MOUNT: &str = "mount";
 pub const GUNNER: &str = "gunner";
 /// The kind in the id of the record of a formation.
 pub const FORMATION: &str = "formation";
+/// The kind in the id of the record of a fight between ships.
+pub const ENCOUNTER: &str = "encounter";
 
 /// The channel of a seat that turns its turrets.
 pub(crate) const TURRET: &str = "turret";
 
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 12] {
+pub fn schemas() -> [(&'static str, Shape); 13] {
     [
         (VEHICLE, VehicleRecord::shape()),
         (HANDLING, ModelRecord::shape()),
@@ -47,6 +49,7 @@ pub fn schemas() -> [(&'static str, Shape); 12] {
         (MOUNT, MountRecord::shape()),
         (GUNNER, GunnerRecord::shape()),
         (FORMATION, FormationRecord::shape()),
+        (ENCOUNTER, EncounterRecord::shape()),
     ]
 }
 
@@ -101,6 +104,9 @@ record! {
         /// How easy it is for the sensors of others to find the vehicle. With 0.5
         /// they have to be twice as close, and with 0 they never find it.
         signature: f32 = 1.0,
+        /// Whether crafts that are docked here get all of their hull points and parts
+        /// back after a while, as at a station with a workshop.
+        repairs_docked: bool = false,
         /// The seats, each under its own name.
         seats: BTreeMap<String, SeatRecord> = BTreeMap::new(),
         /// The places for parts, each under its own name.
@@ -112,6 +118,10 @@ record! {
         /// The AI pilot who takes over with the policy `ai`: a record of the kind
         /// `pilot`.
         autopilot: Option<String> = None,
+        /// Who carries out the orders that a player gives to the ship, such as to keep
+        /// its left side to an enemy: a record of the kind `pilot`. Without this field
+        /// it is `kjk.vehicles:pilot/helmsman`.
+        helmsman: Option<String> = None,
         /// How long the vehicle stays after that with the policy `despawn`.
         despawn_after_s: u32 = 0,
         /// The script that runs for each event of the vehicle.
@@ -343,8 +353,12 @@ record! {
         /// them are blocked, places around the hull are tried too. In a ship
         /// with an inside the places are inside.
         exits: Vec<[f32; 3]> = Vec::new(),
-        /// What the seat controls. The channels of the engine are `flight`,
-        /// `turret`, `weapon`, `power` and `systems`. `weapon.0` stands for the
+        /// What the seat controls. The channels of the engine are `flight`, `helm`,
+        /// `turret`, `weapon`, `power`, `systems` and `repair`. A character in a
+        /// seat with the channel `helm` or `flight` can order the ship to fly by
+        /// itself. A character in a seat with the channel `repair` repairs the part of
+        /// the vehicle that is damaged the most, without pressing a key. `weapon.0`
+        /// stands for the
         /// guns whose hardpoints have the group 0. The first group in the list
         /// fires with the attack button, and the second one with the button of
         /// the other attack.
@@ -354,6 +368,11 @@ record! {
         /// a character for each of its turrets. A companion in the seat fires as well
         /// as this gunner does.
         crew: Option<String> = None,
+        /// How good the crew member without a body is. It is worth as much as so many
+        /// points of Dexterity modifier and Awareness of a companion who fires, or as
+        /// so many ranks in Repair of one who repairs. A seat with this field has such
+        /// a crew member even without the field `crew`.
+        crew_skill: Option<u8> = None,
         /// The camera of the player in the seat. Without this field a seat that turns
         /// turrets has the camera `turret`, and every other seat has `chase`.
         camera: Option<SeatCamera> = None,
@@ -398,8 +417,19 @@ record! {
         /// How far a turret here can turn.
         arc: Option<ArcRecord> = None,
         /// Half the size of the box where a shot hits the part, in metres. For
-        /// a dock port it is the size of the doorway.
+        /// a dock port and a ramp it is the size of the doorway.
         half: Option<[f32; 3]> = None,
+        /// Only for a ramp. `at` is then the middle of the doorway at the foot of the
+        /// ramp, where people step onto the ground. This field is the middle of the
+        /// doorway inside of the ship that leads there, in metres from the middle of
+        /// the vehicle. Without it the ramp is a part of the inside, and people walk
+        /// down on it.
+        door_at: Option<[f32; 3]> = None,
+        /// Where a character stands to repair the part, in metres from the middle of
+        /// the vehicle. In a ship with an inside the place is inside. Without this
+        /// field only a crew member in a seat with the channel `repair` and a station
+        /// can repair the part.
+        repair_at: Option<[f32; 3]> = None,
         /// Which guns fire together. A seat with the channel `weapon.1` fires
         /// the guns of group 1.
         group: u8 = 0,
@@ -481,6 +511,75 @@ record! {
     }
 }
 
+choice! {
+    /// Whom the ships of a group help.
+    pub enum EncounterSide {
+        /// They attack the ship of the players.
+        Enemy = "enemy",
+        /// They fly with the ship of the players and hear its orders.
+        Ally = "ally",
+    }
+}
+
+record! {
+    /// A fight between ships. It takes the place of a turret fight of the game, or it
+    /// waits for ships on a lane between two star systems.
+    pub struct EncounterRecord {
+        /// The modules whose turret fight this fight takes the place of, such as
+        /// `m12ab`. The story goes on afterwards as the scripts of the module say. A
+        /// fight on a lane has none.
+        replaces: Vec<String> = Vec::new(),
+        /// The ship of the players. A fight on a lane has none, because it is the ship
+        /// that comes along there.
+        ship: Option<EncounterShip> = None,
+        /// The other ships. Each group has a name of its own.
+        groups: BTreeMap<String, EncounterGroup>,
+    }
+}
+
+record! {
+    /// The ship that the players are in.
+    pub struct EncounterShip {
+        /// A record of the kind `vehicle` or `loadout`.
+        ship: String,
+        /// Where the ship is when the fight begins, in metres in the area of the
+        /// module.
+        at_m: [f32; 3] = [0.0; 3],
+        /// Where the ship looks then, in degrees to the left of the X axis of the
+        /// area.
+        facing_deg: f32 = 0.0,
+        /// The seat of the first player. Without this name it is the seat that steers
+        /// the ship. The other characters of the party get the other seats, and those
+        /// with turrets come first.
+        seat: Option<String> = None,
+    }
+}
+
+record! {
+    /// Ships that come to the fight together.
+    pub struct EncounterGroup {
+        /// A record of the kind `vehicle` or `loadout`.
+        ship: String,
+        /// The AI pilot of each ship: a record of the kind `pilot`.
+        pilot: String,
+        /// How many ships there are.
+        count: u8 = 1,
+        /// Whom the ships help.
+        side: EncounterSide = EncounterSide::Enemy,
+        /// How the ships fly together: a record of the kind `formation`.
+        formation: String = "kjk.vehicles:formation/arrowhead".into(),
+        /// Where the first ship is when the group comes, in metres forward, to the left
+        /// and up from the ship of the players. Allies come at their places in the
+        /// formation behind that ship instead.
+        at_m: [f32; 3] = [2_000.0, 0.0, 0.0],
+        /// Where the ships look then, in degrees to the left of where the ship of the
+        /// players looks. With 180 they fly towards it.
+        facing_deg: f32 = 180.0,
+        /// How many seconds after the beginning of the fight the group comes.
+        after_s: f32 = 0.0,
+    }
+}
+
 record! {
     /// A part that a vehicle can have in a hardpoint.
     pub struct PartRecord {
@@ -516,6 +615,10 @@ record! {
         gun: Option<GunRecord> = None,
         /// What shield the part makes, when it is a shield generator.
         shield: Option<ShieldRecord> = None,
+        /// Makes the part a jump drive. A jump to another star system takes this many
+        /// times as long as usual. A ship without a drive that works cannot jump, and
+        /// the fastest drive counts when it has several.
+        jump_drive: Option<f32> = None,
         /// The model that is drawn at the hardpoint.
         model: Option<String> = None,
         /// The model that is drawn when the first one is not installed.

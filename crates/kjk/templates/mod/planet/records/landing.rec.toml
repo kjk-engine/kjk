@@ -9,6 +9,10 @@ module = "{{PLANET_AREA}}"
 # The tag of the waypoint where the party stands. Without it the party stands where
 # the area starts.
 # waypoint = "wp_landing"
+# The places where ships land. "at" is the ground under the middle of the ship in metres
+# of the area, and "facing_deg" is where its nose points. Every ship needs a place for
+# itself. Without a place no ship can fly down to the area.
+# landings = [{ at = [10, 20, 0], facing_deg = 90 }]
 
 [fields.galaxy_map]
 # The middle of the button. The first number goes from left (0) to right (1), and

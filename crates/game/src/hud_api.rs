@@ -212,7 +212,8 @@ pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
 pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
 pub use crate::vehicle_use::{
-    DrawnCraft, DrawnCrafts, PART_KEYS, POWER_KEYS, Seated, VehicleUse, WING_KEYS,
+    DrawnCraft, DrawnCrafts, HELM_KEYS, PART_KEYS, POWER_KEYS, Repair, Seated, VehicleUse,
+    WING_KEYS,
 };
 pub use crate::weapons::armed as weapon_armed;
 

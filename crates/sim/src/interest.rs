@@ -143,6 +143,7 @@ impl<'a> Doors<'a> {
         let mut gates: Vec<u32> = self
             .out_of(cell)
             .filter(|(portal, other)| portal.spec.open && self.universe.lets_through(seat, *other))
+            .filter(|(portal, _)| portal.is_seamless())
             .filter(|(portal, _)| !self.is_kept(seat, cell, portal, snapshots))
             .map(|(portal, _)| portal.spec.id)
             .collect();

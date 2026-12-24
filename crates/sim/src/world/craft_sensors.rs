@@ -111,15 +111,17 @@ pub(super) fn look_around(
             contacts.put(ContactList::new(own.id, Vec::new()));
             continue;
         }
-        let known = contacts.of(own.id);
+        let mut known = contacts.of(own.id);
         let mut found: Vec<(f32, SensorContact)> = Vec::new();
         for other in crafts.iter().filter(|other| other.id != own.id) {
             let reach = rules.reach_m([own.senses, other.senses], numbers);
             let way = other.body.pos.minus(own.body.pos);
             let far = way.iter().map(|part| part * part).sum::<f32>();
-            let before = (known.binary_search_by_key(&other.id, |contact| contact.craft))
-                .ok()
-                .map(|at| &known[at]);
+            // Both lists are by rising number.
+            while (known.first()).is_some_and(|contact| contact.craft < other.id) {
+                known = &known[1..];
+            }
+            let before = known.first().filter(|contact| contact.craft == other.id);
             let is_near = far <= reach * reach;
             if !is_near && before.is_none() {
                 continue;
@@ -153,7 +155,10 @@ pub(super) fn look_around(
             found.extend(contact.map(|contact| (far, contact)));
         }
         if found.len() > MAX_CONTACTS {
-            found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.craft.cmp(&b.1.craft)));
+            let order = |a: &(f32, SensorContact), b: &(f32, SensorContact)| {
+                (a.0.total_cmp(&b.0)).then(a.1.craft.cmp(&b.1.craft))
+            };
+            found.select_nth_unstable_by(MAX_CONTACTS, order);
             found.truncate(MAX_CONTACTS);
         }
         let found = found.into_iter().map(|(_, contact)| contact).collect();

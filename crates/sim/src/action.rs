@@ -23,6 +23,8 @@
 
 use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Reader, Writer};
+pub use sim_world::craft::HelmSide;
+pub use sim_world::travel::Goal;
 
 /// A module object (a container) by its index in `ModuleData::objects`.
 pub type ObjectIndex = u32;
@@ -402,6 +404,104 @@ pub enum Action {
     MakeCharacter(Box<crate::creation::Creation>),
     /// What the AI pilots do who fly in the squad of the player's ship.
     OrderWing(WingOrder),
+    /// What the player's ship does by itself, without anybody who steers it.
+    OrderHelm(HelmOrder),
+    /// Where the player's ship travels. Only a universe whose cells of open space live
+    /// can carry it out.
+    OrderTravel(TravelOrder),
+}
+
+/// Where a ship travels (`Action::OrderTravel`). A player in a seat with the channel `helm`
+/// or `flight` can say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TravelOrder {
+    /// The ship stops charging, or it returns from a fast flight to its usual speed. A jump
+    /// that has begun goes on.
+    Stop,
+    /// The ship goes there.
+    Go(Goal),
+}
+
+impl TravelOrder {
+    fn encode(self, out: &mut Writer) {
+        out.u8(u8::from(self != Self::Stop));
+        if let Self::Go(goal) = self {
+            goal.encode(out);
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(Self::Stop),
+            1 => Ok(Self::Go(Goal::decode(input)?)),
+            _ => Err(input.invalid("order to travel", at)),
+        }
+    }
+}
+
+/// An order for the helm of a ship (`Action::OrderHelm`). A player in a seat with the
+/// channel `helm` or `flight` can give it. It ends when somebody steers by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelmOrder {
+    /// The order that the ship has now ends.
+    End,
+    /// The ship turns to where the player looks, and flies on with this share of its
+    /// top speed. 255 is all of it.
+    Course { speed: u8 },
+    /// The ship stays `far_m` metres away from a craft, and `side` points there. With 0
+    /// it stays as far away as it is now.
+    Keep {
+        /// Without a number it is the target of the player's missiles. When they have
+        /// none it is the craft that is closest to where the ship points.
+        to: Option<crate::snapshot::SimId>,
+        side: HelmSide,
+        far_m: u16,
+        speed: u8,
+    },
+}
+
+impl HelmOrder {
+    fn encode(self, out: &mut Writer) {
+        match self {
+            Self::End => out.u8(0),
+            Self::Course { speed } => {
+                out.u8(1);
+                out.u8(speed);
+            }
+            Self::Keep {
+                to,
+                side,
+                far_m,
+                speed,
+            } => {
+                out.u8(2 + u8::from(to.is_some()));
+                if let Some(to) = to {
+                    out.u32(to.0);
+                }
+                side.encode(out);
+                out.u16(far_m);
+                out.u8(speed);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::End,
+            1 => Self::Course { speed: input.u8()? },
+            code @ (2 | 3) => Self::Keep {
+                to: (code == 3)
+                    .then(|| input.u32().map(crate::snapshot::SimId))
+                    .transpose()?,
+                side: HelmSide::decode(input)?,
+                far_m: input.u16()?,
+                speed: input.u8()?,
+            },
+            _ => return Err(input.invalid("order for a helm", at)),
+        })
+    }
 }
 
 /// An order that a player gives to the AI pilots in the own squad
@@ -819,6 +919,8 @@ const ENTER_SEAT: u8 = 90;
 const TRAVEL_TO: u8 = 91;
 const MAKE_CHARACTER: u8 = 92;
 const ORDER_WING: u8 = 93;
+const ORDER_HELM: u8 = 94;
+const ORDER_TRAVEL: u8 = 95;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1382,6 +1484,14 @@ impl Action {
                 out.u8(ORDER_WING);
                 out.u8(*order as u8);
             }
+            Action::OrderHelm(order) => {
+                out.u8(ORDER_HELM);
+                order.encode(out);
+            }
+            Action::OrderTravel(order) => {
+                out.u8(ORDER_TRAVEL);
+                order.encode(out);
+            }
         }
     }
 
@@ -1712,6 +1822,8 @@ impl Action {
                     .ok_or_else(|| input.invalid("order for a squad", at))?;
                 Action::OrderWing(*order)
             }
+            ORDER_HELM => Action::OrderHelm(HelmOrder::decode(input)?),
+            ORDER_TRAVEL => Action::OrderTravel(TravelOrder::decode(input)?),
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1784,6 +1896,10 @@ impl Action {
             {
                 ActionRoute::SeatCell
             }
+            // The universe moves ships between star systems, and no cell does.
+            Action::InCell { action, .. } if matches!(**action, Action::OrderTravel(_)) => {
+                ActionRoute::Universe
+            }
             Action::InCell { cell, .. } => ActionRoute::TargetCell(*cell),
             // Universe-global campaign / party / pause / mode controls:
             Action::Break
@@ -1805,6 +1921,7 @@ impl Action {
             | Action::ScreenClosed
             | Action::SubScreen(_)
             | Action::CellReady { .. }
+            | Action::OrderTravel(_)
             | Action::Cheat(_) => ActionRoute::Universe,
             // Cross-cell entity-targeted actions:
             Action::Lead(id)
@@ -1863,7 +1980,8 @@ impl Action {
             | Action::CrossLink { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
-            | Action::OrderWing(_) => ActionRoute::SeatCell,
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_) => ActionRoute::SeatCell,
         }
     }
 
@@ -1942,7 +2060,9 @@ impl Action {
             | Action::CellReady { .. }
             | Action::EnterSeat { .. }
             | Action::MakeCharacter(_)
-            | Action::OrderWing(_) => None,
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderTravel(_) => None,
         }
     }
 

@@ -226,6 +226,24 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 target: Some(crate::SimId(41)),
                 start_ms: 640,
             }),
+            helm: Some(sim_world::craft::Helm {
+                course: sim_world::craft::Course::Keep {
+                    to: parent,
+                    side: sim_world::craft::HelmSide::Left,
+                    far_m: 3_000,
+                },
+                speed: 120,
+                is_let_go: true,
+            }),
+            travel: Some(sim_world::travel::Travel::Jump(sim_world::travel::Jump {
+                to: InternId::of("kjk.space:body/dantooine"),
+                from: InternId::of("kjk.space:system/halvane"),
+                from_km: [-7, 8, 1 << 57],
+                since_ms: 600,
+                until_ms: 9_600,
+                stages: 3,
+                passed: 1,
+            })),
         }
     };
     (station, fighter)
@@ -475,6 +493,11 @@ fn fill(save: &mut Save, ground: &Level) {
     script.pazaak_won = true;
     script.credits_started = true;
     script.load_from_save = true;
+    script.ship_fight = Some(crate::minigame::ShipFight {
+        time_ms: 1_500,
+        ship: Some(crate::SimId(2)),
+        hit_points: vec![Some(3_000), None],
+    });
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -1072,6 +1095,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         location_cells: _,
         current_cell: _,
         time_runs_on: _,
+        ship_fight: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -1087,7 +1111,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
-        load_from_save,
+        load_from_save, ship_fight,
     );
     out
 }

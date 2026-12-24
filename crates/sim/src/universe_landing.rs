@@ -1,0 +1,267 @@
+//! How ships fly down to an area and take off from it.
+//!
+//! An area is a cell like any other one. It is not above the planet that it belongs to,
+//! because the coordinates of the universe say nothing of the ground of a planet. A record of
+//! the kind `site` joins the two: it names the area, and the body or the station that has it.
+//!
+//! A ship that lands leaves space with a cell of its own ([`crate::universe_travel`]) and
+//! rests in there until the area is loaded and one of its landing places is free. A ship that
+//! takes off rests in such a cell too, and comes out above the body like a ship that ends a
+//! jump there. The crew stays inside of the ship all the time.
+
+use sim_core::universe::{CellFrame, CrossingEntry};
+use sim_core::{CellId, CellKind, InternId, SimId};
+use sim_world::travel::{Descent, Goal, Refusal, Travel};
+use space_api::{JumpPlan, SiteDef, Spot};
+
+use crate::action::TravelOrder;
+use crate::universe::Universe;
+use crate::universe_space::{LOOKS_MS, place};
+use crate::universe_travel::{Appears, Sky, TravelStep};
+use crate::world::craft_spawn;
+use crate::world::craft_travel::{self, Ship};
+
+impl Sky {
+    /// Whether a ship at `spot` may fly down to `site`. The answer is how long it prepares
+    /// and how long the way takes at least.
+    pub(crate) fn plan_landing(
+        &self,
+        spot: Spot,
+        ship: &Ship,
+        site: InternId,
+    ) -> Result<JumpPlan, Refusal> {
+        let Spot::In { system, at_mm } = spot else {
+            return Err(Refusal::NoWay);
+        };
+        let site = self.landable(site).ok_or(Refusal::NoSuchPlace)?;
+        let of = self.catalog.place(site.of).ok_or(Refusal::NoSuchPlace)?;
+        if of.system != system {
+            return Err(Refusal::NoSuchPlace);
+        }
+        if !ship.flies_in_air {
+            return Err(Refusal::NoWay);
+        }
+        let rules = self.catalog.travel_in(system).ok_or(Refusal::NoWay)?;
+        let ask = self.cruising(system, at_mm, Some(site.of));
+        Ok(JumpPlan {
+            charge_ms: rules.lands(&ask, site.of)?,
+            jump_ms: site.record.least_ms,
+            stages: 0,
+        })
+    }
+
+    fn landable(&self, site: InternId) -> Option<&SiteDef> {
+        let site = self.catalog.site(site)?;
+        (site.of.is_some() && !site.record.landings.is_empty()).then_some(site)
+    }
+
+    /// The site of the area `area`, and how long a ship prepares before it takes off there.
+    fn plan_launch(&self, area: &str) -> Result<(&SiteDef, u32), Refusal> {
+        let site = self.catalog.landable_in(area).ok_or(Refusal::NoWay)?;
+        let of = self.catalog.place(site.of).ok_or(Refusal::NoWay)?;
+        let rules = self.catalog.travel_in(of.system).ok_or(Refusal::NoWay)?;
+        Ok((site, rules.launch_ms()))
+    }
+}
+
+impl Universe {
+    /// The areas that ships fly down to and that no active cell has, by rising number. The
+    /// host loads them. A ship waits above an area until its cell is active.
+    pub fn wanted_sites(&mut self) -> Vec<InternId> {
+        let mut wanted = Vec::new();
+        for cell in self.active_cell_ids() {
+            let ships = (self.cell_mut(cell)).map(|cell| craft_travel::travelling(cell.peek()));
+            let ships = ships.unwrap_or_default();
+            if ships.is_empty() {
+                continue;
+            }
+            let Some(sky) = self.sky(cell) else {
+                continue;
+            };
+            let sites = ships.iter().filter_map(|(_, travel)| down_to(travel));
+            wanted.extend(sites.filter(|site| {
+                let site = sky.landable(*site);
+                site.is_some_and(|site| self.area_of(&site.record.module).is_none())
+            }));
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
+    }
+
+    /// The active cell of the area `module`.
+    fn area_of(&self, module: &str) -> Option<CellId> {
+        (self.frames().values())
+            .filter(|frame| frame.kind != CellKind::Space)
+            .map(|frame| frame.id)
+            .find(|id| {
+                let level = self.cell(*id).map(|cell| cell.sim().level());
+                level.is_some_and(|level| level.name().eq_ignore_ascii_case(module))
+            })
+    }
+
+    fn area_name(&self, cell: CellId) -> Option<String> {
+        Some(self.cell(cell)?.sim().level().name().to_string())
+    }
+
+    /// Carries out `order` for the ship `id` that is in the area `cell`.
+    pub(crate) fn order_launch(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        ship: &Ship,
+        order: TravelOrder,
+    ) -> Result<(), Refusal> {
+        match (order, ship.travel) {
+            (TravelOrder::Stop, Some(Travel::Charging { goal, .. })) => {
+                self.stop(cell, id, goal);
+                return Ok(());
+            }
+            (TravelOrder::Go(Goal::Launch), None) => {}
+            _ => return Err(Refusal::NotNow),
+        }
+        let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
+        let area = self.area_name(cell).ok_or(Refusal::NotNow)?;
+        let (_, charge_ms) = sky.plan_launch(&area)?;
+        if !ship.flies_in_space {
+            return Err(Refusal::NoWay);
+        }
+        self.launch_berth(cell, id, ship).ok_or(Refusal::NotNow)?;
+        self.begin_charge((cell, id), Goal::Launch, charge_ms);
+        Ok(())
+    }
+
+    /// The cell into which the ship `id` takes off from the area `cell`.
+    fn launch_berth(&mut self, cell: CellId, id: SimId, ship: &Ship) -> Option<CellId> {
+        if let Some(known) = self.known_berth(id) {
+            return Some(known);
+        }
+        let frame = self.frames().get(&cell).copied()?;
+        let seats = self.crew_of(cell, id);
+        let new = self.new_cell_over(cell, place(&frame, ship.at))?;
+        self.keep_berth(id, new, seats);
+        Some(new)
+    }
+
+    /// Lets a ship that has prepared for it take off. The time was over at `until_ms`.
+    pub(crate) fn launch(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        ship: &Ship,
+        until_ms: u64,
+        went: &mut Vec<CrossingEntry>,
+    ) -> Result<(), Refusal> {
+        let sky = self.sky(cell).ok_or(Refusal::NotNow)?;
+        let area = self.area_name(cell).ok_or(Refusal::NotNow)?;
+        let (site, _) = sky.plan_launch(&area)?;
+        let home = self.launch_berth(cell, id, ship);
+        let home = home.ok_or(Refusal::NotNow)?;
+        if !self.crew_has_berth(id, until_ms) {
+            return Ok(());
+        }
+        went.extend(self.send(&[id], cell, home));
+        let descent = Descent {
+            site: site.id,
+            is_up: true,
+            until_ms: self.campaign().clock.time_ms + u64::from(site.record.least_ms),
+        };
+        self.set_out((home, id), &[id], Travel::Descent(descent));
+        self.told(id, TravelStep::Launched(site.id));
+        Ok(())
+    }
+
+    /// A tick of a ship between space and an area.
+    pub(crate) fn descend(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        descent: Descent,
+        went: &mut Vec<CrossingEntry>,
+    ) {
+        let clock = self.campaign().clock;
+        let before = clock.time_ms.saturating_sub(u64::from(clock.msec));
+        let is_first = before < descent.until_ms;
+        let is_look = before / LOOKS_MS != clock.time_ms / LOOKS_MS;
+        if clock.time_ms < descent.until_ms || !(is_first || is_look) {
+            return;
+        }
+        let (Some(ship), Some(sky)) = (self.ship(cell, id), self.sky(cell)) else {
+            return;
+        };
+        let Some(site) = sky.landable(descent.site) else {
+            // The site is gone, because the game goes on with other records.
+            return self.strand((cell, id), &ship);
+        };
+        if !descent.is_up {
+            went.extend(self.land((cell, id), &ship, (site, descent.until_ms)));
+            return;
+        }
+        match self.appear((cell, id), &ship, (site.of, true), &sky) {
+            Appears::Yes => self.told(id, TravelStep::Exited(site.of)),
+            Appears::Later => {}
+            Appears::Nowhere => self.strand((cell, id), &ship),
+        }
+    }
+
+    /// Puts a ship that comes down on a free landing place of the area. It waits for the
+    /// area, for the clients of its crew and for a place.
+    fn land(
+        &mut self,
+        (cell, id): (CellId, SimId),
+        ship: &Ship,
+        (site, until_ms): (&SiteDef, u64),
+    ) -> Vec<CrossingEntry> {
+        let Some(area) = self.area_of(&site.record.module) else {
+            return Vec::new();
+        };
+        if self.known_berth(id) != Some(area) {
+            let seats = self.crew_of(cell, id);
+            self.keep_berth(id, area, seats);
+        }
+        if !self.crew_has_berth(id, until_ms) {
+            return Vec::new();
+        }
+        let body = self.cell_mut(area).and_then(|cell| {
+            let world = &mut cell.sim_mut().world;
+            let mut places = site.record.landings.iter();
+            places.find_map(|place| craft_spawn::landed(world, (id, ship.class), place))
+        });
+        let frames = (self.frames().get(&cell)).zip(self.frames().get(&area));
+        let (Some(body), Some((own, there))) = (body, frames.map(|(own, there)| (*own, *there)))
+        else {
+            return Vec::new();
+        };
+        // The cell of the ship is moved so that the ship is at its place in the area. So
+        // everything on board goes along as it does between any two cells.
+        let rot = there.rot.after(body.rot).after(ship.rot.inverse());
+        let at = place(&there, body.pos);
+        let away = rot.turn(ship.at.metres());
+        self.set_frame(CellFrame {
+            parent: there.parent,
+            origin_mm: std::array::from_fn(|axis| at[axis] - (away[axis] * 1_000.0).round() as i64),
+            origin_um: [0; 3],
+            rot,
+            ..own
+        });
+        let went = self.send(&[id], cell, area);
+        if let Some(area) = self.cell_mut(area) {
+            let world = &mut area.sim_mut().world;
+            craft_travel::put_at(world, id, body);
+            craft_travel::point(world, id, None);
+            craft_travel::set(world, id, None);
+        }
+        self.arrived(cell, id);
+        self.told(id, TravelStep::Landed(site.id));
+        went
+    }
+}
+
+/// The site that a ship flies down to, or that it prepares to fly down to.
+fn down_to(travel: &Travel) -> Option<InternId> {
+    match travel {
+        Travel::Charging {
+            goal: Goal::Land(site),
+            ..
+        } => Some(*site),
+        Travel::Descent(descent) => (!descent.is_up).then_some(descent.site),
+        Travel::Charging { .. } | Travel::Cruise(_) | Travel::Jump(_) => None,
+    }
+}

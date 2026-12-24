@@ -242,9 +242,19 @@ impl Level {
         Level { kind, ..self }
     }
 
-    /// What kind of cell the level makes.
+    /// What kind of cell the level makes. An area where ships fight is a piece of space.
     pub fn kind(&self) -> CellKind {
-        self.kind
+        match self.ship_fight() {
+            Some(_) => CellKind::Space,
+            None => self.kind,
+        }
+    }
+
+    /// The fight between ships that a mod has put in the place of the area's turret
+    /// fight.
+    pub fn ship_fight(&self) -> Option<&vehicle_api::EncounterDef> {
+        (self.minigame.as_ref()).filter(|rules| rules.kind == crate::minigame::Kind::Turret)?;
+        self.vehicles.encounter_in(&self.module.as_ref()?.name)
     }
 
     /// The frame of the cell `id` that has this level, at the origin of the
@@ -678,6 +688,29 @@ impl Level {
             && self.nav.is_none()
             && self.minigame.is_none()
             && self.arena.is_none()
+    }
+
+    /// Open space with the vehicles, the star systems and the mods of this level. A ship
+    /// that leaves the area of this level flies there. A level of open space is its own
+    /// answer.
+    pub(crate) fn as_open_space(&self) -> Level {
+        if self.is_open_space() {
+            return self.clone();
+        }
+        Level {
+            name: "space".to_string(),
+            collision: Arc::new(collision::BoxWorld::new()),
+            module: None,
+            placed: Arc::new([]),
+            nav: None,
+            scripts: None,
+            minigame: None,
+            arena: None,
+            crafts: Arc::new([]),
+            kind: CellKind::Space,
+            digests: Arc::new(OnceLock::new()),
+            ..self.clone()
+        }
     }
 
     /// The level's name and digest.

@@ -23,9 +23,10 @@ use sim::{
 };
 use sim_core::universe::CellKind;
 use sim_core::{CraftPos, DetQuat, InternId, Medium, PartInstanceId, SimId};
-use sim_world::craft::{RigidState, vehicle_buttons};
+use sim_world::craft::{Course, Helm, HelmSide, RigidState, vehicle_buttons};
 use sim_world::input::VehicleAxes;
 
+use crate::guns::STATION;
 use crate::{BIKE, COURIER, length, vehicles};
 
 const DRIVER: Seat = Seat(1);
@@ -53,6 +54,12 @@ const SECONDS: u64 = 30;
 /// finds out how far ahead of the host it has to be.
 const STARTS_AT: u64 = 375;
 
+/// When the driver of a ship that flies by itself takes the controls, in ticks.
+const STEERS_AT: u64 = 2_500;
+
+/// Where the station is that such a ship flies around, in metres.
+const STATION_AT: [f64; 3] = [900.0, 300.0, 60.0];
+
 /// How far apart the pillars on the ground stand, in metres.
 const PILLARS_M: f32 = 60.0;
 
@@ -63,6 +70,8 @@ enum Vehicle {
     Bike,
     /// A ship in empty space.
     Ship,
+    /// A ship that flies around a station by itself, until the driver steers it.
+    Ordered,
 }
 
 /// A driver, a passenger and their vehicle.
@@ -98,7 +107,7 @@ impl Ride {
     fn new(kind: Vehicle, seed: u64) -> Result<Self, String> {
         let (ground, place) = match kind {
             Vehicle::Bike => (pillars(), CellKind::Module),
-            Vehicle::Ship => (BoxWorld::new(), CellKind::Space),
+            Vehicle::Ship | Vehicle::Ordered => (BoxWorld::new(), CellKind::Space),
         };
         let level = Level::new("ride", Arc::new(ground), Arc::new(AnimTable::stand_in()))
             .with_stage_plugins(Vec::new())
@@ -132,16 +141,31 @@ impl Ride {
         let (name, at, medium) = match self.kind {
             Vehicle::Bike => (BIKE, [3.0, 1.5, 0.9], Medium::Air),
             // The seats are in the nose, 6.5 m in front of the middle.
-            Vehicle::Ship => (COURIER, [-3.5, 1.0, 1.0], Medium::Vacuum),
+            Vehicle::Ship | Vehicle::Ordered => (COURIER, [-3.5, 1.0, 1.0], Medium::Vacuum),
         };
         let def = (catalog.vehicle(InternId::of(name))).ok_or("there is no such vehicle")?;
         let at = CraftPos::from_metres(at).ok_or("the place is out of reach")?;
         let mut parts = 0;
         let at = RigidState::at(at, DetQuat::IDENTITY);
-        let craft = catalog.new_craft(def, at, medium, || {
+        let mut craft = catalog.new_craft(def, at, medium, || {
             parts += 1;
             PartInstanceId(parts)
         });
+        if self.kind == Vehicle::Ordered {
+            let def = (catalog.vehicle(InternId::of(STATION))).ok_or("there is no station")?;
+            let at = CraftPos::from_metres(STATION_AT).ok_or("the place is out of reach")?;
+            let at = RigidState::at(at, DetQuat::IDENTITY);
+            let station = catalog.new_craft(def, at, medium, PartInstanceId::default);
+            craft.helm = Some(Helm {
+                course: Course::Keep {
+                    to: world.spawn_craft(&station).ok_or("no number is left")?,
+                    side: HelmSide::Left,
+                    far_m: 600,
+                },
+                speed: 160,
+                is_let_go: false,
+            });
+        }
         self.craft = world.spawn_craft(&craft).ok_or("no number is left")?;
         let mut input = TickInput::default();
         for (player, seat) in [(DRIVER, 0), (PASSENGER, 1)] {
@@ -165,7 +189,11 @@ impl Ride {
     /// and jumps now and then. A pilot also turns up and down, rolls, slides to the
     /// sides, fires, uses the afterburner and shares the power anew.
     fn drives(&self, tick: u64) -> Command {
-        if tick < STARTS_AT {
+        let starts_at = match self.kind {
+            Vehicle::Ordered => STEERS_AT,
+            Vehicle::Bike | Vehicle::Ship => STARTS_AT,
+        };
+        if tick < starts_at {
             return Command::default();
         }
         let random = |every: u64, of: u64| {
@@ -186,7 +214,7 @@ impl Ride {
                 held |= u64::from(button);
             }
         }
-        if self.kind == Vehicle::Ship {
+        if self.kind != Vehicle::Bike {
             if random(120, 10) < 0.3 {
                 held |= u64::from(vehicle_buttons::SPECIAL);
             }
@@ -219,11 +247,11 @@ impl Ride {
     }
 
     /// The most that the driver's computer was off, in metres and in degrees, and
-    /// how many ticks were compared.
+    /// how many ticks were compared. The time before [`STARTS_AT`] does not count.
     fn off(&self) -> (f32, f32, usize) {
         let mut most = (0.0_f32, 0.0_f32);
         let mut compared = 0;
-        for (tick, shown) in &self.shown {
+        for (tick, shown) in self.shown.range(STARTS_AT..) {
             let Some(host) = self.host.get(tick) else {
                 continue;
             };
@@ -423,6 +451,10 @@ pub fn probes() -> Checks {
         (
             "a ship flown with 250 ms of delay",
             driven(Vehicle::Ship, &line(250, 15, 8, 1)),
+        ),
+        (
+            "a ship that flies by itself with 250 ms of delay",
+            driven(Vehicle::Ordered, &line(250, 15, 8, 1)),
         ),
     ]
 }

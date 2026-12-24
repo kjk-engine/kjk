@@ -10,8 +10,8 @@ use sim::{Command, UniverseStep, buttons};
 use vehicle_probes::{Drive, TICK_MS};
 
 use super::{
-    Actions, Chase, DetQuat, DrawnCraft, Key, Look, Quat, VehicleUse, angles_of, look_view_angles,
-    looking, seated, side_turn, steer, turn_rates,
+    Action, Actions, Chase, Course, DetQuat, DrawnCraft, Helm, HelmOrder, HelmSide, Key, Look,
+    Quat, VehicleUse, angles_of, look_view_angles, looking, seated, side_turn, steer, turn_rates,
 };
 
 /// How near to the player's view the nose has to be in the end, in degrees.
@@ -196,6 +196,70 @@ fn others() -> Result<String, String> {
     )
 }
 
+/// A ship with an order flies on by itself: neither the view nor a throttle that stays
+/// where it is ends the order. A key that moves the ship ends it. The second key goes
+/// through the sides of the ship.
+fn helm() -> Result<String, String> {
+    let mut pilot = Pilot::new(Drive::flying()?);
+    pilot.keys.set_held(Key::Forward, true);
+    pilot.settle(2.0)?;
+    pilot.keys.set_held(Key::Forward, false);
+    let command = pilot.command()?;
+    let seated = pilot.used.seated.ok_or("the player sits in no vehicle")?;
+    let order = seated.told(0);
+    pilot.drive.step(command, Some(Action::OrderHelm(order)));
+    let nose = |pilot: &mut Pilot| -> Result<Vec3, String> {
+        let rot = pilot.drive.body()?.body.rot;
+        Ok(Vec3::from_array(rot.turn_f32([1.0, 0.0, 0.0])))
+    };
+    let before = nose(&mut pilot)?;
+    pilot.used.flight.throttle = Some(0.5);
+    pilot.look.yaw += 90.0;
+    pilot.settle(4.0)?;
+    let ordered = pilot.used.seated.and_then(|seated| seated.helm);
+    let turned = nose(&mut pilot)?.angle_between(before).to_degrees();
+    let speed = Vec3::from_array(pilot.drive.body()?.body.vel).length();
+    pilot.keys.set_held(Key::Forward, true);
+    pilot.settle(0.1)?;
+    pilot.command()?;
+    let after = pilot.used.seated.and_then(|seated| seated.helm);
+
+    // The sides, in the order of the key.
+    let mut seated = seated;
+    let mut sides = Vec::new();
+    for _ in 0..5 {
+        let HelmOrder::Keep { side, speed, .. } = seated.told(1) else {
+            return Err("the second key does not keep a side".into());
+        };
+        sides.push(side);
+        let course = Course::Keep {
+            to: seated.vehicle,
+            side,
+            far_m: 500,
+        };
+        seated.helm = Some(Helm {
+            course,
+            speed,
+            is_let_go: true,
+        });
+    }
+    let goes_round = sides[0] == HelmSide::Left
+        && sides[4] == sides[0]
+        && HelmSide::ALL.iter().all(|side| sides.contains(side));
+    let ends = seated.told(0) == HelmOrder::End;
+    check(
+        ordered.is_some() && turned < NEAR_DEG && speed > 10.0 && after.is_none(),
+        format!(
+            "4 s after the player looked to the side the ship flies on with {speed:.0} m/s and has turned by {turned:.2} degrees. The key for forward ended the order: {}",
+            after.is_none()
+        ),
+    )
+    .and_then(|words| match goes_round && ends {
+        true => Ok(format!("{words}. The second key goes through {sides:?}")),
+        false => Err(format!("the keys give the sides {sides:?}, and the first one ends the order: {ends}")),
+    })
+}
+
 /// A joystick flies a whole loop and a whole roll, which the view of the mouse
 /// cannot do. The camera's angles show each of the ship's directions.
 fn stick() -> Result<String, String> {
@@ -311,6 +375,7 @@ pub fn probes() -> Checks {
             ship_follows_view(),
         ),
         ("a joystick flies a loop and a roll", stick()),
+        ("a ship with an order flies by itself", helm()),
         ("a ship far away does not tremble", far()),
         ("the use key leaves on its second press", use_key()),
         ("a passenger and a character on foot do not steer", others()),

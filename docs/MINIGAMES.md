@@ -9,6 +9,11 @@ approach (`421dxn`) and Onderon (`505ond`); what its executable adds is
 under "TSL's rules". Pazaak is no module but a conversation's game:
 `PAZAAK.md`.
 
+A mod can put a fight with freely flying ships in the place of a turret fight. The
+module is then no minigame for the player, but its scripts still run.
+[`VEHICLES.md`](VEHICLES.md) describes this under "Ship fights in the place of the
+turret fights", and `minigame::ShipFight` reports the fight to the scripts.
+
 ## The level's rules (`minigame::Rules`)
 - `asset_odyssey::minigame` reads the ARE's struct (`Type` 1 the swoop, 2
   the turret; the player, the enemies, the obstacles: models, track, radius,

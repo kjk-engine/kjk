@@ -102,15 +102,17 @@ pub struct CellWorld {
     sim: SimWorld,
     /// Its last snapshot, as long as nothing has changed the cell since.
     as_is: Option<Arc<Snapshot>>,
+    /// The memory of the entities of an older snapshot, for the next one.
+    spare: Vec<EntityState>,
 }
 
 impl CellWorld {
     fn with(cell_id: CellId, sim: SimWorld) -> Self {
-        let as_is = None;
         Self {
             cell_id,
             sim,
-            as_is,
+            as_is: None,
+            spare: Vec::new(),
         }
     }
 
@@ -238,7 +240,12 @@ impl CellWorld {
 
     /// Mutably borrows the inner [`SimWorld`], to change it.
     pub fn sim_mut(&mut self) -> &mut SimWorld {
-        self.as_is = None;
+        // Nobody else has this snapshot, so its memory is free.
+        if let Some(mut last) = self.as_is.take()
+            && let Some(last) = Arc::get_mut(&mut last)
+        {
+            self.spare = std::mem::take(&mut last.entities);
+        }
         &mut self.sim
     }
 
@@ -305,8 +312,10 @@ impl CellWorld {
     /// This cell's [`Snapshot`], taken again only when something changed the
     /// cell since the last one.
     pub fn shared_snapshot(&mut self) -> Arc<Snapshot> {
-        let sim = &mut self.sim;
-        Arc::clone(self.as_is.get_or_insert_with(|| Arc::new(sim.snapshot())))
+        let (sim, spare) = (&mut self.sim, &mut self.spare);
+        Arc::clone(
+            (self.as_is).get_or_insert_with(|| Arc::new(sim.snapshot_in(std::mem::take(spare)))),
+        )
     }
 
     /// Takes what this cell's players were told since the last call. No snapshot

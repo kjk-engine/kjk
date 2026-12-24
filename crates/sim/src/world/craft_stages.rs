@@ -13,8 +13,10 @@ use collision::Body;
 use sim_core::{InternId, Medium, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, CellPhysics, ControlFrame, CraftBody, CraftMissile, CraftPilot,
-    CraftShots, CraftStats, CraftSystems, Presence, RigidState, Seats, triggers, vehicle_buttons,
+    CraftShots, CraftStats, CraftSystems, Helm, Presence, RigidState, Seats, triggers,
+    vehicle_buttons,
 };
+use sim_world::travel::Travel;
 use sim_world::{Clock, Fighting, Id, Placed, in_party};
 use vehicle_api::records::DisconnectPolicy;
 use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
@@ -22,7 +24,7 @@ use vehicle_api::{HandlingStep, VehicleCatalog, VehicleDef};
 use super::craft_around::{Around, Hull};
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, Object, Player, RuleBookRes, Static, StepReason, door_states};
-use super::{craft_systems, craft_turrets};
+use super::{craft_systems, craft_travel, craft_turrets};
 use crate::input::{Command, buttons};
 use crate::math;
 
@@ -151,11 +153,13 @@ enum Takeover {
 /// With the policy `despawn` the vehicle stays for some time and is then removed. Its
 /// characters stay where they are. They could not stay in a vacuum, so a ship in space
 /// waits for them. A vehicle with another player on board stays too.
+///
+/// A ship that carries out an order goes on with it when its pilot gets up.
 fn takeover(
     vehicle: &VehicleDef,
     (seats, crew): (&Seats, &[Option<&Seated>]),
     (body, medium): (&CraftBody, Medium),
-    pilot: Option<&CraftPilot>,
+    (pilot, helm): (Option<&CraftPilot>, Option<&Helm>),
 ) -> Option<Takeover> {
     let player = |nth: usize| seats.0[nth].player;
     let steering = vehicle.steering(seats);
@@ -164,8 +168,10 @@ fn takeover(
     match record.on_disconnect {
         DisconnectPolicy::Wait => {}
         DisconnectPolicy::Ai => {
-            let is_adrift =
-                steering.is_none() && medium == Medium::Vacuum && body.contact.craft().is_none();
+            let is_adrift = steering.is_none()
+                && medium == Medium::Vacuum
+                && body.contact.craft().is_none()
+                && helm.is_none();
             let first = crew.iter().flatten().next();
             if let Some(first) = first.filter(|_| is_away || is_adrift) {
                 let skill = record.autopilot.as_deref().filter(|_| pilot.is_none())?;
@@ -203,12 +209,22 @@ type Manned = (
     &'static mut Seats,
     Option<&'static CraftSystems>,
     Option<&'static CraftPilot>,
+    Option<&'static Helm>,
 );
+
+/// Whether a player steers by hand. An order for the helm ends when the player begins
+/// to do so.
+fn is_by_hand(control: &ControlFrame) -> bool {
+    control.translate != [0; 3]
+        || control.rotate != [0; 3]
+        || control.buttons & (vehicle_buttons::BOOST | vehicle_buttons::BRAKE) != 0
+}
 
 /// `Stage::InputVehicleControls`: the commands of seated players become the
 /// controls of their crafts. Their characters only look around in the
 /// meantime. A creature that is ridden gets its pace and its direction here. When the
-/// player of a pilot is not there, the vehicle does what its record says ([`takeover`]).
+/// player of a pilot is not there, the vehicle does what its record says ([`takeover`]). An
+/// order for the helm ends when somebody steers by hand.
 #[allow(clippy::type_complexity)]
 pub(super) fn vehicle_controls(
     (level, scripts, clock, rulebook, physics): (
@@ -266,7 +282,7 @@ pub(super) fn vehicle_controls(
         Some(&asked[at])
     };
     let predicting = clock.reason == StepReason::Predict;
-    for (entity, mut craft, mut seats, systems, pilot) in &mut crafts {
+    for (entity, mut craft, mut seats, systems, pilot, helm) in &mut crafts {
         let Some(vehicle) = level.0.vehicles().vehicle(craft.class) else {
             continue;
         };
@@ -326,6 +342,18 @@ pub(super) fn vehicle_controls(
         if !is_disabled {
             craft.control.buttons |= also;
         }
+        if let (Some(helm), Some(Some(frame))) = (helm, &control) {
+            match is_by_hand(frame) {
+                true if helm.is_let_go => {
+                    commands.entity(entity).remove::<Helm>();
+                }
+                false if !helm.is_let_go => {
+                    let is_let_go = true;
+                    commands.entity(entity).insert(Helm { is_let_go, ..*helm });
+                }
+                _ => {}
+            }
+        }
         if let Some(mount) = mount {
             super::craft_mounts::ride(&mut craft, mount, steers, clock.msec);
         }
@@ -335,7 +363,8 @@ pub(super) fn vehicle_controls(
         let crew: Vec<Option<&Seated>> = (seats.0.iter())
             .map(|seat| seat.occupant.and_then(of))
             .collect();
-        match takeover(vehicle, (&*seats, &crew), (&*craft, physics.medium), pilot) {
+        let own = (&*craft, physics.medium);
+        match takeover(vehicle, (&*seats, &crew), own, (pilot, helm)) {
             Some(Takeover::Pilot(pilot)) => {
                 commands.entity(entity).insert(pilot);
             }
@@ -403,6 +432,7 @@ pub(super) fn vehicles(
             Option<&CraftSystems>,
             Option<&Seats>,
             Option<&Player>,
+            Option<&Travel>,
         ),
         (Without<Attached>, Without<CraftMissile>),
     >,
@@ -433,7 +463,7 @@ pub(super) fn vehicles(
     });
     let states = door_states(&level.0, &objects);
     level.0.with(states.as_deref(), |world| {
-        for (id, craft, stats, systems, seats, creature) in &mut crafts {
+        for (id, craft, stats, systems, seats, creature, travel) in &mut crafts {
             if let Some(creature) = creature {
                 super::craft_mounts::follow(craft, &creature.0, clock.msec);
                 continue;
@@ -479,6 +509,8 @@ pub(super) fn vehicles(
                 stats.thrust = [0.0, brakes, 0.0, 0.0, 0.0, 0.0];
                 stats.turn = [0.0; 3];
             }
+            let hull = Hull::of(id.0, vehicle, &craft.body);
+            let flies = tuning.model.flies();
             let step = HandlingStep {
                 msec: clock.msec,
                 numbers: &tuning.numbers,
@@ -487,14 +519,17 @@ pub(super) fn vehicles(
                 stats: &stats,
                 medium: physics.medium,
                 gravity: physics.gravity.pull(craft.body.pos.metres(), full),
-                around: &Around {
-                    world,
-                    hulls: &all_hulls,
-                    own: id.0,
-                    flies: tuning.model.flies(),
-                },
+                around: &Around::new(world, &all_hulls, &hull, flies, clock.msec),
             };
-            tuning.model.step(craft, &step);
+            match travel.filter(|travel| travel.is_on_way()) {
+                Some(travel) => {
+                    let control = craft.control;
+                    craft.control = craft_travel::held(travel, control);
+                    tuning.model.step(craft, &step);
+                    craft.control = control;
+                }
+                None => tuning.model.step(craft, &step),
+            }
             if let Ok(at) = all_hulls.binary_search_by_key(&id.0, |hull| hull.id) {
                 all_hulls[at] = Hull::of(id.0, vehicle, &craft.body);
             }
@@ -528,6 +563,10 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
+    if world.resource::<Clock>().reason != StepReason::Predict {
+        super::craft_repairs::run(world);
+    }
+    super::ship_fight::step(world);
 }
 
 /// What has neither the body of a craft nor that of a character.

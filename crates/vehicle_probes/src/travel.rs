@@ -1,0 +1,735 @@
+//! Checks of long flights: a ship flies fast through a star system, and it jumps to
+//! another one.
+//!
+//! The star systems are those of KOTOR. The lane from Dantooine to Tatooine is one of these
+//! checks. It is so dangerous that something pulls every ship out of its jump, and pirates
+//! wait there.
+
+use std::sync::Arc;
+
+use collision::BoxWorld;
+use record::{ContentRecords, parse_record_toml};
+use sim::action::{Action, Goal, TravelOrder};
+use sim::probe::{Checks, check};
+use sim::{
+    Command, FIRST_OWN_CELL, Level, Origin, RecordedCellLifecycle, Seat, SnapshotHash, StepReason,
+    TickInput, TravelStep, Universe, UniverseHead, UniverseLoadPolicy, UniverseRecording,
+    UniverseStep, WorldConfig,
+};
+use sim_core::universe::{CellFrame, CellKind, GravityField};
+use sim_core::{CellId, InternId, Medium, SimId};
+use sim_world::craft::CraftSystems;
+use sim_world::engine::EngineBuilder;
+use sim_world::notice::Notice;
+use sim_world::travel::{Refusal, Travel};
+use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
+use vehicle_api::apart;
+
+use crate::boarding::stand_in;
+use crate::docks::{ABOARD, STATION, frame_of, level_at, level_of};
+use crate::guns::{WHOLE, put, put_as};
+use crate::{CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, checked, soles};
+
+pub(crate) const PILOT: Seat = Seat(0);
+/// The second player walks about in the ship.
+pub(crate) const GUEST: Seat = Seat(1);
+
+/// Where the second player stands in the ship, in metres from its middle.
+const GUEST_AT: [f32; 2] = [1.0, 0.0];
+
+/// The first player begins beside the seat of the pilot.
+const PILOT_AT: [f32; 2] = [6.0, 0.6];
+
+/// The cell of the area where the ship lands.
+pub(crate) const FIELD: CellId = CellId(20);
+
+pub(crate) const DANTOOINE: &str = "kjk.space:body/dantooine";
+const DANTOOINE_SUN: &str = "kjk.space:body/dantooine_sun";
+const TATOOINE: &str = "kjk.space:body/tatooine";
+const TATOO: &str = "kjk.space:body/tatoo_1";
+const TATOO_SYSTEM: &str = "kjk.space:system/tatooine";
+const LANE: &str = "probe.lane:lane/dantooine_tatooine";
+
+/// The radius of Dantooine, in kilometres.
+pub(crate) const DANTOOINE_KM: f64 = 4_915.0;
+const TATOOINE_KM: f64 = 5_232.0;
+
+/// How high above Dantooine the ship begins, in kilometres. Ships come out a little higher
+/// than this when they arrive there.
+pub(crate) const START_KM: f64 = 480.0;
+
+/// How far from the surface a jump can begin, in radii of the planet.
+const WELL_RADII: f64 = 0.5;
+
+/// A lane whose pirates miss nobody.
+const PIRATES: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.lane:lane/dantooine_tatooine"
+[records.fields]
+from = "kjk.space:system/dantooine"
+to = "kjk.space:system/tatooine"
+danger_thousandths = 1000
+ambush = "probe.lane:encounter/pirates"
+
+[[records]]
+record = "probe.lane:encounter/pirates"
+[records.fields.groups.first]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+count = 2
+at_m = [2500.0, 0.0, 300.0]
+[records.fields.groups.late]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+at_m = [-2500.0, 0.0, 300.0]
+facing_deg = 0.0
+after_s = 4.0
+"#;
+
+pub(crate) fn id(name: &str) -> InternId {
+    InternId::of(name)
+}
+
+/// The vehicles and the star systems of these checks. Those of the landings are among them
+/// ([`crate::landing`]).
+fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> {
+    let mut records: ContentRecords = vehicle_builtin::records()?;
+    records.add(space_builtin::records()?)?;
+    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
+    let own = [
+        ("lane.rec.toml", PIRATES),
+        ("sites.rec.toml", crate::landing::SITES),
+    ];
+    let mut all = Vec::new();
+    for (file, text) in own {
+        all.extend(parse_record_toml(text, file).map_err(|error| error.to_string())?);
+    }
+    let records = records.with(&[("probe.lane".to_string(), all)])?;
+    let vehicles = checked(&records)?;
+    let mut engine = EngineBuilder::new();
+    space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
+    let plugins = SpacePlugins::of(&engine.build());
+    let kept = GeneratedGalaxies::default();
+    let universe = space_builtin::catalog(&records, &vehicles, &plugins, &kept)
+        .map_err(|problems| record::list_problems(&problems))?;
+    Ok((vehicles, universe))
+}
+
+/// Two players in a courier beside a station above Dantooine. One of them flies it, and the
+/// other one stands in it.
+pub(crate) struct Trip {
+    pub drive: Drive,
+    catalog: Arc<UniverseCatalog>,
+    pub ship: SimId,
+    pilot: SimId,
+    /// What happened to the ship, each with the time in seconds.
+    pub told: Vec<(f32, TravelStep)>,
+    refused: Vec<Refusal>,
+    /// Where the second player stands in the ship.
+    stood: Option<[f32; 3]>,
+    /// How far that place was ever from there, in metres.
+    pub moved: f32,
+    /// The cells that the ship was in.
+    pub homes: Vec<CellId>,
+    pub recording: Option<UniverseRecording>,
+    /// What the host did with its cells since the last tick.
+    pub lifecycle: Vec<RecordedCellLifecycle>,
+    pub backwards: bool,
+    pub hash: SnapshotHash,
+}
+
+/// The level of `cell`. The ship begins in `space`.
+pub(crate) fn level_for(cell: CellId, space: &Level) -> Level {
+    match cell {
+        FIELD => crate::landing::field(space),
+        _ => level_at(cell, space, space.vehicles()),
+    }
+}
+
+impl Trip {
+    pub fn new(lives: bool) -> Result<Self, String> {
+        let (vehicles, universe) = catalogs()?;
+        let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
+        let void = level_of("void", BoxWorld::new(), &vehicles);
+        let void = void.with_universe(Arc::clone(&universe));
+        let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
+        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
+        frame.origin_mm[0] = ((DANTOOINE_KM + START_KM) * 1.0e6) as i64;
+        let mut drive = Drive::among_cells(5, void, frame, 2)?;
+        let from = soles(&drive.character()?);
+        let at = [from[0] - 6.5, from[1] - 0.6, from[2] + 1.0];
+        let ship = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
+        let beside = [at[0], at[1] + 400.0, at[2]];
+        put(&mut drive, STATION, beside, (0.0, [0.0; 3]), (WHOLE, None))?;
+        Self::with(drive, universe, ship, lives)
+    }
+
+    /// The same two players in a courier that stands in the area `name`. No cell is in space
+    /// at the beginning.
+    pub fn in_area(name: &str) -> Result<Self, String> {
+        let (vehicles, universe) = catalogs()?;
+        let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
+        let area = level_of(name, crate::ground(), &vehicles).with_universe(Arc::clone(&universe));
+        let mut drive = Drive::among_cells(5, area, CellFrame::root(SPACE), 2)?;
+        let ship = put_as(
+            &mut drive,
+            COURIER,
+            [20.0, 0.0, 3.0],
+            (0.0, [0.0; 3]),
+            |_| {},
+        )?;
+        Self::with(drive, universe, ship, true)
+    }
+
+    fn with(
+        mut drive: Drive,
+        universe: Arc<UniverseCatalog>,
+        ship: SimId,
+        lives: bool,
+    ) -> Result<Self, String> {
+        drive.universe.set_space_lives(lives);
+        (drive.universe).set_home_in_space(Some(Origin::At(id(DANTOOINE))));
+        drive.craft = ship;
+        let inside = level_for(ABOARD, &drive.level);
+        let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
+        (drive.universe).activate_cell(ABOARD, frame, inside, config)?;
+        let pilot = drive.player;
+        let mut trip = Self {
+            drive,
+            catalog: universe,
+            ship,
+            pilot,
+            told: Vec::new(),
+            refused: Vec::new(),
+            stood: None,
+            moved: 0.0,
+            homes: Vec::new(),
+            recording: None,
+            lifecycle: Vec::new(),
+            backwards: false,
+            hash: SnapshotHash([0; 32]),
+        };
+        stand_in(&mut trip.drive, GUEST, GUEST_AT)?;
+        stand_in(&mut trip.drive, PILOT, PILOT_AT)?;
+        let mut input = TickInput::default();
+        let (vehicle, seat) = (ship, 0);
+        input.act(PILOT, Action::EnterSeat { vehicle, seat });
+        trip.tick(&input)?;
+        trip.fly(Command::default(), 1.0)?;
+        trip.stood = Some(trip.guest()?);
+        Ok(trip)
+    }
+
+    pub fn tick(&mut self, input: &TickInput) -> Result<UniverseStep, String> {
+        let step = if self.backwards {
+            self.drive.tick += 1;
+            let (tick, reason) = (self.drive.tick, StepReason::Authority);
+            (self.drive.universe).step_with_order(tick, input, TICK_MS, reason, true)
+        } else {
+            self.drive.tick(input)
+        };
+        self.hash = step.universe_hash;
+        if let Some(recording) = &mut self.recording {
+            let tick = self.drive.tick;
+            let done = std::mem::take(&mut self.lifecycle);
+            recording.push_tick(tick, TICK_MS, input.clone(), done, &step);
+        }
+        let now = self.drive.tick as f32 / TICKS_A_SECOND as f32;
+        let universe = &mut self.drive.universe;
+        for event in universe.last_travels() {
+            if event.ship == self.ship {
+                self.told.push((now, event.what));
+            }
+        }
+        for cell in universe.active_cell_ids() {
+            let told = universe.cell_mut(cell).map(|cell| cell.take_notices());
+            for (_, notice) in told.into_iter().flatten() {
+                if let Notice::CannotTravel(why) = notice {
+                    self.refused.push(why);
+                }
+            }
+        }
+        let home = (universe.entity_cell(self.ship)).ok_or("the ship is in no cell")?;
+        if self.homes.last() != Some(&home) {
+            self.homes.push(home);
+        }
+        if let Some(stood) = self.stood {
+            let now = self.guest()?;
+            let off = crate::length(std::array::from_fn(|axis| now[axis] - stood[axis]));
+            self.moved = self.moved.max(off);
+            self.is_steered()?;
+        }
+        Ok(step)
+    }
+
+    /// Whether the first player still sits in the pilot's seat.
+    pub fn is_steered(&mut self) -> Result<(), String> {
+        let craft = self.drive.universe.craft(self.ship).ok_or("no ship")?;
+        let pilot = craft.seats.and_then(|seats| seats.0[0].occupant);
+        match pilot == Some(self.pilot) {
+            true => Ok(()),
+            false => Err(format!("{pilot:?} flies the ship")),
+        }
+    }
+
+    /// Where the second player stands in the ship, in metres.
+    fn guest(&mut self) -> Result<[f32; 3], String> {
+        let cell = self.drive.universe.cell_mut(ABOARD).ok_or("no inside")?;
+        let state = cell.snapshot().body(GUEST).and_then(|body| body.player);
+        Ok(soles(&state.ok_or("the second player is not in the ship")?))
+    }
+
+    pub fn fly(&mut self, command: Command, seconds: f32) -> Result<(), String> {
+        let mut input = TickInput::default();
+        input.insert(PILOT, command);
+        for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
+            self.tick(&input)?;
+        }
+        Ok(())
+    }
+
+    /// Gives an order. The answer is why the ship does not go.
+    pub fn order(&mut self, order: TravelOrder) -> Result<Option<Refusal>, String> {
+        let before = self.refused.len();
+        let mut input = TickInput::default();
+        // As the client of a session with several cells sends it.
+        let cell = (self.drive.universe.seat_cell(PILOT)).ok_or("the pilot is in no cell")?;
+        let action = Box::new(Action::OrderTravel(order));
+        input.act(PILOT, Action::InCell { cell, action });
+        self.tick(&input)?;
+        Ok(self.refused.get(before).copied())
+    }
+
+    /// The same for an order that nothing forbids.
+    pub fn goes(&mut self, goal: Goal) -> Result<(), String> {
+        match self.order(TravelOrder::Go(goal))? {
+            None => Ok(()),
+            Some(why) => Err(format!("the ship does not go to {goal:?}: {why:?}")),
+        }
+    }
+
+    /// Flies until `is_over` or for at most `seconds`.
+    pub fn until(
+        &mut self,
+        command: Command,
+        seconds: f32,
+        mut is_over: impl FnMut(&mut Self) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut input = TickInput::default();
+        input.insert(PILOT, command);
+        for _ in 0..(seconds * TICKS_A_SECOND as f32) as u64 {
+            if is_over(self)? {
+                return Ok(());
+            }
+            self.tick(&input)?;
+        }
+        Err(format!("nothing happened in {seconds} s: {:?}", self.told))
+    }
+
+    pub fn until_told(&mut self, seconds: f32, wanted: TravelStep) -> Result<(), String> {
+        self.until(Command::default(), seconds, |trip| {
+            Ok((trip.told.last()).is_some_and(|(_, what)| *what == wanted))
+        })
+    }
+
+    pub fn travel(&mut self) -> Result<Option<Travel>, String> {
+        let craft = self.drive.universe.craft(self.ship).ok_or("no ship")?;
+        Ok(craft.travel)
+    }
+
+    /// Which place the ship's zone belongs to, and how far the ship is from there, in
+    /// kilometres. During a fast flight it is measured from `from`.
+    pub fn seen_from(&mut self, from: &str) -> Result<[f64; 3], String> {
+        let galaxy_ms = self.drive.universe.galaxy_ms();
+        let middle = |name: &str| self.catalog.place_mm(id(name), galaxy_ms);
+        let from = middle(from).ok_or("no such place")?;
+        let at: [i64; 3] = if let Some(Travel::Cruise(cruise)) = self.travel()? {
+            cruise.at_mm
+        } else {
+            let universe = &mut self.drive.universe;
+            let cell = universe.entity_cell(self.ship).ok_or("no ship")?;
+            let (origin, rel) = (universe.place_in_space(cell)).ok_or("the ship is nowhere")?;
+            let rot = universe.frames()[&cell].rot;
+            let body = universe.craft(self.ship).and_then(|craft| craft.body);
+            let own = rot.turn(body.ok_or("no ship")?.body.pos.metres());
+            let of = match origin {
+                Origin::At(place) => (self.catalog.place_mm(place, galaxy_ms)).ok_or("no place")?,
+                Origin::In { at_mm, .. } => at_mm,
+                Origin::Between(_) => return Err("the ship is between the stars".into()),
+            };
+            std::array::from_fn(|axis| of[axis] + rel[axis] + (own[axis] * 1_000.0) as i64)
+        };
+        Ok(std::array::from_fn(|axis| {
+            (at[axis] - from[axis]) as f64 / 1.0e6
+        }))
+    }
+
+    /// How high the ship is above a body with the radius `radius_km`.
+    pub fn above(&mut self, body: &str, radius_km: f64) -> Result<f64, String> {
+        Ok(long(self.seen_from(body)?) - radius_km)
+    }
+
+    /// Which way the nose points, along the axes of the star system.
+    pub fn nose(&mut self) -> Result<[f32; 3], String> {
+        let universe = &mut self.drive.universe;
+        let cell = universe.entity_cell(self.ship).ok_or("no ship")?;
+        let rot = universe.frames()[&cell].rot;
+        let body = universe.craft(self.ship).and_then(|craft| craft.body);
+        let nose = body.ok_or("no ship")?.body.rot.turn([1.0, 0.0, 0.0]);
+        Ok(rot.turn(nose).map(|part| part as f32))
+    }
+
+    /// How many AI ships in the cell of the ship have it as their target, and how many
+    /// there are.
+    fn enemies(&mut self) -> Result<[usize; 2], String> {
+        let universe = &mut self.drive.universe;
+        let cell = universe.entity_cell(self.ship).ok_or("no ship")?;
+        let snapshot = universe.cell_mut(cell).ok_or("no cell")?.snapshot();
+        let pilots = (snapshot.crafts.iter()).filter_map(|(_, craft)| craft.pilot);
+        let own = self.ship;
+        let mut found = [0; 2];
+        for pilot in pilots {
+            found[0] += usize::from(pilot.target == Some(own));
+            found[1] += 1;
+        }
+        Ok(found)
+    }
+
+    /// Changes the systems of the ship.
+    fn change(&mut self, by: impl FnOnce(&mut CraftSystems)) -> Result<(), String> {
+        let universe = &mut self.drive.universe;
+        let cell = universe.entity_cell(self.ship).ok_or("no ship")?;
+        let cell = universe.cell_mut(cell).ok_or("no cell")?;
+        cell.sim_mut().change_craft(self.ship, |craft| {
+            if let Some(systems) = &mut craft.systems {
+                by(systems);
+            }
+        });
+        Ok(())
+    }
+
+    /// The universe as it is after a save and a load.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let head = self.drive.universe.to_head();
+        let head = UniverseHead::decode(&head.encode()).map_err(|error| error.to_string())?;
+        let level = self.drive.level.clone();
+        let levels = |cell| level_for(cell, &level);
+        self.drive.universe = Universe::from_head(&head, levels, UniverseLoadPolicy::default())
+            .map_err(|error| error.to_string())?
+            .universe;
+        Ok(())
+    }
+
+    /// The flight of the proof. `between` runs in the middle of each part.
+    fn to_tatooine(
+        &mut self,
+        between: impl Fn(&mut Self) -> Result<(), String>,
+    ) -> Result<Flight, String> {
+        let jump = Goal::Jump(id(TATOO_SYSTEM));
+        let too_close = self.order(TravelOrder::Go(jump))?;
+        // Straight away from the planet until the ship can jump.
+        self.goes(Goal::Cruise(None))?;
+        self.fly(ahead(1.0), 2.0)?;
+        between(self)?;
+        let well_km = DANTOOINE_KM * WELL_RADII;
+        let at_well = |trip: &mut Self| Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > well_km * 1.2);
+        self.until(ahead(1.0), 30.0, |trip| {
+            Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > well_km / 2.0)
+        })?;
+        between(self)?;
+        self.until(ahead(1.0), 30.0, at_well)?;
+        self.order(TravelOrder::Stop)?;
+        let left_km = self.above(DANTOOINE, DANTOOINE_KM)?;
+
+        self.goes(jump)?;
+        self.fly(ahead(1.0), 3.0)?;
+        between(self)?;
+        self.until_told(10.0, TravelStep::Entered(id(TATOOINE)))?;
+        self.fly(Command::default(), 8.0)?;
+        between(self)?;
+        self.until_told(60.0, TravelStep::Interdicted(Some(id(LANE))))?;
+        self.fly(Command::default(), 3.0)?;
+        between(self)?;
+        self.fly(Command::default(), 3.0)?;
+        let enemies = self.enemies()?;
+
+        // The pirates fire while the drive charges.
+        self.goes(Goal::Jump(id(TATOOINE)))?;
+        self.until_told(10.0, TravelStep::Entered(id(TATOOINE)))?;
+        let alone = self.enemies()?[1] == 0;
+        self.fly(Command::default(), 30.0)?;
+        between(self)?;
+        self.until_told(90.0, TravelStep::Exited(id(TATOOINE)))?;
+        self.fly(Command::default(), 1.0)?;
+        Ok(Flight {
+            too_close,
+            left_km,
+            enemies,
+            alone,
+        })
+    }
+}
+
+/// What was seen on the flight of the proof.
+struct Flight {
+    too_close: Option<Refusal>,
+    left_km: f64,
+    /// The pirates that aim at the ship, and all of them.
+    enemies: [usize; 2],
+    /// Whether nobody came along into the second jump.
+    alone: bool,
+}
+
+fn long(way: [f64; 3]) -> f64 {
+    way.iter().map(|part| part * part).sum::<f64>().sqrt()
+}
+
+/// A player flies from Dantooine to Tatooine and is pulled out of the jump.
+fn proof() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let flight = trip.to_tatooine(|_| Ok(()))?;
+    let high_km = trip.above(TATOOINE, TATOOINE_KM)?;
+    let to_planet = trip.seen_from(TATOOINE)?.map(|part| -part as f32);
+    let to_sun = trip.seen_from(TATOO)?.map(|part| -part as f32);
+    let nose_deg = apart(trip.nose()?, to_planet);
+    // The planet is in front of the ship, and the sun is behind it.
+    let sun_deg = apart(trip.nose()?, to_sun);
+    let travel = trip.travel()?;
+    let steps: Vec<String> = (trip.told.iter())
+        .map(|(at, what)| format!("{what:?} at {at:.1} s"))
+        .collect();
+    let dead = trip
+        .drive
+        .universe
+        .craft(trip.ship)
+        .and_then(|craft| craft.systems);
+    let hull = dead.map(|systems| systems.hull);
+    let shape: Vec<std::mem::Discriminant<TravelStep>> = (trip.told.iter())
+        .map(|(_, what)| std::mem::discriminant(what))
+        .collect();
+    let (dantooine, tatooine) = (id(DANTOOINE), id(TATOOINE));
+    let wanted = [
+        TravelStep::Charging(Goal::Cruise(None)),
+        TravelStep::Started(None),
+        TravelStep::Ended(Some(dantooine)),
+        TravelStep::Charging(Goal::Jump(tatooine)),
+        TravelStep::Entered(tatooine),
+        TravelStep::Interdicted(Some(id(LANE))),
+        TravelStep::Charging(Goal::Jump(tatooine)),
+        TravelStep::Entered(tatooine),
+        TravelStep::Exited(tatooine),
+    ];
+    let is_right = trip.told.iter().map(|(_, what)| *what).eq(wanted)
+        && shape.len() == wanted.len()
+        && flight.too_close == Some(Refusal::TooClose(dantooine))
+        && flight.left_km > DANTOOINE_KM * WELL_RADII
+        && flight.enemies[0] >= 2
+        && flight.enemies[1] == 3
+        && flight.alone
+        && travel.is_none()
+        && (high_km - TATOOINE_KM / 10.0).abs() < 5.0
+        && nose_deg < 5.0
+        && sun_deg > 170.0
+        && trip.moved < 0.003
+        && trip.homes.len() == 3
+        && trip.homes[1..].iter().all(|home| home.0 >= FIRST_OWN_CELL);
+    check(
+        is_right,
+        format!(
+            "{}. A jump {START_KM:.0} km above Dantooine was refused with {:?}, and the ship jumped {:.0} km above it. {} of {} pirates aimed at it, and none came along: {}. It has {hull:?} points of its hull. It came out {high_km:.1} km above Tatooine with its nose {nose_deg:.1} degrees beside the planet and {sun_deg:.1} degrees away from the sun. Its cells were {:?}. The player inside of it moved by at most {:.2} mm",
+            steps.join(", "),
+            flight.too_close,
+            flight.left_km,
+            flight.enemies[0],
+            flight.enemies[1],
+            flight.alone,
+            trip.homes,
+            trip.moved * 1_000.0
+        ),
+    )
+}
+
+/// A game that is saved and loaded in the middle of a flight goes on in the same way, and so
+/// does one whose cells step in another order. A recording repeats all of it.
+fn repeats() -> Result<String, String> {
+    let mut plain = Trip::new(true)?;
+    plain.recording = Some(UniverseRecording::start(&mut plain.drive.universe));
+    plain.to_tatooine(|_| Ok(()))?;
+
+    let mut saved = Trip::new(true)?;
+    saved.to_tatooine(Trip::reload)?;
+    let mut turned = Trip::new(true)?;
+    turned.backwards = true;
+    turned.to_tatooine(|_| Ok(()))?;
+
+    let recording = plain.recording.take().ok_or("there is no recording")?;
+    let level = plain.drive.level.clone();
+    let replayed = UniverseRecording::decode(&recording.encode())
+        .map_err(|error| error.to_string())?
+        .replay(|cell| level_for(cell, &level));
+    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    let [loaded, backwards] = [&saved, &turned].map(|other| other.hash == plain.hash);
+    check(
+        loaded && backwards && replayed.is_ok(),
+        format!(
+            "equal after a load in each part of the flight {loaded}, with the cells in the other order {backwards}, in a recording of {} ticks {} {why}",
+            recording.ticks.len(),
+            replayed.is_ok()
+        ),
+    )
+}
+
+/// The pilot chooses the sun, and the ship flies there by itself.
+fn to_the_sun() -> Result<String, String> {
+    let sun = id(DANTOOINE_SUN);
+    let sun_km = 670_000.0;
+    let mut trip = Trip::new(true)?;
+    trip.goes(Goal::Cruise(Some(sun)))?;
+    trip.until_told(10.0, TravelStep::Started(Some(sun)))?;
+    let from_km = trip.above(DANTOOINE_SUN, sun_km)?;
+    let started = trip.drive.tick;
+    let (mut top_km_s, mut nearest) = (0.0f64, f64::MAX);
+    trip.until(Command::default(), 300.0, |trip| {
+        nearest = nearest.min(trip.above(DANTOOINE_SUN, sun_km)?);
+        if let Some(Travel::Cruise(cruise)) = trip.travel()? {
+            top_km_s = top_km_s.max(long(cruise.vel_mm_s.map(|part| part as f64)) / 1.0e6);
+        }
+        Ok(trip
+            .told
+            .last()
+            .is_some_and(|(_, what)| *what == TravelStep::Ended(Some(sun))))
+    })?;
+    let took_s = (trip.drive.tick - started) as f32 / TICKS_A_SECOND as f32;
+    trip.fly(Command::default(), 2.0)?;
+    let high_km = trip.above(DANTOOINE_SUN, sun_km)?;
+    let craft = trip.drive.universe.craft(trip.ship).ok_or("no ship")?;
+    check(
+        high_km > 0.0
+            && high_km <= sun_km / 10.0
+            && nearest > 0.0
+            && craft.helm.is_none()
+            && took_s < 150.0
+            && trip.moved < 0.003,
+        format!(
+            "{from_km:.0} km in {took_s:.0} s with at most {top_km_s:.0} km/s. The ship came out {high_km:.0} km above the sun and let go of the helm: {}",
+            craft.helm.is_none()
+        ),
+    )
+}
+
+/// Every way in which a ship cannot go, and what its pilot is told.
+fn refuses() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    let go = TravelOrder::Go;
+    let [dantooine, tatooine] = [DANTOOINE, TATOOINE].map(id);
+    let mut wrong = Vec::new();
+    let mut says = 0;
+    let mut told = |what: &str, order, trip: &mut Trip, wanted: Option<Refusal>| {
+        let found = trip.order(order)?;
+        says += 1;
+        if found != wanted {
+            wrong.push(format!("{what}: {found:?} and not {wanted:?}"));
+        }
+        Ok::<(), String>(())
+    };
+    let nowhere = Some(Refusal::NoSuchPlace);
+    let not_now = Some(Refusal::NotNow);
+    told(
+        "a stop without a flight",
+        TravelOrder::Stop,
+        &mut trip,
+        not_now,
+    )?;
+    told(
+        "a jump to nowhere",
+        go(Goal::Jump(id("probe:body/none"))),
+        &mut trip,
+        nowhere,
+    )?;
+    told(
+        "a jump to where it is",
+        go(Goal::Jump(dantooine)),
+        &mut trip,
+        nowhere,
+    )?;
+    let close = Some(Refusal::TooClose(dantooine));
+    told(
+        "a jump beside a planet",
+        go(Goal::Jump(tatooine)),
+        &mut trip,
+        close,
+    )?;
+    let other = Goal::Cruise(Some(tatooine));
+    told("a flight to another system", go(other), &mut trip, nowhere)?;
+    let same = Goal::Cruise(Some(dantooine));
+    told("a flight to where it is", go(same), &mut trip, nowhere)?;
+    // A charge that is stopped leaves nothing behind.
+    told("a flight", go(Goal::Cruise(None)), &mut trip, None)?;
+    told("the end of its charge", TravelOrder::Stop, &mut trip, None)?;
+    trip.fly(Command::default(), 6.0)?;
+    let stays = trip.travel()?.is_none() && trip.homes == [SPACE];
+    let left = trip.drive.universe.active_cell_ids().len();
+
+    // The drive is broken, and then the whole ship.
+    let mut broken = Trip::new(true)?;
+    broken.goes(Goal::Cruise(None))?;
+    broken.until(ahead(1.0), 30.0, |trip| {
+        Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > DANTOOINE_KM)
+    })?;
+    broken.order(TravelOrder::Stop)?;
+    broken.goes(Goal::Jump(tatooine))?;
+    broken.fly(Command::default(), 2.0)?;
+    let drive = id("hyperdrive");
+    broken.change(|systems| {
+        for part in systems
+            .parts
+            .iter_mut()
+            .filter(|part| part.hardpoint == drive)
+        {
+            part.integrity = 0;
+        }
+    })?;
+    broken.fly(Command::default(), 1.0)?;
+    let stopped = broken.told.last().map(|(_, what)| *what);
+    let no_drive = Some(Refusal::NoDrive);
+    told(
+        "a jump without a drive",
+        go(Goal::Jump(tatooine)),
+        &mut broken,
+        no_drive,
+    )?;
+    broken.change(|systems| systems.hull = 0)?;
+    told("a wreck", go(Goal::Cruise(None)), &mut broken, not_now)?;
+
+    let mut off = Trip::new(false)?;
+    told(
+        "a game without cells of open space",
+        go(Goal::Cruise(None)),
+        &mut off,
+        not_now,
+    )?;
+    check(
+        wrong.is_empty()
+            && stays
+            && left == 2
+            && stopped == Some(TravelStep::Stopped(Goal::Jump(tatooine))),
+        format!(
+            "{says} orders. {left} cells are left of a charge that was stopped. The drive broke while it charged: {stopped:?}. {}",
+            wrong.join(", ")
+        ),
+    )
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("a ship is pulled out of its jump to Tatooine", proof()),
+        ("a ship flies to the sun", to_the_sun()),
+        ("ships that cannot go", refuses()),
+        (
+            "a flight that is saved, turned round and replayed",
+            repeats(),
+        ),
+    ]
+}

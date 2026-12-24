@@ -31,7 +31,13 @@
 //! the action bar share the power ([`POWER_KEYS`]). They work in every seat, because
 //! the sim knows which seats may do that.
 //!
-//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`].
+//! The pilot also gives orders to the own squad with the keys of [`WING_KEYS`]. The keys
+//! of [`HELM_KEYS`] order the ship itself to fly on, or to keep a side to another ship.
+//! While it does so the mouse only turns the view. The ship is steered by hand again as
+//! soon as the player presses a key that moves it.
+//!
+//! A character on foot repairs a damaged part of a vehicle while the use key is held at
+//! the place for it ([`Repair`]).
 //!
 //! The play view draws every craft at the moment that it draws the characters at
 //! ([`drawn`]), and its camera stands behind the vehicle or behind the turret of the
@@ -43,8 +49,9 @@ use std::sync::Arc;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use sim::action::{Action, WingOrder};
-use sim::craft::{CraftBody, CraftState, vehicle_buttons};
+use sim::action::{Action, HelmOrder, HelmSide, WingOrder};
+use sim::craft::{Course, CraftBody, CraftState, Helm, vehicle_buttons};
+use sim::travel::Travel;
 use sim::{Command, DetQuat, InternId, SimId, Snapshot, VehicleAxes, buttons};
 use vehicle_api::records::SeatCamera;
 use vehicle_api::{HardpointDef, Moving, PartRules, VehicleCatalog, VehicleDef, aimed};
@@ -53,6 +60,7 @@ use crate::joystick::{Flight, Joystick};
 use crate::leader_view::{Busy, busy};
 use crate::loot::Outgoing;
 use crate::pad::Actions;
+use crate::profile::ActiveRules;
 use crate::scripted_input::ScriptedPlayInput;
 use crate::settings::Action as Key;
 use crate::sim_host::{Look, OwnSeat, OwnView, PresentedSnapshot, SceneSwap, look_view_angles};
@@ -149,6 +157,32 @@ pub const WING_KEYS: [(Key, WingOrder); 4] = [
     (Key::RightHand, WingOrder::Hold),
 ];
 
+/// The keys that give an order to the own ship. The first one lets it fly on to where the
+/// player looks, or ends the order that it has. With the second one it keeps its left side
+/// to the target, and with each further press the next side.
+pub const HELM_KEYS: [Key; 2] = [Key::Wheel, Key::SaberStyle];
+
+/// The sides of a ship in the order in which the key goes through them.
+const HELM_SIDES: [HelmSide; 4] = [
+    HelmSide::Left,
+    HelmSide::Right,
+    HelmSide::Front,
+    HelmSide::Rear,
+];
+
+/// A ship with an order flies at least with this share of its top speed. One that stands
+/// still when the order comes would stay where it is.
+const LEAST_ORDERED: f32 = 0.25;
+
+/// A damaged part of a vehicle that the player's character is close enough to for a
+/// repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Repair {
+    pub vehicle: SimId,
+    /// The hardpoint that the part is in.
+    pub hardpoint: InternId,
+}
+
 /// The seat that the player's character sits in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Seated {
@@ -159,16 +193,54 @@ pub struct Seated {
     pub seat: u8,
     /// Whether the player steers the vehicle from this seat now.
     pub steers: bool,
+    /// Whether the player can give an order to the ship from this seat ([`HELM_KEYS`]).
+    pub commands: bool,
+    /// The order that the ship carries out by itself.
+    pub helm: Option<Helm>,
+    /// How the ship travels through the galaxy.
+    pub travel: Option<Travel>,
     /// Whether the keys for left and right turn the vehicle.
     side_keys_turn: bool,
     rot: DetQuat,
     /// How fast the vehicle can pitch, yaw and roll, in radians per second.
     turn: [f32; 3],
+    /// How fast the vehicle is, in metres per second.
+    speed: f32,
     /// Metres per second.
     pub top_speed: f32,
 }
 
 impl Seated {
+    /// The order that the key with the number `nth` in [`HELM_KEYS`] gives.
+    fn told(&self, nth: usize) -> HelmOrder {
+        let share = if self.top_speed > 0.0 {
+            (self.speed / self.top_speed).clamp(LEAST_ORDERED, 1.0)
+        } else {
+            1.0
+        };
+        let speed = (share * 255.0).round() as u8;
+        match (nth, self.helm.map(|helm| (helm.course, helm.speed))) {
+            (0, Some(_)) => HelmOrder::End,
+            (0, None) => HelmOrder::Course { speed },
+            (_, Some((Course::Keep { to, side, far_m }, speed))) => {
+                let now = HELM_SIDES.iter().position(|own| *own == side);
+                let next = now.map_or(0, |now| (now + 1) % HELM_SIDES.len());
+                HelmOrder::Keep {
+                    to: Some(to),
+                    side: HELM_SIDES[next],
+                    far_m,
+                    speed,
+                }
+            }
+            _ => HelmOrder::Keep {
+                to: None,
+                side: HELM_SIDES[0],
+                far_m: 0,
+                speed,
+            },
+        }
+    }
+
     /// Whether the vehicle drives or floats over the ground. A ship flies.
     pub const fn on_ground(&self) -> bool {
         self.side_keys_turn
@@ -179,6 +251,8 @@ impl Seated {
 #[derive(Resource, Debug, Default)]
 pub struct VehicleUse {
     pub seated: Option<Seated>,
+    /// What the character on foot can repair where it stands.
+    pub repair: Option<Repair>,
     /// Whether the use key was up since the character sat down. The press that
     /// got the character in does not get it out again. The sim has this rule
     /// too, but a player who joined learns of the seat later than the host.
@@ -211,9 +285,13 @@ impl VehicleUse {
                 class: InternId::NONE,
                 seat: 0,
                 steers: true,
+                commands: true,
+                helm: None,
+                travel: None,
                 side_keys_turn: false,
                 rot: DetQuat::IDENTITY,
                 turn: [1.0; 3],
+                speed: 0.0,
                 top_speed: 100.0,
             }),
             ..Self::default()
@@ -289,6 +367,8 @@ fn fact(
             "docks": used.docks,
             "picks": used.picks,
             "parts": used.parts,
+            "helm": seated.helm.map(|helm| format!("{helm:?}")),
+            "travel": seated.travel.map(|travel| format!("{travel:?}")),
         })
     });
     let systems = (used.seated)
@@ -325,6 +405,7 @@ fn fact(
     let crafts: Vec<serde_json::Value> = crafts.collect();
     let fact = serde_json::json!({
         "seated": seated,
+        "repairs": used.repair.map(|repair| repair.vehicle.0),
         "systems": systems,
         "crafts": crafts,
         "shots": shots.0.len(),
@@ -365,11 +446,55 @@ fn seated(snapshot: &Snapshot, catalog: &VehicleCatalog, who: SimId) -> Option<S
         class: body.class,
         seat,
         steers: def.steering(seats) == Some(usize::from(seat)),
+        commands: def
+            .seats
+            .get(usize::from(seat))
+            .is_some_and(|seat| seat.commands())
+            && catalog.flies(body),
+        helm: state.helm,
+        travel: state.travel,
         side_keys_turn: catalog.side_keys_turn(body),
         rot: body.body.rot,
         turn: stats.map_or([0.0; 3], |stats| stats.turn),
+        speed: Vec3::from_array(body.body.vel).length(),
         top_speed: stats.map_or(0.0, |stats| stats.top_speed),
     })
+}
+
+/// The nearest part that the character `who` could repair where it stands. The sim has the
+/// same rule (`sim::world::craft_repairs`).
+fn repair(
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+    who: SimId,
+    rules: &rules::VehiclesRepairRules,
+) -> Option<Repair> {
+    let from = Vec3::from_array(snapshot.get(who)?.player?.origin) * collision::UNIT;
+    let mut nearest: Option<(f32, Repair)> = None;
+    for (id, state) in &snapshot.crafts {
+        let (Some(craft), Some(systems)) = (&state.body, &state.systems) else {
+            continue;
+        };
+        let Some(vehicle) = catalog.vehicle(craft.class) else {
+            continue;
+        };
+        for part in (systems.parts.iter()).filter(|part| part.integrity < rules.field_most) {
+            let place = (vehicle.hardpoints.iter())
+                .find(|hardpoint| hardpoint.id == part.hardpoint)
+                .and_then(|hardpoint| hardpoint.record.repair_at);
+            let Some(place) = place else { continue };
+            let place = Vec3::from_array(craft.body.point(place).map(|part| part as f32));
+            let away = place.distance(from);
+            if away <= rules.reach_m && nearest.is_none_or(|(least, _)| away < least) {
+                let found = Repair {
+                    vehicle: *id,
+                    hardpoint: part.hardpoint,
+                };
+                nearest = Some((away, found));
+            }
+        }
+    }
+    nearest.map(|(_, found)| found)
 }
 
 /// How the view has to turn to look along the vehicle, in degrees to the right
@@ -395,7 +520,7 @@ fn take_keys(
     (seat, swap): (Res<OwnSeat>, Res<SceneSwap>),
     (taken, scripted): (Busy, Option<Res<ScriptedPlayInput>>),
     (joystick, mouse): (Option<Res<Joystick>>, Option<Res<AccumulatedMouseMotion>>),
-    crafts: Option<Res<DrawnCrafts>>,
+    (crafts, book): (Option<Res<DrawnCrafts>>, Option<Res<ActiveRules>>),
     time: Res<Time>,
 ) {
     let snapshot = own
@@ -414,8 +539,15 @@ fn take_keys(
     (used.fires, used.docks, used.picks) = ([false; 2], false, false);
     used.parts = 0;
     used.flight = Flight::default();
+    used.repair = None;
     let Some(now) = now else {
         (used.by_stick, used.leans) = (false, None);
+        if let (Some(body), Some(book)) = (snapshot.standing(seat.0), book)
+            && !snapshot.crafts.is_empty()
+            && !busy(taken)
+        {
+            used.repair = repair(snapshot, catalog, body.id, &book.0.vehicles.repair);
+        }
         return;
     };
     let by_script = |key| {
@@ -427,6 +559,9 @@ fn take_keys(
     let (docks, picks) = (actions.held(Key::Holster), actions.held(Key::LockOn));
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
     let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
+    let ordered = (HELM_KEYS.iter())
+        .position(|key| now.commands && actions.pressed(*key))
+        .map(|nth| now.told(nth));
     let seats = (catalog.vehicle(now.class)).map_or(0, |vehicle| vehicle.seats.len());
     let power = (POWER_KEYS.into_iter().zip(vehicle_buttons::POWER)).enumerate();
     let power = power.filter(|(nth, _)| FIRST_POWER_KEY + nth >= seats);
@@ -459,6 +594,9 @@ fn take_keys(
         && leads_wing(snapshot, now.vehicle)
     {
         outgoing.0.push(Action::OrderWing(order));
+    }
+    if let (Some(order), Some(outgoing)) = (ordered, &mut outgoing) {
+        outgoing.0.push(Action::OrderHelm(order));
     }
     let side = side_turn(&now, &actions);
     actions.look.x += (side * time.delta_secs()).to_degrees();
@@ -518,13 +656,16 @@ fn side_turn(seated: &Seated, actions: &Actions) -> f32 {
 
 /// The command of a player whose character sits in a vehicle. `look` and
 /// `offset_deg` are where the player looks (`sim_host::look_view_angles`). On
-/// foot the command stays as it is.
+/// foot the command stays as it is, but the use key repairs a part that is in reach.
 pub(crate) fn steer(
     used: Option<&VehicleUse>,
     actions: &Actions,
     (look, offset_deg): (Look, [f32; 2]),
-    command: Command,
+    mut command: Command,
 ) -> Command {
+    if used.is_some_and(|used| used.repair.is_some()) && actions.held(Key::Use) {
+        command.buttons |= buttons::USE_HELD;
+    }
     let Some((used, seated)) = used.and_then(|used| Some((used, used.seated.as_ref()?))) else {
         return command;
     };
@@ -557,7 +698,13 @@ pub(crate) fn steer(
     let held = |key| actions.held(key);
     let (forward, right) = crate::pad::step(actions, false, || false);
     let mut pressed = vec![(held(Key::Walk), vehicle_buttons::BOOST)];
-    let flight = &used.flight;
+    // An order holds while nobody moves the ship by hand. Where the player looks, and a
+    // throttle that stays where it was put, do not count.
+    let is_ordered = seated.helm.is_some();
+    let flight = Flight {
+        throttle: used.flight.throttle.filter(|_| !is_ordered),
+        ..used.flight
+    };
     let lever = |key: i8, lever: f32| match key {
         0 => (lever * 127.0).round() as i8,
         key => key,
@@ -577,7 +724,14 @@ pub(crate) fn steer(
     }
     let view = look_view_angles(look, offset_deg);
     let rates = if used.by_stick {
-        stick_rates(seated, flight.turn)
+        let is_pushed = flight.turn.iter().any(|part| part.abs() > STICK_STEERS);
+        if is_ordered && !is_pushed {
+            [0.0; 3]
+        } else {
+            stick_rates(seated, flight.turn)
+        }
+    } else if is_ordered {
+        [0.0; 3]
     } else {
         turn_rates(seated, view, side_turn(seated, actions))
     };

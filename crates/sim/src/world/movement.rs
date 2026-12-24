@@ -456,10 +456,13 @@ pub(super) fn move_actors(
         .iter()
         .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed, rulebook))
         .collect();
-    props.extend(super::craft_stages::hull_bodies(
-        level.0.vehicles(),
-        crafts.iter(),
-    ));
+    // A battle in space can have hundreds of crafts and nobody on foot.
+    if !actors.is_empty() {
+        props.extend(super::craft_stages::hull_bodies(
+            level.0.vehicles(),
+            crafts.iter(),
+        ));
+    }
     let ridden = super::craft_mounts::ridden(level.0.vehicles(), crafts.iter());
     props.sort_by_key(|body| body.entity);
     // Where each one stands, for a body inside its footprint (made on top

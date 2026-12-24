@@ -6,9 +6,10 @@ use bevy_ecs::query::QueryState;
 use bevy_ecs::world::EntityWorldMut;
 use sim_core::{CraftPos, DetQuat, InternId, PartInstanceId, SimId};
 use sim_world::craft::{
-    Attached, CraftBody, CraftMissile, CraftPilot, CraftState, CraftStats, CraftSystems,
+    Attached, CraftBody, CraftMissile, CraftPilot, CraftState, CraftStats, CraftSystems, Helm,
     RigidState, Seats,
 };
+use sim_world::travel::Travel;
 
 use super::{Away, Id, Level, NextId, SimWorld};
 use crate::snapshot::{EntityState, Kind};
@@ -52,6 +53,8 @@ type Row<'a> = (
     Option<&'a Attached>,
     Option<&'a CraftPilot>,
     Option<&'a CraftMissile>,
+    Option<&'a Helm>,
+    Option<&'a Travel>,
 );
 
 pub(super) type HasCraft = (
@@ -63,6 +66,8 @@ pub(super) type HasCraft = (
         With<Attached>,
         With<CraftPilot>,
         With<CraftMissile>,
+        With<Helm>,
+        With<Travel>,
     )>,
     Allow<Away>,
 );
@@ -88,24 +93,28 @@ fn starts(level: &Level) -> impl Iterator<Item = CraftState> {
 pub(crate) fn level_crafts(level: &Level, ids: &mut NextId) -> Vec<(EntityState, CraftState)> {
     starts(level)
         .filter_map(|craft| {
-            let body = craft.body?.body;
-            let entity = EntityState {
-                id: ids.take()?,
-                kind: Kind::Craft,
-                position: body.pos.metres_f32(),
-                velocity: body.vel,
-                player: None,
-                retarget_ms: 0,
-                life_ms: None,
-                going: None,
-                object: None,
-                fighter: None,
-                sheet: None,
-                missile: None,
-            };
+            let entity = craft_entity(ids.take()?, &craft.body?);
             Some((entity, craft))
         })
         .collect()
+}
+
+/// The craft `id` as an entity of a snapshot.
+pub(crate) fn craft_entity(id: SimId, craft: &CraftBody) -> EntityState {
+    EntityState {
+        id,
+        kind: Kind::Craft,
+        position: craft.body.pos.metres_f32(),
+        velocity: craft.body.vel,
+        player: None,
+        retarget_ms: 0,
+        life_ms: None,
+        going: None,
+        object: None,
+        fighter: None,
+        sheet: None,
+        missile: None,
+    }
 }
 
 /// All crafts of the cell and all who ride in one, by rising number.
@@ -120,7 +129,9 @@ pub(super) fn listed(
     list
 }
 
-fn state_of((_, body, seats, systems, stats, attached, pilot, missile): Row<'_>) -> CraftState {
+fn state_of(
+    (_, body, seats, systems, stats, attached, pilot, missile, helm, travel): Row<'_>,
+) -> CraftState {
     CraftState {
         body: body.copied(),
         seats: seats.cloned(),
@@ -129,6 +140,8 @@ fn state_of((_, body, seats, systems, stats, attached, pilot, missile): Row<'_>)
         attached: attached.copied(),
         pilot: pilot.copied(),
         missile: missile.copied(),
+        helm: helm.copied(),
+        travel: travel.copied(),
     }
 }
 
@@ -149,6 +162,8 @@ pub(crate) fn put(em: &mut EntityWorldMut<'_>, state: Option<&CraftState>) {
     one(em, state.and_then(|state| state.attached));
     one(em, state.and_then(|state| state.pilot));
     one(em, state.and_then(|state| state.missile));
+    one(em, state.and_then(|state| state.helm));
+    one(em, state.and_then(|state| state.travel));
 }
 
 /// The craft components of the entity `id` in `list`.
@@ -212,6 +227,20 @@ impl SimWorld {
         if let Some(entity) = own.map(|(entity, _)| entity) {
             put(&mut self.world.entity_mut(entity), Some(&state));
         }
+    }
+
+    /// Puts the character `id` at `origin`, standing still, as a check wants it. It tells
+    /// whether the character is in this world.
+    #[cfg(feature = "probes")]
+    pub fn put_character(&mut self, id: SimId, origin: sim_core::math::Vec3) -> bool {
+        let mut all = self.world.query::<(&Id, &mut sim_world::motion::Player)>();
+        let own = all.iter_mut(&mut self.world).find(|(own, _)| own.0 == id);
+        let Some((_, mut player)) = own else {
+            return false;
+        };
+        player.0.origin = origin;
+        player.0.velocity = [0.0; 3];
+        true
     }
 
     /// The body of the craft `id`.

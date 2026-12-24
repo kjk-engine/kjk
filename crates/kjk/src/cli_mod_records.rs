@@ -1,15 +1,16 @@
 //! The records of new content, such as vehicles and star systems, for the
 //! commands of `kjk mod`: their check and the schema that editors read.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use record::{
     ContentFiles, ContentRecords, ModManifest, ModSource, RECORD_SCHEMA, RecordPatch,
-    list_problems, mod_files_in,
+    collect_rec_files, list_problems, mod_files_in, parse_record_file,
 };
 use record_types::{Shape, listed};
 use serde_json::{Map, Value, json};
-use space_api::{GeneratedGalaxies, GeneratorRegistry, UniverseCatalog};
+use space_api::{GeneratedGalaxies, SpacePlugins, UniverseCatalog};
 use vehicle_api::{VehicleCatalog, VehicleModels};
 use vfs::Game;
 
@@ -48,6 +49,45 @@ pub(crate) fn files(mods: &[(&ModManifest, &Path)]) -> Result<ContentFiles, Stri
     Ok(files)
 }
 
+/// The records of kjk and of a mod.
+pub(crate) struct OfMod {
+    pub records: ContentRecords,
+    /// The ids of the records that the mod adds or changes.
+    pub changed: BTreeSet<String>,
+}
+
+/// The records of kjk with those of the mod in the folder `dir` on top. Without a folder
+/// they are the ones of kjk.
+pub(crate) fn of_mod(dir: Option<&Path>) -> Result<OfMod, String> {
+    let Some(dir) = dir else {
+        return Ok(OfMod {
+            records: with(Game::Kotor1, &[], ContentFiles::new())?,
+            changed: BTreeSet::new(),
+        });
+    };
+    let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
+    let folder = dir.join("records");
+    let mut patches = Vec::new();
+    if folder.is_dir() {
+        let files = collect_rec_files(&folder, &folder).map_err(|error| error.to_string())?;
+        for (name, path) in &files {
+            let shown = format!("{}/records/{name}", manifest.id);
+            patches.extend(parse_record_file(path, &shown)?);
+        }
+    }
+    patches.retain(|patch| patch.record.is_content());
+    let changed = patches.iter().map(|patch| patch.record.to_string());
+    let changed = changed.collect();
+    let named = files(&[(&manifest, dir)])?;
+    let records = with(manifest.game, &[(manifest.id, patches)], named)?;
+    Ok(OfMod { records, changed })
+}
+
+/// The name of a record without its owner and its kind.
+pub(crate) fn short(id: &str) -> &str {
+    id.rsplit_once('/').map_or(id, |(_, name)| name)
+}
+
 /// The vehicles in `records`. The error has a line for each wrong field.
 pub(crate) fn vehicles(records: &ContentRecords) -> Result<VehicleCatalog, String> {
     let models = crate::engine().registry::<VehicleModels>();
@@ -59,12 +99,10 @@ fn universe(
     records: &ContentRecords,
     vehicles: &VehicleCatalog,
 ) -> Result<UniverseCatalog, String> {
-    let generators = crate::engine().registry::<GeneratorRegistry>();
-    let generators = generators.cloned().unwrap_or_default();
     space_builtin::catalog(
         records,
         vehicles,
-        &generators,
+        &SpacePlugins::of(crate::engine()),
         &GeneratedGalaxies::default(),
     )
     .map_err(|problems| list_problems(&problems))

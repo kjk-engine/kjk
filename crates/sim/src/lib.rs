@@ -32,6 +32,7 @@ pub mod components;
 pub mod creation;
 pub mod determinism;
 pub mod events;
+pub mod fight_trial;
 pub mod fixtures;
 pub mod fog;
 pub mod hooks;
@@ -97,9 +98,12 @@ mod universe_band;
 mod universe_crossing;
 mod universe_docks;
 pub mod universe_io;
+mod universe_landing;
+mod universe_ramps;
 mod universe_riders;
 mod universe_space;
 pub mod universe_stash;
+mod universe_travel;
 mod universe_waits;
 pub mod visitors;
 pub mod visuals;
@@ -144,6 +148,7 @@ pub use sim_core::{
 };
 pub use sim_world::contacts;
 pub use sim_world::craft;
+pub use sim_world::travel;
 pub use sim_world::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
     PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
@@ -166,6 +171,7 @@ pub use universe_io::{
 };
 pub use universe_space::{FIRST_OWN_CELL, SpaceLife, THROUGH_SPACE};
 pub use universe_stash::{IncrementalStash, StashedCellEntry};
+pub use universe_travel::{Origin, TravelEvent, TravelStep};
 pub use universe_waits::PortalWaits;
 pub use visitors::{Visitor, Visitors};
 pub use wire::{Since, Stored};

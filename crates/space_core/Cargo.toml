@@ -1,0 +1,18 @@
+[package]
+name = "space_core"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The travel rules that come with kjk."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on. Its checks are
+# in the crate `vehicle_probes`.
+[dependencies]
+sim_core.workspace = true
+space_api.workspace = true
+vehicle_api.workspace = true
+
+[lints]
+workspace = true

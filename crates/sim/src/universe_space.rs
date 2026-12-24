@@ -24,13 +24,14 @@ use bevy_ecs::prelude::{Has, With, Without};
 use bevy_ecs::query::Allow;
 use sim_core::universe::{CellFrame, CrossingEntry, FRAME_STEP_MM, FrameMotion};
 use sim_core::{CellId, CellKind, CraftPos, SimId};
-use sim_world::craft::{Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Seats};
+use sim_world::craft::{Attached, CraftBody, CraftMissile, CraftPilot, CraftShots, Helm, Seats};
 use sim_world::{Avatar, Away, Id};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
 use crate::universe::Universe;
 use crate::universe_riders::Riders;
+use crate::universe_travel::Journeys;
 use crate::wire::{DecodeError, Reader, Writer};
 use crate::world::{Level, WorldConfig};
 
@@ -43,10 +44,10 @@ pub const THROUGH_SPACE: u32 = u32::MAX - 1;
 pub const FIRST_OWN_CELL: u32 = 1 << 30;
 
 /// How often the universe looks at its cells in open space.
-const LOOKS_MS: u64 = 1_000;
+pub(crate) const LOOKS_MS: u64 = 1_000;
 
 /// A place in the frame of a cell's parent, in millimetres.
-type Place = [i64; 3];
+pub(crate) type Place = [i64; 3];
 
 /// What the universe remembers of its cells in open space.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,6 +69,8 @@ pub struct SpaceLife {
     asleep: BTreeMap<CellId, Asleep>,
     /// The ships that will go from the first cell into the second.
     coming: BTreeMap<(CellId, CellId), Coming>,
+    /// The ships that travel, and where in the galaxy the cells are.
+    pub(crate) journeys: Journeys,
 }
 
 /// Ships that will go into another cell soon.
@@ -132,6 +135,7 @@ impl SpaceLife {
                 out.u8(seat.0);
             }
         }
+        self.journeys.encode(out);
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -173,6 +177,7 @@ impl SpaceLife {
             unused,
             asleep,
             coming,
+            journeys: Journeys::decode(input)?,
         })
     }
 
@@ -180,6 +185,11 @@ impl SpaceLife {
     /// universe did not make it.
     pub fn like(&self, cell: CellId) -> CellId {
         self.like.get(&cell).copied().unwrap_or(cell)
+    }
+
+    /// The ship in `cell` leaves, and the cell takes part in nothing until it arrives.
+    pub(crate) fn leave_alone(&mut self, cell: CellId) {
+        self.forget(cell);
     }
 
     fn forget(&mut self, cell: CellId) {
@@ -212,13 +222,13 @@ fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos)> {
 }
 
 /// Where `at` in `frame` is for the frame's parent.
-fn place(frame: &CellFrame, at: CraftPos) -> Place {
+pub(crate) fn place(frame: &CellFrame, at: CraftPos) -> Place {
     let away = frame.rot.turn(at.metres());
     std::array::from_fn(|axis| frame.origin_mm[axis] + (away[axis] * 1_000.0).round() as i64)
 }
 
 /// Whether two places are at most `metres` apart.
-fn within(one: Place, other: Place, metres: f32) -> bool {
+pub(crate) fn within(one: Place, other: Place, metres: f32) -> bool {
     let most = (f64::from(metres) * 1_000.0) as i128;
     let far = (one.iter().zip(other)).map(|(a, b)| i128::from(*a) - i128::from(b));
     far.map(|way| way * way).sum::<i128>() <= most * most
@@ -302,14 +312,15 @@ impl Universe {
         self.space.on = on;
     }
 
-    /// The active cells that meet and part by themselves, each with the host's
-    /// cell that has the same level. The host does not store them.
+    /// The active cells that meet and part by themselves and those of travelling
+    /// ships, each with the host's cell that has the same level. The host does not
+    /// store them.
     pub fn living_cells(&self) -> BTreeMap<CellId, CellId> {
         if !self.space.on {
             return BTreeMap::new();
         }
         (self.frames().values())
-            .filter(|frame| self.is_living(frame))
+            .filter(|frame| self.is_open(frame))
             .map(|frame| (frame.id, self.space.like(frame.id)))
             .collect()
     }
@@ -318,12 +329,46 @@ impl Universe {
     /// carries it.
     pub fn coming_cells(&self, seat: Seat) -> impl Iterator<Item = CellId> {
         let coming = self.space.coming.iter();
+        let berths = self.space.journeys.berths();
         coming
-            .filter(move |(_, coming)| coming.seats.contains(&seat))
-            .map(|((_, to), _)| *to)
+            .map(|((_, to), coming)| (*to, &coming.seats))
+            .chain(berths)
+            .filter(move |(_, seats)| seats.contains(&seat))
+            .map(|(to, _)| to)
     }
 
+    /// Whether the cell takes part when cells meet and part.
     fn is_living(&self, frame: &CellFrame) -> bool {
+        self.is_open(frame) && !self.space.journeys.is_on_way(frame.id)
+    }
+
+    /// The active cells of open space, with those of the ships that are on their way.
+    pub(crate) fn open_cells(&self) -> Vec<CellId> {
+        (self.frames().values())
+            .filter(|frame| self.is_open(frame))
+            .map(|frame| frame.id)
+            .collect()
+    }
+
+    /// Where the ships in open space are, in the coordinates of the universe. The ships of
+    /// stored cells count too.
+    pub(crate) fn ships_in_space(&mut self) -> Vec<Place> {
+        let active = self.bubbles().into_iter();
+        let mut ships: Vec<Place> = active
+            .filter(|bubble| bubble.parent.is_none())
+            .flat_map(|bubble| bubble.ships.into_iter().map(|(_, at)| at))
+            .collect();
+        for (cell, asleep) in &self.space.asleep {
+            let frame = self.frames().get(cell);
+            if let Some(frame) = frame.filter(|frame| frame.parent.is_none()) {
+                ships.extend(asleep.ships.iter().map(|at| place(frame, *at)));
+            }
+        }
+        ships
+    }
+
+    /// Whether `frame` is of an active cell in open space with nothing built in it.
+    pub(crate) fn is_open(&self, frame: &CellFrame) -> bool {
         frame.kind == CellKind::Space
             && frame.motion == FrameMotion::Fixed
             && (self.cell(frame.id)).is_some_and(|cell| cell.sim().level().is_open_space())
@@ -490,7 +535,7 @@ impl Universe {
 
     /// Everything in `cell` that goes nowhere together with something else, by
     /// rising number.
-    fn loose(&mut self, cell: CellId) -> Vec<SimId> {
+    pub(crate) fn loose(&mut self, cell: CellId) -> Vec<SimId> {
         let Some(cell) = self.cell_mut(cell) else {
             return Vec::new();
         };
@@ -506,7 +551,7 @@ impl Universe {
 
     /// Moves `all` and who is attached to them into another cell, and the shots of
     /// their guns too.
-    fn send(&mut self, all: &[SimId], from: CellId, to: CellId) -> Vec<CrossingEntry> {
+    pub(crate) fn send(&mut self, all: &[SimId], from: CellId, to: CellId) -> Vec<CrossingEntry> {
         let mut went = Vec::new();
         for id in all {
             let ids = self.rehome_with_riders(*id, from, to);
@@ -657,7 +702,7 @@ impl Universe {
 
     /// The pairs of ships that belong together however far apart they are: who
     /// fired a shot and the ship that the shot is close to, an AI pilot and its
-    /// target, a seat and what its missiles are locked on, and a missile's target
+    /// target, a ship and what it keeps a side to, a seat and what its missiles are locked on, and a missile's target
     /// with who fired it and with the ship that the missile is close to.
     fn links(&mut self, cell: CellId, ships: &[(SimId, Place)]) -> Vec<(SimId, SimId)> {
         let now = self.campaign().clock.time_ms;
@@ -672,6 +717,8 @@ impl Universe {
         let mut links: Vec<(SimId, SimId)> = (pilots.iter(world))
             .filter_map(|(id, pilot)| Some((id.0, pilot.target?)))
             .collect();
+        let mut helms = world.query::<(&Id, &Helm)>();
+        links.extend((helms.iter(world)).filter_map(|(id, helm)| Some((id.0, helm.target()?))));
         for shot in &world.resource::<CraftShots>().0 {
             let near = shot
                 .at(now)
@@ -698,10 +745,28 @@ impl Universe {
 
     /// The players who go where each ship goes: who sits in it, who is in a cell
     /// inside of it, and who floats nearer to it than to any other.
-    fn crews(&mut self, cell: CellId, ships: &[(SimId, Place)]) -> Vec<BTreeSet<Seat>> {
+    pub(crate) fn crews(&mut self, cell: CellId, ships: &[(SimId, Place)]) -> Vec<BTreeSet<Seat>> {
+        let floating = self.nearest_ship(cell, ships);
+        self.aboard(cell, ships, &floating)
+    }
+
+    /// The players on board of the ship `id`: who sits in it, and who is in a cell inside
+    /// of it.
+    pub(crate) fn crew_of(&mut self, cell: CellId, id: SimId) -> BTreeSet<Seat> {
+        let crews = self.aboard(cell, &[(id, [0; 3])], &[]);
+        crews.into_iter().next().unwrap_or_default()
+    }
+
+    /// The players on board of each ship, and those in `floating` beside the ship that
+    /// stands there.
+    fn aboard(
+        &mut self,
+        cell: CellId,
+        ships: &[(SimId, Place)],
+        floating: &[(SimId, usize)],
+    ) -> Vec<BTreeSet<Seat>> {
         let homes = self.seat_cells();
         let inside: BTreeMap<SimId, CellId> = self.insides();
-        let floating = self.nearest_ship(cell, ships);
         let Some(here) = self.cell_mut(cell) else {
             return vec![BTreeSet::new(); ships.len()];
         };
@@ -755,8 +820,30 @@ impl Universe {
 
     /// Makes a cell of open space like `like` with its origin near `at`. There is
     /// none when no more cells can be active.
-    fn new_cell_at(&mut self, like: CellId, at: Place) -> Option<CellId> {
-        let mut frame = *self.frames().get(&like)?;
+    pub(crate) fn new_cell_at(&mut self, like: CellId, at: Place) -> Option<CellId> {
+        let frame = *self.frames().get(&like)?;
+        self.new_open_cell(frame, like, at)
+    }
+
+    /// Makes a cell of open space with its origin near `at`, for a ship that leaves the
+    /// area of the cell `from`. When the host has no cell of open space, the level is
+    /// that of the area with nothing in it.
+    pub(crate) fn new_cell_over(&mut self, from: CellId, at: Place) -> Option<CellId> {
+        let home = *self.frames().get(&from)?;
+        let frame = CellFrame {
+            parent: home.parent,
+            origin_mm: home.origin_mm,
+            origin_um: home.origin_um,
+            rot: home.rot,
+            ..CellFrame::root(from).of_kind(CellKind::Space)
+        };
+        let like = self.open_cells().first().copied().unwrap_or(from);
+        self.new_open_cell(frame, like, at)
+    }
+
+    /// Makes a cell with the frame `frame`, except that its origin is near `at`. Its level
+    /// is open space like that of `like`.
+    fn new_open_cell(&mut self, mut frame: CellFrame, like: CellId, at: Place) -> Option<CellId> {
         frame.move_origin(steps_to(&frame, at))?;
         let id = CellId(FIRST_OWN_CELL.checked_add(self.space.made)?);
         let frame = CellFrame {
@@ -773,7 +860,7 @@ impl Universe {
     }
 
     fn open_level(&self, cell: CellId) -> Option<Level> {
-        Some(self.cell(cell)?.sim().level().clone())
+        Some(self.cell(cell)?.sim().level().as_open_space())
     }
 
     /// Stores every cell in open space that no player needs. A player needs the
@@ -787,6 +874,7 @@ impl Universe {
             needed.extend(above.map(|frame| frame.id));
         }
         needed.extend(self.space.coming.keys().map(|(_, to)| *to));
+        needed.extend(self.space.journeys.berths().map(|(cell, _)| cell));
         for Bubble { cell, ships, .. } in self.bubbles() {
             if needed.contains(&cell) {
                 self.space.unused.remove(&cell);
@@ -843,7 +931,10 @@ impl Universe {
                     && (bubble.ships.iter())
                         .any(|(_, a)| ships.iter().any(|b| within(*a, *b, near)))
             });
-            let level = waker.and_then(|bubble| self.open_level(bubble.cell));
+            let like = self.space.like(cell);
+            let level = waker.and_then(|bubble| {
+                (self.open_level(like)).or_else(|| self.open_level(bubble.cell))
+            });
             let Some(level) = level else { continue };
             if (self.activate_cell(cell, frame, level, WorldConfig::one_seat())).is_err() {
                 continue;
@@ -892,7 +983,7 @@ impl Universe {
     }
 
     /// The cell of each player's character.
-    fn seat_cells(&mut self) -> BTreeMap<Seat, CellId> {
+    pub(crate) fn seat_cells(&mut self) -> BTreeMap<Seat, CellId> {
         let mut homes = BTreeMap::new();
         for id in self.active_cell_ids() {
             let Some(cell) = self.cell_mut(id) else {

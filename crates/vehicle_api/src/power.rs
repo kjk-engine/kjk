@@ -15,7 +15,7 @@
 
 use sim_core::math::{fmax, fmin};
 use sim_world::craft::{
-    ControlFrame, CraftStats, CraftSystems, FittedPart, MOST_PIPS, vehicle_buttons,
+    ControlFrame, CraftStats, CraftSystems, FittedPart, MAX_PARTS, MOST_PIPS, vehicle_buttons,
 };
 
 use crate::catalog::{PartDef, VehicleCatalog, VehicleDef};
@@ -208,6 +208,8 @@ pub struct Supply {
     pub draw: [u32; 4],
     /// The parts that work, as bits by their place in the list.
     works: u128,
+    /// The pips that count. Without a reactor that works they are 0.
+    pips: [u8; 4],
 }
 
 impl Supply {
@@ -215,6 +217,21 @@ impl Supply {
     /// points left, it is not too hot, and there is enough power for it.
     pub const fn works(&self, nth: usize) -> bool {
         self.works & 1 << nth != 0
+    }
+
+    /// How many times as well as usual `channel` works with its pips. Without a
+    /// reactor it works as usual, and with a reactor that makes no power it works as
+    /// with no pips.
+    pub fn boosted(&self, channel: Channel, rules: &PartRules) -> f32 {
+        if self.output.is_none() {
+            return 1.0;
+        }
+        let pips = f32::from(self.pips[channel as usize]);
+        let usual = f32::from(BALANCED[0]);
+        fmax(
+            1.0 + rules.gain[channel as usize] * (pips - usual) / usual,
+            0.0,
+        )
     }
 }
 
@@ -251,32 +268,23 @@ impl VehicleCatalog {
     /// How much power a craft with these parts has, and which of them work.
     pub fn supply(&self, systems: &CraftSystems, rules: &PartRules) -> Supply {
         let mut supply = Supply::default();
-        // Every part that can work now, with its channel and what it needs.
-        let able = || {
-            (systems.parts.iter().enumerate())
-                .filter(|(_, fitted)| is_able(fitted))
-                .filter_map(|(nth, fitted)| {
-                    let part = self.part(fitted.part)?;
-                    Some((
-                        nth,
-                        Channel::of(&part.record.kind) as usize,
-                        part.draw(fitted),
-                    ))
-                })
-        };
-        for fitted in &systems.parts {
-            let Some(output) = self.part(fitted.part).map(PartDef::output) else {
+        for (nth, fitted) in systems.parts.iter().take(MAX_PARTS).enumerate() {
+            let Some(part) = self.part(fitted.part) else {
                 continue;
             };
-            if output > 0 {
-                let [part, of] = whole(fitted.integrity, rules.worn_at);
-                let own = u32::from(is_able(fitted)) * output * u32::from(part) / u32::from(of);
+            let is_able = is_able(fitted);
+            if part.output > 0 {
+                let [share, of] = whole(fitted.integrity, rules.worn_at);
+                let own = u32::from(is_able) * part.output * u32::from(share) / u32::from(of);
                 supply.output = Some(supply.output.unwrap_or(0) + own);
+                if is_able {
+                    supply.pips = systems.pips;
+                }
             }
-        }
-        for (nth, channel, draw) in able() {
-            supply.works |= 1 << nth;
-            supply.draw[channel] += draw;
+            if is_able {
+                supply.works |= 1 << nth;
+                supply.draw[part.channel as usize] += part.draw(fitted);
+            }
         }
         let Some(output) = supply.output else {
             return supply;
@@ -292,9 +300,16 @@ impl VehicleCatalog {
             given[channel] += more;
             spare -= more;
         }
-        for (nth, channel, draw) in able() {
-            if draw <= given[channel] {
-                given[channel] -= draw;
+        if given == supply.draw {
+            return supply;
+        }
+        for (nth, fitted) in systems.parts.iter().take(MAX_PARTS).enumerate() {
+            let Some(part) = self.part(fitted.part).filter(|_| supply.works(nth)) else {
+                continue;
+            };
+            let (left, draw) = (&mut given[part.channel as usize], part.draw(fitted));
+            if draw <= *left {
+                *left -= draw;
             } else {
                 supply.works &= !(1 << nth);
             }
@@ -302,52 +317,50 @@ impl VehicleCatalog {
         supply
     }
 
-    /// How many times as well as usual `channel` works with its pips.
-    pub fn boosted(&self, systems: &CraftSystems, channel: Channel, rules: &PartRules) -> f32 {
-        let mut reactors = (systems.parts.iter())
-            .filter(|fitted| self.part(fitted.part).is_some_and(|part| part.output() > 0))
-            .peekable();
-        if reactors.peek().is_none() {
-            return 1.0;
-        }
-        // Without any power it works as with no pips.
-        let pips = match reactors.any(is_able) {
-            true => systems.pips[channel as usize],
-            false => 0,
-        };
-        let usual = f32::from(BALANCED[0]);
-        fmax(
-            1.0 + rules.gain[channel as usize] * (f32::from(pips) - usual) / usual,
-            0.0,
-        )
+    /// How many times as long as usual a craft with these parts takes to jump to another star
+    /// system. A craft without a drive that works cannot jump. A damaged drive takes up to
+    /// twice as long.
+    pub fn jump_time(&self, systems: &CraftSystems, rules: &PartRules) -> Option<f32> {
+        let supply = self.supply(systems, rules);
+        (systems.parts.iter().take(MAX_PARTS).enumerate())
+            .filter(|(nth, _)| supply.works(*nth))
+            .filter_map(|(_, fitted)| {
+                let usual = self.part(fitted.part)?.record.jump_drive?;
+                Some(usual * (2.0 - share(fitted.integrity, rules.worn_at)))
+            })
+            .reduce(|a, b| if b < a { b } else { a })
     }
 
     /// Whether `effect` lasts on a craft with these parts.
     pub fn has_effect(&self, systems: &CraftSystems, effect: Effect) -> bool {
-        (systems.parts.iter()).any(|fitted| {
+        // The time of an effect is part of the time that its part still waits.
+        (systems.parts.iter().filter(|fitted| fitted.wait_ms > 0)).any(|fitted| {
             let active = self.part(fitted.part).and_then(|part| part.active);
             active.is_some_and(|active| active.effect == effect && active.lasts(fitted))
         })
     }
 
-    /// How far the sensors of a craft reach now, and how easy it is to find.
+    /// How far the sensors of a craft reach now, and how easy it is to find. `systems`
+    /// come with what [`Self::supply`] says about them.
     pub fn senses(
         &self,
         vehicle: &VehicleDef,
-        systems: Option<&CraftSystems>,
+        systems: Option<(&CraftSystems, &Supply)>,
         rules: &PartRules,
     ) -> Senses {
         let mut senses = Senses {
             sensors_m: vehicle.record.sensors_m,
             signature: vehicle.record.signature,
         };
-        let Some(systems) = systems.filter(|systems| !systems.parts.is_empty()) else {
+        let Some((systems, supply)) = systems.filter(|(systems, _)| !systems.parts.is_empty())
+        else {
             return senses;
         };
-        senses.sensors_m *= self.boosted(systems, Channel::Systems, rules);
-        let supply = self.supply(systems, rules);
+        senses.sensors_m *= supply.boosted(Channel::Systems, rules);
         for (nth, fitted) in systems.parts.iter().enumerate() {
-            let Some(part) = self.part(fitted.part).filter(|_| supply.works(nth)) else {
+            let Some(part) = (self.part(fitted.part))
+                .filter(|part| supply.works(nth) && !part.record.tuning_deltas.is_empty())
+            else {
                 continue;
             };
             let whole = share(fitted.integrity, rules.worn_at);
@@ -394,7 +407,7 @@ impl VehicleCatalog {
         }
         // More mass on the same engines means less acceleration.
         let slower = vehicle.record.mass_kg / fmax(stats.mass_kg, 1.0);
-        let power = self.boosted(systems, Channel::Engines, rules);
+        let power = supply.boosted(Channel::Engines, rules);
         let (mut speed, mut push) = (power, power * slower);
         if engines > 0.0 {
             push *= pushing / engines;
@@ -478,11 +491,6 @@ impl VehicleCatalog {
 }
 
 impl PartDef {
-    /// How much power the part makes when it is whole.
-    fn output(&self) -> u32 {
-        u32::try_from(self.record.power_output).unwrap_or(0)
-    }
-
     /// How much power the part needs in this state.
     fn draw(&self, fitted: &FittedPart) -> u32 {
         let own = self.record.active.as_ref();
@@ -501,7 +509,7 @@ impl PartDef {
         if self.record.gun.is_some() {
             return fitted.wait_ms > 0;
         }
-        if Channel::of(&self.record.kind) == Channel::Engines {
+        if self.channel == Channel::Engines {
             return control.buttons & vehicle_buttons::BOOST != 0 && control.translate[0] > 0;
         }
         true

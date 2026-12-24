@@ -16,7 +16,7 @@ use vehicle_api::{
     GunnerView, Prey, VehicleDef, aim_at, aimed, apart, facing, meeting, turned_towards,
 };
 
-use super::craft_sky::{Barrel, Flight, Flown, Gunning};
+use super::craft_sky::{Barrel, Flight, Flown, Gunning, Known};
 
 /// The steps of a full turn in `SeatState::error`.
 const STEPS_PER_DEG: f32 = 65_536.0 / 360.0;
@@ -64,9 +64,10 @@ pub(super) fn choose(
     if own.gunners.is_empty() {
         return Vec::new();
     }
+    let known = Known::by(contacts, own);
     let foes: Vec<&Flown<'_>> = (flight.list.iter())
         .filter(|other| !other.seen.is_disabled && flight.attacks(own, other))
-        .filter(|other| Flight::knows(contacts, own, other.seen.id))
+        .filter(|other| known.has(other.seen.id))
         .collect();
     let picks = |gunning: &Gunning<'_>| {
         let record = &gunning.gunner.record;
@@ -107,7 +108,7 @@ pub(super) fn choose(
         let turn_ms = u64::from(gunning.gunner.record.reaction_ms.max(1));
         let is_later = clock.time_ms / turn_ms != clock.time_ms.saturating_sub(since_ms) / turn_ms;
         if prey.is_some() && (prey != state.prey || is_later) {
-            let most = gunning.gunner.record.aim_error_deg * STEPS_PER_DEG;
+            let most = gunning.aim_error_deg * STEPS_PER_DEG;
             state.error = [0; 2].map(|_: i16| (most * signed(dice)) as i16);
         }
         state.prey = prey;

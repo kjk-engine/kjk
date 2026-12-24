@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use record::{ContentFiles, ModManifest, collect_rec_files, parse_record_file};
 use serde_json::{Value, json};
 use sim::Medium;
 use vehicle_api::{Stop, Trial, VehicleDef, trial};
-use vfs::Game;
+
+use crate::cli_mod_records::{OfMod, of_mod, short};
 
 /// The media that the test has a ground for, each with its name.
 const MEDIA: [(Medium, &str); 2] = [(Medium::Air, "ground"), (Medium::Vacuum, "space")];
@@ -19,30 +19,7 @@ pub fn run(
     msec: u32,
     as_json: bool,
 ) -> Result<String, String> {
-    let mut content = Vec::new();
-    let mut named = ContentFiles::new();
-    let mut changed = BTreeSet::new();
-    let mut game = Game::Kotor1;
-    if let Some(dir) = dir {
-        let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
-        game = manifest.game;
-        let folder = dir.join("records");
-        let files = if folder.is_dir() {
-            collect_rec_files(&folder, &folder).map_err(|error| error.to_string())?
-        } else {
-            Vec::new()
-        };
-        let mut patches = Vec::new();
-        for (name, path) in &files {
-            let shown = format!("{}/records/{name}", manifest.id);
-            patches.extend(parse_record_file(path, &shown)?);
-        }
-        patches.retain(|patch| patch.record.is_content());
-        changed.extend(patches.iter().map(|patch| patch.record.to_string()));
-        named = crate::cli_mod_records::files(&[(&manifest, dir)])?;
-        content.push((manifest.id, patches));
-    }
-    let records = crate::cli_mod_records::with(game, &content, named)?;
+    let OfMod { records, changed } = of_mod(dir)?;
     let catalog = crate::cli_mod_records::vehicles(&records)?;
 
     let wanted = |def: &&VehicleDef| match vehicle {
@@ -84,11 +61,6 @@ pub fn run(
         return serde_json::to_string_pretty(&all).map_err(|error| error.to_string());
     }
     Ok(text.trim_end().to_string())
-}
-
-/// The name of a record without its owner and its kind.
-fn short(id: &str) -> &str {
-    id.rsplit_once('/').map_or(id, |(_, name)| name)
 }
 
 /// Whether one of the `changed` records has to do with this vehicle.

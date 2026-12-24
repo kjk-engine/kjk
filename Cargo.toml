@@ -31,6 +31,7 @@ vehicle_builtin = { path = "crates/vehicle_builtin" }
 vehicle_probes = { path = "crates/vehicle_probes" }
 space_api = { path = "crates/space_api" }
 space_builtin = { path = "crates/space_builtin" }
+space_core = { path = "crates/space_core" }
 space_kotor = { path = "crates/space_kotor" }
 combat_action = { path = "crates/combat_action" }
 combat_api = { path = "crates/combat_api" }

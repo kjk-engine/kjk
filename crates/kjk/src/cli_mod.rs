@@ -41,6 +41,8 @@ pub enum ModTemplate {
     Planet,
     #[value(name = "ship")]
     Ship,
+    #[value(name = "encounter")]
+    Encounter,
 }
 
 impl ModTemplate {
@@ -55,6 +57,7 @@ impl ModTemplate {
             ModTemplate::Mount => "mount",
             ModTemplate::Planet => "planet",
             ModTemplate::Ship => "ship",
+            ModTemplate::Encounter => "encounter",
         }
     }
 
@@ -186,6 +189,24 @@ impl ModTemplate {
                 ),
                 ("README.md", include_str!("../templates/mod/ship/README.md")),
             ],
+            ModTemplate::Encounter => &[
+                (
+                    "mod.toml",
+                    include_str!("../templates/mod/encounter/mod.toml"),
+                ),
+                (
+                    "records/fight.rec.toml",
+                    include_str!("../templates/mod/encounter/records/fight.rec.toml"),
+                ),
+                (
+                    "records/fighter.rec.toml",
+                    include_str!("../templates/mod/encounter/records/fighter.rec.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/encounter/README.md"),
+                ),
+            ],
             ModTemplate::Vehicle => &[
                 (
                     "mod.toml",
@@ -220,7 +241,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`, `vehicle`, `rover`, `mount`, `planet`, `ship`, `encounter`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -265,6 +286,28 @@ pub enum ModCommand {
         /// The length of a tick in milliseconds. The game uses 8.
         #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=100))]
         msec: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Play the ship fights of a mod without a player, and tell how they went. The ship
+    /// of the players flies by itself, and its crew fires the turrets.
+    Fight {
+        /// The mod's folder.
+        dir: PathBuf,
+        /// Only this fight, by its id (`my_mod:encounter/my_fight`) or by its name in it
+        /// (`my_fight`).
+        #[arg(long)]
+        fight: Option<String>,
+        /// How many times each fight is played. Every time goes differently.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        runs: u32,
+        /// After how many seconds a fight without an end is stopped.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
@@ -443,6 +486,20 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
         } => {
             let json = json || format == OutputFormat::Json;
             match crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json) {
+                Ok(text) => (ExitCode::SUCCESS, json, text),
+                Err(text) => (ExitCode::from(2), false, text),
+            }
+        }
+        ModCommand::Fight {
+            dir,
+            fight,
+            runs,
+            seconds,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            match crate::cli_mod_fight::run(&dir, fight.as_deref(), runs, seconds, json) {
                 Ok(text) => (ExitCode::SUCCESS, json, text),
                 Err(text) => (ExitCode::from(2), false, text),
             }
@@ -665,6 +722,21 @@ pub fn exec_new(
         _ => "# model = \"my_model\"",
     };
 
+    // The turret fights of each game, the model of the fighters in them, and how to
+    // start one of them.
+    let (fights, fighter, start) = match game {
+        Game::Kotor2 => (
+            "\"421dxn\", \"505ond\"",
+            "model = \"421dxn_14\"\nmodel_at = [-1.5, 0.0, 0.4]",
+            "kjk --profile PROFILE play --stage 421dxn",
+        ),
+        _ => (
+            "\"m12ab\"",
+            "model = \"mgf_sithfighter\"\nmodel_at = [-1.75, 0.0, 0.4]",
+            "kjk --profile PROFILE play --stage m12ab --global K_KOTOR_MASTER=10",
+        ),
+    };
+
     let mut written = Vec::new();
     for &(rel, raw_content) in template.files() {
         let rendered = if rel.ends_with(".toml") {
@@ -676,11 +748,14 @@ pub fn exec_new(
                 .replace("{{PLANET_MODEL}}", model)
                 .replace("{{PLANET_ICON}}", icon)
                 .replace("{{SHIP_MODEL}}", ship)
+                .replace("{{FIGHT_MODULES}}", fights)
+                .replace("{{FIGHTER_MODEL}}", fighter)
         } else {
             raw_content
                 .replace("{{ID}}", &id)
                 .replace("{{NAME}}", &display_name)
                 .replace("{{GAME}}", game.key())
+                .replace("{{FIGHT_COMMAND}}", start)
         };
         let dst = dir.join(rel);
         if let Some(parent) = dst.parent()

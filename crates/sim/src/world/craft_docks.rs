@@ -10,15 +10,16 @@
 //! A client that runs ahead of the host docks the craft that its own player
 //! steers in the same way.
 
-use bevy_ecs::prelude::{Entity, World};
-use sim_core::math::fmax_f64;
+use bevy_ecs::prelude::{Entity, Has, World};
+use sim_core::math::{self, fmax_f64};
 use sim_core::quat::{DVec3, dot};
 use sim_core::{CraftPos, DetQuat, SimId};
 use sim_world::craft::{
     AttachSlot, Attached, Contact, CraftBody, RigidState, Seats, vehicle_buttons,
 };
+use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
-use vehicle_api::{DockPort, VehicleCatalog, VehicleDef};
+use vehicle_api::{DockPort, Ramp, VehicleCatalog, VehicleDef};
 
 use super::craft_stages::MAX_DEPTH;
 use super::scripts::Scripts;
@@ -307,6 +308,28 @@ fn seen_from(parent: &RigidState, body: &RigidState) -> Option<RigidState> {
     let pos = CraftPos::from_metres(way)?;
     let rot: DetQuat = into.after(body.rot);
     Some(RigidState::at(pos, rot))
+}
+
+/// The crafts of the cell that let down their ramps, each with its ramps, by rising
+/// number. They stand still on the ground and do not get ready to take off.
+pub(crate) fn ramps_down(world: &mut World) -> Vec<(SimId, Vec<Ramp>)> {
+    let level = world.resource::<Static>().0.clone();
+    let most = world.resource::<RuleBookRes>().0.vehicles.dock.ramp_m_s;
+    let mut all = world.query::<(&Id, &CraftBody, Has<Travel>, Has<Attached>)>();
+    let mut down: Vec<(SimId, Vec<Ramp>)> = (all.iter(world))
+        .filter(|(_, craft, travels, is_held)| {
+            let speed = craft.body.vel;
+            let stands = craft.contact == Contact::Ground && math::length(speed) <= most;
+            stands && !travels && !is_held
+        })
+        .filter_map(|(id, craft, ..)| {
+            let vehicle = level.vehicles().vehicle(craft.class)?;
+            Some((id.0, vehicle.ramps().collect()))
+        })
+        .filter(|(_, ramps): &(SimId, Vec<Ramp>)| !ramps.is_empty())
+        .collect();
+    down.sort_unstable_by_key(|(id, _)| *id);
+    down
 }
 
 /// Two crafts that are joined at their ports, for the doorway between their

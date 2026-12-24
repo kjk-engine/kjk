@@ -1,14 +1,26 @@
-//! Commands that change the area: spawn, vehicle, wingman, wing, refit and clearfoes.
+//! Commands that change the area: spawn, vehicle, wingman, wing, helm, travel, refit and
+//! clearfoes.
 
 use sim::InternId;
-use sim::action::{Action, ArenaOrder, Call, CheatOrder, WingOrder};
+use sim::action::{
+    Action, ArenaOrder, Call, CheatOrder, Goal, HelmOrder, HelmSide, TravelOrder, WingOrder,
+};
 use sim::cheats::limits;
 
 use super::{Ran, order};
-use crate::{Alias, Arg, ArgKind, Facts, Group, Kind, Parsed, Place, Spec};
+use crate::{Alias, Arg, ArgKind, Facts, Group, Kind, Parsed, Place, Refusal, Spec};
 
 /// The words for the orders of a squad, in the order of `WingOrder::ALL`.
 const ORDERS: [&str; 4] = ["free", "follow", "attack", "hold"];
+
+/// The words for the orders of a helm. The last four are in the order of `HelmSide::ALL`.
+const HELM: [&str; 6] = ["off", "course", "front", "left", "right", "rear"];
+
+/// The words for the ways in which a ship travels.
+const TRAVEL: [&str; 5] = ["stop", "cruise", "jump", "land", "launch"];
+
+/// How fast a ship flies by order when the player does not say it, in percent.
+const HELM_SPEED: u8 = 50;
 
 /// How many vehicles come with one command.
 const COUNT: ArgKind = ArgKind::Int {
@@ -68,6 +80,41 @@ pub static SPECS: &[Spec] = &[
         place: Place::Game,
         kind: Kind::Session,
         run: wing,
+    },
+    Spec {
+        name: "helm",
+        aliases: &[],
+        args: &[
+            Arg::new("ORDER", ArgKind::OneOf(&HELM)),
+            Arg::optional("PERCENT", ArgKind::Int { min: 0, max: 100 }),
+            Arg::optional(
+                "METRES",
+                ArgKind::Int {
+                    min: 0,
+                    max: u16::MAX as i64,
+                },
+            ),
+        ],
+        help: "Let the ship that you sit in fly by itself. \"course\" turns it to where you look, and it flies on. \"front\", \"left\", \"right\" and \"rear\" keep that side of the ship to the target of your missiles, or to the ship in front of you. METRES is how far away your ship stays from it. With 0 it stays as far away as it is now. PERCENT is how much of its top speed it uses, and without it that is 50. \"off\" ends the order, and so does steering by hand.",
+        example: "helm left 50 3000",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: helm,
+    },
+    Spec {
+        name: "travel",
+        aliases: &[],
+        args: &[
+            Arg::new("ORDER", ArgKind::OneOf(&TRAVEL)),
+            Arg::optional("PLACE", ArgKind::SpacePlace),
+        ],
+        help: "Let the ship that you sit in travel through the galaxy. \"cruise\" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. \"jump\" brings the ship to a PLACE in another star system. \"land\" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. The ship has to be close to the planet or to the station that has the place. \"launch\" brings a ship that stands in such a place back into space. \"stop\" ends the flight, or the charge before it. A jump cannot be stopped.",
+        example: "travel jump tatooine",
+        group: Group::World,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: travel,
     },
     Spec {
         name: "refit",
@@ -132,6 +179,67 @@ fn wing(parsed: &Parsed, _: &Facts) -> Ran {
         Action::OrderWing(asked),
         format!("Your squad gets the order \"{word}\"."),
     )
+}
+
+fn helm(parsed: &Parsed, _: &Facts) -> Ran {
+    let word = parsed.word(0).unwrap_or("");
+    let nth = HELM.iter().position(|order| *order == word).unwrap_or(0);
+    let percent = parsed.get(1).map_or(HELM_SPEED, |_| parsed.byte(1));
+    let speed = (u16::from(percent) * 255 / 100) as u8;
+    let asked = match nth {
+        0 => HelmOrder::End,
+        1 => HelmOrder::Course { speed },
+        side => HelmOrder::Keep {
+            to: None,
+            side: HelmSide::ALL[side - 2],
+            far_m: parsed.int(2) as u16,
+            speed,
+        },
+    };
+    order(
+        Action::OrderHelm(asked),
+        format!("Your ship gets the order \"{word}\"."),
+    )
+}
+
+fn travel(parsed: &Parsed, _: &Facts) -> Ran {
+    let word = parsed.word(0).unwrap_or("");
+    let place = parsed.word(1);
+    let to = place.map(InternId::of);
+    let (asked, said) = match (word, to, place) {
+        ("cruise", None, _) => (
+            TravelOrder::Go(Goal::Cruise(None)),
+            "Your ship prepares for a fast flight.".to_string(),
+        ),
+        ("cruise", to, Some(name)) => (
+            TravelOrder::Go(Goal::Cruise(to)),
+            format!("Your ship prepares for a fast flight to {name}."),
+        ),
+        ("jump", Some(to), Some(name)) => (
+            TravelOrder::Go(Goal::Jump(to)),
+            format!("Your ship prepares for a jump to {name}."),
+        ),
+        ("jump", ..) => {
+            return Err(Refusal::new(
+                "Say where the ship jumps to, such as travel jump tatooine.",
+            ));
+        }
+        ("land", Some(to), Some(name)) => (
+            TravelOrder::Go(Goal::Land(to)),
+            format!("Your ship prepares to land at {name}."),
+        ),
+        ("land", ..) => {
+            return Err(Refusal::new(
+                "Say where the ship lands, such as travel land dantooine_courtyard.",
+            ));
+        }
+        ("launch", ..) => (
+            TravelOrder::Go(Goal::Launch),
+            "Your ship prepares to take off.".to_string(),
+        ),
+        _ => (TravelOrder::Stop, "Your ship stops its flight.".to_string()),
+    };
+    order(Action::OrderTravel(asked), said)
 }
 
 fn refit(parsed: &Parsed, _: &Facts) -> Ran {
