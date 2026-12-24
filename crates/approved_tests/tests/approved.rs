@@ -497,6 +497,24 @@ fn texture_memory() {
     probed("video memory", &kjk_game::video_memory::probes(), 3);
 }
 
+/// A room that moves while the ray tracing structure of its area is built
+/// over several frames (`game_render::ray_structures::room_probes`). The
+/// unfinished structure is given up, and the one built afterwards holds the
+/// room where it moved to. Needs `--features rig`; no installs and no
+/// graphics card (proposed and approved 2026-12-24).
+#[test]
+fn ray_rooms_moved() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("ray_rooms_moved skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "ray tracing rooms",
+        &game_render::ray_structures::room_probes(),
+        1,
+    );
+}
+
 /// Which lines of a computer's conversation show a camera feed
 /// (`kjk_game::terminal::feed_probes`). A line shows the feed only while a
 /// placed camera films it (camera angle 6 and still playing or paused by a

@@ -102,6 +102,11 @@ use crate::skin_once::{self, SkinOnce};
 use kjk_game::render_options::{RayQueries, asked};
 use kjk_game::vram_pool::StreamSlot;
 
+#[cfg(feature = "probes")]
+mod room_probe;
+#[cfg(feature = "probes")]
+pub use room_probe::room_probes;
+
 /// Sentinel room index written into `room_geoms` for non-primary streaming
 /// slots (`M10`) so neighbor-cell room indices never collide with the primary
 /// cell's fitted-light grid (`rt_gi.wesl`'s `NO_ROOM = 255`).

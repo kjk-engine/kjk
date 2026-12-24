@@ -4121,6 +4121,7 @@ dependencies = [
  "tracing-chrome",
  "ui",
  "vfs",
+ "wgpu",
 ]
 
 [[package]]
