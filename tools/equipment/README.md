@@ -276,8 +276,8 @@ The command takes rows of garments only. The rows of weapons and masks still tak
 - **Time.** The first use of a machine takes about four to six minutes, because the installed games and the graphics driver are prepared. After that a machine
   with a T4 takes pictures for six rows and bodies at the same time. One row with both bodies then takes about 22 seconds and costs about
   0.013 units. All 142 sets of originals took 26 minutes.
-- **The same pictures.** Pictures from Colab and from this PC were compared for h_01, g_01, c_01 and b_02_tsl. Colour, light and frame are the same.
-  The average difference is below 0.8 of 255 steps, and it lies on fine edges.
+- **The same pictures.** Pictures from Colab and from this PC were compared for the originals of h_01, g_01, c_01 and b_02_tsl and for our garment
+  h_m. Colour, light and frame are the same. The average difference is below 0.9 of 255 steps, and it lies on fine edges.
 - **Patched models.** KOTOR 1 on this PC has 559 files of patches that the copy on Colab does not have. Among them are the woman's bodies of the
   designs f, h and j and the textures of the clothes b_01 to b_08. The installed games are never sent. So `far.py` takes these pictures on this PC, as one
   single job in the job queue, or uses the ones that are already there. `--only-colab` leaves them out. KOTOR 2 is the same on both computers.
