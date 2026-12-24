@@ -1521,7 +1521,7 @@ fn colour_slot(
     }
 }
 
-/// Inputs to the Sandbox bag rows. The rows themselves stay in the VM.
+/// Inputs to the inventory rows. The rows themselves stay in the VM.
 /// A change of session, rule set, wearer or equipment invalidates them.
 struct BagInputs {
     goods: std::sync::Arc<Goods>,
@@ -1576,9 +1576,9 @@ fn show(
     let catalog = library_now.map(|library| library.items());
     let bao_dur_met = snapshot.screens.bao_dur_met;
     // TSL expands every compatible component for every upgradeable item.
-    // Only the two upgrade screens consume these rows. A full Sandbox bag
+    // Only the two upgrade screens consume these rows. A full inventory
     // otherwise pays that cost on every frame even in Options or the map.
-    if ui.sandbox_scope.is_none() || ui.stack.has("upgrade_select") || ui.stack.has("upgrade") {
+    if ui.stack.has("upgrade_select") || ui.stack.has("upgrade") {
         ui.vm.upgrades = upgrades(assets, &snapshot.goods, &party, (catalog, bao_dur_met));
     } else {
         ui.vm.upgrades.clear();
@@ -1591,9 +1591,7 @@ fn show(
         .map_or(&rules::DEFAULTS, |rules| &rules.0);
     let viewed = ui.vm.viewed;
     let mut cached = None;
-    if ui.sandbox_scope.is_some()
-        && let Some(member) = party.get(viewed)
-    {
+    if let Some(member) = party.get(viewed) {
         let sheet =
             sim::combat::effects::sheet_now(member.sheet, &member.fighter, snapshot.time_ms);
         if !swap.as_ref().is_some_and(|swap| swap.is_changed())
