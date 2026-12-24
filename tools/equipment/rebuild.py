@@ -260,11 +260,55 @@ class Watch:
         new.replace(stamp)
 
 
-def changed(stamp: Path, maybe: list) -> str:
-    """Why a step has to run again, or nothing. `maybe` are files that the step reads when they are there."""
+LOADERS = {"import_module", "__import__", "clothes_tools", "run_path"}         # calls that load a module by its name
+
+
+def names_in(path: Path) -> set:
+    """The names of the modules that a Python file loads, in all of its functions."""
+    p, known = str(path), known_names
+    if p not in known:
+        known[p] = out = set()
+        try:
+            tree = ast.parse(path.read_bytes())
+        except (OSError, SyntaxError):
+            return out
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                out |= {x for a in n.names for x in a.name.split(".")}
+            elif isinstance(n, ast.ImportFrom):
+                out |= {*(n.module or "").split("."), *(a.name for a in n.names)}
+            elif isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in LOADERS:
+                out |= {x.value.removesuffix(".py") for a in n.args for x in ast.walk(a) if isinstance(x, ast.Constant) and isinstance(x.value, str)}
+    return known[p]
+
+
+known_names: dict = {}
+
+
+def reached(script: Path, files: dict) -> set:
+    """Which Python files of a stamp the program of a step can load.
+
+    One run builds several garments. The first step of the second garment then notes all programs that the steps of the first garment have
+    loaded. Without this rule, a change in the last step of a garment would start the first step of the next one."""
+    by = {}
+    for p in files:
+        if p.endswith(".py"):
+            by.setdefault(where(p).stem, set()).add(p)
+    todo, found = {p for p in by.get(script.stem, ()) if os.path.normcase(where(p)) == os.path.normcase(script)}, set()
+    while todo:
+        p = todo.pop()
+        found.add(p)
+        todo |= {q for n in names_in(where(p)) for q in by.get(n, ())} - found
+    return found
+
+
+def changed(stamp: Path, maybe: list, script: Path | None = None) -> str:
+    """Why a step has to run again, or nothing. `maybe` are files that the step reads when they are there, and `script` is its program."""
     if not stamp.is_file():
         return "it never ran"
     files = json.loads(stamp.read_text(encoding="utf-8"))["files"]
+    if script and (able := reached(script, files)):
+        files = {p: n for p, n in files.items() if p in able or not p.endswith(".py")}
     read = {os.path.normcase(where(p)) for p in files}
     for p in maybe:
         if p.is_file() and os.path.normcase(p) not in read:
@@ -366,7 +410,8 @@ def no_hang(name: str) -> None:
 def due(name: str, step: str) -> str:
     # Files that somebody else puts there: the paintings, and what the tools have read from them.
     new = {"maps": lambda: sorted((BUILD / name).glob("detail*.npz")), "game": lambda: [BUILD / name / "maps" / x["name"] / f"0_{k}.png" for x in outfit_file.ready(name)["looks"] for k in ("colour", "normal")], "paint": lambda: paintings(name)}.get(step)
-    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [])
+    script = next((HERE / argv[0] for x, argv, _ in steps(name) if x == step and name not in weapons()), None)
+    return changed(STAMPS / name / f"{step.replace(' ', '_')}.json", new() if new else [], script)
 
 
 def alone(name: str):
