@@ -261,6 +261,11 @@ impl super::Device {
                     &pipeline_options,
                 )
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
+                let source = if naga_stage == naga::ShaderStage::Fragment {
+                    super::apart::marked(source)
+                } else {
+                    source
+                };
 
                 log::debug!(
                     "Naga generated shader for entry point '{}' and stage {:?}\n{}",

@@ -41,6 +41,20 @@ fn main() {
         .join("main_shader_modules.rs");
     std::fs::write(path, out).expect("the main shader's modules written");
 
+    // A renamed function would bring back the crash of Apple's shader
+    // compiler that `KEPT_APART` works around.
+    let modules: Vec<String> = main_shader::MODULES
+        .iter()
+        .map(|file| std::fs::read_to_string(format!("src/{file}")).unwrap_or_default())
+        .collect();
+    for name in main_shader::KEPT_APART {
+        let declared = format!("\nfn {name}(");
+        assert!(
+            modules.iter().any(|text| text.contains(&declared)),
+            "no module of the main shader declares `{name}`, which main_shader::KEPT_APART names"
+        );
+    }
+
     // The mark that `system_shader!(checked_by_build_script ..)` asks for:
     // the scan below takes the place of its check while the crate compiles.
     let mark = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
