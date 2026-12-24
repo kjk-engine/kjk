@@ -22,7 +22,9 @@ pub(super) type EntityRow = (
     Option<&'static Benched>,
 );
 
-/// An entity's state as plain values at `time_ms`.
+/// An entity's state as plain values at `time_ms`. Inlined, so that a list of
+/// them is made in place: a state is more than 5 KB.
+#[inline(always)]
 pub(super) fn entity_state(
     row: bevy_ecs::query::QueryItem<'_, '_, EntityRow>,
     time_ms: u64,
