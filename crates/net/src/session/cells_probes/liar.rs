@@ -110,8 +110,8 @@ struct Liar<'a> {
     asks: bool,
     /// The doorways that are open for the player.
     gates: Vec<u32>,
-    /// The cells that the client showed as the one with the character.
-    shown: BTreeSet<CellId>,
+    /// The cells that the client took the character to, in any tick.
+    visited: BTreeSet<CellId>,
     ended: Option<Refusal>,
     /// The most that the client kept.
     most: Memory,
@@ -151,7 +151,7 @@ impl<'a> Liar<'a> {
             client,
             asks: true,
             gates: Vec::new(),
-            shown: BTreeSet::new(),
+            visited: BTreeSet::new(),
             ended: None,
             most: Memory::default(),
             on,
@@ -301,8 +301,8 @@ impl<'a> Liar<'a> {
         if self.on == RebaseOn::Thread && self.frames.is_multiple_of(2) {
             self.client.wait_for_threads(now);
         }
-        let frame = self.client.frame(now, Command::default());
-        self.shown.extend(frame.and_then(|frame| frame.cell));
+        self.client.frame(now, Command::default());
+        self.visited.extend(self.client.predicted_cells());
         while let Some((_, bytes)) = self.client.poll_transmit(now) {
             let Ok(received) = self.link.receive(now, &bytes) else {
                 continue;
@@ -365,8 +365,8 @@ enum Then {
     Counts(fn(&ClientStats) -> u64),
     /// It plays on.
     PlaysOn,
-    /// It plays on, and shows the character in this cell for a while.
-    Shows(CellId),
+    /// It plays on, and takes the character to this cell for a while.
+    Visits(CellId),
 }
 
 /// What a trick is called, what the host does, and what the client does then.
@@ -549,7 +549,7 @@ const TRICKS: &[Trick] = &[
     (
         "a doorway round everything, and the character on both sides of it",
         |liar| liar.open_everywhere(),
-        Then::Shows(OTHER),
+        Then::Visits(OTHER),
     ),
 ];
 
@@ -568,12 +568,12 @@ fn tricks(probes: &mut Probes, tape: &Tape, on: RebaseOn) {
             Then::Ends => matches!(liar.ended, Some(Refusal::Kicked(_))),
             Then::Counts(count) => count(&stats) > count(&before) && liar.goes_on(),
             Then::PlaysOn => liar.goes_on(),
-            Then::Shows(cell) => liar.goes_on() && liar.shown.contains(cell),
+            Then::Visits(cell) => liar.goes_on() && liar.visited.contains(cell),
         };
         if !honest || !right {
-            let (ended, last) = (&liar.ended, liar.tick());
+            let (ended, visited, last) = (&liar.ended, &liar.visited, liar.tick());
             wrong.push(format!(
-                "{name}: honest {honest}, ended {ended:?}, at {newest:?} of {last}, {} malformed",
+                "{name}: honest {honest}, ended {ended:?}, at {newest:?} of {last}, {} malformed, visited {visited:?}",
                 stats.malformed
             ));
         }
