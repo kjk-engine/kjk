@@ -121,45 +121,71 @@ fn sand_rest(game: vec2<f32>) -> f32 {
         * (1.0 - smoothstep(ground.sand_reach.z, ground.sand_reach.w, distance(game, camera)));
 }
 
+// How deep a boot sinks into dry sand under the resting ripples, in metres.
+const PIT_M: f32 = 0.047;
+// The deepest any print reaches under the floor's face, for the traces.
+const PIT_MOST_M: f32 = 0.060;
+
+fn sand_soft_max(a: f32, b: f32, width: f32) -> f32 {
+    return -sand_soft_min(-a, -b, width);
+}
+
 // How a sole changes the sand at a point `delta` from its centre (game X
-// and Y), in metres: negative where it cuts, positive where it banks or
-// spills. `sole` is the point in the sole's own frame over `scale`, `h`
-// the ripples' height there, `rest` theirs up the wind from the sole, at
-// its centre and down the wind, and `age` the print's age in seconds.
-fn sand_sole(sole: vec2<f32>, scale: f32, delta: vec2<f32>, wind: vec2<f32>, h: f32, rest: vec3<f32>, age: f32) -> f32 {
+// and Y), in metres: negative where it cuts, positive where it banks.
+// `sole` is the point in the sole's own frame over `scale`, x outward and y
+// ahead, `heading` the way it points, `h` the ripples' height there, `rest`
+// theirs up the wind from the sole, at its centre and down the wind, `age`
+// the print's age in seconds, `seed` a number of its own from 0 to 1 and
+// `filled` how far the wind has filled it, from 0 to 1. `SandFloor::sole` is
+// the game's copy.
+fn sand_sole(sole: vec2<f32>, scale: f32, delta: vec2<f32>, wind: vec2<f32>, heading: vec2<f32>, h: f32, rest: vec3<f32>, age: f32, seed: f32, filled: f32) -> f32 {
     let x = sole.x;
     let y = sole.y;
-    let up = rest.x;
-    let centre = rest.y;
-    let lee = smoothstep(-0.013, 0.028, up - rest.z);
-    let settle = smoothstep(0.055, 1.02, age);
+    let settle = smoothstep(0.03, 1.1, age);
     let press = smoothstep(0.0, 0.105, age);
-    // The heel, the instep and the forefoot, joined.
-    let heel = length(vec2<f32>(x, y - clamp(y, -0.097, -0.072))) - 0.050;
-    let toe = length(vec2<f32>(x, y - clamp(y, 0.040, 0.096))) - 0.059;
-    let waist = length(vec2<f32>(x, y - clamp(y, -0.070, 0.044))) - 0.034;
-    let d = sand_soft_min(sand_soft_min(heel, toe, 0.012), waist, 0.012) * scale;
-    let bottom = ground.sand_print.x + (1.0 - ground.sand_print.y) * centre;
-    let slope = ground.sand_print.z - 0.045 * lee * settle;
-    // From the pressed floor up a wall; the bank rises under the rim even
-    // where it crosses a trough.
-    let wall = bottom - slope * sand_soft_min(0.0, -d - 0.036, 0.012);
-    let edge = 1.0 - smoothstep(0.215, 0.249, length(delta));
-    let ring = 1.0 - smoothstep(0.0, 0.037, abs(d - 0.012));
-    let crest = bottom + 0.024 + 0.16 * centre - 0.49 * max(0.0, d - 0.010);
-    let lip = -sand_soft_min(-h - ground.sand_print.w * ring, -crest, 0.009);
-    // A rounded apron of spilled sand on the lee, split by the heel. Its
-    // toe fills after its crown and stops once the sand settles.
+    // The heel, the ball, the toes and the outer edge between them, joined
+    // widely: dry sand keeps no narrow waist.
+    let heel = length(vec2<f32>(x, y - clamp(y, -0.098, -0.072))) - 0.045;
+    let ball = length(vec2<f32>(x + 0.002, y - clamp(y, 0.030, 0.070))) - 0.052;
+    let toe = length(vec2<f32>(x + 0.009, y - 0.104)) - 0.040;
+    let waist = length(vec2<f32>(x - 0.005, y - clamp(y, -0.080, 0.050))) - 0.046;
+    let turn = 6.2831853 * seed;
+    let wave = sin(31.0 * delta.x + 17.0 * delta.y + turn);
+    let ragged = 0.0045 * wave + 0.0035 * sin(47.0 * delta.y - 29.0 * delta.x + 2.3 * turn);
+    let d = sand_soft_min(sand_soft_min(heel, ball, 0.030), sand_soft_min(toe, waist, 0.030), 0.030) * scale + ragged;
+    let base = 0.25 * (rest.x + 2.0 * rest.y + rest.z);
+    // The pit: a round floor and walls that fall in to the slope at which
+    // loose sand stands. The toes dig deepest, and a low ridge lies between
+    // the heel and the ball.
+    let low = 1.0 - 0.55 * smoothstep(0.0, 0.70, filled);
+    let deep = PIT_M * mix(1.12, 1.0, settle) * (0.86 + 0.14 * smoothstep(-0.06, 0.09, y)) * low;
+    let ridge = 0.006 * low * exp(-(y + 0.014) * (y + 0.014) / 0.0009);
+    let slope = mix(0.95, 0.62, settle) * mix(1.0, 0.50, smoothstep(0.0, 0.60, filled));
+    let pit = base - deep + ridge + slope * sand_soft_max(0.0, d + 0.030, 0.024);
+    // The wind's own sand: a slope that starts at the wall on the wind's side
+    // and grows flatter until it lies level across the print.
     let along = dot(delta, wind);
-    let across = dot(delta, vec2<f32>(-wind.y, wind.x));
-    let side = abs(across + 0.012) - 0.078;
-    let r = sqrt((along - 0.113) * (along - 0.113) + side * side * 0.7396 + 0.000625) - 0.025;
-    let mound = 0.91 * max(centre, up) + 0.005 - 0.47 * r;
-    let delay = 0.28 * smoothstep(0.035, 0.185, along);
-    let fill = smoothstep(0.07 + delay, 0.76 + delay, age);
-    let fan = ground.sand_spill.x * fill * (0.62 + 0.38 * lee) * (-sand_soft_min(-lip, -mound, 0.010) - lip);
-    let surface = sand_soft_min(wall, lip + fan, 0.010 + 0.006 * settle * lee);
-    return edge * press * (surface - h);
+    let reach = 0.045 + 0.150 * abs(dot(heading, wind)) + 0.055 * abs(dot(heading, vec2<f32>(-wind.y, wind.x)));
+    let level = 1.0 - smoothstep(0.0, 0.78, filled);
+    let top = mix(base, h, smoothstep(0.35, 0.95, filled)) - 0.004 * (1.0 - smoothstep(0.70, 0.97, filled));
+    let drift = top - 0.62 * level * (along + reach) - 0.02 * (1.0 - smoothstep(0.0, 0.08, filled));
+    // The rim of pushed-out sand. Its far side meets the wind and wears first.
+    let worn = smoothstep(0.12, 0.55, filled + 0.10 * clamp(along / 0.15, -1.0, 1.0));
+    let off = (d - 0.050) / select(0.030, 0.018, d < 0.050);
+    let rim = 0.012 * mix(0.6, 1.0, settle) * (1.0 + 0.25 * wave) * exp(-off * off) * (1.0 - worn);
+    let surface = sand_soft_min(h + rim, sand_soft_max(pit, drift, 0.012), 0.012);
+    let edge = 1.0 - smoothstep(0.215, 0.249, length(delta));
+    return edge * press * (1.0 - smoothstep(0.72, 1.0, filled)) * (surface - h);
+}
+
+// The change that the print of record `s` makes at `delta` from its centre.
+fn sand_print(s: u32, delta: vec2<f32>, wind: vec2<f32>, h: f32, rest: vec3<f32>) -> f32 {
+    let across = unpack2x16float(stamps[s + 2u]);
+    let along = unpack2x16float(stamps[s + 3u]);
+    let sole = vec2<f32>(dot(across, delta), dot(along, delta)) * BOOT_PRINT_HALF_M;
+    let scale = inverseSqrt(dot(along, along)) / BOOT_PRINT_HALF_M;
+    let seed = f32(stamps[s + 7u] & 1023u) / 1024.0;
+    return sand_sole(sole, scale, delta, wind, normalize(along), h, rest, boot_age(stamps[s + 7u], globals.time), seed, stamp_f(s + 4u));
 }
 
 fn sand_swell(game: vec2<f32>) -> f32 {
@@ -204,17 +230,14 @@ fn sand_pressed(game: vec2<f32>) -> f32 {
             if dot(delta, delta) > SOLE_REACH_M * SOLE_REACH_M {
                 continue;
             }
-            let across = unpack2x16float(stamps[s + 2u]);
-            let along = unpack2x16float(stamps[s + 3u]);
-            let sole = vec2<f32>(dot(across, delta), dot(along, delta)) * BOOT_PRINT_HALF_M;
-            let scale = inverseSqrt(dot(along, along)) / BOOT_PRINT_HALF_M;
             let rest = vec3<f32>(sand_rest(at - wind * SOLE_WIND_M), sand_rest(at), sand_rest(at + wind * SOLE_WIND_M));
-            let change = sand_sole(sole, scale, delta, wind, h, rest, boot_age(stamps[s + 7u], globals.time));
+            let change = sand_print(s, delta, wind, h, rest) * smoothstep(0.0, 0.004, h);
             bank = max(bank, change);
             cut = max(cut, -change);
         }
     }
-    return select(h + bank, max(0.0, h - cut), cut > 0.0);
+    // A bank gives way gradually where another print cuts it.
+    return h - cut + bank * (1.0 - smoothstep(0.0, 0.006, cut));
 }
 
 fn sand_height(game: vec2<f32>) -> f32 {
@@ -349,6 +372,8 @@ fn sand_full(at: vec2<f32>) -> f32 {
 // stored height of the pixel then looks at these alone.
 var<private> near_prints: array<u32, 8>;
 var<private> near_count: u32;
+// How much of the pixel lies in a boot's print, once `sand_light` has run.
+var<private> sand_printed: f32;
 
 // Where the world point `at` seen from above lies on the sand's maps, from 0
 // to 1.
@@ -393,17 +418,14 @@ fn sand_trodden(at: vec2<f32>, h: f32) -> f32 {
         if dot(delta, delta) > SOLE_REACH_M * SOLE_REACH_M {
             continue;
         }
-        let across = unpack2x16float(stamps[s + 2u]);
-        let along = unpack2x16float(stamps[s + 3u]);
-        let sole = vec2<f32>(dot(across, delta), dot(along, delta)) * BOOT_PRINT_HALF_M;
-        let scale = inverseSqrt(dot(along, along)) / BOOT_PRINT_HALF_M;
         let place = vec2<f32>(sole_at.x, -sole_at.y);
         let rest = vec3<f32>(sand_stored(place - back).x, sand_stored(place).x, sand_stored(place + back).x);
-        let change = sand_sole(sole, scale, delta, wind, h, rest, boot_age(stamps[s + 7u], globals.time));
+        let change = sand_print(s, delta, wind, h, rest) * smoothstep(0.0, 0.004, h);
         bank = max(bank, change);
         cut = max(cut, -change);
     }
-    return select(h + bank, max(0.0, h - cut), cut > 0.0);
+    // A bank gives way gradually where another print cuts it.
+    return h - cut + bank * (1.0 - smoothstep(0.0, 0.006, cut));
 }
 
 // `sand_at` from the maps and the gathered prints.
@@ -463,14 +485,15 @@ fn sand_gather(a: vec2<f32>, b: vec2<f32>) {
 fn sand_skim(w: vec3<f32>, ray: vec3<f32>, home: vec2<f32>, uv_ray: vec2<f32>, rate: f32, top: f32, raised: f32, climb: f32) -> vec3<f32> {
     sand_gather(w.xz, w.xz + ray.xz * min(top, 2.0));
     let count = i32(clamp(ceil(top * 40.0), 6.0, 96.0));
+    let under = select(0.0, min(PIT_MOST_M / rate, 1.0), near_count > 0u);
     var front = top;
-    var behind = 0.0;
+    var behind = -under;
     var found = false;
     for (var i = 1; i <= count + 6; i++) {
         if i > count && !found {
             break;
         }
-        let t = select(top * (1.0 - f32(i) / f32(count)), 0.5 * (front + behind), found);
+        let t = select(top - (top + under) * f32(i) / f32(count), 0.5 * (front + behind), found);
         let raise = textureSampleLevel(sand_forms, ground_surface_sampler, home + uv_ray * t, 0.0).w - raised - climb * t;
         if sand_quick(w.xz + ray.xz * t) + raise >= rate * t {
             behind = t;
@@ -539,17 +562,30 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
         return sand_skim(w, ray, home, uv_ray, rate, top, raised, climb);
     }
     sand_gather(w.xz + ray.xz * low, w.xz + ray.xz * high);
+    // A print goes deeper than the ripples, so its way is longer.
+    var steps = LAYER_STEPS;
+    if near_count > 0u {
+        let more = min(PIT_MOST_M / rate, 1.0);
+        let grow = more / max(high - low, 1.0e-4);
+        low -= more;
+        swell.y -= (swell.x - swell.y) * grow;
+        keep.y -= (keep.x - keep.y) * grow;
+        kept.y -= (kept.x - kept.y) * grow;
+        keep = clamp(keep, vec2<f32>(0.0), vec2<f32>(1.0));
+        kept = clamp(kept, vec2<f32>(0.0), vec2<f32>(1.0));
+        steps = 40;
+    }
     // The shares are of the way from the swell up to the layer's top.
     var front = 1.0;
     var behind = 0.0;
     var over_front = max(rate * high - swell.x, 1.0e-6);
     var over_behind = 0.0;
     var found = false;
-    for (var i = 1; i <= LAYER_STEPS + LAYER_HALVINGS; i++) {
-        if i > LAYER_STEPS && !found {
+    for (var i = 1; i <= steps + LAYER_HALVINGS; i++) {
+        if i > steps && !found {
             break;
         }
-        let share = select(1.0 - f32(i) / f32(LAYER_STEPS), 0.5 * (front + behind), found);
+        let share = select(1.0 - f32(i) / f32(steps), 0.5 * (front + behind), found);
         let t = mix(low, high, share);
         let at = w.xz + ray.xz * t;
         var h = sand_top(home + uv_ray * t, mix(keep.y, keep.x, share)) * mix(kept.y, kept.x, share);
@@ -562,7 +598,7 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
             over_behind = over;
             if !found {
                 found = true;
-                i = LAYER_STEPS;
+                i = steps;
             }
         } else {
             front = share;
@@ -574,7 +610,7 @@ fn sand_search(w: vec3<f32>, bed: vec3<f32>) -> vec3<f32> {
     }
     let cross = mix(front, behind, over_front / max(over_front - over_behind, 1.0e-7));
     let t = mix(low, high, cross);
-    return w + ray * max(t, 0.0);
+    return w + ray * t;
 }
 
 // The point on the sand that the camera sees through the face's point `w`.
@@ -779,9 +815,11 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let range = distance(view.world_position.xz, at);
     let resolved = smoothstep(1.0,3.8,range)*(1.0-smoothstep(17.0,29.0,range));
     let curvature = clamp(crown*96.0/s,-0.83,0.34);
-    let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature;
-    let pocket = smoothstep(0.006, 0.022, rise) * (1.0 - smoothstep(0.006 * s, 0.018 * s, surface));
-    let hollow = max(pocket, smoothstep(0.001, 0.013, cut));
+    let printed = smoothstep(0.0005, 0.008, abs(rested - surface));
+    sand_printed = printed;
+    let grain_light = 1.0 + resolved * mix(0.11,0.415,front) * curvature * (1.0 - 0.6 * printed);
+    let pocket = (1.0 - printed) * smoothstep(0.006, 0.022, rise) * (1.0 - smoothstep(0.006 * s, 0.018 * s, surface));
+    let hollow = max(pocket, 0.95 * smoothstep(0.004, 0.056, cut));
     // A compact slip face reflects less direct light than a loose back.
     // Keep the traced sun shadows independent of this material response.
     // Its edge is crisp up close. Where a pixel covers more of the ripple the
@@ -808,7 +846,7 @@ fn sand_light(at: vec2<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec2<f32> {
     let shade = 1.0 + ground.sand_light.x * lip - ground.sand_light.y * response * near_face * (1.0 - 0.4 * sheltered_by);
     let back_light = smoothstep(-0.02, 0.35, grade) - 0.50;
     let windward = smoothstep(-0.09, 0.02, grade) * (1.0 - shoulder) * (1.0 - hollow);
-    let cover = 1.0 - ground.sand_grain.w * hollow - 0.075 * smoothstep(0.014, 0.032, cut);
+    let cover = 1.0 - ground.sand_grain.w * hollow;
     let sheltered = max(slip, hollow);
     let specular = cover * (1.0 - ground.sand_spill.w * smoothstep(0.06, 0.65, sheltered));
     let lit = (shade + ground.sand_light.w * windward * back_light) * cover * grain_light;

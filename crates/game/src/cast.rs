@@ -6867,7 +6867,8 @@ impl Placing<'_> {
                 member.body.reach,
             )
         });
-        let lift = rise + stage.sand.map_or(0.0, |s| s.height(stands.truncate()));
+        // A print under the body takes only the foot down, not the body.
+        let lift = rise + stage.sand.map_or(0.0, |s| s.rest(stands.truncate()));
         let stands = stands + Vec3::Z * lift;
         // One that leans with the floor is put on it again, so its floor is
         // the drawn one.

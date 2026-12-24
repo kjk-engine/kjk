@@ -1,4 +1,5 @@
 //! Each machine follows the feet of the cast it draws.
+use crate::area_wind::AreaWind;
 use crate::ground::{AreaGround, GroundCanvasFrame, Uploaded};
 use crate::ground_stamps::half_pair;
 use bevy::prelude::*;
@@ -79,6 +80,12 @@ struct Print {
     order: u64,
     /// The seconds its water takes to rise (`PrintLook::rise_s`).
     rise_s: f32,
+    /// How far the wind has filled it on dry sand, from 0 to 1, as the game
+    /// counts it and as the graphics card last heard, and the seconds it
+    /// lasts there.
+    filled: f32,
+    told: f32,
+    lasts_s: f32,
 }
 
 #[derive(Default)]
@@ -90,6 +97,7 @@ pub(crate) struct List {
     free: Vec<usize>,
     rising: VecDeque<(f64, usize, u64)>,
     serial: u64,
+    wind: AreaWind,
 }
 
 struct Step {
@@ -271,6 +279,34 @@ impl List {
     }
 }
 
+/// How freely the wind blows at `at` on the raised swells, from 0 in the
+/// shelter behind a crest to 1 on the crest itself.
+fn exposure(g: &AreaGround, at: Vec2) -> f32 {
+    let smooth = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let wind = Vec2::from_array(g.ground.sand_wind).normalize_or_zero();
+    let here = g.rise(at);
+    // The wind comes back down to the ground some eight heights behind a crest.
+    let hidden = (1..=6)
+        .map(|i| 0.5 * i as f32)
+        .map(|m| g.rise(at - wind * m) - here - 0.12 * m)
+        .fold(0.0, f32::max);
+    (0.45 + 0.55 * smooth(0.04, 0.25, here)) * (1.0 - smooth(0.0, 0.10, hidden))
+}
+
+/// How hard the wind blows now at `at` against its mean: little in calm air
+/// and most of it in the long gusts.
+fn blows(wind: &AreaWind, at: Vec2, seconds: f32) -> f32 {
+    let gust = wind.gust(at, seconds);
+    0.12 + 0.88 * gust * gust / 0.345
+}
+
+/// The metres from one long gust to the next, in place of the short gusts
+/// that move cloth.
+const LONG_GUST_M: f32 = 130.0;
+
 fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, bool)> {
     let set = g.stamps.as_ref()?;
     let (rule, _, ids) = set.boots.as_ref()?;
@@ -318,7 +354,7 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
     // `Ground::prints`. The last word carries milliseconds on Bevy's
     // wrapped clock, nine bits of final fill and one bit for a print whose
     // water has settled.
-    let words = [
+    let mut words = [
         sole.at.x.to_bits(),
         sole.at.y.to_bits(),
         half_pair(x.x, x.y),
@@ -328,6 +364,11 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
         half_pair(pic.height_m * depth, look.age[0] + look.age[1] * wet),
         ((time * 1000.) as u32 & 0x3fffff) | ((wet * look.fill * 511.).round() as u32) << 22,
     ];
+    // The traced sand draws a print from its shape and reads here how far the
+    // wind has filled it.
+    if g.ground.sand.is_some() {
+        words[4] = 0;
+    }
     if std::env::var_os("KJK_TRACE_FOOTPRINTS").is_some() {
         info!(
             "boot {} at {} facing {} depth {depth:.3} wetness {wet:.3} time {time:.3}",
@@ -342,6 +383,12 @@ fn press(g: &AreaGround, step: Step, pool: f32, time: f32) -> Option<(Print, boo
             words,
             order: 0,
             rise_s: look.rise_s,
+            filled: 0.0,
+            told: 0.0,
+            lasts_s: g.ground.sand.as_ref().map_or(f32::INFINITY, |s| {
+                let [free, sheltered] = s.trail_s;
+                sheltered + (free - sheltered) * exposure(g, sole.at)
+            }),
         },
         here.dust == Some(collision::Ground::Sand) && wet < 0.1,
     ))
@@ -365,8 +412,13 @@ pub(crate) fn update(
     let ground = primary.get().and_then(|s| s.ground.as_ref());
     if list.area.renew(ground) || view.as_ref().is_some_and(|v| v.is_added()) {
         let area = std::mem::take(&mut list.area);
+        let wind = primary.get().map(AreaWind::of).unwrap_or_default();
         *list = List {
             area,
+            wind: AreaWind {
+                gust_length_m: LONG_GUST_M,
+                ..wind
+            },
             ..Default::default()
         };
         changes.clear =
@@ -399,6 +451,27 @@ pub(crate) fn update(
             list.add(p, now, canvas, changes, &mut rows);
         }
     }
+    // The wind fills the prints on dry sand. A print goes once it is flat.
+    if g.ground.sand.is_some() {
+        let dt = time.delta_secs();
+        let seconds = time.elapsed_secs_wrapped();
+        let wind = list.wind;
+        let mut flat = Vec::new();
+        for (i, p) in list.prints.iter_mut().enumerate() {
+            let Some(p) = p else { continue };
+            p.filled += dt / p.lasts_s * blows(&wind, p.sole.at, seconds);
+            if p.filled >= 1.0 {
+                flat.push(i);
+            } else if p.filled - p.told > 0.0015 {
+                p.told = p.filled;
+                p.words[4] = p.filled.to_bits();
+                changes.settled.push((i * 8 + 4, p.words[4]));
+            }
+        }
+        for i in flat {
+            list.remove(i, changes, &mut rows);
+        }
+    }
     for r in rows {
         let row = list.rows[r];
         changes.writes.push((
@@ -420,7 +493,7 @@ pub(crate) fn update(
     // The ripples' sand is cut by the same records the stamps' buffer
     // holds (`sand_relief::SandFloor::height`).
     if g.ground.sand.is_some()
-        && (sand.0.is_none() || !changes.writes.is_empty() || !changes.settled.is_empty())
+        && (sand.0.is_none() || !changes.writes.is_empty() || !changes.dirty.is_empty() || !changes.settled.is_empty())
     {
         sand.0 = Some(std::sync::Arc::new(crate::sand_relief::BootPrints {
             records: (list.prints.iter())
