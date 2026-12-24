@@ -4,8 +4,6 @@
 //! that it lies on, so it meets the skirt where the skirt is at the end of
 //! the same step.
 
-use std::ops::Range;
-
 use glam::{Affine3A, Mat3A, Quat, Vec3, Vec3A, Vec4};
 use wide::f32x4;
 
@@ -47,13 +45,23 @@ const FELT_ARM: f32 = 150.0;
 /// The largest speed of the cloth against the body, in metres per second.
 const FASTEST: f32 = 9.0;
 
-/// A skirt that is above its waist for longer than this falls back, in seconds. It takes this many
-/// seconds, and no point moves faster than this, in metres per second. The body must be
-/// upright, as the cosine of its angle.
+/// A skirt of which more than this share is folded up for longer than `OVER` seconds goes
+/// back to its pose. This takes `FALLS` seconds, and no point moves faster than `BACK`, in
+/// metres per second. If the same part is still folded up then, the pose itself folds it. The
+/// next try comes only after `AGAIN` times the wait, so that the skirt does not twitch. The
+/// body must be upright, as the cosine of its angle.
+const MANY: f32 = 0.05;
 const OVER: f32 = 0.5;
+const AGAIN: f32 = 4.0;
 const FALLS: f32 = 0.6;
 const BACK: f32 = 2.5;
 const UPRIGHT: f32 = 0.7;
+
+/// A point is folded up when it is this much higher than the bones would carry it, and closer
+/// than this to the held point next to it. Both are shares of the length of the cloth between
+/// the two.
+const HIGH: f32 = 0.35;
+const NEAR_ROOT: f32 = 0.7;
 
 /// Points of the skin farther than this from all cloth are left out, in
 /// metres.
@@ -93,6 +101,44 @@ pub(super) const AWAY: f32 = 1.0e6;
 /// The rate at which a point that is held by half is pulled to its place, per
 /// second.
 const PULL: f32 = 20.0;
+
+/// The way out of an arm beside a skirt leads to the body. This is the least cosine between
+/// the two.
+const FACES: f32 = 0.5;
+
+/// The highest that a skirt can stand up around the waist, as the sine and the cosine of the
+/// angle above the horizontal. A sample may be `ABOVE` metres higher at the belt, and it must
+/// be up to `SINKS` metres lower when it hangs farther down.
+const ROOF: [f32; 2] = [0.5, 0.866];
+const ABOVE: f32 = 0.01;
+const SINKS: f32 = 0.03;
+
+/// How a skirt that was folded up goes back to its pose.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Back {
+    /// For how long it still goes back, in seconds.
+    left: f32,
+    /// How long a part of it must be folded up before it goes back, in seconds.
+    waits: f32,
+}
+
+impl Default for Back {
+    fn default() -> Back {
+        Back {
+            left: 0.0,
+            waits: OVER,
+        }
+    }
+}
+
+/// The place on the body where a sample of a skirt rests.
+#[derive(Debug, Clone, Copy)]
+struct Bed {
+    /// The way to the body.
+    way: Vec3A,
+    /// How far the sample can go this way until the cloth lies on the body, in metres.
+    left: f32,
+}
 
 /// A surface that a sample must stay above.
 #[derive(Debug, Clone, Copy)]
@@ -237,7 +283,7 @@ impl Drape {
         pattern.aim(&self.bones, &mut self.target, &mut self.borne);
         self.carry(pattern, &stiff, fresh);
         self.predict(pattern);
-        self.turn_back(pattern);
+        self.turn_back(pattern, floor);
         self.watch.lap(|spent| &mut spent.pose);
         self.body(pattern);
         self.watch.lap(|spent| &mut spent.skin);
@@ -359,63 +405,77 @@ impl Drape {
         }
     }
 
-    /// Brings a skirt down that a gust or a fast turn threw up over the waist. A skirt that is
-    /// inside out would stay up, because a ring of cloth does not fold up below its own
-    /// weight.
-    fn turn_back(&mut self, pattern: &Pattern) {
+    /// Brings a skirt down that a gust or a fast turn folded up. Cloth that lies folded on the
+    /// hips stays there, because the ring of cloth is tight and does not slide over them.
+    fn turn_back(&mut self, pattern: &Pattern, floor: f32) {
         let cut = &pattern.cut;
-        for (g, hangs) in cut.hangs.iter().enumerate() {
-            if *hangs != Hangs::Skirt {
-                continue;
-            }
+        for g in 0..cut.hangs.len() {
             let own = usize::from(cut.first[g])..usize::from(cut.first[g + 1]);
-            let falls = self.over[g] > OVER;
-            self.over[g] = if falls || self.above_waist(pattern, own.clone()) {
-                self.over[g] + TICK
-            } else {
-                0.0
-            };
-            if !falls {
+            let up = self.waist(pattern, g).map(|(_, up)| up);
+            let Back { left, waits } = self.back[g];
+            let (mut some, mut stay, mut count) = (false, 0.0, 0.0);
+            for k in own.clone().filter(|&k| cut.held[k] < 1.0) {
+                let folded = up.is_some_and(|up| self.folded_up(pattern, k, up, floor));
+                self.folded[k] = if folded { self.folded[k] + TICK } else { 0.0 };
+                some |= folded;
+                stay += f32::from(u8::from(self.folded[k] > waits));
+                count += 1.0;
+            }
+            if left <= 0.0 {
+                self.back[g] = if stay > MANY * count {
+                    self.folded[own].fill(0.0);
+                    Back {
+                        left: FALLS,
+                        waits: AGAIN * waits,
+                    }
+                } else if some {
+                    self.back[g]
+                } else {
+                    Back::default()
+                };
                 continue;
             }
+            self.back[g].left -= TICK;
             // All of it goes back to its pose, where no part of it is caught in a fold.
             for k in own.filter(|&k| cut.held[k] < 1.0) {
                 let way = self.target[k] - self.start[k];
                 self.place[k] = self.start[k] + limit(way, BACK * TICK);
             }
-            if self.over[g] > OVER + FALLS {
-                self.over[g] = 0.0;
-            }
         }
     }
 
-    /// Whether most of a skirt lies above its waist. The skirt of a body that lies or is
-    /// upside down may do so.
-    fn above_waist(&self, pattern: &Pattern, own: Range<usize>) -> bool {
-        let held = &pattern.cut.held;
-        let (mut up, mut waist, mut count) = (Vec3A::ZERO, Vec3A::ZERO, 0.0);
-        for k in own.clone().filter(|&k| held[k] >= 1.0) {
-            up += self.borne[k] * Vec3A::Z;
-            waist += self.target[k];
-            count += 1.0;
+    /// Whether a point of a skirt lies much higher than the bones would carry it, and close to
+    /// the place where the skirt hangs from. The skirt of a character who sits or kneels lies
+    /// high too, but it is spread out over the thighs or lies on the floor.
+    fn folded_up(&self, pattern: &Pattern, k: usize, up: Vec3A, floor: f32) -> bool {
+        let long = pattern.hang[k];
+        let root = self.target[usize::from(pattern.cut.root[k])];
+        let mut usual = self.target[k];
+        usual.z = usual.z.max(floor);
+        (self.place[k] - usual).dot(up) > HIGH * long
+            && self.place[k].distance(root) < NEAR_ROOT * long
+    }
+
+    /// The middle of the held row of a skirt, and the way up along the body there. None for
+    /// other cloth, and for a body that lies or is upside down.
+    pub(super) fn waist(&self, pattern: &Pattern, guide: usize) -> Option<(Vec3A, Vec3A)> {
+        let cut = &pattern.cut;
+        if cut.hangs[guide] != Hangs::Skirt {
+            return None;
         }
-        let (up, waist) = (up / count, waist / count);
-        if count == 0.0 || up.z < UPRIGHT {
-            return false;
-        }
-        let free = own.filter(|&k| held[k] < 1.0);
-        let more = |k: usize| {
-            if (self.place[k] - waist).dot(up) > 0.0 {
-                1
-            } else {
-                -1
+        let (mut up, mut waist, mut count) = (Vec3A::ZERO, Vec3A::ZERO, 0.0f32);
+        for k in usize::from(cut.first[guide])..usize::from(cut.first[guide + 1]) {
+            if cut.held[k] >= 1.0 {
+                up += self.borne[k] * Vec3A::Z;
+                waist += self.target[k];
+                count += 1.0;
             }
-        };
-        free.map(more).sum::<i32>() > 0
+        }
+        (count > 0.0 && up.z >= UPRIGHT * count).then(|| (waist / count, up / count))
     }
 
     /// Whether the cloth around a guide point is turned inside out against the pose.
-    fn turned_over(&self, pattern: &Pattern, k: usize) -> bool {
+    pub(super) fn turned_over(&self, pattern: &Pattern, k: usize) -> bool {
         self.normal[k].dot(self.borne[k] * pattern.guide_normal[k]) < 0.0
     }
 
@@ -596,6 +656,7 @@ impl Drape {
         let over = &cut.over[usize::from(part.guide)];
         let thick = cut.thickness[usize::from(part.guide)];
         let ground = floor + thick + 0.002;
+        let waist = self.waist(pattern, usize::from(part.guide));
         for s in part.samples.clone() {
             let sample = &cut.samples[s];
             let (offset, normal) = self.hold(pattern, s);
@@ -649,6 +710,7 @@ impl Drape {
                 eases: 0.0,
             };
             let first = self.contacts.len();
+            self.ceded[s] = [0.0; LIMBS];
             let arm = cut.arm[usize::from(part.guide)];
             let near = self.beside[usize::from(sample.main)];
             for (limb, &middle) in near.iter().enumerate() {
@@ -735,6 +797,9 @@ impl Drape {
                     },
                 );
             }
+            if let Some(waist) = waist {
+                self.touch_roof(pattern, waist, p, &base);
+            }
             // A body that lies on the floor presses its cloth into it.
             if p.z < ground + SLACK {
                 let floor = Contact {
@@ -744,10 +809,24 @@ impl Drape {
                 };
                 self.contacts.push(floor.gently(self.wool.out * self.haste));
             }
+            // An arm or a weapon presses the skirt against the body. Cloth that is pinched there
+            // slides. With friction, each swing of the arm would lift it a little, the
+            // body would hold it there, and the skirt would climb up.
+            let skirt = cut.hangs[usize::from(part.guide)] == Hangs::Skirt;
+            let mut pinched = skirt
+                && self.contacts[first..]
+                    .iter()
+                    .any(|c| matches!(c.limb, 1 | 2));
             if !self.capsules.is_empty() {
+                let before = self.contacts.len();
                 self.touch_props(pattern, (s, thick), was, p, &base);
+                pinched |= skirt && self.contacts.len() > before;
             }
-            self.ceded[s] = [0.0; LIMBS];
+            if pinched {
+                self.contacts[first..]
+                    .iter_mut()
+                    .for_each(|contact| contact.grip = 0.0);
+            }
             if self.contacts.len() > first + 1 {
                 make_room(p, &mut self.contacts[first..], &mut self.ceded[s]);
             }
@@ -800,13 +879,14 @@ impl Drape {
         // lie inside, so the way out of them leads away from the body. It may go a little
         // to the wrong side in a fold.
         let guide = usize::from(pattern.cut.samples[s].guide);
-        let side = if pattern.cut.stays_out(guide, limb) {
+        let bed = (pattern.cut.stays_out(guide, limb)).then(|| self.bed(pattern, s, p));
+        let side = if let Some(bed) = &bed {
             Facing {
-                way: -base.outer,
-                least: 0.1,
+                way: bed.way,
+                least: FACES,
                 hem: f32::MIN,
             }
-        } else if pattern.cut.encloses(guide, limb) && !(limb == 0 && self.flipped(pattern, s)) {
+        } else if pattern.cut.encloses(guide, limb) && !self.flipped(pattern, s) {
             Facing {
                 way: base.outer,
                 least: -0.3,
@@ -873,6 +953,22 @@ impl Drape {
             // The sample may come out of a limb again at the far side, so the
             // first surface on its way counts.
             if far < room || piece == pieces {
+                if let Some(bed) = &bed {
+                    let out = q.dot(bed.way) + (room - far) / normal.dot(bed.way).max(FACES);
+                    let most = p.dot(bed.way) + bed.left;
+                    self.ceded[s][limb] = (out - most).max(0.0);
+                    self.contacts.push(
+                        Contact {
+                            normal: bed.way,
+                            from: was + self.slid[k],
+                            plane: out.min(most),
+                            limb: limb as u8,
+                            ..*base
+                        }
+                        .gently(self.wool.out * self.haste),
+                    );
+                    break;
+                }
                 if piece == pieces {
                     self.found[s][limb] = Found::new(&self.skin, seed, p, (far, normal));
                 }
@@ -894,6 +990,89 @@ impl Drape {
         }
         self.seeds[s][limb] = seed;
         self.ways[s][limb] = touched.into();
+    }
+
+    /// Keeps a skirt from folding up over the belt that it hangs from.
+    ///
+    /// The ring of cloth around the hips is tight. When a kick or a jump throws it up over the
+    /// waist, it does not come down again on its own, because it would have to get wider on the
+    /// way. A real skirt has a stiff seam at the belt, and no part of it stays above. So each
+    /// sample stays below a cone around the waist that opens upwards. A skirt that flies out in
+    /// a turn does not reach it, and neither does the lap of a character who sits.
+    fn touch_roof(
+        &mut self,
+        pattern: &Pattern,
+        (waist, up): (Vec3A, Vec3A),
+        p: Vec3A,
+        base: &Contact,
+    ) {
+        let main = usize::from(pattern.cut.samples[base.sample as usize].main);
+        let split = |p: Vec3A| {
+            let way = p - waist;
+            let high = way.dot(up);
+            (high, way - up * high)
+        };
+        let ((high, way), (from, seam)) = (
+            split(p),
+            split(self.target[usize::from(pattern.cut.root[main])]),
+        );
+        let [sin, cos] = ROOF;
+        // The first row of the cloth must not lie level on the belt, so the cone starts a
+        // little below it for the cloth farther down.
+        let sample = &pattern.cut.samples[base.sample as usize];
+        let hangs = pattern.guide[usize::from(pattern.cut.root[main])].z
+            - pattern.prime[sample.prime as usize].place.z;
+        let sinks = (0.5 * hangs).clamp(0.0, SINKS);
+        let far = way.length();
+        // How far the sample is above the cone.
+        let over = (high - from - ABOVE + sinks) * cos - (far - seam.length()) * sin;
+        if over < -SLACK || far < 1e-4 {
+            return;
+        }
+        let normal = way * (sin / far) - up * cos;
+        let roof = Contact {
+            normal,
+            plane: p.dot(normal) + over,
+            grip: 0.0,
+            ..*base
+        };
+        self.contacts.push(roof.gently(self.wool.out * self.haste));
+    }
+
+    /// Where a sample of a skirt goes when an arm or a weapon on the belt presses on it.
+    ///
+    /// The body tells this and not the cloth. The normal of crumpled cloth points anywhere,
+    /// and the arm would push the skirt out to its front and to its back. The ring of cloth
+    /// around the hips gets too narrow then, and it climbs up to the waist.
+    fn bed(&self, pattern: &Pattern, s: usize, p: Vec3A) -> Bed {
+        let cut = &pattern.cut;
+        let sample = &cut.samples[s];
+        let (guide, main) = (usize::from(sample.guide), usize::from(sample.main));
+        let mut best: Option<(f32, Vec3A)> = None;
+        for limb in (0..LIMBS).filter(|&limb| cut.encloses(guide, limb)) {
+            let known = |&k: &u16| k != NONE && self.skin.place[usize::from(k)].x < 0.5 * AWAY;
+            let starts = [self.seeds[s][limb], self.beside[main][limb]];
+            let Some(start) = starts.into_iter().find(known) else {
+                continue;
+            };
+            let k = usize::from(walk(&cut.skin.near, &self.skin.place, start, p, 12));
+            let (far, normal) = measure(&self.skin, &cut.skin.patch[k], cut.skin.reach[k], p);
+            let left = far - pattern.sample_room[s][limb];
+            if best.is_none_or(|(least, _)| left < least) {
+                best = Some((left, normal));
+            }
+        }
+        match best {
+            Some((left, normal)) => Bed {
+                way: -normal,
+                left: left.max(0.0),
+            },
+            // The skirt flies far from the body.
+            None => Bed {
+                way: self.borne[main] * pattern.guide_normal[main] * -cut.outward[guide],
+                left: f32::MAX,
+            },
+        }
     }
 
     /// Whether a skirt is turned inside out around a sample. This happens when a turn of the
@@ -1191,6 +1370,7 @@ impl Drape {
         base: &Contact,
     ) {
         let skirt = pattern.cut.hangs[usize::from(pattern.cut.samples[s].guide)] == Hangs::Skirt;
+        let mut bed = None;
         let long = p.distance(was);
         for at in 0..self.capsules.len() {
             let Capsule {
@@ -1219,22 +1399,49 @@ impl Drape {
             let from = was + moved;
             let mut way = Vec3A::from(self.aside[slot]);
             let start = from - on_line(from, new);
+            // A weapon on the belt hangs outside of a skirt, so it presses the skirt against
+            // the body and never to its side.
+            if self.belted[at] && skirt {
+                let bed = bed.get_or_insert_with(|| self.bed(pattern, s, p));
+                let along = (new[1] - new[0]).normalize_or_zero();
+                let gap = p - a;
+                let inner = (bed.way - along * along.dot(bed.way)).normalize_or_zero();
+                let up = gap.dot(inner);
+                let beside = (gap - inner * up).length_squared();
+                // Cloth that lies beyond the weapon went through it, when it was on this side
+                // before.
+                let beyond = up < 0.0 && (way != Vec3A::ZERO || start.dot(inner) > 0.0);
+                if inner == Vec3A::ZERO
+                    || beside >= room * room
+                    || far > PARTED
+                    || (far >= room + SLACK && !beyond)
+                {
+                    self.aside[slot] = Vec3::ZERO;
+                    continue;
+                }
+                let out = (room * room - beside).sqrt() - up;
+                let most = bed.left / inner.dot(bed.way).max(FACES);
+                self.aside[slot] = inner.into();
+                self.contacts.push(
+                    Contact {
+                        normal: inner,
+                        from,
+                        plane: p.dot(inner) + out.min(most),
+                        yields: true,
+                        ..*base
+                    }
+                    .gently(self.wool.out * self.haste),
+                );
+                continue;
+            }
             // Both ends of the sample's way lie far from the weapon, on the
             // same side of it.
             if far > room + SLACK && (p - a).dot(start) > 0.0 {
                 self.aside[slot] = Vec3::ZERO;
                 continue;
             }
-            // A weapon on the belt hangs outside of a skirt.
-            let outside = self.belted[at] && skirt;
-            let under = |way: Vec3A| outside && way.dot(base.outer) > 0.3;
-            if way == Vec3A::ZERO || under(way) {
+            if way == Vec3A::ZERO {
                 way = start.normalize_or(Vec3A::Z);
-                if under(way) {
-                    let along = (new[1] - new[0]).normalize_or_zero();
-                    let out = -base.outer;
-                    way = (out - along * along.dot(out)).normalize_or(way);
-                }
             } else {
                 // The side changes slowly while the cloth slides around.
                 let side = (p - a).normalize_or(way);

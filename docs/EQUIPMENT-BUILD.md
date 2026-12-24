@@ -125,7 +125,9 @@ These functions change a model or its cloth later.
 - This surface is fitted to the body at rest and in three other poses, with bent elbows, hips and knees and with turned and raised arms. In all of them it covers the true skin.
 - Each guide has test points about 42 mm apart. Each of them keeps its distance from the surface, from weapons, from the floor and from the cloth below it.
 - The engine also knows a line through the middle of each arm and each leg. A skirt remembers on which side of its cloth a leg belongs. When the leg gets to the other side, the cloth goes back past it.
-- A gust or a fast turn can throw a skirt up over the waist. When most of the skirt has been above the waist of an upright body for 0.5 seconds, it falls back to its pose at up to 2.5 metres per second.
+- The skirt of an upright body stays below a cone around the belt. The cone opens upwards by 30 degrees. A kick or a jump can therefore lift the skirt to the side, but the first rows of the cloth cannot turn over the belt and stay there.
+- An arm that hangs partly in the hip, or a weapon on the belt, presses the skirt only towards the skin of the body and never upwards. Cloth that is pressed between two things slides without friction there. Without these two rules, each swing of an arm pulled the skirt of a wide body a little higher.
+- A gust or a roll can fold a skirt up in spite of this. A point of the skirt counts as folded when two things are true. It lies higher than the bones or the floor would put it, by at least 35% of the length of the cloth between it and the belt. It is also closer to the belt than 70% of that length. When more than 5% of the points have been folded for 0.5 seconds, the skirt glides back to its pose within 0.6 seconds. If it is folded again after that, the next try waits four times as long.
 - No edge of a guide grows by more than 4.5% in a step. Where the cloth has no room at all, for example between a kneeling thigh and the belly, the edges keep their length and the cloth goes a little into the body.
 
 ### Cloth in Studio
@@ -166,10 +168,15 @@ target/cloth/release/cloth-check.exe --mod <mod folder> --body female --outfit <
 | `--head <file.mdl>` | Gives the head the shape of this model. |
 | `--bare` | Leaves out the weapons. Without it, the body holds a lit lightsaber in the right hand and has a hilt on the left side of its belt. This hilt is stiff, and a raised thigh goes through it. In the game the hilt moves out of the way of the thigh. |
 | `--mix` | Gives the cloth only the poses of the frames, as the game does. Without it, each step of the cloth gets the pose of its own time. |
+| `--swap` | Changes the weapons every 0.7 seconds, from the hand to the belt and back. It does not work together with `--bare`. |
+| `--then g6r1` | After each clip, the body goes to the first pose of this clip within 0.25 seconds and stays there. The game goes from an attack to a stance in this way. |
+| `--gust 0,0,60` | Lets a wind blow from 0.3 to 0.7 seconds after the start of each clip. The three numbers are its speed to the right, to the front and up, in metres per second. |
+| `--yaw 130` | Turns the character by this angle from the front of the model, in degrees. |
+| `--quick` | Finds only how the skirts hang, which takes a tenth of the time. The columns `waist%` to the second `mean` have their numbers, and the others are 0. |
 | `--wool damping=2` | Tries another value of the cloth. |
 | `--no-time` | Leaves out the time of the simulation, so the numbers come sooner. |
 | `--time` | Measures only the time of the simulation, without other work beside it. |
-| `--record <file>` | Plays a record of the game on the dressed body in place of the clips. The game writes a record when the variable `KJK_LOOSE_RECORD` holds the name of a file. The program prints one line for each frame with the highest point of the guide, the speed of the fastest point and the stretch of the longest edge. |
+| `--record <file>` | Plays a record of the game on the dressed body in place of the clips. The game writes a record when the variable `KJK_LOOSE_RECORD` holds the name of a file. The program prints one line for each frame with the highest point of the guide, the speed of the fastest point and the stretch of the longest edge. The last three numbers of a line tell how many points of the skirt are more than 2 cm above the waist, how many are folded up, and how much higher the skirt lies than the bones alone would put it. A record of the game holds all characters near the player. The program takes the one with the most steps, and it uses the wind of the record. |
 | `--until 2` | How many seconds of the record the program plays. |
 | `--weapon rhand:0,0,0,0,0.9,0,0.02` | Adds a weapon to a record, because a record does not contain them. The text holds a bone, both ends of the weapon in the space of that bone, and its radius in metres. |
 | `--jobs 4` | How many clips play at once. The times in the table are higher with several clips at once. |
@@ -187,6 +194,10 @@ The table has these columns.
 | `lower`, `share%` | The same for the garments below the cloth. If trousers and boots are in the same mesh as the cloth, their triangles with a `share` of 0 count as garments below. A body that lies on the ground gives large numbers in `body` and `lower`, because the cloth between the body and the floor has no room. |
 | `floor` | The deepest point below the floor in millimetres. |
 | `limb%` | The share of frames in which the line through the bones of an arm or a leg goes through the cloth. Only cloth that moves counts. |
+| `waist%` | The share of frames in which a loose point of a skirt lies more than 2 cm above the waist. Only frames with an upright body count. |
+| `end%` | The share of the loose points of the skirt that still lie there in the last frame. |
+| `up` | How much higher the skirt lies than the bones alone would put it, as a mean of all frames in millimetres. |
+| `high`, second `mean` | How much higher the skirt lies in the last frame than cloth that is put on fresh in the same pose. `high` is the largest difference and `mean` is the mean of all points, in millimetres. |
 | `rest`, `shake` | The time until the cloth rests after the clip, in seconds, and the movement that is left then, in millimetres. |
 | `differ`, `most` | The mean and the largest difference to the highest frame rate of the run, in millimetres. |
 | `ms`, `p99` | The mean time of a frame, and the time that 99% of the frames stay below. |
@@ -209,6 +220,8 @@ The lines at the end tell the time of a frame for each frame rate. `pose` is the
 ```
 
 `letter` is `bodyvar` of the item in `baseitems.2da`. `texture` is the texture variation of the item.
+
+A second letter `s`, `m` or `l` stands for the class of a player. In KOTOR 1, the item with the letter `b` and the texture 1 has another cut on each class: `bs` on a scoundrel, `bm` on a scout and `bl` on a soldier. The game knows the class by the name of the body without armour, for example `pmbas`, `pmbam` or `pmbal`. An outfit for the class goes before an outfit with the letter `b` alone, and other characters never get an outfit for a class. KOTOR has one texture for each class and shows it for the items with the letter `b` and any other texture too. The outfit for a class with the texture 1 therefore counts for all of them. Any other second character, as in `i2`, only tells two designs with the same letter apart.
 
 ## The table of people
 
@@ -286,7 +299,7 @@ A head that no slider moves keeps the name of its file.
 | Loose cloth | `kjk_game::remade::loose` | It gives the solver of the outfit's cloth together with the solver of the hair. |
 | Soft movement | `character_gen::swing`, `game_render::soft_movement` | The chest and the buttocks have four bones of their own. The points take their share from `soft_<gender>.kjkphys` and `<outfit>.kjkphys`. |
 | A lightsaber on the belt | `kjk_game::hilt_stow` | The hilt hangs from the belt of the outfit, wherever that belt is on this body. It swings, and it stays clear of the hips and the legs. A thigh that comes up, for example in a roll, can still bring a plate of the armor to the hilt. The hilt then moves straight out from the hip until it is clear of the clothes, by up to 7 cm (`stow_fit::StandOff`). |
-| A pistol on the thigh, a rifle or a blade on the back | `kjk_game::stow_fit` | The outer surface of the dressed body is measured once, in its rest pose. The weapon is moved in or out and tilted by up to 14 degrees until it lies on that surface. It may sink into it by 2 mm. The hips move against the upper back as a person moves. In each frame, a weapon on the back therefore rests on two points of the clothes, as a strap would pull it against the back (`stow_fit::Follow`). Its lower end turns by up to 12 degrees toward the body and by up to 25 degrees away from it. A body that is not dressed carries these weapons at the places that KOTOR's bodies have. |
+| A pistol on the thigh, a rifle or a blade on the back | `kjk_game::stow_fit` | The outer surface of the dressed body is measured once, in its rest pose. The weapon is moved in or out and tilted by up to 14 degrees until it lies on that surface. It may sink into it by 2 mm. For a pistol the body is also measured with both legs straight down, because the clothes at the hip stand out farther over the thigh of a person who stands. The pistol then lies on the outer one of the two surfaces. The hips move against the upper back as a person moves. In each frame, a weapon on the back therefore rests on two points of the clothes, as a strap would pull it against the back (`stow_fit::Follow`). These points can also lie on the thighs, the lower legs and the feet, because a sword meets the thighs of a person who sits, and a staff meets the feet of a person who kneels. The lower end turns by up to 12 degrees toward the body and by up to 25 degrees away from it. A body that is not dressed carries these weapons at the places that KOTOR's bodies have. |
 | Colours of a person | `character_gen::person::Figure` | The tone of the skin and the colour of the underwear come from the file of the person. The section "Colours of a person" describes them. |
 | Cuts | `game_effects::severing` | Every layer gets an end of its own. RAGDOLLS.md describes them. |
 
@@ -294,12 +307,13 @@ In KOTOR 1, `kjk play --body p_bastilabb --head p_bastilah` shows the player as 
 
 A `dump` lists all dressed bodies in `facts.dressed`, the nearest one first. Each entry has the name of the body, its distance from the camera in metres, the detail level that is shown, and whether the camera sees it. `facts.characters.frame_ms` lists the times of the last 240 frames in milliseconds, the newest one last.
 
-Two commands measure weapons without a window. Both need a build with the feature `probes`.
+Three commands measure equipment without a window. All of them need a build with the feature `probes`.
 
 | Command | What it prints |
 |---|---|
 | `kjk --profile <file> stow-check p_carthbh pmbam:h` | How deep a hilt, a pistol, a rifle, a sword and a staff lie in the clothes of each body, in millimetres, while it stands, walks, runs, sits, kneels and rolls. It also prints how far each weapon stands off, and how far the half of it stands off that is farther away. For the body of a player, the letter of the item stands behind a colon. `--clips` names other animations. `--fixed` leaves the weapons at the places of KOTOR's bodies, for a comparison. |
 | `kjk --profile <file> weapon-starts w_lghtsbr_001` | Where the blades or the shots of a weapon start, in the model of the game, and how many millimetres the model of the mod moves each of these points. The model of the game comes from the game's archives, so weapons in the Override folder do not change the numbers. |
+| `kjk --profile <file> equipment-check --list <file> --out <file>` | Whether every finished item of the list works in the game. The section "The check of every item" describes it. |
 
 `KJK_BODY_LEVEL=0`, `1` or `2` shows one detail level at every distance. `KJK_SOFT_BODY=off` stops the soft movement. Both are for comparisons.
 
@@ -333,3 +347,49 @@ What the models of a weapon must have in common:
 A weapon without a settings file has only its one model, and nothing changes for it. `kjk_game::weapon_levels` reads the names and loads the models together with the full one.
 
 `KJK_WEAPON_LEVEL=0`, `1` or `2` shows one model at every distance. The checks are in the group `weapon levels` of `kjk sim probes`.
+
+A mask has three models in the same way. Its settings file is `models/i_mask_001.toml`, for example.
+
+## A mask on the head of a hero
+
+A mask hangs at the node `gogglehook` of the head. The faces of two heroes differ by up to a centimetre at the same distance from this node, and their hair can reach farther out than the mask. `kjk_game::mask_fit` takes care of both when the game loads a character.
+
+**The distance to the face.** The settings file of a mask can say how near the mask comes to the skin.
+
+```toml
+# models/i_mask_001.toml
+[wear]
+face_gap = 0.3
+```
+
+The game then measures the front of the face and the inner side of the mask. It moves the mask forward or back until the nearest place of the mask is 0.3 mm from the skin. It moves a mask by at most 10 mm. A mask without this key stays where it hangs. A helmet or a hood that does not rest on the face should not have the key.
+
+**The hair.** Hair that would come through the mask is pressed against the head, and it then ends 1.5 mm below the inner side of the mask. The hair beside the mask rises again from the edge of the mask. The mask has no effect on hair that is 5 cm away from it. No hair is left out, so a character with a small mask keeps all of it. The order of the strands stays the same, so an outer strand stays above an inner one. This works for the parts `hd_hair`, `hd_loose`, `hd_gold` and `hd_beard` of a head. The strands that swing start from the pressed shape too.
+
+The heads of the original games do not have these parts, and nothing changes on them. The checks are in the group `masks` of `kjk sim probes`. The owner has not approved these checks yet.
+
+## The check of every item
+
+`equipment-check` goes through the list of all items for the game of the profile. It equips each item by its item file from the plain game, on the usual man and the usual woman. It makes no pictures. The owner has not approved this check yet.
+
+```bash
+E=tools/mpfb_mannequin/work_mpfb/equipment
+target/dev/release/kjk.exe --profile $E/check_k1.toml equipment-check --list $E/list.json --out $E/game_check.json
+target/dev/release/kjk.exe --profile $E/check_tsl.toml equipment-check --list $E/list.json --out $E/game_check.json h_01 hilt
+```
+
+Names at the end choose the rows. Each one can be a row such as `h_01`, a design such as `h`, or a kind such as `hilt`. The rows that were not chosen keep their results in the file, and so do the rows of the other game. The best use after a finished design is therefore a run with the name of the design. `--threads` says how many threads work at once, and 6 is the usual number.
+
+| What it checks | For |
+|---|---|
+| The remade model is used and not the one of the original | All items |
+| Every texture was found, and no side of a texture is larger than its budget | All items |
+| The triangles of each detail level are within the budgets of EQUIPMENT-PLAN.md | All items |
+| The end of a cut upper arm, forearm, thigh and lower leg is closed | Clothes and armor |
+| A pistol on the thigh and a hilt on the belt do not sink into these clothes | Clothes and armor |
+| The part in the hand has the size of the original | Weapons |
+| The weapon does not sink into the clothes on the hip, the thigh or the back while a person stands and walks. `stow-check` measures the other movements. | Weapons |
+| The blade or the shot starts at the same point as in the original | Weapons |
+| The front has the size of the original | Masks |
+
+The file with the results has the names of the rows from the list. For each row and each game it says `passed`, `failed` or `missing`, what is wrong, and the measured numbers. A row is `missing` when nobody finished its model yet. The profile has to name the folder of the remade clothes, the folder of the weapons and the folder of the masks.

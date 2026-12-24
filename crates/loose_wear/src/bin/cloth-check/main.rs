@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Parser;
+use glam::Vec3;
 use serde_json::json;
 use vfs::Game;
 
@@ -110,9 +111,27 @@ struct Cli {
     /// step of the cloth gets the pose of its own time
     #[arg(long)]
     mix: bool,
+    /// The clip whose first pose the body takes after each clip, within 0.25 seconds, such
+    /// as pause1 or g6r1. The game goes from an attack to a stance in this way
+    #[arg(long)]
+    then: Option<String>,
+    /// Let a wind blow from 0.3 to 0.7 seconds after the start of each clip, as x,y,z in
+    /// metres per second. 0,0,40 throws a skirt up over the waist
+    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+    gust: Vec<f32>,
+    /// The way that the character faces, in degrees from the front of the model
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    yaw: f32,
     /// Leave out the lit lightsaber in the hand and the hilt on the belt
     #[arg(long)]
     bare: bool,
+    /// Find only how the skirts hang, which takes a tenth of the time. The columns after
+    /// limb% have the numbers, and the others are 0
+    #[arg(long, conflicts_with = "pictures")]
+    quick: bool,
+    /// Change the weapons every 0.7 seconds, from the hand to the belt and back
+    #[arg(long, conflicts_with = "bare")]
+    swap: bool,
     /// List the sliders and stop
     #[arg(long)]
     sliders: bool,
@@ -187,12 +206,27 @@ fn run(cli: &Cli) -> Result<(), String> {
         "tsl" | "k2" => Game::Kotor2,
         _ => Game::Kotor1,
     };
-    let clips = clips::load(&cast.ir, &names, game)?;
+    let mut clips = clips::load(&cast.ir, &names, game)?;
+    if let Some(name) = &cli.then {
+        let last = clips::load(&cast.ir, std::slice::from_ref(name), game)?;
+        let pose = last.first().map(|clip| clip.pose(&cast.ir, 0.0));
+        clips
+            .iter_mut()
+            .for_each(|clip| clip.then.clone_from(&pose));
+    }
+    clips
+        .iter_mut()
+        .for_each(|clip| clip.yaw = cli.yaw.to_radians());
     let mut stage = Stage::new(&cast)?;
     if !cli.bare {
-        stage.arm();
+        stage.arm(cli.swap);
     }
     stage.mixes = cli.mix;
+    stage.quick = cli.quick;
+    if !cli.gust.is_empty() {
+        stage.gust = (cli.gust.as_slice().try_into().map(Vec3::from_array))
+            .map_err(|_| "--gust needs three numbers")?;
+    }
     if let Some(bone) = &cli.look {
         stage.look = Some(
             cast.ir
@@ -272,7 +306,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     let mut parts: BTreeMap<u32, [f32; 5]> = BTreeMap::new();
     let mut rows = Vec::new();
     println!(
-        "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6}",
+        "{:<28}{:>4} | {:>6} {:>6} {:>5} {:>5} {:>5} | {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>5} | {:>5} | {:>6} {:>5} {:>6} {:>5} {:>5} | {:>5} {:>6} | {:>5} | {:>6} {:>6} | {:>5} {:>5} | {:>6} {:>6} {:>6}",
         "clip",
         "fps",
         "seen%",
@@ -291,6 +325,11 @@ fn run(cli: &Cli) -> Result<(), String> {
         "share%",
         "floor",
         "limb%",
+        "waist%",
+        "end%",
+        "up",
+        "high",
+        "mean",
         "rest",
         "shake",
         "speed",
@@ -332,7 +371,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             mean /= count.max(1) as f64;
         }
         println!(
-            "{:<28}{:>4} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2}{}",
+            "{:<28}{:>4} | {:>6.2} {:>6.3} {:>5.1} {:>5.1} {:>5.2} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.2} {:>6.2} | {:>6.1} {:>6.2} | {:>5.1} | {:>5.1} | {:>6.1} {:>5.1} {:>6.1} {:>5.0} {:>5.0} | {:>5.2} {:>6.3} | {:>5.1} | {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>6.1} {:>6.2} {:>6.2}{}",
             report.clip,
             fps,
             report.seen.worst,
@@ -351,6 +390,11 @@ fn run(cli: &Cli) -> Result<(), String> {
             report.lower.share * 100.0,
             report.floor_mm,
             report.pierced,
+            report.raised,
+            report.stays_up,
+            report.climbs_mm,
+            report.too_high_mm[0],
+            report.too_high_mm[1],
             report.rest_s,
             report.shake_mm,
             report.speed,

@@ -2,6 +2,7 @@
 //! find out what threw the cloth there. A record has the poses, the places
 //! and the times of the frames, but not the weapons.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::{Quat, Vec3};
@@ -44,15 +45,25 @@ fn weapon(cast: &Cast, text: &str) -> Result<Prop, String> {
 
 /// Prints one line for each frame in which time went on, up to `until`
 /// seconds. It tells how high the highest point of the guide is above the
-/// floor, how fast the fastest one moves, and how much the longest edge grew.
+/// floor, how fast the fastest one moves, and how much the longest edge grew. The last three
+/// numbers are those of `Drape::raised` for the skirt.
 pub fn play(cast: &Cast, path: &Path, until: f64, weapons: &[String]) -> Result<(), String> {
     let props = (weapons.iter())
         .map(|text| weapon(cast, text))
         .collect::<Result<Vec<Prop>, String>>()?;
     let steps = record::read(path)?;
-    let first = steps.first().ok_or("the record is empty")?;
-    let own = |step: &&Step| step.body == first.body && step.ms <= until * 1e3;
     let nodes: Vec<usize> = (0..cast.ir.nodes.len()).collect();
+    // A game makes the body anew when its clothes change. The one that was there for the
+    // longest time counts.
+    let mut bodies: BTreeMap<Option<u64>, usize> = BTreeMap::new();
+    for step in steps.iter().filter(|x| x.locals.len() / 7 >= nodes.len()) {
+        *bodies.entry(step.body).or_default() += 1;
+    }
+    let body = bodies.iter().max_by_key(|(_, count)| **count);
+    let first = (steps.iter())
+        .find(|step| body.is_none_or(|(body, _)| step.body == *body))
+        .ok_or("the record is empty")?;
+    let own = |step: &&Step| step.body == first.body && step.ms <= until * 1e3;
     if first.locals.len() / 7 < nodes.len() {
         return Err(format!(
             "the record has {} nodes, and the body has {}",
@@ -62,13 +73,16 @@ pub fn play(cast: &Cast, path: &Path, until: f64, weapons: &[String]) -> Result<
     }
     let mut wearing = Wearing::new(&cast.model);
     let mut was: Vec<Vec3> = Vec::new();
-    println!("      ms      dt  yaw  steps  reset  highest m  fastest m/s  stretch %");
+    println!(
+        "      ms      dt  yaw  steps  reset  highest m  fastest m/s  stretch %  waist %  folded %  up mm"
+    );
     for step in steps.iter().filter(own) {
         if step.ms - first.ms <= GOES_ALONG_MS {
             wearing.go_along();
         }
         let root = frame(&step.root);
         wearing.set_props(&props);
+        wearing.set_wind(step.wind.map_or(Vec3::ZERO, Vec3::from_array));
         wearing.step(step.dt, (root, step.floor, step.risen), &nodes, |n| {
             Some(frame(&step.locals[n * 7..n * 7 + 7]))
         });
@@ -85,14 +99,18 @@ pub fn play(cast: &Cast, path: &Path, until: f64, weapons: &[String]) -> Result<
             .fold(0.0, f32::max);
         if step.dt.is_none() || dt > 0.0 {
             let ahead = root.rotation * Vec3::Y;
+            let [up, above, folded] = drape.raised().unwrap_or_default();
             println!(
-                "{:8.1} {dt:7.4} {:4.0} {:6} {:>6} {:10.3} {fastest:12.2} {:10.1}",
+                "{:8.1} {dt:7.4} {:4.0} {:6} {:>6} {:10.3} {fastest:12.2} {:10.1} {:8.0} {:9.0} {:6.0}",
                 step.ms,
                 ahead.y.atan2(ahead.x).to_degrees(),
                 wearing.substeps(),
                 wearing.reset(),
                 points.iter().map(|p| p.z).fold(f32::MIN, f32::max) - step.floor.unwrap_or(0.0),
-                stretch * 100.0
+                stretch * 100.0,
+                above * 100.0,
+                folded * 100.0,
+                up * 1000.0,
             );
         }
         was = points;

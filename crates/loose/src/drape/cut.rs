@@ -254,6 +254,9 @@ pub struct Cut {
     pub(super) fours_down: Vec<[f32x4; 2]>,
     pub(super) flats: Vec<Four>,
     pub(super) tethers: Vec<Tether>,
+    /// The held point closest to each point along the edges. A point without one, and a held
+    /// point, has itself here.
+    pub(super) root: Vec<u16>,
     /// The neighbours of each point: a range of `ring`.
     pub(super) rings: Vec<(u32, u32)>,
     pub(super) ring: Vec<u16>,
@@ -472,8 +475,10 @@ impl Cut {
                 near[k].push((far[k], tether));
             }
         }
-        for mut list in near {
+        self.root = (0..self.of.len() as u16).collect();
+        for (root, mut list) in self.root.iter_mut().zip(near) {
             list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            *root = list.first().map_or(*root, |(_, tether)| tether.held);
             self.tethers
                 .extend(list.into_iter().take(3).map(|(_, tether)| tether));
         }

@@ -13,6 +13,9 @@ use vfs::Game;
 /// The body whose skeleton the clips of Jedi Academy are for.
 const KYLE: &str = "models/players/kyle/model.glm";
 
+/// The time in which the body goes over to its last pose (`--then`), in seconds.
+const GOES_OVER: f32 = 0.25;
+
 /// A clip on the body.
 pub struct Clip {
     pub name: String,
@@ -24,6 +27,10 @@ pub struct Clip {
     pub speed: f32,
     /// How often the clip is played one after the other.
     pub times: u32,
+    /// The pose that the body takes after the clip.
+    pub then: Option<Vec<Frame>>,
+    /// The way that the character faces, as an angle in radians from the front of the model.
+    pub yaw: f32,
 }
 
 impl Clip {
@@ -40,38 +47,54 @@ impl Clip {
             ir,
             speed,
             times,
+            then: None,
+            yaw: 0.0,
         }
     }
 
-    /// The time that the clip plays, in seconds.
+    /// The time that the body moves, in seconds.
     pub fn length(&self) -> f32 {
+        self.plays() + if self.then.is_some() { GOES_OVER } else { 0.0 }
+    }
+
+    fn plays(&self) -> f32 {
         self.ir.length * self.times as f32
     }
 
     /// The place of the model at `time`.
     pub fn place(&self, time: f32) -> Frame {
-        Frame::new(
-            Vec3::Y * (self.speed * time.min(self.length())),
-            Quat::IDENTITY,
-        )
+        let turn = Quat::from_rotation_z(self.yaw);
+        let way = Vec3::Y * (self.speed * time.min(self.plays()));
+        Frame::new(turn * way, turn)
     }
 
     /// The pose at `time`, each node in its parent's space. After its end,
-    /// the last pose stays.
+    /// the last pose stays, or the body goes over to the pose `then`.
     pub fn pose(&self, body: &ModelIr, time: f32) -> Vec<Frame> {
-        let at = if time >= self.length() {
+        let last = |mut pose: Vec<Frame>| {
+            let over = ((time - self.plays()) / GOES_OVER).clamp(0.0, 1.0);
+            if let Some(then) = self.then.as_ref().filter(|_| over > 0.0) {
+                for (own, then) in pose.iter_mut().zip(then) {
+                    own.translation = own.translation.lerp(then.translation, over);
+                    own.rotation = own.rotation.slerp(then.rotation, over);
+                }
+            }
+            pose
+        };
+        let at = if time >= self.plays() {
             self.ir.length
         } else {
             time % self.ir.length.max(1e-3)
         };
-        (body.nodes.iter().zip(&self.bound))
+        let pose = (body.nodes.iter().zip(&self.bound))
             .map(|(node, track)| {
                 let (place, turn) =
                     self.ir
                         .local(*track, (node.translation, node.rotation), self.scale, at);
                 Frame::new(place.into(), Quat::from_array(turn).normalize())
             })
-            .collect()
+            .collect();
+        last(pose)
     }
 }
 

@@ -189,6 +189,8 @@ pub struct Pattern {
     pub(super) fours: Vec<f32x4>,
     pub(super) flats: Vec<f32x4>,
     pub(super) tethers: Vec<f32>,
+    /// The length of the cloth between each guide point and its `Cut::root`, in metres.
+    pub(super) hang: Vec<f32>,
     /// The ways to the neighbours in `Cut::ring` at rest, and the normals.
     pub(super) ring: Vec<Vec3A>,
     pub(super) guide_normal: Vec<Vec3A>,
@@ -308,6 +310,7 @@ impl Pattern {
                         .sum()
                 })
                 .collect(),
+            hang: vec![0.0; guide.len()],
             fours: Vec::new(),
             flats: Vec::new(),
             ring: Vec::with_capacity(cut.ring.len()),
@@ -348,6 +351,12 @@ impl Pattern {
             flock_size: Vec::with_capacity(cut.samples.len()),
             cut: cut.clone(),
         };
+        for (tether, length) in cut.tethers.iter().zip(&out.tethers) {
+            let free = usize::from(tether.free);
+            if cut.root[free] == tether.held {
+                out.hang[free] = *length;
+            }
+        }
         out.fours = cut
             .fours
             .iter()
@@ -386,7 +395,7 @@ impl Pattern {
     }
 
     /// Finds where the body alone would carry each guide point, and how it turns the
-    /// points that it holds.
+    /// points that it holds. A free point gets the turn of the held point next to it.
     pub(super) fn aim(&self, bones: &[Affine3A], target: &mut [Vec3A], borne: &mut [Quat]) {
         for (k, target) in target.iter_mut().enumerate() {
             let carry = self.guide_load.matrix(k, bones);
@@ -394,6 +403,9 @@ impl Pattern {
             if self.cut.held[k] >= 1.0 {
                 borne[k] = Quat::from_mat3a(&orthogonal(carry.matrix3));
             }
+        }
+        for (k, &root) in self.cut.root.iter().enumerate() {
+            borne[k] = borne[usize::from(root)];
         }
     }
 

@@ -3,6 +3,10 @@
 //!
 //! The game works out how the hilt swings (`game::hilt_stow`). Here it hangs
 //! straight down from its loop, and the clothed hip and thigh push it to the side.
+//!
+//! With `--swap` the character changes its weapons all the time. The lightsaber goes from
+//! the hand to the right side of the belt, and the hilt on the left side goes away. Then all
+//! of it comes back. The new weapons are there at once, inside of the cloth or not.
 
 use asset_odyssey::model::ModelIr;
 use glam::{Affine3A, Quat, Vec3};
@@ -19,6 +23,9 @@ const BLADE: ([Vec3; 2], f32) = ([Vec3::new(0.0, 0.0, 0.12), Vec3::new(0.0, 0.0,
 /// The length of the hilt on the belt.
 const LONG: f32 = 0.24;
 
+/// The time between two changes of the weapons, in seconds.
+const SWAP: f64 = 0.7;
+
 /// The hilt and its loop.
 struct Belt {
     pelvis: usize,
@@ -34,17 +41,20 @@ const GAP: f32 = 0.012;
 
 pub struct Arms {
     hand: Option<usize>,
-    belt: Option<Belt>,
+    /// The left side and the right side.
+    belts: [Option<Belt>; 2],
+    swap: bool,
 }
 
 impl Arms {
     /// Looks for the hand and the hip of the dressed body `ir`. `points` are the
-    /// points of the skin and of the garments at rest.
-    pub fn new(ir: &ModelIr, world: &[Affine3A], points: &[Vec3]) -> Arms {
+    /// points of the skin and of the garments at rest. `swap` tells whether the weapons
+    /// change all the time.
+    pub fn new(ir: &ModelIr, world: &[Affine3A], points: &[Vec3], swap: bool) -> Arms {
         let node = |name: &str| ir.node_index(name);
-        let belt = (|| {
+        let belt = |thigh: &str| {
             let pelvis = node(asset_odyssey::hooks::PELVIS)?;
-            let hip = Vec3::from(world[node("lthigh_g")?].translation);
+            let hip = Vec3::from(world[node(thigh)?].translation);
             // The loop sits on the outermost place at the hip, a little to the front.
             let side = Vec3::new((hip.x).signum(), 0.35, 0.0).normalize();
             let middle = Vec3::new(0.0, hip.y, hip.z + 0.03);
@@ -60,21 +70,28 @@ impl Arms {
                 loop_at: back.transform_point3(place),
                 side: back.transform_vector3(side),
             })
-        })();
+        };
         Arms {
             hand: node(asset_odyssey::hooks::RIGHT_HAND),
-            belt,
+            belts: ["lthigh_g", "rthigh_g"].map(belt),
+            swap,
         }
     }
 
-    /// The weapons in a pose, each on its node. `solid` are the points of the skin and of
-    /// everything on it that is not loose.
-    pub fn props(&self, world: &[Affine3A], solid: impl Iterator<Item = Vec3>) -> Vec<Prop> {
+    /// The weapons in a pose at a time in seconds, each on its node. `solid` are the points
+    /// of the skin and of everything on it that is not loose.
+    pub fn props(
+        &self,
+        world: &[Affine3A],
+        time: f64,
+        solid: impl Iterator<Item = Vec3>,
+    ) -> Vec<Prop> {
         let mut out = Vec::new();
-        if let Some(node) = self.hand {
+        let changed = self.swap && (time / SWAP) as u64 % 2 == 1;
+        if let Some(node) = self.hand.filter(|_| !changed) {
             out.extend([HILT, BLADE].map(|(ends, radius)| Prop { node, ends, radius }));
         }
-        if let Some(belt) = &self.belt {
+        if let Some(belt) = &self.belts[usize::from(changed)] {
             let top = world[belt.pelvis].transform_point3(belt.loop_at);
             let side = world[belt.pelvis].transform_vector3(belt.side).normalize();
             // Down, but no farther from the pelvis's own way down than 60 degrees.

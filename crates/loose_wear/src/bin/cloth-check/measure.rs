@@ -47,6 +47,10 @@ pub struct Stage<'a> {
     pub arms: Option<Arms>,
     /// The cloth gets only the poses of the frames, as in the game.
     pub mixes: bool,
+    /// The wind that blows for a moment near the start of each clip.
+    pub gust: Vec3,
+    /// Only how the skirts hang is found.
+    pub quick: bool,
     /// For each point of each mesh, whether the body alone carries it.
     solid: Vec<Vec<bool>>,
     eyes: Eyes,
@@ -152,6 +156,18 @@ pub struct Report {
     /// first one.
     pub pierced: f32,
     pub pierced_time: f32,
+    /// The share of the frames in which a loose point of a skirt lies more than 2 cm above
+    /// the waist, in percent. Only frames count in which the body stands upright.
+    pub raised: f32,
+    /// The share of the loose points of the skirts that still lie there in the last frame,
+    /// in percent.
+    pub stays_up: f32,
+    /// How much higher a loose point lies in the last frame than in cloth that is put on
+    /// fresh in the same pose, as the greatest value and the mean in millimetres.
+    pub too_high_mm: [f32; 2],
+    /// How much higher the loose points of a skirt lie than the bones alone would put them,
+    /// as a mean of these frames in millimetres.
+    pub climbs_mm: f32,
     /// The largest speed of a guide point against the pelvis, in metres per
     /// second.
     pub speed: f32,
@@ -180,6 +196,9 @@ pub struct Shot {
 /// The time between two marks, in seconds. 30, 60 and 144 frames per second
 /// all have a frame there.
 const MARK: f64 = 1.0 / 6.0;
+
+/// The time in a clip in which the gust of `--gust` blows, in seconds.
+const GUST: std::ops::Range<f64> = 0.3..0.7;
 
 /// A point counts as moving when it goes farther than this in 1/30 s, in
 /// metres.
@@ -277,6 +296,8 @@ impl<'a> Stage<'a> {
                 .collect(),
             arms: None,
             mixes: false,
+            gust: Vec3::ZERO,
+            quick: false,
             names: cast.guides.iter().map(|g| g.guide.name.clone()).collect(),
             skins,
             body,
@@ -361,8 +382,8 @@ impl<'a> Stage<'a> {
         Ok(stage)
     }
 
-    /// Gives the body its weapons.
-    pub fn arm(&mut self) {
+    /// Gives the body its weapons. `swap` tells whether they change all the time.
+    pub fn arm(&mut self, swap: bool) {
         let ir = &self.cast.ir;
         let world: Vec<Affine3A> = (ir.nodes.iter())
             .map(|node| Affine3A::from_mat4(to_mat4(&node.world)))
@@ -371,7 +392,7 @@ impl<'a> Stage<'a> {
             .flat_map(|skin| &ir.meshes[skin.mesh].positions)
             .map(|p| Vec3::from_array(*p))
             .collect();
-        self.arms = Some(Arms::new(ir, &world, &points));
+        self.arms = Some(Arms::new(ir, &world, &points, swap));
     }
 
     /// Gives the cloth the poses at the times of its steps in the frame that ends at
@@ -397,15 +418,36 @@ impl<'a> Stage<'a> {
         }
     }
 
+    /// Compares the cloth after a clip with cloth that is put on fresh in the last pose.
+    fn too_high(&self, wearing: &Wearing, clip: &Clip, nodes: &[usize]) -> [f32; 2] {
+        let time = clip.length();
+        let (place, locals) = (clip.place(time), clip.pose(&self.cast.ir, time));
+        let mut fresh = Wearing::new(&self.cast.model);
+        for frame in 0..180 {
+            let step = (frame > 0).then_some(1.0 / 60.0);
+            fresh.step(step, (place, Some(0.0), 0.0), nodes, |n| Some(locals[n]));
+        }
+        let (Some(own), Some(fresh)) = (wearing.drape(), fresh.drape()) else {
+            return [0.0; 2];
+        };
+        let held = own.pattern().held();
+        let up: Vec<f32> = (own.points().zip(fresh.points()).zip(held))
+            .filter(|(_, held)| **held < 1.0)
+            .map(|((own, fresh), _)| (own.z - fresh.z) * 1000.0)
+            .collect();
+        let mean = up.iter().sum::<f32>() / up.len().max(1) as f32;
+        [up.iter().copied().fold(0.0, f32::max), mean]
+    }
+
     /// The weapons in a pose.
-    fn props(&self, world: &[Affine3A], posed: &[Vec<(Vec3, Vec3)>]) -> Vec<Prop> {
+    fn props(&self, world: &[Affine3A], time: f64, posed: &[Vec<(Vec3, Vec3)>]) -> Vec<Prop> {
         let Some(arms) = &self.arms else {
             return Vec::new();
         };
         let solid = (posed.iter().zip(&self.solid))
             .flat_map(|(points, solid)| points.iter().zip(solid))
             .filter_map(|((p, _), solid)| solid.then_some(*p));
-        arms.props(world, solid)
+        arms.props(world, time, solid)
     }
 
     /// The name of the guide that moves a fine mesh.
@@ -468,6 +510,7 @@ impl<'a> Stage<'a> {
         .filter_map(|[a, b]| Some([a?, b?]))
         .collect();
         let mut pierced = 0usize;
+        let mut raised = (0usize, 0.0f32, 0usize);
         let mut paper = Paper::new(self.names.len());
         let (mut seen_sum, mut over, mut over_since) = (0.0f64, 0usize, None::<f64>);
         for frame in 0..=frames {
@@ -480,8 +523,13 @@ impl<'a> Stage<'a> {
             for skin in &self.skins {
                 posed[skin.mesh] = skin.posed(&world);
             }
-            let props = self.props(&world, &posed);
+            let props = self.props(&world, time, &posed);
             wearing.set_props(&props);
+            wearing.set_wind(if GUST.contains(&time) {
+                self.gust
+            } else {
+                Vec3::ZERO
+            });
             self.between(&mut wearing, clip, step, time, &nodes);
             wearing.step(step, (place, Some(0.0), 0.0), &nodes, |n| Some(locals[n]));
             if frame > 0 && wearing.reset() {
@@ -489,6 +537,17 @@ impl<'a> Stage<'a> {
             }
             let drape = wearing.drape().expect("the stage has cloth");
             let points: Vec<Vec3> = drape.points().collect();
+            if let Some([up, above, _]) = drape.raised() {
+                report.stays_up = above * 100.0;
+                raised = (
+                    raised.0 + usize::from(above > 0.0),
+                    raised.1 + up,
+                    raised.2 + 1,
+                );
+            }
+            if self.quick {
+                continue;
+            }
             // The stretch of the guides and of the fine meshes.
             let mut longest = 0.0f32;
             for ([a, b], rest) in &edges {
@@ -781,6 +840,9 @@ impl<'a> Stage<'a> {
             }
         }
         report.pierced = pierced as f32 / (frames + 1) as f32 * 100.0;
+        report.too_high_mm = self.too_high(&wearing, clip, &nodes);
+        report.raised = raised.0 as f32 / raised.2.max(1) as f32 * 100.0;
+        report.climbs_mm = raised.1 / raised.2.max(1) as f32 * 1000.0;
         report.seen.mean = (seen_sum / (frames + 1) as f64) as f32 * 100.0;
         report.seen.frames = over as f32 / (frames + 1) as f32 * 100.0;
         for all in report.seen.sorts.iter_mut().flatten() {
@@ -852,7 +914,7 @@ impl<'a> Stage<'a> {
                     for skin in &self.skins {
                         posed[skin.mesh] = skin.posed(&world);
                     }
-                    wearing.set_props(&self.props(&world, &posed));
+                    wearing.set_props(&self.props(&world, f64::from(time), &posed));
                 }
                 self.between(&mut wearing, clip, step, f64::from(time), &nodes);
                 let start = Instant::now();

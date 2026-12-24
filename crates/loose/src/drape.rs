@@ -361,8 +361,10 @@ pub struct Drape {
     pushed: Vec<Vec3A>,
     /// How far each guide point came out of the body in this step without any speed.
     eased: Vec<Vec3A>,
-    /// How long each skirt has been above the waist, in seconds.
-    over: Vec<f32>,
+    /// How each guide goes back to its pose, when it is a skirt that was folded up.
+    back: Vec<solve::Back>,
+    /// For how long each guide point has been folded up, in seconds.
+    folded: Vec<f32>,
     /// How much faster than usual the cloth comes out of the body.
     haste: f32,
     /// 1 while the body moves. It goes to 0 while the body stands still, and the cloth
@@ -468,7 +470,8 @@ impl Drape {
             astray: vec![[false; LIMBS - 1]; pattern.cut.hangs.len()],
             pushed: vec![Vec3A::ZERO; count],
             eased: vec![Vec3A::ZERO; count],
-            over: vec![0.0; pattern.cut.hangs.len()],
+            back: vec![solve::Back::default(); pattern.cut.hangs.len()],
+            folded: vec![0.0; count],
             haste: 1.0,
             stirred: 1.0,
             caught: 0.0,
@@ -646,6 +649,29 @@ impl Drape {
     /// in the order of `Pattern::drawn`.
     pub fn drawn(&self, mesh: usize) -> &[(Vec3, Vec3)] {
         &self.shown.drawn[mesh]
+    }
+
+    /// How the skirts hang: how much higher their loose points lie than the bones alone
+    /// would put them, as a mean in metres, and the share of the points that lie more than
+    /// 2 cm above the waist. The third number is the share of the points that are folded up.
+    /// None without a skirt, and for a body that does not stand upright.
+    pub fn raised(&self) -> Option<[f32; 3]> {
+        let cut = &self.pattern.cut;
+        let (mut up, mut above, mut folded, mut count) = (0.0, 0.0, 0.0, 0.0f32);
+        for g in 0..cut.hangs.len() {
+            let Some((waist, axis)) = self.waist(&self.pattern, g) else {
+                continue;
+            };
+            let own = usize::from(cut.first[g])..usize::from(cut.first[g + 1]);
+            for k in own.filter(|&k| cut.held[k] < 1.0) {
+                let p = self.shown.guide[k];
+                up += p.z - self.target[k].z;
+                above += f32::from(u8::from((p - waist).dot(axis) > 0.02));
+                folded += f32::from(u8::from(self.folded[k] > 0.0));
+                count += 1.0;
+            }
+        }
+        (count > 0.0).then(|| [up, above, folded].map(|sum| sum / count))
     }
 
     /// Starts to measure how long each part of the work takes, or stops it.
@@ -876,7 +902,8 @@ impl Drape {
     fn lie(&mut self, pattern: &Pattern) {
         self.forget();
         self.gone.fill(Vec3A::ZERO);
-        self.over.fill(0.0);
+        self.back.fill(solve::Back::default());
+        self.folded.fill(0.0);
         self.before.clone_from(&self.target);
         self.axes.iter_mut().for_each(Vec::clear);
         self.awake.fill(0);
