@@ -12,6 +12,7 @@ mod ids;
 mod loading;
 mod origins;
 mod places;
+mod pushes;
 mod scripts;
 mod stops;
 mod threads;
@@ -26,7 +27,7 @@ use script_ncs::vm::ObjectId;
 use sim::combat::missiles::Missile;
 use sim::combat::sheet::Weapon;
 use sim::inventory::Item;
-use sim::script::{Library, Pending};
+use sim::script::{Library, Pending, Talents};
 use sim::{
     CellFrame, CellId, Level, PortalSpec, Seat, SimId, Snapshot, StepReason, TickInput, Universe,
     UniverseHead, UniverseLoadPolicy, UniverseStep, WorldConfig,
@@ -186,6 +187,9 @@ const FUNCTIONS: &str = "\
 #define ENGINE_STRUCTURE_1 event
 #define ENGINE_STRUCTURE_2 location
 #define ENGINE_STRUCTURE_3 talent
+int SHAPE_SPHERE = 4;
+int OBJECT_TYPE_CREATURE = 1;
+int DURATION_TYPE_TEMPORARY = 1;
 // 0
 object GetArea(object oTarget);
 // 1
@@ -222,11 +226,26 @@ void SetGlobalLocation(string sIdentifier, location lValue);
 location GetLocation(object oObject);
 // 17
 void GiveGoldToCreature(object oCreature, int nGP);
+// 18
+object GetFirstObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 19
+object GetNextObjectInShape(int nShape, float fSize, location lTarget, int bLineOfSight = 0, int nObjectFilter = 1, vector vOrigin = [0.0,0.0,0.0]);
+// 20
+effect EffectForcePushed();
+// 21
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration = 0.0f);
+// 22
+int GetIsObjectValid(object oObject);
 ";
 
 /// A script library with `scripts`, each by its name and with what its `main`
 /// does.
 fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
+    scripted_with(scripts, Default::default())
+}
+
+/// `scripted`, with the powers of `talents`.
+fn scripted_with<const N: usize>(scripts: [(&str, &str); N], talents: Talents) -> Library {
     let catalog = Catalog::parse(FUNCTIONS).expect("the declarations parse");
     let build = |(name, body): (&str, &str)| {
         let source = format!("void main() {{ {body} }}");
@@ -235,7 +254,7 @@ fn scripted<const N: usize>(scripts: [(&str, &str); N]) -> Library {
         (name.to_string(), program)
     };
     let scripts = scripts.map(build).into();
-    Library::new(catalog, scripts, Default::default())
+    Library::new(catalog, scripts, talents)
 }
 
 /// Runs the script `name` on `caller` in the next step of `cell`.

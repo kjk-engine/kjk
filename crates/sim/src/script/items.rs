@@ -809,11 +809,11 @@ impl State {
         if target != who && !round_over(user.item_used_ms, view.now_ms) {
             return Err(Notice::CannotUse);
         }
-        let at = view
+        let on = view
             .thing(target)
             .filter(|thing| thing.character.is_some())
-            .ok_or(Notice::CannotUse)?
-            .position;
+            .ok_or(Notice::CannotUse)?;
+        let at = on.position;
         let from = view.thing(who).map_or(at, |thing| thing.position);
         let held = self.items.get(&item).ok_or(Notice::CannotUse)?;
         let facts = self
@@ -850,11 +850,12 @@ impl State {
             caster: who,
             row,
             target,
-            at,
+            at: view.aimed_at(on),
             caught: Vec::new(),
             rolled: Vec::new(),
             from_item: true,
             area_effect: None,
+            delivery: view.delivery,
         }))
     }
 

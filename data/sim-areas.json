@@ -83,6 +83,7 @@
       "world/stages",
       "world/modes",
       "world/ground_nav",
+      "world/slide",
       "world/sim_v7",
       "snapshot",
       "save",

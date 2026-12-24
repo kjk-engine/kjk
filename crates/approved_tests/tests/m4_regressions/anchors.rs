@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The frame of the inside of a ship whose hull is `entity` in `cell`.
-fn inside(id: CellId, cell: CellId, entity: SimId) -> CellFrame {
+pub(crate) fn inside(id: CellId, cell: CellId, entity: SimId) -> CellFrame {
     let mut frame = CellFrame::root(id).of_kind(CellKind::Interior);
     frame.motion = FrameMotion::Anchored { cell, entity };
     frame

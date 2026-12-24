@@ -5618,6 +5618,110 @@ fn tsl_force() {
     probed("tsl force", &sim::force_probes::probes(), 24);
 }
 
+/// Force powers in Classic combat (`kjk sim probes --only "classic force"`).
+/// A power's own script finds its targets in the script's area, in the order
+/// both games find them, and its push slides each one 5 m back along the
+/// floor or up to the wall behind it. A target that resists, one that saves,
+/// an ally inside the area and an enemy outside it are not pushed. A world
+/// saved in the middle of a slide goes on as the world that was not saved.
+/// Turrets are not pushed, a slide goes up the stairs that a run goes up, and
+/// a script that moves the character ends its slide. A save and a recording
+/// say which script a power runs, and older ones are read as they were made.
+/// The sim alone [approved on 2026-12-23].
+#[test]
+fn classic_force_powers() {
+    approved_tests::init_stage_plugins();
+    probed("classic force", &sim::force_probes::classic::probes(), 15);
+    // A merge folds the bump file into the number of the recordings. Until
+    // then the number written by hand has to be the one the file will get.
+    let root = approved_tests::workspace();
+    let replay = bumps::format("replay").expect("the recordings' number");
+    let pending = bumps::pending(&root).expect("the bump files");
+    let place = (bumps::pending_since(&pending, "replay").into_iter())
+        .find(|(name, _)| name == "CLASSIC_FORCE_PUSH");
+    if let Some((_, place)) = place {
+        let base = bumps::base(&root, replay).expect("the merged number");
+        assert_eq!(sim::Recording::CLASSIC_FORCE_PUSH, base + place);
+    }
+}
+
+/// What the Classic rig shows of a character that is knocked down. A person
+/// and a creature each fall with both games' own clips for their kind of body
+/// (`kjk sim probes --only "knocked down clips"`), laid over the clip that
+/// they stand in. A body without those clips shows the nearest one that it
+/// has. No blow, and no attack of its own, takes the place of the fall while
+/// the character is down. The probe group needs `--features rig` (the game's
+/// library), and the rest does not [approved on 2026-12-23].
+#[test]
+fn classic_knockdown_clips() {
+    use session::odyssey_anim::{
+        OdysseyActorState, OdysseyAnimRuntime, OdysseyClipCatalog, OdysseyStatusLoop,
+        select_base_clip,
+    };
+    use sim::SimId;
+    use sim::ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
+    use sim::hooks::exchange_flags;
+    approved_tests::init_stage_plugins();
+    #[cfg(feature = "rig")]
+    probed(
+        "knocked down clips",
+        &kjk_game::gait_probes::fall_probes(),
+        3,
+    );
+    let (down, other) = (SimId(1), SimId(2));
+    let exchange = |attacker, defender| CombatExchange {
+        exchange_id: 7,
+        attacker,
+        defender: Some(defender),
+        kind: CombatExchangeKind::MeleeStrike,
+        attacker_grip: WeaponGripStyle::SingleSaber,
+        defender_grip: WeaponGripStyle::SingleSaber,
+        swing_row: 1,
+        answer_row: 1,
+        start_tick: 60,
+        start_ms: 960,
+        hit_ms: 250,
+        duration_ms: 900,
+        flags: exchange_flags::ANSWER_HURT,
+        bolt_style: 0,
+        bolt_color: 0,
+    };
+    let humanoid = OdysseyClipCatalog::humanoid_supermodel(true);
+    let creature = |clips: &[&'static str]| {
+        let stands = ["cpause1", "cwalk", "cdamages"];
+        OdysseyClipCatalog::from_names(stands.into_iter().chain(clips.iter().copied()))
+    };
+    let whole = creature(&["ckdbcklp", "ckdbck", "cgustandb"]);
+    let lacking = creature(&["ckdbcklp"]);
+    for (is_creature, catalog, clip, under) in [
+        (false, &humanoid, "g1x1", "pause1"),
+        (true, &whole, "ckdbcklp", "cpause1"),
+        (true, &lacking, "ckdbcklp", "ckdbcklp"),
+    ] {
+        // It slides at more than a walk's speed.
+        let state = OdysseyActorState {
+            entity_id: down,
+            is_creature,
+            status: OdysseyStatusLoop::Knockdown,
+            speed_mps: 2.0,
+            ..OdysseyActorState::default()
+        };
+        let stands = select_base_clip(&state.under_its_fall(catalog), catalog);
+        assert_eq!(stands.expect("a clip").clip, under);
+        for exchanges in [
+            vec![],
+            vec![exchange(other, down)],
+            vec![exchange(down, other)],
+        ] {
+            let shown = OdysseyAnimRuntime::new(true, false)
+                .resolve_actor_clip(&state, &exchanges, catalog, &Default::default(), 1200)
+                .expect("a clip");
+            assert_eq!(shown.clip, clip, "{} exchanges", exchanges.len());
+            assert_eq!(shown.exchange_id, None);
+        }
+    }
+}
+
 /// Force Scream's ear covering (`kjk sim probes --only "force scream"`): a
 /// foe that fails its save covers its ears for the rulebook's time and plays
 /// JA's clips for it, one that makes the save does not, a droid never does,
