@@ -4,6 +4,9 @@
 //! along the X axis of the hardpoint, and its Z axis is up. Two ports that hold
 //! each other are at the same place, look at each other and have the same up.
 //!
+//! A hardpoint of the kind `breach` is a place where boarders break through the hull. It
+//! is a port too, but only a port whose record says `breaches` docks there.
+//!
 //! A ramp is a hardpoint of the kind `ramp`. It leads from the inside of a ship to
 //! the ground beside it. The X axis of the hardpoint points away from the ship.
 
@@ -15,6 +18,9 @@ use crate::catalog::{HardpointDef, VehicleDef, turned};
 
 /// The kind of a hardpoint that is a dock port.
 pub const DOCK: &str = "dock";
+
+/// The kind of a hardpoint where boarders break through the hull.
+pub const BREACH: &str = "breach";
 
 /// The kind of a hardpoint that is a ramp.
 pub const RAMP: &str = "ramp";
@@ -36,12 +42,16 @@ pub struct DockPort {
     pub at: RigidState,
     /// Half the depth, the width and the height of the doorway, in metres.
     pub half: [f32; 3],
+    /// It is a hardpoint of the kind [`BREACH`]. No ship docks with it anywhere.
+    pub is_breach: bool,
+    /// It docks at a [`BREACH`] of another craft.
+    pub breaches: bool,
 }
 
 impl DockPort {
     fn of(number: usize, hardpoint: &HardpointDef) -> Option<Self> {
         let record = &hardpoint.record;
-        if !hardpoint.is_dock() {
+        if !hardpoint.is_port() {
             return None;
         }
         let at = CraftPos::from_metres(record.at.map(f64::from))?;
@@ -50,7 +60,14 @@ impl DockPort {
             size: record.size,
             at: RigidState::at(at, turned(record.turn_deg)),
             half: record.half.unwrap_or(DOORWAY_M),
+            is_breach: !hardpoint.is_dock(),
+            breaches: record.breaches,
         })
+    }
+
+    /// Whether a ship can dock here with its port `own`.
+    pub const fn takes(&self, own: &Self) -> bool {
+        !own.is_breach && own.size <= self.size && (own.breaches || !self.is_breach)
     }
 
     /// The way out of the port, along the axes of the vehicle.
@@ -119,22 +136,33 @@ impl Ramp {
 impl HardpointDef {
     /// Whether ships dock here.
     pub fn is_dock(&self) -> bool {
-        self.record.kinds.iter().any(|kind| kind == DOCK)
+        self.is_for(DOCK)
+    }
+
+    /// Whether this is a dock port or a place where boarders break in.
+    pub fn is_port(&self) -> bool {
+        self.is_dock() || self.is_for(BREACH)
+    }
+
+    /// Whether the kind `kind` is in the list of the record.
+    pub fn is_for(&self, kind: &str) -> bool {
+        self.record.kinds.iter().any(|own| own == kind)
     }
 
     /// Whether people get to the ground here.
     pub fn is_ramp(&self) -> bool {
-        self.record.kinds.iter().any(|kind| kind == RAMP)
+        self.is_for(RAMP)
     }
 
     /// Whether this is a doorway, which has no part and no shot hits.
     pub fn is_way(&self) -> bool {
-        self.is_dock() || self.is_ramp()
+        self.is_port() || self.is_ramp()
     }
 }
 
 impl VehicleDef {
-    /// The dock ports, in the order of the hardpoints.
+    /// The dock ports and the places where boarders break in, in the order of the
+    /// hardpoints.
     pub fn docks(&self) -> impl Iterator<Item = DockPort> {
         (self.hardpoints.iter().enumerate())
             .filter_map(|(number, hardpoint)| DockPort::of(number, hardpoint))
@@ -145,7 +173,7 @@ impl VehicleDef {
         self.hardpoints.iter().filter_map(Ramp::of)
     }
 
-    /// The dock port with this number.
+    /// The port with this number.
     pub fn dock(&self, number: u8) -> Option<DockPort> {
         DockPort::of(
             usize::from(number),

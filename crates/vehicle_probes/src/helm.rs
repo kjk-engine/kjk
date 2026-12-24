@@ -16,11 +16,11 @@ use crate::guns::{Fight, STATION, put_as};
 use crate::parts::change_of;
 use crate::{COURIER, Drive, PLAYER, TICK_MS, TICKS_A_SECOND, length, vehicles};
 
-const FRIGATE: &str = "kjk.vehicles:vehicle/frigate";
+pub(crate) const FRIGATE: &str = "kjk.vehicles:vehicle/frigate";
 const CAPTAIN: &str = "kjk.vehicles:pilot/captain";
 
 /// The seats of the frigate.
-const BRIDGE: u8 = 0;
+pub(crate) const BRIDGE: u8 = 0;
 const HELM: u8 = 1;
 const ENGINEER: u8 = 5;
 
@@ -35,7 +35,7 @@ const OFF: f32 = 0.1;
 const SIDE_DEG: f32 = 45.0;
 
 /// The player in the seat `seat` of the ship `vehicle` in open space.
-fn aboard(vehicle: &str, seat: u8) -> Result<Fight, String> {
+pub(crate) fn aboard(vehicle: &str, seat: u8) -> Result<Fight, String> {
     let mut drive = Drive::on_foot(collision::BoxWorld::new(), vehicles()?, true)?;
     let soles = crate::soles(&drive.character()?);
     let at = (drive.catalog().vehicle(InternId::of(vehicle)))

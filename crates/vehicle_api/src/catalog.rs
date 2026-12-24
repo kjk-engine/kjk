@@ -49,6 +49,9 @@ const WEAPON: &str = "weapon";
 /// The kind of a hardpoint for a gun, and of a part that fires.
 pub const GUN: &str = "weapon";
 
+/// The kind of a hardpoint for an escape pod, and of the pod.
+pub const POD: &str = "pod";
+
 /// The kind of a hardpoint for a shield generator, and of the generator.
 pub const SHIELD: &str = "shield";
 
@@ -236,6 +239,13 @@ impl VehicleDef {
         self.tuning[medium as usize]
     }
 
+    /// Whether a craft with this record and the body `body` is in space. Only the place
+    /// where a craft is says this, but the state of the craft names the handling for it.
+    pub fn is_in_space(&self, body: &CraftBody) -> bool {
+        let own = self.tuning(Medium::Vacuum);
+        own != InternId::NONE && body.tuning == own
+    }
+
     /// Whether the vehicle cannot move in any medium, as a station.
     pub fn is_fixed(&self) -> bool {
         self.tuning.iter().all(|tuning| *tuning == InternId::NONE)
@@ -345,6 +355,8 @@ pub struct PartDef {
     pub(crate) output: u32,
     /// What it fires, if it is a gun.
     fires: Option<InternId>,
+    /// The vehicle that somebody leaves the ship in, if it is an escape pod.
+    pub pod: Option<InternId>,
 }
 
 /// A checked record of what a gun fires.
@@ -653,6 +665,21 @@ impl VehicleCatalog {
             part.is_some_and(|part| faulty.contains(&part))
         };
         for part in self.parts.values() {
+            if let (Some(id), Some(pod)) = (part.pod, &part.record.pod) {
+                let vehicle = self.vehicles.get(id);
+                let says = match vehicle {
+                    None if faulty.contains(&id) => None,
+                    None => Some(format!("there is no vehicle record `{pod}`")),
+                    Some(vehicle) if vehicle.seats.is_empty() => {
+                        Some(format!("`{pod}` has no seat for anybody"))
+                    }
+                    Some(_) => None,
+                };
+                errors.extend(says.map(|says| CatalogError {
+                    record: part.name.clone(),
+                    field: FieldError::new("pod", says),
+                }));
+            }
             let Some(gun) = &part.record.gun else {
                 continue;
             };
@@ -897,6 +924,21 @@ impl VehicleCatalog {
         self.tunings.get(id)
     }
 
+    /// The escape pods that a craft with the record `vehicle` still has, in the order of
+    /// the record: the place of each one on the craft, and the vehicle that it becomes.
+    pub fn pods_left<'a>(
+        &'a self,
+        vehicle: &'a VehicleDef,
+        systems: &CraftSystems,
+    ) -> impl Iterator<Item = (&'a HardpointDef, &'a VehicleDef)> {
+        vehicle.hardpoints.iter().filter_map(|hardpoint| {
+            let mut fitted = systems.parts.iter();
+            let part = fitted.find(|part| part.hardpoint == hardpoint.id)?;
+            let pod = self.part(part.part)?.pod.filter(|_| part.integrity > 0)?;
+            Some((hardpoint, self.vehicle(pod)?))
+        })
+    }
+
     pub fn part(&self, id: InternId) -> Option<&PartDef> {
         self.parts.get(id)
     }
@@ -1118,6 +1160,12 @@ pub(crate) fn with_seats(
     if let Some(most) = record.max_mass_kg {
         positive("max_mass_kg", most)?;
     }
+    if record.breaks_up_empty && record.breaks_up_ms.is_none() {
+        return Err(FieldError::new(
+            "breaks_up_empty",
+            "the vehicle also needs `breaks_up_ms`, which says how long it stays",
+        ));
+    }
     for hardpoint in &hardpoints {
         let path = join("hardpoints", &hardpoint.name);
         size(hardpoint.record.size, &path)?;
@@ -1131,6 +1179,18 @@ pub(crate) fn with_seats(
             return Err(FieldError::new(
                 join(&path, "door_at"),
                 "only a hardpoint of the kind `ramp` has a door inside of the vehicle",
+            ));
+        }
+        if hardpoint.record.enter_at.is_some() && !hardpoint.is_for(POD) {
+            return Err(FieldError::new(
+                join(&path, "enter_at"),
+                "only a hardpoint of the kind `pod` has an escape pod to get into",
+            ));
+        }
+        if hardpoint.record.breaches && !hardpoint.is_dock() {
+            return Err(FieldError::new(
+                join(&path, "breaches"),
+                "only a hardpoint of the kind `dock` breaks through the hull of another vehicle",
             ));
         }
     }
@@ -1410,6 +1470,12 @@ fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> 
             ));
         }
     }
+    if record.pod.is_some() != (record.kind == POD) {
+        return Err(FieldError::new(
+            "pod",
+            format!("a part of the kind `{POD}` needs this field, and no other part has it"),
+        ));
+    }
     if let Some(times) = record.jump_drive
         && !(LEAST_JUMP..=MOST_JUMP).contains(&times)
     {
@@ -1459,6 +1525,7 @@ fn part(id: InternId, name: &str, value: &Value) -> Result<PartDef, FieldError> 
         channel: Channel::of(&record.kind),
         output: u32::try_from(record.power_output).unwrap_or(0),
         fires: record.gun.as_ref().map(|gun| InternId::of(&gun.shot)),
+        pod: record.pod.as_deref().map(InternId::of),
         record,
     })
 }

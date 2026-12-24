@@ -28,12 +28,14 @@ use sim_world::craft::{Attached, CraftBody, CraftMissile, CraftPilot, CraftShots
 use sim_world::{Avatar, Away, Id};
 
 use crate::cell_world::CellWorld;
+use crate::handoff::Handoffs;
 use crate::input::Seat;
 use crate::universe::Universe;
 use crate::universe_riders::Riders;
+use crate::universe_traffic::Skyways;
 use crate::universe_travel::Journeys;
 use crate::wire::{DecodeError, Reader, Writer};
-use crate::world::{Level, WorldConfig};
+use crate::world::{Level, RuleBookRes, WorldConfig};
 
 /// The number that a crossing between two cells of open space has in the place of
 /// a portal's.
@@ -71,6 +73,10 @@ pub struct SpaceLife {
     coming: BTreeMap<(CellId, CellId), Coming>,
     /// The ships that travel, and where in the galaxy the cells are.
     pub(crate) journeys: Journeys,
+    /// What went to other universes of the server, and what came from them.
+    pub(crate) handoffs: Handoffs,
+    /// The ships that fly on their own.
+    pub(crate) skyways: Skyways,
 }
 
 /// Ships that will go into another cell soon.
@@ -87,16 +93,28 @@ struct Coming {
 /// A stored cell in open space.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Asleep {
-    /// Where its ships are in its own frame. A ship that comes close wakes the
-    /// cell.
-    ships: Vec<CraftPos>,
+    /// Where its ships are in its own frame, and whether each of them is a big one. A
+    /// ship that comes close wakes the cell.
+    ships: Vec<(CraftPos, bool)>,
     /// The cells whose origin followed one of its ships, such as the inside of a
     /// ship. They follow it again when the cell is back.
     followers: Vec<(CellId, SimId)>,
 }
 
 impl SpaceLife {
+    /// Everything, for a save.
     pub(crate) fn encode(&self, out: &mut Writer) {
+        self.encode_cells(out);
+        self.skyways.encode(out);
+    }
+
+    /// What two universes that are equal have in common, for the hash of a tick.
+    pub(crate) fn encode_facts(&self, out: &mut Writer) {
+        self.encode_cells(out);
+        self.skyways.encode_facts(out);
+    }
+
+    fn encode_cells(&self, out: &mut Writer) {
         out.u8(u8::from(self.on));
         out.u32(self.made);
         out.u32(self.like.len() as u32);
@@ -115,8 +133,9 @@ impl SpaceLife {
         for (cell, asleep) in &self.asleep {
             out.u32(cell.0);
             out.u32(asleep.ships.len() as u32);
-            for ship in &asleep.ships {
+            for (ship, is_big) in &asleep.ships {
                 ship.encode(out);
+                out.u8(u8::from(*is_big));
             }
             out.u32(asleep.followers.len() as u32);
             for (follower, ship) in &asleep.followers {
@@ -136,6 +155,7 @@ impl SpaceLife {
             }
         }
         self.journeys.encode(out);
+        self.handoffs.encode(out);
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -154,7 +174,7 @@ impl SpaceLife {
             let cell = CellId(input.u32()?);
             let mut one = Asleep::default();
             for _ in 0..input.u32()? {
-                one.ships.push(CraftPos::decode(input)?);
+                (one.ships).push((CraftPos::decode(input)?, input.u8()? != 0));
             }
             for _ in 0..input.u32()? {
                 (one.followers).push((CellId(input.u32()?), SimId(input.u32()?)));
@@ -178,6 +198,8 @@ impl SpaceLife {
             asleep,
             coming,
             journeys: Journeys::decode(input)?,
+            handoffs: Handoffs::decode(input)?,
+            skyways: Skyways::decode(input)?,
         })
     }
 
@@ -192,6 +214,20 @@ impl SpaceLife {
         self.forget(cell);
     }
 
+    /// The cell is gone for good.
+    pub(crate) fn end(&mut self, cell: CellId) {
+        self.forget(cell);
+        self.like.remove(&cell);
+    }
+
+    /// The number of a new cell that the universe makes by itself. There is none when all
+    /// of them are used up.
+    pub(crate) fn new_number(&mut self) -> Option<CellId> {
+        let id = FIRST_OWN_CELL.checked_add(self.made)?;
+        self.made += 1;
+        Some(CellId(id))
+    }
+
     fn forget(&mut self, cell: CellId) {
         self.apart.remove(&cell);
         self.unused.remove(&cell);
@@ -203,22 +239,58 @@ impl SpaceLife {
 
 /// The ships of an active cell in open space, by rising number. A ship that is
 /// docked or carried counts with the one that holds it.
-struct Bubble {
-    cell: CellId,
-    parent: Option<CellId>,
-    ships: Vec<(SimId, Place)>,
+pub(crate) struct Bubble {
+    pub cell: CellId,
+    pub parent: Option<CellId>,
+    pub ships: Vec<(SimId, Place)>,
+    /// The big ones among them, such as stations. They are seen from far away.
+    big: BTreeSet<SimId>,
 }
 
-/// The ships in `cell` that are not docked or carried, by rising number.
-fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos)> {
+/// The ships in `cell` that are not docked or carried, by rising number, and whether each of
+/// them is big.
+fn ships_in(cell: &mut CellWorld) -> Vec<(SimId, CraftPos, bool)> {
+    let level = cell.sim().level().clone();
     let world = cell.peek();
+    let from_m = world.resource::<RuleBookRes>().0.space.cells.big_m;
+    let is_big = |class| {
+        let vehicle = level.vehicles().vehicle(class);
+        vehicle.is_some_and(|vehicle| vehicle.reach >= from_m)
+    };
     let mut all = world.query_filtered::<(&Id, &CraftBody, Has<Attached>), Without<CraftMissile>>();
-    let mut ships: Vec<(SimId, CraftPos)> = (all.iter(world))
+    let mut ships: Vec<(SimId, CraftPos, bool)> = (all.iter(world))
         .filter(|(_, _, is_attached)| !is_attached)
-        .map(|(id, craft, _)| (id.0, craft.body.pos))
+        .map(|(id, craft, _)| (id.0, craft.body.pos, is_big(craft.class)))
         .collect();
-    ships.sort_unstable_by_key(|(id, _)| *id);
+    ships.sort_unstable_by_key(|(id, ..)| *id);
     ships
+}
+
+/// How far apart two ships can be, for most ships and when one of them is big, in metres.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    usual: f32,
+    big: f32,
+}
+
+impl Reach {
+    fn of(self, is_big: bool) -> f32 {
+        match is_big {
+            true => self.big,
+            false => self.usual,
+        }
+    }
+}
+
+impl Bubble {
+    /// Whether a ship of one is within `reach` of a ship of the other.
+    fn is_near(&self, other: &Self, reach: Reach) -> bool {
+        self.ships.iter().any(|(a, from)| {
+            let is_big = self.big.contains(a);
+            (other.ships.iter())
+                .any(|(b, to)| within(*from, *to, reach.of(is_big || other.big.contains(b))))
+        })
+    }
 }
 
 /// Where `at` in `frame` is for the frame's parent.
@@ -254,9 +326,14 @@ fn middle(places: impl Iterator<Item = Place> + Clone) -> Option<Place> {
 }
 
 /// Puts `ships` into groups. Two ships are in one group when they are at most
-/// `reach` metres apart, when one of `links` connects them, or when a third one
+/// `reach` apart, when one of `links` connects them, or when a third one
 /// connects them. The groups and the ships in them go by rising number.
-fn groups(ships: &[(SimId, Place)], links: &[(SimId, SimId)], reach: f32) -> Vec<Vec<usize>> {
+fn groups(
+    ships: &[(SimId, Place)],
+    big: &BTreeSet<SimId>,
+    links: &[(SimId, SimId)],
+    reach: Reach,
+) -> Vec<Vec<usize>> {
     let mut open: BTreeSet<usize> = (0..ships.len()).collect();
     let is_linked = |one: SimId, other: SimId| {
         (links.iter()).any(|&(a, b)| (a, b) == (one, other) || (b, a) == (one, other))
@@ -268,7 +345,11 @@ fn groups(ships: &[(SimId, Place)], links: &[(SimId, SimId)], reach: f32) -> Vec
         while let Some(&from) = group.get(next) {
             let (id, at) = ships[from];
             let near: Vec<usize> = (open.iter().copied())
-                .filter(|&other| within(at, ships[other].1, reach) || is_linked(id, ships[other].0))
+                .filter(|&other| {
+                    let (to, there) = ships[other];
+                    let is_big = big.contains(&id) || big.contains(&to);
+                    within(at, there, reach.of(is_big)) || is_linked(id, to)
+                })
                 .collect();
             for other in near {
                 open.remove(&other);
@@ -361,7 +442,7 @@ impl Universe {
         for (cell, asleep) in &self.space.asleep {
             let frame = self.frames().get(cell);
             if let Some(frame) = frame.filter(|frame| frame.parent.is_none()) {
-                ships.extend(asleep.ships.iter().map(|at| place(frame, *at)));
+                ships.extend(asleep.ships.iter().map(|(at, _)| place(frame, *at)));
             }
         }
         ships
@@ -402,18 +483,23 @@ impl Universe {
     }
 
     /// The active cells in open space, by rising number.
-    fn bubbles(&mut self) -> Vec<Bubble> {
+    pub(crate) fn bubbles(&mut self) -> Vec<Bubble> {
         let open: Vec<CellFrame> = (self.frames().values())
             .filter(|frame| self.is_living(frame))
             .copied()
             .collect();
         open.into_iter()
             .filter_map(|frame| {
-                let ships = ships_in(self.cell_mut(frame.id)?).into_iter();
+                let ships = ships_in(self.cell_mut(frame.id)?);
                 Some(Bubble {
                     cell: frame.id,
                     parent: frame.parent,
-                    ships: ships.map(|(id, at)| (id, place(&frame, at))).collect(),
+                    big: (ships.iter())
+                        .filter_map(|(id, _, is_big)| is_big.then_some(*id))
+                        .collect(),
+                    ships: (ships.into_iter())
+                        .map(|(id, at, _)| (id, place(&frame, at)))
+                        .collect(),
                 })
             })
             .collect()
@@ -448,10 +534,18 @@ impl Universe {
     ) {
         let rules = self.rules();
         let rules = &rules.space.cells;
+        let close = Reach {
+            usual: rules.merge_m,
+            big: rules.big_merge_m,
+        };
         // Clients are told before the ships are close enough.
-        let near = match self.waits.on {
-            true => crate::math::fmax(rules.tell_m, rules.merge_m),
-            false => rules.merge_m,
+        let early = match self.waits.on {
+            true => crate::math::fmax(rules.tell_m - rules.merge_m, 0.0),
+            false => 0.0,
+        };
+        let near = Reach {
+            usual: close.usual + early,
+            big: close.big + early,
         };
         let mut refused: BTreeSet<(CellId, CellId)> = BTreeSet::new();
         loop {
@@ -460,16 +554,14 @@ impl Universe {
                 let gone = all[nth + 1..].iter().find(|other| {
                     other.parent == keep.parent
                         && !refused.contains(&(keep.cell, other.cell))
-                        && (keep.ships.iter())
-                            .any(|(_, a)| (other.ships.iter()).any(|(_, b)| within(*a, *b, near)))
+                        && keep.is_near(other, near)
                 })?;
                 Some((keep, gone))
             });
             let Some((keep, gone)) = met else { return };
             let ships = keep.ships.iter().chain(&gone.ships).map(|(_, at)| *at);
             let (pair, middle) = ((keep.cell, gone.cell), middle(ships));
-            let is_close = (keep.ships.iter())
-                .any(|(_, a)| (gone.ships.iter()).any(|(_, b)| within(*a, *b, rules.merge_m)));
+            let is_close = keep.is_near(gone, close);
             let mut seats: BTreeSet<Seat> = (self.seat_cells().into_iter())
                 .filter(|(_, home)| *home == gone.cell)
                 .map(|(seat, _)| seat)
@@ -528,8 +620,7 @@ impl Universe {
     fn end_cell(&mut self, cell: CellId) {
         let ended = (self.demote_cell(cell)).and_then(|()| self.discard_stored_cell(cell));
         if ended.is_ok() {
-            self.space.forget(cell);
-            self.space.like.remove(&cell);
+            self.space.end(cell);
         }
     }
 
@@ -616,9 +707,16 @@ impl Universe {
     ) {
         let rules = self.rules();
         let rules = &rules.space.cells;
-        for Bubble { cell, ships, .. } in self.bubbles() {
+        let reach = Reach {
+            usual: rules.split_m,
+            big: rules.big_split_m,
+        };
+        for bubble in self.bubbles() {
+            let Bubble {
+                cell, ships, big, ..
+            } = bubble;
             let links = self.links(cell, &ships);
-            let near = groups(&ships, &links, rules.split_m);
+            let near = groups(&ships, &big, &links, reach);
             let are_apart = near.len() > 1;
             let all: Vec<Vec<usize>> = (near.into_iter())
                 .flat_map(|group| parted(&ships, group, rules.widest_m))
@@ -904,7 +1002,9 @@ impl Universe {
                 continue;
             }
             self.space.forget(cell);
-            let ships = ships.into_iter().map(|(_, at)| at).collect();
+            let ships = (ships.into_iter())
+                .map(|(_, at, is_big)| (at, is_big))
+                .collect();
             (self.space.asleep).insert(cell, Asleep { ships, followers });
         }
     }
@@ -915,7 +1015,11 @@ impl Universe {
         if self.space.asleep.is_empty() {
             return;
         }
-        let near = self.rules().space.cells.merge_m;
+        let rules = self.rules();
+        let near = Reach {
+            usual: rules.space.cells.merge_m,
+            big: rules.space.cells.big_merge_m,
+        };
         let active = self.bubbles();
         let asleep: Vec<CellId> = self.space.asleep.keys().copied().collect();
         for cell in asleep {
@@ -923,13 +1027,17 @@ impl Universe {
                 self.space.forget(cell);
                 continue;
             };
-            let ships: Vec<Place> = (self.space.asleep[&cell].ships.iter())
-                .map(|at| place(&frame, *at))
+            let ships: Vec<(Place, bool)> = (self.space.asleep[&cell].ships.iter())
+                .map(|(at, is_big)| (place(&frame, *at), *is_big))
                 .collect();
             let waker = active.iter().find(|bubble| {
                 bubble.parent == frame.parent
-                    && (bubble.ships.iter())
-                        .any(|(_, a)| ships.iter().any(|b| within(*a, *b, near)))
+                    && (bubble.ships.iter()).any(|(id, a)| {
+                        let is_big = bubble.big.contains(id);
+                        let is_near =
+                            |(b, big): &(Place, bool)| within(*a, *b, near.of(is_big || *big));
+                        ships.iter().any(is_near)
+                    })
             });
             let like = self.space.like(cell);
             let level = waker.and_then(|bubble| {

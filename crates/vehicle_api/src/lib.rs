@@ -6,7 +6,8 @@
 //!   `guidance`, `path` and `mount`. `kjk mod check` and editors read their schemas
 //!   from it.
 //! - [`HandlingModel`] is what a crate implements to move a craft, and
-//!   [`PilotModel`] what it implements to fly one without a player.
+//!   [`PilotModel`] what it implements to fly one without a player. A [`Situation`] is
+//!   what a pilot knows who decides whether to fight on.
 //!   [`VehicleModels`] has every model of a build. A crate adds its models with
 //!   [`VehicleEngine`], which extends the builder that combat and space use too.
 //! - [`VehicleCatalog`] has the checked vehicles of a game with its mods. The
@@ -32,6 +33,7 @@
 
 mod by_id;
 mod catalog;
+mod choice;
 mod damage;
 mod docking;
 mod encounter;
@@ -51,11 +53,12 @@ mod turret;
 mod wheels;
 
 pub use catalog::{
-    Bumper, GUN, Gun, HardpointDef, ModelPlace, PartDef, PilotDef, SHIELD, SeatDef, Shapes,
+    Bumper, GUN, Gun, HardpointDef, ModelPlace, POD, PartDef, PilotDef, SHIELD, SeatDef, Shapes,
     ShotDef, Tuning, VehicleCatalog, VehicleDef, model_place, numbers, shapes, turned,
 };
+pub use choice::Situation;
 pub use damage::{Blow, MOST_SIDES, Shield};
-pub use docking::{DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
+pub use docking::{BREACH, DOCK, DockPort, MOST_RAMPS, RAMP, Ramp};
 pub use encounter::EncounterDef;
 pub use fitting::{LoadoutDef, Misfit, PartNames};
 pub use guidance::{Launcher, along, meeting};
@@ -67,7 +70,7 @@ pub use hull::Struck;
 pub use mount::{Gait, MountDef, Riding, heading_of};
 pub use path::{OnPath, PathDef};
 pub use pilot::{GunReach, HELMSMAN, PilotModel, PilotRegistry, PilotView, SeenCraft, Steering};
-pub use power::{ActiveDef, BALANCED, Channel, Effect, PartRules, Ran, Supply};
+pub use power::{ActiveDef, BALANCED, Beam, Channel, Effect, PartRules, Ran, Supply};
 pub use record_types::{CatalogError, FieldError, ShownText};
 pub use sensors::{PlainSensors, Reading, Senses, SensorLook, SensorNumbers, SensorRules};
 pub use squad::{Foe, Member, Orders, Place, Targets, share_out};

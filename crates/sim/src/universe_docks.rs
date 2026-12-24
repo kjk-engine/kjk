@@ -42,27 +42,33 @@ impl Universe {
 
     /// Opens the doorway between two crafts that have docked, and takes away
     /// those of crafts that have parted.
-    pub(crate) fn dock_doors(&mut self) {
+    pub(crate) fn dock_doors(&mut self, joined: &[(CellId, Joined)]) {
         let insides = self.insides();
         let had_none = !self.portals().iter().any(is_doorway);
         if insides.len() < 2 && had_none {
             return;
         }
-        let mut wanted: Vec<Portal> = Vec::new();
-        for id in self.active_cell_ids() {
-            let Some(cell) = self.cell_mut(id) else {
-                continue;
-            };
-            let pairs = joined(cell.peek());
-            wanted.extend(pairs.iter().filter_map(|pair| {
+        let wanted: Vec<Portal> = (joined.iter())
+            .filter_map(|(_, pair)| {
                 doorway(
                     pair,
                     *insides.get(&pair.craft)?,
                     *insides.get(&pair.parent)?,
                 )
-            }));
-        }
+            })
+            .collect();
         self.replace_portals(wanted, is_doorway);
+    }
+
+    /// Every craft that is in its place at a port of another one, with the cell of both.
+    pub(crate) fn joined_crafts(&mut self) -> Vec<(CellId, Joined)> {
+        let mut all = Vec::new();
+        for id in self.active_cell_ids() {
+            if let Some(cell) = self.cell_mut(id) {
+                all.extend(joined(cell.peek()).into_iter().map(|pair| (id, pair)));
+            }
+        }
+        all
     }
 }
 

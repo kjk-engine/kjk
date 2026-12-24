@@ -21,7 +21,7 @@ pub const OWNER: &str = "kjk.vehicles";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 41] = [
+const FILES: [(&str, &str); 50] = [
     (
         "afterburner.rec.toml",
         include_str!("../records/afterburner.rec.toml"),
@@ -29,6 +29,14 @@ const FILES: [(&str, &str); 41] = [
     (
         "arrowhead.rec.toml",
         include_str!("../records/arrowhead.rec.toml"),
+    ),
+    (
+        "boarding_pod.rec.toml",
+        include_str!("../records/boarding_pod.rec.toml"),
+    ),
+    (
+        "boarding_pod_space.rec.toml",
+        include_str!("../records/boarding_pod_space.rec.toml"),
     ),
     (
         "captain.rec.toml",
@@ -61,6 +69,14 @@ const FILES: [(&str, &str); 41] = [
     (
         "energy.rec.toml",
         include_str!("../records/energy.rec.toml"),
+    ),
+    (
+        "escape_pod.rec.toml",
+        include_str!("../records/escape_pod.rec.toml"),
+    ),
+    (
+        "escape_pod_drift.rec.toml",
+        include_str!("../records/escape_pod_drift.rec.toml"),
     ),
     (
         "freighter.rec.toml",
@@ -144,6 +160,18 @@ const FILES: [(&str, &str); 41] = [
         include_str!("../records/missile_launcher.rec.toml"),
     ),
     (
+        "one_person_pod.rec.toml",
+        include_str!("../records/one_person_pod.rec.toml"),
+    ),
+    (
+        "patrol_pilot.rec.toml",
+        include_str!("../records/patrol_pilot.rec.toml"),
+    ),
+    (
+        "raider_pilot.rec.toml",
+        include_str!("../records/raider_pilot.rec.toml"),
+    ),
+    (
         "regular_gunner.rec.toml",
         include_str!("../records/regular_gunner.rec.toml"),
     ),
@@ -174,6 +202,14 @@ const FILES: [(&str, &str); 41] = [
     (
         "speeder_hover.rec.toml",
         include_str!("../records/speeder_hover.rec.toml"),
+    ),
+    (
+        "tractor_beam.rec.toml",
+        include_str!("../records/tractor_beam.rec.toml"),
+    ),
+    (
+        "trader_pilot.rec.toml",
+        include_str!("../records/trader_pilot.rec.toml"),
     ),
     (
         "twin_laser_turret.rec.toml",

@@ -204,6 +204,32 @@ half = [4.0, 5.0, 6.0]
 repair_at = [-86.0, -9.0, -1.0]
 required = true
 
+# The projector of the tractor beam, beside the airlock that it pulls ships to.
+[fields.hardpoints.tractor]
+order = 14
+kinds = ["utility"]
+size = 4
+at = [47.0, 11.6, 3.0]
+half = [2.0, 1.0, 1.0]
+repair_at = [44.0, 8.0, -1.0]
+
+# Places between the guns where boarders can break through the hull.
+[fields.hardpoints.breach_left]
+order = 15
+kinds = ["breach"]
+size = 2
+at = [10.0, 12.2, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[fields.hardpoints.breach_right]
+order = 16
+kinds = ["breach"]
+size = 2
+at = [10.0, -12.2, 0.25]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
 # The drive for jumps to other star systems.
 [fields.hardpoints.hyperdrive]
 order = 13
@@ -212,6 +238,55 @@ size = 5
 at = [-72.0, 0.0, 0.0]
 half = [4.0, 4.0, 4.0]
 repair_at = [-66.0, 0.0, -1.0]
+
+# Escape pods beside the bridge and on both sides of the hull.
+[fields.hardpoints.pod_bridge_left]
+order = 17
+kinds = ["pod"]
+size = 1
+at = [-36.0, 6.2, 14.5]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [-36.0, 4.5, 14.0]
+
+[fields.hardpoints.pod_bridge_right]
+order = 18
+kinds = ["pod"]
+size = 1
+at = [-36.0, -6.2, 14.5]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [-36.0, -4.5, 14.0]
+
+[fields.hardpoints.pod_left_front]
+order = 19
+kinds = ["pod"]
+size = 1
+at = [24.0, 12.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [24.0, 10.5, -1.0]
+
+[fields.hardpoints.pod_right_front]
+order = 20
+kinds = ["pod"]
+size = 1
+at = [24.0, -12.2, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [24.0, -10.5, -1.0]
+
+[fields.hardpoints.pod_left_rear]
+order = 21
+kinds = ["pod"]
+size = 1
+at = [-54.0, 12.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [-54.0, 10.5, -1.0]
+
+[fields.hardpoints.pod_right_rear]
+order = 22
+kinds = ["pod"]
+size = 1
+at = [-54.0, -12.2, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [-54.0, -10.5, -1.0]
 
 [fields.loadout]
 left_front = "kjk.vehicles:part/heavy_laser_turret"
@@ -223,7 +298,14 @@ right_rear = "kjk.vehicles:part/heavy_laser_turret"
 turret_top = "kjk.vehicles:part/twin_laser_turret"
 turret_bottom = "kjk.vehicles:part/twin_laser_turret"
 shield = "kjk.vehicles:part/heavy_shield"
+tractor = "kjk.vehicles:part/tractor_beam"
 reactor = "kjk.vehicles:part/large_reactor"
 hyperdrive = "kjk.vehicles:part/large_hyperdrive"
 engine_left = "kjk.vehicles:part/heavy_engine"
 engine_right = "kjk.vehicles:part/heavy_engine"
+pod_bridge_left = "kjk.vehicles:part/one_person_pod"
+pod_bridge_right = "kjk.vehicles:part/one_person_pod"
+pod_left_front = "kjk.vehicles:part/one_person_pod"
+pod_right_front = "kjk.vehicles:part/one_person_pod"
+pod_left_rear = "kjk.vehicles:part/one_person_pod"
+pod_right_rear = "kjk.vehicles:part/one_person_pod"

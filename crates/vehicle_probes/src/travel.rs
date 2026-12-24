@@ -48,6 +48,7 @@ const DANTOOINE_SUN: &str = "kjk.space:body/dantooine_sun";
 const TATOOINE: &str = "kjk.space:body/tatooine";
 const TATOO: &str = "kjk.space:body/tatoo_1";
 const TATOO_SYSTEM: &str = "kjk.space:system/tatooine";
+const DANTOOINE_SYSTEM: &str = "kjk.space:system/dantooine";
 const LANE: &str = "probe.lane:lane/dantooine_tatooine";
 
 /// The radius of Dantooine, in kilometres.
@@ -101,6 +102,7 @@ fn catalogs() -> Result<(vehicle_api::VehicleCatalog, UniverseCatalog), String> 
     let own = [
         ("lane.rec.toml", PIRATES),
         ("sites.rec.toml", crate::landing::SITES),
+        ("stairs.rec.toml", crate::ramps::STAIRS),
     ];
     let mut all = Vec::new();
     for (file, text) in own {
@@ -128,7 +130,7 @@ pub(crate) struct Trip {
     pub told: Vec<(f32, TravelStep)>,
     refused: Vec<Refusal>,
     /// Where the second player stands in the ship.
-    stood: Option<[f32; 3]>,
+    pub stood: Option<[f32; 3]>,
     /// How far that place was ever from there, in metres.
     pub moved: f32,
     /// The cells that the ship was in.
@@ -163,15 +165,47 @@ impl Trip {
         let ship = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
         let beside = [at[0], at[1] + 400.0, at[2]];
         put(&mut drive, STATION, beside, (0.0, [0.0; 3]), (WHOLE, None))?;
-        Self::with(drive, universe, ship, lives)
+        Self::with(drive, universe, (ship, DANTOOINE), lives)
+    }
+
+    /// The same two players in a courier that is `away_m` metres away from the middle of
+    /// `place`, in the star systems of `catalogs`. Ships fly there on their own.
+    pub fn in_traffic(
+        (vehicles, universe): (vehicle_api::VehicleCatalog, UniverseCatalog),
+        place: &str,
+        away_m: [f64; 3],
+    ) -> Result<Self, String> {
+        let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
+        let void = level_of("void", BoxWorld::new(), &vehicles);
+        let void = void.with_universe(Arc::clone(&universe));
+        let mut frame = CellFrame::root(SPACE).of_kind(CellKind::Space);
+        (frame.gravity, frame.medium) = (GravityField::ZeroG, Medium::Vacuum);
+        frame.origin_mm = away_m.map(|part| (part * 1_000.0) as i64);
+        let mut drive = Drive::among_cells(5, void, frame, 2)?;
+        let from = soles(&drive.character()?);
+        let at = [from[0] - 6.5, from[1] - 0.6, from[2] + 1.0];
+        let ship = put_as(&mut drive, COURIER, at, (0.0, [0.0; 3]), |_| {})?;
+        drive.universe.set_space_traffic(true);
+        Self::with(drive, universe, (ship, place), true)
+    }
+
+    /// The area `name` with the walls and the ground `solids`, and with the vehicles and the
+    /// star systems of these checks.
+    pub fn area(name: &str, solids: BoxWorld) -> Result<Level, String> {
+        let (vehicles, universe) = catalogs()?;
+        let level = level_of(name, solids, &Arc::new(vehicles));
+        Ok(level.with_universe(Arc::new(universe)))
     }
 
     /// The same two players in a courier that stands in the area `name`. No cell is in space
     /// at the beginning.
     pub fn in_area(name: &str) -> Result<Self, String> {
-        let (vehicles, universe) = catalogs()?;
-        let (vehicles, universe) = (Arc::new(vehicles), Arc::new(universe));
-        let area = level_of(name, crate::ground(), &vehicles).with_universe(Arc::clone(&universe));
+        Self::in_level(Self::area(name, crate::ground())?)
+    }
+
+    /// The same in the area `area`.
+    pub fn in_level(area: Level) -> Result<Self, String> {
+        let universe = Arc::clone(area.universe());
         let mut drive = Drive::among_cells(5, area, CellFrame::root(SPACE), 2)?;
         let ship = put_as(
             &mut drive,
@@ -180,17 +214,17 @@ impl Trip {
             (0.0, [0.0; 3]),
             |_| {},
         )?;
-        Self::with(drive, universe, ship, true)
+        Self::with(drive, universe, (ship, DANTOOINE), true)
     }
 
     fn with(
         mut drive: Drive,
         universe: Arc<UniverseCatalog>,
-        ship: SimId,
+        (ship, home): (SimId, &str),
         lives: bool,
     ) -> Result<Self, String> {
         drive.universe.set_space_lives(lives);
-        (drive.universe).set_home_in_space(Some(Origin::At(id(DANTOOINE))));
+        (drive.universe).set_home_in_space(Some(Origin::At(id(home))));
         drive.craft = ship;
         let inside = level_for(ABOARD, &drive.level);
         let (frame, config) = (frame_of(ABOARD, ship), WorldConfig::one_seat());
@@ -722,9 +756,77 @@ fn refuses() -> Result<String, String> {
     )
 }
 
+impl Trip {
+    /// A mod ends what the ship does.
+    fn interrupt(&mut self) -> Result<(), String> {
+        let ship = self.ship;
+        if !self.drive.universe.interrupt_travel(ship) {
+            return Err("the ship does not travel".to_string());
+        }
+        (self.lifecycle).push(RecordedCellLifecycle::InterruptTravel { ship });
+        self.fly(Command::default(), 0.1)
+    }
+}
+
+/// A mod ends a charge, a fast flight and a jump. The jump ends between the stars, and the
+/// ship can go on from there.
+fn interrupted() -> Result<String, String> {
+    let mut trip = Trip::new(true)?;
+    trip.recording = Some(UniverseRecording::start(&mut trip.drive.universe));
+    let ship = trip.ship;
+    let idle = trip.drive.universe.interrupt_travel(ship);
+    let cruise = Goal::Cruise(Some(id(DANTOOINE_SUN)));
+    trip.goes(cruise)?;
+    trip.interrupt()?;
+    let charge = trip.told.last().map(|(_, what)| *what) == Some(TravelStep::Stopped(cruise));
+    trip.goes(cruise)?;
+    trip.fly(Command::default(), 8.0)?;
+    let flies = matches!(trip.travel()?, Some(Travel::Cruise(_)));
+    trip.interrupt()?;
+    let ended = matches!(trip.told.last(), Some((_, TravelStep::Ended(_)))) && flies;
+    // Far enough from Dantooine for a jump.
+    trip.goes(cruise)?;
+    let well_km = DANTOOINE_KM * WELL_RADII * 1.2;
+    trip.until(Command::default(), 60.0, |trip| {
+        Ok(trip.above(DANTOOINE, DANTOOINE_KM)? > well_km)
+    })?;
+    trip.order(TravelOrder::Stop)?;
+    trip.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+    trip.until_told(15.0, TravelStep::Entered(id(TATOOINE)))?;
+    trip.fly(Command::default(), 5.0)?;
+    trip.interrupt()?;
+    let out = trip.told.last().map(|(_, what)| *what) == Some(TravelStep::Interdicted(None));
+    let cell = trip.drive.universe.entity_cell(ship).ok_or("no ship")?;
+    let between = match trip.drive.universe.place_in_space(cell) {
+        Some((Origin::Between(at), _)) => at,
+        other => return Err(format!("the ship came out at {other:?}")),
+    };
+    let ends = [DANTOOINE_SYSTEM, TATOO_SYSTEM].map(|name| {
+        (trip.catalog.system(id(name))).map_or([0; 3], |system| system.record.galaxy_km)
+    });
+    let share = (between[0] - ends[0][0]) as f64 / (ends[1][0] - ends[0][0]) as f64;
+    trip.goes(Goal::Jump(id(TATOO_SYSTEM)))?;
+    trip.fly(Command::default(), 1.0)?;
+    let recording = trip.recording.take().ok_or("there is no recording")?;
+    let level = trip.drive.level.clone();
+    let replayed = UniverseRecording::decode(&recording.encode())
+        .map_err(|error| error.to_string())?
+        .replay(|cell| level_for(cell, &level));
+    let why = replayed.as_ref().err().cloned().unwrap_or_default();
+    check(
+        !idle && charge && ended && out && share > 0.0 && share < 0.2 && replayed.is_ok(),
+        format!(
+            "a charge stopped {charge}, a fast flight ended {ended}, and a jump ended after {:.1}% of its way {out}. A ship that does not travel could be interrupted: {idle}. Equal in a recording {} {why}",
+            share * 100.0,
+            replayed.is_ok()
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("a ship is pulled out of its jump to Tatooine", proof()),
+        ("a mod ends the journey of a ship", interrupted()),
         ("a ship flies to the sun", to_the_sun()),
         ("ships that cannot go", refuses()),
         (

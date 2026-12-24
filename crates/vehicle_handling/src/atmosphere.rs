@@ -67,8 +67,8 @@ const SCRAPES_M_S2: f32 = 12.0;
 const TIPS_HZ: f32 = 1.5;
 
 /// How close to the ground the belly of a ship is when it stands there, in
-/// metres.
-const STANDS_M: f32 = 0.15;
+/// metres. A ship that lands or that somebody calls is put 0.15 m above the ground.
+const STANDS_M: f32 = 0.2;
 
 const SPEED: [f32; 2] = [0.0, rules::vehicles::limits::AIR_M_S];
 

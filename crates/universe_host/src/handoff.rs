@@ -1,0 +1,624 @@
+//! Ships and characters on their way from one universe of a server to another.
+//!
+//! A server can run several universes, for example one for each planet. What goes from one
+//! to another is written to the disk first ([`Store`]), and it stays there until both
+//! universes have saved a game in which it is done. So a server that stops at any moment
+//! has every ship exactly once when it starts again:
+//!
+//! 1. The old universe gives the ship away, and [`Handoffs::send`] writes it to the disk.
+//!    When that fails, the old universe has it back at once.
+//! 2. The new universe takes the ship in ([`Handoffs::receive`]) or turns it down
+//!    ([`Handoffs::decline`]). Its answer is on the disk before anything changes in it.
+//! 3. A ship that was turned down goes back to the old universe ([`Handoffs::take_back`]).
+//! 4. After each save of a universe the host calls [`Handoffs::saved`]. A handoff that both
+//!    saves know is removed from the disk.
+//!
+//! A universe that was loaded can be older than some of its handoffs. [`Handoffs::recover`]
+//! carries them out again, each only when the save does not know it.
+//!
+//! The two universes can be in one process or in two that use the same folder. Each file is
+//! written by only one of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use sim::handoff::{Arrival, Handoff, HandoffId, HandoffRefused};
+use sim::{CellId, Level, SimId, Universe};
+
+/// Makes the level of a cell. The name is that of its module.
+pub type Levels<'a> = &'a mut dyn FnMut(CellId, &str) -> Level;
+
+/// Where a server keeps what is on the way. Nothing in it may be lost when the server or the
+/// computer stops.
+pub trait Store {
+    /// Writes `bytes` under `name`. When it fails, the store still has what it had there.
+    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
+
+    /// The names of everything in it, in order.
+    fn names(&self) -> Result<Vec<String>, String>;
+
+    /// Removes what has this name. There can be nothing.
+    fn remove(&mut self, name: &str) -> Result<(), String>;
+}
+
+/// A store in the memory, for a server that keeps nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Memory(BTreeMap<String, Vec<u8>>);
+
+impl Store for Memory {
+    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.insert(name.to_string(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.get(name).cloned())
+    }
+
+    fn names(&self) -> Result<Vec<String>, String> {
+        Ok(self.0.keys().cloned().collect())
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        self.0.remove(name);
+        Ok(())
+    }
+}
+
+/// What a file is called until all of it is written.
+const UNFINISHED: &str = "part";
+
+/// A store in a folder of its own, with one file for each name.
+#[derive(Debug, Clone)]
+pub struct Folder(PathBuf);
+
+impl Folder {
+    /// Makes the folder when it is not there.
+    pub fn open(at: impl Into<PathBuf>) -> Result<Self, String> {
+        let at = at.into();
+        std::fs::create_dir_all(&at).map_err(|why| failed(&at, &why))?;
+        Ok(Self(at))
+    }
+
+    /// The new names in the folder are on the disk after this. Windows does it by itself.
+    fn settle(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        std::fs::File::open(&self.0)
+            .and_then(|folder| folder.sync_all())
+            .map_err(|why| failed(&self.0, &why))?;
+        Ok(())
+    }
+}
+
+fn failed(at: &Path, why: &std::io::Error) -> String {
+    format!("{}: {why}", at.display())
+}
+
+impl Store for Folder {
+    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let (at, unfinished) = (
+            self.0.join(name),
+            self.0.join(format!("{name}.{UNFINISHED}")),
+        );
+        let write = || {
+            let mut file = std::fs::File::create(&unfinished)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&unfinished, &at)
+        };
+        write().map_err(|why| {
+            // What is left of it is never read, so it does not matter if this fails too.
+            let _ = std::fs::remove_file(&unfinished);
+            failed(&at, &why)
+        })?;
+        self.settle().inspect_err(|_| {
+            // It could be gone after a power cut, so it must not count as written.
+            let _ = std::fs::remove_file(&at);
+        })
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        let at = self.0.join(name);
+        match std::fs::read(&at) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(why) => Err(failed(&at, &why)),
+        }
+    }
+
+    fn names(&self) -> Result<Vec<String>, String> {
+        let all = std::fs::read_dir(&self.0).map_err(|why| failed(&self.0, &why))?;
+        let mut names = Vec::new();
+        for entry in all {
+            let entry = entry.map_err(|why| failed(&self.0, &why))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if Path::new(&name)
+                .extension()
+                .is_none_or(|kind| kind != UNFINISHED)
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        let at = self.0.join(name);
+        match std::fs::remove_file(&at) {
+            Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(failed(&at, &why)),
+            _ => self.settle(),
+        }
+    }
+}
+
+/// The files of one handoff. The names are its number and the word here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum File {
+    /// The ship itself. The old universe writes it.
+    Ship,
+    /// What the new universe says to it ([`Answer`]).
+    Answer,
+    /// Where the old universe took it back.
+    Back,
+    /// The newest save of the old universe knows how it ended. The bytes are the
+    /// [`Answer`] that it knows.
+    OldSaved,
+    /// The newest save of the new universe knows it.
+    NewSaved,
+}
+
+impl File {
+    /// The ship is the first one that is removed, because the others mean nothing alone.
+    const ALL: [Self; 5] = [
+        Self::Ship,
+        Self::Answer,
+        Self::Back,
+        Self::OldSaved,
+        Self::NewSaved,
+    ];
+
+    fn of(self, id: HandoffId) -> String {
+        let word = match self {
+            Self::Ship => "ship",
+            Self::Answer => "answer",
+            Self::Back => "back",
+            Self::OldSaved => "old-saved",
+            Self::NewSaved => "new-saved",
+        };
+        format!("{id}.{word}")
+    }
+}
+
+/// What the new universe said to a handoff.
+#[derive(Debug, Clone, PartialEq)]
+enum Answer {
+    Taken(Arrival),
+    Declined,
+}
+
+impl Answer {
+    /// The first byte of the file.
+    const fn word(&self) -> u8 {
+        match self {
+            Self::Taken(_) => 1,
+            Self::Declined => 0,
+        }
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![self.word()];
+        if let Self::Taken(arrival) = self {
+            bytes.extend(arrival.to_bytes());
+        }
+        bytes
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        match bytes {
+            [0] => Ok(Self::Declined),
+            [1, arrival @ ..] => Arrival::from_bytes(arrival)
+                .map(Self::Taken)
+                .map_err(|broken| broken.to_string()),
+            _ => Err("the answer to a handoff is damaged".to_string()),
+        }
+    }
+}
+
+/// Why a step of a handoff was not done. Nothing has changed then.
+#[derive(Debug)]
+pub enum Failed {
+    /// The universe refuses it. It can be tried again later or in another way.
+    Refused(HandoffRefused),
+    /// The disk does not work.
+    Store(String),
+    /// Nothing with this number is on the way.
+    Unknown(HandoffId),
+    /// The new universe gave another answer already.
+    Answered(HandoffId),
+    /// The ship could be neither stored nor brought back. Nobody but the caller has it.
+    Adrift(Box<Handoff>, String),
+}
+
+impl From<HandoffRefused> for Failed {
+    fn from(why: HandoffRefused) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) => write!(f, "{why}"),
+            Self::Store(why) => write!(f, "{why}"),
+            Self::Unknown(id) => write!(f, "nothing with the number {id} is on the way"),
+            Self::Answered(id) => write!(f, "the handoff {id} has another answer already"),
+            Self::Adrift(_, why) => write!(f, "a ship could not be stored: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Failed {}
+
+/// A handoff that a loaded universe has to carry out again and cannot. The universe must not
+/// go on without it. The host can make room for it, or let it arrive elsewhere
+/// ([`Handoffs::receive`], [`Handoffs::take_back`]), and then call [`Handoffs::recover`]
+/// again.
+#[derive(Debug)]
+pub struct Stuck {
+    pub id: Option<HandoffId>,
+    pub why: Failed,
+}
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.id {
+            Some(id) => write!(f, "the handoff {id}: {}", self.why),
+            None => write!(f, "{}", self.why),
+        }
+    }
+}
+
+impl std::error::Error for Stuck {}
+
+/// What is on the way between the universes of a server.
+#[derive(Debug, Clone, Default)]
+pub struct Handoffs<S> {
+    store: S,
+}
+
+impl<S: Store> Handoffs<S> {
+    pub const fn new(store: S) -> Self {
+        Self { store }
+    }
+
+    pub const fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub const fn store_mut(&mut self) -> &mut S {
+        &mut self.store
+    }
+
+    /// The ship or the character `lead` leaves `old` for the universe `to`, with everybody
+    /// and everything aboard. It is on the disk when this comes back.
+    pub fn send(
+        &mut self,
+        old: &mut Universe,
+        lead: SimId,
+        to: u16,
+        levels: Levels<'_>,
+    ) -> Result<HandoffId, Failed> {
+        let handoff = old.hand_off(lead, to)?;
+        let id = handoff.id;
+        let Err(why) = self.put(id, File::Ship, &handoff.encode()) else {
+            return Ok(id);
+        };
+        let back = handoff.left.clone();
+        match old.take_in(&handoff, &back, level_of(&handoff, &back, levels)) {
+            Ok(_) => Err(why),
+            Err(refused) => Err(Failed::Adrift(
+                Box::new(handoff),
+                format!("{why}, and it did not come back: {refused}"),
+            )),
+        }
+    }
+
+    /// Everything on the way that `universe` has not answered yet.
+    pub fn waiting(&self, universe: &Universe) -> Result<Vec<HandoffId>, Failed> {
+        self.pick(|id| {
+            let is_open = id.to == universe.share().nth && !universe.is_done(id);
+            Ok(is_open && self.answer(id)? != Some(Answer::Declined))
+        })
+    }
+
+    /// Everything that `universe` sent and that has to come back to it, because the other
+    /// universe turned it down.
+    pub fn declined(&self, universe: &Universe) -> Result<Vec<HandoffId>, Failed> {
+        self.pick(|id| {
+            let is_open = id.from == universe.share().nth && !universe.is_done(id);
+            Ok(is_open && self.answer(id)? == Some(Answer::Declined))
+        })
+    }
+
+    /// The ship with the number `id`, to see who and what comes.
+    pub fn read(&self, id: HandoffId) -> Result<Handoff, Failed> {
+        let bytes = self.get(id, File::Ship)?.ok_or(Failed::Unknown(id))?;
+        Handoff::decode(&bytes).map_err(|broken| Failed::Store(broken.to_string()))
+    }
+
+    /// The ship comes into `new`. The answer is false when it did so before.
+    pub fn receive(
+        &mut self,
+        new: &mut Universe,
+        id: HandoffId,
+        arrival: &Arrival,
+        levels: Levels<'_>,
+    ) -> Result<bool, Failed> {
+        if id.to != new.share().nth {
+            return Err(HandoffRefused::OtherUniverse.into());
+        }
+        if new.is_done(id) {
+            return Ok(false);
+        }
+        if self.answer(id)? == Some(Answer::Declined) {
+            return Err(Failed::Answered(id));
+        }
+        let answer = Answer::Taken(arrival.clone()).to_bytes();
+        self.come_in(new, id, (File::Answer, &answer), arrival, levels)
+    }
+
+    /// The universe `new` does not take the ship. It goes back to where it came from.
+    pub fn decline(&mut self, new: &mut Universe, id: HandoffId) -> Result<(), Failed> {
+        if id.to != new.share().nth {
+            return Err(HandoffRefused::OtherUniverse.into());
+        }
+        let handoff = self.read(id)?;
+        if self.answer(id)? != Some(Answer::Declined) {
+            // The universe can have had the ship before it was loaded from an older save.
+            if new.is_done(id) || self.went_on(&handoff)? {
+                return Err(Failed::Answered(id));
+            }
+            self.put(id, File::Answer, &Answer::Declined.to_bytes())?;
+        }
+        new.turn_down(id);
+        Ok(())
+    }
+
+    /// The ship that another universe turned down comes back into `old`. Without an
+    /// `arrival` it comes back to the place where it was. The answer is false when it did so
+    /// before.
+    pub fn take_back(
+        &mut self,
+        old: &mut Universe,
+        id: HandoffId,
+        arrival: Option<&Arrival>,
+        levels: Levels<'_>,
+    ) -> Result<bool, Failed> {
+        if id.from != old.share().nth {
+            return Err(HandoffRefused::OtherUniverse.into());
+        }
+        if old.is_done(id) {
+            return Ok(false);
+        }
+        if self.answer(id)? != Some(Answer::Declined) {
+            return Err(Failed::Answered(id));
+        }
+        let handoff = self.read(id)?;
+        if old.campaign().clock.tick <= handoff.tick {
+            return Err(HandoffRefused::Early.into());
+        }
+        let arrival = arrival.unwrap_or(&handoff.left);
+        self.come_in(old, id, (File::Back, &arrival.to_bytes()), arrival, levels)
+    }
+
+    /// Writes `answer` and then brings the ship into `universe`. When the universe refuses
+    /// it, the answer is again what it was before.
+    fn come_in(
+        &mut self,
+        universe: &mut Universe,
+        id: HandoffId,
+        (file, answer): (File, &[u8]),
+        arrival: &Arrival,
+        levels: Levels<'_>,
+    ) -> Result<bool, Failed> {
+        let handoff = self.read(id)?;
+        let before = self.get(id, file)?;
+        self.put(id, file, answer)?;
+        let came = universe.take_in(&handoff, arrival, level_of(&handoff, arrival, levels));
+        if came.is_err() {
+            match before {
+                Some(before) => self.put(id, file, &before)?,
+                None => self.remove(id, file)?,
+            }
+        }
+        Ok(came?)
+    }
+
+    /// Whether somebody of `handoff` left the universe that it goes to again. This universe
+    /// had it then, also when its save does not know it.
+    fn went_on(&self, handoff: &Handoff) -> Result<bool, Failed> {
+        let who: BTreeSet<SimId> = handoff.everybody.iter().copied().collect();
+        for id in self.pick(|id| Ok(id.from == handoff.id.to))? {
+            let later = self.read(id)?;
+            if later.tick > handoff.tick && later.everybody.iter().any(|one| who.contains(one)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The newest save of `universe` is on the disk, and nothing has happened in it since.
+    /// Handoffs that both universes have saved are removed.
+    pub fn saved(&mut self, universe: &Universe) -> Result<(), Failed> {
+        self.sweep()?;
+        let own = universe.share().nth;
+        for id in self.pick(|id| Ok(id.from == own || id.to == own))? {
+            let Some(answer) = self.answer(id)? else {
+                continue;
+            };
+            let knows = match answer {
+                _ if id.to == own => universe.is_done(id),
+                Answer::Taken(_) => universe.wrote(id),
+                Answer::Declined => universe.is_done(id),
+            };
+            // The old universe can know an answer that is not the last one, when the new one
+            // lost its own save of it.
+            let known = [answer.word()];
+            let (file, other) = match id.to == own {
+                true => (File::NewSaved, File::OldSaved),
+                false => (File::OldSaved, File::NewSaved),
+            };
+            if !knows {
+                continue;
+            }
+            if self.get(id, other)?.as_deref() == Some(&known) {
+                for file in File::ALL {
+                    self.remove(id, file)?;
+                }
+            } else if self.get(id, file)?.as_deref() != Some(&known) {
+                self.put(id, file, &known)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Carries out again what `universe` does not know, because it was loaded from a save
+    /// that is older. It has to be its newest save, and the clock goes on from the last
+    /// handoff at least. The answer is the players who are aboard a ship in the save and did
+    /// not go with it. The host has to find a place for them.
+    pub fn recover(
+        &mut self,
+        universe: &mut Universe,
+        levels: Levels<'_>,
+    ) -> Result<Vec<SimId>, Stuck> {
+        let alone = |why| Stuck { id: None, why };
+        self.sweep().map_err(alone)?;
+        let own = universe.share().nth;
+        let ids = self.pick(|id| Ok(id.from == own || id.to == own));
+        let mut all = Vec::new();
+        for id in ids.map_err(alone)? {
+            let handoff = self.read(id).map_err(|why| Stuck { id: Some(id), why })?;
+            all.push(handoff);
+        }
+        all.sort_by_key(|handoff| (handoff.tick, handoff.id));
+        if let Some(last) = all.last() {
+            let clock = universe.campaign().clock;
+            let behind = last.time_ms.saturating_sub(clock.time_ms);
+            universe.catch_up(last.tick + 1, clock.time_ms + behind + 1);
+        }
+        let mut stranded = Vec::new();
+        for handoff in &all {
+            let left = (self.redo(universe, handoff, levels)).map_err(|why| Stuck {
+                id: Some(handoff.id),
+                why,
+            })?;
+            stranded.extend(left);
+        }
+        // Who came back with a later handoff has a place again.
+        stranded.retain(|id| universe.entity_cell(*id).is_some());
+        Ok(stranded)
+    }
+
+    fn redo(
+        &mut self,
+        universe: &mut Universe,
+        handoff: &Handoff,
+        levels: Levels<'_>,
+    ) -> Result<Vec<SimId>, Failed> {
+        let id = handoff.id;
+        let answer = self.answer(id)?;
+        if id.to == universe.share().nth {
+            match answer {
+                Some(Answer::Taken(arrival)) => {
+                    self.receive(universe, id, &arrival, levels)?;
+                }
+                Some(Answer::Declined) => universe.turn_down(id),
+                None => {}
+            }
+            return Ok(Vec::new());
+        }
+        let names: BTreeMap<CellId, String> = (universe.stashed_cells().iter())
+            .map(|(cell, entry)| (*cell, entry.module_name.to_string()))
+            .collect();
+        let name = |cell| names.get(&cell).map_or("", String::as_str);
+        let stranded = universe.forget_handed_off(handoff, |cell| levels(cell, name(cell)));
+        let stranded = stranded.map_err(|why| Failed::Refused(HandoffRefused::Damaged(why)))?;
+        if let Some(back) = self.get(id, File::Back)? {
+            let back = Arrival::from_bytes(&back).map_err(|why| Failed::Store(why.to_string()))?;
+            self.take_back(universe, id, Some(&back), levels)?;
+        }
+        Ok(stranded)
+    }
+
+    /// Removes what is left of handoffs that are gone. The ship is the first file of a
+    /// handoff that is written and the first one that is removed.
+    fn sweep(&mut self) -> Result<(), Failed> {
+        let names = self.store.names().map_err(Failed::Store)?;
+        let ids = (names.iter()).map(|name| (name, name.split_once('.')));
+        for (name, parts) in ids {
+            if let Some((id, _)) = parts
+                && let Ok(id) = HandoffId::from_str(id)
+                && names.binary_search(&File::Ship.of(id)).is_err()
+                && self.get(id, File::Ship)?.is_none()
+            {
+                self.store.remove(name).map_err(Failed::Store)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The numbers of the ships on the way that `is_wanted` chooses.
+    fn pick(
+        &self,
+        is_wanted: impl Fn(HandoffId) -> Result<bool, Failed>,
+    ) -> Result<Vec<HandoffId>, Failed> {
+        let mut found = Vec::new();
+        for name in self.store.names().map_err(Failed::Store)? {
+            let id = name.split_once('.').map(|(id, _)| HandoffId::from_str(id));
+            if let Some(Ok(id)) = id
+                && File::Ship.of(id) == name
+                && is_wanted(id)?
+            {
+                found.push(id);
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    fn answer(&self, id: HandoffId) -> Result<Option<Answer>, Failed> {
+        let bytes = self.get(id, File::Answer)?;
+        bytes
+            .map(|bytes| Answer::from_bytes(&bytes).map_err(Failed::Store))
+            .transpose()
+    }
+
+    fn get(&self, id: HandoffId, file: File) -> Result<Option<Vec<u8>>, Failed> {
+        self.store.get(&file.of(id)).map_err(Failed::Store)
+    }
+
+    fn put(&mut self, id: HandoffId, file: File, bytes: &[u8]) -> Result<(), Failed> {
+        self.store.put(&file.of(id), bytes).map_err(Failed::Store)
+    }
+
+    fn remove(&mut self, id: HandoffId, file: File) -> Result<(), Failed> {
+        self.store.remove(&file.of(id)).map_err(Failed::Store)
+    }
+}
+
+/// The levels of the insides that `handoff` brings, by the numbers that `arrival` gives them.
+fn level_of(
+    handoff: &Handoff,
+    arrival: &Arrival,
+    levels: Levels<'_>,
+) -> impl FnMut(CellId) -> Level {
+    let names: BTreeMap<CellId, String> = (arrival.insides.iter().copied())
+        .zip(handoff.insides().map(str::to_string))
+        .collect();
+    move |cell| levels(cell, names.get(&cell).map_or("", String::as_str))
+}

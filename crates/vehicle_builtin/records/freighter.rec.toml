@@ -82,6 +82,15 @@ at = [5.0, 18.0, 0.25]
 turn_deg = [90.0, 0.0, 0.0]
 half = [0.5, 0.8, 1.25]
 
+# The place on the right side where boarders can break through the hull.
+[fields.hardpoints.breach]
+order = 7
+kinds = ["breach"]
+size = 1
+at = [5.0, -18.0, 0.25]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
 [fields.hardpoints.gun_front]
 order = 1
 kinds = ["weapon"]
@@ -134,6 +143,39 @@ at = [-14.5, 0.0, 0.5]
 half = [1.2, 1.2, 1.0]
 repair_at = [-12.0, 0.0, -1.0]
 
+# Four escape pods in the rear of the ship.
+[fields.hardpoints.pod_left]
+order = 8
+kinds = ["pod"]
+size = 1
+at = [-16.5, 2.7, 0.5]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [-13.0, 2.0, -1.0]
+
+[fields.hardpoints.pod_right]
+order = 9
+kinds = ["pod"]
+size = 1
+at = [-16.5, -2.7, 0.5]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [-13.0, -2.0, -1.0]
+
+[fields.hardpoints.pod_top_left]
+order = 10
+kinds = ["pod"]
+size = 1
+at = [-10.0, 3.0, 3.6]
+turn_deg = [0.0, 90.0, 0.0]
+enter_at = [-10.0, 3.0, -1.0]
+
+[fields.hardpoints.pod_top_right]
+order = 11
+kinds = ["pod"]
+size = 1
+at = [-10.0, -3.0, 3.6]
+turn_deg = [0.0, 90.0, 0.0]
+enter_at = [-10.0, -3.0, -1.0]
+
 [fields.loadout]
 gun_front = "kjk.vehicles:part/light_laser_cannon"
 turret_top = "kjk.vehicles:part/twin_laser_turret"
@@ -141,3 +183,7 @@ turret_bottom = "kjk.vehicles:part/twin_laser_turret"
 shield = "kjk.vehicles:part/light_shield"
 hyperdrive = "kjk.vehicles:part/hyperdrive"
 engine = "kjk.vehicles:part/ion_engine"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"
+pod_top_left = "kjk.vehicles:part/one_person_pod"
+pod_top_right = "kjk.vehicles:part/one_person_pod"

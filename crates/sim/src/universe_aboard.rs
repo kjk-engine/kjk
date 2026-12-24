@@ -1,5 +1,5 @@
-//! How a crew gets into the seats of a ship with an inside, and out of them, and how it
-//! repairs the ship from there.
+//! How a crew gets into the seats of a ship with an inside and into its escape pods, and
+//! out of the seats, and how it repairs the ship from there.
 //!
 //! The inside of such a ship is a cell of its own, and the ship itself flies in
 //! another one. Who sits in a seat steers the ship, so the character is in the
@@ -10,7 +10,7 @@
 
 use sim_core::math::Vec3;
 use sim_core::universe::CrossingEntry;
-use sim_core::{CellId, CraftPos, DetQuat, SimId};
+use sim_core::{CellId, CraftPos, DetQuat, Medium, SimId};
 use sim_world::craft::RigidState;
 
 use crate::action::Action;
@@ -18,7 +18,8 @@ use crate::input::{Seat, TickInput, buttons};
 use crate::notice::{Notice, Notices};
 use crate::universe::Universe;
 use crate::world::craft_repairs::{self, Work};
-use crate::world::craft_seats;
+use crate::world::craft_seats::Person;
+use crate::world::{craft_pods, craft_seats};
 
 /// The number that a crossing over a seat has in the place of a portal's.
 const OVER_A_SEAT: u32 = u32::MAX;
@@ -26,7 +27,8 @@ const OVER_A_SEAT: u32 = u32::MAX;
 impl Universe {
     /// Step 1 of a tick: whoever wants to sit down in a ship with an inside goes
     /// to the seat, and whoever wants to stand up goes inside. The ship's own
-    /// cell lets the character sit down in the same tick.
+    /// cell lets the character sit down in the same tick. Whoever stands at an escape
+    /// pod and presses its key leaves in it.
     pub(crate) fn seats_with_insides(&mut self, input: &TickInput) -> Vec<CrossingEntry> {
         let insides = self.insides();
         if insides.is_empty() {
@@ -47,24 +49,89 @@ impl Universe {
         for (&craft, &inside) in &insides {
             went.extend(self.stand_up((craft, inside), &pressed, &sitting));
         }
+        went.extend(self.leave_through_ports(&pressed, &sitting));
+        let ejecting = craft_pods::asking(input);
+        if !ejecting.is_empty() {
+            for (&craft, &inside) in &insides {
+                went.extend(self.leave_in_pods((craft, inside), &ejecting));
+            }
+        }
         for (seat, craft, nth) in asked {
-            let Some(&inside) = insides.get(&craft) else {
+            let Some(here) = self.seat_cell(seat) else {
                 continue;
             };
-            if self.seat_cell(seat) != Some(inside) {
-                continue;
+            let sat = match insides.get(&craft) {
+                Some(&inside) if inside == here => self.sit_down(seat, (craft, inside), nth),
+                Some(_) => continue,
+                None => match self.enter_through_port(seat, (craft, nth)) {
+                    Some(sat) => sat,
+                    None => continue,
+                },
+            };
+            match sat {
+                Ok(entry) => went.push(entry),
+                Err(notice) => self.tell(here, seat, notice),
             }
-            match self.sit_down(seat, (craft, inside), nth) {
+        }
+        went
+    }
+
+    /// Tells the player `seat`, who is in the cell `cell`, why something does not work.
+    fn tell(&mut self, cell: CellId, seat: Seat, notice: Notice) {
+        if let Some(cell) = self.cell_mut(cell) {
+            let world = &mut cell.sim_mut().world;
+            world.resource_mut::<Notices>().0.push((seat, notice));
+        }
+    }
+
+    /// Lets the players in `ejecting` who are inside of `craft` leave in its escape pods.
+    fn leave_in_pods(
+        &mut self,
+        (craft, inside): (SimId, CellId),
+        ejecting: &[Seat],
+    ) -> Vec<CrossingEntry> {
+        let people = (self.cell_mut(inside))
+            .map_or_else(Vec::new, |cell| craft_pods::leaving(cell.peek(), ejecting));
+        let mut went = Vec::new();
+        for person in people.into_iter().filter(|person| person.on.is_none()) {
+            match self.leave_in_pod(&person, (craft, inside)) {
                 Ok(entry) => went.push(entry),
                 Err(notice) => {
-                    if let Some(cell) = self.cell_mut(inside) {
-                        let world = &mut cell.sim_mut().world;
-                        world.resource_mut::<Notices>().0.push((seat, notice));
+                    if let Some(seat) = person.seat {
+                        self.tell(inside, seat, notice);
                     }
                 }
             }
         }
         went
+    }
+
+    /// `person`, who stands inside of `craft`, gets into the nearest pod, and the pod flies
+    /// away.
+    fn leave_in_pod(
+        &mut self,
+        person: &Person,
+        (craft, inside): (SimId, CellId),
+    ) -> Result<CrossingEntry, Notice> {
+        let home = self.entity_cell(craft).filter(|home| *home != inside);
+        let home = home.ok_or(Notice::CannotUse)?;
+        let is_in_space =
+            (self.frames().get(&home)).is_some_and(|frame| frame.medium == Medium::Vacuum);
+        if !is_in_space || !person.is_free() || self.is_held_back(person.seat, home) {
+            return Err(Notice::CannotUse);
+        }
+        let cell = self.cell_mut(home).ok_or(Notice::CannotUse)?;
+        // The middle of the inside is the middle of the ship.
+        let pod = craft_pods::launch(cell.peek(), craft, Some(person.at()))?;
+        let body = cell.craft_body(pod).ok_or(Notice::CannotUse)?;
+        let place = body.body.pos.metres_f32();
+        let place = place.map(|metres| metres / collision::UNIT);
+        let went = self.carry_over(person.id, (inside, home), place);
+        let went = went.ok_or(Notice::CannotUse)?;
+        if let Some(cell) = self.cell_mut(home) {
+            craft_pods::put_in(cell.peek(), person.id, pod);
+        }
+        Ok(went)
     }
 
     /// Lets everybody who wants to leave a seat of `craft` stand up inside of it.
@@ -165,14 +232,14 @@ impl Universe {
 
     /// Whether the client of the player `seat` does not have the cell `to` yet. A
     /// character without a player does not wait.
-    fn is_held_back(&self, seat: Option<Seat>, to: CellId) -> bool {
+    pub(crate) fn is_held_back(&self, seat: Option<Seat>, to: CellId) -> bool {
         let waits = self.waits();
         waits.on && seat.is_some_and(|seat| !waits.ready.contains(&(seat, to)))
     }
 
     /// Moves the character `id` into the cell `to` and to `place` in it, in
     /// units.
-    fn carry_over(
+    pub(crate) fn carry_over(
         &mut self,
         id: SimId,
         (from, to): (CellId, CellId),

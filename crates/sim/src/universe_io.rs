@@ -14,6 +14,7 @@ use sim_core::{
 };
 
 use crate::cell_world::{CellSources, CellState, CellWorld};
+use crate::handoff::{Arrival, Handoff, HandoffId};
 use crate::input::{Seat, TickInput};
 use crate::install::InstallError;
 use crate::script::{CampaignScriptState, CellScriptState, State as ScriptState};
@@ -338,7 +339,8 @@ impl UniverseHead {
                 });
             }
         };
-        let id_allocator = CampaignIdAllocator::decode(r)?;
+        let ids_at = r.at();
+        let mut id_allocator = CampaignIdAllocator::decode(r)?;
         let mut crossing_cooldown = BTreeMap::new();
         for _ in 0..r.u32()? {
             crossing_cooldown.insert(SimId(r.u32()?), r.u64()?);
@@ -373,6 +375,9 @@ impl UniverseHead {
         }
         let waits = PortalWaits::decode(r)?;
         let space = SpaceLife::decode(r)?;
+        if !id_allocator.keep_to(space.handoffs.share) {
+            return Err(r.invalid("ids (they are not in the share of the universe)", ids_at));
+        }
 
         let campaign_scripts_bytes = r.section()?.to_vec();
         let modules_left = Stash::decode_stored(r.section()?, versions)?;
@@ -478,7 +483,7 @@ impl std::fmt::Display for UniverseLoadError {
 impl std::error::Error for UniverseLoadError {}
 
 /// Recorded tick-boundary cell activation or demotion (`B4` / `S9` / `M4-15`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RecordedCellLifecycle {
     ActivateCell {
         cell: CellId,
@@ -498,6 +503,59 @@ pub enum RecordedCellLifecycle {
         cell: CellId,
         steps: [i32; 3],
     },
+    /// A ship or a character left for another universe (`Universe::hand_off`).
+    HandOff {
+        lead: SimId,
+        to: u16,
+    },
+    /// Something came from another universe (`Universe::take_in`). `handoff` is what
+    /// `Handoff::encode` wrote.
+    TakeIn {
+        handoff: Arc<[u8]>,
+        arrival: Box<Arrival>,
+    },
+    /// `Universe::turn_down`.
+    TurnDown {
+        handoff: HandoffId,
+    },
+    /// A script or a mod ended the journey of a ship (`Universe::interrupt_travel`).
+    InterruptTravel {
+        ship: SimId,
+    },
+}
+
+/// Does again to `universe` what happened to it between two ticks.
+fn carry_out(
+    universe: &mut Universe,
+    change: &RecordedCellLifecycle,
+    level_for_cell: &mut dyn FnMut(CellId) -> Level,
+) -> Result<(), String> {
+    match change {
+        RecordedCellLifecycle::ActivateCell { cell, frame, .. } => {
+            let level = level_for_cell(*cell);
+            universe.activate_cell(*cell, *frame, level, WorldConfig::one_seat())
+        }
+        RecordedCellLifecycle::DemoteCell { cell, .. } => universe.demote_cell(*cell),
+        RecordedCellLifecycle::DiscardCell { cell } => universe.discard_stored_cell(*cell),
+        RecordedCellLifecycle::RebaseFrame { cell, steps } => universe.rebase_frame(*cell, *steps),
+        RecordedCellLifecycle::HandOff { lead, to } => (universe.hand_off(*lead, *to))
+            .map(drop)
+            .map_err(|refused| refused.to_string()),
+        RecordedCellLifecycle::TakeIn { handoff, arrival } => {
+            let handoff = Handoff::decode(handoff).map_err(|broken| broken.to_string())?;
+            (universe.take_in(&handoff, arrival, level_for_cell))
+                .map(drop)
+                .map_err(|refused| refused.to_string())
+        }
+        RecordedCellLifecycle::TurnDown { handoff } => {
+            universe.turn_down(*handoff);
+            Ok(())
+        }
+        RecordedCellLifecycle::InterruptTravel { ship } => {
+            universe.interrupt_travel(*ship);
+            Ok(())
+        }
+    }
 }
 
 /// Per-cell Step 3 received-result stream (`M10` / `M4-12`): lets any single cell
@@ -623,6 +681,24 @@ impl UniverseRecording {
                             out.u32(*steps as u32);
                         }
                     }
+                    RecordedCellLifecycle::HandOff { lead, to } => {
+                        out.u8(5);
+                        out.u32(lead.0);
+                        out.u16(*to);
+                    }
+                    RecordedCellLifecycle::TakeIn { handoff, arrival } => {
+                        out.u8(6);
+                        out.section(handoff);
+                        arrival.encode(&mut out);
+                    }
+                    RecordedCellLifecycle::TurnDown { handoff } => {
+                        out.u8(7);
+                        handoff.encode(&mut out);
+                    }
+                    RecordedCellLifecycle::InterruptTravel { ship } => {
+                        out.u8(8);
+                        out.u32(ship.0);
+                    }
                 }
             }
             out.u32(t.step3_deltas.len() as u32);
@@ -681,6 +757,20 @@ impl UniverseRecording {
                     4 => lifecycle.push(RecordedCellLifecycle::RebaseFrame {
                         cell: CellId(r.u32()?),
                         steps: [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32],
+                    }),
+                    5 => lifecycle.push(RecordedCellLifecycle::HandOff {
+                        lead: SimId(r.u32()?),
+                        to: r.u16()?,
+                    }),
+                    6 => lifecycle.push(RecordedCellLifecycle::TakeIn {
+                        handoff: Arc::from(r.section()?),
+                        arrival: Box::new(Arrival::decode(&mut r)?),
+                    }),
+                    7 => lifecycle.push(RecordedCellLifecycle::TurnDown {
+                        handoff: HandoffId::decode(&mut r)?,
+                    }),
+                    8 => lifecycle.push(RecordedCellLifecycle::InterruptTravel {
+                        ship: SimId(r.u32()?),
                     }),
                     _ => {
                         return Err(DecodeError::Invalid {
@@ -751,22 +841,8 @@ impl UniverseRecording {
         let mut universe = outcome.universe;
         universe.waits = self.initial_head.waits.clone();
         for rec in &self.ticks {
-            for lc in &rec.lifecycle {
-                match lc {
-                    RecordedCellLifecycle::ActivateCell { cell, frame, .. } => {
-                        let lvl = level_for_cell(*cell);
-                        universe.activate_cell(*cell, *frame, lvl, WorldConfig::one_seat())?;
-                    }
-                    RecordedCellLifecycle::DemoteCell { cell, .. } => {
-                        universe.demote_cell(*cell)?;
-                    }
-                    RecordedCellLifecycle::DiscardCell { cell } => {
-                        universe.discard_stored_cell(*cell)?;
-                    }
-                    RecordedCellLifecycle::RebaseFrame { cell, steps } => {
-                        universe.rebase_frame(*cell, *steps)?;
-                    }
-                }
+            for change in &rec.lifecycle {
+                carry_out(&mut universe, change, &mut level_for_cell)?;
             }
             let step = universe.step(rec.tick, &rec.input, rec.msec, StepReason::Replay);
             if step.universe_hash != rec.universe_hash {

@@ -4,15 +4,15 @@
 //! sides of the crafts are few, so who attacks whom is worked out once for each pair
 //! of sides and not for each pair of crafts.
 
-use bevy_ecs::prelude::{Query, Res, With};
-use bevy_ecs::system::SystemParam;
+use bevy_ecs::prelude::{Query, Res, With, World};
+use bevy_ecs::system::{SystemParam, SystemState};
 use rules::RuleBook;
 use sim_core::math::{Vec3, dot, fmin, mad};
 use sim_core::{InternId, SimId};
 use sim_world::contacts::{Contacts, SensorContact};
 use sim_world::craft::{
-    Attached, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems, Helm, Presence,
-    SeatState, Seats, triggers,
+    AttachSlot, Attached, Choice, CraftBody, CraftMissile, CraftPilot, CraftStats, CraftSystems,
+    Helm, Presence, SeatState, Seats, triggers,
 };
 use sim_world::object::{Side, relation};
 use sim_world::{Clock, CombatLevel, FactionReputation, Fighting, Id, in_party};
@@ -41,6 +41,7 @@ pub(super) type Crafts<'w, 's> = Query<
         Option<&'static CraftStats>,
         Option<&'static CraftPilot>,
         Option<&'static Helm>,
+        Option<&'static Attached>,
     ),
 >;
 
@@ -128,11 +129,15 @@ pub(super) struct Flown<'c> {
     /// The AI pilot, while it flies the craft. A craft that a player steers, that is
     /// held by another craft or that is out of action has none here.
     pub pilot: Option<CraftPilot>,
+    /// Its AI pilot has surrendered, and no player steers it. Nobody attacks it.
+    pub has_given_up: bool,
     /// The order that the craft carries out by itself. `pilot` is its helmsman then.
     pub helm: Option<Helm>,
     pub gunners: Vec<Gunning<'c>>,
     /// The craft that holds it.
     pub holder: Option<SimId>,
+    /// That craft holds it by force.
+    by_force: bool,
     /// The craft that the missiles of the pilot's seat are locked on, and the
     /// button that fires one.
     pub locked: Option<(SimId, u8)>,
@@ -277,8 +282,18 @@ impl<'c> Flight<'c> {
         Some(&self.list[self.place_of(id)?])
     }
 
-    /// Whether the side of `a` attacks the side of `b`.
+    /// Whether the crew of `a` attacks `b`. Nobody fires at a craft at the other end of a
+    /// dock port, at one that is `spared` or at one that has surrendered. Only the crew of a craft that is held by force
+    /// fires at the one that holds it.
     pub fn attacks(&self, a: &Flown<'_>, b: &Flown<'_>) -> bool {
+        let holds = b.holder == Some(a.seen.id);
+        let is_docked = a.holder == Some(b.seen.id) && !a.by_force;
+        let is_out_of_it = b.seen.vehicle.record.spared || a.has_given_up || b.has_given_up;
+        !holds && !is_docked && !is_out_of_it && self.is_against(a, b)
+    }
+
+    /// Whether the side of `a` attacks the side of `b`.
+    pub fn is_against(&self, a: &Flown<'_>, b: &Flown<'_>) -> bool {
         let (Some(a), Some(b)) = (a.camp, b.camp) else {
             return false;
         };
@@ -343,7 +358,7 @@ impl Sky<'_, '_> {
         let rules = part_rules(&self.rulebook.0);
         let mut camps: Vec<(bool, u8)> = Vec::new();
         let mut list: Vec<Flown<'c>> = (crafts.iter())
-            .filter_map(|(id, craft, seats, systems, stats, pilot, helm)| {
+            .filter_map(|(id, craft, seats, systems, stats, pilot, helm, on)| {
                 let vehicle = catalog.vehicle(craft.class)?;
                 let states = seats.map_or(&[][..], |seats| &seats.0);
                 let of = |who: Option<SimId>| {
@@ -378,6 +393,8 @@ impl Sky<'_, '_> {
                 let has_chaff =
                     systems.is_some_and(|systems| catalog.has_effect(systems, Effect::Chaff));
                 let is_free = !is_disabled && craft.contact.craft().is_none();
+                let has_given_up =
+                    pilot.is_some_and(|pilot| !steers && pilot.choice == Choice::Surrender);
                 let pilot = pilot.filter(|_| !steers && is_free);
                 // The ship's own pilot flies in place of a player who lost the connection,
                 // and the order waits.
@@ -418,10 +435,12 @@ impl Sky<'_, '_> {
                         locked(catalog, vehicle, (nth, states.get(nth)?), own)
                     }),
                     pilot,
+                    has_given_up,
                     helm: helm.copied(),
                     gunners,
                     lock: steering.and_then(|nth| states[nth].lock),
                     holder: craft.contact.craft(),
+                    by_force: on.is_some_and(|on| matches!(on.slot, AttachSlot::Held(_))),
                     missile_m: (followers.binary_search_by_key(&id.0, |(id, _)| *id).ok())
                         .map(|at| followers[at].1),
                 })
@@ -529,11 +548,19 @@ fn helmsman(vehicle: &VehicleDef, helm: &Helm) -> CraftPilot {
     }
 }
 
-/// Somebody of a side. `relation` compares the numbers only to know whether both are
-/// the same one, and two crafts never are.
+/// The crafts of a cell now, for work that is not done by a stage of its own.
+pub(super) fn flight_now<'c>(world: &mut World, catalog: &'c VehicleCatalog) -> Flight<'c> {
+    let mut state = SystemState::<(Sky<'_, '_>, Crafts<'_, '_>)>::new(world);
+    let (sky, crafts) = state.get(world).expect("a world of the sim has all of it");
+    sky.flight(catalog, &crafts)
+}
+
+/// Somebody of a side. `relation` compares the numbers to know whether both are the same
+/// one, which two crafts never are, and to know whether both are in crews that board each
+/// other. No character has a number this high.
 fn side((nth, (party, faction)): (usize, &(bool, u8))) -> Side {
     Side {
-        id: nth as u32,
+        id: u32::MAX - nth as u32,
         faction: *faction,
         party: *party,
     }

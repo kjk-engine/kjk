@@ -1,5 +1,7 @@
 //! The records of space, in the form that a mod writes them.
 
+use std::collections::BTreeMap;
+
 use record_types::{FromRecord, Shape, ShownText, Value, choice, record};
 use vehicle_api::records::ModelRecord;
 
@@ -25,8 +27,17 @@ pub const LOOK: &str = "look";
 /// The kind in the id of the record that says how ships travel.
 pub const TRAVEL: &str = "travel";
 
+/// The kind in the id of the record of something that ships trade.
+pub const GOOD: &str = "good";
+/// The kind in the id of the record of what a place buys and sells.
+pub const MARKET: &str = "market";
+/// The kind in the id of the record that says how trade works.
+pub const ECONOMY: &str = "economy";
+/// The kind in the id of the record of ships that fly on their own.
+pub const TRAFFIC: &str = "traffic";
+
 /// The kinds of records that this crate reads, each with its schema.
-pub fn schemas() -> [(&'static str, Shape); 10] {
+pub fn schemas() -> [(&'static str, Shape); 14] {
     [
         (GALAXY, GalaxyRecord::shape()),
         (SYSTEM, SystemRecord::shape()),
@@ -38,6 +49,10 @@ pub fn schemas() -> [(&'static str, Shape); 10] {
         (POI, PoiRecord::shape()),
         (LOOK, LookRecord::shape()),
         (TRAVEL, ModelRecord::shape()),
+        (GOOD, GoodRecord::shape()),
+        (MARKET, MarketRecord::shape()),
+        (ECONOMY, ModelRecord::shape()),
+        (TRAFFIC, TrafficRecord::shape()),
     ]
 }
 
@@ -57,6 +72,9 @@ record! {
         seed: u32 = 0,
         /// How ships travel in the galaxy: a record of the kind `travel`.
         travel: Option<String> = None,
+        /// How the markets of the galaxy make their prices and what traders do: a record
+        /// of the kind `economy`.
+        economy: Option<String> = None,
     }
 }
 
@@ -326,6 +344,92 @@ record! {
         /// A ship that is closer than this is there. The distance is in
         /// kilometres.
         radius_km: f64 = 10.0,
+    }
+}
+
+record! {
+    /// Something that markets sell and that ships carry.
+    pub struct GoodRecord {
+        /// The name that the player reads.
+        name: ShownText,
+        /// What one unit usually costs, in credits.
+        price: u32,
+    }
+}
+
+record! {
+    /// What a body or a station buys and sells.
+    pub struct MarketRecord {
+        /// The body or the station.
+        at: String,
+        /// The goods, each under a name that the market chooses.
+        goods: BTreeMap<String, ShelfRecord>,
+    }
+}
+
+record! {
+    /// One of the goods of a market.
+    pub struct ShelfRecord {
+        /// A record of the kind `good`.
+        good: String,
+        /// How many units there are at the start.
+        stock: u32 = 0,
+        /// How many units the market has room for.
+        most: u32,
+        /// How many units the place makes in an hour. With a number below 0 it uses so
+        /// many up.
+        per_hour: i32 = 0,
+    }
+}
+
+choice! {
+    /// What ships that fly on their own do.
+    pub enum TrafficWork {
+        /// They carry goods from one market to another.
+        Trade = "trade",
+        /// They fly from place to place and attack their enemies there.
+        Patrol = "patrol",
+        /// They wait at a place for others and attack them.
+        Raid = "raid",
+    }
+}
+
+record! {
+    /// Ships that fly between the places of a galaxy on their own, also where no player
+    /// is.
+    pub struct TrafficRecord {
+        /// The name that the player reads.
+        name: ShownText,
+        /// What the ships do.
+        does: TrafficWork = TrafficWork::Trade,
+        /// How many groups of ships there are.
+        fleets: u16,
+        /// A record of the kind `vehicle` or `loadout`.
+        ship: String,
+        /// How many ships are in each group.
+        count: u8 = 1,
+        /// The AI pilot of each ship: a record of the kind `pilot`.
+        pilot: String = "kjk.vehicles:pilot/regular".into(),
+        /// How the ships of a group fly together: a record of the kind `formation`.
+        formation: String = "kjk.vehicles:formation/arrowhead".into(),
+        /// The faction of the ships: a row of the game's `repute.2da`.
+        faction: u8 = 5,
+        /// The bodies and the stations between which the ships fly. A trader needs a
+        /// market at each of them.
+        places: Vec<String>,
+        /// How many units of goods each ship carries at most.
+        hold: u32 = 100,
+        /// How many credits each group has at the start.
+        credits: u32 = 5_000,
+        /// How long the ships stay at a place, in seconds. Each time it is between half
+        /// as long and half as long again.
+        stay_s: f32 = 120.0,
+        /// How long it takes until a new group comes when all ships of one are lost, in
+        /// seconds. With 0 none comes.
+        again_s: f32 = 1_800.0,
+        /// The ships fly from the start of the game on. Without this they begin when a
+        /// player comes into one of their star systems for the first time.
+        always: bool = false,
     }
 }
 

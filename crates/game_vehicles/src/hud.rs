@@ -12,9 +12,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    Actions, ActiveRules, Busy, DrawnCrafts, HELM_KEYS, KeyAction, Outgoing, OverlayCamera,
-    OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap, Seated, Targeted,
-    Ui, VehicleUse, WING_KEYS, hostile_to_party, leader_busy, photo_mode_off,
+    Actions, ActiveRules, Busy, DrawnCrafts, EJECT_KEY, HELM_KEYS, KeyAction, Outgoing,
+    OverlayCamera, OwnSeat, OwnView, PhotoMode, PresentedSnapshot, Prompts, Repair, SceneSwap,
+    Seated, Targeted, Ui, VehicleUse, WING_KEYS, hostile_to_party, leader_busy, photo_mode_off,
 };
 use kjk_game::lifecycle_view::SceneCamera;
 use kjk_game::scene::{RenderOrigin, game_to_bevy, to_bevy_world};
@@ -22,7 +22,8 @@ use sim::action::{Action, HelmSide, WingOrder};
 use sim::combat::sheet::factions;
 use sim::contacts::ContactLevel;
 use sim::craft::{
-    Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState, vehicle_buttons,
+    AttachSlot, Attached, Contact, Course, CraftBody, CraftState, CraftSystems, Order, RigidState,
+    vehicle_buttons,
 };
 use sim::travel::{Goal, Travel};
 use sim::{Instances, InternId, Level, SimId, Snapshot};
@@ -51,7 +52,8 @@ pub struct EnterLine;
 #[derive(Component)]
 pub struct SpeedLine;
 
-/// The line that says that the ship can dock or leave its port.
+/// The line that says that the ship can dock or leave its port, and that it is time to
+/// leave the ship in an escape pod.
 #[derive(Component)]
 pub struct DockLine;
 
@@ -65,6 +67,10 @@ const KM_H: f32 = 3.6;
 /// The pilot reads that the ship can dock when its port is this many times as far
 /// from another port as the port can catch it.
 const DOCK_HINT: f64 = 4.0;
+
+/// Everybody in the ship reads about its escape pods when its hull has less than one part
+/// in this many left.
+const WEAK_HULL: i32 = 4;
 
 /// How far ahead the mark of the guns is, in metres. A gun without any target is
 /// aimed at this distance.
@@ -407,13 +413,35 @@ fn known_as(craft: &CraftState, (name, whole): (String, i32), level: ContactLeve
     }
 }
 
-/// Whether the port of the steered ship holds it now (`Some(true)`) or could soon
-/// catch it (`Some(false)`).
-fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<bool> {
+/// What the steered ship has to do with dock ports now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Port {
+    /// Another ship holds it with a tractor beam, or held it with one until it was at the
+    /// port.
+    Captive,
+    /// It holds another ship like that.
+    Captor,
+    Docked,
+    /// It could dock soon.
+    Near,
+}
+
+/// What the ship `own` has to do with dock ports, if anything.
+fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<Port> {
     let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
     let ship = state.body?;
+    let is_forced = |on: &Attached| matches!(on.slot, AttachSlot::Held(_));
     if matches!(ship.contact, Contact::Docked(..)) {
-        return Some(true);
+        let is_captive = state.attached.as_ref().is_some_and(is_forced);
+        return Some(if is_captive {
+            Port::Captive
+        } else {
+            Port::Docked
+        });
+    }
+    let holds = |on: &Attached| on.parent == own && is_forced(on);
+    if (snapshot.crafts.iter()).any(|(_, other)| other.attached.as_ref().is_some_and(holds)) {
+        return Some(Port::Captor);
     }
     let vehicle = catalog.vehicle(ship.class)?;
     let most = f64::from(rules::vehicles::dock::REACH_M) * DOCK_HINT;
@@ -427,14 +455,28 @@ fn port_near(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Optio
             ports.any(|theirs| {
                 let there = place(&other.body, &theirs);
                 let far: f64 = (0..3).map(|axis| (there[axis] - here[axis]).powi(2)).sum();
-                mine.size <= theirs.size && far <= most * most
+                theirs.takes(&mine) && far <= most * most
             })
         })
     });
-    is_near.then_some(false)
+    is_near.then_some(Port::Near)
 }
 
-/// Says which key docks the ship or lets it leave its port.
+/// How many escape pods the ship `own` still has, when it is in space and its hull is weak
+/// or it is out of action.
+fn pods_needed(snapshot: &Snapshot, catalog: &VehicleCatalog, own: SimId) -> Option<usize> {
+    let (_, state) = (snapshot.crafts.iter()).find(|(id, _)| *id == own)?;
+    let (body, systems) = (state.body.as_ref()?, state.systems.as_ref()?);
+    let vehicle = catalog.vehicle(body.class)?;
+    let whole = vehicle.record.hull_points;
+    let is_weak = whole > 0 && systems.hull.saturating_mul(WEAK_HULL) < whole;
+    let is_in_need = is_weak || vehicle.is_disabled(Some(systems));
+    let left = catalog.pods_left(vehicle, systems).count();
+    (left > 0 && is_in_need && vehicle.is_in_space(body)).then_some(left)
+}
+
+/// Says which key docks the ship or lets it leave its port, and which one is for the
+/// escape pods.
 pub fn dock(
     (presented, swap): (Res<PresentedSnapshot>, Res<SceneSwap>),
     (used, prompts): (Option<Res<VehicleUse>>, Prompts),
@@ -444,19 +486,31 @@ pub fn dock(
     let hidden = leader_busy(taken) || !photo_mode_off(photo);
     let words = (used.filter(|_| !hidden))
         .and_then(|used| used.seated)
-        .filter(|seated| seated.steers)
         .and_then(|seated| {
             let (snapshot, catalog) = (presented.0.current(), swap.level.vehicles());
-            port_near(snapshot, catalog, seated.vehicle)
-        })
-        .map(|is_held| {
-            let key = key_name(&prompts, KeyAction::Holster, "Holster");
-            let does = if is_held {
-                "Leave the dock port"
-            } else {
-                "Dock"
-            };
-            format!("{key}: {does}")
+            let port = (seated.steers)
+                .then(|| port_near(snapshot, catalog, seated.vehicle))
+                .flatten();
+            let port = port.map(|port| {
+                let key = key_name(&prompts, KeyAction::Holster, "Holster");
+                let does = match port {
+                    Port::Captive => return "Another ship holds this ship".to_string(),
+                    Port::Captor => "Let the other ship go",
+                    Port::Docked => "Leave the dock port",
+                    Port::Near => "Dock",
+                };
+                format!("{key}: {does}")
+            });
+            let pods = pods_needed(snapshot, catalog, seated.vehicle).map(|left| {
+                let key = key_name(&prompts, EJECT_KEY, "Security");
+                let left = match left {
+                    1 => "1 pod is".to_string(),
+                    left => format!("{left} pods are"),
+                };
+                format!("Hold {key}: Leave the ship in an escape pod ({left} left)")
+            });
+            let lines: Vec<String> = port.into_iter().chain(pods).collect();
+            (!lines.is_empty()).then(|| lines.join("\n"))
         });
     line.say(DockLine, percent(24), words);
 }
@@ -709,6 +763,7 @@ fn wing_line(
         Order::Free => "attack the enemies that they find".into(),
         Order::Follow => "follow you".into(),
         Order::Hold(_) => "stay where they are".into(),
+        Order::Go(_) => "fly to their goal".into(),
         Order::Attack(target) => match name(*target) {
             Some(name) => format!("attack the {name}"),
             None => "attack your target".into(),

@@ -19,7 +19,7 @@ use sim_core::math::{dot, scale, sub};
 use sim_core::{InternId, SimId};
 use sim_world::craft::{Attached, Contact, CraftBody, CraftSystems, RigidState, Seats};
 use sim_world::{Clock, Id};
-use vehicle_api::VehicleDef;
+use vehicle_api::{VehicleCatalog, VehicleDef};
 
 use super::craft_seats::Insides;
 use super::scripts::Scripts;
@@ -71,20 +71,27 @@ pub(crate) fn holding(input: &TickInput) -> Vec<Seat> {
         .collect()
 }
 
-/// The hardpoints of `systems` whose parts a crew can repair now.
-fn damaged(systems: &CraftSystems, most: u16) -> impl Iterator<Item = (InternId, u16)> {
+/// The hardpoints of `systems` whose parts a crew can repair now. An escape pod that is
+/// gone cannot be repaired.
+fn damaged(
+    catalog: &VehicleCatalog,
+    systems: &CraftSystems,
+    most: u16,
+) -> impl Iterator<Item = (InternId, u16)> {
     (systems.parts.iter())
         .filter(move |part| part.integrity < most)
+        .filter(|part| (catalog.part(part.part)).is_none_or(|part| part.pod.is_none()))
         .map(|part| (part.hardpoint, part.integrity))
 }
 
 /// The vehicle's record of the craft `id`, and the hardpoints with parts that a crew can
 /// repair now.
 pub(crate) fn needs(world: &mut World, id: SimId) -> Option<(InternId, Vec<InternId>)> {
+    let level = world.resource::<Static>().0.clone();
     let most = world.resource::<RuleBookRes>().0.vehicles.repair.field_most;
     let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems)>();
     let (_, craft, systems) = crafts.iter(world).find(|(own, ..)| own.0 == id)?;
-    let needs = damaged(systems, most).map(|(hardpoint, _)| hardpoint);
+    let needs = damaged(level.vehicles(), systems, most).map(|(hardpoint, _)| hardpoint);
     Some((craft.class, needs.collect()))
 }
 
@@ -156,7 +163,8 @@ fn beside(world: &mut World) -> Vec<Work> {
     let near: Vec<(SimId, CraftBody, Vec<InternId>)> = (crafts.iter(world))
         .filter(|(id, ..)| !insides.0.contains(&id.0))
         .map(|(id, craft, systems)| {
-            let needs = damaged(systems, most).map(|(hardpoint, _)| hardpoint);
+            let needs = damaged(level.vehicles(), systems, most);
+            let needs = needs.map(|(hardpoint, _)| hardpoint);
             (id.0, *craft, needs.collect())
         })
         .filter(|(.., needs): &(_, _, Vec<InternId>)| !needs.is_empty())
@@ -180,8 +188,8 @@ fn engineers(world: &mut World) -> Vec<Work> {
     let mut hands: Vec<(Option<SimId>, i32, SimId, InternId)> = Vec::new();
     let mut crafts = world.query::<(&Id, &CraftBody, &CraftSystems, &Seats)>();
     for (id, craft, systems, seats) in crafts.iter(world) {
-        let Some((worst, _)) = damaged(systems, most).min_by_key(|(_, integrity)| *integrity)
-        else {
+        let damaged = damaged(level.vehicles(), systems, most);
+        let Some((worst, _)) = damaged.min_by_key(|(_, integrity)| *integrity) else {
             continue;
         };
         let Some(vehicle) = level.vehicles().vehicle(craft.class) else {

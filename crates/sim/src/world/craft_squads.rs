@@ -5,18 +5,22 @@
 //! (`share_out`, `FormationRecord::place`). Here the simulation asks them.
 
 use sim_core::math::dot;
-use sim_core::{InternId, SimId};
+use sim_core::{CraftPos, InternId, SimId};
 use sim_world::contacts::Contacts;
 use sim_world::craft::{CraftPilot, Order, Wing};
 use vehicle_api::{Foe, Member, Orders, Place, Targets, VehicleCatalog, apart, share_out};
 
 use super::craft_missiles::Mark;
 use super::craft_sky::{Flight, Flown, Known};
+use super::craft_travel::along;
 use crate::action::WingOrder;
 
+/// A ship that flies somewhere gets the place this many metres ahead of it.
+const STEP_M: f32 = 500.0;
+
 /// A squad whose leader is gone or out of action gets the craft with the first place as
-/// its new leader, and the others move up. An order to attack somebody who is gone or
-/// out of action ends. Returns the pilots that changed.
+/// its new leader, and the others move up. An order to attack somebody who is gone, out of
+/// action or who has surrendered ends. Returns the pilots that changed.
 pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
     let is_lost =
         |flight: &Flight<'_>, id: SimId| flight.find(id).is_none_or(|craft| craft.seen.is_disabled);
@@ -58,8 +62,11 @@ pub(super) fn close_ranks(flight: &mut Flight<'_>) -> Vec<(SimId, CraftPilot)> {
         }
     }
     for (at, pilot) in pilots(flight) {
+        let is_over = |id: SimId| {
+            is_lost(flight, id) || flight.find(id).is_some_and(|craft| craft.has_given_up)
+        };
         if let Order::Attack(target) = pilot.order
-            && is_lost(flight, target)
+            && is_over(target)
             && let Some(pilot) = &mut flight.list[at].pilot
         {
             pilot.order = Order::Free;
@@ -119,12 +126,16 @@ pub(super) fn order(
 /// Where the craft `own` flies while it attacks nobody.
 fn place(flight: &Flight<'_>, catalog: &VehicleCatalog, own: &Flown<'_>) -> Option<Place> {
     let pilot = own.pilot?;
-    if let Order::Hold(at) = pilot.order {
-        return Some(Place {
-            at,
-            vel: [0.0; 3],
-            rot: own.seen.body.rot,
-        });
+    match pilot.order {
+        Order::Hold(at) => {
+            return Some(Place {
+                at,
+                vel: [0.0; 3],
+                rot: own.seen.body.rot,
+            });
+        }
+        Order::Go(at) => return on_way(own, at),
+        _ => {}
     }
     let wing = pilot.wing?;
     // Nobody follows a leader into a hangar or to a dock port.
@@ -132,6 +143,25 @@ fn place(flight: &Flight<'_>, catalog: &VehicleCatalog, own: &Flown<'_>) -> Opti
         .find(wing.leader)
         .filter(|leader| leader.holder.is_none())?;
     (catalog.formation(wing.formation)?).place(wing.slot, &leader.seen.body)
+}
+
+/// The next point on the way of `own` to `at`. It is so close that no ship hurries to it.
+fn on_way(own: &Flown<'_>, at: CraftPos) -> Option<Place> {
+    let from = own.seen.body.pos;
+    let way = at.minus(from);
+    let far = dot(way, way).sqrt();
+    let at = match far > STEP_M {
+        true => from.past(way.map(|part| f64::from(part * (STEP_M / far))))?,
+        false => at,
+    };
+    Some(Place {
+        at,
+        vel: [0.0; 3],
+        rot: match far > 1.0 {
+            true => along(way),
+            false => own.seen.body.rot,
+        },
+    })
 }
 
 /// What the pilot of `own` carries out now. The plan has picked the target already.
@@ -164,7 +194,7 @@ pub(super) fn new_orders(
     let targets = match order {
         Order::Attack(target) => Targets::Only(target),
         Order::Follow | Order::Hold(_) => Targets::Nobody,
-        Order::Free => shared((flight, contacts), catalog, own),
+        Order::Free | Order::Go(_) => shared((flight, contacts), catalog, own),
     };
     Orders {
         targets,
@@ -225,7 +255,7 @@ fn shared(
         .collect();
     let members: Vec<Member> = (squad.iter())
         .filter_map(|(_, craft)| {
-            let pilot = (craft.pilot).filter(|pilot| pilot.order == Order::Free)?;
+            let pilot = (craft.pilot).filter(|pilot| pilot.order.is_free())?;
             Some(Member {
                 id: craft.seen.id,
                 at: craft.seen.body.pos,

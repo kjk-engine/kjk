@@ -2210,7 +2210,9 @@ impl Snapshot {
     ) -> bool {
         use crate::combat::{FriendlyFire, Relation};
         let party = [shooter, target].map(|entity| self.in_party(entity));
-        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] {
+        let parts = |own: &crate::module::Boarding| own.parts(shooter.id.0, target.id.0);
+        let is_boarded = self.standing.boardings.iter().any(parts);
+        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] && !is_boarded {
             return false;
         }
         let side = |entity: &EntityState, party: bool| {
@@ -4197,13 +4199,64 @@ fn absent_cold_byte() -> Arc<[u8]> {
     ZERO.get_or_init(|| Arc::from(&[0u8][..])).clone()
 }
 
-fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
-    out.u32(u32::try_from(standing.len()).expect("fewer than 2^32 standings"));
-    for (&(a, b), &by) in standing {
+/// Set in the number of standings when the boardings follow them. A standing is a cell of a
+/// table of 256 by 256, so the number itself never needs this bit.
+const HAS_BOARDINGS: u32 = 1 << 31;
+
+/// The changed standings, and which crews board each other's ships.
+pub(crate) fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
+    let count = u32::try_from(standing.len()).expect("fewer than 2^16 standings");
+    let boards = !standing.boardings.is_empty();
+    out.u32(count | if boards { HAS_BOARDINGS } else { 0 });
+    for (&(a, b), &by) in standing.iter() {
         out.u8(a);
         out.u8(b);
         out.u16(by as u16);
     }
+    if boards {
+        out.u32(standing.boardings.len() as u32);
+        for boarding in &standing.boardings {
+            for (ship, crew) in boarding.ships.iter().zip(&boarding.crews) {
+                out.u32(*ship);
+                out.u32(crew.len() as u32);
+                for id in crew {
+                    out.u32(*id);
+                }
+            }
+        }
+    }
+}
+
+/// The boardings after the standings. `count` is the number of standings as it was read.
+pub(crate) fn decode_boardings(
+    input: &mut Reader,
+    count: u32,
+) -> Result<Vec<crate::module::Boarding>, DecodeError> {
+    let mut boardings = Vec::new();
+    if count & HAS_BOARDINGS == 0 {
+        return Ok(boardings);
+    }
+    for _ in 0..input.u32()? {
+        let mut boarding = crate::module::Boarding::default();
+        for (ship, crew) in boarding.ships.iter_mut().zip(&mut boarding.crews) {
+            *ship = input.u32()?;
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if crew.last().is_some_and(|last| *last >= id) {
+                    return Err(input.invalid("order of a crew", at));
+                }
+                crew.push(id);
+            }
+        }
+        boardings.push(boarding);
+    }
+    Ok(boardings)
+}
+
+/// How many standings `count` says.
+pub(crate) const fn standings_in(count: u32) -> u32 {
+    count & !HAS_BOARDINGS
 }
 
 fn decode_standing(
@@ -4214,7 +4267,8 @@ fn decode_standing(
     if !present {
         return Ok(standing);
     }
-    for _ in 0..input.u32()? {
+    let count = input.u32()?;
+    for _ in 0..standings_in(count) {
         let at = input.at();
         let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
         if standing
@@ -4225,6 +4279,7 @@ fn decode_standing(
         }
         standing.insert((a, b), by);
     }
+    standing.boardings = decode_boardings(input, count)?;
     Ok(standing)
 }
 

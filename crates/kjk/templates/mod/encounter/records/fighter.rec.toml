@@ -15,6 +15,9 @@ hull = [{ at = [0.0, 0.0, 0.0], half = [6.0, 5.0, 2.0] }]
 tuning = { vacuum = "{{ID}}:handling/my_fighter" }
 hull_points = 400
 signature = 0.8
+# A fighter that was shot down drifts on for two seconds and then breaks up.
+breaks_up_ms = 2000
+breaks_up_sound = "mgs_sith_expl"
 
 [records.fields.seats.pilot]
 kind = "pilot"

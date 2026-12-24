@@ -202,6 +202,8 @@ pub mod vehicle_buttons {
     /// Docks at the nearest port, or leaves the port. In [`ControlFrame`] it is
     /// set only in the tick in which the key went down.
     pub const DOCK: u16 = 1 << 13;
+    /// Leaves the ship in an escape pod. It works on foot inside of a ship too, near a
+    /// pod.
     pub const EJECT: u16 = 1 << 14;
 }
 
@@ -480,8 +482,20 @@ pub enum AttachSlot {
     /// It is held by this dock port of its own. [`Contact::Docked`] has the port
     /// of the other craft.
     Dock(u8),
+    /// The same, but the other craft holds it by force. Only that craft can let it go.
+    Held(u8),
     /// It stands inside.
     Interior,
+}
+
+impl AttachSlot {
+    /// The dock port of its own that holds a craft.
+    pub const fn port(self) -> Option<u8> {
+        match self {
+            Self::Dock(port) | Self::Held(port) => Some(port),
+            Self::Seat(_) | Self::Interior => None,
+        }
+    }
 }
 
 /// An entity that rides in the frame of another entity.
@@ -500,6 +514,7 @@ impl Attached {
             AttachSlot::Seat(seat) => (0, seat),
             AttachSlot::Dock(port) => (1, port),
             AttachSlot::Interior => (2, 0),
+            AttachSlot::Held(port) => (3, port),
         };
         out.u8(tag);
         out.u8(number);
@@ -512,6 +527,7 @@ impl Attached {
         let slot = match (input.u8()?, input.u8()?) {
             (0, seat) => AttachSlot::Seat(seat),
             (1, port) => AttachSlot::Dock(port),
+            (3, port) => AttachSlot::Held(port),
             (2, 0) => AttachSlot::Interior,
             _ => return Err(input.invalid("slot of an attached entity", at)),
         };
@@ -561,6 +577,9 @@ pub struct CraftSystems {
     pub shields: [i32; 4],
     /// How long each shield still waits after a hit until it charges.
     pub shield_wait_ms: [u16; 4],
+    /// For how long nobody has needed the craft any more, because it is out of action or
+    /// empty. It counts only for a craft that breaks up after some time.
+    pub spent_ms: u32,
 }
 
 impl CraftSystems {
@@ -584,6 +603,7 @@ impl CraftSystems {
         for wait_ms in self.shield_wait_ms {
             out.u16(wait_ms);
         }
+        out.u32(self.spent_ms);
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
@@ -629,6 +649,7 @@ impl CraftSystems {
             hull,
             shields: shields.map(|points| points as i32),
             shield_wait_ms: [input.u16()?, input.u16()?, input.u16()?, input.u16()?],
+            spent_ms: input.u32()?,
         })
     }
 }
@@ -748,6 +769,15 @@ pub enum Order {
     Attack(SimId),
     /// It goes to this place, stays there and attacks nobody.
     Hold(CraftPos),
+    /// It goes to this place, and it attacks the enemies that it finds on its way.
+    Go(CraftPos),
+}
+
+impl Order {
+    /// Whether the pilot looks for enemies.
+    pub fn is_free(&self) -> bool {
+        matches!(self, Self::Free | Self::Go(_))
+    }
 }
 
 impl Order {
@@ -763,6 +793,10 @@ impl Order {
                 out.u8(3);
                 place.encode(out);
             }
+            Self::Go(place) => {
+                out.u8(4);
+                place.encode(out);
+            }
         }
     }
 
@@ -773,9 +807,53 @@ impl Order {
             1 => Self::Follow,
             2 => Self::Attack(SimId(input.u32()?)),
             3 => Self::Hold(CraftPos::decode(input)?),
+            4 => Self::Go(CraftPos::decode(input)?),
             _ => return Err(input.invalid("order of a pilot", at)),
         })
     }
+}
+
+/// What an AI pilot does about a fight as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Choice {
+    /// It attacks its enemies.
+    #[default]
+    Fight = 0,
+    /// It gets away from them.
+    Flee = 1,
+    /// It leaves them its cargo and gets away.
+    DropCargo = 2,
+    /// It stops and does not fire any more. Nobody attacks it then.
+    Surrender = 3,
+    /// It asks its friends to come, and goes on with the fight.
+    CallForHelp = 4,
+}
+
+impl Choice {
+    pub const ALL: [Self; 5] = [
+        Self::Fight,
+        Self::Flee,
+        Self::DropCargo,
+        Self::Surrender,
+        Self::CallForHelp,
+    ];
+}
+
+/// The goods in a craft, as far as its pilot cares about them in a fight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum Cargo {
+    #[default]
+    None = 0,
+    /// Goods that others may want to have.
+    Own = 1,
+    /// It threw its goods away, and nobody has seen to them yet.
+    Dropped = 2,
+    /// Goods that it took from somebody else.
+    Loot = 3,
+}
+
+impl Cargo {
+    const ALL: [Self; 4] = [Self::None, Self::Own, Self::Dropped, Self::Loot];
 }
 
 /// An AI pilot of a craft. It flies the craft whenever no player steers it. The
@@ -813,6 +891,11 @@ pub struct CraftPilot {
     /// How far it aims past the target, to the left and up. A full turn has
     /// 65,536 steps.
     pub error: [i16; 2],
+    /// What it does about the fight as a whole.
+    pub choice: Choice,
+    /// It has called for help in this fight.
+    pub has_called: bool,
+    pub cargo: Cargo,
 }
 
 impl CraftPilot {
@@ -828,7 +911,12 @@ impl CraftPilot {
     fn encode(&self, out: &mut Writer) {
         self.skill.encode(out);
         out.u8(self.faction);
-        let flags = [self.party, self.stands_in, self.wing.is_some()];
+        let flags = [
+            self.party,
+            self.stands_in,
+            self.wing.is_some(),
+            self.has_called,
+        ];
         out.u8((flags.iter().enumerate()).fold(0, |all, (bit, is)| all | u8::from(*is) << bit));
         if let Some(wing) = &self.wing {
             wing.encode(out);
@@ -846,13 +934,15 @@ impl CraftPilot {
         for value in self.error {
             out.u16(value as u16);
         }
+        out.u8(self.choice as u8);
+        out.u8(self.cargo as u8);
     }
 
     fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
         let (skill, faction) = (InternId::decode(input)?, input.u8()?);
         let at = input.at();
         let flags = input.u8()?;
-        if flags >= 1 << 3 {
+        if flags >= 1 << 4 {
             return Err(input.invalid("flags of a pilot", at));
         }
         let wing = (flags & 1 << 2 != 0).then(|| Wing::decode(input));
@@ -881,6 +971,18 @@ impl CraftPilot {
             accel,
             away: CraftPos::decode(input)?,
             error: [input.u16()? as i16, input.u16()? as i16],
+            has_called: flags & 1 << 3 != 0,
+            choice: {
+                let at = input.at();
+                let code = usize::from(input.u8()?);
+                (Choice::ALL.get(code).copied())
+                    .ok_or_else(|| input.invalid("choice of a pilot", at))?
+            },
+            cargo: {
+                let at = input.at();
+                let code = usize::from(input.u8()?);
+                (Cargo::ALL.get(code).copied()).ok_or_else(|| input.invalid("cargo", at))?
+            },
         })
     }
 }
@@ -890,7 +992,7 @@ impl CraftPilot {
 impl Rebase for CraftPilot {
     fn rebase(&mut self, way: RigidXform) {
         let held = match &mut self.order {
-            Order::Hold(place) => Some(place),
+            Order::Hold(place) | Order::Go(place) => Some(place),
             _ => None,
         };
         for place in [&mut self.place, &mut self.away].into_iter().chain(held) {
@@ -1288,6 +1390,11 @@ pub struct CraftHit {
 /// `Stage::HitVehicles` takes them, so none is left between two ticks.
 #[derive(Debug, Clone, PartialEq, Default, Resource)]
 pub struct CraftHits(pub Vec<CraftHit>);
+
+/// The hits of the last tick, for whoever measures a fight. A world has this list only when
+/// somebody has put it there, and it is in no snapshot and no save.
+#[derive(Debug, Clone, PartialEq, Default, Resource)]
+pub struct CraftHitLog(pub Vec<CraftHit>);
 
 /// The shots of crafts that fly in a cell, in the order in which they were
 /// fired.

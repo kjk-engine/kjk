@@ -15,7 +15,7 @@ use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickI
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
-    CellPrepare, Cells, UniversePart,
+    CellPrepare, Cells, UniversePart, of_universe,
 };
 pub use super::cells_probes::viewer::Past;
 use super::client::confirmed_mask;
@@ -24,7 +24,7 @@ use super::msg::{CommandRun, Commands, Fragment, Message, Payload, read_cells_ho
 use super::parts::{Assembly, CellPart, Fragments};
 use super::probes::credentials;
 use crate::codec::{CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held};
-use crate::handshake::{self, Refusal};
+use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Link;
 use crate::wire::{self, Class, frame};
 use crate::{NetTime, Peer};
@@ -338,6 +338,8 @@ pub struct CellClient {
     /// The host started the cell form.
     pub switched: bool,
     pub seat: Option<Seat>,
+    /// With it the player gets the seat back after the connection was lost.
+    pub token: Option<u64>,
     pub loads: Loads,
     /// The client sends no frames with commands, as if its game stood still.
     pub silent: bool,
@@ -360,9 +362,15 @@ pub struct CellClient {
 }
 
 impl CellClient {
-    /// Starts to join a host. `nonce` differs between two clients.
-    pub fn connect(now: NetTime, nonce: u64) -> CellClient {
-        let shaking = handshake::Client::new(now, HOST, nonce, credentials("cells"), None);
+    /// Starts to join a host. `nonce` differs between two clients. A player who lost the
+    /// connection gets the same seat back with the token of the old client
+    /// ([`Self::token`]).
+    pub fn connect(now: NetTime, nonce: u64, reconnect: Option<u64>) -> CellClient {
+        let credentials = Credentials {
+            reconnect,
+            ..credentials("cells")
+        };
+        let shaking = handshake::Client::new(now, HOST, nonce, credentials, None);
         let shaking = shaking.expect("a probe's handshake");
         CellClient {
             way: Way::Shaking(Box::new(shaking), Vec::new()),
@@ -370,6 +378,7 @@ impl CellClient {
             cells: ClientCells::default(),
             switched: false,
             seat: None,
+            token: None,
             loads: Loads::After(0),
             silent: false,
             universe: UniversePart::default(),
@@ -501,6 +510,7 @@ impl CellClient {
         match message {
             Message::Welcome(welcome) => {
                 self.seat = Some(welcome.seat);
+                self.token = Some(welcome.token);
                 self.classic = Some(Classic::new(welcome.epoch));
             }
             Message::Level(_) | Message::Lobby { .. } | Message::SaveCopy(_) => {}
@@ -605,9 +615,11 @@ impl CellClient {
         }
     }
 
-    /// The player asks for something in the cell of its character.
+    /// The player asks for something in the cell of its character, or in the whole
+    /// universe.
     pub fn act(&mut self, action: Action) {
-        let home = self.home().filter(|_| self.switched);
+        let has_cell = self.switched && !of_universe(&action);
+        let home = self.home().filter(|_| has_cell);
         let asked = match home.and_then(|cell| Some((cell, self.cells.cells.get(&cell)?))) {
             Some((cell, there)) => Message::CellAction(CellAction {
                 cell,

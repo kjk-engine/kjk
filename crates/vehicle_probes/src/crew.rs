@@ -35,13 +35,16 @@ use sim_world::craft::{
 use sim_world::input::VehicleAxes;
 use universe_host::host::{CellChange, Cells, NewCell, Used};
 use universe_host::probes::rig::{Begun, Levels, Rig, Saved};
-use vehicle_api::{GunReach, Orders, PilotView, SeenCraft, VehicleCatalog};
+use vehicle_api::{
+    GunReach, HandlingStep, Orders, PilotView, SeenCraft, Surroundings, Touch, VehicleCatalog,
+};
 
 use crate::docks::{
     ABOARD, AIRLOCK, DOCK_FRONT, FLOOR_M, INSIDE, Voyage, frame_of, level_at, level_of, port_of,
 };
 use crate::{
-    CELL as SPACE, COURIER, Drive, ahead, empty_module, holding, length, soles, turning, vehicles,
+    CELL as SPACE, COURIER, Drive, TICK_MS, ahead, empty_module, holding, length, soles, turning,
+    vehicles,
 };
 
 /// The places of the two players in [`Rig::guests`]. They are their seats too.
@@ -80,7 +83,7 @@ const ENEMY_M: f64 = 1_500.0;
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 
 /// The bad connection: 250 ms there and back, and 8% of the packets are lost.
-fn line() -> Conditions {
+pub fn line() -> Conditions {
     conditions(125, 15, 8, 1)
 }
 
@@ -109,14 +112,14 @@ impl Doing {
 }
 
 /// The cells of the game: which of them run, and where they are.
-struct ShipCells {
+pub struct ShipCells {
     cells: BTreeMap<CellId, (CellFrame, Level)>,
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
 }
 
 impl ShipCells {
-    fn new(levels: &Levels, ship: SimId, station: SimId) -> Box<Self> {
+    pub fn new(levels: &Levels, ship: SimId, station: SimId) -> Box<Self> {
         let frame = |cell| match cell {
             ABOARD => frame_of(ABOARD, ship),
             INSIDE => frame_of(INSIDE, station),
@@ -188,6 +191,9 @@ pub struct Own {
     turned: i16,
 }
 
+/// The number of the station in a session without one.
+pub const NO_STATION: SimId = SimId(u32::MAX);
+
 /// The session of the players in one ship.
 pub struct Crew {
     pub rig: Rig,
@@ -257,11 +263,19 @@ impl Crew {
         });
         rig.gather(usize::from(seats));
         Self {
+            station,
+            ..Self::over(rig, catalog, levels, ship)
+        }
+    }
+
+    /// The crew of `ship` in a session without a station.
+    pub fn over(rig: Rig, catalog: Arc<VehicleCatalog>, levels: Levels, ship: SimId) -> Self {
+        Self {
             rig,
             catalog,
             levels,
             ship,
-            station,
+            station: NO_STATION,
             woke: 0,
             runs: BTreeSet::new(),
             off_floor_m: 0.0,
@@ -462,6 +476,9 @@ pub const fn through(at: [f32; 2], cell: CellId) -> Goal {
 pub struct Walk {
     player: usize,
     goals: VecDeque<Goal>,
+    /// The character lets itself come to a stop. Orders arrive late, so somebody who only
+    /// turned to the place would walk in a circle around it.
+    stops: bool,
 }
 
 impl Walk {
@@ -474,6 +491,7 @@ impl Walk {
         Self {
             player,
             goals: goals.iter().copied().collect(),
+            stops: false,
         }
     }
 
@@ -492,10 +510,12 @@ impl Walk {
         let way: [f32; 2] =
             std::array::from_fn(|axis| goal.at[axis] - own.at[axis] - own.vel[axis] * late);
         let far = way[0].hypot(way[1]);
-        if goal.into.is_none() && far < NEAR_M {
-            if length(own.vel) < 0.1 {
-                self.goals.pop_front();
-            }
+        let stands = length(own.vel) < 0.1;
+        if goal.into.is_none() && far < NEAR_M && stands {
+            self.goals.pop_front();
+        }
+        self.stops = goal.into.is_none() && !stands && (self.stops || far < 2.0 * NEAR_M);
+        if self.stops || goal.into.is_none() && far < NEAR_M {
             return Doing::default();
         }
         let mut angles = view_angles(0.0, atan2_deg(way[1], way[0]));
@@ -663,6 +683,23 @@ const HABITS: [(&str, f32); 4] = [
     ("turn_share", 1.0),
 ];
 
+/// Open space, as the player imagines it.
+struct Empty;
+
+impl Surroundings for Empty {
+    fn ray(&self, _: [f32; 3], _: [f32; 3]) -> Option<Touch> {
+        None
+    }
+
+    fn sweep(&self, _: [f32; 3], _: [f32; 3], _: f32) -> Option<Touch> {
+        None
+    }
+
+    fn is_clear(&self, _: [f32; 3], _: f32) -> bool {
+        true
+    }
+}
+
 /// The first player fights `enemy`. The player aims like the AI pilot that comes
 /// with kjk, but sees everything late. The ship stands still and turns towards the
 /// enemy, because two ships that fly at each other are past each other too soon.
@@ -671,6 +708,10 @@ pub struct Fighting {
     mind: CraftPilot,
     dice: SimRng,
     numbers: Vec<f32>,
+    /// What the player did with the stick, each with the tick in which it works. The
+    /// player knows what the ship will do with the orders that are still on their way.
+    /// Without that the nose would swing to and fro around the enemy.
+    given: VecDeque<(u64, [i16; 3])>,
 }
 
 impl Fighting {
@@ -687,7 +728,40 @@ impl Fighting {
             mind: CraftPilot::new(skill.id, factions::NEUTRAL),
             dice: SimRng::new(7, 7),
             numbers,
+            given: VecDeque::new(),
         })
+    }
+
+    /// The player's ship in the tick `works`, when the next order gets to the host.
+    /// `craft` is what the player saw of it in the tick `seen`.
+    fn own_ship(
+        &mut self,
+        catalog: &VehicleCatalog,
+        craft: &CraftState,
+        (seen, works): (u64, u64),
+    ) -> Option<RigidState> {
+        while self.given.get(1).is_some_and(|(tick, _)| *tick <= seen) {
+            self.given.pop_front();
+        }
+        let mut body = craft.body?;
+        let vehicle = catalog.vehicle(body.class)?;
+        let tuning = catalog.tuning(vehicle.tuning(Medium::Vacuum))?;
+        let step = HandlingStep {
+            msec: TICK_MS,
+            numbers: &tuning.numbers,
+            vehicle,
+            path: None,
+            stats: craft.stats.as_ref()?,
+            medium: Medium::Vacuum,
+            gravity: [0.0; 3],
+            around: &Empty,
+        };
+        for tick in seen + 1..works {
+            let given = self.given.iter().rev().find(|(at, _)| *at <= tick);
+            body.control.rotate = given.map_or([0; 3], |(_, rotate)| *rotate);
+            tuning.model.step(&mut body, &step);
+        }
+        Some(body.body)
     }
 
     pub fn next(&mut self, crew: &Crew) -> Result<Doing, String> {
@@ -716,8 +790,14 @@ impl Fighting {
         let Some(at) = seen.iter().position(|craft| craft.id == crew.ship) else {
             return Ok(Doing::default());
         };
-        let own = seen.remove(at);
-        let stats = (craft_in(space, crew.ship).and_then(|craft| craft.stats)).ok_or("no stats")?;
+        let ship = craft_in(space, crew.ship).ok_or("no ship")?;
+        let works = crew.rig.host.tick() + ORDER_TICKS;
+        let body = self.own_ship(&crew.catalog, ship, (space.tick, works));
+        let own = SeenCraft {
+            body: body.ok_or("the ship cannot fly")?,
+            ..seen.remove(at)
+        };
+        let stats = ship.stats.ok_or("no stats")?;
         let gun = InternId::of("kjk.vehicles:part/light_laser_cannon");
         let shot = &(crew.catalog.gun(gun)).ok_or("no such gun")?.shot.record;
         let view = PilotView {
@@ -738,6 +818,7 @@ impl Fighting {
         (skill.model).plan(&mut self.mind, &view, &mut self.dice);
         let steering = skill.model.steer(&self.mind, &view);
         let control = steering.control;
+        self.given.push_back((works, control.rotate));
         let fires = steering.fires & triggers::FIRST != 0;
         let command = Command {
             buttons: if fires { buttons::ATTACK } else { 0 },

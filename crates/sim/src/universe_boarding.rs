@@ -1,0 +1,192 @@
+//! Crews that board each other's ships.
+//!
+//! Two crafts can be joined by force: with a tractor beam, or by boarders who break through
+//! the hull. Everybody who is aboard one of them at that moment is an enemy of everybody
+//! aboard the other one until the crafts part. The list is in the campaign with the
+//! standings of the factions, so every cell and every client judges by it, and a saved game
+//! keeps it. Somebody who comes aboard later stands as the factions do.
+//!
+//! A small craft such as a boarding pod has no inside of its own. Who stands up in it comes
+//! out behind the port of the other craft, and gets back into it from there.
+
+use sim_core::math::Vec3;
+use sim_core::universe::CrossingEntry;
+use sim_core::{CellId, SimId};
+use sim_world::object::Boarding;
+use vehicle_api::DockPort;
+
+use crate::input::Seat;
+use crate::notice::Notice;
+use crate::universe::Universe;
+use crate::world::craft_docks::Joined;
+use crate::world::craft_seats;
+
+/// Where somebody comes out behind a port: how far behind it and how far to the side, in
+/// metres. The first place with room is taken.
+const BEHIND_M: [[f32; 2]; 7] = [
+    [1.0, 0.0],
+    [1.0, 0.8],
+    [1.0, -0.8],
+    [1.8, 0.0],
+    [1.8, 0.8],
+    [1.8, -0.8],
+    [2.6, 0.0],
+];
+
+/// A craft without an inside at a port of a craft that has one.
+#[derive(Clone, Copy)]
+struct Beside {
+    /// The cell that both crafts are in.
+    home: CellId,
+    craft: SimId,
+    /// The cell inside of the other craft, and the port of that craft.
+    inside: CellId,
+    port: DockPort,
+}
+
+impl Universe {
+    /// Notes which crews are enemies because their crafts are joined by force. `joined` are
+    /// the crafts that are at a port now.
+    pub(crate) fn board(&mut self, joined: &[(CellId, Joined)]) {
+        let ships = |pair: &Joined| [pair.craft.0, pair.parent.0];
+        let forced = || joined.iter().filter(|(_, pair)| pair.by_force);
+        let known = &self.campaign().scripts.reputation.boardings;
+        let is_same = known.len() == forced().count()
+            && forced().all(|(_, pair)| known.iter().any(|own| own.ships == ships(pair)));
+        if is_same {
+            return;
+        }
+        let mut now: Vec<Boarding> = Vec::new();
+        for (home, pair) in forced() {
+            let known = &self.campaign().scripts.reputation.boardings;
+            let old = known.iter().find(|own| own.ships == ships(pair)).cloned();
+            now.push(old.unwrap_or_else(|| Boarding {
+                ships: ships(pair),
+                crews: [pair.craft, pair.parent].map(|craft| self.everybody_aboard(*home, craft)),
+            }));
+        }
+        self.set_boardings(now);
+    }
+
+    /// The characters in the seats of `craft`, which is in the cell `home`, and those in the
+    /// inside of it, by rising number.
+    fn everybody_aboard(&mut self, home: CellId, craft: SimId) -> Vec<u32> {
+        let inside = self.insides().get(&craft).copied();
+        let mut crew: Vec<SimId> = Vec::new();
+        if let Some(cell) = self.cell_mut(home) {
+            crew.extend(craft_seats::seated(cell.peek(), craft));
+        }
+        if let Some(cell) = inside.and_then(|inside| self.cell_mut(inside)) {
+            crew.extend(craft_seats::everybody(cell.peek()));
+        }
+        let mut crew: Vec<u32> = crew.into_iter().map(|id| id.0).collect();
+        crew.sort_unstable();
+        crew.dedup();
+        crew
+    }
+
+    /// The crafts without an inside that are at a port of a craft with one.
+    fn beside_ports(&mut self) -> Vec<Beside> {
+        let insides = self.insides();
+        let joined = self.joined_crafts();
+        let ends = joined.iter().flat_map(|(home, pair)| {
+            [
+                (*home, pair.craft, pair.parent, pair.parent_port),
+                (*home, pair.parent, pair.craft, pair.port),
+            ]
+        });
+        ends.filter(|(_, craft, ..)| !insides.contains_key(craft))
+            .filter_map(|(home, craft, other, port)| {
+                let inside = *insides.get(&other)?;
+                (inside != home).then_some(Beside {
+                    home,
+                    craft,
+                    inside,
+                    port,
+                })
+            })
+            .collect()
+    }
+
+    /// Lets everybody who wants to leave a seat of a craft without an inside go through the
+    /// port that it is at. `pressed` are the players that hold the use key, and `asked`
+    /// those that want to sit down somewhere. Somebody for whom there is no room stays in
+    /// the seat.
+    pub(crate) fn leave_through_ports(
+        &mut self,
+        pressed: &[Seat],
+        asked: &[Seat],
+    ) -> Vec<CrossingEntry> {
+        let mut went = Vec::new();
+        if pressed.is_empty() {
+            return went;
+        }
+        for beside in self.beside_ports() {
+            let Beside { home, inside, .. } = beside;
+            let Some(cell) = self.cell_mut(home) else {
+                continue;
+            };
+            let rising = craft_seats::rising(cell.peek(), beside.craft, pressed, asked);
+            for one in rising.iter().filter(|one| !one.falls) {
+                if self.is_held_back(one.seat, inside) {
+                    continue;
+                }
+                let places = behind(&beside.port);
+                let place = (self.cell_mut(inside))
+                    .and_then(|cell| craft_seats::room_at(cell.peek(), one.id, &places));
+                let Some(place) = place else {
+                    continue;
+                };
+                if let Some(cell) = self.cell_mut(home) {
+                    craft_seats::let_out(cell.peek(), one.id);
+                }
+                went.extend(self.carry_over(one.id, (home, inside), place));
+            }
+        }
+        went
+    }
+
+    /// Lets the player `seat` sit down in the seat `nth` of `craft`, which has no inside and
+    /// is at a port of the craft that the player is in. The answer is none when it is not.
+    pub(crate) fn enter_through_port(
+        &mut self,
+        seat: Seat,
+        (craft, nth): (SimId, u8),
+    ) -> Option<Result<CrossingEntry, Notice>> {
+        let here = self.seat_cell(seat)?;
+        let beside = (self.beside_ports().into_iter())
+            .find(|beside| beside.craft == craft && beside.inside == here)?;
+        Some(self.sit_behind(seat, &beside, nth))
+    }
+
+    fn sit_behind(
+        &mut self,
+        seat: Seat,
+        beside: &Beside,
+        nth: u8,
+    ) -> Result<CrossingEntry, Notice> {
+        let person = (self.cell_mut(beside.inside))
+            .and_then(|cell| craft_seats::person(cell.peek(), seat))
+            .ok_or(Notice::CannotUse)?;
+        if self.is_held_back(Some(seat), beside.home) {
+            return Err(Notice::CannotUse);
+        }
+        let cell = self.cell_mut(beside.home).ok_or(Notice::CannotUse)?;
+        let port = beside.port.at.pos.metres_f32();
+        let place = craft_seats::sits_behind(cell.peek(), &person, port, (beside.craft, nth))?;
+        self.carry_over(person.id, (beside.inside, beside.home), place)
+            .ok_or(Notice::CannotUse)
+    }
+}
+
+/// Where the soles of somebody who comes through `port` can be, in metres of the inside of
+/// its craft.
+fn behind(port: &DockPort) -> Vec<Vec3> {
+    let [.., high] = port.half;
+    (BEHIND_M.iter())
+        .map(|&[back, side]| {
+            let at = port.at.point([-back, side, -high]);
+            craft_seats::origin_over(at.map(|metres| metres as f32))
+        })
+        .collect()
+}

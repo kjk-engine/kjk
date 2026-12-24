@@ -157,6 +157,10 @@ seconds and comes out above the planet, on the side of its star.
 
 The console has `travel land dantooine_courtyard` and `travel launch` for this.
 
+A ship with a ramp lets it down when it stands still on the ground, and everybody can walk
+in and out. The ramp goes up when the ship prepares to take off. Whoever is outside then
+stays in the area. `docs/VEHICLES.md` describes the ramps.
+
 The landing places belong to the record of the area.
 
 ```toml
@@ -334,6 +338,9 @@ probes`. The second one needs the installed games, because it compares the recor
   the star systems of the area.
 - Only the host asks the travel rules. The random numbers of a jump come from the seed of
   the universe, the number of the ship and the time. A replay gets the same ones.
+- `Universe::interrupt_travel` ends the journey of a ship in the next tick, whatever the
+  travel rules say. A charge stops, a fast flight ends where the ship is, and a ship in a
+  jump comes out between the stars. A ship that is landing or taking off cannot be stopped.
 - `Universe::last_travels` says what happened to travelling ships in the last tick.
 
 The checks are the group `travel` of `kjk sim probes`.
@@ -355,6 +362,8 @@ The checks are the group `travel` of `kjk sim probes`.
 - Landing places in most areas of the games, and buttons for landing and taking off.
 - `port` and `poi` are read and checked, but nothing uses them in play.
 - Other ships that travel on their own.
+- A server with a universe for each planet. The simulation can move a ship from one universe
+  to another (`docs/NET.md`), but no host does it yet.
 - A galaxy map that shows the games' own planets from their records. It still takes
   them from `planetary.2da`.
 - Records of the Ebon Hawk and of the large ships of the two games.

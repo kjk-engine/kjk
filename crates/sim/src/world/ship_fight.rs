@@ -219,7 +219,7 @@ pub(crate) fn bring(world: &mut World, level: &Level, group: &EncounterGroup, sh
 }
 
 /// `body`, or a place above it where no other craft is.
-fn with_room(
+pub(super) fn with_room(
     world: &mut World,
     level: &Level,
     vehicle: &VehicleDef,

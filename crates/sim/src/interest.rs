@@ -124,6 +124,27 @@ impl<'a> Doors<'a> {
             })
     }
 
+    /// The cell that a character is in after it stood up from a seat of `craft`. It is the
+    /// inside of the craft. A craft without one, such as a boarding pod, lets its crew out
+    /// into the craft that it is joined to.
+    fn way_in(&self, craft: SimId, snapshots: &Snapshots) -> Option<CellId> {
+        if let Some(own) = self.insides.get(&craft) {
+            return Some(*own);
+        }
+        let home = self.universe.entity_cell(craft)?;
+        let crafts = &snapshots.get(&home)?.crafts;
+        let joined = crafts.iter().filter_map(|(id, state)| {
+            let on = state.attached.filter(|on| on.slot.port().is_some())?;
+            match (*id == craft, on.parent == craft) {
+                (true, _) => Some(on.parent),
+                (_, true) => Some(*id),
+                _ => None,
+            }
+        });
+        let mut insides = joined.filter_map(|other| self.insides.get(&other));
+        insides.next().copied()
+    }
+
     /// The portals that lead out of `cell`, each with the cell behind it.
     fn out_of(&self, cell: CellId) -> impl Iterator<Item = (&'a Portal, CellId)> {
         (self.portals.get(&cell).into_iter().flatten())
@@ -195,8 +216,8 @@ impl<'a> Doors<'a> {
             set.see_from(from);
         }
         // Who stands up from the seat is inside at once.
-        if let Some(inside) = craft.and_then(|craft| self.insides.get(&craft)) {
-            set.add(*inside, Why::Craft, eye(frames, *inside, None));
+        if let Some(inside) = craft.and_then(|craft| self.way_in(craft, snapshots)) {
+            set.add(inside, Why::Craft, eye(frames, inside, None));
         }
         for cell in self.universe.coming_cells(seat) {
             let there = from.seen_from(frames, cell);

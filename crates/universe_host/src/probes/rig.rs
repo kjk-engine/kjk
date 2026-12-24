@@ -483,6 +483,8 @@ pub struct Rig {
     pub server: Server,
     pub host: UniverseHost,
     pub guests: Vec<Guest>,
+    /// How many clients there were so far.
+    joined: u32,
     pub link: Conditions,
     /// Only a session with one cell has it.
     pub mirror: Option<Mirror>,
@@ -552,6 +554,7 @@ impl Rig {
             server,
             host,
             guests: Vec::new(),
+            joined: 0,
             link,
             mirror,
             past: BTreeMap::new(),
@@ -569,10 +572,23 @@ impl Rig {
 
     /// Another player joins. Returns its place in `guests`.
     pub fn join(&mut self) -> usize {
-        let at = self.guests.len();
-        let number = at as u32 + 1;
-        self.guests.push(Guest {
-            client: CellClient::connect(self.now, number.into()),
+        let guest = self.newcomer(None);
+        self.guests.push(guest);
+        self.guests.len() - 1
+    }
+
+    /// The player `lost`, who lost the connection, joins again from another address and
+    /// has the same place in `guests`. Returns what the old client was.
+    pub fn join_again(&mut self, lost: usize) -> Guest {
+        let guest = self.newcomer(self.guests[lost].client.token);
+        std::mem::replace(&mut self.guests[lost], guest)
+    }
+
+    fn newcomer(&mut self, token: Option<u64>) -> Guest {
+        self.joined += 1;
+        let number = self.joined;
+        Guest {
+            client: CellClient::connect(self.now, number.into(), token),
             peer: Peer::Local(number),
             up: Shaper::new(self.link, u64::from(number) * 2),
             down: Shaper::new(self.link, u64::from(number) * 2 + 1),
@@ -595,8 +611,7 @@ impl Rig {
             oldest: 0,
             faults: BTreeMap::new(),
             sent_cells: BTreeSet::new(),
-        });
-        at
+        }
     }
 
     /// One turn of everybody's loop.

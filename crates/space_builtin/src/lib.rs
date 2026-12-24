@@ -1,7 +1,7 @@
-//! The star system, the generator and the travel rules that come with kjk.
+//! The star system, the generator, the travel rules and the economy that come with kjk.
 //!
-//! [`register`] adds this crate to an engine: its generators, its travel rules and the
-//! records of its star system. They are records like those of a mod, and a mod can change
+//! [`register`] adds this crate to an engine: its generators, its travel rules, its economy
+//! and the records of its star system. They are records like those of a mod, and a mod can change
 //! every field of them. [`catalog`] checks the records of kjk and of the mods
 //! together, and it adds the systems that a generator made up.
 
@@ -12,7 +12,9 @@ use std::collections::BTreeSet;
 use record::{ContentRecords, RecordProblem, catalog_of, own_records};
 use sim_world::engine::{EngineBuilder, EngineError, NativePlugin};
 use space_api::records::schemas;
-use space_api::{GeneratedGalaxies, SpaceEngine, SpacePlugins, TravelEngine, UniverseCatalog};
+use space_api::{
+    EconomyEngine, GeneratedGalaxies, SpaceEngine, SpacePlugins, TravelEngine, UniverseCatalog,
+};
 use vehicle_api::VehicleCatalog;
 
 pub use frontier::FrontierV1;
@@ -25,7 +27,7 @@ pub const OWNER: &str = "kjk.space";
 pub const VERSION: &str = "1.0.0";
 
 /// The record files of this crate, each with its name.
-const FILES: [(&str, &str); 2] = [
+const FILES: [(&str, &str); 3] = [
     (
         "halvane.rec.toml",
         include_str!("../records/halvane.rec.toml"),
@@ -34,9 +36,13 @@ const FILES: [(&str, &str); 2] = [
         "hyperdrive.rec.toml",
         include_str!("../records/hyperdrive.rec.toml"),
     ),
+    (
+        "market.rec.toml",
+        include_str!("../records/market.rec.toml"),
+    ),
 ];
 
-/// Adds the generators, the travel rules and the star system of kjk to an engine.
+/// Adds the generators, the travel rules, the economy and the star system of kjk to an engine.
 pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
     engine.plugin(NativePlugin {
         id: OWNER,
@@ -45,6 +51,7 @@ pub fn register(engine: &mut EngineBuilder) -> Result<(), EngineError> {
     })?;
     engine.system_generator(FrontierV1)?;
     engine.travel_rules(space_core::Hyperdrive)?;
+    engine.economy_model(space_core::Market)?;
     records()
         .and_then(|own| engine.registry::<ContentRecords>().add(own))
         .map_err(|why| EngineError::Wrong {
@@ -82,7 +89,7 @@ pub fn catalog(
             .filter(|record| !own.contains(record.id.as_str()))
             .map(|record| (record.id.as_str(), &record.fields));
         let hand_made = read().map(|(id, json)| (id, made.galaxies.get(id).unwrap_or(json)));
-        match UniverseCatalog::build(hand_made.chain(written), vehicles, &plugins.travels) {
+        match UniverseCatalog::build(hand_made.chain(written), vehicles, plugins) {
             Ok(catalog) if made.errors.is_empty() => Ok(catalog),
             built => {
                 made.errors.extend(built.err().into_iter().flatten());

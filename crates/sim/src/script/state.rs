@@ -1759,12 +1759,7 @@ impl State {
             encode_use(out, intent.talent);
         }
         self.watch.encode(out);
-        out.u32(self.reputation.len() as u32);
-        for (&(a, b), by) in self.reputation.iter() {
-            out.u8(a);
-            out.u8(b);
-            out.u16(*by as u16);
-        }
+        crate::snapshot::encode_standing(&self.reputation, out);
         out.u32(self.traps.len() as u32);
         for (id, trap) in &self.traps {
             out.u32(*id);
@@ -2135,7 +2130,8 @@ impl State {
         state.watch = Watch::decode(input)?;
         let by_cell = input.since(crate::since::save::REPUTATION_HELD);
         let rep = std::sync::Arc::make_mut(&mut state.reputation);
-        for _ in 0..input.u32()? {
+        let count = input.u32()?;
+        for _ in 0..crate::snapshot::standings_in(count) {
             let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
             if by_cell {
                 rep.insert((a, b), by);
@@ -2143,6 +2139,7 @@ impl State {
                 rep.extend(crate::module::adjustment_cells(a, b, by));
             }
         }
+        rep.boardings = crate::snapshot::decode_boardings(input, count)?;
         for _ in 0..input.u32()? {
             let id = input.u32()?;
             let detected_by = decode_ids(input)?;

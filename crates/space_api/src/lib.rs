@@ -1,8 +1,8 @@
 //! The contract between the engine and space.
 //!
 //! - [`records`] has the typed form of the records `galaxy`, `system`, `body`,
-//!   `station`, `site`, `lane`, `port`, `poi`, `look` and `travel`. `kjk mod check` and
-//!   editors read their schemas from it.
+//!   `station`, `site`, `lane`, `port`, `poi`, `look`, `travel`, `good`, `market`,
+//!   `economy` and `traffic`. `kjk mod check` and editors read their schemas from it.
 //! - [`UniverseCatalog`] has the checked star systems of a game with its mods. The
 //!   simulation and the views read it and never the records.
 //! - [`Orbit`] and [`Spin`] say where a place is at a moment of the galaxy's time.
@@ -12,13 +12,21 @@
 //!   so that an old save keeps its own galaxy.
 //! - [`TravelRules`] is what a crate implements to decide how ships travel between the
 //!   places of a galaxy. A [`TravelDef`] is such rules with the numbers of a record.
-//! - [`SpacePlugins`] has the generators and the travel rules of an engine.
+//! - [`EconomyModel`] is what a crate implements to make the prices of the markets and to
+//!   tell traders where to go. An [`EconomyDef`] is such a model with the numbers of a
+//!   record.
+//! - [`Traffic`] has the ships that fly while no player is near, and what the markets have
+//!   in stock.
+//! - [`SpacePlugins`] has the generators, the travel rules and the economies of an engine.
 
 mod catalog;
 mod generator;
+mod market;
 mod orbit;
 pub mod records;
+mod traffic;
 mod travel;
+mod trip;
 
 use sim_world::engine::Engine;
 
@@ -30,18 +38,25 @@ pub use generator::{
     GeneratedGalaxies, GeneratedRecord, Generation, GeneratorRegistry, LIGHT_YEAR_KM, MadeBy,
     SECTOR_KM, SpaceEngine, SystemGenerator, sector_of,
 };
+pub use market::{
+    DEFAULT_ECONOMY, Deal, EconomyDef, EconomyEngine, EconomyModel, EconomyRegistry, GoodDef,
+    MarketDef, Offer, Shelf, ShelfDef, Trader,
+};
 pub use orbit::{Orbit, Spin};
 pub use record_types::{CatalogError, FieldError, ShownText};
+pub use traffic::{Fleet, FleetShip, Skies, Stay, Traffic, TrafficDef, TrafficEvent, TrafficStep};
 pub use travel::{
     Arrival, Cruising, DEFAULT_TRAVEL, Departure, JumpPlan, Refusal, Spot, Stage, TravelDef,
     TravelEngine, TravelRegistry, TravelRules,
 };
+pub use trip::{HOUR_MS, Trip, Whereabouts};
 
 /// What the crates of an engine add to space. The star systems of a game are made with it.
 #[derive(Clone, Default)]
 pub struct SpacePlugins {
     pub generators: GeneratorRegistry,
     pub travels: TravelRegistry,
+    pub economies: EconomyRegistry,
 }
 
 impl SpacePlugins {
@@ -49,6 +64,7 @@ impl SpacePlugins {
         Self {
             generators: engine.registry().cloned().unwrap_or_default(),
             travels: engine.registry().cloned().unwrap_or_default(),
+            economies: engine.registry().cloned().unwrap_or_default(),
         }
     }
 }

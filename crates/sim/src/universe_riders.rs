@@ -101,7 +101,7 @@ impl Universe {
     }
 
     /// `sim_id`, and after it all who are attached to it.
-    fn with_riders(&mut self, sim_id: SimId, cell: CellId) -> Vec<SimId> {
+    pub(crate) fn with_riders(&mut self, sim_id: SimId, cell: CellId) -> Vec<SimId> {
         let riders = self
             .cell_mut(cell)
             .map(|cell| Riders::of(cell).with(sim_id));

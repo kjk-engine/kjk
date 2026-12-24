@@ -124,6 +124,26 @@ size = 1
 at = [-3.0, 0.0, -2.0]
 half = [0.5, 0.4, 0.3]
 
+# The ramp for people. The door inside of the ship is that of the airlock, and the ramp
+# reaches the ground 1.2 m beside the hull. Its middle is 1.25 m above the ground.
+[fields.hardpoints.ramp]
+order = 12
+kinds = ["ramp"]
+at = [3.0, 4.2, -0.9]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+door_at = [3.0, 3.0, 0.25]
+
+# The place on the right side, across from the airlock, where boarders can break through the
+# hull.
+[fields.hardpoints.breach]
+order = 13
+kinds = ["breach"]
+size = 1
+at = [3.0, -3.0, 0.25]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
 # The drive for jumps to other star systems, over the engines.
 [fields.hardpoints.hyperdrive]
 order = 11
@@ -132,6 +152,23 @@ size = 2
 at = [-7.0, 0.0, -0.6]
 half = [0.8, 0.6, 0.4]
 repair_at = [-6.2, 0.0, -1.0]
+
+# An escape pod on each side of the cockpit.
+[fields.hardpoints.pod_left]
+order = 14
+kinds = ["pod"]
+size = 1
+at = [6.5, 3.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [6.5, 2.0, -1.0]
+
+[fields.hardpoints.pod_right]
+order = 15
+kinds = ["pod"]
+size = 1
+at = [6.5, -3.2, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [6.5, -2.0, -1.0]
 
 [fields.loadout]
 reactor = "kjk.vehicles:part/small_reactor"
@@ -144,3 +181,5 @@ gun_left = "kjk.vehicles:part/light_laser_cannon"
 gun_right = "kjk.vehicles:part/light_laser_cannon"
 shield = "kjk.vehicles:part/light_shield"
 hyperdrive = "kjk.vehicles:part/hyperdrive"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"
