@@ -51,6 +51,8 @@ An outfit file lists parts from the inside to the outside. Each part has these f
                out in a bent knee. `hang` changes the shares of the bones
     shelter    true for a belt or another strap. The cloth below the strap counts as covered then, like the cloth below a plate. A stomach plate
                that ends just above the belt needs it. Without it, the cloth comes out through the lower end of the plate when the body bends
+               With "outward" instead of true, the strap also covers the cloth from which the way straight outward meets the strap. A plate that
+               stands far off the body needs this, because a strip of cloth between the plate and the belt lies straight below neither of them
     grips      millimetres, for a stiff part on a strap with `snug`, such as a buckle on a belt. The strap moves with the buckle below and around it,
                and goes over to the movement of the body within this distance. Without it, the belt slides away from its buckle in a somersault
     halves     true splits a closed ring into a front and a back half

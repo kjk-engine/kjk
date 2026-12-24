@@ -2837,7 +2837,7 @@
    "material": "boot",
    "seal": 0,
    "inside": 30,
-   "lift": 1.4,
+   "lift": 2.0,
    "thick": 3.0,
    "round": 1.5,
    "over": [
@@ -3351,7 +3351,8 @@
      ]
     }
    ],
-   "open": true
+   "open": true,
+   "lift": 1.2
   },
   {
    "name": "collar",
@@ -3566,7 +3567,7 @@
    ],
    "thick": 2.4,
    "round": 1.1,
-   "lift": 1.8,
+   "lift": 2.8,
    "taut": 24,
    "over": [
     "vest"
@@ -4317,7 +4318,8 @@
      21.32,
      87.9
     ]
-   ]
+   ],
+   "lift": 0.8
   },
   {
    "name": "clip_mid",

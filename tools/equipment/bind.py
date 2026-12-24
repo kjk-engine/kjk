@@ -499,7 +499,7 @@ def make(name: str) -> dict:
         sewn = {k: under_part(m, names, k) for k in range(len(names)) if k not in low and (point == k).any()}
         sewn = {k: b for k, b in sewn.items() if b >= 0 and b not in low}
         soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not on_skin(name, names[k]) and (m["deep_by"][point == k] > -0.9).any())]
-        straps = [k for k, x in enumerate(names) if k not in low and any(p.get("shelter") and p["name"] in (x, x[:-2]) for p in pt.load(name)["parts"])]
+        straps = {k: p["shelter"] for k, x in enumerate(names) for p in pt.load(name)["parts"] if k not in low and p.get("shelter") and p["name"] in (x, x[:-2])}
         clear = pt.load(name).get("clearance", 0) / 1000
         stay_below(side, m, point, soft, weight, low, mix, whole, straps, clear, moves=moves)
         # A pad that lies below a plate has to stay there too. A pad that is sewn on another part goes with that part.
@@ -575,7 +575,7 @@ def make(name: str) -> dict:
     return out
 
 
-def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, straps: list = (), clear: float = 0.0, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0, moves=None) -> None:
+def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: dict, whole: list, straps: dict | tuple = (), clear: float = 0.0, reach: float = 0.045, room: float = 0.0015, most: float = 0.015, deeper: float = 7.0, moves=None) -> None:
     """Keeps the soft parts below the plates in the clips.
 
     A belly bulges when the body bends, and the suit on it would come out through the lower end of a stomach plate. So in every third
@@ -612,7 +612,11 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     # The suit can only be seen beside the plates. `inside` tells for each place below a plate how far it is to the nearest place that no
     # plate covers. A strap with `"shelter": true` covers the cloth below it as well. A stomach plate often ends just above the belt, and
     # without the belt a strip of the suit would stay free there and come out through the lower end of the plate.
-    hidden = np.zeros(len(x), bool)
+    # With `"shelter": "outward"` the strap also covers a place when the way straight outward from there meets the strap. A strap and a plate
+    # that stand 3 cm off the suit do not face the same way, so a strip between them lies straight below neither of them. Such a strap is
+    # no open place itself.
+    hidden, wide = np.zeros(len(x), bool), [k for k in straps if straps[k] == "outward"]
+    out = core.normals(v, f)[some] if wide else None
     for root, d in away.items():
         i = np.nonzero(d < reach)[0]
         if len(i) and root not in whole:
@@ -630,7 +634,11 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
             q, tri, _, _ = strap.closest(x[i])
             up = ((x[i] - q) * strap.fn[tri]).sum(1)
             hidden[i] |= (up < 0) & (up > -0.04) & (((x[i] - q) ** 2).sum(1) - up**2 < 0.003**2)
-    inside = core.B.cKDTree(x[~hidden]).query(x)[0] if hidden.any() else np.zeros(len(x))
+            if k in wide:
+                way = x[i][:, None] + np.arange(0.002, 0.041, 0.004)[:, None] * out[i][:, None]
+                hidden[i] |= (np.linalg.norm(way - strap.closest(way.reshape(-1, 3))[0].reshape(way.shape), axis=2) < 0.003).any(1)
+    own = np.isin(point[some], wide)
+    inside = np.where(own, 0, core.B.cKDTree(x[~hidden & ~own]).query(x)[0]) if hidden.any() else np.zeros(len(x))
     for root, one in mix.items():
         if root in whole or root not in away:
             continue
