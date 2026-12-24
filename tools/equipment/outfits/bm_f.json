@@ -47,7 +47,8 @@
  },
  "suit_folds": {
   "seconds": 0.9,
-  "loose": 1.9
+  "loose": 1.9,
+  "soft": 22
  },
  "looks": [
   {

@@ -35,6 +35,7 @@ SAME = 0.6               # Two textures show the same thing at a place when thei
 FEW = 120                # A part with fewer dots than this takes the colour of its material.
 MATCH = 0.55             # A place of the first texture shows a material when its colour is this close to the written one (`apart`).
 PLACES = 80              # So many places of the original are enough to tell the colour of a part.
+DYED = "leather", "webbing", "cloth", "rubber", "ribbed", "scarf", "glove"          # Steel and dark slots look the same in all looks.
 NEAR = 0.35              # The average colours of the man's and the woman's plate count as the same up to this logarithm of their ratio, and those of cloth up to half of it.
 
 
@@ -220,6 +221,15 @@ def make(name: str) -> list:
                     much = np.clip((most - NEAR) / 0.5, 0, 1)
                     colours[key] = written_as(lin(his["colours"][key]) * np.exp(much * other))
                     alike += much == 0
+        sewn: dict = {}
+        for d, i in zip(details, at):
+            sewn.setdefault((d["in"], d.get("material")), []).append(i[to.good[i]])
+        for (part, kind), i in sewn.items():
+            p, i, key = first["materials"].get(kind, {}), np.concatenate(i), f"{shared(part)}/{kind}"
+            if "colour" in p and p.get("like", kind) in DYED and key not in colours and len(i) >= 60:
+                # A small strap on a pocket is too narrow to read its colour. It changes as much as the original does around this place.
+                turn = (middle(new[i], True) + 0.004) / (middle(old[i], True) + 0.004)
+                colours[key] = written_as(lin(p["colour"]) * turn.clip(0.2, 5))
         keep = []
         for k, (d, i) in enumerate(zip(details, at)):
             i = i[to.good[i]]

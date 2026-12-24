@@ -11,8 +11,9 @@ the covered skin that the same cameras see without the garment.
 
 The test also counts places where an inner layer comes through an outer layer of the same garment, such as trousers through the back of a
 tunic. This number stands for itself and has the same limit. An inner layer is a triangle that no camera sees on the base body while
-another part lies over it. It comes through where it is in front, although it lies less than 15 mm above the other part. Loose cloth does
-not count, because the game moves it with its own simulation.
+another part lies over it. It comes through where it is in front, although it lies less than 15 mm above the other part. The other part
+must also lie over the same layer at most `REACH` away on the base body. Farther away, two limbs only pass each other, like a sleeve in
+front of a vest. Loose cloth does not count, because the game moves it with its own simulation.
 
 The numbers go to `check.json` beside the other files of the outfit. `quick` only tests the 24 bodies and the 48 frames that were the
 worst in this file, and writes nothing. It is meant for the time while a garment gets its form. The full test comes after that.
@@ -25,6 +26,7 @@ import time
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.csgraph as cg
+from scipy.spatial import cKDTree
 
 import bind
 import bound
@@ -37,6 +39,7 @@ SIZE = 512
 RIM = 0.025              # The skin is drawn up to this far inside the edge of the garment, in metres.
 TUCK = 0, 0.004, 0.008   # The game moves covered skin inward by this much at each detail level, in metres (`Tuck` in dressing.rs).
 ROOM = 0.05              # A part belongs above another one up to this distance on the base body, in metres.
+REACH = 0.12             # An inner layer can only come through a part that lies above it at most this far away on the base body, in metres.
 OPEN = 8e-4              # Open skin below this area, in square metres, does not count as an opening of the garment.
 
 
@@ -99,8 +102,8 @@ class Check:
         self.tally = Tally(self.r, self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2, self.layers)
 
     def find_layers(self):
-        """Which triangles lie below another part of the garment, which ones may lie above, the part of each triangle, and the table of the
-        parts that lie above each other."""
+        """Which triangles lie below another part of the garment, which ones may lie above, the part of each triangle, and the table that
+        tells for each triangle which parts lie above its own part at most `REACH` away."""
         from contact import tensor, torch
 
         v, f = self.v, self.f
@@ -126,7 +129,12 @@ class Check:
             above.append((hit.float() @ table > 0).cpu().numpy())
         above = np.concatenate(above)
         inner = above.any(1) & (shown == 0)
-        pairs = np.stack([np.bincount(part, above[:, k] & inner, count) for k in range(count)], 1) > 0
+        near, middle = np.zeros((len(f), count), bool), corners.mean(1)
+        for p_ in range(count):
+            mine = np.nonzero(part == p_)[0]
+            for k in np.nonzero(above[mine[inner[mine]]].any(0))[0] if len(mine) else ():
+                below = mine[inner[mine] & above[mine, k]]
+                near[mine, k] = np.isfinite(cKDTree(middle[below]).query(middle[mine], distance_upper_bound=REACH)[0])
         # A small place that can be seen in the middle of an inner layer has already come through on the base body. It counts as inner too.
         # The top of a rivet or of a buckle is no such place, because it is a large share of its part.
         point = np.unique(np.round(v, 5), axis=0, return_inverse=True)[1].ravel()
@@ -145,7 +153,7 @@ class Check:
         size = np.bincount(who, area, len(f))[who]
         inner |= (size < OPEN) & (size < 0.1 * np.bincount(part, area, count)[part]) & (rim[who] > 2) & ~inner
         loose = moving(self.name, self.level)[f].max(1) > 0.1
-        return inner & ~loose, ~inner & ~loose & (shown > 0), part, pairs
+        return inner & ~loose, ~inner & ~loose & (shown > 0), part, near
 
     def find_cover(self) -> None:
         """Which skin the garment covers, and which skin is left out in the game."""
@@ -245,7 +253,7 @@ class Check:
                 closed[i] = tensor(self.enclosed(game[i] < 0, full[i] < 0), torch.bool)
             hole, past = hole | (past & closed), past & ~closed
         through = long(np.r_[self.under, no(len(drawn) + 1)], torch.bool)[g] & front
-        inner, outer, part, pairs = self.layers
+        inner, outer, part, near = self.layers
         order, layer = np.r_[np.nonzero(~inner)[0], np.nonzero(inner)[0]], np.zeros(game.shape, bool)
         for i, cam in enumerate(cams):
             back = -core.unit(np.linalg.inv(cam)[:3, 2]) * Tally.PUSH
@@ -254,7 +262,7 @@ class Check:
             p, o = game[i], order[np.maximum(pushed[0], 0)]
             on = (p >= 0) & (p < n) & (pushed[0] >= 0)
             t = np.where(on, p, 0)
-            layer[i] = on & inner[t] & front[i].cpu().numpy() & outer[o] & (face[0] | (self.level == 2)) & pairs[part[t], part[o]]
+            layer[i] = on & inner[t] & front[i].cpu().numpy() & outer[o] & (face[0] | (self.level == 2)) & near[t, part[o]]
         self.layer = layer
         out = int(skin.sum()) / base, int(hole.sum()) / base, int(through.sum()) / max(int((g >= 0).sum()), 1), int(past.sum()) / base, int(layer.sum()) / base
         return out, (game, full, *(q.cpu().numpy() for q in (skin, hole, through)))

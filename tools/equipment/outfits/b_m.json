@@ -2347,7 +2347,7 @@
   "shirt": {
    "thick": 2.2,
    "room": 4.5,
-   "low": 76,
+   "low": 81,
    "band": 0,
    "neck": [
     [
@@ -2392,6 +2392,7 @@
    ],
    "hide": 85,
    "inner": 80,
+   "hem_inner": 220,
    "thick": 2.4,
    "double": [
     14,
@@ -2944,7 +2945,7 @@
    "thick": 2.0,
    "end": 1.17,
    "puff": 1.04,
-   "top": 67,
+   "top": 49,
    "front": [
     [
      -0.3,
@@ -4080,6 +4081,87 @@
     [
      -6,
      108.8
+    ]
+   ]
+  },
+  {
+   "name": "boot_l",
+   "on": "shin",
+   "kind": "cloth",
+   "material": "boot",
+   "form": "layer",
+   "worth": 0.4,
+   "outline": [
+    [
+     -20,
+     40
+    ],
+    [
+     20,
+     40
+    ],
+    [
+     20,
+     60
+    ],
+    [
+     -20,
+     60
+    ]
+   ]
+  },
+  {
+   "name": "boot_r",
+   "on": "shin",
+   "kind": "cloth",
+   "material": "boot",
+   "form": "layer",
+   "worth": 0.4,
+   "outline": [
+    [
+     -20,
+     40
+    ],
+    [
+     20,
+     40
+    ],
+    [
+     20,
+     60
+    ],
+    [
+     -20,
+     60
+    ]
+   ]
+  },
+  {
+   "name": "tunic",
+   "on": "trunk",
+   "kind": "cloth",
+   "material": "robe",
+   "form": "layer",
+   "loose": [
+    4,
+    60
+   ],
+   "outline": [
+    [
+     -20,
+     40
+    ],
+    [
+     20,
+     40
+    ],
+    [
+     20,
+     60
+    ],
+    [
+     -20,
+     60
     ]
    ]
   }

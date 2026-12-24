@@ -114,9 +114,11 @@ def more_looks(name: str) -> bool:
 
 
 def paintings(name: str) -> list[Path]:
-    """The painted pictures that this garment uses. The looks from `looks.py` may come from the other body (`overpaint.py`)."""
+    """The painted pictures that this garment uses. They may come from the other body, and those of the first look only when the garment has
+    none of its own (`overpaint.py`)."""
     other = name[:-1] + {"m": "f", "f": "m"}.get(name[-1], "")
-    return sorted([*(BUILD / name / "paint").rglob("*_painted.png"), *(BUILD / other / "paint").glob("*/*_painted.png")])
+    first = [n for n in (name, other) if any((BUILD / n / "paint").glob("*_painted.png"))][:1]
+    return sorted([*(p for n in first for p in (BUILD / n / "paint").glob("*_painted.png")), *(p for n in (name, other) for p in (BUILD / n / "paint").glob("*/*_painted.png"))])
 
 
 def garments() -> list[str]:

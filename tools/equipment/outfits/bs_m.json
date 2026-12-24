@@ -2297,6 +2297,11 @@
    "on": "trunk",
    "kind": "layer",
    "material": "suede",
+   "bends": [
+    3,
+    1
+   ],
+   "below": 5,
    "thick": 2.8,
    "round": 1.4,
    "fair": 40,

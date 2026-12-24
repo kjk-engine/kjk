@@ -11,6 +11,8 @@ there. `materials.py` puts it into the height of the suit. The outfit file can c
 "shake": 6.0, "bend": 6e-5, "off": false}. `loose` multiplies the additional length of the table MORE, and `shake` is the height of the soft
 bumps in millimetres that the cloth has at the start.
 With "inside": 4, cloth that lies 4 millimetres or more inside the skin of our body stays where it is.
+With "soft": 22, places where the cloth folds over itself are evened out over 22 millimetres. A height cannot show such a fold. Without the
+entry it becomes a hard edge, such as above the elbow of a wide sleeve.
 """
 from __future__ import annotations
 
@@ -62,6 +64,17 @@ def limbs(s, side: str, x):
     return way, more
 
 
+def unfold(x, y, f, high, far: float):
+    """The heights `high` of the folds, evened out over `far` metres where the cloth `y` stands steeply on the plain form `x` or turns over."""
+    a, b = (np.cross(q[f[:, 1]] - q[f[:, 0]], q[f[:, 2]] - q[f[:, 0]]) for q in (x, y))
+    steep = (a * b).sum(1) < 0.35 * np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
+    near = np.zeros(len(x))
+    near[f[steep].ravel()] = 1.0
+    near = core.smoothstep(0, 1, np.clip(4 * build.even(x, f, near, 0.65 * far), 0, 1))
+    soft = high + near * (build.even(x, f, high, far) - high)
+    return soft + near * (build.even(x, f, soft, 0.25 * far) - soft)
+
+
 def make(name: str) -> dict:
     t0 = time.time()
     o = pt.load(name)
@@ -97,6 +110,8 @@ def make(name: str) -> dict:
     high = ((y - x) * n).sum(1)
     # What is wide belongs to the form of the suit. The folds keep their crests.
     high = high - build.even(x, f, high, CALM)
+    if "soft" in p:
+        high = unfold(x, y, f, high, p["soft"] / 1000)
     # At such a lid, the plain form is pressed together, so there the paint finds the folds by their place on our body.
     place = {"place": x.astype(np.float32)} if "inside" in p else {}
     save(out, at=src.astype(np.float32), n=n.astype(np.float32), high=high.astype(np.float32), **place)

@@ -47,7 +47,8 @@
  },
  "suit_folds": {
   "seconds": 0.9,
-  "loose": 1.9
+  "loose": 1.9,
+  "soft": 22
  },
  "looks": [
   {
@@ -2361,6 +2362,11 @@
    "on": "trunk",
    "kind": "layer",
    "material": "vest",
+   "bends": [
+    3,
+    1
+   ],
+   "below": 5,
    "thick": 4.2,
    "round": 1.8,
    "fair": 40,

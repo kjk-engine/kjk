@@ -219,6 +219,14 @@ def make(name: str) -> dict:
         for k in [k for k, x in enumerate(names) if x.startswith("glove")]:
             i = np.nonzero(point_part(m) == k)[0]
             closed[i] = fingers * patterns(weight[i])
+    # A jacket hangs away from the body. Its long triangles would cut into the shirt below when the back bends, so a part can ask for more
+    # triangles there. "bends": 3 on a part lets its patterns count three times as much in the two smaller meshes, and [3, 1] does so only in
+    # the first of them.
+    more = {p["name"]: np.resize(p["bends"], 2) for p in outfit["parts"] if "bends" in p}
+    closed = [closed.copy() for _ in range(2)] if more else [closed] * 2
+    for k, x in enumerate(names):
+        for i, times in enumerate(more.get(x, more.get(x[:-2], ()))):
+            closed[i][point_part(m) == k] *= times
     if "merge" in m:
         f = solid(m["merge"][f])
     # Garments with many thin parts tell how much each part may lose.
@@ -257,6 +265,13 @@ def make(name: str) -> dict:
     # The layers of a robe tell with `sink` how much lower each of them lies.
     deeper = np.append(m["sink"] if "sink" in m else stacked(m, names), 0.011)[point_part(m)]
     deeper = open_cloth(m, v, names, outfit, deeper)
+    # "below": 5 on a loose part lets the suit below it lie 5 mm deeper in the smallest mesh, away from the edges of the part. Nobody sees it there.
+    for p in outfit["parts"]:
+        for k in [k for k, x in enumerate(names) if "below" in p and p["name"] in (x, x[:-2])]:
+            i, suit = np.nonzero(point_part(m) == k)[0], np.nonzero(point_part(m) < 0)[0]
+            away, near = core.B.cKDTree(v[i]).query(v[suit], distance_upper_bound=0.06)
+            suit, near = suit[away < 0.06], i[near[away < 0.06]]
+            deeper[suit] += core.smoothstep(0.01, 0.03, m["deep"][near]) * p["below"] / 1000
     far = v[of] - n[of] * deeper[of][:, None]
     bare, near = openings(name[-1], v, levels[0], np.asarray(m["hard"], bool)[point_part(m)[levels[0][0]][levels[0][1][:, 0]]] if "hard" in m else None)
     edges = bare[:0] if "worth" in m else bare                 # the robes choose with `worth` what they keep
@@ -268,7 +283,7 @@ def make(name: str) -> dict:
             far = v[of] - n[of] * deeper[of][:, None]
         src = h if i == 0 else h[~is_inner(m, of, h) & ((walls(m, of, h) == 0) | np.append(tall(m), False)[point_part(m)[of[h[:, 0]]]] | at_openings(v[of[h]].mean(1), edges))]
         more = {"of": of, "piece": point_piece} if "worth" in m else {"lock": rim_points(v, of, src, bare).astype(np.uint8)} if i else {}
-        q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=closed[of] * (1, 0.5)[i], **more)
+        q, err = lighter(far if i else v[of], src, n[of], count, (0.1, 0.03)[i], uv, options=8 if i else 0, bend=closed[i][of] * (1, 0.5)[i], **more)
         q = clean(q, of)
         say(f"  {len(q)} triangles, error {1000 * err:.2f} mm")
         k, new = np.unique(q, return_inverse=True)
@@ -623,6 +638,10 @@ def tuck(m, v, levels, rounds: int = 8, clear: float = 0.002, least: float = 0.0
                 if len(high):
                     need[high[~reach(outer, q.reshape(-1, 3)[high], n[high])]] = 0
                 need = need.reshape(len(b), -1)
+                # The simplifier can pull the outer side over the edge. Such a triangle has all its corners on the inner side of the edge but
+                # looks outward. It belongs to the outer side, and without it the cloth has a hole.
+                face = np.cross(out[b[:, 1]] - out[b[:, 0]], out[b[:, 2]] - out[b[:, 0]])
+                need[np.einsum("tk,tsk->t", face, n.reshape(len(b), -1, 3)) > 0] = 0
                 wrong += int((need > clear).sum())
                 keep[np.nonzero(mine & low & loose[g].all(1))[0][(need > clear - least).any(1)]] = False
                 n = n.reshape(len(b), -1, 3)

@@ -6,6 +6,8 @@ side it is seen. The test programs count those pixels.
 from __future__ import annotations
 
 import moderngl
+import sys
+
 import numpy as np
 from PIL import Image
 
@@ -58,12 +60,17 @@ NONE_FS = "#version 430\nout int o; void main(){ o=0; }"
 # Counts the dots of the four pictures of `Tally`. They lie one above the other, and the cameras lie side by side. A dot of left out skin
 # where the picture is empty is open when a straight way over empty dots leads to the background. The others are counted for each camera.
 COUNT_CS = """#version 430
-#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_arithmetic : enable
 layout(local_size_x=16, local_size_y=16) in;
-uniform isampler2D ids; uniform int size, body_at, whole_at, push_at, pair_at, parts, slot, sums; uniform bool both;
+uniform isampler2D ids; uniform int size, body_at, whole_at, push_at, near_at, words, slot, sums; uniform bool both;
 layout(std430, binding=1) readonly buffer Marks { uint mark[]; };
 layout(std430, binding=2) buffer Sums { uint sum[]; };
+// Without a graphics card there are no subgroups, so each dot counts for itself there.
+#ifdef GL_KHR_shader_subgroup_arithmetic
 void add(int k, bool x){ uint n=subgroupAdd(x?1u:0u); if(subgroupElect() && n>0u) atomicAdd(sum[slot*sums+k], n); }
+#else
+void add(int k, bool x){ if(x) atomicAdd(sum[slot*sums+k], 1u); }
+#endif
 bool open(ivec2 p, ivec2 way){
   int view=p.x/size, row=p.y/size;
   for(int i=0;i<size;i++){
@@ -82,7 +89,7 @@ void main(){
   add(5, past);
   // An inner layer is in front, and a layer that belongs above it comes to the front when the inner layers are pushed back a little.
   int o=texelFetch(ids,q+ivec2(0,2*size),0).x; uint u=mark[push_at+(o>>1)];
-  add(6, (m&8u)!=0u && front && (u&16u)!=0u && (both || (o&1)==1) && mark[pair_at+int(m>>8)*parts+int(u>>8)]!=0u);
+  add(6, (m&8u)!=0u && front && (u&16u)!=0u && (both || (o&1)==1) && (mark[near_at+(g>>1)*words+int(u>>13)]>>((u>>8)&31u)&1u)!=0u);
   add(7+p.x/size, past && !free); }"""
 
 VIEWS = {"front": (0, 0), "left": (90, 0), "back": (180, 0), "right": (-90, 0), "front_left": (40, 8), "back_right": (-140, 8)}
@@ -120,7 +127,8 @@ class Mesh:
 
 class Renderer:
     def __init__(self) -> None:
-        self.g = moderngl.create_standalone_context(require=430)
+        # A Colab machine has no screen, but its graphics card also draws without one.
+        self.g = moderngl.create_standalone_context(require=430, **({"backend": "egl"} if sys.platform == "linux" else {}))
         self.p, self.ip = self.g.program(VS, FS), self.g.program(ID_VS, ID_FS)
         self.pics, self.numbered = {}, {}
 
@@ -139,7 +147,7 @@ class Renderer:
         """A picture with its rows from top to bottom. Texture places count from the bottom."""
         g, (w, h) = self.g, size
         cam, eye = camera(yaw, pitch, middle, wide, w / h)
-        ms = g.framebuffer([g.renderbuffer((w, h), 4, samples=8)], g.depth_renderbuffer((w, h), samples=8))
+        ms = g.framebuffer([g.renderbuffer((w, h), 4, samples=min(8, g.max_samples))], g.depth_renderbuffer((w, h), samples=min(8, g.max_samples)))
         ms.use()
         ms.clear(*ground, 1.0)
         g.enable(moderngl.DEPTH_TEST)
@@ -214,7 +222,7 @@ class Tally:
 
     There are four pictures for each camera: the body alone, the garment with the skin that the game draws, the garment with all of the
     skin, and the garment with its inner layers pushed back by `PUSH` metres. `layers` holds the inner triangles, the triangles that may
-    lie above them, the part of each triangle, and which parts lie above each other. `cover`, `gone` and `under` tell for each triangle of the body or of the garment whether it counts as covered
+    lie above them, the part of each triangle, and which parts lie close above each triangle. `cover`, `gone` and `under` tell for each triangle of the body or of the garment whether it counts as covered
     skin, whether the game leaves it out, and whether it belongs below a plate. `both` counts back sides as front sides.
 
     Up to `BATCH` poses go to the graphics card at once, because each answer from it costs a wait.
@@ -235,15 +243,20 @@ class Tally:
         n, drawn = len(f), np.nonzero(~gone)[0]
         # The first entry of each list stands for dots that show nothing.
         body = np.r_[0, cover]
-        inner, outer, part, pairs = layers
+        inner, outer, part, near = layers
         kind = 4 + 2 * under.astype(int) + 8 * inner + 16 * outer + 256 * part.astype(int)
         game = np.r_[0, kind, cover[drawn]]
         order = np.r_[np.nonzero(~inner)[0], np.nonzero(inner)[0]]
         self.still, self.inner = int((~inner).sum()), bool(inner.any())
         self.lost = np.r_[0, np.zeros(n, int), gone].astype(bool)
-        self.marks = g.buffer(np.concatenate([body, game, self.lost, [0], kind[order], pairs.ravel()]).astype("u4").tobytes())
+        # The parts above each triangle, as bits.
+        words = (near.shape[1] + 31) // 32
+        bits = np.zeros((n + 1, words), "u4")
+        for k in range(near.shape[1]):
+            bits[1:, k // 32] |= near[:, k].astype("u4") << np.uint32(k % 32)
+        self.marks = g.buffer(np.concatenate([body, game, self.lost, [0], kind[order], bits.ravel()]).astype("u4").tobytes())
         for k, x in (("size", size), ("body_at", len(body)), ("whole_at", len(body) + len(game)), ("push_at", len(body) + len(game) + len(self.lost)),
-                     ("pair_at", len(body) + len(game) + len(self.lost) + 1 + n), ("parts", len(pairs)), ("both", both), ("ids", 0), ("sums", 7 + views)):
+                     ("near_at", len(body) + len(game) + len(self.lost) + 1 + n), ("words", words), ("both", both), ("ids", 0), ("sums", 7 + views)):
             self.count[k].value = x
         self.sums = g.buffer(reserve=4 * (7 + views) * self.BATCH)
         # Each pose of a batch has its own points.

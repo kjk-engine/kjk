@@ -141,6 +141,15 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - The hidden edge of one layer comes through the layer above it. `lie_together` in `bind.py` gives the hidden edge the movement of the
   part above it, up to 2.5 cm below that part. This share runs out over 2 cm, so what can be seen keeps its own movement. It works on
   garments without loose cloth. Robes and tunics have `cinch` for the cloth below a belt, for the bones and for the sliders.
+- A jacket or a vest hangs away from the body, and the long triangles of its light meshes cut into the shirt below when the back bends.
+  `"bends": 3` on the part keeps about three times as many triangles where it bends, in the two smaller meshes. `"bends": [3, 1]` does so only
+  in the first of them. `"below": 5` lets the suit lie 5 mm deeper below the part in the smallest mesh, where nobody sees it.
+- A layer of a robe folds over itself at a joint because its points take the weights of different places of the skin. `"loose": [4, 60]` on
+  the layer evens out its weights over 4 times the distance from the skin, and over 60 mm at most.
+- A camera that looks up between the belt and the belly sees the skin behind the hem of a tunic. `"hem_inner": 30` on the tunic makes 30 mm
+  of its inner side at the hem.
+- A stiff part that belongs to one bone takes it with `bone`. The field names the bone of the left side, and the right part of a pair takes the
+  bone on its own side. The shin pad of the armor G has `"bone": "lshin_g"`, so it does not turn with the knee.
 - Spots of a plate show on the thin panel that lies on it. `pressed` in `light.py` lowers the plate below the panel by 2.5 mm.
 - A neck that bends comes through a scarf. A `cloth` with a `snug` lies on the skin. `ride` in `bind.py` gives it the weights with which it
   stays above the skin in the clips. In the smallest mesh `rim_points` in `light.py` keeps enough points at the openings, and `off_skin`
@@ -200,7 +209,7 @@ Somebody writes the first look of a design by hand, with its materials and detai
 with other stripes, signs and panel lines. Nobody writes these down.
 
 1. `looks.py h_m` reads the colour of each part from the original textures and writes `outfits/looks/h_m.json` with one entry for each
-   look. `rebuild.py` runs it by itself when the list of all items has more looks than the outfit file. Its step has the name `looks`.
+   look. A small strap or patch that is sewn on a part changes its colour as much as the original does around this place. `rebuild.py` runs it by itself when the list of all items has more looks than the outfit file. Its step has the name `looks`.
 2. `$Q --gb 3 -- $PY overpaint.py views h_m k1_02` draws the six pictures of one look into `build/h_m/paint/k1_02`.
 3. The painter paints the pattern of the original onto our plates, and the wear with it. The brief for the painter is
    `equipment/pictures/LOOK.md`. The hard plates take their whole colour from the painting. Cloth keeps its weave and its colour, and takes
@@ -213,7 +222,9 @@ a cloth that is folded back.
 
 One set of pictures serves the man and the woman, because the games paint the same pattern on both. `overpaint.py` moves the painted dots
 from one body to the other, and then moves and stretches each part until its edges lie on the same part of the other garment. When a
-garment has pictures of its own for a look, it uses those. When the legs of a look only have other colours, the painter can leave out the
+garment has pictures of its own for a look, it uses those. The two bodies can have different fields of colour on the same plate, such as a
+stripe on the man's chest that the woman does not have. So the painting brings the plain colours that it was painted on along with it, and
+only the usual colour of each plate comes from the body that receives it. When the legs of a look only have other colours, the painter can leave out the
 pictures `front_low`, `back_low` and `sides_low`.
 
 Some looks only have other colours and no other pattern, as most robes do. The field `"only_colours"` of the outfit file names them, such as
@@ -254,6 +265,11 @@ $PY far.py down mac-gear-1-gpu               # stops the machine
 finished. After that `rebuild.py --show` finds nothing to do on this PC. A garment that was built on this PC does not start again on Colab either.
 `rebuild --all` runs every step again.
 
+The owner's account allows one machine with a graphics card at a time, and another computer of the owner may take that place as soon as it is
+free. So never stop the machine to get a larger one, unless you can do without any machine for some hours.
+`$PY far.py up mac-gear-cpu --gpu none` starts a machine that has only processor cores. It can run beside the one with a graphics card, and it
+costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. The painting steps take very long on it.
+
 The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
 `$PY rebuild.py <garments>` runs it. With `rebuild --cloth`, `far.py` starts this test itself and waits for it.
 
@@ -273,7 +289,7 @@ number of garments at the same time by itself. With seven garments on a T4 the m
   refused the machine. Machines without a graphics card can run beside it.
 - **Robes.** The step `cloth` plays movements out of the installed games. The games are never sent. So this step runs on this PC, through the job
   queue, after the results are back.
-- **Weapons** are only built on this PC.
+- **Weapons** have no command of their own on Colab. `far.py try` can build them.
 - **Files of the games.** `far.py` unpacks the original model and the original textures of a garment on this PC and sends only these few files.
 - **Google Drive.** All files travel through the private folder `kjk-colab/gear` on the owner's Drive. A packed copy of the shared files stays there. It
   has about 1.3 GB, and new machines start from it. Everything else is deleted when it has arrived. Google sometimes refuses requests for up
@@ -284,6 +300,25 @@ number of garments at the same time by itself. With seven garments on a T4 the m
   in `outfits/looks`. So the steps that read these files stay due after a trial.
 
 `far.py` remembers in `equipment/far` which files a machine has.
+
+### Small jobs of your own on Google Colab
+
+`far.py try` runs a small bash job on the machine, such as a trial build of one garment or a script that measures something. It does not wait
+in the job queue of this PC.
+
+```bash
+$PY far.py try job.sh --send bind.py h_f.json pairs.py --out F:/trial/result
+```
+
+- The job starts in an empty folder with the sent files. `python` is the environment of the tools.
+- `$TOOLS` is a copy of `tools/equipment` that belongs to this job alone. A sent file replaces the tool or the outfit file of the same name in it.
+- `$EQ` is the data folder, as the last `rebuild` has left it. Never write into it. Copy what you need from `$EQ/build/h_f` into the folder
+  `build/h_f` of the job. The tools use this folder for their results.
+- Whatever the job puts into its folder `out` arrives in the folder after `--out`. Everything else is deleted.
+- At most three of these jobs run at once, beside the garments of `rebuild`. The others wait. A job should need less than 3 GB of video memory
+  and only a few minutes.
+- The program here only asks for news every few seconds. Do not start it with a limit of time, because the job over there would go on
+  without anybody who takes its results.
 
 ### Pictures on Google Colab
 

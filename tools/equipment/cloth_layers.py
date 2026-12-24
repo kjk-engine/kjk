@@ -262,6 +262,8 @@ class Tunic:
     lower   the front edge of the left side in the same way, from below the upper front up to the shoulder
     double  the width and the height in millimetres of a hem of double cloth along the edges
     inner   how many millimetres of the inner side are made at the neck and at the sleeves, 45 without a number
+    hem_inner   the same at the hem below the belt, 0 without a number. The trousers may then end just above the hem, and a camera that
+            looks up between the belt and the belly sees the inside of the tunic
     flip    with true, the left front lies on top. The whole tunic is then made in the mirror, so all lines and folds are drawn there too:
             the character's right counts as the left
     hem     the height at which the cloth ends below the belt, a number or a line over the angle
@@ -985,7 +987,10 @@ class Skirt:
 
 
 def shirt(w: Work, p: dict, size: float = 0.006):
-    """The undershirt that shows in the neck opening. `neck` is its upper edge over the angle, and `low` where it ends below the tunic."""
+    """The undershirt that shows in the neck opening. `neck` is its upper edge over the angle, and `low` where it ends below the tunic.
+
+    `wide` is how many millimetres it reaches to each side of the middle, 165 without the entry. It may also be a line of such widths over the
+    height on the chart of the trunk, so that no part of the shirt lies below the tunic where nobody sees it."""
     trunk = w.ch["trunk", 1]
     base, k = onto_body.skin(w.side).crotch, trunk.length / 100
     # The shirt lies closer to the skin behind, where the tunic covers it.
@@ -994,7 +999,9 @@ def shirt(w: Work, p: dict, size: float = 0.006):
     x, f = sh.evenly(x, f, size, 4)
     x = fine.fair(x, f, 0.02)
     u, t = trunk.place(x)
-    d = np.minimum.reduce([(line(p["neck"], np.abs(u)) - t) * k, (t - p["low"]) * k, p.get("wide", 165) / 1000 - np.abs(x[:, 0])])
+    wide = p.get("wide", 165)
+    wide = line(wide, t) if isinstance(wide, list) else wide
+    d = np.minimum.reduce([(line(p["neck"], np.abs(u)) - t) * k, (t - p["low"]) * k, wide / 1000 - np.abs(x[:, 0])])
     x, f, _, _ = sh.cut(x, f, [], np.clip(d, -0.05, 0.05), size, 1)
     x, f, _ = sh.biggest(x, f, [], 0.5)
     x = fine.fair(build.along(layout.rim_of(f), x, x, 0.02), f, 0.015)
@@ -1611,9 +1618,11 @@ def tunic_parts(w: Work, t: Tunic, top, p: dict, pile: Pile) -> None:
     low = onto_body.skin(side).crotch + t.trunk.length * level(p["belt"], u) / 100
     at = arm_place(side, plain)
     see = p.get("inner", 45) / 1000
-    rim = sh.from_edge(x, f, see + 0.015)
+    hem = p.get("hem_inner", 0) / 1000
+    rim = sh.from_edge(x, f, max(see, hem) + 0.015)
     # The inner side is made only where one can look below the edge: at the neck and at the sleeves.
     inner = (rim < see) & ((plain[:, 1] > t.meet - 0.03) | (at > 0.8))
+    inner |= (rim < hem) & (plain[:, 1] < low + hem) & (at < 0.5)
     thick = p["thick"] / 1000
     # A hem of double cloth stands higher than the rest: its width and its height in millimetres.
     wide, high = np.array(p.get("double", (1, 0)), float) / 1000

@@ -74,14 +74,14 @@ class Field:
 
     def __init__(self, side: str, near: np.ndarray) -> None:
         import warp
-        from contact import tensor, torch
+        from contact import DEVICE, tensor, torch
 
         skin = onto_body.skin(side)
         self.names = list(skin.moves())
         self.a = warp.anchors_near(skin.v, near[:: max(1, len(near) // 20000)], 1800)
         w = warp.Warp(skin.v[self.a], soft=4e-3)
-        self.at, self.inv, self.middle = tensor(w.a - w.middle), torch.as_tensor(w.inv, dtype=torch.float64, device="cuda"), w.middle
-        self.body = torch.as_tensor(np.stack([skin.moves()[n][self.a] for n in self.names]), dtype=torch.float64, device="cuda")      # channels x anchors x 3
+        self.at, self.inv, self.middle = tensor(w.a - w.middle), torch.as_tensor(w.inv, dtype=torch.float64, device=DEVICE), w.middle
+        self.body = torch.as_tensor(np.stack([skin.moves()[n][self.a] for n in self.names]), dtype=torch.float64, device=DEVICE)      # channels x anchors x 3
         c, n = self.body.shape[0], self.body.shape[1]
         self.push = (self.inv @ self.body.permute(1, 0, 2).reshape(n, -1)).float()                # (anchors + 4) x (channels * 3)
         self.count = c
@@ -385,6 +385,8 @@ def make(name: str) -> dict:
         weight[point == k] = mix[low[k]]
     by = np.array([low.get(int(b), -1) for b in range(len(names))] + [-1])[m["by"]]
     whole = [root for root in plates if pt_field(name, names[root], "open")]
+    airy = []                                       # the layers that hang away from the body, such as a vest
+    tied = [k for k in range(len(names)) if m["bone"][k] and pt_field(name, names[k], "bone")]
     for k in range(-1, len(names)):
         if k in low or not (point == k).any():
             continue
@@ -441,36 +443,59 @@ def make(name: str) -> dict:
         if k >= 0 and pt_field(name, names[k], "snug"):
             # A scarf lies on the neck. If the stiff plates around it held it, a neck that bends would come through it.
             w = ride(side, v[on], outward[on], h)
-        else:
+        elif not bone:
             # Where the body hangs on other bones than the plate, the soft part goes with the body and slides below the plate.
-            agree = np.ones(len(on)) if bone else core.smoothstep(*AGREE, 1 - np.abs(w - one).sum(1) / 2)
+            agree = core.smoothstep(*AGREE, 1 - np.abs(w - one).sum(1) / 2)
             # The suit is whole below an `open` plate. It would fold over at the edge if the stiff plate held it.
             agree[np.isin(to, whole)] = 0
             loose = np.maximum(1 - agree, 0.02 + 0.98 * core.smoothstep(0.5 * HOLD, HOLD + JOINT, away))
             w = np.clip(Blend(v[on], h, sure * loose, hold * agree, min(reach, 0.010))(w, one), 0, None)
             w /= w.sum(1, keepdims=True)
+        if k >= 0 and "cloth" not in m and not bone and not pt_field(name, names[k], "snug") and (m["deep_by"][on] > -0.9).any():
+            w = loosen(side, v[on], outward[on], h, w)
+            airy.append(k)
+        # A layer of a robe asks for it. "loose": [4, 60] evens out over 4 times the distance from the skin, and over 60 mm at most.
+        far = next((p["loose"] for p in pt.load(name)["parts"] if k >= 0 and "cloth" in m and p["name"] == names[k] and "loose" in p), None)
+        if far:
+            w = loosen(side, v[on], outward[on], h, w, much=far[0], most=far[1] / 1000)
         move[:, on] = d
         weight[on] = w
     if "cloth" not in m:
-        soft = [k for k in range(-1, len(names)) if k not in low and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
+        sewn = {k: under_part(m, names, k) for k in range(len(names)) if k not in low and (point == k).any()}
+        sewn = {k: b for k, b in sewn.items() if b >= 0 and b not in low}
+        soft = [k for k in range(-1, len(names)) if k not in low and k not in tied and (k < 0 or not pt_field(name, names[k], "snug") and (m["deep_by"][point == k] > -0.9).any())]
         stay_below(side, m, point, soft, weight, low, mix, whole)
-    # ---- soft things that are sewn on other soft parts, such as pockets
-    if "cloth" not in m:
-        for k in range(len(names)):
-            base = under_part(m, names, k)
-            if k in low or base < 0 or base in low:
-                continue
+        # A pad that lies below a plate has to stay there too. A pad that is sewn on another part goes with that part.
+        kind = {p["name"]: p.get("kind") for p in pt.load(name)["parts"]}
+        pads = [k for k in range(len(names)) if k not in low and k not in sewn and k not in soft and k not in tied and (point == k).any() and (kind.get(names[k]) or kind.get(names[k].rsplit("_", 1)[0])) == "pad"]
+        # The pad hangs further down than the suit, so it may go along up to 3.5 cm, like the cloth below a plate that is mounted on it.
+        if pads and mix:
+            stay_below(side, m, point, pads, weight, low, mix, whole, most=0.035)
+        # ---- layers that lie on each other
+        lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
+        lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and k not in sewn and (point == k).any()], move, weight, loose=airy, tied=tied)
+        # ---- soft things that are sewn on other soft parts, such as pockets. They come last, because what they are sewn on moves with the parts above it.
+        for k, base in sewn.items():
             on, below_ = np.nonzero(point == k)[0], np.nonzero((point == base) & (m["deep"] >= 0))[0]
             d, i = core.B.cKDTree(m["source"][below_]).query(m["source"][on], k=4)
             w = 1 / (d + 5e-4) ** 2
             w /= w.sum(1, keepdims=True)
             move[:, on] = np.einsum("pk,cpki->cpi", w, move[:, below_[i]])
             weight[on] = np.einsum("pk,pkb->pb", w, weight[below_[i]])
-        # ---- layers that lie on each other
-        lie_together(m, names, point, sorted(k for k in low if (point == k).any()), move, root=low)
-        lie_together(m, names, point, [k for k in range(-1, len(names)) if k not in low and (point == k).any()], move, weight)
     if "cloth" in m:
         cinch(m, names, v, f, point, weight, move, ring)
+        # The hidden ends of a robe's layers lie in the boots and below the tunic. The skirt moves on its own, so it takes no part.
+        kinds = "shirt", "trousers", "tunic", "boot"
+        ends = [k for k in np.nonzero(m["cloth"])[0].tolist() if names[k].rsplit("_", 1)[0] in kinds and (point == k).any()]
+        lie_together(m, names, point, ends, move, weight, tied=tied)
+    if "pair" in m:
+        # The inner side of a cloth goes with its outer side. The two are only 2 to 3 mm apart. With weights of its own the inner side came out
+        # through the outer one when the body turns far.
+        import budget
+
+        twin = budget.Pairs(m).twin
+        up = np.nonzero((twin >= 0) & (twin != np.arange(len(v))))[0]
+        move[:, twin[up]], weight[twin[up]] = move[:, up], weight[up]
     from weights import strongest
 
     weight = strongest(weight)
@@ -586,37 +611,66 @@ def stay_below(side: str, m: dict, point, soft: list, weight, low: dict, mix: di
     say("  the cloth was tied closer to these plates, so that it stays below them: " + (", ".join(names[r] for _, r in sorted(said, reverse=True)[:12]) or "none"))
 
 
-def lie_together(m: dict, names: list, point, parts: list, move, weight=None, root: dict | None = None, fade: float = 0.02, room: float = 0.025) -> None:
+def loosen(side: str, v, n, f, weight, much: float = 2.0, free: float = 0.006, most: float = 0.025) -> np.ndarray:
+    """Weights of a loose layer, such as a vest, that change over a longer way.
+
+    Cloth that hangs away from the body bends in wider curves than the body. With the weights of the skin below it, a vest folds over
+    itself at the waist when the upper body turns far, and the suit comes out of the fold. So the weights are evened out over a length of
+    `much` times the distance from the skin, less `free` metres. An edge that lies on the skin keeps its weights.
+    """
+    far = np.abs(onto_body.surface(side).closest(v, n, 0.1)[3])
+    length = np.minimum(much * np.maximum(far - free, 0), most)
+    k, area = cotan(v, f)
+    k = k.tocoo()
+    q = k.row != k.col
+    row, col = k.row[q], k.col[q]
+    k = sp.coo_matrix((k.data[q] * (length[row] ** 2 + length[col] ** 2) / 2, (row, col)), k.shape).tocsr()
+    k -= sp.diags(np.asarray(k.sum(1)).ravel())
+    area = np.maximum(area, 1e-12)
+    w = np.clip(solver(sp.diags(area) + k).solve(area[:, None] * weight), 0, None)
+    return w / w.sum(1, keepdims=True)
+
+
+def lie_together(m: dict, names: list, point, parts: list, move, weight=None, root: dict | None = None, fade: float = 0.02, room: float = 0.025, loose=(), wide: float = 0.045, tied=()) -> None:
     """Lets the hidden edge of a part move like the part that lies on it.
 
     Two layers that move on their own cut through each other at a bent joint or on another body. So a point that lies up to `room` metres
     below the outside of another part takes the movement of the place above it. From there on this share runs out over `fade` metres,
-    so nearly all that can be seen keeps its movement.
+    so nearly all that can be seen keeps its movement. The `loose` parts hang further away, so a point counts up to `wide` metres below them
+    when its own surface looks the same way. A point that far below could also belong to the other side of an arm.
 
     `parts` are the parts that take part in it. Stiff plates come without `weight`, because they only take the shape of the body from each
-    other, and each of them stays stiff in the clips. Parts with the same number in `root` are one piece and never follow each other.
+    other, and each of them stays stiff in the clips. The `tied` parts, such as a strap below the knee, hang on one bone and only take the shape too. Parts with the same number in `root` are one piece and never follow each other.
     """
     v, f, part, count = m["v"], m["f"], m["part"], len(names) + 1
     height, tri_of, share_of, above = np.full(len(v), np.inf), np.zeros((len(v), 3), int), np.zeros((len(v), 3)), np.zeros(len(v), bool)
-    pairs, found, root = np.zeros((count, count), int), {}, root or {}
+    pairs, found, root, way = np.zeros((count, count), int), {}, root or {}, core.normals(v, f)
+    votes = np.zeros((count, count), int)
+    outer = np.zeros(len(v), bool)                  # A pad has an inner side in the suit, which says nothing about what lies on top.
+    outer[np.unique(f[m["face"] == 0])] = True
     for j in parts:
         t = f[(part == j) & (m["face"] == 0)]
         if not len(t):
             continue
         x = v[np.unique(t)]
         others = [k for k in parts if k != j and (k not in root or root[k] != root.get(j))]
-        near = np.nonzero(np.isin(point, others) & (v > x.min(0) - room).all(1) & (v < x.max(0) + room).all(1))[0]
+        near = np.nonzero(np.isin(point, others) & (v > x.min(0) - wide).all(1) & (v < x.max(0) + wide).all(1))[0]
         if not len(near):
             continue
         used, new = np.unique(t, return_inverse=True)
         top = core.B.Surface(v[used], new.reshape(-1, 3), 8)
         q, tri, share, _ = top.closest(v[near])
         up = ((q - v[near]) * top.fn[tri]).sum(1)
-        ok = (up > 0) & (up < room) & (((q - v[near]) ** 2).sum(1) - up**2 < 0.002**2)
+        same = (top.fn[tri] * way[near]).sum(1) > 0.5
+        beside = ((q - v[near]) ** 2).sum(1) - up**2 < 0.002**2
+        ok = (up > 0) & (up < (np.where(same, wide, room) if j in loose else room)) & beside
         found[j] = near[ok], up[ok], t[tri[ok]], share[ok]
-        pairs[:, j + 1] = np.bincount(point[near[ok]] + 1, minlength=count)
-    # A part lies below another one when more of its points lie below it than above it.
-    over = {k: {j for j in found if pairs[k + 1, j + 1] > max(pairs[j + 1, k + 1], 20)} for k in parts}
+        most = lambda q: np.bincount(point[near[q]][outer[near[q]]] + 1, minlength=count)  # noqa: E731
+        pairs[:, j + 1] = most(ok)
+        votes[:, j + 1] = pairs[:, j + 1] - most(beside & (up < 0) & (up > -room))
+    # A part lies below another one when more places of both say so than the opposite. The edge of a pad dips into the suit, so the few
+    # points of the pad that lie below the suit do not count against all the others.
+    over = {k: {j for j in found if pairs[k + 1, j + 1] > 20 and votes[k + 1, j + 1] > votes[j + 1, k + 1]} for k in parts}
     for j, (i, up, t, share) in found.items():
         q = np.array([j in over[k] for k in point[i]], bool) & (up < height[i])
         height[i[q]], tri_of[i[q]], share_of[i[q]], above[i[q]] = up[q], t[q], share[q], True
@@ -636,7 +690,7 @@ def lie_together(m: dict, names: list, point, parts: list, move, weight=None, ro
         q = s > 0
         on, s, c, i = on[q], s[q], c[q], i[q]
         take = lambda x: np.einsum("pk,pk...->p...", c, np.einsum("pk,pk...->p...", share_of[u], x[tri_of[u]])[i])  # noqa: E731
-        if weight is not None:
+        if weight is not None and k not in tied:
             weight[on] = (1 - s)[:, None] * weight[on] + s[:, None] * take(weight)
         for a in move:
             a[on] = (1 - s)[:, None] * a[on] + s[:, None] * take(a)

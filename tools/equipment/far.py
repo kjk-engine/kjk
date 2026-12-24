@@ -9,6 +9,9 @@ this computer.
     python far.py pictures h_02 h_03 g --original       takes the pictures of `finish.py <row> --original` for many rows. `g` means all rows of g
     python far.py pictures h_01 g_01                    does the work of `finish.py <row>`, with the pictures from Colab
     python far.py pictures --list mod female shots.lst out      does the work of `shoot3.py mod female shots.lst out`
+    python far.py try job.sh --send a.py b.json --out x  runs a small job of your own there, see `attempt`
+    python far.py up mac-gear-cpu --gpu none            starts a session without a graphics card, for `try` and for the steps up to `check`
+    python far.py give e_m e_f --session mac-gear-cpu   sends the files of these garments for `try`, and builds nothing
     python far.py down mac-gear-1-gpu                   stops a session. A session costs compute units until it is stopped
     python far.py status                                shows the sessions and the compute units
 
@@ -50,8 +53,9 @@ TABLE = f"{E}/mod_remade/mpfb_gear/equipment.json"          # which item of the 
 GAMES = {"k1": "swkotor", "tsl": "Knights of the Old Republic II"}
 API = "https://www.googleapis.com"
 PART = 64 << 20
-TURN = 150                 # how many seconds one connection to a Colab machine lasts. With other runs at work there, it is a quarter of that
-QUIET = 60                 # after how many seconds without a sign of life a connection counts as broken
+PAUSE = 4                  # how many seconds a run waits before it asks the Colab machine for news again
+QUIET = 60                 # after how many seconds without an answer a connection counts as broken
+TRIES = 3                  # how many small jobs of `try` run on a Colab machine at the same time
 WAIT = 900                 # how many seconds a request to Drive is tried again
 ROOM = 4e9                 # the free space in bytes that a run needs on the disk of this computer
 
@@ -182,6 +186,7 @@ ROOT = Path("/content/gear")
 HOME, PYTHON = ROOT / "kjk", ROOT / "venv/bin/python"
 STORE, STUDIO = ROOT / "store", ROOT / "studio"          # the files of mods, each under the number of its contents, and the Studio program
 WINE = "/usr/lib/wine/wine64"
+CARD = Path("/usr/lib64-nvidia/libEGL_nvidia.so.0").exists()          # a machine without a graphics card does the same work on its processor
 # The same versions as in the environment on the PC.
 PACKAGES = ["numpy==2.5.5", "scipy==1.18.1", "pillow==13.0.0", "opencv-python-headless==5.1.0.95", "scikit-image==0.26.0", "trimesh==5.2.6", "shapely==2.2.0", "rtree==1.4.1", "xatlas==0.0.11",
             "meshoptimizer==0.2.30a0", "moderngl==5.13.0", "mapbox_earcut==2.1.0", "networkx==3.7", "cupy-cuda12x==14.3.0"]
@@ -189,7 +194,9 @@ TORCH = "torch==2.14.1"
 REMESHER = "gpytoolbox==0.3.8"           # sheets.py finds it in a folder of its own
 # The test of moving cloth plays clips out of the installed games. The games are not sent, so this step runs on the PC.
 AT_HOME = "cloth",
-# These steps need up to 7 GB of video memory. Two of them fit on a card with 15 GB, and the others wait for their turn.
+# These steps take very long without a graphics card. A machine that has none leaves them out.
+PAINTING = "looks", "paint", "maps", "game"
+# These steps need up to 7 GB of video memory. Two of them fit on a card with 15 GB, three on one with 22 GB, and the others wait for their turn.
 HUNGRY = "overpaint.py", "maps.py"
 # Starts rebuild.py on Linux without a change in the garment tools: file locks, OpenGL without a screen, and Windows programs through wine.
 INSIDE = f"""
@@ -204,17 +211,20 @@ sys.modules["msvcrt"] = types.SimpleNamespace(LK_NBLCK=2, locking=lambda file, m
 import rebuild
 del sys.modules["msvcrt"]          # other libraries take this module for a sign of Windows
 steps = rebuild.steps
-rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME}]
+rebuild.steps = lambda name: [x for x in steps(name) if x[0] not in {AT_HOME if CARD else AT_HOME + PAINTING}]
 alone = rebuild.run_here
 def shared(argv, stamp, log):
     if argv[0] not in {HUNGRY}:
         return alone(argv, stamp, log)
     import os, torch
+    if not torch.cuda.is_available():
+        return alone(argv, stamp, log)
     sys.path.append("{ROOT.as_posix()}")
     import far
-    with far.place(2, "hungry"):
+    fit = max(1, int(torch.cuda.mem_get_info()[1] / 7.3e9))
+    with far.place(fit, "hungry"):
         # With a limit, PyTorch gives unused memory back before it asks for more. A second try goes without the limit.
-        torch.cuda.set_per_process_memory_fraction(0.46 if os.environ.get("TRY", "1") == "1" else 1.0)
+        torch.cuda.set_per_process_memory_fraction(0.92 / fit if os.environ.get("TRY", "1") == "1" else 1.0)
         try:
             return alone(argv, stamp, log)
         finally:
@@ -239,7 +249,9 @@ def unpack(token: str, files: list[str], to: Path = HOME) -> None:
 
 
 def machine() -> dict:
-    card, video = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip().split(", ")
+    card, video = "", 0
+    if CARD:
+        card, video = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.strip().split(", ")
     return {"card": card, "video": round(int(video) / 1024), "cores": os.cpu_count(), "memory": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)}
 
 
@@ -275,12 +287,14 @@ def there_up(spec: dict) -> dict:
             wrong.append(f"{name}: {e}")
 
     def packages() -> None:
-        shell(f"uv venv -q --allow-existing --python 3.12 {ROOT}/venv && export UV_HTTP_TIMEOUT=200 && uv pip install -q --python {PYTHON} {TORCH} --index-url https://download.pytorch.org/whl/cu126"
+        shell(f"uv venv -q --allow-existing --python 3.12 {ROOT}/venv && export UV_HTTP_TIMEOUT=200 && uv pip install -q --python {PYTHON} {TORCH} --index-url https://download.pytorch.org/whl/{'cu126' if CARD else 'cpu'}"
               f" && uv pip install -q --python {PYTHON} {' '.join(PACKAGES)} && uv pip install -q --python {PYTHON} --no-deps --target {HOME / E / 'lib'} {REMESHER}")
 
     def programs() -> None:
-        shell("export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq --no-install-recommends wine64")
+        shell("export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq --no-install-recommends wine64" + ("" if CARD else " libegl1 libegl-mesa0 libgl1-mesa-dri libgles2"))
         shell(f"export WINEDEBUG=-all WINEPREFIX={ROOT}/wine; {WINE} wineboot -i")
+        if not CARD:
+            return
         folder = Path("/usr/share/glvnd/egl_vendor.d")
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "10_nvidia.json").write_text('{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib64-nvidia/libEGL_nvidia.so.0"}}')
@@ -485,53 +499,71 @@ def there_pictures(spec: dict) -> dict:
     return {}
 
 
+def there_try(spec: dict) -> dict:
+    """Runs a small job in a folder of its own. It sees the files of the last `rebuild`, and only the files in `out` are sent back."""
+    box, tools = ROOT / "trials" / spec["id"], HOME / "tools" / f"try-{spec['id']}"
+    (box / "out").mkdir(parents=True)
+    # The job gets a copy of the tools. It lies beside the real ones, because the tools find all their data from the place where they lie.
+    shutil.copytree(HOME / "tools/equipment", tools, ignore=shutil.ignore_patterns("__pycache__"))
+    for name, data in spec["tools"].items():
+        (tools / name).parent.mkdir(parents=True, exist_ok=True)
+        (tools / name).write_bytes(base64.b64decode(data))
+    for name, data in spec["files"].items():
+        for path in [box / name] + [x / name for x in (tools, tools / "outfits") if (x / name).is_file()]:
+            path.write_bytes(base64.b64decode(data))
+    env = os.environ | {"PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "TOOLS": str(tools), "EQ": str(HOME / E), "PYTHONPATH": str(tools), "PATH": f"{PYTHON.parent}:{os.environ['PATH']}", "EQUIPMENT_BUILD": str(box / "build"), "OMP_NUM_THREADS": "1" if CARD else "2", "OPENBLAS_NUM_THREADS": "1"}
+    env.pop("MPLBACKEND", None)
+    with place(TRIES if CARD else 5, "try"):          # the larger number is for a machine that does nothing else
+        code = subprocess.run(["bash", spec["job"]], cwd=box, env=env, stderr=subprocess.STDOUT).returncode
+    tar, some = ROOT / f"try-{spec['id']}.tar", any((box / "out").iterdir())
+    if some:
+        with tarfile.open(tar, "w") as t:
+            t.add(box / "out", ".")
+    files = put(spec["token"], spec["folder"], tar) if some else []
+    tar.unlink(missing_ok=True)
+    shutil.rmtree(box)
+    shutil.rmtree(tools)
+    return {"code": code, "files": files}
+
+
 def there(what: str, job: str) -> None:
     """The part of this program that runs on the Colab machine. The answer is the last line of the output."""
     path = ROOT / f"{job}.json"
     spec = json.loads(path.read_text(encoding="utf-8"))
     path.unlink()               # it holds the key to Drive
-    print("@@" + json.dumps({"last": True} | {"up": there_up, "rebuild": there_rebuild, "put": there_put, "compile": there_compile, "studio": there_studio, "pictures": there_pictures}[what](spec)), flush=True)
+    print("@@" + json.dumps({"last": True} | {"up": there_up, "rebuild": there_rebuild, "put": there_put, "compile": there_compile, "studio": there_studio, "pictures": there_pictures, "try": there_try}[what](spec)), flush=True)
 
 
-# What the kernel of the Colab machine runs. The work goes on by itself when the connection breaks. The same text then runs again: it does not
-# start the work a second time, and shows the lines that are missing here. Our lines begin with a stroke. A wave says that the connection is
-# alive. The kernel runs one text at a time, so this one ends after a while. Then the other runs of this program get their turn.
-KERNEL = """
-import base64, glob, os, subprocess, time
+# What the kernel of the Colab machine runs. The work goes on by itself, and each turn only fetches the new lines of its log. Our lines begin
+# with a stroke. The kernel runs one text at a time, so a turn has to be short: other runs of this program want to ask too. When a connection
+# breaks before the first answer, the same text runs again. It does not start the work a second time.
+START = """
+import base64, os, subprocess
 log = '/content/gear/{job}.log'
 os.makedirs('/content/gear', exist_ok=True)
 if not os.path.exists(log):
-    open('/content/gear/far.py', 'wb').write(base64.b64decode('{me}'))
+    open(log, 'w').close()
+    open('/content/gear/far-{job}.py', 'wb').write(base64.b64decode('{me}'))
     with open('/content/gear/{job}.json', 'w', opener=lambda p, f: os.open(p, f, 0o600)) as f:
         f.write(base64.b64decode('{spec}').decode())
-    subprocess.Popen(['bash', '-c', 'python3 -u /content/gear/far.py there {what} {job} > ' + log + ' 2>&1; touch ' + log + '.done'], start_new_session=True, stdin=subprocess.DEVNULL)
-    while not os.path.exists(log):
-        time.sleep(0.1)
-print('~', flush=True)
-f, end, more, line, began, beat = open(log, encoding='utf-8', errors='replace'), False, False, '', time.time(), time.time()
-for _ in range({seen}):
-    f.readline()
-while not more:
-    x = f.readline()
-    line += x
-    if line.endswith('\\n') or line and end and not x:
-        print('|' + line.rstrip(), flush=True)
-        line = ''
-    elif not x and end:
-        break
-    elif not x:
-        end = os.path.exists(log + '.done')
-        time.sleep(0 if end else 0.5)
-        if time.time() - beat > 20:
-            print('~', flush=True)
-            beat = time.time()
-    if not line and time.time() - began > {turn} / 4:
-        more = time.time() - began > {turn} or any(x != log and not os.path.exists(x + '.done') for x in glob.glob('/content/gear/*.log'))
-print('|@@{{"more": true}}' if more else '|@@{{"end": true}}', flush=True)
+    subprocess.Popen(['bash', '-c', 'python3 -u /content/gear/far-{job}.py there {what} {job} >> ' + log + ' 2>&1; rm /content/gear/far-{job}.py; touch ' + log + '.done'], start_new_session=True, stdin=subprocess.DEVNULL)
+"""
+NEWS = """
+import os
+log = '/content/gear/{job}.log'
+end = os.path.exists(log + '.done')
+lines = open(log, encoding='utf-8', errors='replace').read().split('\\n')
+last = lines.pop()
+for x in lines[{seen}:] + ([last] if end and last else []):
+    print('|' + x.rstrip(), flush=True)
+print('|@@{{"end": true}}' if end else '|@@{{"more": true}}', flush=True)
 """
 
 
 # ------------------------------------------------ the side of this computer
+
+if os.name == "nt":
+    import msvcrt
 
 HERE = Path(__file__).resolve().parent
 _say = threading.Lock()
@@ -694,15 +726,29 @@ class Side:
         path = Path.home() / ".config/colab-cli/sessions.json"
         return json.loads(path.read_text(encoding="utf-8")).get(session, {}).get("endpoint", "") if path.is_file() else ""
 
+    def turn(self, session: str):
+        """Waits until no other run on this computer talks to the machine. A second request would stay in the line over there, also when its
+        sender has given up, and the line would grow. The turn ends when the file is closed."""
+        f = open(self.folder / f"{session}.turn", "a+b")
+        while True:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                return f
+            except OSError:
+                time.sleep(0.3)
+
     def ask(self, session: str, what: str, spec: dict, each=None) -> dict:
         """Runs one part of this program on a Colab machine and gives its last answer. `each` gets the answers before it."""
         job = uuid.uuid4().hex[:8]
         b64 = lambda x: base64.b64encode(x).decode()  # noqa: E731
         me, spec = b64(Path(__file__).read_bytes()), b64(json.dumps(spec | {"id": job}).encode())
+        start = START.format(me=me, spec=spec, job=job, what=what)
         seen, last, other, answer, lost = 0, "", "", None, 0
         while lost < 12:
+            turn = self.turn(session)
             p = subprocess.Popen(["colab", "exec", "-s", session, "--timeout", "0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=os.environ | {"PYTHONUTF8": "1"})
-            # The first message of `colab exec` sometimes gets lost, and then it waits forever. Another run may also have its turn.
+            # The first message of `colab exec` sometimes gets lost, and then it waits forever.
             heard = [time.time()]
 
             def watch(p=p, heard=heard) -> None:
@@ -713,28 +759,21 @@ class Side:
                     time.sleep(1)
 
             threading.Thread(target=watch, daemon=True).start()
-            more = False
+            more, news = None, []
             try:
-                p.stdin.write(KERNEL.format(me=me, spec=spec, job=job, what=what, seen=seen, turn=TURN).encode())
+                p.stdin.write((start + NEWS.format(job=job, seen=seen)).encode())
                 p.stdin.close()
             except OSError:
                 pass
             for raw in p.stdout:
                 line = raw.decode("utf-8", "replace").rstrip()
-                if line == "~":
-                    heard[0] = time.time()
-                    continue
                 if not line.startswith("|"):
                     other = line or other
                     continue
                 heard[0] = time.time()
                 line = line[1:]
                 if line.startswith('@@{"end"') or line.startswith('@@{"more"'):
-                    more = "more" in line
-                    if not more and answer is None:
-                        raise RuntimeError(f"{session}: {what} failed. {last}")
-                    if not more:
-                        return answer
+                    more, start = "more" in line, ""
                     continue
                 seen += 1
                 if not line.startswith("@@"):
@@ -745,10 +784,18 @@ class Side:
                 if "last" in got:
                     answer = got
                 else:
-                    each(got)
+                    news.append(got)
             p.wait()
+            turn.close()
+            for got in news:          # this can take a while, so it comes after the turn
+                each(got)
+            if more is False:
+                if answer is None:
+                    raise RuntimeError(f"{session}: {what} failed. {last}")
+                return answer
             if more:
                 lost = 0
+                time.sleep(PAUSE)
                 continue
             if not self.endpoint(session):
                 break
@@ -791,7 +838,7 @@ def start(side: Side, session: str, card: str, small: bool) -> None:
     """Starts a session, if it does not run."""
     if side.endpoint(session) and f"[{session}]" in side.colab("sessions", capture_output=True, text=True).stdout:
         return
-    r = side.colab("new", "-s", session, "--gpu", card, *([] if small else ["--high-mem"]), capture_output=True, text=True)
+    r = side.colab("new", "-s", session, *(["--gpu", card] if card != "none" else []), *([] if small else ["--high-mem"]), capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"{session} did not start. {(r.stdout + r.stderr).strip()[-600:]}")
 
@@ -820,8 +867,9 @@ def up(side: Side, sessions: list[str], card: str, small: bool) -> int:
             start(side, session, card, small)
             got = side.ask(session, "up", {"token": side.token()[0], "pack": old["id"]})
             fits = room(got)
+            side.remember(session, card=got["card"])
             side.memory(session, dict(old["files"]), fits)
-            say(f"{session}: ready after {time.time() - t:.0f} s. It has a {got['card']} with {got['video']} GB, {got['cores']} processor cores and {got['memory']} GB of memory, so it builds {fits} garments at the same time.")
+            say(f"{session}: ready after {time.time() - t:.0f} s. It has {'a ' + got['card'] + ' with ' + str(got['video']) + ' GB' if got['card'] else 'no graphics card'}, {got['cores']} processor cores and {got['memory']} GB of memory, so it builds {fits} garments at the same time.")
         except Exception as e:  # noqa: BLE001
             wrong.append(session)
             say(str(e))
@@ -836,8 +884,8 @@ def up(side: Side, sessions: list[str], card: str, small: bool) -> int:
 
 def room(got: dict) -> int:
     """How many garments a machine builds at the same time. A garment uses one processor core, up to 4 GB of memory and up to
-    3.5 GB of video memory."""
-    return max(1, min(got["cores"], got["memory"] // 4, int(got["video"] / 3.5)))
+    3.5 GB of video memory. Without a graphics card, the steps that would use it need two cores."""
+    return max(1, min(got["cores"], got["memory"] // 4, int(got["video"] / 3.5)) if got["card"] else min(got["cores"] // 2, got["memory"] // 6))
 
 
 def views(got: dict) -> int:
@@ -1019,9 +1067,10 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
         raise SystemExit(f"Only {free / 1e9:.1f} GB are free on the disk of {side.tmp}. A run needs {ROOM / 1e9:.0f} GB.")
     r.fresh_body(False)
     passed: dict = {}
+    later = set(AT_HOME) if any(side.known(s).get("card", "yes") for s in sessions) else set(AT_HOME + PAINTING)
     # A second round is for the woman's garment when the man's garment has changed after she had started.
     for turn in range(2):
-        todo = [n for n in names if (always and not turn) or (passed.get(n, not turn) and set(side.due(n)) - set(AT_HOME))]
+        todo = [n for n in names if (always and not turn) or (passed.get(n, not turn) and set(side.due(n)) - later)]
         for n in names:
             if n not in todo and not turn:
                 why = "" if side.due(n) else r.run_steps(n, False, False)          # nothing runs, but it looks at the last tests
@@ -1049,12 +1098,14 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
             j.start()
         for j in jobs:
             j.join()
-        for n in names:
+        for n in names if later == set(AT_HOME) else ():
             if (due := side.due(n)) and set(due) <= set(AT_HOME):
                 passed[n] = at_home(side, n) if home else False
     left = [n for n in names if (due := side.due(n)) and set(due) <= set(AT_HOME)]
     if left:
         say(f"The moving cloth of these garments still has to be tested on this computer: rebuild.py {' '.join(left)}")
+    if later > set(AT_HOME):
+        say("These machines have no graphics card, so the steps after `check` are still to do.")
     good = [n for n in names if passed.get(n)]
     say(f"{len(good)} of {len(names)} garments pass their tests")
     return len(good) < len(names)
@@ -1359,6 +1410,74 @@ def pictures(side: Side, words: list[str], lists: list, original: bool, again: b
     return bool(wrong or open_rows)
 
 
+def give(side: Side, session: str, names: list[str]) -> int:
+    """Sends the newest tools and what `build` reads for these garments, and builds nothing. After that a small job of `try` finds it in $EQ.
+    The files that the steps make are left out, because they take about 1 GB for each garment."""
+    want, have = side.shared(), side.memory(session)
+    for n in names:
+        path = side.r.STAMPS / n / "build.json"
+        read = json.loads(path.read_text(encoding="utf-8"))["files"] if path.is_file() else {}
+        want |= side.numbered([*(side.r.where(key) for key in read if key.partition(":")[0] not in side.r.KINDS), *side.originals(n)])
+    size = sum(side.here(rel).stat().st_size for rel, n in want.items() if have.get(rel) != n)
+    if size > 4e9:
+        raise SystemExit(f"{size / 1e9:.0f} GB are too much for this command.")
+    side.numbers.save()
+    for again in range(2):
+        send = [rel for rel, n in want.items() if have.get(rel) != n]
+        if not send:
+            say(f"{session} has all files already")
+            return 0
+        files = side.send({rel: side.here(rel) for rel in send}, f"to-{session}-{uuid.uuid4().hex[:6]}")
+        try:
+            got = side.ask(session, "rebuild", {"token": side.token()[0], "folder": side.token()[1], "send": files, "gone": [], "want": want, "names": [], "all": [], "at_once": 1})
+        finally:
+            side.sweep(files)
+        for rel in got.get("lost", []):
+            have.pop(rel, None)
+        if "lost" not in got:
+            side.memory(session, have | want)
+            say(f"{session}: {len(send)} files have arrived")
+            return 0
+        side.memory(session, have)
+    raise RuntimeError(f"{session}: files are missing there: {', '.join(got['lost'][:5])}")
+
+
+def attempt(side: Side, session: str, job: Path, send: list[Path], out: Path | None) -> int:
+    """Runs a small job of your own on a session, for trials that would wait for hours in the queue of this computer.
+
+    `job` is a bash script. It starts in an empty folder with the files of `--send` beside it. `python` is the environment of the tools, and
+    $EQ is the data folder there, as the last `rebuild` has left it. $TOOLS is a copy of tools/equipment that belongs to this job alone. A file
+    in `--send` replaces the tool or the outfit file of the same name in it. The build folder of the tools is the empty folder `build` of the job, so copy what you need from
+    $EQ/build and never write there. What the job puts into `out` arrives in the folder `--out`. The graphics card is shared with the
+    garments that are built at the time, so a job should need less than 3 GB of its memory and only a few minutes."""
+    # The tools and outfit files that have changed since the machine got them come along by themselves.
+    have, given, tools = side.memory(session), {p.name for p in (job, *send)}, {}
+    for q in ("*.py", "*.json", "outfits/*.json", "outfits/looks/*.json"):
+        for p in HERE.glob(q):
+            if p.name not in given and have.get(side.rel(p)) != side.numbers.of(p):
+                tools[p.relative_to(HERE).as_posix()] = base64.b64encode(p.read_bytes()).decode()
+    names = [p.name for p in (job, *send)]
+    if len(set(names)) < len(names):
+        raise SystemExit("Two of the files have the same name.")
+    if sum(p.stat().st_size for p in (job, *send)) > 4 << 20:
+        raise SystemExit("A job and its files may have 4 MB together. Everything larger has to come from $EQ over there.")
+    token, folder = side.token()
+    files = {p.name: base64.b64encode(p.read_bytes().replace(b"\r\n", b"\n") if p.suffix in (".sh", ".py") else p.read_bytes()).decode() for p in (job, *send)}
+    got = side.ask(session, "try", {"token": token, "folder": folder, "job": job.name, "files": files, "tools": tools})
+    if got["files"]:
+        path = side.tmp / f"{got['files'][0]}.tar"
+        get(side.token()[0], got["files"], path)
+        side.sweep(got["files"])
+        try:
+            if out:
+                out.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(path) as t:
+                    t.extractall(out, filter="data")
+        finally:
+            path.unlink(missing_ok=True)
+    return got["code"]
+
+
 def down(side: Side, sessions: list[str]) -> int:
     """Stops sessions, and deletes the files in our folder on Drive that a broken run has left there for more than a day."""
     wrong = 0
@@ -1379,7 +1498,7 @@ def main() -> int:
     s = p.add_subparsers(dest="what", required=True)
     q = s.add_parser("up")
     q.add_argument("sessions", nargs="+")
-    q.add_argument("--gpu", default="T4")
+    q.add_argument("--gpu", default="T4", help="the graphics card, or `none` for a machine that has only processor cores. Such a machine costs an eighth, and it can run beside the one with a graphics card")
     q.add_argument("--small", action="store_true", help="a machine with 2 processor cores instead of 8. It costs less for an hour, but more for each garment")
     q.add_argument("--pictures", action="store_true", help="only makes the session ready for pictures, not for garments")
     q = s.add_parser("pictures")
@@ -1398,6 +1517,14 @@ def main() -> int:
     q.add_argument("--all", action="store_true")
     q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time")
     q.add_argument("--cloth", action="store_true", help="also waits for the test of moving cloth, which runs in the job queue of this computer")
+    q = s.add_parser("give")
+    q.add_argument("names", nargs="*")
+    q.add_argument("--session", default="mac-gear-1-gpu")
+    q = s.add_parser("try")
+    q.add_argument("job", type=Path, help="a bash script")
+    q.add_argument("--send", nargs="+", type=Path, default=[], help="more files for the folder of the job")
+    q.add_argument("--out", type=Path, help="the folder for what the job has put into `out`")
+    q.add_argument("--session", default="mac-gear-1-gpu")
     q = s.add_parser("down")
     q.add_argument("sessions", nargs="+")
     s.add_parser("status")
@@ -1417,6 +1544,10 @@ def main() -> int:
         return up(side, a.sessions, a.gpu, a.small)
     if a.what == "rebuild":
         return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth)
+    if a.what == "give":
+        return give(side, a.session, a.names)
+    if a.what == "try":
+        return attempt(side, a.session, a.job, a.send, a.out)
     if a.what == "down":
         return down(side, a.sessions)
     return side.colab("sessions").returncode or side.colab("usage").returncode

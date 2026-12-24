@@ -956,7 +956,10 @@ def main_bones(ps: list, s, inside) -> list:
         w, twin = share[p.name], p.name[:-2] + {"_l": "_r", "_r": "_l"}.get(p.name[-2:], "")
         if twin != p.name and twin in share:
             w = w + share[twin][other]
-        out.append(p.p.get("bone") or (f"{'l' if p.sign > 0 else 'r'}hand_g" if p.limb == "hand" else ours.get(str(s.bones[int(w.argmax())]), s.bones[int(w.argmax())])))
+        # The field `bone` names the bone on the left side for a pair, and the right part takes the bone on its own side.
+        fixed = p.p.get("bone", "")
+        fixed = "r" + fixed[1:] if fixed[:1] == "l" and p.name.endswith("_r") and twin in share else fixed
+        out.append(fixed or (f"{'l' if p.sign > 0 else 'r'}hand_g" if p.limb == "hand" else ours.get(str(s.bones[int(w.argmax())]), s.bones[int(w.argmax())])))
     return out
 
 

@@ -76,10 +76,10 @@ def folder(name: str, look: dict | None = None):
     return BUILD / name / "paint" / (look["name"] if look and look.get("auto") else "")
 
 
-def painter_of(name: str, look: dict) -> str | None:
+def painter_of(name: str, look: dict | None = None) -> str | None:
     """The garment whose painted pictures this look uses: its own, or the same design on the other body, or none."""
     both = [name, name[:-1] + {"m": "f", "f": "m"}[name[-1]]]
-    return next((n for n in both[: 2 if look.get("auto") else 1] if any(folder(n, look).glob("*_painted.png"))), None)
+    return next((n for n in both if any(folder(n, look).glob("*_painted.png"))), None)
 
 
 def detail_file(name: str, look: dict | None):
@@ -129,6 +129,7 @@ def views(name: str, look: str) -> None:
 
 
 KEPT: dict = {}          # the last answer of `Seen.matches`
+HOME: dict = {}          # the garments that lend their paintings to the other body
 
 
 def moved(w, x: np.ndarray, by: np.ndarray) -> np.ndarray:
@@ -364,14 +365,30 @@ def go_on(c: Seen, whole: torch.Tensor, sure: torch.Tensor) -> tuple[torch.Tenso
     return whole, sure
 
 
+def plain(name: str, look: dict, c: Seen) -> torch.Tensor:
+    """The colour that each dot of the pictures had before anybody painted on it.
+
+    The two bodies can have different fields of colour on the same plate. The man's chest plate has a stripe in the middle and the woman's has
+    none. A factor that belongs to the dark stripe would make her plate glare there."""
+    d = HOME.setdefault(name, Canvas(name, 0, maps.SIZES[0][0])).fresh()
+    maps.paint(d, maps.clean(maps.look_of(d.o, look["name"])))
+    same = {n: k for k, n in enumerate(d.names)}
+    part = np.array([same.get(n, -9) for n in c.names] + [-1])[c.part]
+    tree = core.B.cKDTree(np.c_[d.pos.cpu().numpy(), 0.5 * d.part.cpu().numpy()])
+    return d.base[T(tree.query(np.c_[c.pos.cpu().numpy(), 0.5 * part], workers=-1)[1], torch.long)]
+
+
 def back(name: str, look: dict | None = None) -> None:
     auto = bool(look and look.get("auto"))
-    who = painter_of(name, look) if auto else name
+    who = painter_of(name, look) or name
     c, detail, broad, sure, done = gather(who, look, auto)
     now = Canvas(name, 0, maps.SIZES[0][0])
     if auto:
         shown = 100 * float((sure > 0.5).float().mean())
-        broad, sure = c.carry(now, *go_on(c, broad, sure))
+        broad, sure = go_on(c, broad, sure)
+        if who != name:
+            broad = torch.cat([broad, plain(who, look, c)], 1)
+        broad, sure = c.carry(now, broad, sure)
         save(detail_file(name, look), whole=maps.spread(now.image(broad).cpu().numpy(), now.seen).astype(np.float16), sure=maps.spread(now.image(sure[:, None]).cpu().numpy(), now.seen).astype(np.float16))
         say(f"{name}, {look['name']}: {len(done)} paintings of {who} show {shown:.0f} % of the texture, and {100 * float((sure > 0.5).float().mean()):.0f} % take their colour from them")
         return
@@ -406,7 +423,7 @@ def back(name: str, look: dict | None = None) -> None:
     img, broad, known = (now.image(x).cpu().numpy() for x in (out, dirt * sure[:, None], sure[:, None]))
     save(BUILD / name / "detail.npz", detail=maps.spread(img, now.seen).astype(np.float16), sure=maps.spread(known, now.seen).astype(np.float16), dirt=maps.spread(broad, now.seen).astype(np.float16),
          tinted=np.array(list(tints)), tints=np.array(list(tints.values())).reshape(-1, 3))
-    say(f"{name}: {len(done)} paintings cover {100 * float((sure > 0.5).float().mean()):.0f} % of the texture, change {float(out.abs().mean()):.3f}")
+    say(f"{name}: {len(done)} paintings of {who} cover {100 * float((sure > 0.5).float().mean()):.0f} % of the texture, change {float(out.abs().mean()):.3f}")
 
 
 def painted(name: str, look: dict) -> bool:
@@ -422,7 +439,7 @@ def lay_whole(c: Canvas, look: dict) -> None:
     if a.shape[0] != c.size:
         a = cv2.resize(a, (c.size, c.size), interpolation=cv2.INTER_AREA if a.shape[0] > c.size else cv2.INTER_LINEAR)
     a = T(a)[c.index >= 0]
-    d, sure, more = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:]
+    d, sure, more, lent = a[:, :3], a[:, 3].clamp(0, 1), a[:, 4:7], a[:, 7:]
     worn = c.base.clone()
     keep = c.rough.clone(), c.metal.clone(), c.height.clone(), c.glow.clone(), c.coat.clone()
     maps.paint(c.fresh(), maps.clean(look))
@@ -434,10 +451,20 @@ def lay_whole(c: Canvas, look: dict) -> None:
     d = torch.where(hard > 0, d, (d - 0.7 * around).clamp(-SOFT, SOFT) * 0.6)
     grey = d.mean(1)
     c.height += RELIEF * (grey - c.blur(grey, 0.003)).clamp(-1, 0.4)
-    painted_on = new * torch.exp(d)
+    under = new
+    if lent.shape[1]:
+        # The painting belongs to the other body, so its changes count from the plain colours over there. The usual colour of each plate
+        # stays the one of this body.
+        under = new.clone()
+        for k in c.part[hard[:, 0] > 0].unique():
+            mine = (c.part == k) & (hard[:, 0] > 0) & (sure > 0.5)
+            if int(mine.sum()) > 400:
+                ratio = (new[mine].median(0).values / lent[mine].median(0).values.clamp_min(1e-3)).clamp(0.5, 2)
+                under[mine] = lent[mine] * ratio
+    painted_on = under * torch.exp(d)
     if more.shape[1]:
         # On dark paint a line of gold is much lighter than the factor says, and a black line on red paint is darker.
-        own = new + more
+        own = under + more
         lighter = torch.where(hard > 0, own, new + mark * more)
         painted_on = torch.where(more > 0, torch.maximum(painted_on, lighter), torch.where(hard > 0, torch.maximum(torch.minimum(painted_on, own), 0.5 * painted_on), painted_on))
     painted_on = painted_on.clamp(0, 0.85) * (worn / new.clamp_min(1e-3)).clamp(0.2, 1.4) ** 0.5

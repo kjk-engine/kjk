@@ -17,6 +17,7 @@ from functools import lru_cache
 import numpy as np
 
 from common import core
+from processor import graphics
 
 GRAVITY = 9.81
 
@@ -83,7 +84,7 @@ __global__ void done(int n,float dt,float most,float*x,float*v,const float*p,con
 @lru_cache(maxsize=1)
 def kernels() -> dict:
     """The small programs for the graphics card."""
-    import cupy as cp
+    cp = graphics()
 
     m = cp.RawModule(code=CODE)
     return {k: m.get_function(k) for k in ("fall", "lengths", "bends", "solid", "facing", "nearest", "apart", "around", "done")}
@@ -125,7 +126,7 @@ def colours(items: np.ndarray, n: int, seed: int = 0) -> list[np.ndarray]:
 
 def within(v, f, lo, size, grid: float) -> np.ndarray:
     """Which places of a grid lie inside a surface. It counts how far the surface wraps around each place, so holes and open ends do no harm."""
-    import cupy as cp
+    cp = graphics()
 
     from light import simplify
 
@@ -145,7 +146,7 @@ class Solid:
     """The space around a closed body as a grid of distances, so that cloth can be kept outside of it."""
 
     def __init__(self, v, f, wall: float = 0.004, grid: float = 0.005, reach: float = 0.04, rub: float = 0.4, box=None, whole_box: bool = False) -> None:
-        import cupy as cp
+        cp = graphics()
         from scipy.ndimage import distance_transform_edt
 
         self.wall, self.rub, self.grid = wall, rub, grid
@@ -203,7 +204,7 @@ class Cloth:
     """
 
     def __init__(self, v, f, held, along=None, longer=None, bend=4e-5, flat=0.6, mass: float = 0.35, seed: int = 1) -> None:
-        import cupy as cp
+        cp = graphics()
 
         self.f, self.n, self.cp = f, len(v), cp
         self.start = np.asarray(v, float)
