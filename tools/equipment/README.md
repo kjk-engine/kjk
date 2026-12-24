@@ -47,11 +47,15 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
    A change of the looks in an outfit file only starts the painting and the export.
    While the form is still changing, `$PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the worst in the last full test.
-   The test also names parts that float in front of the part that they sit on, such as a buckle in front of its belt. `check.py <name> leaves` runs
-   only this part of it, which takes less than a minute.
+   The test also names parts that float in front of the part that they sit on, such as a buckle in front of its belt. It measures how far each
+   stiff plate stands off the cloth or the skin below it. A garment fails when a plate stands off more than 20 mm in half of the frames, or more
+   than 45 mm in any frame. `check.py <name> leaves` runs only these two parts of the test, which takes a minute or two. The numbers count
+   only when the steps `bind`, `light`, `folds` and `guides` have run before.
    `check.py` draws on processor cores (`render_cpu.py`) and needs 1 GB of memory, so it runs without `$Q`. A full test takes two to four minutes.
    Two tests run at once on a computer, and further ones wait. Set `CUDA_VISIBLE_DEVICES=-1` for it, so that it leaves the graphics card alone.
-4. Look at it. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form without the game. `$PY overpaint.py views h_m k1_01`
+4. Look at it. `$PY clay.py h_m out.jpg 0 1.3 0 0.9 0,5 180,15` draws the bare form in grey light, here 90 cm around the height of 1.3 m from the
+   front and from the back. It needs no graphics card and shows dents and folds best. With `--frame "kneel 1.0000"` it draws the mesh of the game
+   in this frame. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form with its colours. `$PY overpaint.py views h_m k1_01`
    draws the finished garment and the original from the same six places.
 5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
 
@@ -90,7 +94,9 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   up to 12 mm. Do not name such a neighbour in `over`, because `over` lays one part on top of the other.
 - `sides` in `light.py` gives the wall, the slope and the face a direction of their own at the corners between them. A point at such a corner
   has one copy for each side in the first two levels, and the number of triangles stays the same. With one common direction the light
-  would run softly over the edge as on clay, and the normal map is too coarse to correct that.
+  would run softly over the edge as on clay, and the normal map is too coarse to correct that. The game also uses these directions for its
+  shadows, so a wrong direction shows as a dark dent in a flat plate. The largest triangle at a corner collects all triangles that look nearly
+  the same way, and the others form sides of their own.
 - Only the first level shows the gap below a plate. The second level has a wall that goes straight into the cloth, and the third level has no
   slope either. `merge`, `foot` and `flat` in `parts.npz` tell `light.py` which points stand for others there.
 
@@ -164,6 +170,10 @@ other. The test does the same. The rule is `Tuck` in `crates/character_gen/src/d
 - A scarf or a collar goes up to the chin. The mesh of the original misleads at the neck, because its upper end stands inside the head.
   `$PY finish.py g_01 --original` takes pictures of the original with a head. Draw the collar as it is there.
 - The outline of a plate ends in the middle of a joint. Move it to where the original ends, or a few millimetres off the bend.
+- A plate over a joint that bends far stands off like an open hoop, such as a knee guard on a bent knee. `"joint": 0` on this plate gives it a
+  helper joint between the bones around it (`joints.py`). The helper joint turns by the share of each bone and keeps the size of the plate. The
+  number says how many millimetres its fixed place lies below the middle of the plate. The parts that sit on the plate follow it.
+  The game and Studio work out the helper joint in each frame, and `docs/EQUIPMENT-BUILD.md` describes how the files hold it.
 - The skin of an armpit or a groin comes through the suit. `out_of_skin` in `build.py` lifts the suit, and `unfold` smooths folds.
 
 ## Lines, screws, seams and folds
@@ -279,6 +289,10 @@ free. So never stop the machine to get a larger one, unless you can do without a
 costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. `far.py` leaves out the painting steps there, and
 `rebuild.py` does them on this PC.
 The account allows three machines of all kinds at the same time.
+
+This PC and the machines on Colab round numbers differently. A garment whose steps `build`, `bind` and `light` ran on the other kind of
+computer therefore counts as changed, and all later steps run again. So these steps of finished garments always run on Colab, on the machine
+with the graphics card.
 
 The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
 `$PY rebuild.py <garments>` runs it. With `rebuild --cloth`, `far.py` starts this test itself and waits for it.
