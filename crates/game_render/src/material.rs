@@ -4442,6 +4442,8 @@ pub struct OdysseyKey {
     /// The shaders hold the fitted lights (`kjk_game::light_mode::in_shaders`) as
     /// the material is prepared.
     fitted: bool,
+    /// The first sun shines through a stencil (`SUN_STENCIL`).
+    sun_stencil: bool,
     /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
     /// the ray-query shader variant so Classic + TAA stays on the main shader.
     enhanced: bool,
@@ -4597,6 +4599,7 @@ impl OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
+            sun_stencil: enhanced && !particles && kjk_game::light_mode::sun_stencil_in_shaders(),
             enhanced,
             traced: kjk_game::render_options::traced_in_shaders(),
             rt_direct: kjk_game::render_options::rt_direct_in_shaders()
@@ -5316,6 +5319,9 @@ impl Material for OdysseyMaterial {
                 if kjk_game::light_probes::terms_in_shaders() {
                     fragment.shader_defs.push("LIGHT_TERMS".into());
                 }
+            }
+            if key.sun_stencil {
+                fragment.shader_defs.push("SUN_STENCIL".into());
             }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());

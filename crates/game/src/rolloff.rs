@@ -375,7 +375,7 @@ fn mark(
     // so "auto" turns the ray-traced direct light on for it.
     let baked = primary
         .get()
-        .is_some_and(|s| s.baked && !s.indirect_bake);
+        .is_some_and(|s| s.bake_untraced());
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::render_options::overdraw_debug() != 0;
@@ -527,7 +527,7 @@ fn tell_shader(
         let traced = linear_on && queries.is_some_and(|q| q.traced);
         let baked = primary
             .get()
-            .is_some_and(|s| s.baked && !s.indirect_bake);
+            .is_some_and(|s| s.bake_untraced());
         let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {

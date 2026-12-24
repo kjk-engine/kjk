@@ -81,6 +81,13 @@ struct LightList {
     world_phase_xz: vec4<f32>,
     // Precomputed sRGB-decoded linear color per light (`xyz = decode(rgb)`, `w = max3(rgb)*mult`).
     linear_colors: array<vec4<f32>, 32>,
+    // The stencil of the first sun (`sky_file::Stencil`): its middle and its
+    // turn; how many blades, their reach and their half width at the hub and
+    // at the tip; the hub's radius, where the blades are at their widest, the
+    // opening's radius and the sun's half width in radians.
+    stencil_at: vec4<f32>,
+    stencil_blade: vec4<f32>,
+    stencil_hub: vec4<f32>,
 }
 
 // A character casting shadows (`shadows.rs`'s `GpuCaster`).
