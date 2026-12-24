@@ -374,7 +374,7 @@ impl State {
 pub(crate) struct Commands {
     /// Pausing suppresses input without releasing a held Tool Blaster.
     pub paused: bool,
-    pub inputs: BTreeMap<crate::Seat, crate::Command>,
+    pub inputs: BTreeMap<crate::Seat, sim_world::input::Command>,
     /// Derived from inventory, never serialized. A changed stamp also catches a loaded save.
     pub equipped: BTreeSet<u32>,
     pub stamp: Option<u64>,

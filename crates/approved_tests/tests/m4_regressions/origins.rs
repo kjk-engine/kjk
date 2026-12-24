@@ -256,6 +256,12 @@ fn everything_measured_from_the_origin_moves_along() {
             state.place_cells.insert(name.into(), cell);
         });
     }
+    let other = commoner(&mut universe, B);
+    universe.with_cell_script_state_mut(A, |state| {
+        let sandbox = state.sandbox.get_or_insert_with(Default::default);
+        sandbox.flying.insert(walker.0, here);
+        sandbox.flying.insert(other.0, here);
+    });
     let door = |universe: &Universe| {
         let middle = universe.portals()[0].middle(A).expect("it leads out of A");
         (middle, universe.portals()[0].middle(B))
@@ -269,6 +275,9 @@ fn everything_measured_from_the_origin_moves_along() {
         BACK.map(|steps| i64::from(steps) * FRAME_STEP_MM)
     );
     let state = universe.cell_script_state(A).expect("cell A");
+    let flying = &state.sandbox.as_ref().expect("flight recovery").flying;
+    assert_eq!(flying[&walker.0], way.apply_units(here));
+    assert_eq!(flying[&other.0], here);
     for (now, was) in kept_places(state, walker).into_iter().zip(places) {
         assert!(close(now, way.apply_metres(was)), "{was:?} is at {now:?}");
     }
