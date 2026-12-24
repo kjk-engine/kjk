@@ -1738,9 +1738,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if skin_on {
         skin = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias).rgb;
         // The creases close, so less light reaches their floor.
-        skin.b = saturate(1.0 - (1.0 - skin.b) * max(1.0 + FOLD_DEPTH * squeeze, 0.15));
+        skin.b = saturate(1.0 - (1.0 - skin.b) * clamp(1.0 + FOLD_DEPTH * squeeze, 0.15, 2.4));
         if params.diffuse.w == 4.0 {
-            base = vec4<f32>(base.rgb * mix(1.0, skin.b, 0.6), base.a);
+            // A closed crease is a warm dark, not black.
+            base = vec4<f32>(base.rgb * pow(vec3<f32>(skin.b), vec3<f32>(0.75, 0.95, 1.05)), base.a);
         }
     }
     var lighting = vec3<f32>(1.0);

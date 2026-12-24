@@ -3199,7 +3199,7 @@ impl<'t> Spawner<'t> {
                     // slot for the diffusion table and the RM slot for its
                     // curvature, thinness and cavity. Neither is a PBR map.
                     if !any_water && let Some((skin, table)) = skin_maps {
-                        let folds = skinned.is_some() && diffuse.is_some_and(|facts| facts.folds);
+                        let folds = part.skin.is_some() && diffuse.is_some_and(|facts| facts.folds);
                         material.params.diffuse.w = if folds { 4.0 } else { 2.0 };
                         material.pbr_rm = Some(skin);
                         material.dir_lightmap = Some(table);
