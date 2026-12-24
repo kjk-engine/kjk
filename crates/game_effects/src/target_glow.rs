@@ -37,11 +37,16 @@
 use bevy::asset::AssetEventSystems;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::core_pipeline::blit::{BlitPipeline, BlitPipelineKey};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, PipelineCache, SpecializedRenderPipelines, TextureFormat,
+};
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
 
 use crate::glow_shell::{GlowMaterial, SceneMeshes};
+use game_render::lanes::Ahead;
 use game_render::material::OdysseyMaterial;
 use game_render::mesh_shapes::{HeldSkin, Shapes, is_jointed, skin_for_copy};
 use game_render::motion_proxy::MotionProxy;
@@ -245,7 +250,45 @@ impl Plugin for TargetGlowPlugin {
                         .before(bevy::camera::CameraUpdateSystems),
                 ),
             );
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(ExtractSchedule, compile_last_pass);
+        }
     }
+}
+
+/// The mask's format: distances in metres, as floats.
+const MASK_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// Queues the pipeline of the glow camera's last pass, which copies the
+/// camera's picture into the mask, once the player's options let a target
+/// glow. Bevy holds the render thread until that pipeline is compiled when
+/// the camera first draws (`prepare_view_upscaling_pipelines`), 6 to 42 ms.
+/// It is compiled in the background lane, so no loading screen waits for it.
+///
+/// The key is the one Bevy makes for the camera: alone on its image, so not
+/// blended, and in linear colour.
+fn compile_last_pass(
+    mut queued: Local<bool>,
+    ui: Extract<Option<Res<kjk_game::ui_view::Ui>>>,
+    cache: Res<PipelineCache>,
+    blit: Option<Res<BlitPipeline>>,
+    pipelines: Option<ResMut<SpecializedRenderPipelines<BlitPipeline>>>,
+    ahead: Option<ResMut<Ahead>>,
+) {
+    if *queued || !(ui.as_deref()).is_some_and(|ui| ui::draw::glow_reticle(&ui.vm.settings)) {
+        return;
+    }
+    let (Some(blit), Some(mut pipelines), Some(mut ahead)) = (blit, pipelines, ahead) else {
+        return;
+    };
+    let key = BlitPipelineKey {
+        target_format: MASK_FORMAT,
+        blend_state: None,
+        samples: 1,
+        source_space: None,
+    };
+    ahead.compile(pipelines.specialize(&cache, &blit, key));
+    *queued = true;
 }
 
 /// Drops the target glow's camera, mask copies, and cached materials when
