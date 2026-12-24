@@ -10,6 +10,9 @@ For the outfit h_m and its look k1_01, the command writes these files. `docs/EQU
     mpfb_gear/kotor_h_m.mpfbm                                    how each slider moves the outfit
     mpfb_gear/equipment.json                                     which item of the games is which outfit and look
 
+A stiff plate over a joint of the body can hang on a helper joint (joints.py). The three models then have one more node for it, and the
+.kjkgear file has the list "joints" with the bones that it follows. An outfit without helper joints has neither.
+
 The mod folder has to hold the bodies already. The rows of other outfits in equipment.json stay as they are.
 """
 from __future__ import annotations
@@ -22,7 +25,9 @@ from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image
+from scipy.spatial.transform import Rotation
 
+import joints as jt
 import maps
 import outfit_file
 import parts as pt
@@ -45,6 +50,16 @@ def names(o: dict) -> SimpleNamespace:
     model = f"kotor{letter}{side}"
     return SimpleNamespace(outfit=f"kotor_{letter}_{side}", model=model, mesh=f"of_{model}", stuff=lambda level: f"{model}{level}",
                            picture=lambda look, level: f"k{letter}{side}_{look.replace('_', '')}_{level}")
+
+
+def helpers(bones: list, n: SimpleNamespace) -> list:
+    """The helper joints among the bones of an outfit, as the .kjkgear file lists them. `bone` is the whole name in light.npz."""
+    out = []
+    for bone in filter(jt.is_joint, bones):
+        part, shares, centre = jt.read(bone)
+        shares = sorted(shares.items(), key=lambda x: -x[1])
+        out.append({"bone": bone, "node": f"joint_{n.model}_{len(out) + 1}", "part": part, "bones": [[b, round(s, 6)] for b, s in shares], "at": [float(x) for x in centre]})
+    return out
 
 
 # ------------------------------------------------ the models
@@ -77,6 +92,27 @@ def bare(gender: str, used: set):
     up = {new[i]: new[parents[i]] for i in keep if i in parents}
     joints = fitting.add_bones(gb, skin, gb.g["nodes"], up, {new[i]: world[i] for i in keep}, acc, used, gender)
     return gb, skin, joints, tmp / f"{stem}_mhr.kjkmdl.toml", reference, stem
+
+
+def add_helpers(gb, skin_id: int, joints: dict, extra: list) -> None:
+    """Adds a node for each helper joint and puts it into the skin. The node hangs on the bone with the largest share. At rest it stands at
+    the fixed place of the joint and is not turned."""
+    skin = gb.g["skins"][skin_id]
+    where = gb.g["accessors"][skin["inverseBindMatrices"]]
+    start = gb.g["bufferViews"][where["bufferView"]].get("byteOffset", 0) + where.get("byteOffset", 0)
+    binds = list(np.frombuffer(bytes(gb.buf[start : start + 64 * where["count"]]), "<f4").reshape(-1, 4, 4).transpose(0, 2, 1).astype(np.float64))
+    for one in extra:
+        main = joints[one["bones"][0][0]]
+        rest = np.eye(4)
+        rest[:3, 3] = to_body(np.array(one["at"]))
+        local = binds[main] @ rest
+        k = len(gb.g["nodes"])
+        gb.g["nodes"].append({"name": one["node"], "translation": local[:3, 3].tolist(), "rotation": Rotation.from_matrix(local[:3, :3]).as_quat().tolist()})
+        gb.g["nodes"][skin["joints"][main]].setdefault("children", []).append(k)
+        joints[one["bone"]] = len(skin["joints"])
+        skin["joints"] = skin["joints"] + [k]
+        binds.append(np.linalg.inv(rest))
+    gb.set_skin_binds(skin_id, np.stack(binds))
 
 
 def four(w: np.ndarray, bones: list, joints: dict, name: str):
@@ -116,9 +152,13 @@ def models(name: str, m: dict, n: SimpleNamespace, mod: Path) -> list:
     gender = GENDER[name[-1]]
     out = []
     bones = [str(x) for x in m["bones"]]
+    extra = helpers(bones, n)
+    used = {b for b, on in zip(bones, (m["weight"] > 0).any(0)) if on and not jt.is_joint(b)} | {b for one in extra for b, _ in one["bones"]}
     work = BUILD / name / "game"
     for level, end in enumerate(ENDINGS):
-        gb, skin, joints, meta0, reference, stem = bare(gender, {b for b, on in zip(bones, (m["weight"] > 0).any(0)) if on})
+        gb, skin, joints, meta0, reference, stem = bare(gender, used)
+        if extra:
+            add_helpers(gb, skin, joints, extra)
         at, f, uv = m[f"k{level}"], m[f"f{level}"], m[f"uv{level}"] * [1, -1] + [0, 1]
         v, nn = m["v"][at].astype(float), m["n"][at].astype(float)
         if level == 2:
@@ -288,6 +328,8 @@ def outfit(name: str, mod: Path, with_textures: bool = True) -> dict:
         "hide": {k: gear.add(np.nonzero(x)[0], "<u4") for k, x in gone.items()} | {"outfits": {}},
         "lift": lift(name), "author": "kjk", "licence": "CC0", "levels": levels, "looks": looks,
     }
+    if extra := helpers([str(x) for x in m["bones"]], n):
+        head["joints"] = [{k: x for k, x in one.items() if k != "bone"} for one in extra]
     if (BUILD / name / "cloth.npz").is_file():
         import guides
 

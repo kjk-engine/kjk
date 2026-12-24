@@ -12,6 +12,7 @@ use std::sync::Arc;
 use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
 use bevy::math::{Mat3, Quat, Vec3};
 use character_gen::dressing;
+use character_gen::helper_joints::{self, HelperJoint};
 use character_gen::wardrobe::{BodyFile, Hat};
 use fmt_odyssey::ResType;
 use fmt_odyssey::mdl::{CONTROLLER_POSITION, Face, Mesh, Model, Node, Skin, renamed};
@@ -41,6 +42,8 @@ struct Work {
     game: GameTarget,
     base: ModelIr,
     now: ModelIr,
+    /// The helper joints of the clothes. The file has no place for them.
+    joints: Vec<HelperJoint>,
 }
 
 /// The bytes of a finished model, and the model as the engine reads it.
@@ -132,8 +135,10 @@ impl Order<'_> {
             let name = format!("{}{}", loaded.file.info.model, LEVELS[level]);
             let own = kjk_game::viewer::model(self.resolver, &name)?
                 .ok_or_else(|| format!("The model {name} was not found."))?;
-            dressing::add_outfit(&mut work.base, &own)?;
-            let at = dressing::add_outfit(&mut work.now, &own)?;
+            let heads = &loaded.file.info.joints;
+            helper_joints::add_outfit(&mut work.base, &own, heads)?;
+            let (at, joints) = helper_joints::add_outfit(&mut work.now, &own, heads)?;
+            work.joints.extend(joints);
             worn.push((Arc::clone(loaded), at));
         }
         Ok(worn)
@@ -184,6 +189,7 @@ impl Order<'_> {
             now: base.clone(),
             base,
             file,
+            joints: Vec::new(),
         }))
     }
 
@@ -197,6 +203,7 @@ impl Order<'_> {
     ) -> Result<Made, String> {
         let name = format!("{}{}", self.name, LEVELS[level]);
         let failed = |e: String| format!("The model {name} could not be written. {e}");
+        helper_joints::fold(&mut work.now, &work.joints);
         let mut added = self.cut(level, &mut work, worn).map_err(failed)?;
         // A mesh of which nothing is left has one triangle without an area.
         let empty: BTreeSet<String> = (work.now.meshes.iter())
@@ -216,7 +223,12 @@ impl Order<'_> {
             }
             added.extend(worn.meshes.iter().map(|(mesh, _)| *mesh));
         }
-        if let Some(hat) = self.clothes.hat.as_ref().filter(|_| self.side == Side::Head) {
+        if let Some(hat) = self
+            .clothes
+            .hat
+            .as_ref()
+            .filter(|_| self.side == Side::Head)
+        {
             let own = kjk_game::viewer::model(self.resolver, &hat.model)?
                 .ok_or_else(|| failed(format!("The model {} was not found.", hat.model)))?;
             let worn = dressing::add_hat(&mut work.now, hat, &own).map_err(failed)?;

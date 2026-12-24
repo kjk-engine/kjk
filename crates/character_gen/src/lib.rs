@@ -12,6 +12,7 @@ pub mod equip;
 pub mod follow;
 pub mod glb_out;
 pub mod head;
+pub mod helper_joints;
 pub mod mhr;
 pub mod notice;
 pub mod people;

@@ -15,6 +15,7 @@ use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use character_gen::dressing::to_mat4;
+use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use kjk_game::scene::SceneContent;
 
@@ -305,7 +306,7 @@ pub(crate) fn check_clothes(
     scene: Option<Res<SceneContent>>,
     places: Query<&GlobalTransform>,
     meshes: Res<Assets<Mesh>>,
-    drawn: Query<&Mesh3d>,
+    (drawn, joints): (Query<&Mesh3d>, Query<&HelperJoints>),
     images: Res<Assets<Image>>,
     materials: Res<Assets<OdysseyMaterial>>,
     buffers: Res<Assets<ShaderBuffer>>,
@@ -315,7 +316,13 @@ pub(crate) fn check_clothes(
     }
     let Some(scene) = scene else { return };
     let started = Instant::now();
-    if let Some(found) = cs.creator.look_through(&scene, &places, &meshes) {
+    if let Some(mut found) = cs.creator.look_through(&scene, &places, &meshes) {
+        for joints in &joints {
+            found += &format!(
+                "; the plates on helper joints are {:.3} mm from their places",
+                joints.off(&places) * 1000.0
+            );
+        }
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         cs.creator.check = Check {
             asked: false,

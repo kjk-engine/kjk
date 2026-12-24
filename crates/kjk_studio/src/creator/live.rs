@@ -10,6 +10,8 @@ use bevy::math::Affine3A;
 use bevy::mesh::VertexAttributeValues;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
+use character_gen::helper_joints;
+use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use game_render::shadow_tiles::{Baked, ShadowMesh};
 use kjk_game::face_rig::FaceRig;
@@ -134,6 +136,13 @@ impl Window<'_, '_> {
         self.commands.entity(on.root).remove::<ShadowMesh>();
         for part in on.parts.iter().flatten() {
             self.commands.entity(part.entity).remove::<Baked>();
+        }
+    }
+
+    /// Lets the helper joints of the clothes follow the bones as these are now.
+    fn follow_bones(&mut self, on: &Standing, joints: &[helper_joints::HelperJoint]) {
+        if let Some(joints) = HelperJoints::new(joints, &on.nodes) {
+            self.commands.entity(on.root).insert(joints);
         }
     }
 
@@ -471,6 +480,7 @@ impl Creator {
         if let Some(parts) = &rig.parts {
             window.cast_alone(&parts.body);
             window.cast_alone(&parts.head);
+            window.follow_bones(&parts.body, &rig.dressed.joints);
             let lost = |on: &Standing| on.parts.iter().filter(|part| part.is_none()).count();
             info!(
                 target: "studio",
@@ -532,6 +542,9 @@ impl Creator {
         let ir = &scene.models[parts.head.index].ir;
         window.write_meshes(&parts.head, ir, &moved, scene);
         if changes.nodes {
+            let ir = &mut scene.models[parts.body.index].ir;
+            helper_joints::settle(ir, &mut rig.dressed.joints);
+            window.follow_bones(&parts.body, &rig.dressed.joints);
             window.write_bones(&parts.body, scene);
             window.write_bones(&parts.head, scene);
             let [body, head] = [&parts.body, &parts.head].map(|on| &scene.models[on.index].ir);

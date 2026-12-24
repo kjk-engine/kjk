@@ -35,6 +35,19 @@ A list. The first look is the usual one.
 | `name`, `label` | The name of the look, and the name that people see. |
 | `textures` | For each material of the outfit, the name of its texture. The companion maps have the usual endings `_n` and `_rm`. |
 
+### `joints`
+
+A list of the helper joints of the outfit. An outfit without helper joints does not have this key. A helper joint is one more bone of the outfit's model. It carries a stiff plate that lies over a joint of the body, such as a knee guard. A plate that hangs on the thigh alone stands off when the knee bends far, and a usual mix of the thigh and the shin would shrink it.
+
+| Key | Meaning |
+|---|---|
+| `node` | The name of the node in the models of the outfit, for example `joint_kotorhm_1`. All three detail levels have it. The node hangs on the bone with the largest share. |
+| `part` | The name of the plate, for example `knee_frame_l`. |
+| `bones` | The bones that the joint follows, each with its share. The largest share comes first, and all shares together are 1. |
+| `at` | A fixed place on the plate, on the base body in metres. X goes to the character's left, Y up and Z to the front. |
+
+No animation moves a helper joint. The game and Studio work out its place in each frame, after all other bones have theirs. `M` is the mix of what the bones do to the body at rest, with the shares as weights. `R` is the pure rotation that lies nearest to `M`, and `c` is the place `at`. The joint moves a point `x` to `R (x - c) + M(c)`. The plate therefore keeps its size, and it goes where the skin below its middle goes. The shares decide how far it turns. With equal shares of the thigh and the shin, it turns half as far as the knee bends. `tools/equipment/joints.py` has the same rule for the tools. The place `c` does not move with the sliders of a person.
+
 ### `cloth`
 
 A list with one entry for each part that hangs loose. The simulation moves a simple sheet, the guide. The fine meshes that the player sees follow the guide.
@@ -297,6 +310,7 @@ A head that no slider moves keeps the name of its file.
 | Detail levels | `game_render::body_levels` | The full model is shown up to about 6 metres, the first smaller one up to about 25 metres, and the last one beyond that. These distances are for a picture with a height of 1080 pixels. All levels hang on one skeleton. |
 | Appearing during play | `kjk_game::arrival` | The thread that loads a character also builds its meshes, fits its ragdoll and measures its hips for a hilt on the belt. It also finds the bones that each of the character's animations moves (`kjk_game::clips_ahead`), because a humanoid has more than 300 of them. The frames after that hand the meshes and textures to the graphics card in portions of 8 MB. The character appears once all of them are there, and one frame shows one new character at most. When another character brought the same texture before, another thread frees the second copy. |
 | Loose cloth | `kjk_game::remade::loose` | It gives the solver of the outfit's cloth together with the solver of the hair. The cloth keeps off the weapons in the hands, on the belt and on the back (`Wielded::weapon_capsules`). A rod stands for each sword and each staff, and it reaches from one end of the weapon's model to the other. |
+| Helper joints of stiff plates | `character_gen::helper_joints`, `game_render::helper_joints` | They are worked out after the animation, the face and the look-at movement have moved the bones, and before the shadows and the skins are drawn. All detail levels share them. On a cut limb, a helper joint belongs to the limb of the bone with the largest share. When the limb does not have all bones of the joint, the plate keeps the place on that bone that it had at the moment of the cut. A `dump` tells in `facts.helper_joints` how many bodies have joints, how many joints there are, how many milliseconds the last frame worked on them (`ms`), and how far a plate was from its place when the frame was drawn (`off_mm`). In Studio, `character clothes check` measures the same distance. |
 | Soft movement | `character_gen::swing`, `game_render::soft_movement` | The chest and the buttocks have four bones of their own. The points take their share from `soft_<gender>.kjkphys` and `<outfit>.kjkphys`. |
 | A lightsaber on the belt | `kjk_game::hilt_stow` | The hilt hangs from the belt of the outfit, wherever that belt is on this body. It swings, and it stays clear of the hips and the legs. A thigh that comes up, for example in a roll, can still bring a plate of the armor to the hilt. The hilt then moves straight out from the hip until it is clear of the clothes, by up to 7 cm (`stow_fit::StandOff`). |
 | A pistol on the thigh, a rifle or a blade on the back | `kjk_game::stow_fit` | The outer surface of the dressed body is measured once, in its rest pose. The weapon is moved in or out and tilted by up to 14 degrees until it lies on that surface. It may sink into it by 2 mm. For a pistol the body is also measured with both legs straight down, because the clothes at the hip stand out farther over the thigh of a person who stands. The pistol then lies on the outer one of the two surfaces. The hips move against the upper back as a person moves. In each frame, a weapon on the back therefore rests on two points of the clothes, as a strap would pull it against the back (`stow_fit::Follow`). These points can also lie on the thighs, the lower legs and the feet, because a sword meets the thighs of a person who sits, and a staff meets the feet of a person who kneels. The lower end turns by up to 12 degrees toward the body and by up to 25 degrees away from it. A body that is not dressed carries these weapons at the places that KOTOR's bodies have. |
@@ -403,6 +417,7 @@ Names at the end choose the rows. Each one can be a row such as `h_01`, a design
 | Every texture was found, and no side of a texture is larger than its budget | All items |
 | The triangles of each detail level are within the budgets of EQUIPMENT-PLAN.md | All items |
 | The end of a cut upper arm, forearm, thigh and lower leg is closed | Clothes and armor |
+| Every point of a plate on a helper joint lies within 1 mm of its place while the person kneels and kicks. The check works out the places a second time, in another way than the game. | Clothes and armor |
 | A pistol on the thigh and a hilt on the belt do not sink into these clothes | Clothes and armor |
 | The part in the hand has the size of the original | Weapons |
 | The weapon does not sink into the clothes on the hip, the thigh or the back while a person stands and walks. `stow-check` measures the other movements. | Weapons |

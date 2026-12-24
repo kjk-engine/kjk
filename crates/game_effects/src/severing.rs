@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
+use bevy::math::Affine3A;
 use bevy::mesh::skinning::{SkinnedMesh as Skin, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -37,6 +38,7 @@ use crate::sever_fx::{
     build_wound_noise_image,
 };
 use game_render::body_levels::BodyLevels;
+use game_render::helper_joints::HelperJoints;
 use game_render::material::OdysseyMaterial;
 use kjk_game::blaster_view::{BlasterShots, Pulse};
 use kjk_game::dismemberment::{
@@ -889,6 +891,12 @@ impl Wounded<'_> {
         // Then the slices.
         let stroke = self.stroke;
         let core = core.map(|(_, cut)| Arc::new(cut));
+        // The limb has no helper joints. The largest bone of a joint stands for
+        // it there.
+        let helpers: Arc<[(usize, usize)]> = (body.iter())
+            .flat_map(|body| &body.levels[0].joints)
+            .map(|joint| (joint.node, joint.main()))
+            .collect();
         let open = Arc::new(Mutex::new(OpenEdges {
             left: 0,
             edges: Vec::new(),
@@ -906,7 +914,7 @@ impl Wounded<'_> {
                 Some(Layer::Garment(metal)) => core.clone().map(|limb| (metal.to_vec(), limb)),
                 _ => None,
             };
-            let open = open.clone();
+            let (open, helpers) = (open.clone(), helpers.clone());
             if metal.is_some() {
                 open.lock().expect("no slice failed").left += 1;
             }
@@ -921,7 +929,11 @@ impl Wounded<'_> {
                         let points = (rim.points(plane))
                             .map(|(at, near)| (at, metal.get(near as usize) == Some(&true)))
                             .collect();
-                        rim.rebind(&|slot| limb.slot_of(cut.body_nodes[usize::from(slot)]?));
+                        rim.rebind(&|slot| {
+                            let node = cut.body_nodes[usize::from(slot)]?;
+                            let helper = helpers.iter().find(|(helper, _)| *helper == node);
+                            limb.slot_of(helper.map_or(node, |(_, main)| *main))
+                        });
                         let mut open = open.lock().expect("no slice failed");
                         open.left -= 1;
                         open.edges.push((rim, points));
@@ -1156,6 +1168,26 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
     }
 }
 
+/// Sets the frames of the helper joints of the outfits in `pose`, which has the
+/// frames of all nodes of the body.
+fn pose_helpers(body: &Remade, pose: &mut [Frame]) {
+    for joint in &body.levels[0].joints {
+        let place = |bone: usize| {
+            let at = pose.get(joint.bones[bone].node)?;
+            Some(Affine3A::from_rotation_translation(
+                at.rotation,
+                at.translation,
+            ))
+        };
+        if let Some(own) = joint.follow(place)
+            && let Some(frame) = pose.get_mut(joint.node)
+        {
+            let (_, turn, at) = own.to_scale_rotation_translation();
+            *frame = Frame::new(at, turn);
+        }
+    }
+}
+
 /// The frame of every node relative to its parent at the moment of the cut.
 /// A root node's frame is its model-space frame.
 fn cut_local_frames(sever: &Sever) -> Vec<Frame> {
@@ -1271,7 +1303,7 @@ pub fn apply(
     children: Query<&Children>,
     transforms: Query<&Transform>,
     body_meshes: Query<BodyMesh, (Without<WoundCap>, Without<Piece>)>,
-    mut levels: Query<&mut BodyLevels>,
+    (mut levels, mut helpers): (Query<&mut BodyLevels>, Query<&mut HelperJoints>),
     marks: Marks,
     mut fx: SeverFxParams,
     mut aux: SeverAuxParams,
@@ -1293,9 +1325,13 @@ pub fn apply(
         }
     }
     let take = cuts.0.len().min(MAX_CUTS_PER_FRAME);
-    for (body_root, nodes, sever) in cuts.0.drain(..take) {
+    for (body_root, nodes, mut sever) in cuts.0.drain(..take) {
         let cut_started = std::time::Instant::now();
         stats.cuts += 1;
+        // The ragdoll does not know the helper joints of the outfits.
+        if let Ok(levels) = levels.get(body_root) {
+            pose_helpers(levels.body(), &mut sever.cut_pose);
+        }
 
         // 1. Mark victim severed so `body_marks` skips new post-kill saber marks.
         if let Some(ms) = aux.mark_state.as_deref_mut() {
@@ -1333,6 +1369,10 @@ pub fn apply(
                 commands.entity(body_root).add_child(sib);
                 *pos_node = Some(sib);
             }
+        }
+
+        if let Ok(mut helpers) = helpers.get_mut(body_root) {
+            helpers.cut(body_root, &pos_nodes);
         }
 
         // Map node entity -> skeleton node index for O(1) lookup.

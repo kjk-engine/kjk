@@ -21,6 +21,7 @@ use crate::bank::{Bank, BankSum, Changes, Side};
 use crate::cloth::{WornGuide, shape_guides, worn_guides};
 use crate::dressing::{self, ENDINGS, Tuck, whole_name};
 use crate::follow::Follow;
+use crate::helper_joints::{self, HelperJoint};
 use crate::regions::Regions;
 use crate::shape::{Bound, bones_of, place_bones};
 use crate::soft_body::{SoftBodySettings, SoftBodyWeightBank};
@@ -202,6 +203,8 @@ pub struct Dressed {
     pub core: Vec<MeshIr>,
     /// The bones of the chest and the buttocks. Only the full model has them.
     pub swing: Option<Swing>,
+    /// The helper joints of the outfits. They are the same at every level.
+    pub joints: Vec<HelperJoint>,
     /// What the person should know, such as a mesh of another version.
     pub notes: Vec<String>,
 }
@@ -221,6 +224,15 @@ pub struct Uncut<'a> {
 
 /// Reads a model by its name. `Ok(None)` means that there is no such model.
 pub type Read<'a> = dyn Fn(&str) -> Result<Option<ModelIr>, String> + Sync + 'a;
+
+/// A body in its outfits as the files have it, at one detail level.
+struct Packed {
+    ir: ModelIr,
+    /// The places of the meshes of each outfit.
+    outfits: Vec<Range<usize>>,
+    /// The helper joints of all outfits.
+    joints: Vec<HelperJoint>,
+}
 
 /// Everything that decides how a person's body and head look.
 pub struct Tailor<'a> {
@@ -314,8 +326,8 @@ impl Tailor<'_> {
         let changes = sum.set(self.bank, &weights);
         let moves = changes.nodes || changes.meshes.contains(&true);
         let missing = |name: &str| format!("The model {name} was not found.");
-        let (base, places) = self.packed(read, 0)?.ok_or_else(|| missing(name))?;
-        let base = Arc::new(base);
+        let packed = self.packed(read, 0)?.ok_or_else(|| missing(name))?;
+        let (base, places, mut joints) = (Arc::new(packed.ir), packed.outfits, packed.joints);
         let mut now = (*base).clone();
         if moves {
             let all = Changes::all(self.bank);
@@ -325,6 +337,7 @@ impl Tailor<'_> {
             for worn in self.worn {
                 self.move_garment(&worn.garment, &weights, &base, &mut now)?;
             }
+            helper_joints::settle(&mut now, &mut joints);
         }
         let mut full = Vec::with_capacity(self.worn.len());
         for worn in (self.worn.iter()).filter(|worn| !worn.garment.file.cloth.is_empty()) {
@@ -353,9 +366,10 @@ impl Tailor<'_> {
         }
         let shaped = &now;
         let lower = |level: usize| -> Result<Option<Dressed>, String> {
-            let Some((own, places)) = self.packed(read, level)? else {
+            let Some(packed) = self.packed(read, level)? else {
                 return Ok(None);
             };
+            let (own, places) = (packed.ir, packed.outfits);
             let mut ir = own.clone();
             let moved = if moves {
                 let follow = Follow::find(&base, &own);
@@ -386,8 +400,10 @@ impl Tailor<'_> {
                 .collect::<Result<Vec<_>, _>>()
         })?;
         let mut made = vec![self.finish(now, 0, places)?];
+        made[0].joints = joints;
         for mut lower in smaller.into_iter().flatten() {
             share_nodes(&mut lower.ir, &made[0].ir)?;
+            lower.joints.clone_from(&made[0].joints);
             made.push(lower);
         }
         Ok(made)
@@ -431,13 +447,8 @@ impl Tailor<'_> {
         Ok(Some(made))
     }
 
-    /// The body and the outfits at a detail level as their files have them,
-    /// and the places of the meshes of each outfit.
-    fn packed(
-        &self,
-        read: &Read,
-        level: usize,
-    ) -> Result<Option<(ModelIr, Vec<Range<usize>>)>, String> {
+    /// The body and the outfits at a detail level as their files have them.
+    fn packed(&self, read: &Read, level: usize) -> Result<Option<Packed>, String> {
         let name = |model: &str| format!("{model}{}", ENDINGS[level]);
         let Some(mut ir) = read(&name(&self.body.model))? else {
             return Ok(None);
@@ -446,13 +457,20 @@ impl Tailor<'_> {
         if level > 0 {
             take_core(&mut ir);
         }
-        let mut places = Vec::with_capacity(self.worn.len());
+        let (mut outfits, mut joints) = (Vec::with_capacity(self.worn.len()), Vec::new());
         for worn in self.worn {
-            let name = name(&worn.garment.file.info.model);
+            let info = &worn.garment.file.info;
+            let name = name(&info.model);
             let own = read(&name)?.ok_or_else(|| format!("The model {name} was not found."))?;
-            places.push(dressing::add_outfit(&mut ir, &own)?);
+            let (at, more) = helper_joints::add_outfit(&mut ir, &own, &info.joints)?;
+            outfits.push(at);
+            joints.extend(more);
         }
-        Ok(Some((ir, places)))
+        Ok(Some(Packed {
+            ir,
+            outfits,
+            joints,
+        }))
     }
 
     /// Moves an outfit with the channels of its own bank. The channels have
@@ -552,6 +570,7 @@ impl Tailor<'_> {
             kept,
             core: if level == 0 { core } else { Vec::new() },
             swing,
+            joints: Vec::new(),
             notes,
         })
     }

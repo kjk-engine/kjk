@@ -15,6 +15,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::cloth::{Guide, GuideHead, guides};
+use crate::helper_joints::JointHead;
 
 const MAGIC: &[u8; 8] = b"KJKGEAR1";
 
@@ -416,6 +417,8 @@ struct OutfitHead {
     #[serde(default)]
     looks: Vec<Look>,
     #[serde(default)]
+    joints: Vec<JointHead>,
+    #[serde(default)]
     cloth: Vec<GuideHead>,
     levels: Vec<Vec<MapHead>>,
 }
@@ -458,6 +461,8 @@ pub struct OutfitInfo {
     /// The first look is the usual one. An outfit without looks has the
     /// textures of its model.
     pub looks: Vec<Look>,
+    /// The helper joints that carry stiff plates, such as knee guards.
+    pub joints: Vec<JointHead>,
 }
 
 impl OutfitInfo {
@@ -480,6 +485,7 @@ impl OutfitInfo {
             author: head.author.clone(),
             licence: head.licence.clone(),
             looks: head.looks.clone(),
+            joints: head.joints.clone(),
         }
     }
 

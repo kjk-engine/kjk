@@ -13,6 +13,7 @@ use asset_ja::rig::{Options, retarget_with};
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::{Matrix, ModelIr};
 use bevy::prelude::*;
+use character_gen::helper_joints::HelperJoint;
 use loose::Frame;
 use loose::drape::Prop;
 use loose_wear::model::Model;
@@ -246,6 +247,8 @@ pub(crate) struct Clip {
     ir: AnimationIr,
     bound: Vec<Option<usize>>,
     loops: bool,
+    /// The helper joints of the outfits on the body.
+    joints: Vec<HelperJoint>,
 }
 
 impl Clip {
@@ -255,7 +258,14 @@ impl Clip {
             bound: ir.bind(body),
             loops: !name.starts_with("ja:") && !["sitdown", "kneel"].contains(&name),
             ir,
+            joints: crate::remade::of(&body.name)
+                .map_or_else(Vec::new, |body| body.levels[0].joints.clone()),
         }
+    }
+
+    /// The length of the clip in seconds.
+    pub(crate) fn length(&self) -> f32 {
+        self.ir.length
     }
 
     /// Every how many frames `sweep` has to measure to look at about `moments`
@@ -272,7 +282,7 @@ impl Clip {
             false => seconds.min(length),
         };
         let mut worlds: Vec<Mat4> = Vec::with_capacity(body.nodes.len());
-        let locals: Vec<Transform> = (body.nodes.iter().zip(&self.bound))
+        let mut locals: Vec<Transform> = (body.nodes.iter().zip(&self.bound))
             .map(|(node, track)| {
                 let rest = (node.translation, node.rotation);
                 let (place, turn) = self.ir.local(*track, rest, body.animation_scale, at);
@@ -283,6 +293,11 @@ impl Clip {
         for (node, local) in body.nodes.iter().zip(&locals) {
             let parent = node.parent.map_or(Mat4::IDENTITY, |at| worlds[at]);
             worlds.push(parent * local.to_matrix());
+        }
+        for joint in &self.joints {
+            joint.pose(&mut worlds);
+            let local = worlds[joint.main()].inverse() * worlds[joint.node];
+            locals[joint.node] = Transform::from_matrix(local);
         }
         (locals, worlds)
     }

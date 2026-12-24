@@ -15,6 +15,7 @@ use bevy::log::warn;
 use bevy::math::{Mat4, Vec3};
 use character_gen::cloth::{WornGuide, worn_guides};
 use character_gen::dressing::{self, Tuck, WornHat};
+use character_gen::helper_joints::{self, HelperJoint};
 use character_gen::soft_body::SoftBodyWeightBank;
 use character_gen::wardrobe::{self, BodyFile, Hat, OutfitFile, OutfitInfo, Preset, SlotFile};
 use kjk_game::viewer::{self, Placed};
@@ -428,6 +429,8 @@ pub(super) struct Dressed {
     /// Each outfit from the inside out, with the places of its meshes in the
     /// shown body.
     pub(super) outfits: Vec<(Arc<Loaded>, Range<usize>)>,
+    /// The helper joints of the stiff plates, on the shown body.
+    pub(super) joints: Vec<HelperJoint>,
     /// The guides of the loose cloth, until `cloth::Loose` takes them.
     pub(super) guides: Vec<WornGuide>,
     /// The file of the body that the hide lists count on.
@@ -767,18 +770,20 @@ impl Creator {
                 };
                 // Both models are read before either body changes.
                 let (own, far) = (model(level)?, full.is_some().then(|| model(0)).transpose()?);
-                let at = dressing::add_outfit(shown, &own)?;
+                let heads = &loaded.file.info.joints;
+                let (at, joints) = helper_joints::add_outfit(shown, &own, heads)?;
                 if let (Some(full), Some(far)) = (&mut full, &far) {
-                    dressing::add_outfit(full, far)?;
+                    helper_joints::add_outfit(full, far, heads)?;
                 }
                 // The guides know the full model of the clothes.
                 let whole = far.as_ref().unwrap_or(&own);
                 let guides = worn_guides(shown, &[(&loaded.file, whole, at.clone())]);
-                Ok(((loaded, at), guides))
+                Ok(((loaded, at), joints, guides))
             };
             match put() {
-                Ok((outfit, guides)) => {
+                Ok((outfit, joints, guides)) => {
                     dressed.outfits.push(outfit);
+                    dressed.joints.extend(joints);
                     match guides {
                         Ok(guides) => dressed.guides.extend(guides),
                         Err(why) => self.problem = Some(why),

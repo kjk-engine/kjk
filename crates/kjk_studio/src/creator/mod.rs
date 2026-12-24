@@ -15,7 +15,7 @@ use asset_odyssey::face::FaceFile;
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{TextureFacts, TextureIr};
 use bevy::prelude::*;
-use character_gen::{bank, follow, regions, shape};
+use character_gen::{bank, follow, helper_joints, regions, shape};
 use kjk_game::material_maps::companion_key;
 use kjk_game::viewer::Placed;
 use vfs::resolver::Resolver;
@@ -587,6 +587,7 @@ impl Creator {
         if let Some(on_body) = &mut rig.body {
             on_body.apply(&rig.bank, sum, &all, true, &mut models[body].ir);
         }
+        helper_joints::settle(&mut models[body].ir, &mut dressed.joints);
         if let Some(loose) = &mut rig.loose {
             loose.shape(&rig.bank, &rig.weights, &models[body].ir);
         }

@@ -27,6 +27,7 @@ use vfs::resolver::{Location, Resolver, TextureQuality};
 mod characters;
 mod cuts;
 mod garments;
+mod joints;
 mod weapons;
 
 /// What is checked.

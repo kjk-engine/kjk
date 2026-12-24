@@ -119,7 +119,10 @@ impl Plugin for ScenePlugin {
                     crate::body_levels::BodyLevelsPlugin,
                     crate::weapon_levels::WeaponLevelsPlugin,
                 ),
-                crate::soft_movement::SoftMovementPlugin,
+                (
+                    crate::soft_movement::SoftMovementPlugin,
+                    crate::helper_joints::HelperJointsPlugin,
+                ),
             ))
             .add_plugins((
                 kjk_game::light_probes::LightProbesPlugin,
@@ -1503,6 +1506,12 @@ impl<'t> Spawner<'t> {
             .and_then(|rest| kjk_game::fixed_bounds::root_bones(&placed.ir, &nodes, rest))
         {
             commands.entity(model_root).insert(bones);
+        }
+        let dressed = kjk_game::remade::of(&placed.ir.name);
+        if let Some(joints) = dressed.and_then(|body| {
+            crate::helper_joints::HelperJoints::new(&body.levels[0].joints, &nodes)
+        }) {
+            commands.entity(model_root).insert(joints);
         }
         if let Some(clip) = &placed.clip
             && let Some(animator) = animator(placed, clip, &nodes)

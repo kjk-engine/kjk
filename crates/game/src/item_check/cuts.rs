@@ -3,6 +3,7 @@
 
 use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::prelude::*;
+use character_gen::helper_joints::HelperJoint;
 use ragdoll::slice::{
     CapMesh, LimbBone, LimbEdge, MeshData, NodeDriver, Rim, SkinSlots, SliceArgs, SliceOutput,
     SlotNode, close_garments, limb_edges, node_drivers, plane_through_limb, skin_slots, slice_ends,
@@ -231,8 +232,12 @@ impl<'a> Subject<'a> {
             let (slice, mut rim) = layer.slice(plane);
             if slice.straddled {
                 rim.rebind(&|slot| {
-                    let node = layer.joints.get(usize::from(slot))?;
-                    let own = limb.joints.iter().position(|joint| joint == node)?;
+                    let node = *layer.joints.get(usize::from(slot))?;
+                    // The limb has no helper joints of the outfit.
+                    let helpers = &self.body.levels[0].joints;
+                    let helper = helpers.iter().find(|helper| helper.node == node);
+                    let node = helper.map_or(node, HelperJoint::main);
+                    let own = limb.joints.iter().position(|joint| *joint == node)?;
                     Some(own as u16)
                 });
                 rims.push(rim);
