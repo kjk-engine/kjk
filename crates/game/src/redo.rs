@@ -357,7 +357,7 @@ fn start(
                 };
                 let job = (scenes.as_deref().and_then(ActiveScenes::primary))
                     .ok_or_else(|| "no area is loaded".to_string())
-                    .and_then(|scene| crate::viewer::GroundJob::new(scene));
+                    .and_then(crate::viewer::GroundJob::new);
                 match job {
                     Ok(job) => {
                         let area = job.area();

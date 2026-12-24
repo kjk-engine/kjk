@@ -1782,6 +1782,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // trial adds them (below): its own glow, the probes' light (from above
     // and from the sides) and the lamps'. `term_floor` is the least probe
     // light (`PROBE_FLOOR`).
+@if(LIGHT_TERMS) {
     var term_glow = vec3<f32>(0.0);
     var term_above = vec3<f32>(0.0);
     var term_sides = vec3<f32>(0.0);
@@ -1789,6 +1790,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     var term_floor = vec3<f32>(0.0);
     var term_fitted = vec3<f32>(0.0);
     var has_term_fitted = false;
+}
     if (params.flags & UNLIT) == 0u {
         run_room_shadow = false;
         // Fixed-function lighting, per fragment: an ambient sum, which the
@@ -2240,12 +2242,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let hybrid_lin = decode_22(hybrid_self) + indirect_lin + direct_lin;
             lighting = encode_22(min(hybrid_lin, vec3<f32>(1.0)));
             hybrid_over = max(hybrid_lin - vec3<f32>(1.0), vec3<f32>(0.0));
+@if(LIGHT_TERMS) {
             if probe_list.mode >= TERM_WHOLE {
                 has_term_fitted = true;
                 term_glow = hybrid_self;
                 term_above = encode_22(min(indirect_lin, vec3<f32>(1.0)));
                 term_fitted = encode_22(min(direct_lin, vec3<f32>(1.0)));
             }
+}
         } else if character {
             // Keep the area's probe and lamp balance. Carry the part over
             // white into the existing HDR path, where it multiplies albedo
@@ -2267,6 +2271,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             lighting = encode_22(min(total, vec3<f32>(1.0)));
             hybrid_over = max(total - vec3<f32>(1.0), vec3<f32>(0.0));
             surface_shine *= direct_gain;
+@if(LIGHT_TERMS) {
             if probe_list.mode >= TERM_WHOLE {
                 term_glow = glow;
                 term_lamps = encode_22(diffuse_sum * direct_gain);
@@ -2280,6 +2285,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     term_floor = params.world_ambient.rgb * floor_gain * scale;
                 }
             }
+}
         } else {
             // The diffuse sum never goes below black; the total stops at full.
             lighting = min(vec3<f32>(1.0), ambient_sum + max(vec3<f32>(0.0), diffuse_sum));
@@ -2306,6 +2312,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // 2026 and said: "all npcs are very dark".
                     lighting = min(vec3<f32>(1.0), kept + ambient_sum * BAKED_GAIN_PROBES
                         + max(vec3<f32>(0.0), diffuse_sum - own) * dimmed);
+@if(LIGHT_TERMS) {
                     if probe_list.mode >= TERM_WHOLE {
                         let towards = select(vec3<f32>(0.0), normal, has_normal);
                         let scale = ambient_colour * room_kept * BAKED_GAIN_PROBES;
@@ -2323,6 +2330,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         term_lamps = max(vec3<f32>(0.0), diffuse_sum - own) * dimmed;
                         term_floor = params.world_ambient.rgb * (PROBE_FLOOR / BAKED_GAIN_PROBES) * scale;
                     }
+}
                 } else if baked_trial && (params.flags & PROBED) != 0u {
                     // A model that no probe is near keeps all of the area's
                     // ambient and lamps, as it does today. The rooms show
@@ -3581,11 +3589,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // `KJK_MODEL_LIGHT`: one part of the light alone, with no texture. A
     // room's surface and any mesh that is not a probed model show their
     // whole light.
-@if(FITTED_LIGHTS) {
+@if(LIGHT_TERMS) {
     let term = probe_list.mode;
-} @else {
-    let term = 0u;
-}
     if term >= TERM_WHOLE && ((params.flags & UNLIT) == 0u || (params.flags & ROOM) != 0u) {
         let whole = encode(decode(lighting) + decode(fight_added) + baked_over + hybrid_over);
         var shown = whole;
@@ -3604,6 +3609,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         return vec4<f32>(shown, 1.0);
     }
+}
     // An env-mapped texture's alpha is the shine's mask, not coverage: a
     // see-through mesh takes only its own alpha (reone's OIT model does the
     // same), so Dantooine's crystals (alpha 0.9, DXT5 masks) stay solid.

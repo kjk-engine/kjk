@@ -157,17 +157,21 @@ struct DdgiHeader {
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
     far_params: vec4<f32>,
+    origin_blocks: vec4<i32>,
 }
 struct DdgiProbe {
-    irrad: array<vec4<f32>, 6>,
-    dyn_irrad: array<vec4<f32>, 6>,
-    vis: array<vec4<f32>, 6>,
     cell_state: vec4<i32>,
     reloc: vec4<f32>,
+    vis: array<vec2<f32>, 6>,
+    irrad: array<vec2<u32>, 6>,
+}
+struct DdgiDyn {
+    faces: array<vec2<u32>, 6>,
 }
 struct DdgiVolume {
     header: DdgiHeader,
     probes: array<DdgiProbe, 6144>,
+    dyn_irrad: array<DdgiDyn, 2048>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> ddgi: DdgiVolume;
 
@@ -178,6 +182,12 @@ const DDGI_LIVE: i32 = 1;
 const DDGI_FIGHT: i32 = 32;
 const DDGI_FAR_ONLY: i32 = 64;
 const DDGI_NEAR_DIM: vec3<i32> = vec3<i32>(16, 8, 16);
+// The near cells in one block of the render origin's move.
+const DDGI_NEAR_BLOCK: vec3<i32> = vec3<i32>(32, 12, 32);
+
+fn ddgi_unpack_rgb(p: vec2<u32>) -> vec3<f32> {
+    return vec3<f32>(unpack2x16float(p.x), unpack2x16float(p.y).x);
+}
 
 fn ddgi_chebyshev(dist: f32, mean: f32, mean_sq: f32) -> f32 {
     if dist <= mean {
@@ -201,6 +211,7 @@ fn fight_bounce(world_pos: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>) -> vec4
         return vec4<f32>(0.0);
     }
     let origin = ddgi.header.near_origin_flags.xyz;
+    let cell_bias = ddgi.header.origin_blocks.xyz * DDGI_NEAR_BLOCK;
     let spacing = max(ddgi.header.near_spacing_frame.xyz, vec3<f32>(0.1));
     let p_bias = world_pos + n * 0.12 + view_dir * 0.06;
     let d_rel = abs(p_bias - ddgi.header.cam_center.xyz) / (vec3<f32>(5.75, 2.15, 5.75) * spacing);
@@ -231,12 +242,13 @@ fn fight_bounce(world_pos: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>) -> vec4
         if tri <= 1e-4 {
             continue;
         }
-        let slot = (u32(cell.x) & 15u) | ((u32(cell.y) & 7u) << 4u) | ((u32(cell.z) & 15u) << 7u);
+        let abs_cell = cell + cell_bias;
+        let slot = (u32(abs_cell.x) & 15u) | ((u32(abs_cell.y) & 7u) << 4u) | ((u32(abs_cell.z) & 15u) << 7u);
         let cs = ddgi.probes[slot].cell_state;
-        if cs.w <= 0 || any(cs.xyz != cell) {
+        if cs.w <= 0 || any(cs.xyz != abs_cell) {
             continue;
         }
-        let valid_w = 1.0 - smoothstep(0.25, 0.45, ddgi.probes[slot].vis[0].w);
+        let valid_w = 1.0 - smoothstep(0.25, 0.45, unpack2x16float(ddgi.probes[slot].irrad[0].y).y);
         if valid_w <= 1e-4 {
             continue;
         }
@@ -247,15 +259,15 @@ fn fight_bounce(world_pos: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>) -> vec4
         let dir_p = to_p / max(dist, 1e-4);
         let wrap_w = smoothstep(-0.15, 0.35, dot(dir_p, n));
         let dw = dir_p * dir_p;
-        let vx = ddgi.probes[slot].vis[select(0u, 1u, dir_p.x > 0.0)].xy;
-        let vy = ddgi.probes[slot].vis[select(2u, 3u, dir_p.y > 0.0)].xy;
-        let vz = ddgi.probes[slot].vis[select(4u, 5u, dir_p.z > 0.0)].xy;
+        let vx = ddgi.probes[slot].vis[select(0u, 1u, dir_p.x > 0.0)];
+        let vy = ddgi.probes[slot].vis[select(2u, 3u, dir_p.y > 0.0)];
+        let vz = ddgi.probes[slot].vis[select(4u, 5u, dir_p.z > 0.0)];
         let vm = vx * dw.x + vy * dw.y + vz * dw.z;
         let cheb_w = max(ddgi_chebyshev(dist, vm.x, vm.y), 0.05);
         let w = tri * valid_w * max(wrap_w, 0.04) * cheb_w;
-        let irr = ddgi.probes[slot].dyn_irrad[ax].rgb * nw.x
-            + ddgi.probes[slot].dyn_irrad[ay].rgb * nw.y
-            + ddgi.probes[slot].dyn_irrad[az].rgb * nw.z;
+        let irr = ddgi_unpack_rgb(ddgi.dyn_irrad[slot].faces[ax]) * nw.x
+            + ddgi_unpack_rgb(ddgi.dyn_irrad[slot].faces[ay]) * nw.y
+            + ddgi_unpack_rgb(ddgi.dyn_irrad[slot].faces[az]) * nw.z;
         sum_irr = sum_irr + irr * w;
         sum_w = sum_w + w;
     }

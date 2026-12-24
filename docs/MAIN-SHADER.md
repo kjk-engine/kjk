@@ -57,7 +57,14 @@ The main shader has one variant for each combination of feature switches that th
 
 `KJK_WIDE_SHADERS=off` draws a look-dev build with one variant per combination, as players' builds do. A wide variant draws the same picture as the variants it replaces, up to rounding: on the canyon of `402dxn`, no pixel differed by more than 2 of 255. What a wide variant costs per frame is an open question, because it has not been measured. It runs the tests on every pixel. Frame times are only measured on the specialised variants.
 
-One kind of surface keeps the players' variants on macOS: a see-through surface with ground layers, while MSAA is on. Apple's shader compiler crashes on its wide variant (seen on macOS 26.6 with an M4 Max), and kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. The same variant compiles without MSAA, and without blending. `OdysseyKey::blended_ground` names these surfaces, and `main_shader::ONE_COMBINATION` marks their variants. Once Apple has repaired the compiler, both can go.
+Two kinds of surface keep the players' variants on macOS, because Apple's shader compiler crashes on their wide variants (seen on macOS 26.6 with an M4 Max). kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`.
+
+- See-through surfaces with ground layers, while MSAA is on. The same variants compile without MSAA, and without blending.
+- Surfaces with the fitted lights, in a view that traces no rays, for example with Shadows at Low. The compiler stops with "Failed to encode." when enough of the shader's code comes together. No single line is at fault.
+
+`OdysseyKey::one_combination` names these surfaces, and `main_shader::ONE_COMBINATION` marks their variants. An edit of the shader then compiles one variant for each combination of these surfaces that the scene uses. Once Apple has repaired the compiler, both can go.
+
+The second crash also reached one of the players' variants. The debug views of `KJK_MODEL_LIGHT` keep eight colours to the end of the shader, so they are now compiled only when that variable is set (`LIGHT_TERMS`). With the variable, the game can crash on a Mac. A change that adds code to this shader can bring the crash back to the players' variants.
 
 To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add its name to `main_shader::SOFT_SWITCHES`, add it with the condition that turns it on to the game's `SOFT_SWITCHES` at the same place, and give it its wide value in `OdysseyKey::widened`.
 

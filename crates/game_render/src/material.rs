@@ -921,7 +921,7 @@ pub struct OdysseyBound {
     boxes: Handle<ShaderBuffer>,
     #[storage(9, read_only, visibility(fragment))]
     animated: Handle<ShaderBuffer>,
-    #[storage(10, read_only)]
+    #[storage(10, read_only, visibility(vertex))]
     particles: Handle<ShaderBuffer>,
     #[texture(11)]
     #[sampler(12)]
@@ -1185,7 +1185,9 @@ impl WeatherParams {
 /// The layout of a material with maps, with weather, or with both:
 /// `material`'s, the material layout every other material has, with
 /// `MapsBound`'s, `WeatherBound`'s, `GroundBound`'s and `WallBound`'s
-/// bindings added.
+/// bindings added. Metal gives a stage 29 buffers, and a rock wall with
+/// maps and weather comes closest to that. Ground that is not `water` never
+/// reads the shore distances' numbers, so no stage sees them there.
 fn extended(
     material: &BindGroupLayoutDescriptor,
     maps: bool,
@@ -1193,8 +1195,16 @@ fn extended(
     ground: bool,
     wall: bool,
     falls: bool,
+    water: bool,
 ) -> BindGroupLayoutDescriptor {
     let mut entries = material.entries.clone();
+    if ground && !water {
+        for entry in &mut entries {
+            if entry.binding == WATER_SDF_PARAMS_BINDING {
+                entry.visibility = ShaderStages::NONE;
+            }
+        }
+    }
     if maps {
         entries.extend(maps_entries());
     }
@@ -1504,6 +1514,10 @@ fn weather_entries() -> [BindGroupLayoutEntry; 6] {
 /// The binding of the scene's acceleration structure (`odyssey_bindings.wesl`'s
 /// `scene_rays`, `ray_structures`).
 const RAYS_BINDING: u32 = 17;
+
+/// The binding of the shore distances' numbers (`OdysseyBound`'s
+/// `water_sdf_params`).
+const WATER_SDF_PARAMS_BINDING: u32 = 29;
 
 /// The binding of the numbers of the merged placeables' and doors'
 /// geometries (`odyssey_bindings.wesl`'s `ray_numbers`, `RayStructures::numbers`).
@@ -1818,6 +1832,7 @@ impl AsBindGroup for OdysseyMaterial {
                 ground.is_some(),
                 wall.is_some(),
                 falls.is_some(),
+                OdysseyKey::from(self).reads_water(),
             ))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
@@ -1906,10 +1921,12 @@ impl AsBindGroup for OdysseyMaterial {
                 binding: RT_DIRECT_BINDING,
                 resource: rt_direct.output().as_entire_binding(),
             });
-            entries.push(BindGroupEntry {
-                binding: SHADOW_RAYS_OUT_BINDING,
-                resource: shadow_rays.output().as_entire_binding(),
-            });
+            if kjk_game::render_options::compute_shadow_rays_enabled() {
+                entries.push(BindGroupEntry {
+                    binding: SHADOW_RAYS_OUT_BINDING,
+                    resource: shadow_rays.output().as_entire_binding(),
+                });
+            }
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
         drop(entries);
@@ -1963,16 +1980,18 @@ impl AsBindGroup for OdysseyMaterial {
                 },
                 count: None,
             });
-            entries.push(BindGroupLayoutEntry {
-                binding: SHADOW_RAYS_OUT_BINDING,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            });
+            if kjk_game::render_options::compute_shadow_rays_enabled() {
+                entries.push(BindGroupLayoutEntry {
+                    binding: SHADOW_RAYS_OUT_BINDING,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
         }
         entries
     }
@@ -4513,7 +4532,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let key = OdysseyKey::specialised(material);
         #[cfg(feature = "disk-shaders")]
-        if crate::lookdev::wide() && !key.blended_ground() {
+        if crate::lookdev::wide() && !key.widens_late() {
             return key.widened();
         }
         key
@@ -4667,14 +4686,36 @@ impl OdysseyKey {
         }
     }
 
-    /// A see-through surface with ground layers. In a look-dev build its key
-    /// is widened only once the pipeline's sample count is known
-    /// (`specialize`): Apple's shader compiler crashes (macOS 26.6, M4 Max)
-    /// on the wide variant of such a surface with more than one sample, so
-    /// that one case draws the players' variants.
+    /// Whether its shader holds the water's code (`WATER_SURFACE`).
+    fn reads_water(&self) -> bool {
+        self.water || self.ocean_shore
+    }
+
+    /// A see-through surface with ground layers.
     #[cfg(feature = "disk-shaders")]
     fn blended_ground(&self) -> bool {
         self.ground && self.blend.is_some()
+    }
+
+    /// Whether a look-dev build widens the key only in `specialize`, once
+    /// the view is known (`one_combination`).
+    #[cfg(feature = "disk-shaders")]
+    fn widens_late(&self) -> bool {
+        self.blended_ground()
+            || cfg!(target_os = "macos") && self.fitted && self.enhanced && !self.particles
+    }
+
+    /// Whether a look-dev build draws the players' variants of this surface
+    /// in a view with `samples` samples, `jittered` or not. Apple's shader
+    /// compiler crashes on some wide variants (macOS 26.6, M4 Max): those of
+    /// a see-through surface with ground layers and more than one sample,
+    /// and those with the fitted lights in a view that traces no rays.
+    #[cfg(feature = "disk-shaders")]
+    fn one_combination(&self, samples: u32, jittered: bool) -> bool {
+        cfg!(target_os = "macos")
+            && self.widens_late()
+            && (self.blended_ground() && samples > 1
+                || self.fitted && !(self.traced && jittered))
     }
 
     /// Each soft switch with whether it is on, in the order of
@@ -5057,6 +5098,7 @@ impl Material for OdysseyMaterial {
                 key.ground,
                 key.rock_wall,
                 falls,
+                key.reads_water(),
             );
         }
         let defs = &descriptor.vertex.shader_defs;
@@ -5139,11 +5181,12 @@ impl Material for OdysseyMaterial {
         }
         #[cfg(feature = "disk-shaders")]
         let one_combination = crate::lookdev::wide()
-            && key.blended_ground()
-            && cfg!(target_os = "macos")
-            && descriptor.multisample.count > 1;
+            && key.one_combination(
+                descriptor.multisample.count,
+                mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER),
+            );
         #[cfg(feature = "disk-shaders")]
-        let key = if crate::lookdev::wide() && key.blended_ground() && !one_combination {
+        let key = if crate::lookdev::wide() && key.widens_late() && !one_combination {
             key.widened()
         } else {
             key
@@ -5248,6 +5291,9 @@ impl Material for OdysseyMaterial {
             // do not compile dead baked/trial `fitted_lights` or `rt_direct` loops.
             if key.fitted && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
+                if kjk_game::light_probes::terms_in_shaders() {
+                    fragment.shader_defs.push("LIGHT_TERMS".into());
+                }
             }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());
@@ -5371,7 +5417,7 @@ impl Material for OdysseyMaterial {
             if key.water {
                 fragment.shader_defs.push("MODERN_WATER".into());
             }
-            if key.water || key.ocean_shore {
+            if key.reads_water() {
                 fragment.shader_defs.push("WATER_SURFACE".into());
             }
             if key.particles {
