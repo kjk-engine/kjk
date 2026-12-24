@@ -179,6 +179,7 @@ impl Screen for Computer {
 pub struct SandboxComputer {
     game: vfs::Game,
     page: SandboxPage,
+    alignment_guard: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -196,6 +197,7 @@ impl SandboxComputer {
         Self {
             game,
             page: SandboxPage::Main,
+            alignment_guard: 0.0,
         }
     }
 
@@ -235,7 +237,7 @@ impl SandboxComputer {
                 let choices = &vm.sandbox_terminal.choices;
                 if index > choices.len() {
                     self.page = Main;
-                } else {
+                } else if !vm.sandbox_terminal.second_locked {
                     out.push(Intent::SandboxJedi(choices.get(index).map(|(row, _)| *row)));
                 }
             }
@@ -298,7 +300,22 @@ impl Screen for SandboxComputer {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         match control.tag.as_str() {
             "LB_MESSAGE" => description(&self.computer(vm).message),
-            REPLIES => replies(&self.computer(vm)),
+            REPLIES => {
+                let mut state = replies(&self.computer(vm));
+                if matches!(self.page, SandboxPage::Jedi)
+                    && vm.sandbox_terminal.second_locked
+                    && let Some(list) = state.list.as_mut()
+                {
+                    for row in list
+                        .rows
+                        .iter_mut()
+                        .take(vm.sandbox_terminal.choices.len() + 1)
+                    {
+                        row.look.dimmed = true;
+                    }
+                }
+                state
+            }
             tag if tag.starts_with("LBL_COMP_") || tag.starts_with("LBL_REP_") => {
                 crate::screens::tab::hidden()
             }
@@ -309,9 +326,23 @@ impl Screen for SandboxComputer {
     fn press(&mut self, _: &str, _: &ViewModel, _: &mut Vec<Intent>) {}
 
     fn row(&mut self, list: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
-        if list == REPLIES {
-            self.choose(index, vm, out);
+        if list != REPLIES {
+            return;
         }
+        // The Alignment link and -1 occupy the same reply row.
+        if index == 1 && matches!(self.page, SandboxPage::Alignment) && self.alignment_guard > 0.0 {
+            return;
+        }
+        self.alignment_guard = if index == 1 && matches!(self.page, SandboxPage::Main) {
+            0.3
+        } else {
+            0.0
+        };
+        self.choose(index, vm, out);
+    }
+
+    fn advance(&mut self, dt: f32, _: &mut Vec<Intent>) {
+        self.alignment_guard = (self.alignment_guard - dt).max(0.0);
     }
 
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {

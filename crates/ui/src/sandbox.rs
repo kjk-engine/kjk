@@ -396,6 +396,8 @@ pub struct Terminal {
     pub starting: Vec<u8>,
     /// Name of the second class, if chosen.
     pub second: Option<Vec<u8>>,
+    /// Trained secondary classes must be undone before switching.
+    pub second_locked: bool,
     /// Total level across all trained classes.
     pub level: u8,
     /// Current alignment and the light-side limit.

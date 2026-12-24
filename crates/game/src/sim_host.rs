@@ -1973,7 +1973,10 @@ impl PlayerInput<'_, '_> {
             || self.photo().is_some();
         let spawning = !self.movie_up()
             && self.photo().is_none()
-            && self.screens.as_ref().is_some_and(|open| open.live_overlay);
+            && self
+                .screens
+                .as_ref()
+                .is_some_and(|open| open.live_overlay && !open.typing);
         if spawning {
             let mut actions = Actions::default();
             actions.noclip = self.actions.as_ref().is_some_and(|actions| actions.noclip);

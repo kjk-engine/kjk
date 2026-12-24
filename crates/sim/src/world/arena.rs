@@ -722,11 +722,12 @@ fn customize(
     if matches!(data.weapons, crate::sandbox::Weapons::Dual { .. }) {
         let right = right.and_then(|item| item.weapon);
         let left = left.and_then(|item| item.weapon);
-        if right.is_some_and(|weapon| !crate::inventory::pairs(&weapon, &weapon))
-            || left.is_some_and(|weapon| !crate::inventory::pairs(&weapon, &weapon))
-            || right
-                .zip(left)
-                .is_some_and(|(right, left)| !crate::inventory::pairs(&right, &left))
+        if right.is_some_and(|weapon| !crate::inventory::pairs_with_rules(&weapon, &weapon, book))
+            || left
+                .is_some_and(|weapon| !crate::inventory::pairs_with_rules(&weapon, &weapon, book))
+            || right.zip(left).is_some_and(|(right, left)| {
+                !crate::inventory::pairs_with_rules(&right, &left, book)
+            })
         {
             return;
         }

@@ -295,6 +295,8 @@ pub struct UiIntents(pub Vec<Intent>);
 pub struct UiOpen {
     pub is_open: bool,
     pub live_overlay: bool,
+    /// A text field owns the movement keys until it loses focus.
+    pub typing: bool,
 }
 
 /// The camera that composites the screens over the world, the window's
@@ -2145,6 +2147,7 @@ fn step(
     // holds the player as a screen does, and so does the console.
     open.is_open = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
     open.live_overlay = ui.stack.live_overlay();
+    open.typing = open.live_overlay && ui.stack.typing();
     states.0.retain(|key, _| !key.starts_with("ui_"));
     for screen in ui.stack.screens() {
         states.0.insert(format!("ui_{}", screen.0), true);

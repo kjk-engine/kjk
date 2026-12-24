@@ -10605,6 +10605,22 @@ fn sandbox_terminal_navigation() {
     assert!(terminal.raw("Digit1", &vm, &mut out));
     terminal.row("LB_REPLIES", 0, &vm, &mut out);
     assert!(matches!(out.pop(), Some(Intent::SandboxJedi(Some(87)))));
+    vm.sandbox_terminal.second_locked = true;
+    terminal.row("LB_REPLIES", 0, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.back(&mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(out.is_empty());
+    terminal.advance(0.4, &mut out);
+    terminal.row("LB_REPLIES", 1, &vm, &mut out);
+    assert!(matches!(
+        out.pop(),
+        Some(Intent::SandboxAlignment {
+            ten: false,
+            decrease: true
+        })
+    ));
     terminal.back(&mut out);
     assert!(terminal.raw("Numpad2", &vm, &mut out));
     for (index, expected) in [
@@ -10791,6 +10807,24 @@ fn sandbox_picker_confirmation() {
     assert!(
         matches!(out.pop(), Some(Intent::SandboxSpawn { template, .. }) if template == "fixture")
     );
+    // Filter the visible rows and their spawn targets together.
+    for (query, expected) in [
+        ("EARL", Some("other")),
+        ("missing", None),
+        ("fixture", Some("fixture")),
+    ] {
+        restored
+            .edit("EDIT_NPC_SEARCH")
+            .expect("roster search")
+            .set(query);
+        restored.window((800.0, 600.0), &roster);
+        restored.press("BTN_SAVELOAD", &roster, &mut out);
+        let spawned = out.drain(..).find_map(|intent| match intent {
+            Intent::SandboxSpawn { template, .. } => Some(template),
+            _ => None,
+        });
+        assert_eq!(spawned.as_deref(), expected);
+    }
 }
 
 /// All Sandbox operations survive the same replay encoding that gameplay uses.

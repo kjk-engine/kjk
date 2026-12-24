@@ -17,3 +17,7 @@ screen = "sandbox_travel:k1"
 [[story]]
 name = "Open the Sandbox terminal"
 screen = "sandbox_computer:k1"
+
+[[story]]
+name = "Confirm deletion of a Sandbox save"
+screen = "sandbox_delete:k1"

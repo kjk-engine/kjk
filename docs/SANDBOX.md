@@ -42,8 +42,10 @@ second class before changing it. Undo all Sandbox levels returns an
 imported character to its starting build. XP and equipment are kept.
 The nearby workbench opens the upgrade screen when available.
 
-Select an NPC, build, appearance and faction. A letter selects its
-first match. Spawn aims at the floor under the crosshair. If that
+Select an NPC, build, appearance and faction. Use Search to filter the
+roster by name or weapon. A letter selects the first matching row.
+Click outside Search to use movement keys again. Hold a vitality or
+Force arrow to repeat the adjustment. Spawn aims at the floor under the crosshair. If that
 position is blocked, try open ground. AI and Target Player affect
 existing NPCs and future spawns. Turn AI on and Target Player off to
 let opposing groups fight without attacking the party.

@@ -580,6 +580,7 @@ fn show(
         let class = menu.shown(&facts, Line::Class);
         let choices = facts.seconds_of(class);
         ui.vm.sandbox_terminal = ui::sandbox::Terminal {
+            second_locked: facts.second.is_some_and(|(_, levels)| levels > 0),
             choices: choices.to_vec(),
             starting: facts
                 .classes

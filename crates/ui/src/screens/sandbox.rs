@@ -558,22 +558,29 @@ impl Screen for Page {
 
 pub struct Delete {
     game: vfs::Game,
-    id: String,
+    id: Option<String>,
     message: crate::screens::message::Message,
 }
 
 impl Delete {
     pub fn new(args: &str, vm: &ViewModel) -> Option<Self> {
-        let (game, id) = args.split_once(':')?;
-        let game = vfs::Game::from_key(game)?;
-        let save = vm
-            .sandbox_characters
-            .iter()
-            .find(|save| save.from_sandbox && save.game == game && save.id == id)?;
+        // Catalogue previews have no slot and cannot issue a deletion.
+        let mut parts = args.splitn(2, ':');
+        let game = vfs::Game::from_key(parts.next()?)?;
+        let save = match parts.next() {
+            Some(id) => Some(
+                vm.sandbox_characters
+                    .iter()
+                    .find(|save| save.from_sandbox && save.game == game && save.id == id)?,
+            ),
+            None => None,
+        };
         Some(Self {
             game,
-            id: id.to_string(),
-            message: crate::screens::message::Message::new(&words::delete_character(&save.label)),
+            id: save.map(|slot| slot.id.clone()),
+            message: crate::screens::message::Message::new(&words::delete_character(
+                save.map_or("Sandbox", |slot| &slot.label),
+            )),
         })
     }
 }
@@ -594,10 +601,12 @@ impl Screen for Delete {
         }
     }
     fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
-        if tag == "BTN_OK" {
+        if tag == "BTN_OK"
+            && let Some(id) = &self.id
+        {
             out.push(Intent::DeleteSandboxCharacter {
                 game: self.game,
-                id: self.id.clone(),
+                id: id.clone(),
             });
         }
         if matches!(tag, "BTN_OK" | "BTN_CANCEL") {

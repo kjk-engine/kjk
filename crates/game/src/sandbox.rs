@@ -321,11 +321,13 @@ struct Catalogue {
 
 #[derive(Default)]
 struct CatalogueWork {
+    mixed: bool,
     identity: Option<std::sync::Weak<sim::script::Library>>,
     task: Option<Task<Catalogue>>,
 }
 
 fn spawn_catalogue(
+    rules: Option<Res<crate::profile::ActiveRules>>,
     swap: Option<Res<SceneSwap>>,
     session: Option<Res<crate::save_view::SandboxSession>>,
     mut ui: ResMut<Ui>,
@@ -343,11 +345,18 @@ fn spawn_catalogue(
         }
         return;
     };
-    let identity = Arc::downgrade(library);
-    if !work
-        .identity
+    let mixed = rules
         .as_ref()
-        .is_some_and(|last| last.ptr_eq(&identity))
+        .map_or(&rules::DEFAULTS, |rules| &*rules.0)
+        .weapons
+        .pistol
+        .allow_saber_blaster;
+    let identity = Arc::downgrade(library);
+    if work.mixed != mixed
+        || !work
+            .identity
+            .as_ref()
+            .is_some_and(|last| last.ptr_eq(&identity))
     {
         let Some(assets) = ui.assets.as_ref() else {
             return;
@@ -356,8 +365,9 @@ fn spawn_catalogue(
         let library = Arc::clone(library);
         work.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let mut assets = ui::assets::GuiAssets::with(game, index, base);
-            build_catalogue(&library, &mut assets)
+            build_catalogue(&library, &mut assets, mixed)
         }));
+        work.mixed = mixed;
         work.identity = Some(identity);
         ui.vm.sandbox_catalogue_loading = true;
     }
@@ -379,9 +389,11 @@ fn spawn_catalogue(
 fn build_catalogue(
     library: &sim::script::Library,
     assets: &mut ui::assets::GuiAssets,
+    mixed: bool,
 ) -> Catalogue {
     use sim::inventory::slots::{BODY, LEFT_WEAPON, RIGHT_WEAPON};
     let mut entries = Vec::new();
+    let mut variants = BTreeMap::new();
     for (template, facts) in library.creatures() {
         let Some(sheet) = facts.sheet else { continue };
         let name = if facts.name.trim().is_empty() {
@@ -392,27 +404,9 @@ fn build_catalogue(
         // Template/tag conventions affect only the optional weapon suffix.
         // Never classify a creature by words in its translated display name.
         let identity = format!("{} {}", fmt_odyssey::resref_of(template), facts.tag);
-        let generic = [
-            "trooper",
-            "vulkar",
-            "hiddenbek",
-            "mandalorian",
-            "bountyhunter",
-            "droid",
-            "guard",
-            "soldier",
-            "mercenary",
-            "darkjedi",
-            "assassin",
-            "sith_apprentice",
-            "civilian",
-            "thug",
-            "raider",
-            "technician",
-            "officer",
-        ]
-        .iter()
-        .any(|word| identity.contains(word));
+        let generic = include_str!("../../../data/ui/sandbox_generic.txt")
+            .split_whitespace()
+            .any(|word| identity.contains(word));
         let mut weapons = Vec::new();
         for item in facts
             .inventory
@@ -442,17 +436,30 @@ fn build_catalogue(
         // The sheet describes equipped combat properties independently of
         // the template resrefs that supply the model and texture.
         // Drops and module-local item resrefs do not determine a combat variant.
-        let stats = format!(
-            "{sheet:?}/{:?}/{:?}/{}/{:?}",
-            facts.classes, facts.hit_points, facts.multiplier_set, facts.strike
+        // Compare actual combat values within a name, including non-hashable
+        // strike data. The representative template identifies the variant.
+        let stats = (
+            sheet,
+            &facts.classes,
+            facts.hit_points,
+            facts.multiplier_set,
+            facts.strike,
         );
+        let choices = variants.entry(name.to_lowercase()).or_insert_with(Vec::new);
+        let index = choices
+            .iter()
+            .position(|(known, _)| *known == stats)
+            .unwrap_or_else(|| {
+                choices.push((stats, template.clone()));
+                choices.len() - 1
+            });
         entries.push(Npc {
             loadout: loadout
                 .iter()
                 .map(u16::to_string)
                 .collect::<Vec<_>>()
                 .join("/"),
-            combat_key: blake3::hash(stats.as_bytes()).to_hex().to_string(),
+            combat_key: choices[index].1.clone(),
             level: sheet.level,
             health: sheet.max_hp,
             force: sheet.force_points(),
@@ -497,6 +504,9 @@ fn build_catalogue(
         let power = library.spell(choice.row);
         power.shown && power.menu != sim::script::Menu::None
     });
+    // A single representative per one-handed delivery type lets the UI
+    // use the inventory rules without knowing about simulation weapons.
+    let mut groups = Vec::<sim::combat::sheet::Weapon>::new();
     let mut weapons: Vec<_> = library
         .items()
         .iter()
@@ -508,7 +518,19 @@ fn build_catalogue(
         .filter_map(|item| {
             let look = assets.item(&item.template)?;
             let weapon = item.weapon?;
-            let pairs = sim::inventory::pairs(&weapon, &weapon);
+            let pairs = sim::inventory::pairs_with(&weapon, &weapon, mixed);
+            let dual = pairs.then(|| {
+                groups
+                    .iter()
+                    .position(|other| {
+                        std::mem::discriminant(&other.delivery)
+                            == std::mem::discriminant(&weapon.delivery)
+                    })
+                    .unwrap_or_else(|| {
+                        groups.push(weapon);
+                        groups.len() - 1
+                    })
+            });
             let off = pairs && item.slots & (1 << LEFT_WEAPON) != 0;
             let catalog = library.items();
             let colours = matches!(weapon.delivery, sim::combat::Delivery::Saber(_))
@@ -531,15 +553,34 @@ fn build_catalogue(
                 template: item.template.clone(),
                 name: String::from_utf8_lossy(&look.name).into_owned(),
                 icon: look.icon,
-                dual: pairs.then_some(weapon.delivery.ranged()),
+                dual,
+                partners: Vec::new(),
                 off,
                 colours,
             })
         })
         .collect();
+    for choice in &mut weapons {
+        if let Some(main) = choice.dual {
+            choice.partners = groups
+                .iter()
+                .enumerate()
+                .filter_map(|(index, left)| {
+                    sim::inventory::pairs_with(&groups[main], left, mixed).then_some(index)
+                })
+                .collect();
+        }
+    }
     weapons.retain(|weapon| !weapon.name.trim().is_empty());
     weapons.sort_by_cached_key(|weapon| weapon.name.to_lowercase());
-    weapons.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    // Distinct templates can share the same translated display name.
+    for group in weapons.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+        if group.len() > 1 {
+            for weapon in group {
+                weapon.name = format!("{} ({})", weapon.name, weapon.template);
+            }
+        }
+    }
     Catalogue {
         npcs: entries,
         feats,

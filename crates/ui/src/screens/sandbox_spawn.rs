@@ -4,6 +4,7 @@ use fmt_odyssey::gui::{Control, Gui};
 
 use crate::intent::Intent;
 use crate::paint::{ControlState, Row};
+use crate::sandbox::Hostility;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::tab::{enabled, hidden, text};
 use crate::strings::sandbox as words;
@@ -66,12 +67,15 @@ pub struct WeaponChoice {
     pub template: String,
     pub name: String,
     pub icon: String,
-    /// One-handed weapons carry their melee or ranged pairing group.
-    pub dual: Option<bool>,
+    /// One-handed weapons carry a catalogue-local pairing group.
+    pub dual: Option<usize>,
+    /// Off-hand groups allowed by the active inventory rules.
+    pub partners: Vec<usize>,
     pub off: bool,
     pub colours: Vec<(String, String)>,
 }
 const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const SEARCH: &str = "EDIT_NPC_SEARCH";
 const NPC: &str = "LB_GAMES";
 const VARIANT: &str = "LBL_NPC_VARIANT";
 const VAR_PREV: &str = "BTN_VARIANT_PREV";
@@ -119,8 +123,14 @@ struct Group {
 /// The NPC picker selections retained during a Sandbox session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preferences {
+    edits: Edits,
     variant: Option<String>,
     appearance: Option<String>,
+    weapons: [Option<String>; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edits {
     hostile: bool,
     customize: bool,
     hp: u16,
@@ -128,16 +138,17 @@ pub struct Preferences {
     feats: Vec<u16>,
     powers: Vec<u16>,
     power_mode: bool,
-    hostility: u8,
+    hostility: Hostility,
     feat_choice: usize,
     feat_remove: usize,
-    weapons: [Option<String>; 2],
     colours: [usize; 2],
     dual: bool,
 }
 
 /// The live NPC picker. Only the open view uses catalogue indices.
 pub struct Menu {
+    edits: Edits,
+    repeat: Option<(&'static str, f32)>,
     revision: u64,
     templates: Vec<String>,
     weapon_templates: Vec<String>,
@@ -147,24 +158,14 @@ pub struct Menu {
     group: usize,
     variant: usize,
     appearance: usize,
+    search: crate::edit::EditBox,
+    filtered: Vec<u8>,
     groups: Vec<Group>,
     letters: [Option<usize>; 26],
-    hostile: bool,
     ai: bool,
     target: bool,
     recalled: bool,
-    customize: bool,
-    hp: u16,
-    fp: u16,
-    feats: Vec<u16>,
-    powers: Vec<u16>,
-    power_mode: bool,
-    hostility: u8,
-    feat_choice: usize,
-    feat_remove: usize,
     weapons: [Option<usize>; 2],
-    colours: [usize; 2],
-    dual: bool,
     confirm_clear: bool,
     focus_next: Option<&'static str>,
 }
@@ -185,7 +186,82 @@ fn letter_for(tag: &str) -> Option<&'static str> {
 }
 
 impl Menu {
+    fn adjust(&mut self, tag: &str) {
+        let e = &mut self.edits;
+        match tag {
+            HP_DOWN => e.hp = e.hp.saturating_sub(10),
+            HP_UP => e.hp = e.hp.saturating_add(10),
+            FP_DOWN if e.fp == 0 => e.fp = u16::MAX,
+            FP_DOWN if e.fp != u16::MAX => e.fp = e.fp.saturating_sub(10),
+            FP_UP if e.fp == u16::MAX => e.fp = 0,
+            FP_UP => e.fp = e.fp.saturating_add(10).min(u16::MAX - 1),
+            _ => return,
+        }
+        self.dirty = true;
+    }
+
     pub fn new(vm: &ViewModel) -> Self {
+        let (groups, letters) = Self::roster(vm, "");
+        // Cutscene-only holograms can be invisible outside their scene.
+        // Keep them selectable but open on a regular creature when possible.
+        let group = groups
+            .iter()
+            .position(|group| {
+                group.variants.first().is_some_and(|&index| {
+                    let npc = &vm.sandbox_npcs[index];
+                    npc.portrait.is_some()
+                        && !fmt_odyssey::module_of(&npc.template)
+                            .is_some_and(|module| module.starts_with("stunt_"))
+                })
+            })
+            .unwrap_or(0);
+        Self {
+            repeat: None,
+            edits: Edits {
+                hostile: true,
+                customize: false,
+                hp: 0,
+                fp: u16::MAX,
+                feats: Vec::new(),
+                powers: Vec::new(),
+                power_mode: false,
+                hostility: Hostility::Keep,
+                feat_choice: 0,
+                feat_remove: 0,
+                colours: [0; 2],
+                dual: false,
+            },
+            revision: vm.sandbox_catalogue_revision,
+            templates: vm
+                .sandbox_npcs
+                .iter()
+                .map(|npc| npc.template.clone())
+                .collect(),
+            weapon_templates: vm
+                .sandbox_weapons
+                .iter()
+                .map(|weapon| weapon.template.clone())
+                .collect(),
+            previous: None,
+            restore_selection: false,
+            dirty: true,
+            group,
+            variant: 0,
+            appearance: 0,
+            groups,
+            search: crate::edit::EditBox::with(words::SEARCH, 40),
+            filtered: Vec::new(),
+            letters,
+            ai: vm.sandbox_settings.unwrap_or((true, true)).0,
+            target: vm.sandbox_settings.unwrap_or((true, true)).1,
+            recalled: false,
+            weapons: [None; 2],
+            confirm_clear: false,
+            focus_next: None,
+        }
+    }
+
+    fn roster(vm: &ViewModel, filter: &str) -> (Vec<Group>, [Option<usize>; 26]) {
         let mut groups = std::collections::BTreeMap::<(String, &str), Group>::new();
         for (index, npc) in vm.sandbox_npcs.iter().enumerate() {
             let label = if npc.weapons.is_empty() {
@@ -230,6 +306,7 @@ impl Menu {
             .into_values()
             .map(|group| (group.label.to_lowercase(), group))
             .collect();
+        groups.retain(|(name, _)| name.contains(filter));
         groups.sort_by(|a, b| a.0.cmp(&b.0));
         let mut letters = [None; 26];
         for (index, (name, _)) in groups.iter().enumerate() {
@@ -237,49 +314,14 @@ impl Menu {
                 letters[usize::from(first - b'a')].get_or_insert(index);
             }
         }
-        Self {
-            revision: vm.sandbox_catalogue_revision,
-            templates: vm
-                .sandbox_npcs
-                .iter()
-                .map(|npc| npc.template.clone())
-                .collect(),
-            weapon_templates: vm
-                .sandbox_weapons
-                .iter()
-                .map(|weapon| weapon.template.clone())
-                .collect(),
-            previous: None,
-            restore_selection: false,
-            dirty: true,
-            group: 0,
-            variant: 0,
-            appearance: 0,
-            groups: groups.into_iter().map(|(_, group)| group).collect(),
+        (
+            groups.into_iter().map(|(_, group)| group).collect(),
             letters,
-            hostile: true,
-            ai: vm.sandbox_settings.unwrap_or((true, true)).0,
-            target: vm.sandbox_settings.unwrap_or((true, true)).1,
-            recalled: false,
-            customize: false,
-            hp: 0,
-            fp: u16::MAX,
-            feats: Vec::new(),
-            powers: Vec::new(),
-            power_mode: false,
-            hostility: 0,
-            feat_choice: 0,
-            feat_remove: 0,
-            weapons: [None; 2],
-            colours: [0; 2],
-            dual: false,
-            confirm_clear: false,
-            focus_next: None,
-        }
+        )
     }
 
     fn choices<'a>(&self, vm: &'a ViewModel) -> &'a [AbilityChoice] {
-        if self.power_mode {
+        if self.edits.power_mode {
             &vm.sandbox_powers
         } else {
             &vm.sandbox_feats
@@ -287,18 +329,18 @@ impl Menu {
     }
 
     fn abilities(&self) -> &[u16] {
-        if self.power_mode {
-            &self.powers
+        if self.edits.power_mode {
+            &self.edits.powers
         } else {
-            &self.feats
+            &self.edits.feats
         }
     }
 
     fn abilities_mut(&mut self) -> &mut Vec<u16> {
-        if self.power_mode {
-            &mut self.powers
+        if self.edits.power_mode {
+            &mut self.edits.powers
         } else {
-            &mut self.feats
+            &mut self.edits.feats
         }
     }
 
@@ -327,11 +369,11 @@ impl Menu {
         &self,
         vm: &'a ViewModel,
         hand: usize,
-    ) -> impl Iterator<Item = (usize, &'a WeaponChoice)> {
-        let dual = self.dual;
+    ) -> impl Iterator<Item = (usize, &'a WeaponChoice)> + 'a {
+        let dual = self.edits.dual;
         let main = self.weapons[0]
             .and_then(|index| vm.sandbox_weapons.get(index))
-            .and_then(|weapon| weapon.dual);
+            .map(|weapon| &weapon.partners);
         vm.sandbox_weapons
             .iter()
             .enumerate()
@@ -340,7 +382,9 @@ impl Menu {
                     || (weapon.dual.is_some()
                         && (hand == 0
                             || (weapon.off
-                                && main.is_none_or(|ranged| weapon.dual == Some(ranged)))))
+                                && main.as_ref().is_none_or(|groups| {
+                                    weapon.dual.is_some_and(|group| groups.contains(&group))
+                                }))))
             })
     }
 
@@ -348,7 +392,7 @@ impl Menu {
         let selected = self
             .weapon_choices(vm, hand)
             .position(|(index, _)| self.weapons[hand] == Some(index));
-        let default = if !self.dual {
+        let default = if !self.edits.dual {
             words::CREATURE_DEFAULT
         } else {
             words::NONE
@@ -377,7 +421,7 @@ impl Menu {
         self.weapons[hand]
             .and_then(|index| vm.sandbox_weapons.get(index))
             .map_or("", |weapon| {
-                self.colours[hand]
+                self.edits.colours[hand]
                     .checked_sub(1)
                     .and_then(|index| weapon.colours.get(index))
                     .map_or(weapon.template.as_str(), |(template, _)| template.as_str())
@@ -412,6 +456,10 @@ impl Screen for Menu {
         Some(NPC)
     }
 
+    fn edit(&mut self, tag: &str) -> Option<&mut crate::edit::EditBox> {
+        (tag == SEARCH && !self.edits.customize && !self.confirm_clear).then_some(&mut self.search)
+    }
+
     fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
         if self.revision != vm.sandbox_catalogue_revision
             || self.templates.len() != vm.sandbox_npcs.len()
@@ -419,11 +467,22 @@ impl Screen for Menu {
         {
             let fresh = Self::new(vm);
             self.revision = fresh.revision;
+            self.filtered.clear();
+            self.group = fresh.group;
             self.groups = fresh.groups;
             self.letters = fresh.letters;
             self.templates = fresh.templates;
             self.weapon_templates = fresh.weapon_templates;
             self.restore_selection = true;
+        }
+        if !self.search.untouched() && self.search.text != self.filtered {
+            self.filtered.clone_from(&self.search.text);
+            let filter = self.search.as_str().trim().to_lowercase();
+            (self.groups, self.letters) = Self::roster(vm, &filter);
+            self.group = 0;
+            self.variant = 0;
+            self.appearance = 0;
+            self.dirty = true;
         }
         if !self.restore_selection || vm.sandbox_catalogue_loading {
             return;
@@ -492,13 +551,13 @@ impl Screen for Menu {
         if let Some((group, index)) = colour_control(tag) {
             let hand = usize::from(group == 2);
             let choices = self.colour_choices(vm, hand);
-            if !self.customize || self.dual != (group != 0) || choices.is_empty() {
+            if !self.edits.customize || self.edits.dual != (group != 0) || choices.is_empty() {
                 return hidden();
             }
             let label = match index {
                 0 => "<",
                 2 => ">",
-                _ => self.colours[hand]
+                _ => self.edits.colours[hand]
                     .checked_sub(1)
                     .and_then(|index| choices.get(index))
                     .map_or(words::DEFAULT, |(_, name)| name.as_str()),
@@ -510,7 +569,7 @@ impl Screen for Menu {
         let ordinary = || {
             let npc = self.npc(vm);
             if let Some(letter) = letter_for(tag) {
-                if self.customize {
+                if self.edits.customize {
                     return hidden();
                 }
                 return ControlState {
@@ -523,10 +582,10 @@ impl Screen for Menu {
             let visible = match tag {
                 ROSTER_TAB | CUSTOM_TAB | COPY | AI | TARGET | CLEAR | "BTN_SB_GOD"
                 | "BTN_SB_FLY" | "BTN_SB_MAP" => true,
-                NPC | VARIANT | VAR_PREV | VAR_NEXT | APPEARANCE | LOOK_PREV | LOOK_NEXT
-                | SPAWN | PREVIEW | GLOW | FACTION | LEVEL_HEALTH | FORCE_FEATS
-                | "LBL_PLANETNAME" => !self.customize,
-                _ => self.customize,
+                SEARCH | NPC | VARIANT | VAR_PREV | VAR_NEXT | APPEARANCE | LOOK_PREV
+                | LOOK_NEXT | SPAWN | PREVIEW | GLOW | FACTION | LEVEL_HEALTH | FORCE_FEATS
+                | "LBL_PLANETNAME" => !self.edits.customize,
+                _ => self.edits.customize,
             };
             if !visible {
                 return hidden();
@@ -544,50 +603,53 @@ impl Screen for Menu {
                 }),
                 "BTN_SB_MAP" => text(words::CHANGE_MAP),
                 ROSTER_TAB | CUSTOM_TAB => ControlState {
-                    selected: self.customize == (tag == CUSTOM_TAB),
+                    selected: self.edits.customize == (tag == CUSTOM_TAB),
                     ..text(if tag == CUSTOM_TAB {
                         words::CUSTOMIZE_NPCS
                     } else {
                         words::NPCS
                     })
                 },
-                "LBL_EDIT_HP" => text(words::hp(self.hp)),
-                "LBL_EDIT_FP" => text(words::fp(self.fp)),
+                "LBL_EDIT_HP" => text(words::hp(self.edits.hp)),
+                "LBL_EDIT_FP" => text(words::fp(self.edits.fp)),
                 CLEAR => text(words::CLEAR_ALL_NPCS),
                 DELETE => text(words::DELETE_NPC),
-                ABILITY_MODE => text(if self.power_mode {
+                ABILITY_MODE => text(if self.edits.power_mode {
                     words::FORCE_POWERS
                 } else {
                     words::FEATS
                 }),
-                HOSTILITY => text(match self.hostility {
-                    1 => words::HOSTILITY_FRIENDLY,
-                    2 => words::HOSTILITY_HOSTILE,
-                    _ => words::HOSTILITY_KEEP_CURRENT,
+                HOSTILITY => text(match self.edits.hostility {
+                    Hostility::Friendly => words::HOSTILITY_FRIENDLY,
+                    Hostility::Hostile => words::HOSTILITY_HOSTILE,
+                    Hostility::Keep => words::HOSTILITY_KEEP_CURRENT,
                 }),
-                "LBL_EDIT_FEAT" => text(if self.power_mode {
+                "LBL_EDIT_FEAT" => text(if self.edits.power_mode {
                     words::SELECT_FORCE_POWER
                 } else {
                     words::SELECT_FEAT
                 }),
-                "LBL_EDIT_ADDED" => text(if self.power_mode {
+                "LBL_EDIT_ADDED" => text(if self.edits.power_mode {
                     words::CREATURE_FORCE_POWERS
                 } else {
                     words::CREATURE_FEATS
                 }),
                 SINGLE | MODE => ControlState {
-                    selected: self.dual == (tag == MODE),
+                    selected: self.edits.dual == (tag == MODE),
                     ..text(if tag == MODE {
                         words::DUAL_WIELD
                     } else {
                         words::SINGLE_TWO_HANDS
                     })
                 },
-                "LBL_NPC_MAIN_HAND" if self.dual => text(words::MAIN_HAND),
-                "LBL_NPC_OFF_HAND" if self.dual => text(words::OFF_HAND),
+                "LBL_NPC_MAIN_HAND" if self.edits.dual => text(words::MAIN_HAND),
+                "LBL_NPC_OFF_HAND" if self.edits.dual => text(words::OFF_HAND),
                 HP_DOWN | FP_DOWN => text("<"),
                 HP_UP | FP_UP => text(">"),
-                FEAT => ability_options(self.choices(vm).iter().map(ability_row), self.feat_choice),
+                FEAT => ability_options(
+                    self.choices(vm).iter().map(ability_row),
+                    self.edits.feat_choice,
+                ),
                 ADDED => ability_options(
                     self.abilities().iter().map(|row| {
                         self.choices(vm)
@@ -601,21 +663,22 @@ impl Screen for Menu {
                                 ability_row,
                             )
                     }),
-                    self.feat_remove,
+                    self.edits.feat_remove,
                 ),
-                ADD => text(if self.power_mode {
+                ADD => text(if self.edits.power_mode {
                     words::ADD_POWER
                 } else {
                     words::ADD_FEAT
                 }),
-                REMOVE => text(if self.power_mode {
+                REMOVE => text(if self.edits.power_mode {
                     words::REMOVE_POWER
                 } else {
                     words::REMOVE_FEAT
                 }),
-                WEAPON if !self.dual => self.weapon_row(vm, 0),
-                "LB_NPC_MAIN_HAND" if self.dual => self.weapon_row(vm, 0),
-                OFF if self.dual => self.weapon_row(vm, 1),
+                WEAPON if !self.edits.dual => self.weapon_row(vm, 0),
+                "LB_NPC_MAIN_HAND" if self.edits.dual => self.weapon_row(vm, 0),
+                OFF if self.edits.dual => self.weapon_row(vm, 1),
+                SEARCH => text(words::SEARCH),
                 NPC => super::sandbox::selection(
                     self.groups.iter().map(|group| Row {
                         text: crate::strings::bytes(&group.label),
@@ -650,7 +713,7 @@ impl Screen for Menu {
                 },
                 GLOW => ControlState {
                     fill: Some(
-                        if self.hostile {
+                        if self.edits.hostile {
                             "preview-glow-red"
                         } else {
                             "preview-glow-blue"
@@ -695,13 +758,13 @@ impl Screen for Menu {
                 }
                 COPY => ControlState {
                     text: Some(crate::strings::bytes(words::COPY_TO_TOOL_BLASTER)),
-                    ..enabled(self.customize || npc.is_some())
+                    ..enabled(self.edits.customize || npc.is_some())
                 },
                 SPAWN => ControlState {
                     text: Some(crate::strings::bytes(words::SPAWN)),
                     ..enabled(npc.is_some())
                 },
-                FACTION => text(if self.hostile {
+                FACTION => text(if self.edits.hostile {
                     words::HOSTILE
                 } else {
                     words::FRIENDLY
@@ -734,8 +797,8 @@ impl Screen for Menu {
                 self.variant = 0;
                 self.appearance = 0;
             }
-            FEAT if index < self.choices(vm).len() => self.feat_choice = index,
-            ADDED if index < self.abilities().len() => self.feat_remove = index,
+            FEAT if index < self.choices(vm).len() => self.edits.feat_choice = index,
+            ADDED if index < self.abilities().len() => self.edits.feat_remove = index,
             WEAPON | "LB_NPC_MAIN_HAND" | OFF => {
                 let hand = usize::from(list == OFF);
                 let chosen = index
@@ -744,16 +807,16 @@ impl Screen for Menu {
                     .map(|(index, _)| index);
                 if self.weapons[hand] != chosen {
                     self.weapons[hand] = chosen;
-                    self.colours[hand] = 0;
+                    self.edits.colours[hand] = 0;
                 }
                 if hand == 0
-                    && self.dual
+                    && self.edits.dual
                     && self.weapons[1].is_some_and(|off| {
                         !self.weapon_choices(vm, 1).any(|(index, _)| index == off)
                     })
                 {
                     self.weapons[1] = None;
-                    self.colours[1] = 0;
+                    self.edits.colours[1] = 0;
                 }
             }
             _ => {}
@@ -761,7 +824,7 @@ impl Screen for Menu {
     }
 
     fn primary(&self, list: &str) -> Option<&'static str> {
-        (list == NPC && !self.customize && !self.confirm_clear).then_some(SPAWN)
+        (list == NPC && !self.edits.customize && !self.confirm_clear).then_some(SPAWN)
     }
 
     fn activates_primary(&self, list: &str) -> bool {
@@ -795,9 +858,9 @@ impl Screen for Menu {
         if let Some((group, arrow)) = colour_control(tag) {
             let hand = usize::from(group == 2);
             let count = self.colour_choices(vm, hand).len();
-            if self.customize && self.dual == (group != 0) && count > 0 && arrow != 1 {
+            if self.edits.customize && self.edits.dual == (group != 0) && count > 0 && arrow != 1 {
                 let step = if arrow == 0 { count } else { 1 };
-                self.colours[hand] = (self.colours[hand] + step) % (count + 1);
+                self.edits.colours[hand] = (self.edits.colours[hand] + step) % (count + 1);
             }
             return;
         }
@@ -816,67 +879,60 @@ impl Screen for Menu {
                     out.push(Intent::OpenFor("sandbox_travel", game.key().into()));
                 }
             }
-            ROSTER_TAB => self.customize = false,
-            CUSTOM_TAB => self.customize = true,
-            HP_DOWN => self.hp = self.hp.saturating_sub(10),
-            HP_UP => self.hp = self.hp.saturating_add(10),
-            FP_DOWN => {
-                self.fp = if self.fp == 0 {
-                    u16::MAX
-                } else {
-                    self.fp.saturating_sub(10).min(1000)
-                }
-            }
-            FP_UP => {
-                self.fp = if self.fp == u16::MAX {
-                    0
-                } else {
-                    self.fp.saturating_add(10)
-                }
-            }
+            ROSTER_TAB => self.edits.customize = false,
+            CUSTOM_TAB => self.edits.customize = true,
+            HP_DOWN | HP_UP | FP_DOWN | FP_UP => self.adjust(tag),
             ABILITY_MODE => {
-                self.power_mode = !self.power_mode;
-                self.feat_choice = 0;
-                self.feat_remove = 0;
+                self.edits.power_mode = !self.edits.power_mode;
+                self.edits.feat_choice = 0;
+                self.edits.feat_remove = 0;
             }
-            HOSTILITY => self.hostility = (self.hostility + 1) % 3,
+            HOSTILITY => {
+                self.edits.hostility = match self.edits.hostility {
+                    Hostility::Keep => Hostility::Friendly,
+                    Hostility::Friendly => Hostility::Hostile,
+                    Hostility::Hostile => Hostility::Keep,
+                }
+            }
             ADD => {
                 if let Some(row) = self
                     .choices(vm)
-                    .get(self.feat_choice)
+                    .get(self.edits.feat_choice)
                     .map(|choice| choice.row)
                     && !self.abilities().contains(&row)
                 {
                     self.abilities_mut().push(row);
-                    self.feat_remove = self.abilities().len() - 1;
+                    self.edits.feat_remove = self.abilities().len() - 1;
                 }
             }
-            REMOVE if self.feat_remove < self.abilities().len() => {
-                let index = self.feat_remove;
+            REMOVE if self.edits.feat_remove < self.abilities().len() => {
+                let index = self.edits.feat_remove;
                 self.abilities_mut().remove(index);
-                self.feat_remove = index.min(self.abilities().len().saturating_sub(1));
+                self.edits.feat_remove = index.min(self.abilities().len().saturating_sub(1));
             }
-            VAR_PREV | VAR_NEXT => {
-                if let Some(count) = self
-                    .group()
-                    .map(|group| group.variants.len())
-                    .filter(|count| *count > 0)
-                {
-                    self.variant =
-                        (self.variant + if tag == VAR_PREV { count - 1 } else { 1 }) % count;
+            VAR_PREV | VAR_NEXT | LOOK_PREV | LOOK_NEXT => {
+                let variant = matches!(tag, VAR_PREV | VAR_NEXT);
+                let Some(group) = self.group() else { return };
+                let count = if variant {
+                    group.variants.len()
+                } else {
+                    group.appearances.len()
+                };
+                if count > 1 {
+                    let index = if variant {
+                        &mut self.variant
+                    } else {
+                        &mut self.appearance
+                    };
+                    let step = if matches!(tag, VAR_PREV | LOOK_PREV) {
+                        count - 1
+                    } else {
+                        1
+                    };
+                    *index = (*index + step) % count;
                 }
             }
-            LOOK_PREV | LOOK_NEXT => {
-                if let Some(count) = self
-                    .group()
-                    .map(|group| group.appearances.len())
-                    .filter(|count| *count > 0)
-                {
-                    self.appearance =
-                        (self.appearance + if tag == LOOK_PREV { count - 1 } else { 1 }) % count;
-                }
-            }
-            FACTION => self.hostile = !self.hostile,
+            FACTION => self.edits.hostile = !self.edits.hostile,
             AI | TARGET => {
                 if tag == AI {
                     self.ai = !self.ai;
@@ -892,11 +948,11 @@ impl Screen for Menu {
                 self.confirm_clear = true;
                 self.focus_next = Some(NO);
             }
-            SINGLE | MODE if self.dual != (tag == MODE) => {
-                self.dual = tag == MODE;
+            SINGLE | MODE if self.edits.dual != (tag == MODE) => {
+                self.edits.dual = tag == MODE;
                 self.weapons[1] = None;
-                self.colours[1] = 0;
-                if self.dual
+                self.edits.colours[1] = 0;
+                if self.edits.dual
                     && self.weapons[0].is_some_and(|index| {
                         vm.sandbox_weapons
                             .get(index)
@@ -904,28 +960,24 @@ impl Screen for Menu {
                     })
                 {
                     self.weapons[0] = None;
-                    self.colours[0] = 0;
+                    self.edits.colours[0] = 0;
                 }
             }
-            DELETE if self.customize => out.push(Intent::SandboxDelete),
-            COPY if self.customize => {
+            DELETE if self.edits.customize => out.push(Intent::SandboxDelete),
+            COPY if self.edits.customize => {
                 let selected = |hand| {
                     let template = self.template(vm, hand);
                     (!template.is_empty()).then(|| template.to_string())
                 };
                 out.push(Intent::SandboxCustomize(crate::sandbox::Customization {
-                    hp: self.hp,
-                    fp: self.fp,
-                    feats: self.feats.clone(),
-                    powers: self.powers.clone(),
+                    hp: self.edits.hp,
+                    fp: self.edits.fp,
+                    feats: self.edits.feats.clone(),
+                    powers: self.edits.powers.clone(),
                     main: selected(0),
-                    off: self.dual.then(|| selected(1)).flatten(),
-                    dual: self.dual,
-                    hostility: match self.hostility {
-                        1 => crate::sandbox::Hostility::Friendly,
-                        2 => crate::sandbox::Hostility::Hostile,
-                        _ => crate::sandbox::Hostility::Keep,
-                    },
+                    off: self.edits.dual.then(|| selected(1)).flatten(),
+                    dual: self.edits.dual,
+                    hostility: self.edits.hostility,
                 }));
             }
             SPAWN | COPY => {
@@ -938,7 +990,7 @@ impl Screen for Menu {
                         copy_to_tool: tag == COPY,
                         template: npc.template.clone(),
                         appearance,
-                        hostile: self.hostile,
+                        hostile: self.edits.hostile,
                         ai: self.ai,
                         target_player: self.target,
                     });
@@ -959,47 +1011,44 @@ impl Screen for Menu {
         self.previous = Some(saved.clone());
         self.restore_selection = true;
         self.dirty = false;
-        self.hostile = saved.hostile;
-
-        self.customize = saved.customize;
-        self.hp = saved.hp;
-        self.fp = saved.fp;
-        self.feats = saved.feats.clone();
-        self.powers = saved.powers.clone();
-        self.power_mode = saved.power_mode;
-        self.hostility = saved.hostility;
-        self.feat_choice = saved.feat_choice;
-        self.feat_remove = saved.feat_remove;
-        self.colours = saved.colours;
-        self.dual = saved.dual;
+        self.edits = saved.edits.clone();
     }
 
-    fn advance(&mut self, _: f32, out: &mut Vec<Intent>) {
+    fn pointer(&mut self, p: crate::screen::Pointer<'_>, _: &ViewModel, _: &mut Vec<Intent>) {
+        if !p.held || !self.edits.customize || self.confirm_clear {
+            self.repeat = None;
+        } else if p.press {
+            self.repeat = [HP_DOWN, HP_UP, FP_DOWN, FP_UP]
+                .into_iter()
+                .find(|tag| Some(*tag) == p.under)
+                .map(|tag| (tag, 0.4));
+        } else if self.repeat.is_some_and(|(tag, _)| Some(tag) != p.under) {
+            self.repeat = None;
+        }
+    }
+
+    fn advance(&mut self, dt: f32, out: &mut Vec<Intent>) {
+        if let Some((tag, remaining)) = self.repeat {
+            let next = remaining - dt;
+            if next <= 0.0 {
+                self.adjust(tag);
+            }
+            self.repeat = Some((tag, if next <= 0.0 { 0.06 } else { next }));
+        }
         if self.restore_selection || !std::mem::take(&mut self.dirty) {
             return;
         }
         let template = |index: Option<&usize>| index.and_then(|i| self.templates.get(*i)).cloned();
         let saved = Preferences {
+            edits: self.edits.clone(),
             variant: template(self.group().and_then(|g| g.variants.get(self.variant))),
             appearance: template(
                 self.group()
                     .and_then(|g| g.appearances.get(self.appearance)),
             ),
-            hostile: self.hostile,
-            customize: self.customize,
-            hp: self.hp,
-            fp: self.fp,
-            feats: self.feats.clone(),
-            powers: self.powers.clone(),
-            power_mode: self.power_mode,
-            hostility: self.hostility,
-            feat_choice: self.feat_choice,
-            feat_remove: self.feat_remove,
             weapons: self
                 .weapons
                 .map(|slot| slot.and_then(|i| self.weapon_templates.get(i).cloned())),
-            colours: self.colours,
-            dual: self.dual,
         };
         if self.previous.as_ref() != Some(&saved) {
             self.previous = Some(saved.clone());

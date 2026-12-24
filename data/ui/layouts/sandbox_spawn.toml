@@ -16,6 +16,14 @@ text_size = 0.86
 move_to = { up = "none", down = "none", left = "none", right = "none" }
 
 [[control]]
+tag = "EDIT_NPC_SEARCH"
+part = "saveload:BTN_SAVELOAD"
+left = 388
+top = 127
+width = 125
+height = 29
+
+[[control]]
 tag = "LB_GAMES"
 part = "saveload:LB_GAMES"
 left = 92
@@ -558,27 +566,27 @@ move_to = { up = "none", down = "none", left = "none", right = "none" }
 [[control]]
 tag = "BTN_SB_GOD"
 part = "saveload:BTN_SAVELOAD"
-left = 32
+left = 132
 top = 85
-width = 232
+width = 202
 height = 30
 text_size = 0.86
 
 [[control]]
 tag = "BTN_SB_FLY"
 part = "saveload:BTN_SAVELOAD"
-left = 280
+left = 345
 top = 85
-width = 232
+width = 202
 height = 30
 text_size = 0.86
 
 [[control]]
 tag = "BTN_SB_MAP"
 part = "saveload:BTN_SAVELOAD"
-left = 528
+left = 558
 top = 85
-width = 232
+width = 202
 height = 30
 text_size = 0.86
 
