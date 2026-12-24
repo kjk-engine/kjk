@@ -84,7 +84,7 @@ impl Man<'_> {
     }
 
     fn meter(&self) -> i32 {
-        meter::meter(&self.f)
+        meter::meter(self.f)
     }
 
     /// Its health left, in percent of its most.
@@ -138,7 +138,7 @@ impl Step<'_> {
             let cap = self.men[at].cap(book);
             let man = &mut self.men[at];
             let player = man.keyed;
-            meter::rewarded_with_rules(&mut man.f, player, killed, cap, book);
+            meter::rewarded_with_rules(man.f, player, killed, cap, book);
         }
         for at in 0..self.men.len() {
             let man = &self.men[at];
@@ -147,7 +147,7 @@ impl Step<'_> {
             }
             if man.scene {
                 let (player, cap) = (man.keyed, man.cap(book));
-                meter::scene(&mut self.men[at].f, player, cap);
+                meter::scene(self.men[at].f, player, cap);
                 continue;
             }
             let saber = &man.f.saber;
@@ -184,11 +184,11 @@ impl Step<'_> {
                     || saber.blocked != Blocked::None,
                 recovering: man.f.force.recover_until > now,
                 under_fire: !man.keyed
-                    && defence::bolts_turned_lately_with_rules(&man.f, self.tick, self.msec, book)
+                    && defence::bolts_turned_lately_with_rules(man.f, self.tick, self.msec, book)
                         > 0,
             };
             let man = &mut self.men[at];
-            meter::refill_with_rules(&mut man.f, rest, now, book);
+            meter::refill_with_rules(man.f, rest, now, book);
             if man.blade().is_none() {
                 continue;
             }
@@ -578,11 +578,11 @@ impl Step<'_> {
         let game = self.level.game;
         let weapon = att.kit.swing_with_rules(
             att.style(),
-            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, book),
+            in_hand_with_rules(&att.sheet, att.f, att.f.hand, book),
             game,
             book,
         );
-        let blocking = in_hand_with_rules(&def.sheet, &def.f, def.f.hand, book);
+        let blocking = in_hand_with_rules(&def.sheet, def.f, def.f.hand, book);
         let chance = standing::block_chance_with_rules(
             &att.sheet, &weapon, &def.sheet, &blocking, game, book,
         );
@@ -724,7 +724,7 @@ impl Step<'_> {
         for (i, at) in [a, d].into_iter().enumerate() {
             let cap = self.men[at].cap(book);
             let man = &mut self.men[at];
-            meter::change(&mut man.f, x.points[i], cap);
+            meter::change(man.f, x.points[i], cap);
         }
         if x.perfect {
             // One press of attack makes at most one perfect block, so the
@@ -978,7 +978,7 @@ impl Step<'_> {
             return;
         }
         let cap = self.men[d].cap(book);
-        meter::spend(&mut self.men[d].f, cost, cap);
+        meter::spend(self.men[d].f, cost, cap);
         self.duel_took(d, Took::KnockedAside, None);
     }
 
@@ -1082,7 +1082,7 @@ impl Step<'_> {
         meter::shift_points(&mut man.f.saber.duel, -drain, kicked_cap);
         man.f.last_attacker = Some((kicker, now));
         let kicker = &mut self.men[a];
-        meter::earn(&mut kicker.f, book.duel.gains.kick, kicker_cap);
+        meter::earn(kicker.f, book.duel.gains.kick, kicker_cap);
     }
 
     /// A kick under a duel mode at `d`, whose saber is not out, and so is

@@ -556,7 +556,7 @@ pub(super) fn force(
                 &inputs.0,
                 seats[at].as_ref(),
                 &people[at].ps,
-                &cast.fighters[at],
+                cast.fighters[at],
                 clock.time_ms,
             );
             cast.turn(at, command.buttons, command.force);
@@ -1729,7 +1729,7 @@ impl Cast<'_, '_> {
         let now = self.now;
         if until == 0 {
             effects::end_power(
-                &mut self.fighters[at],
+                self.fighters[at],
                 power,
                 now,
                 force::Shapes::of(self.library),
@@ -2558,11 +2558,11 @@ impl Cast<'_, '_> {
                 if self.scripted() {
                     self.cast_at(at, Some(them), &[them]);
                     if level >= 2 {
-                        effects::end_mod_bonuses(&mut self.fighters[them]);
+                        effects::end_mod_bonuses(self.fighters[them]);
                     }
                 } else {
                     effects::dispel_with_rules(
-                        &mut self.fighters[them],
+                        self.fighters[them],
                         level >= 2,
                         self.now,
                         self.book,
@@ -2752,7 +2752,7 @@ impl Cast<'_, '_> {
             && let Some(regeneration) = self.regeneration
         {
             regenerate(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 regeneration,
                 (now, self.msec),
@@ -2763,7 +2763,7 @@ impl Cast<'_, '_> {
             && let Some(rates) = self.health_regeneration
         {
             regenerate_k1(
-                &mut self.fighters[at],
+                self.fighters[at],
                 &sheet,
                 rates,
                 (now, self.msec),

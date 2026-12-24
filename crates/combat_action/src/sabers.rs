@@ -174,7 +174,7 @@ impl Man<'_> {
 
     /// The weapon in hand as a block names it.
     fn delivery(&self) -> Delivery {
-        in_hand_with_rules(&self.sheet, &self.f, self.f.hand, &rules::DEFAULTS).delivery
+        in_hand_with_rules(&self.sheet, self.f, self.f.hand, &rules::DEFAULTS).delivery
     }
 
     /// A block by `by` (its `weapon` turned) at `at` (units). No late press
@@ -503,7 +503,7 @@ impl Step<'_> {
                     let stance = duel.then(|| posed::Stance {
                         sets: anims.stances(),
                         set: man.f.stance_set,
-                        wield: wield(&man.f, self.now),
+                        wield: wield(man.f, self.now),
                     });
                     man.f
                         .pose
@@ -673,7 +673,7 @@ impl Step<'_> {
         let swung = |hand: u8| {
             man.kit.swing_with_rules(
                 blow.style,
-                in_hand_with_rules(&man.sheet, &man.f, hand, self.book),
+                in_hand_with_rules(&man.sheet, man.f, hand, self.book),
                 game,
                 self.book,
             )
@@ -918,7 +918,7 @@ impl Step<'_> {
         let game = self.level.game;
         let weapon = att.kit.swing_with_rules(
             style,
-            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, self.book),
+            in_hand_with_rules(&att.sheet, att.f, att.f.hand, self.book),
             game,
             self.book,
         );
@@ -1010,7 +1010,7 @@ impl Step<'_> {
                     break;
                 }
                 let torso = man.ps.torso;
-                let Some((strength, arcs)) = sweeping(anims, &man.ps, &man.f, self.book) else {
+                let Some((strength, arcs)) = sweeping(anims, &man.ps, man.f, self.book) else {
                     continue;
                 };
                 let (b0, d0) = blade.start();
@@ -1051,7 +1051,7 @@ impl Step<'_> {
                     continue;
                 }
                 self.strike_thrown(a, &segments, strength);
-                let half = sweep_half(&self.men[a].f, self.book);
+                let half = sweep_half(self.men[a].f, self.book);
                 if self.men[a].party {
                     self.bash(a, &segments, half);
                 }
@@ -1285,7 +1285,7 @@ impl Step<'_> {
         let (att, def) = (&self.men[a], &self.men[d]);
         let weapon = att.kit.swing_with_rules(
             att.style(),
-            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, self.book),
+            in_hand_with_rules(&att.sheet, att.f, att.f.hand, self.book),
             self.level.game,
             self.book,
         );
@@ -2203,7 +2203,7 @@ impl Step<'_> {
                 attacker: man.id,
                 target: oid,
                 source: Source::Weapon {
-                    weapon: held_with_rules(&man.sheet, &man.f, self.book),
+                    weapon: held_with_rules(&man.sheet, man.f, self.book),
                     cadence_ms: hits.cadence_ms,
                     share: 1000,
                     area: false,
@@ -2278,7 +2278,7 @@ impl Step<'_> {
             attacker: thrower,
             target: self.men[d].id,
             source: Source::Weapon {
-                weapon: held_with_rules(&man.sheet, &man.f, self.book),
+                weapon: held_with_rules(&man.sheet, man.f, self.book),
                 cadence_ms: hits.cadence_ms,
                 share: 1000,
                 area: false,
