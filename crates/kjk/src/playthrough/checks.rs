@@ -1321,23 +1321,6 @@ pub fn wall_probes() -> sim::probe::Checks {
             )
         },
     );
-    // Another way out leaves an `exit` unmet, and a `to` after a fight.
-    let strayed = {
-        let target = || Target::Tag("own".into(), None);
-        let cases = [
-            (Goal::Exit(target()), [true, true]),
-            (Goal::To(target()), [false, true]),
-            (Goal::Use(target()), [false, false]),
-        ];
-        let judged = cases
-            .each_ref()
-            .map(|(goal, _)| [false, true].map(|first_fight| super::strays(goal, first_fight)));
-        check(
-            "way_out_of_a_fight_leaves_the_goal_unmet",
-            judged == cases.map(|(_, wanted)| wanted),
-            format!("(without a fight, after a fight) for exit, to and use: {judged:?}"),
-        )
-    };
     // A body half its slide west of the other way out, driven north but
     // sliding east (a backing off), is held back; sliding north it is not.
     let guarded = exits.as_ref().map_or_else(
@@ -1371,7 +1354,6 @@ pub fn wall_probes() -> sim::probe::Checks {
         placeable_wedge,
         kept_off,
         way_back,
-        strayed,
         guarded,
         routed("walk_goes_round_a_trigger_that_turned_it_back", 5.0, true),
         routed("walk_goes_through_one_with_no_way_round", 10.0, false),

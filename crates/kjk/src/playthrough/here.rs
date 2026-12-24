@@ -1306,21 +1306,6 @@ pub(super) fn takes(own: Option<&ObjectData>, data: &ObjectData) -> bool {
     })
 }
 
-/// Whether a way out that is not the goal's own (`takes`) leaves `goal`
-/// unmet. It always does for an `exit`. For a `to` it does when the party
-/// fought during the goal and has not gone back in for it yet
-/// (`first_fight`). Otherwise the target of a `to` is gone with its module
-/// and counts as reached. Aboard the Ebon Hawk (TSL, 004EBO) the fight with
-/// the Red Eclipse ended on the ship's ramp, and the player was taken out
-/// before the walk to the crew's captain.
-pub(super) fn strays(goal: &Goal, first_fight: bool) -> bool {
-    match goal {
-        Goal::Exit(_) => true,
-        Goal::To(_) => first_fight,
-        _ => false,
-    }
-}
-
 /// What carries a body out by a way it is not to take (`exit_ahead`): its
 /// command (and whether, let go, it would still slide in), or its slide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -21,7 +21,8 @@ wait 3s
 if in 004ebo         # the Red Eclipse aboard, when the Exchange's notice
 say Give up the slave trade - or else. # has brought them (the Exile's
 say Then prepare to die. # levels make it so by now): fought, the Hawk
-to REAttack          # retaken, as nar_shaddaa_exchange does
+fight 40             # retaken, as nar_shaddaa_exchange does: the slavers in
+to REAttack          # the corridor first, off the ramp's trigger
 talk
 fight 40
 end
