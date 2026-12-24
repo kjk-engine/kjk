@@ -4169,6 +4169,7 @@ pub(crate) fn forget_scene_textures(
                 }
             }
         }
+        keep_keys.extend(loaded.ship_textures());
         if let Some(animated) = animated.as_deref() {
             for mode_entry in &animated.mode_swapped {
                 if mode_entry.cell == cell

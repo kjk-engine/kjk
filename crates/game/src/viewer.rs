@@ -572,15 +572,50 @@ fn far_haze(area_data: &crate::area_data::AreaData) -> Option<crate::distance_fi
 }
 
 impl LoadedScene {
-    /// Whether a system reads the textures' pixels after the scene is
-    /// spawned, so that they are not let go of: the area's flora and hanging
-    /// plants are made again when the lighting changes, and its sky's ships
-    /// when the time of day does.
+    /// Whether a system may read any texture's pixels after the scene is
+    /// spawned, so that none are let go of: the area's flora and hanging
+    /// plants are made again when the lighting changes.
     pub fn reads_textures_later(&self) -> bool {
         (self.grass.as_ref()).is_some_and(|grass| grass.flora.is_some())
             || self.hanging.is_some()
             || self.area_data.hanging_file().is_some()
-            || (self.area_data.sky()).is_some_and(|sky| !sky.traffic.lanes.is_empty())
+    }
+
+    /// The textures of the sky's ships, whose pixels are kept, because the
+    /// ships are made again when the time of day changes.
+    pub fn ship_textures(&self) -> Vec<String> {
+        let Some(sky) = self.area_data.sky() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for model in sky.traffic.kinds.iter().filter_map(|k| k.model.as_ref()) {
+            let Some((room, nodes)) = model.split_once('/') else {
+                names.extend(
+                    (self.area_data.ships().get(model))
+                        .into_iter()
+                        .flat_map(|ship| ship.textures()),
+                );
+                continue;
+            };
+            let Some(placed) = (self.rooms.iter())
+                .find(|view| view.name.eq_ignore_ascii_case(room))
+                .and_then(|view| self.models.get(view.model?))
+            else {
+                continue;
+            };
+            let own = crate::replacement::draw_meshes(&self.area_data, &placed.ir, true);
+            let meshes = own.as_deref().unwrap_or(&placed.ir.meshes);
+            let of_ship = |node: usize| {
+                (placed.ir.nodes.get(node))
+                    .is_some_and(|node| nodes.split('+').any(|n| node.name.eq_ignore_ascii_case(n)))
+            };
+            names.extend(
+                (meshes.iter())
+                    .filter(|mesh| of_ship(mesh.node))
+                    .filter_map(|mesh| mesh.texture.clone()),
+            );
+        }
+        names
     }
 
     /// The area's light, with its fog as its look file sets it
