@@ -1002,7 +1002,7 @@ def short(side: Side, names: list[str]) -> None:
             new.replace(p)
 
 
-def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int) -> int:
+def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_once: int, home: bool = False) -> int:
     r = side.r
     unknown = [n for n in names if n not in r.garments()]
     if unknown:
@@ -1051,7 +1051,10 @@ def rebuild(side: Side, names: list[str], sessions: list[str], always: bool, at_
             j.join()
         for n in names:
             if (due := side.due(n)) and set(due) <= set(AT_HOME):
-                passed[n] = at_home(side, n)
+                passed[n] = at_home(side, n) if home else False
+    left = [n for n in names if (due := side.due(n)) and set(due) <= set(AT_HOME)]
+    if left:
+        say(f"The moving cloth of these garments still has to be tested on this computer: rebuild.py {' '.join(left)}")
     good = [n for n in names if passed.get(n)]
     say(f"{len(good)} of {len(names)} garments pass their tests")
     return len(good) < len(names)
@@ -1394,6 +1397,7 @@ def main() -> int:
     q.add_argument("--session", action="append", default=[])
     q.add_argument("--all", action="store_true")
     q.add_argument("--at-once", type=int, default=0, help="how many garments one session builds at the same time")
+    q.add_argument("--cloth", action="store_true", help="also waits for the test of moving cloth, which runs in the job queue of this computer")
     q = s.add_parser("down")
     q.add_argument("sessions", nargs="+")
     s.add_parser("status")
@@ -1412,7 +1416,7 @@ def main() -> int:
     if a.what == "up":
         return up(side, a.sessions, a.gpu, a.small)
     if a.what == "rebuild":
-        return rebuild(side, a.names, a.session, a.all, a.at_once)
+        return rebuild(side, a.names, a.session, a.all, a.at_once, a.cloth)
     if a.what == "down":
         return down(side, a.sessions)
     return side.colab("sessions").returncode or side.colab("usage").returncode

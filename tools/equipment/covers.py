@@ -31,12 +31,10 @@ def depths(o: dict, s, only: list) -> tuple:
     known = [p["name"] for p in o["parts"]]
     if wrong := [n for n in only if n not in known]:
         raise SystemExit(f"There is no part with the name {', '.join(wrong)}")
-    # Solid things have no outline, and zones and gloves are not seen as parts.
-    shown = [p for p in o["parts"] if (p["name"] in only if only else p.get("kind") not in ("solid", "zone")) and p.get("on") != "hand"]
-    for p in shown:
-        p.pop("over", None)
-        p.pop("on_top_of", None)
-    ps, out = parts.make({**o, "parts": shown}, every), []
+    # Solid things have no outline, and zones and gloves are not seen as parts. All parts are made first, because `parts.make` has to know
+    # which of them lie on each other and which lie beside each other.
+    shown = {p["name"] for p in o["parts"] if (p["name"] in only if only else p.get("kind") not in ("solid", "zone")) and p.get("on") != "hand"}
+    ps, out = [p for p in parts.make(o, every) if p.p["name"] in shown], []
     for p in ps:
         c = parts.chart_of(p, every)
         d = np.asarray(p.depth(every[p.limb, 1 if p.limb in ("trunk", "top") else p.sign], s.v))

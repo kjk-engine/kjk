@@ -264,7 +264,7 @@ def leather(c, i, p):
     crease = p.get("grain", 1.0) * ramp((cell - 0.5).abs(), 0.10, 0.0)
     c.fill(i, lin(p["colour"]), p.get("rough", 0.58), 0.0)
     c.tint(i, (0.70 + 0.5 * mid) * (1 - 0.3 * crease))
-    c.roughen(i, (mid - 0.5) * 0.22)
+    c.roughen(i, (mid - 0.5) * 0.22 * p.get("grain", 1.0))
     c.height[i] -= 0.00012 * crease
     if p.get("folds"):
         f = folds(c, i, 0.0030 * p["folds"], bends(c, i), 164, 1.2)

@@ -254,6 +254,9 @@ $PY far.py down mac-gear-1-gpu               # stops the machine
 finished. After that `rebuild.py --show` finds nothing to do on this PC. A garment that was built on this PC does not start again on Colab either.
 `rebuild --all` runs every step again.
 
+The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
+`$PY rebuild.py <garments>` runs it. With `rebuild --cloth`, `far.py` starts this test itself and waits for it.
+
 While a garment is on Colab, `rebuild.py` waits here until its results are back. Do not edit the scripts or the outfit file of the garment during that
 time. Otherwise the steps that use the edited file have to run again. `far.py` names these steps at the end.
 
