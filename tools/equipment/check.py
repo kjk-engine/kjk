@@ -387,7 +387,7 @@ def stands(b: bound.Bound) -> dict:
         plate = z["plate"]
     m, soft = clips.motion(b.side), np.nonzero(np.isin(b.point, [-1, *np.nonzero(plate < 0)[0]]))[0][::2]
     names = [f"{c} {p.split('@')[1]}" for c, p in clips.frames(b.side)][::2]
-    own = {k: q[:: len(q) // 60 + 1] for k in range(len(b.parts)) if plate[k] == k and len(q := np.nonzero(b.point == k)[0])}
+    own = {k: q[:: len(q) // 600 + 1] for k in range(len(b.parts)) if plate[k] == k and len(q := np.nonzero(b.point == k)[0])}
     (x0, w0), (y0, w1), far = (tensor(b.v), tensor(b.weight)), (tensor(b.skin.v), tensor(m.w)), {k: [] for k in own}
     for i in [None, *range(0, len(m.poses), 2)]:
         now = np.tile(np.eye(3, 4), (len(m.names), 1, 1)) if i is None else m.bones(i)
