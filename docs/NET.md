@@ -504,6 +504,52 @@ needs (`Server::set_interest`).
 and reorder packets (`universe_host::probes`). `kjk net host-time` measures the
 step, the search for the cells and the encoding.
 
+## Several universes of one server (`sim::handoff`, `universe_host::handoff`)
+
+A server can run several universes, for example one for each planet. A ship goes from one
+to another with everybody and everything aboard. A character can also go alone. This is
+called a handoff. The simulation has it, and no host uses it yet. The connection of a
+player does not move to another host either.
+
+- **Numbers.** The universes of a server share one set of numbers for characters, items,
+  effects, ships and parts. Each universe gives out only its own share (`IdShare`). A ship
+  therefore keeps its number, and nothing in the other universe has the same one. A server
+  can have at most 1,024 universes. `Universe::join_server` gives a universe its share, and
+  `Universe::of_server` makes a new universe without players.
+- **Leaving.** `Universe::hand_off` takes the ship, its inside, its crew and its shots out
+  of the old universe. The things, the experience and the looks of the crew go along. What
+  belongs to the whole party stays, such as its credits and its journal. A ship cannot go
+  while it is docked, while it travels to another star system, or while somebody aboard
+  talks, trades, wrestles or plays a companion.
+- **Arriving.** `Universe::take_in` brings the ship into a cell of the new universe. The
+  host chooses the place, the seats of the players and the number of the ship's inside. The
+  ship keeps its speed. When something is wrong, the universe says why and does not change.
+- **Once and only once.** Each handoff has a number of its own. A universe remembers which
+  numbers it has taken in, so nothing happens when the same handoff comes a second time.
+
+`universe_host::handoff::Handoffs` keeps the ships on the way in a folder. A server that
+stops at any moment has every ship exactly once when it starts again.
+
+1. The old universe gives the ship away, and `Handoffs::send` writes it to the folder. The
+   old universe takes the ship back when that fails.
+2. The new universe answers. `Handoffs::receive` writes where the ship arrives and then
+   takes it in. `Handoffs::decline` writes that the ship cannot come.
+3. A ship that was turned down goes back with `Handoffs::take_back`.
+4. The host calls `Handoffs::saved` after each save of a universe. The files of a handoff
+   are removed as soon as the saves of both universes know it.
+
+A universe that is loaded can be older than some handoffs. `Handoffs::recover` does them
+again in the right order. It takes out ships that left after the save, and it brings in
+ships that arrived after it. It has to be the newest save of the universe. A thing that a
+crew dropped between the save and the next handoff can be lost.
+
+Two processes can use the same folder, because each file is written by only one of them.
+A file gets its name only after all of it is on the disk.
+
+The checks are the group `two universes` of `kjk sim probes`. One of them stops the server
+at each place where it writes something, and another one lets three ships fly between three
+universes that stop again and again.
+
 ## Mod component bandwidth and limits
 
 Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:

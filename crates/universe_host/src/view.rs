@@ -44,6 +44,9 @@ pub struct UniverseView {
     pub over_areas: BTreeSet<CellId>,
     /// The areas that ships fly down to and that do not run (`Universe::wanted_sites`).
     pub wanted_sites: Vec<InternId>,
+    /// The cells with the character of a player, who can have lost the connection
+    /// (`Universe::held_cells`).
+    pub held: BTreeSet<CellId>,
     /// The portals that each player's character can go through now.
     pub gates: BTreeMap<Seat, Vec<u32>>,
     /// The cells of each player, when they were wanted.
@@ -79,6 +82,7 @@ impl Viewer {
             notices.extend(told.map(|(seat, notice)| (*cell, seat, notice)));
         }
         let wanted_sites = universe.wanted_sites();
+        let held = universe.held_cells();
         let universe = &*universe;
         self.keep_portals(universe);
         let living = universe.living_cells();
@@ -100,6 +104,7 @@ impl Viewer {
                 .collect(),
             living,
             wanted_sites,
+            held,
             gates: (asks.seats.iter())
                 .map(|seat| (*seat, doors.gates(*seat, snapshots)))
                 .collect(),

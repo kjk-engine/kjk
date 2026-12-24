@@ -31,7 +31,7 @@ use super::craft_sensors::{Afloat, look_around};
 use super::craft_sky::{Crafts, Flight, Known, Sky};
 use super::craft_systems::part_rules;
 use super::scripts::Scripts;
-use super::{Avatar, Inputs, StepReason, Streams, craft_squads, craft_turrets};
+use super::{Avatar, Inputs, StepReason, Streams, craft_choices, craft_squads, craft_turrets};
 use crate::action::{Action, HelmOrder};
 use crate::input::Seat;
 use crate::notice::{Notice, Notices};
@@ -256,6 +256,13 @@ pub(super) fn vehicle_pilots(
             }
         }
     }
+    decided.extend(craft_choices::choose(
+        (&mut flight, &contacts),
+        catalog,
+        &crafts.p0(),
+        is_due,
+        &sky.rulebook.0.vehicles.choices,
+    ));
     each(
         (&sky, catalog),
         (&flight, &contacts),

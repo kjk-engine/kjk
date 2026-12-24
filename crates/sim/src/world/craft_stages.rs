@@ -86,12 +86,12 @@ fn fires(command: &Command) -> u8 {
 /// The key that picks the next target.
 const NEXT_TARGET: u64 = vehicle_buttons::NEXT_TARGET as u64;
 
-/// The keys that work once for each time they go down: the one that docks, the one
-/// that picks the next target, and those that share the power.
+/// The keys that work once for each time they go down: the one that docks, the one for the
+/// escape pod, the one that picks the next target, and those that share the power.
 const ONCE: u64 = {
     let [engines, shields, weapons, systems] = vehicle_buttons::POWER;
     let power = engines | shields | weapons | systems;
-    vehicle_buttons::DOCK as u64 | NEXT_TARGET | power as u64
+    (vehicle_buttons::DOCK | vehicle_buttons::EJECT | power) as u64 | NEXT_TARGET
 };
 
 /// What a character in a seat does with its own body: nothing but look around.
@@ -559,12 +559,14 @@ pub(super) fn drift(body: &mut RigidState, msec: u32) {
 }
 
 /// `Stage::PostVehicleSystems`: the parts of the crafts do their work, which changes
-/// what each craft can do. Then crafts dock and leave their ports.
+/// what each craft can do. Then crafts dock and leave their ports, and those that nobody
+/// needs any more break up.
 pub(super) fn vehicle_systems(world: &mut World) {
     craft_systems::run(world);
     super::craft_docks::docks(world);
     if world.resource::<Clock>().reason != StepReason::Predict {
         super::craft_repairs::run(world);
+        super::craft_pods::break_up(world);
     }
     super::ship_fight::step(world);
 }

@@ -17,9 +17,9 @@ fn name_of(part: &PartDef, resolver: Option<&Resolver>) -> String {
 }
 
 /// Why a part does not work, or how close it is to that.
-fn trouble(part: &FittedPart, works: bool) -> Option<String> {
+fn trouble(part: &FittedPart, is_pod: bool, works: bool) -> Option<String> {
     if part.integrity == 0 {
-        Some("is broken".into())
+        Some(if is_pod { "is gone" } else { "is broken" }.into())
     } else if part.hot {
         Some("is too hot".into())
     } else if !part.on {
@@ -99,7 +99,7 @@ pub fn lines(
         lines.push(ready.join("   "));
     }
     let troubles = parts(catalog, systems, rules).filter_map(|(own, part, works)| {
-        let says = trouble(own, works)?;
+        let says = trouble(own, part.pod.is_some(), works)?;
         let place = (vehicle.hardpoints.iter()).find(|at| at.id == own.hardpoint);
         // Two parts of the same kind are told apart by their place.
         let twins = systems.parts.iter().filter(|other| other.part == own.part);

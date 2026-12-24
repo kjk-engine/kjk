@@ -63,11 +63,14 @@ pub mod containers;
 pub mod coop_items;
 pub mod coop_talk;
 mod craft_around;
+mod craft_choices;
 pub(crate) mod craft_docks;
+pub(crate) mod craft_fleets;
 mod craft_guns;
 mod craft_missiles;
 mod craft_mounts;
 mod craft_pilots;
+pub(crate) mod craft_pods;
 mod craft_range;
 pub(crate) mod craft_repairs;
 pub(crate) mod craft_seats;
@@ -735,7 +738,8 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
                 in_party(avatar, &fighting.0),
             )
         }),
-    );
+    )
+    .with_boardings(&scripts.state.reputation.boardings);
     let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
         .map(|body| body.entity & !BODY)
         .filter(|&entity| entity != shooter.0)

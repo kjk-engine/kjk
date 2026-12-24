@@ -1,0 +1,21 @@
+schema = 1
+record = "kjk.vehicles:part/tractor_beam"
+
+# A projector for large ships. The key for the special part of the ship starts the beam. It
+# pulls an enemy ship or one that is out of action to a dock port of this ship.
+[fields]
+name = "Tractor beam projector"
+kind = "utility"
+size = 4
+mass_kg = 9000
+points = 800
+power_draw = 2
+
+[fields.active]
+effect = "tractor_beam"
+slot = "special"
+duration_ms = 20000
+cooldown_ms = 20000
+power_draw = 10
+reach_m = 400
+pull_m_s = 25

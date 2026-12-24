@@ -1,0 +1,11 @@
+schema = 1
+record = "kjk.vehicles:part/one_person_pod"
+
+# Somebody who leaves the ship flies away in the vehicle that `pod` names.
+[fields]
+name = "Escape pod"
+kind = "pod"
+size = 1
+mass_kg = 400
+points = 100
+pod = "kjk.vehicles:vehicle/escape_pod"

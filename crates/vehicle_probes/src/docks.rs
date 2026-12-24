@@ -41,14 +41,23 @@ pub const FLOOR_M: f32 = -1.0;
 /// How fast the station turns, in radians per second.
 const SPIN: f32 = 0.01;
 
-/// The deck of the courier with the wall that the airlock is in.
+/// How many steps the stairs of the courier have.
+const STEPS: usize = 5;
+
+/// The deck of the courier with the wall that the airlock is in, and its stairs.
 fn aboard() -> BoxWorld {
     let boxes = [
         ([-8.5, -2.6, FLOOR_M - 0.5], [8.5, 4.3, FLOOR_M]),
         ([-8.5, 2.6, FLOOR_M], [2.2, 3.0, 1.5]),
         ([3.8, 2.6, FLOOR_M], [8.5, 3.0, 1.5]),
     ];
-    boxes_of(&boxes)
+    // The stairs on the right side go down to the ground that the ship stands on.
+    let stairs = (0..STEPS).map(|nth| {
+        let (top, near) = (FLOOR_M - 0.23 * (nth + 1) as f32, -2.6 - 0.6 * nth as f32);
+        let far = near - if nth + 1 == STEPS { 2.0 } else { 0.6 };
+        Solid::level([0.2, far, top - 0.3], [1.8, near, top])
+    });
+    stairs.fold(boxes_of(&boxes), BoxWorld::with)
 }
 
 /// The corridor behind the front dock of the station.

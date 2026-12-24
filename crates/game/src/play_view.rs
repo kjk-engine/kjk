@@ -994,7 +994,11 @@ fn bodies_as_drawn(
         .entities
         .iter()
         .filter(|e| e.id != is.id && e.fighter.is_some() && !shown.away(e))
-        .filter(|e| !(spares && shown.in_party(e)))
+        .filter(|e| {
+            let parts = |own: &sim::module::Boarding| own.parts(is.id.0, e.id.0);
+            let is_foe = || shown.standing.boardings.iter().any(parts);
+            !(spares && shown.in_party(e)) || is_foe()
+        })
         .filter_map(|e| cast::blended(history, e.id, ms).map(|at| (e, at)))
         .filter(|(_, at)| at.alive && near(at.origin))
         .map(|(e, at)| {

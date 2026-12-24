@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use sim::probe::Checks;
 
 fn main() -> ExitCode {
-    let groups: [(&str, fn() -> Checks); 32] = [
+    let groups: [(&str, fn() -> Checks); 41] = [
         ("seats", vehicle_probes::seats),
         ("hover", vehicle_probes::hover),
         ("wheels and legs", vehicle_probes::rolling::probes),
@@ -29,11 +29,23 @@ fn main() -> ExitCode {
         ("parts and power", vehicle_probes::parts::probes),
         ("vehicle editor", vehicle_probes::editor::probes),
         ("vehicle pilots", vehicle_probes::pilots::probes),
+        ("choices of pilots", vehicle_probes::choices::probes),
         ("turrets", vehicle_probes::turrets::probes),
         ("crews and repairs", vehicle_probes::repairs::probes),
         ("helm", vehicle_probes::helm::probes),
         ("travel", vehicle_probes::travel::probes),
         ("landing", vehicle_probes::landing::probes),
+        ("ramps", vehicle_probes::ramps::probes),
+        ("forced docks", vehicle_probes::forced::probes),
+        ("escape pods", vehicle_probes::pods::probes),
+        ("a raid", vehicle_probes::raid::probes),
+        ("six travellers", vehicle_probes::travellers::probes),
+        ("two universes", vehicle_probes::handoffs::probes),
+        ("traffic", vehicle_probes::traffic::probes),
+        (
+            "traffic near a player",
+            vehicle_probes::traffic::near_probes,
+        ),
         ("squads", vehicle_probes::squads::probes),
         ("ship fights", vehicle_probes::encounters::probes),
         ("voyage", vehicle_probes::voyage::probes),

@@ -195,6 +195,10 @@ impl MountDef {
                 autopilot: None,
                 helmsman: None,
                 despawn_after_s: 0,
+                breaks_up_ms: None,
+                breaks_up_sound: None,
+                breaks_up_empty: false,
+                spared: false,
                 scripts: Default::default(),
             },
             (

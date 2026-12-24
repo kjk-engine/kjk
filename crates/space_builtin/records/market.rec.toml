@@ -1,0 +1,10 @@
+# How the markets of every galaxy that names no other economy make their prices, and what the
+# traders do. A mod can change each of the numbers. Those that are not here have their usual
+# values.
+schema = 1
+record = "kjk.space:economy/market"
+
+[fields]
+model = "market"
+spread = 0.5
+least_gain = 0.05

@@ -3,18 +3,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use record_types::{CatalogError, FieldError, FromRecord, ShownText, Value};
+use sim_core::quat::{DVec3, dot};
 use sim_core::{DetQuat, InternId, MAX_ORIGIN_MM};
 use vehicle_api::records::{ENCOUNTER, VEHICLE};
 use vehicle_api::{HardpointDef, VehicleCatalog};
 
+use crate::SpacePlugins;
 use crate::generator::sector_of;
+use crate::market::{DEFAULT_ECONOMY, EconomyDef, GoodDef, MarketDef};
 use crate::orbit::{Orbit, Spin};
 use crate::records::{
-    BODY, BodyKind, BodyRecord, GALAXY, GalaxyRecord, LANE, LOOK, LaneRecord, LookRecord,
-    MapEntryRecord, OrbitRecord, POI, PORT, PoiRecord, PortRecord, SITE, STATION, SYSTEM, SiteKind,
-    SiteRecord, StationRecord, SystemRecord, TRAVEL, TransitionKind,
+    BODY, BodyKind, BodyRecord, ECONOMY, GALAXY, GOOD, GalaxyRecord, LANE, LOOK, LaneRecord,
+    LookRecord, MARKET, MapEntryRecord, MarketRecord, OrbitRecord, POI, PORT, PoiRecord,
+    PortRecord, SITE, STATION, SYSTEM, SiteKind, SiteRecord, StationRecord, SystemRecord, TRAFFIC,
+    TRAVEL, TrafficWork, TransitionKind,
 };
-use crate::travel::{DEFAULT_TRAVEL, TravelDef, TravelRegistry, light_years};
+use crate::traffic::TrafficDef;
+use crate::travel::{DEFAULT_TRAVEL, TravelDef, light_years};
 
 const MM_PER_KM: f64 = 1_000_000.0;
 
@@ -71,6 +76,8 @@ pub struct StationDef {
     pub id: InternId,
     pub name: String,
     pub record: StationRecord,
+    /// How far from its middle its vehicle reaches, in metres.
+    pub reach_m: f32,
 }
 
 /// A place on a body or in a station where an area is.
@@ -164,7 +171,20 @@ pub struct UniverseCatalog {
     pois: BTreeMap<InternId, PoiDef>,
     looks: BTreeMap<InternId, LookDef>,
     travels: BTreeMap<InternId, TravelDef>,
+    goods: BTreeMap<InternId, GoodDef>,
+    markets: BTreeMap<InternId, MarketDef>,
+    /// The market of each place that has one.
+    market_of: BTreeMap<InternId, InternId>,
+    economies: BTreeMap<InternId, EconomyDef>,
+    traffic: BTreeMap<InternId, TrafficDef>,
     places: BTreeMap<InternId, Place>,
+    wants: Wants,
+}
+
+/// The records that are needed only until the catalog is whole.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Wants {
+    markets: BTreeMap<InternId, MarketRecord>,
 }
 
 /// The kind in the id of a record, such as `system`.
@@ -275,12 +295,13 @@ fn read<T: FromRecord, D>(
 impl UniverseCatalog {
     /// Reads and checks `records`, which are the ids and the merged fields. The
     /// records of other kinds are left out. `vehicles` has the vehicles that the
-    /// stations are and the fights that wait on the lanes, and `travels` the travel rules
-    /// of the engine. Every wrong record is reported, and not only the first one.
+    /// stations are and the fights that wait on the lanes, and `plugins` the travel rules
+    /// and the economies of the engine. Every wrong record is reported, and not only the
+    /// first one.
     pub fn build<'a>(
         records: impl IntoIterator<Item = (&'a str, &'a Value)>,
         vehicles: &VehicleCatalog,
-        travels: &TravelRegistry,
+        plugins: &SpacePlugins,
     ) -> Result<Self, Vec<CatalogError>> {
         let mut all = Self::default();
         let mut faults = Faults::default();
@@ -295,7 +316,7 @@ impl UniverseCatalog {
                 );
                 continue;
             }
-            if let Err(field) = all.read_one(id, name, value, travels) {
+            if let Err(field) = all.read_one(id, name, value, plugins) {
                 faults.unread.insert(id);
                 faults.errors.push(CatalogError {
                     record: name.to_string(),
@@ -317,7 +338,7 @@ impl UniverseCatalog {
         id: InternId,
         name: &str,
         value: &Value,
-        travels: &TravelRegistry,
+        plugins: &SpacePlugins,
     ) -> Result<(), FieldError> {
         let own = name.to_string();
         match kind_of(name) {
@@ -342,6 +363,7 @@ impl UniverseCatalog {
                     id,
                     name: own.clone(),
                     record,
+                    reach_m: 0.0,
                 })
             }),
             SITE => read(id, name, value, &mut self.sites, &site),
@@ -369,10 +391,30 @@ impl UniverseCatalog {
             }),
             LOOK => read(id, name, value, &mut self.looks, &look),
             TRAVEL => {
-                let travel = TravelDef::read(id, name, value, travels)?;
+                let travel = TravelDef::read(id, name, value, &plugins.travels)?;
                 self.travels.insert(id, travel);
                 Ok(())
             }
+            GOOD => read(id, name, value, &mut self.goods, &|id, _, record| {
+                Ok(GoodDef {
+                    id,
+                    name: own.clone(),
+                    record,
+                })
+            }),
+            MARKET => {
+                let record = FromRecord::read(value, "")?;
+                let market = MarketDef::read(id, name, &record)?;
+                self.markets.insert(id, market);
+                self.wants.markets.insert(id, record);
+                Ok(())
+            }
+            ECONOMY => {
+                let economy = EconomyDef::read(id, name, value, &plugins.economies)?;
+                self.economies.insert(id, economy);
+                Ok(())
+            }
+            TRAFFIC => read(id, name, value, &mut self.traffic, &TrafficDef::read),
             _ => Ok(()),
         }
     }
@@ -386,6 +428,8 @@ impl UniverseCatalog {
         self.find_travels(faults);
         self.find_lanes(vehicles, faults);
         self.find_ports(vehicles, faults);
+        self.find_markets(faults);
+        self.find_traffic(vehicles, faults);
     }
 
     /// Makes a [`Place`] of every body, station and point of interest. Their
@@ -605,9 +649,13 @@ impl UniverseCatalog {
         }
     }
 
-    /// Checks the travel rules that the galaxies name.
+    /// Checks the travel rules and the economies that the galaxies name.
     fn find_travels(&self, faults: &mut Faults) {
         for galaxy in self.galaxies.values() {
+            if let Some(economy) = &galaxy.record.economy {
+                let known = |id: InternId| self.economies.contains_key(&id);
+                faults.find(&galaxy.name, "economy", economy, &[ECONOMY], known);
+            }
             if let Some(travel) = &galaxy.record.travel {
                 let known = |id: InternId| self.travels.contains_key(&id);
                 faults.find(&galaxy.name, "travel", travel, &[TRAVEL], known);
@@ -668,13 +716,76 @@ impl UniverseCatalog {
         }
     }
 
+    /// Finds the place of every market and the usual prices of its goods.
+    fn find_markets(&mut self, faults: &mut Faults) {
+        for market in self.markets.values_mut() {
+            let Some(record) = self.wants.markets.get(&market.id) else {
+                continue;
+            };
+            let known =
+                |id: InternId| self.bodies.contains_key(&id) || self.stations.contains_key(&id);
+            if let Some(at) = faults.find(&market.name, "at", &record.at, &[BODY, STATION], known) {
+                market.at = at;
+                if self.market_of.insert(at, market.id).is_some() {
+                    faults.add(&market.name, "at", "the place has another market already");
+                }
+            }
+            for (own, shelf) in &record.goods {
+                let field = format!("goods.{own}.good");
+                let known = |id: InternId| self.goods.contains_key(&id);
+                let good = faults.find(&market.name, &field, &shelf.good, &[GOOD], known);
+                let price = good.and_then(|good| Some(self.goods.get(&good)?.record.price));
+                let mut shelves = market.shelves.iter_mut();
+                if let (Some(good), Some(price)) = (good, price)
+                    && let Some(shelf) = shelves.find(|shelf| shelf.good == good)
+                {
+                    shelf.price = price;
+                }
+            }
+        }
+        self.wants = Wants::default();
+    }
+
+    /// Finds the ships and the places of the ships that fly on their own.
+    fn find_traffic(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
+        for traffic in self.traffic.values_mut() {
+            for field in traffic.find_ship(vehicles) {
+                faults.errors.push(CatalogError {
+                    record: traffic.name.clone(),
+                    field,
+                });
+            }
+            for (nth, place) in traffic.record.places.iter().enumerate() {
+                let field = format!("places[{nth}]");
+                let known =
+                    |id: InternId| self.bodies.contains_key(&id) || self.stations.contains_key(&id);
+                let found = faults.find(&traffic.name, &field, place, &[BODY, STATION], known);
+                let Some(id) = found else { continue };
+                if traffic.record.does == TrafficWork::Trade && !self.market_of.contains_key(&id) {
+                    faults.add(
+                        &traffic.name,
+                        &field,
+                        format!("`{place}` has no market, so nobody can trade there"),
+                    );
+                }
+                if traffic.places.contains(&id) {
+                    faults.add(&traffic.name, &field, "the place is in the list twice");
+                    continue;
+                }
+                traffic.places.push(id);
+            }
+        }
+    }
+
     /// Finds the vehicle of every station, and checks that each port is a dock
     /// port of its station and leads to an area of it.
-    fn find_ports(&self, vehicles: &VehicleCatalog, faults: &mut Faults) {
-        for station in self.stations.values() {
+    fn find_ports(&mut self, vehicles: &VehicleCatalog, faults: &mut Faults) {
+        for station in self.stations.values_mut() {
             if let Some(vehicle) = &station.record.vehicle {
                 let known = |id: InternId| vehicles.vehicle(id).is_some();
-                faults.find(&station.name, "vehicle", vehicle, &[VEHICLE], known);
+                let found = faults.find(&station.name, "vehicle", vehicle, &[VEHICLE], known);
+                let vehicle = found.and_then(|id| vehicles.vehicle(id));
+                station.reach_m = vehicle.map_or(0.0, |vehicle| vehicle.reach);
             }
         }
         for port in self.ports.values() {
@@ -916,6 +1027,60 @@ impl UniverseCatalog {
             .and_then(|galaxy| galaxy.record.travel.as_deref());
         self.travels
             .get(&InternId::of(own.unwrap_or(DEFAULT_TRAVEL)))
+    }
+
+    pub fn goods(&self) -> impl Iterator<Item = &GoodDef> {
+        self.goods.values()
+    }
+
+    pub fn good(&self, id: InternId) -> Option<&GoodDef> {
+        self.goods.get(&id)
+    }
+
+    pub fn markets(&self) -> impl Iterator<Item = &MarketDef> {
+        self.markets.values()
+    }
+
+    /// What the body or the station `place` buys and sells.
+    pub fn market_at(&self, place: InternId) -> Option<&MarketDef> {
+        self.markets.get(self.market_of.get(&place)?)
+    }
+
+    /// The economy of a place: that of its galaxy, or the usual one.
+    pub fn economy_at(&self, place: InternId) -> Option<&EconomyDef> {
+        let system = self.systems.get(&self.places.get(&place)?.system)?;
+        let galaxy = system.record.galaxy.as_deref();
+        let own = (galaxy.and_then(|galaxy| self.galaxies.get(&InternId::of(galaxy))))
+            .and_then(|galaxy| galaxy.record.economy.as_deref());
+        self.economies
+            .get(&InternId::of(own.unwrap_or(DEFAULT_ECONOMY)))
+    }
+
+    /// The ships that fly on their own.
+    pub fn traffic(&self) -> impl Iterator<Item = &TrafficDef> {
+        self.traffic.values()
+    }
+
+    pub fn traffic_of(&self, id: InternId) -> Option<&TrafficDef> {
+        self.traffic.get(&id)
+    }
+
+    /// The way from `place` to where ships arrive there, with the length 1. At a planet it is
+    /// the side of its star. A moon or a station is seen with what it goes around behind it.
+    pub fn way_out(&self, place: InternId, galaxy_ms: u64) -> Option<DVec3> {
+        let at = self.places.get(&place)?;
+        let own = self.place_mm(place, galaxy_ms)?;
+        let home = at.parent.and_then(|parent| {
+            let home = self.place_mm(parent, galaxy_ms)?;
+            let away: DVec3 = std::array::from_fn(|axis| (own[axis] - home[axis]) as f64);
+            let length = dot(away, away).sqrt();
+            let away = (length > 0.0).then(|| away.map(|part| part / length))?;
+            Some(match at.kind {
+                PlaceKind::Body(BodyKind::Planet) => away.map(|part| -part),
+                _ => away,
+            })
+        });
+        Some(home.unwrap_or([1.0, 0.0, 0.0]))
     }
 
     /// The body or the station that a ship goes to when its pilot chose `goal`. For a

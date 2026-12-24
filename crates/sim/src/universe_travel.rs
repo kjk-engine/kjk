@@ -22,10 +22,7 @@ use sim_core::quat::{DVec3, cross, dot};
 use sim_core::universe::{CellFrame, CrossingEntry};
 use sim_core::{CellId, CraftPos, DetQuat, InternId, MAX_ORIGIN_MM, SimId, SimRng};
 use sim_world::travel::{Cruise, Descent, Goal, Jump, Refusal, Travel};
-use space_api::records::BodyKind;
-use space_api::{
-    Arrival, Cruising, Departure, JumpPlan, PlaceKind, Spot, Stage, TravelDef, UniverseCatalog,
-};
+use space_api::{Arrival, Cruising, Departure, JumpPlan, Spot, Stage, TravelDef, UniverseCatalog};
 
 use crate::action::TravelOrder;
 use crate::input::Seat;
@@ -212,6 +209,8 @@ pub(crate) struct Journeys {
     on_way: BTreeMap<CellId, SimId>,
     berths: BTreeMap<SimId, Berth>,
     ambushes: BTreeMap<SimId, Ambush>,
+    /// The ships whose journey ends in the next tick ([`Universe::interrupt_travel`]).
+    interrupts: BTreeSet<SimId>,
 }
 
 impl Journeys {
@@ -270,6 +269,10 @@ impl Journeys {
             ambush.fight.encode(out);
             out.u64(ambush.since_ms);
         }
+        out.u32(self.interrupts.len() as u32);
+        for ship in &self.interrupts {
+            out.u32(ship.0);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -302,6 +305,9 @@ impl Journeys {
                 since_ms: input.u64()?,
             };
             own.ambushes.insert(ship, ambush);
+        }
+        for _ in 0..input.u32()? {
+            own.interrupts.insert(SimId(input.u32()?));
         }
         Ok(own)
     }
@@ -440,23 +446,6 @@ impl Sky {
         })
         .unwrap_or((Origin::In { system, at_mm }, [0; 3]))
     }
-
-    /// The way from `at` to where ships arrive there. At a planet it is the side of its star.
-    /// A moon or a station is seen with what it goes around behind it.
-    fn way_out(&self, at: InternId) -> Option<DVec3> {
-        let place = self.catalog.place(at)?;
-        let own = self.catalog.place_mm(at, self.galaxy_ms)?;
-        let home = place.parent.and_then(|parent| {
-            let home = self.catalog.place_mm(parent, self.galaxy_ms)?;
-            let away: DVec3 = std::array::from_fn(|axis| (own[axis] - home[axis]) as f64);
-            let away = unit(away)?;
-            Some(match place.kind {
-                PlaceKind::Body(BodyKind::Planet) => away.map(|part| -part),
-                _ => away,
-            })
-        });
-        Some(home.unwrap_or([1.0, 0.0, 0.0]))
-    }
 }
 
 fn unit(way: DVec3) -> Option<DVec3> {
@@ -520,6 +509,16 @@ impl Universe {
         self.seen_in_zone(frame, frame.origin_mm)
     }
 
+    /// What the middle of the zone of `cell` is, and where it is in the universe.
+    pub(crate) fn zone_at(&self, cell: CellId) -> Option<(Origin, Place)> {
+        let frame = self.frames().get(&cell)?;
+        if frame.parent.is_some() || self.space.journeys.is_on_way(cell) {
+            return None;
+        }
+        let (zone, _) = zone_of(frame.origin_mm)?;
+        Some((*self.space.journeys.zones.get(&zone)?, middle_of(zone)))
+    }
+
     fn seen_in_zone(&self, frame: &CellFrame, at: Place) -> Option<(Origin, Place)> {
         if frame.parent.is_some() {
             return None;
@@ -533,10 +532,48 @@ impl Universe {
         &self.travels
     }
 
+    /// Ends the journey of the ship `id` in the next tick, whatever the travel rules say. A
+    /// script or a mod can do this. A charge stops, a fast flight ends where the ship is, and
+    /// a ship in a jump comes out between the stars. It is false when the ship does not
+    /// travel, or when it is on its way to an area or from one.
+    ///
+    /// A host that records the game records this too (`RecordedCellLifecycle`).
+    pub fn interrupt_travel(&mut self, id: SimId) -> bool {
+        let travel = self.craft(id).and_then(|craft| craft.travel);
+        let ends = travel.is_some_and(|on| !matches!(on, Travel::Descent(_)));
+        if ends {
+            self.space.journeys.interrupts.insert(id);
+        }
+        ends
+    }
+
+    fn interrupt(&mut self, id: SimId) {
+        let Some(cell) = self.entity_cell(id) else {
+            return;
+        };
+        let (Some(ship), Some(sky)) = (self.ship(cell, id), self.sky(cell)) else {
+            return;
+        };
+        match ship.travel {
+            Some(Travel::Charging { goal, .. }) => self.stop(cell, id, goal),
+            Some(Travel::Cruise(cruise)) => self.end_cruise((cell, id), &cruise, &ship, &sky),
+            Some(Travel::Jump(jump)) => {
+                let now = self.campaign().clock.time_ms;
+                let whole = jump.until_ms.saturating_sub(jump.since_ms).max(1);
+                let gone = now.saturating_sub(jump.since_ms).min(whole);
+                self.pull_out((cell, id), &ship, (&jump, gone, whole), None, &sky);
+            }
+            Some(Travel::Descent(_)) | None => {}
+        }
+    }
+
     /// The part of a tick in which ships travel. `orders` are those of the players. The
     /// answer is who came into another cell.
     pub(crate) fn travel(&mut self, orders: &[(Seat, TravelOrder)]) -> Vec<CrossingEntry> {
         let mut went = Vec::new();
+        for id in std::mem::take(&mut self.space.journeys.interrupts) {
+            self.interrupt(id);
+        }
         for (seat, order) in orders {
             if let Err(why) = self.obey(*seat, *order) {
                 self.refuse(&[*seat], why);
@@ -1051,7 +1088,8 @@ impl Universe {
             if rules.is_some_and(|rules| !rules.goes_on(&stage, &mut rng)) {
                 let lane = stage.jump.lane();
                 let lane = lane.map(|lane| (lane.id, lane.record.ambush.clone()));
-                return self.pull_out((cell, id), &ship, (&jump, nth), lane, &sky);
+                let share = (&jump, u64::from(nth), parts);
+                return self.pull_out((cell, id), &ship, share, lane, &sky);
             }
             jump.passed = nth;
             is_changed = true;
@@ -1068,7 +1106,8 @@ impl Universe {
                 Appears::Later => {}
                 // The place is gone, because the game goes on with other records.
                 Appears::Nowhere => {
-                    self.pull_out((cell, id), &ship, (&jump, jump.stages), None, &sky);
+                    let share = (&jump, u64::from(jump.stages), parts);
+                    self.pull_out((cell, id), &ship, share, None, &sky);
                 }
             }
         }
@@ -1083,12 +1122,13 @@ impl Universe {
         self.told(id, TravelStep::Interdicted(None));
     }
 
-    /// The ship comes out of its jump between the stars, at the stage `nth`.
+    /// The ship comes out of its jump between the stars, after `gone` of `whole` parts of its
+    /// way.
     fn pull_out(
         &mut self,
         (cell, id): (CellId, SimId),
         ship: &Ship,
-        (jump, nth): (&Jump, u8),
+        (jump, gone, whole): (&Jump, u64, u64),
         lane: Option<(InternId, Option<String>)>,
         sky: &Sky,
     ) {
@@ -1097,7 +1137,7 @@ impl Universe {
             .unwrap_or(jump.from_km);
         let at = std::array::from_fn(|axis| {
             let (from, to) = (i128::from(jump.from_km[axis]), i128::from(to[axis]));
-            (from + (to - from) * i128::from(nth) / (i128::from(jump.stages) + 1)) as i64
+            (from + (to - from) * i128::from(gone) / i128::from(whole)) as i64
         });
         let rot = self.frames().get(&cell).map(|frame| frame.rot);
         let there = (Origin::Between(at), [0; 3]);
@@ -1123,7 +1163,10 @@ impl Universe {
             system: (sky.catalog.place(to)).map_or(InternId::NONE, |place| place.system),
             at_mm: [0; 3],
         };
-        let (Some(rules), Some(way)) = (sky.rules(home, None), sky.way_out(to)) else {
+        let (Some(rules), Some(way)) = (
+            sky.rules(home, None),
+            sky.catalog.way_out(to, sky.galaxy_ms),
+        ) else {
             return Appears::Nowhere;
         };
         let origin = Origin::At(to);

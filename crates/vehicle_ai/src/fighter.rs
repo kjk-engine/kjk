@@ -7,13 +7,16 @@
 //!
 //! A pilot in a squad attacks whom the squad picks for it (`PilotView::orders`).
 //! While there is nobody to attack it flies in its place of the formation.
+//!
+//! A pilot can also give a fight up ([`Fighter::decide`]). It then flees, throws its cargo
+//! away first, surrenders or calls for help. The numbers of the record say when.
 
 use collision::trig::sin_cos_deg;
 use sim_core::SimRng;
 use sim_core::math::{Vec3, add, dot, fclamp, fmax, mad, scale, sub};
 use sim_core::quat::cross;
-use sim_world::craft::{CraftPilot, triggers, vehicle_buttons};
-use vehicle_api::{ModelKey, PilotModel, PilotView, Steering, meeting};
+use sim_world::craft::{Cargo, Choice, CraftPilot, triggers, vehicle_buttons};
+use vehicle_api::{ModelKey, PilotModel, PilotView, Situation, Steering, meeting};
 
 use crate::flying::{Hand, RADIANS, in_formation, length, past, prey, signed, towards};
 
@@ -34,7 +37,12 @@ mod key {
     pub const CHASE: usize = 8;
     pub const AVOID: usize = 9;
     pub const CHAFF: usize = 10;
-    pub const COUNT: usize = 11;
+    pub const FLEE_HULL: usize = 11;
+    pub const FLEE_ODDS: usize = 12;
+    pub const YIELD_HULL: usize = 13;
+    pub const DROPS_CARGO: usize = 14;
+    pub const CALLS: usize = 15;
+    pub const COUNT: usize = 16;
 }
 
 /// What the pilot does now ([`CraftPilot::mode`]).
@@ -47,7 +55,22 @@ mod mode {
     pub const BREAK: u8 = 2;
     /// The craft flies to its place in the formation and stays there.
     pub const FORM_UP: u8 = 3;
+    /// The craft gets away from all of its enemies.
+    pub const FLEE: u8 = 4;
 }
+
+/// The words of the keys that are a question.
+const NO_YES: [&str; 2] = ["no", "yes"];
+
+/// A pilot who flees goes on with it until the ship is this many times as well off as when
+/// it began.
+const FLEES_ON: f32 = 1.25;
+
+/// A ship that has less than this share of the speed of its fastest enemy cannot get away.
+const GETS_AWAY: f32 = 0.95;
+
+/// A pilot who flees flies to a place this far away, in metres.
+const FLEE_M: f32 = 20_000.0;
 
 /// How far away the place is that the craft flies to when it breaks away, in
 /// lengths of the distance at which it does so.
@@ -124,6 +147,34 @@ impl Fighter {
             [0.0, 10_000.0],
             "The pilot drops chaff when a missile that follows the ship is closer than this.",
         ),
+        ModelKey::with(
+            "flee_hull_share",
+            0.0,
+            [0.0, 1.0],
+            "The pilot gives the fight up when less than this share of the hull is left.",
+        ),
+        ModelKey::with(
+            "flee_odds",
+            0.0,
+            [0.0, 1.0],
+            "The pilot gives the fight up when its side has less than this share of the strength of both sides. With 0.5 it fights only as long as its side is the stronger one.",
+        ),
+        ModelKey::with(
+            "yield_hull_share",
+            0.0,
+            [0.0, 1.0],
+            "A pilot who gives up and cannot get away surrenders when less than this share of the hull is left.",
+        ),
+        ModelKey::choice(
+            "drops_cargo",
+            &NO_YES,
+            "Whether a pilot who gives up throws the cargo away first, so that the enemies stop to take it.",
+        ),
+        ModelKey::choice(
+            "calls_for_help",
+            &NO_YES,
+            "Whether a pilot who would give up calls the ships of its side that are close, and fights on until they come.",
+        ),
     ];
 }
 
@@ -140,8 +191,60 @@ impl PilotModel for Fighter {
         numbers[key::AVOID]
     }
 
+    fn has_choice(&self, n: &[f32]) -> bool {
+        n[key::FLEE_HULL..key::COUNT]
+            .iter()
+            .any(|number| *number > 0.0)
+    }
+
+    fn decide(&self, n: &[f32], now: &Situation) -> Choice {
+        if now.now == Choice::Surrender {
+            return Choice::Surrender;
+        }
+        let gets_away = now.speed >= GETS_AWAY;
+        // Who has taken something wants to keep it.
+        if now.cargo == Cargo::Loot && gets_away {
+            return Choice::Flee;
+        }
+        let is_fleeing = matches!(now.now, Choice::Flee | Choice::DropCargo);
+        let more = if is_fleeing { FLEES_ON } else { 1.0 };
+        let gives_up = now.hull < n[key::FLEE_HULL] * more || now.odds < n[key::FLEE_ODDS] * more;
+        if !gives_up {
+            return Choice::Fight;
+        }
+        if n[key::CALLS] > 0.0 && now.has_friends && !now.has_called {
+            return Choice::CallForHelp;
+        }
+        if n[key::DROPS_CARGO] > 0.0 && now.cargo == Cargo::Own {
+            return Choice::DropCargo;
+        }
+        if gets_away {
+            Choice::Flee
+        } else if now.hull < n[key::YIELD_HULL] {
+            Choice::Surrender
+        } else {
+            Choice::Fight
+        }
+    }
+
     fn plan(&self, pilot: &mut CraftPilot, view: &PilotView<'_>, dice: &mut SimRng) {
         let (n, own) = (view.numbers, &view.own);
+        match pilot.choice {
+            Choice::Fight | Choice::CallForHelp => {}
+            Choice::Surrender => {
+                (pilot.target, pilot.mode) = (None, mode::WAIT);
+                return;
+            }
+            Choice::Flee | Choice::DropCargo => {
+                pilot.target = None;
+                if let Some(way) = away_from_foes(view) {
+                    let way = scale(way, FLEE_M).map(f64::from);
+                    pilot.mode = mode::FLEE;
+                    pilot.away = own.body.pos.past(way).unwrap_or(own.body.pos);
+                    return;
+                }
+            }
+        }
         let Some(target) = prey(view, pilot.target, n[key::SIGHT]) else {
             pilot.target = None;
             pilot.mode = match view.orders.place {
@@ -221,7 +324,7 @@ impl Fighter {
                 fires: 0,
             };
         }
-        if pilot.mode == mode::BREAK {
+        if matches!(pilot.mode, mode::BREAK | mode::FLEE) {
             let way = pilot.away.minus(own.body.pos);
             let mut control = towards(past(view, &hand, way), [0.0; 3], 1.0, (view, &hand));
             control.buttons = vehicle_buttons::BOOST | vehicle_buttons::SPECIAL;
@@ -264,6 +367,26 @@ impl Fighter {
         }
         Steering { control, fires }
     }
+}
+
+/// The direction that leads away from the enemies, with the length 1. Those that are close
+/// count most.
+fn away_from_foes(view: &PilotView<'_>) -> Option<Vec3> {
+    let mut away = [0.0; 3];
+    let mut has_foe = false;
+    for foe in (view.others.iter()).filter(|craft| craft.is_foe && !craft.is_disabled) {
+        let way = view.own.body.pos.minus(foe.body.pos);
+        let far = fmax(length(way), 1.0);
+        away = add(away, scale(way, 1.0 / (far * far)));
+        has_foe = true;
+    }
+    let far = length(away);
+    // Enemies on opposite sides leave no direction, and the ship flies straight on.
+    let ahead = view.own.body.rot.turn_f32([1.0, 0.0, 0.0]);
+    has_foe.then(|| match far > f32::MIN_POSITIVE {
+        true => scale(away, 1.0 / far),
+        false => ahead,
+    })
 }
 
 /// Where something is after `seconds` that starts at `from` with the speed `vel`

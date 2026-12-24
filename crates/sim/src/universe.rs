@@ -23,8 +23,8 @@ use sim_core::universe::{
     RigidXform, TimeRule, TransitionRule, UniverseMode, derive_cell_rng_streams, frame_xform,
 };
 use sim_core::{
-    CampaignIdAllocator, CellId, CellIds, IdKind, OutOfLimits, PartInstanceId, SimId, SimRng,
-    SnapshotHash,
+    CampaignIdAllocator, CellId, CellIds, IdKind, IdMarks, IdShare, OutOfLimits, PartInstanceId,
+    SimId, SimRng, SnapshotHash,
 };
 use sim_world::contacts::Contacts;
 use sim_world::craft::{Attached, CellPhysics, CraftBody, CraftState, CraftSystems, FittedPart};
@@ -66,7 +66,7 @@ use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_ramps::{is_ramp, lets_over};
 use crate::universe_riders::{Riders, is_measured_from};
 use crate::universe_space::SpaceLife;
-use crate::universe_stash::encode_cell_frame;
+use crate::universe_stash::{StashedCellEntry, encode_cell_frame};
 use crate::universe_travel::TravelEvent;
 use crate::universe_waits::{PortalWaits, Waiting, locked_with, with_partners};
 use crate::wire::Writer;
@@ -136,6 +136,8 @@ pub struct Universe {
     pub(crate) space: SpaceLife,
     /// What happened to travelling ships in the last tick.
     pub(crate) travels: Vec<TravelEvent>,
+    /// What the ships that fly on their own did in the last tick.
+    pub(crate) traffic_told: Vec<space_api::TrafficEvent>,
 }
 
 /// Each cell as it was before the tick, except for the first one, which never
@@ -402,6 +404,7 @@ impl Universe {
             waits: PortalWaits::default(),
             space: SpaceLife::default(),
             travels: Vec::new(),
+            traffic_told: Vec::new(),
         };
         universe.rebuild_entity_index();
         universe
@@ -471,6 +474,11 @@ impl Universe {
 
     pub fn id_allocator(&self) -> &CampaignIdAllocator {
         &self.id_allocator
+    }
+
+    /// A permanent number for something that is in no cell.
+    pub(crate) fn name_thing(&mut self) -> Option<sim_core::UniverseId> {
+        self.id_allocator.name_thing()
     }
 
     pub(crate) const fn waits(&self) -> &PortalWaits {
@@ -951,14 +959,54 @@ impl Universe {
         leased
     }
 
+    /// Which numbers nobody in this universe has used until now.
+    pub(crate) fn numbers_left(&self) -> IdMarks {
+        let stored = self.stashed_cells.values().map(|cell| cell.sources.ids);
+        let cells: Vec<CellIds> = (self.cells.values())
+            .map(|cell| cell.sim().cell_ids())
+            .chain(stored)
+            .collect();
+        self.id_allocator.marks(&cells)
+    }
+
+    /// Goes on with the numbers that `marks` has. The others can have left this universe with a
+    /// ship, and they can come back.
+    pub(crate) fn skip_numbers(&mut self, marks: &IdMarks) -> Result<(), String> {
+        let mut active: Vec<CellIds> = (self.cells.values())
+            .map(|cell| cell.sim().cell_ids())
+            .collect();
+        self.id_allocator
+            .skip_to(marks, active.iter_mut().chain(self.stashed_cells.ids_mut()));
+        for (cell, ids) in self.cells.values_mut().zip(active) {
+            cell.sim_mut().set_cell_ids(ids);
+            let world = &mut cell.sim_mut().world;
+            let next = &mut world.resource_mut::<Scripts>().state.next;
+            if marks.is_after_order(*next) {
+                *next = (self.id_allocator.open_orders())
+                    .ok_or("no numbers for deferred commands are left")?;
+            }
+        }
+        self.refill_leases();
+        Ok(())
+    }
+
     /// Tells every active cell the highest entity id leased so far. An entity
     /// that comes from another cell has an id below it.
     fn tell_leased_end(&mut self) {
-        let end = (self.mode.is_multi_cell()).then(|| self.id_allocator.leased_end(IdKind::Entity));
+        let end = self.mode.is_multi_cell().then(|| self.ids_end());
         for cell in self.cells.values_mut() {
             if cell.sim().world.resource::<NextId>().shared_end != end {
                 cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
             }
+        }
+    }
+
+    /// One past the highest id that an entity here can have. A ship from another universe
+    /// of the server has an id that no cell here has leased.
+    fn ids_end(&self) -> u32 {
+        match self.id_allocator.share().is_whole() {
+            true => self.id_allocator.leased_end(IdKind::Entity),
+            false => IdKind::Entity.limit(),
         }
     }
 
@@ -994,7 +1042,18 @@ impl Universe {
                 cell_id
             ));
         }
+        self.bring_up(cell_id, frame, level, config)
+    }
 
+    /// Activates the cell, whatever the most active cells are. Only a cell that is gone
+    /// before the next tick can be one too many.
+    pub(crate) fn bring_up(
+        &mut self,
+        cell_id: CellId,
+        frame: CellFrame,
+        level: Level,
+        config: WorldConfig,
+    ) -> Result<(), String> {
         let rules = self.rules();
         if let Some(stashed) = self.stashed_cells.get(&cell_id) {
             // A cell that does not come back stays in the stash.
@@ -1054,6 +1113,25 @@ impl Universe {
         Ok(())
     }
 
+    /// The active cells that cannot be stored, because the character of a player is there.
+    /// The player can have lost the connection.
+    pub fn held_cells(&mut self) -> BTreeSet<CellId> {
+        let active = self.active_cell_ids();
+        (active.into_iter())
+            .filter(|cell| self.holds_player(*cell))
+            .collect()
+    }
+
+    fn holds_player(&mut self, cell_id: CellId) -> bool {
+        // The own character of a player who plays a companion waits in its cell.
+        let waits = self.cells.get_mut(&cell_id).is_some_and(|cell| {
+            let world = cell.peek();
+            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
+            waiting.iter(world).next().is_some()
+        });
+        waits || self.index.seats.values().any(|&c| c == cell_id)
+    }
+
     /// Demotes an active cell into `stashed_cells`, preserving its exact `Streams`
     /// (`M8` / `S14`) and `CellScriptState` while refusing to demote a cell that
     /// currently holds a connected seat avatar.
@@ -1061,13 +1139,7 @@ impl Universe {
         if self.cells.len() <= 1 {
             return Err("cannot demote the last active cell".into());
         }
-        // The own character of a player who plays a companion waits in its cell.
-        let waits = self.cells.get_mut(&cell_id).is_some_and(|cell| {
-            let world = cell.peek();
-            let mut waiting = world.query_filtered::<(), (With<Benched>, Allow<Away>)>();
-            waiting.iter(world).next().is_some()
-        });
-        if waits || self.index.seats.values().any(|&c| c == cell_id) {
+        if self.holds_player(cell_id) {
             return Err(format!(
                 "cannot demote cell {:?}: occupied by a live seat",
                 cell_id
@@ -1077,6 +1149,15 @@ impl Universe {
             // What it changed since the last step stays with the others.
             self.merge_cells();
         }
+        let entry = (self.packed(cell_id))
+            .map_err(|broken| format!("cannot demote cell {cell_id:?}: {broken}"))?;
+        self.take_out(cell_id);
+        self.stashed_cells.insert(entry);
+        Ok(())
+    }
+
+    /// The active cell as a stash keeps it.
+    pub(crate) fn packed(&mut self, cell_id: CellId) -> Result<StashedCellEntry, String> {
         let cell = (self.cells.get_mut(&cell_id))
             .ok_or_else(|| format!("cell {:?} is not active", cell_id))?;
         let state = cell.state();
@@ -1086,15 +1167,12 @@ impl Universe {
             .copied()
             .unwrap_or_else(|| CellFrame::root(cell_id));
         let module_name = cell.sim().level().name().to_string();
-        let entry = crate::universe_stash::StashedCellEntry::compress(
-            cell_id,
-            frame,
-            module_name,
-            &state,
-            cell.sources(),
-        )
-        .map_err(|broken| format!("cannot demote cell {cell_id:?}: {broken}"))?;
-        self.stashed_cells.insert(entry);
+        StashedCellEntry::compress(cell_id, frame, module_name, &state, cell.sources())
+            .map_err(|broken| broken.to_string())
+    }
+
+    /// Takes the cell out of the active ones.
+    fn take_out(&mut self, cell_id: CellId) {
         self.cells.remove(&cell_id);
         if self.primary_cell == cell_id
             && let Some(&first) = self.cells.keys().next()
@@ -1104,7 +1182,54 @@ impl Universe {
         self.index.forget(cell_id);
         // The clients drop a stored cell, so they load it again when it is back.
         self.waits.ready.retain(|(_, cell)| *cell != cell_id);
-        Ok(())
+    }
+
+    /// Ends the cell with everything in it, whether it is active or stored. No other cell
+    /// may depend on its frame. The answer is the ids that it never gave out.
+    pub(crate) fn drop_cell(&mut self, cell_id: CellId) -> CellIds {
+        let ids = self.cell_ids(cell_id).unwrap_or(CellIds::EMPTY);
+        self.take_out(cell_id);
+        self.stashed_cells.remove(&cell_id);
+        self.frames.remove(&cell_id);
+        self.portals.retain(|portal| !portal.joins(cell_id));
+        self.space.end(cell_id);
+        ids
+    }
+
+    /// Gives back ids that no cell gives out any longer.
+    pub(crate) fn return_ids(&mut self, ids: &CellIds) {
+        self.id_allocator.give_back(ids);
+        self.tell_leased_end();
+    }
+
+    /// Changes the campaign between two ticks, in every cell.
+    pub(crate) fn change_campaign(&mut self, change: impl FnOnce(&mut CampaignState)) {
+        self.merge_outside_changes();
+        change(&mut self.campaign);
+        self.publish();
+    }
+
+    /// This universe gives out only the numbers of `share` from now on. It is false when it
+    /// gave out others already.
+    pub(crate) fn keep_to_share(&mut self, share: IdShare) -> bool {
+        let keeps = self.id_allocator.keep_to(share);
+        if keeps {
+            self.space.handoffs.share = share;
+            self.tell_leased_end();
+        }
+        keeps
+    }
+
+    /// All that this universe numbers from now on is out of `share`. No cell has leased an
+    /// id yet.
+    pub(crate) fn begin_share(&mut self, share: IdShare) {
+        self.id_allocator = CampaignIdAllocator::of_share(share);
+        self.space.handoffs.share = share;
+    }
+
+    /// The cell as the stash has it.
+    pub(crate) fn stored(&self, cell_id: CellId) -> Option<&StashedCellEntry> {
+        self.stashed_cells.get(&cell_id)
     }
 
     /// Moves the origin of the active cell `cell_id` by `steps` steps of
@@ -1203,6 +1328,7 @@ impl Universe {
     ) -> UniverseStep {
         self.last_crossings.clear();
         self.travels.clear();
+        self.traffic_told.clear();
 
         if !self.mode.is_multi_cell() && self.cells.len() == 1 {
             let cell_id = self.primary_cell;
@@ -1431,7 +1557,9 @@ impl Universe {
         // The ships have flown on, and the cells inside them follow before
         // anybody goes through a portal.
         self.follow_anchors();
-        self.dock_doors();
+        let joined = self.joined_crafts();
+        self.dock_doors(&joined);
+        self.board(&joined);
         self.let_down_ramps();
 
         // =====================================================================
@@ -1442,6 +1570,7 @@ impl Universe {
             crossings.extend(self.collect_and_apply_crossings(&band_pinned));
         }
         crossings.extend(self.travel(&journeys));
+        self.fly_traffic();
         if !universe_paused {
             crossings.extend(self.live_of_space());
         }
@@ -1609,8 +1738,10 @@ impl Universe {
             eprintln!("universe: {exhausted}");
         }
         cell.sim_mut().set_cell_ids(ids);
-        let end = Some(self.id_allocator.leased_end(IdKind::Entity));
-        cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+        let end = Some(self.ids_end());
+        for cell in self.cells.values_mut() {
+            cell.sim_mut().world.resource_mut::<NextId>().shared_end = end;
+        }
         self.leave_cells_their_own();
         self.applied = Some(Arc::new(self.campaign.clone()));
     }
@@ -1643,6 +1774,12 @@ impl Universe {
     fn leave_cells_their_own(&mut self) {
         self.campaign.deferred_mod_events.clear();
         self.campaign.zero_dt = false;
+    }
+
+    /// Tells every cell which crews board each other's ships.
+    pub(crate) fn set_boardings(&mut self, boardings: Vec<crate::module::Boarding>) {
+        Arc::make_mut(&mut self.campaign.scripts.reputation).boardings = boardings;
+        self.publish();
     }
 
     /// Puts the campaign into every cell.
@@ -2429,7 +2566,7 @@ impl Universe {
         }
         // The same goes for one whose cells of open space do not live.
         if self.space.on {
-            self.space.encode(&mut facts);
+            self.space.encode_facts(&mut facts);
         }
         hasher.update(&facts.0);
         hasher.update(&(snapshots.len() as u32).to_le_bytes());

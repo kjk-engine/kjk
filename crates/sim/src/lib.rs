@@ -32,9 +32,11 @@ pub mod components;
 pub mod creation;
 pub mod determinism;
 pub mod events;
+pub mod fight_groups;
 pub mod fight_trial;
 pub mod fixtures;
 pub mod fog;
+pub mod handoff;
 pub mod hooks;
 mod input;
 mod install;
@@ -95,14 +97,17 @@ pub mod traps;
 pub mod universe;
 mod universe_aboard;
 mod universe_band;
+mod universe_boarding;
 mod universe_crossing;
 mod universe_docks;
+mod universe_handoff;
 pub mod universe_io;
 mod universe_landing;
 mod universe_ramps;
 mod universe_riders;
 mod universe_space;
 pub mod universe_stash;
+mod universe_traffic;
 mod universe_travel;
 mod universe_waits;
 pub mod visitors;
@@ -140,7 +145,7 @@ pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{
     CampaignIdAllocator, CellFrame, CellId, CellIds, CellKind, CraftPos, CrossingEntry,
     DEFAULT_ACTIVE_CELLS, DecodeError, DetQuat, EffectIds, EntityIds, FRAME_STEP_MM, FrameMotion,
-    FramePos, GravityField, ID_BLOCK, IdKind, IdSpan, IdsExhausted, InternId, ItemIds,
+    FramePos, GravityField, ID_BLOCK, IdKind, IdShare, IdSpan, IdsExhausted, InternId, ItemIds,
     LocalOwnerKey, MAX_ACTIVE_CELLS, MAX_ORIGIN_MM, Medium, ModuleTransition, OutOfLimits,
     PartInstanceId, Portal, PortalSpec, Rebase, RigidXform, SimId, SimRng, SnapshotHash, Tier,
     TimeRule, TransitionRule, UniverseId, UniverseMode, derive_cell_rng_streams, frame_xform,
@@ -163,6 +168,7 @@ pub use snapshot::{
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use universe::{StashedCell, Universe, UniverseStep};
+pub use universe_handoff::{Beginning, upright};
 pub use universe_io::{
     CELL_PARTS_FORMAT, CellParts, CellStep3Delta, RecordedCellLifecycle, UNIVERSE_HEAD_FORMAT,
     UNIVERSE_REC_FORMAT, UniverseHead, UniverseLoadError, UniverseLoadOutcome, UniverseLoadPolicy,

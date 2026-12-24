@@ -27,6 +27,9 @@ const SECOND: Seat = Seat(1);
 /// The numbers of `data/rules/space.toml`, in metres.
 const MEETS_M: f64 = 10_000.0;
 const PARTS_M: f64 = 20_000.0;
+/// The same for a ship as big as a station.
+const BIG_MEETS_M: f64 = 40_000.0;
+const BIG_PARTS_M: f64 = 50_000.0;
 
 /// Two players who fly a courier each, in open space.
 struct Pair {
@@ -375,7 +378,7 @@ fn sleeps_and_wakes() -> Result<String, String> {
         let at = first(pair)?;
         Ok(far(at, put_down))
     };
-    while left(&mut pair)? < PARTS_M + 500.0 {
+    while left(&mut pair)? < BIG_PARTS_M + 500.0 {
         pair.fly([away(); 2], 1.0)?;
     }
     pair.fly([away(); 2], 12.0)?;
@@ -387,7 +390,7 @@ fn sleeps_and_wakes() -> Result<String, String> {
     pair.reload()?;
     pair.fly([half_turn; 2], 4.0)?;
     pair.fly([Command::default(); 2], 1.0)?;
-    while left(&mut pair)? > MEETS_M - 500.0 {
+    while left(&mut pair)? > BIG_MEETS_M - 500.0 {
         pair.fly([away(); 2], 1.0)?;
     }
     let back = place(&mut pair.drive.universe, wreck)?;

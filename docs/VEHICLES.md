@@ -3,7 +3,7 @@
 A vehicle is a record, like an item or a Force power that a mod adds. The record
 has the hull, the seats and the name of a handling record. The handling record
 has the numbers for speed and turning. kjk comes with the speeder bike, the
-courier, the freighter, the frigate and a small station, and all of them are such records
+courier, the freighter, the frigate, two kinds of pods and a small station, and all of them are such records
 (`crates/vehicle_builtin/records/`). A mount is a creature that characters ride.
 It has a record of its own kind.
 
@@ -45,6 +45,7 @@ handling record for air, as the courier does.
 | Right Hand | | Order your squad to stay where it is |
 | Power Wheel | | Let the ship fly on by itself to where you look, or end its order |
 | Saber Style | | Let the ship keep one of its sides to the target. Each further press takes the next side. |
+| Security, held for one second | | Leave the ship in an escape pod |
 
 In a vehicle with more than six seats the keys 7 to 10 change to those seats first. The
 lines at the bottom of the screen show the keys of the parts, when each part is ready
@@ -74,6 +75,19 @@ nose. The console command `helm left 50 3000` does the same with half of the top
 and 3,000 m between the two. `helm course` lets the ship fly on to where you look, and
 `helm off` ends the order. While the ship has an order you can look around, change your
 seat or get up. The order ends when somebody presses a key that moves the ship.
+
+The frigate also has a tractor beam. The key for the special part switches it on for 20 s.
+It pulls a ship that is up to 400 m away from the airlock on the left side. The key that
+docks lets the ship go again.
+
+The command `vehicle boarding_pod` calls a pod with room for six. It breaks into the
+courier, the freighter and the frigate at the places that these ships have for that.
+
+The courier has two escape pods, the freighter four and the frigate six. A pod takes one
+character, and it works only in space. It also works when the ship is out of action. Hold the
+key "Security" for one second in any seat to leave the ship. A line on the screen says so when
+less than a quarter of the hull is left. The pod flies up to 60 m/s. It can dock at a station,
+and AI pilots do not attack it.
 
 ### Repairs
 
@@ -185,6 +199,10 @@ forward, the second is to the left and the third is up.
 | `autopilot`, `on_disconnect` | The AI pilot of the vehicle and when it takes over. See "AI pilots". |
 | `helmsman` | The record of the kind `pilot` that carries out the orders of a player. Without this field it is `kjk.vehicles:pilot/helmsman`. See "Orders for a ship". |
 | `repairs_docked` | Whether the vehicle repairs the ships that are docked at it. |
+| `breaks_up_ms` | How long the vehicle stays in space after it was put out of action. Then it breaks up. Without this field it never does. See "Escape pods and wrecks". |
+| `breaks_up_sound` | The sound of a vehicle that breaks up. It is the name of a sound file of the game. |
+| `breaks_up_empty` | Whether the vehicle also breaks up when it still works and nobody is in it. It needs `breaks_up_ms`. |
+| `spared` | Whether AI pilots and AI gunners leave the vehicle alone. |
 
 ### The shape of a large ship
 
@@ -260,10 +278,13 @@ A hardpoint is a place for a part. These are its fields.
 | Field | Meaning |
 |---|---|
 | `order` | The place of the hardpoint in lists. |
-| `kinds` | What fits here, such as `weapon` or `dock`. |
+| `kinds` | What fits here, such as `weapon`, `dock`, `breach`, `ramp` or `pod`. |
 | `size` | The largest part that fits. |
 | `at`, `turn_deg` | Where the hardpoint is, and which way it looks. |
-| `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port it is half the depth, the width and the height of the doorway. |
+| `half` | Half the size of the part's box. A shot that hits this box damages the part. For a dock port and a ramp it is half the depth, the width and the height of the doorway. |
+| `door_at` | Only for a ramp. The middle of the doorway inside of the ship that leads to the ramp. |
+| `breaches` | Only for a dock port. Whether it also docks at the `breach` hardpoints of other ships. |
+| `enter_at` | Only for an escape pod. Where a character inside of the ship stands to get into it. |
 | `group` | The group of guns that fire together. It is 0 when the record does not say. |
 | `arc` | How far a turret here can turn. See "Turrets". |
 | `repair_at` | Where a character stands to repair the part. Without this field only an engineer and a station can repair it. |
@@ -339,6 +360,7 @@ A part is a record of the kind `part`. Every part has these fields.
 | `tuning_deltas` | How the part changes the numbers of the vehicle. |
 | `active` | What the part does when its key is pressed. |
 | `jump_drive` | A ship with this part can jump to other star systems. The number says how many times as long as usual its jumps take ([`STAR-SYSTEMS.md`](STAR-SYSTEMS.md)). |
+| `pod` | The vehicle that an escape pod becomes when it leaves the ship. Every part of the kind `pod` needs this field. |
 | `model`, `fallback_model` | The model of the part. The second one is drawn when the game does not have the first one. |
 | `model_at`, `model_turn_deg`, `model_scale` | Where the model is, seen from the hardpoint, how it is turned, and how many times as large as usual it is. |
 
@@ -367,11 +389,12 @@ in.
 
 | Field of `active` | Meaning |
 |---|---|
-| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. |
+| `effect` | What happens. `afterburner_burst` makes the vehicle faster. `shield_overcharge` charges the shields faster, also right after a hit. `chaff` leads missiles astray and prevents new locks. `sensor_cloak` hides the vehicle from the sensors of others, except from close by. `tractor_beam` pulls another ship to a dock port. See "Docking by force". |
 | `slot` | The key: `special`, `countermeasures`, `boost` or `jump`. All parts with the same key start together. |
 | `duration_ms`, `cooldown_ms` | How long the effect lasts, and how long the part rests after that. |
 | `heat_cost` | How hot one use makes the part, in percent. |
 | `power_draw` | How much more power the part needs while the effect lasts. |
+| `reach_m`, `pull_m_s` | Only for `tractor_beam`, which needs both. How far the beam reaches, and how fast it pulls. |
 
 How strong each effect is stands in the chapter "Vehicles and Ships" of
 [`RULEBOOK.md`](RULEBOOK.md). How likely it is that chaff leads a missile astray is a
@@ -493,7 +516,97 @@ its own first axis. A ship docks when its pilot presses the key and one of its f
 ports is close to a free port of another vehicle, faces it and is slow enough. The
 limits are in the chapter "Docking" of [`RULEBOOK.md`](RULEBOOK.md). A port does
 not fit a port that is smaller than itself. The other vehicle then draws the ship to
-its port.
+its port. An enemy ship does not open its ports until it is out of action.
+
+### Docking by force
+
+A ship can be joined to another one against the will of its crew in two ways.
+
+- A boarding pod breaks through the hull. A hardpoint with the kind `breach` is a place
+  where that is possible. It has the same fields as a dock port, and its first axis points
+  out of the ship. Only a dock port with `breaches = true` docks there. The pilot of the
+  pod docks with the same key as at any other port. The other ship may be in a fight.
+- A tractor beam pulls a ship to a dock port. It is a part with the effect `tractor_beam`.
+  The pilot switches it on with the key for the special part. It takes hold of the ship that
+  the missiles are being locked on, or else of the closest enemy or ship out of action. The
+  ship has to be in front of a free dock port that it fits, within `reach_m` of it, and must
+  not be much faster or slower than the ship with the beam. When the beam ends before the
+  ship is at the port, the ship is free again. At the port the ship is held without the
+  beam. The pilot of the ship with the beam lets it go with the key that docks. A ship that
+  goes out of action lets go too.
+
+The pilot of a ship that is held cannot steer it. The crew can still fire its turrets, and
+their shots hit the ship that holds it.
+
+When two ships are joined like this, everybody aboard one of them is an enemy of everybody
+aboard the other one. That is also so for players of one session, who are friends at any
+other time. It ends when the ships part. Somebody who comes aboard later stands to the
+others as the factions do.
+
+A pod has no inside. Who gets up from a seat in it comes out behind the port of the other
+ship, when that ship has an inside. From there the way back is to take a seat of the pod.
+
+### Escape pods and wrecks
+
+An escape pod is a part of the kind `pod`. Its field `pod` names a vehicle with at least one
+seat. When somebody leaves the ship in it, the game makes a new vehicle with this record at the
+place of the hardpoint. The character sits in its first seat. The pod flies away along the
+first axis of the hardpoint, with 20 m/s on top of the speed of the ship. The number is
+`speed_m_s` in the section `vehicles.pods` of the rules.
+
+A player in a seat leaves in the first pod that has a free way. A player who walks around
+inside of the ship has to stand near `enter_at` of a pod. The part is gone after that. A crew
+cannot repair it, and only a station with a workshop puts a new pod in its place.
+
+```toml
+[fields.hardpoints.pod_left]
+kinds = ["pod"]
+at = [6.5, 3.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [6.5, 2.0, -1.0]
+
+[fields.loadout]
+pod_left = "kjk.vehicles:part/one_person_pod"
+```
+
+A ship without hull points is out of action, and it stays in space as a wreck. With
+`breaks_up_ms` in its record it breaks up after that time and is gone. Characters in its seats
+leave in its pods before that. When the ship does not have enough pods, it stays as long as
+somebody is aboard. A ship with an inside, one that holds another ship and one that is held
+by another ship stay too. The ships of kjk do not have this field, so their wrecks stay. Only
+the escape pod has it. It breaks up ten seconds after nobody is in it any more, so that it does not
+block a dock port.
+
+### Ramps
+
+A ramp is a hardpoint with the kind `ramp`. It leads from the inside of a ship to the
+ground beside it. The ramp is down while the ship stands still on the ground, and it goes
+up when the ship gets ready to take off. Characters walk over it in both directions. A ship
+can have two ramps.
+
+The field `at` is the middle of the doorway at the foot of the ramp, where people step onto
+the ground. The first axis of the hardpoint points away from the ship. The doorway has to be
+outside of the boxes in `hull`, so that there is room for a character.
+
+There are two ways to connect the ramp to the inside.
+
+- The inside of the ship has the ramp in it. People then walk down on the ramp and step onto
+  the ground without a jump. They also see and fight through the doorway.
+- The inside has a door at another place. The field `door_at` is then the middle of this
+  door. Whoever walks through the door comes out at the foot of the ramp and looks the same
+  way as before. Nobody sees or shoots through such a door.
+
+```toml
+[fields.hardpoints.ramp]
+kinds = ["ramp"]
+at = [3.0, 4.2, -0.9]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+door_at = [3.0, 3.0, 0.25]
+```
+
+When something stands at the foot of the ramp, a character comes out beside it. A character
+for whom there is no room stays where it is.
 
 ### AI pilots
 
@@ -731,7 +844,7 @@ The game writes these values for layouts and view mods. On foot only
 | `vehicle_ai` | The AI pilots `fighter` and `captain`, and `helm`, which carries out orders. |
 | `vehicle_builtin` | The vehicles of kjk as records, and the registration of the models with `EngineBuilder`. |
 | `game_vehicles` | The models of vehicles and their parts, their riders, the shots of their guns, the lines and marks on the screen, and the values above. |
-| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `baked shapes`, `voyage`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
+| `vehicle_probes` | The checks `seats`, `hover`, `wheels and legs`, `mounts`, `dunes`, `ships`, `ships in air`, `docks`, `forced docks`, `escape pods`, `a raid`, `ramps`, `baked shapes`, `voyage`, `travel`, `landing`, `six travellers`, `two universes`, `traffic`, `traffic near a player`, `vehicle guns`, `fair hits`, `shields and armour`, `sensors`, `missiles`, `parts and power`, `vehicle editor`, `vehicle pilots`, `choices of pilots`, `turrets`, `crews and repairs`, `helm`, `squads`, `ship fights`, `space cells`, `vehicle network`, `vehicle crew`, `a crew in a fight`, `docking as a group` and `six pilots` of `kjk sim probes`. |
 
 `crates/sim` has the seats (`world/craft_seats.rs`), the stages
 (`world/craft_stages.rs`), the guns (`world/craft_guns.rs`), what a shot can meet
@@ -740,9 +853,9 @@ sensors (`world/craft_sensors.rs`), the parts with their power and heat
 (`world/craft_systems.rs`), docking (`world/craft_docks.rs`), the AI pilots
 and the orders for a ship (`world/craft_pilots.rs`), the repairs
 (`world/craft_repairs.rs`), the turrets and their gunners (`world/craft_turrets.rs`), the
-squads (`world/craft_squads.rs`), the ship fights that take the place of turret fights
+squads (`world/craft_squads.rs`), the escape pods and wrecks (`world/craft_pods.rs`), the ship fights that take the place of turret fights
 (`world/ship_fight.rs`), the mounts (`world/craft_mounts.rs`) and what a vehicle can
-run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`) and the seats inside a ship
+run into (`world/craft_around.rs`). It also has the doorways between docked ships (`universe_docks.rs`), the crews that board each other's ships (`universe_boarding.rs`), the ramps of ships that have landed (`universe_ramps.rs`) and the seats inside a ship
 (`universe_aboard.rs`). `docs/SIM.md` describes these two.
 `crates/sim/src/universe_space.rs` makes, joins and parts the cells of open space.
 `crates/game/src/vehicle_use.rs` has the keys, the camera and the poses, and
@@ -875,7 +988,8 @@ records whose IDs give the same number are refused when the game loads.
 ## What is not built yet
 
 - A screen that changes the parts of a vehicle. The console command `refit` does it.
-- The destruction of a ship. A ship without hull points stays where it is or drifts on.
+- Pieces of a ship that breaks up, and bodies that drift in space. The ship is only gone.
+- AI crews who leave their ship in an escape pod.
 - Events of damage for scripts and mods.
 - A screen for the orders to a squad, and companions who get into a seat when they are told to.
 - Walking through a ship in the game. The simulation has it, but the game draws only

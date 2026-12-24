@@ -165,6 +165,16 @@ impl IncrementalStash {
         self.entries.iter()
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &StashedCellEntry> {
+        self.entries.values()
+    }
+
+    /// The numbers that each stored cell can still give out. They are not a part of what a
+    /// cell's digest covers, so they can change while the cell is stored.
+    pub(crate) fn ids_mut(&mut self) -> impl Iterator<Item = &mut sim_core::CellIds> {
+        (self.entries.values_mut()).map(|entry| &mut entry.sources.ids)
+    }
+
     pub fn insert(&mut self, entry: StashedCellEntry) -> Option<StashedCellEntry> {
         self.entries.insert(entry.cell_id, entry)
     }

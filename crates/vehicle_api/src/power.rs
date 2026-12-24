@@ -120,14 +120,17 @@ pub enum Effect {
     Chaff,
     /// The sensors of others find the craft only from close by.
     SensorCloak,
+    /// The craft pulls another one to its dock port and holds it there.
+    TractorBeam,
 }
 
 /// The effects by their names in a record.
-const EFFECTS: [(&str, Effect); 4] = [
+const EFFECTS: [(&str, Effect); 5] = [
     ("afterburner_burst", Effect::AfterburnerBurst),
     ("shield_overcharge", Effect::ShieldOvercharge),
     ("chaff", Effect::Chaff),
     ("sensor_cloak", Effect::SensorCloak),
+    ("tractor_beam", Effect::TractorBeam),
 ];
 
 /// The keys that start an effect, by their names in a record.
@@ -148,6 +151,17 @@ pub struct ActiveDef {
     pub cooldown_ms: u16,
     /// How hot one use makes the part, in thousandths of what it can take.
     pub heat: u16,
+    /// What a tractor beam can do. Other effects have none.
+    pub beam: Option<Beam>,
+}
+
+/// What a tractor beam can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Beam {
+    /// How far from the dock port it takes hold of a craft, in metres.
+    pub reach_m: u16,
+    /// How fast it pulls, in metres per second.
+    pub pull_m_s: u16,
 }
 
 impl ActiveDef {
@@ -183,7 +197,20 @@ impl ActiveDef {
             let says = format!("it is {} and cannot be less than 0", record.power_draw);
             return Err(("power_draw", says));
         }
+        let pulls = effect.1 == Effect::TractorBeam;
+        for (field, value) in [("reach_m", record.reach_m), ("pull_m_s", record.pull_m_s)] {
+            let says = match value {
+                None | Some(0) if pulls => "a tractor beam needs a number above 0 here",
+                Some(_) if !pulls => "only the effect `tractor_beam` has this number",
+                _ => continue,
+            };
+            return Err((field, says.to_string()));
+        }
         Ok(Self {
+            beam: record
+                .reach_m
+                .zip(record.pull_m_s)
+                .map(|(reach_m, pull_m_s)| Beam { reach_m, pull_m_s }),
             effect: effect.1,
             button: slot.1,
             duration_ms: record.duration_ms as u16,
@@ -333,11 +360,34 @@ impl VehicleCatalog {
 
     /// Whether `effect` lasts on a craft with these parts.
     pub fn has_effect(&self, systems: &CraftSystems, effect: Effect) -> bool {
+        self.lasting(systems).any(|active| active.effect == effect)
+    }
+
+    /// The effects that last on a craft with these parts.
+    fn lasting(&self, systems: &CraftSystems) -> impl Iterator<Item = ActiveDef> {
         // The time of an effect is part of the time that its part still waits.
-        (systems.parts.iter().filter(|fitted| fitted.wait_ms > 0)).any(|fitted| {
+        (systems.parts.iter().filter(|fitted| fitted.wait_ms > 0)).filter_map(|fitted| {
             let active = self.part(fitted.part).and_then(|part| part.active);
-            active.is_some_and(|active| active.effect == effect && active.lasts(fitted))
+            active.filter(|active| active.lasts(fitted))
         })
+    }
+
+    /// The tractor beam that a craft with these parts has switched on. A beam whose part is
+    /// destroyed has ended.
+    pub fn beam(&self, systems: &CraftSystems) -> Option<Beam> {
+        self.lasting(systems).find_map(|active| active.beam)
+    }
+
+    /// Switches the tractor beam of a craft with these parts off. The part has to wait as
+    /// long as after every use.
+    pub fn end_beam(&self, systems: &mut CraftSystems) {
+        for fitted in &mut systems.parts {
+            let active = self.part(fitted.part).and_then(|part| part.active);
+            let beam = active.filter(|active| active.beam.is_some() && active.lasts(fitted));
+            if let Some(active) = beam {
+                fitted.wait_ms = active.cooldown_ms;
+            }
+        }
     }
 
     /// How far the sensors of a craft reach now, and how easy it is to find. `systems`

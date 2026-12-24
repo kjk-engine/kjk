@@ -71,8 +71,14 @@ pub(super) enum What {
     Hull,
     Seat,
     Exit,
-    Hardpoint { is_dock: bool },
-    Wheel { radius: f32, width: f32 },
+    /// A place for a part, or a doorway: a dock port or a ramp.
+    Hardpoint {
+        is_way: bool,
+    },
+    Wheel {
+        radius: f32,
+        width: f32,
+    },
 }
 
 /// An item of the vehicle in the plans.
@@ -100,8 +106,8 @@ impl Item {
         match self.what {
             What::Hull => HULL,
             What::Seat | What::Exit => SEAT,
-            What::Hardpoint { is_dock: true } => DOCK,
-            What::Hardpoint { is_dock: false } => HARDPOINT,
+            What::Hardpoint { is_way: true } => DOCK,
+            What::Hardpoint { is_way: false } => HARDPOINT,
             What::Wheel { .. } => WHEEL,
         }
     }
@@ -165,9 +171,10 @@ pub(super) fn items(fields: &Json) -> Vec<Item> {
     for name in names("hardpoints") {
         let path = format!("hardpoints.{name}");
         let kinds = at(fields, &format!("{path}.kinds")).and_then(Json::as_array);
-        let is_dock = kinds.is_some_and(|kinds| kinds.iter().any(|kind| kind == "dock"));
+        let is_way =
+            kinds.is_some_and(|kinds| kinds.iter().any(|kind| kind == "dock" || kind == "ramp"));
         found.push(Item {
-            what: What::Hardpoint { is_dock },
+            what: What::Hardpoint { is_way },
             at: vector(fields, &format!("{path}.at")).unwrap_or_default(),
             half: vector(fields, &format!("{path}.half")),
             turn_deg: vector(fields, &format!("{path}.turn_deg")).unwrap_or_default(),

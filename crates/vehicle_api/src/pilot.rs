@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sim_core::{SimId, SimRng};
-use sim_world::craft::{ControlFrame, CraftPilot, CraftStats, RigidState};
+use sim_world::craft::{Choice, ControlFrame, CraftPilot, CraftStats, RigidState};
 
 use crate::VehicleDef;
+use crate::choice::Situation;
 use crate::handling::ModelKey;
 use crate::squad::Orders;
 
@@ -98,6 +99,18 @@ pub trait PilotModel: Send + Sync {
     /// How many seconds ahead the pilot looks for crafts in the way.
     fn looks_ahead_s(&self, _numbers: &[f32]) -> f32 {
         5.0
+    }
+
+    /// Whether a pilot with these numbers ever does anything but fight. The simulation asks
+    /// [`Self::decide`] only then.
+    fn has_choice(&self, _numbers: &[f32]) -> bool {
+        false
+    }
+
+    /// What the pilot does about the fight as a whole. The answer depends on nothing else, so
+    /// a fight goes the same way with a player near and without one.
+    fn decide(&self, _numbers: &[f32], _now: &Situation) -> Choice {
+        Choice::Fight
     }
 
     /// Decides what to do. Only the authority does this, and not in every tick.

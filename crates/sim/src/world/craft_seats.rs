@@ -14,13 +14,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use bevy_ecs::prelude::{Entity, Resource, World};
+use bevy_ecs::prelude::{Entity, Resource, With, World};
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 use script_ncs::vm::ObjectId;
 use sim_core::math::{Vec3, add, scale, sub};
 use sim_core::{Medium, SimId};
 use sim_world::Id;
-use sim_world::craft::{AttachSlot, Attached, CraftBody, MAX_SEATS, Presence, RigidState, Seats};
+use sim_world::craft::{
+    AttachSlot, Attached, CellPhysics, CraftBody, MAX_SEATS, Presence, RigidState, Seats,
+    vehicle_buttons,
+};
 use vehicle_api::VehicleDef;
 
 use super::craft_around::Hull;
@@ -52,7 +55,7 @@ pub(crate) struct Person {
     entity: Entity,
     pub id: SimId,
     /// The player who moves the character now.
-    seat: Option<Seat>,
+    pub seat: Option<Seat>,
     /// Alive, and not knocked out.
     able: bool,
     /// Holds somebody in a finisher, or is held in one.
@@ -61,9 +64,23 @@ pub(crate) struct Person {
     /// In units of the sim.
     origin: Vec3,
     used_before: bool,
-    on: Option<Attached>,
+    /// The key for the escape pod was down in the tick before.
+    pub ejects_before: bool,
+    pub on: Option<Attached>,
     /// Whom the character stands with.
     side: Side,
+}
+
+impl Person {
+    /// Whether nothing keeps the character from getting into a vehicle.
+    pub fn is_free(&self) -> bool {
+        self.able && !self.grapples && !self.talks
+    }
+
+    /// Where the character is, in metres.
+    pub fn at(&self) -> Vec3 {
+        scale(self.origin, UNIT)
+    }
 }
 
 /// A vehicle with seats.
@@ -96,10 +113,12 @@ fn is_enemy(world: &World, vehicle: &Vehicle, person: &Person) -> bool {
 /// - A press of the use key leaves the seat.
 /// - A character that is dead or knocked out falls out of its seat.
 /// - A creature that becomes the enemy of its rider throws the rider off.
+/// - The key for the escape pod leaves a craft in space (`craft_pods`).
 ///
-/// Nobody leaves a craft with an inside here.
+/// Nobody leaves a craft with an inside here, except in an escape pod.
 pub(super) fn vehicle_seats(world: &mut World) {
     super::craft_mounts::saddle(world);
+    super::craft_pods::from_seats(world);
     let mut people = people(world);
     let mut vehicles = vehicles(world);
     free_the_lost(world, &mut people, &mut vehicles);
@@ -143,7 +162,7 @@ pub(super) fn vehicle_seats(world: &mut World) {
     }
 }
 
-fn people(world: &mut World) -> Vec<Person> {
+pub(super) fn people(world: &mut World) -> Vec<Person> {
     let lent = super::lent(&world.resource::<Scripts>().state.party);
     let talks = |world: &World, id: SimId| {
         let talking = world.resource::<Talking>();
@@ -168,6 +187,7 @@ fn people(world: &mut World) -> Vec<Person> {
             talks: talks(world, id.0),
             origin: player.0.origin,
             used_before: fighting.0.last_command.buttons & buttons::USE != 0,
+            ejects_before: fighting.0.last_command.extra & u64::from(vehicle_buttons::EJECT) != 0,
             on: on.copied(),
             side: super::side_of(id.0, avatar, &fighting.0, &super::sheet_of(own.0, own.1)),
         })
@@ -272,7 +292,7 @@ fn seat_for(
     let talking = &world.resource::<Talking>().0;
     let refuses = vehicle.creature.is_some()
         && (talking.holding(ObjectId(vehicle.id.0)).is_some() || is_enemy(world, vehicle, person));
-    if !person.able || person.grapples || person.talks || taken || refuses {
+    if !person.is_free() || taken || refuses {
         return Err(Notice::CannotUse);
     }
     match person.on.map(|on| (on.parent, on.slot)) {
@@ -318,7 +338,13 @@ fn enter(
     (seat.occupant, seat.player) = (Some(person.id), Presence::Never);
     put_seats(world, &vehicles[which]);
     people[at].on = Some(on);
-    let mut em = world.entity_mut(person.entity);
+    settle(world, person.entity, on);
+    Ok(())
+}
+
+/// The character `entity` sits as `on` says from now on.
+fn settle(world: &mut World, entity: Entity, on: Attached) {
+    let mut em = world.entity_mut(entity);
     em.insert(on);
     if let Some(mut player) = em.get_mut::<Player>() {
         // Without this the legs would go on with the step they were in, and
@@ -336,8 +362,30 @@ fn enter(
         fighting.0.mind.walker = None;
         // The key that got the character in does not get it out again.
         fighting.0.last_command.buttons |= buttons::USE;
+        fighting.0.last_command.extra |= u64::from(vehicle_buttons::EJECT);
     }
-    Ok(())
+}
+
+/// Puts the character `who`, who stands in this cell, into the seat `nth` of `craft`, which
+/// is free. Nothing is asked about how far away it is.
+pub(super) fn sit(world: &mut World, who: SimId, (craft, nth): (SimId, u8)) {
+    let level = world.resource::<Static>().0.clone();
+    let person = people(world).into_iter().find(|person| person.id == who);
+    let vehicle = vehicles(world)
+        .into_iter()
+        .find(|vehicle| vehicle.id == craft);
+    let (Some(person), Some(mut vehicle)) = (person, vehicle) else {
+        return;
+    };
+    let seat = (level.vehicles().vehicle(vehicle.craft.class))
+        .and_then(|def| def.seats.get(usize::from(nth)));
+    let on = seat.and_then(|seat| super::ship_fight::seated(craft, nth, seat));
+    let (Some(on), Some(state)) = (on, vehicle.seats.0.get_mut(usize::from(nth))) else {
+        return;
+    };
+    (state.occupant, state.player) = (Some(who), Presence::Never);
+    put_seats(world, &vehicle);
+    settle(world, person.entity, on);
 }
 
 fn point(body: &RigidState, at: Vec3) -> Vec3 {
@@ -428,7 +476,11 @@ fn way_out(
     );
     let half = motion::HALF_WIDTH * UNIT;
     // In space nobody steps out where there is nothing to stand on.
-    let floats = level.kind().medium() == Medium::Vacuum;
+    let mediums = [
+        level.kind().medium(),
+        world.resource::<CellPhysics>().medium,
+    ];
+    let floats = mediums.contains(&Medium::Vacuum);
     level.with(states.as_deref(), |collision| {
         exits.iter().find_map(|&exit| {
             let soles = point(body, exit);
@@ -502,6 +554,57 @@ pub(crate) fn sits_down(
     let (which, on) = seat_for(world, person, &vehicles, (craft, nth), Some(&inside))?;
     let at = point(&vehicles[which].craft.body, on.local.pos.metres_f32());
     Ok(scale(at, 1.0 / UNIT))
+}
+
+/// Whether `person`, who is inside of another craft, can sit down in the seat `nth` of
+/// `craft`, which is at the port `port` of that other craft, in metres of its inside.
+/// `world` is the cell that both crafts are in. The answer is that of [`sits_down`].
+pub(crate) fn sits_behind(
+    world: &mut World,
+    person: &Person,
+    port: Vec3,
+    (craft, nth): (SimId, u8),
+) -> Result<Vec3, Notice> {
+    let reach = world.resource::<RuleBookRes>().0.vehicles.seats.reach_m;
+    let way = sub(scale(person.origin, UNIT), port);
+    if way[0] * way[0] + way[1] * way[1] + way[2] * way[2] > reach * reach {
+        return Err(Notice::OutOfReach);
+    }
+    let vehicles = vehicles(world);
+    let vehicle = (vehicles.iter()).find(|vehicle| vehicle.id == craft);
+    let vehicle = vehicle.ok_or(Notice::CannotUse)?;
+    let level = Arc::clone(world.resource::<Static>().0.vehicles());
+    let seat = (level.vehicle(vehicle.craft.class))
+        .and_then(|def| def.seats.get(usize::from(nth)))
+        .ok_or(Notice::CannotUse)?;
+    // The way through the port is as good as standing beside the seat.
+    let at = point(&vehicle.craft.body, seat.record.at);
+    let beside = Person {
+        origin: scale(at, 1.0 / UNIT),
+        ..*person
+    };
+    let (which, on) = seat_for(world, &beside, &vehicles, (craft, nth), None)?;
+    let at = point(&vehicles[which].craft.body, on.local.pos.metres_f32());
+    Ok(scale(at, 1.0 / UNIT))
+}
+
+/// The characters in the seats of `craft`.
+pub(crate) fn seated(world: &mut World, craft: SimId) -> Vec<SimId> {
+    let mut all = world.query::<(&Id, &Seats)>();
+    let seats = (all.iter(world)).find_map(|(id, seats)| (id.0 == craft).then_some(seats));
+    let seats = seats.into_iter().flat_map(|seats| &seats.0);
+    seats.filter_map(|seat| seat.occupant).collect()
+}
+
+/// Every character of a cell.
+pub(crate) fn everybody(world: &mut World) -> Vec<SimId> {
+    let mut all = world.query_filtered::<&Id, (With<Player>, With<Fighting>)>();
+    all.iter(world).map(|id| id.0).collect()
+}
+
+/// Where the origin of a character is whose soles are at `soles`, in metres.
+pub(crate) fn origin_over([x, y, z]: Vec3) -> Vec3 {
+    [x, y, z - motion::SOLE_Z * UNIT]
 }
 
 /// A character that is about to stand up from a seat.

@@ -22,9 +22,9 @@ use crate::wire::{DecodeError, Writer};
 
 pub use sim_world::Bulk;
 pub use sim_world::object::{
-    Adjustments, Body, Link, Lock, MapNote, ObjectData, ObjectKind, Opens, Repute, Senses, Side,
-    Standing, Strike, TRIGGER_REACH_M, Toughness, UNADJUSTED, Ways, adjust, adjustment_cells,
-    bashable, cased, cell, inside_outline, party_faction, relation, written,
+    Adjustments, Boarding, Body, Link, Lock, MapNote, ObjectData, ObjectKind, Opens, Repute,
+    Senses, Side, Standing, Strike, TRIGGER_REACH_M, Toughness, UNADJUSTED, Ways, adjust,
+    adjustment_cells, bashable, cased, cell, inside_outline, party_faction, relation, written,
 };
 
 pub(crate) trait LockSimExt {

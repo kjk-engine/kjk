@@ -177,13 +177,16 @@ pub(super) struct Range<'c> {
     people: Spans<Person>,
 }
 
-/// Which craft is held by which, by the rising number of the held one.
+/// Which craft is held by which, by the rising number of the held one. A craft that is held
+/// by force is not among them, because the shots of the two hit each other.
 pub(super) struct Holders(Vec<(SimId, SimId)>);
 
 impl Holders {
     pub fn of(crafts: &Crafts<'_, '_>) -> Self {
         let mut holders: Vec<_> = (crafts.iter())
-            .filter_map(|(id, _, on, _)| Some((id.0, on?.parent)))
+            .filter_map(|(id, _, on, _)| Some((id.0, on?)))
+            .filter(|(_, on)| !matches!(on.slot, AttachSlot::Held(_)))
+            .map(|(id, on)| (id, on.parent))
             .collect();
         holders.sort_unstable();
         Self(holders)

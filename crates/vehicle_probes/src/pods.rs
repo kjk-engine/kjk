@@ -1,0 +1,367 @@
+//! Checks of escape pods and of wrecks that break up.
+
+use std::sync::Arc;
+
+use collision::BoxWorld;
+use sim::probe::{Checks, check};
+use sim::{Command, TickInput, UniverseRecording, WorldConfig, buttons};
+use sim_core::math::sub;
+use sim_core::{InternId, SimId};
+use sim_world::combat::sheet::factions;
+use sim_world::craft::{Contact, CraftPilot, CraftState, vehicle_buttons};
+use sim_world::notice::Notice;
+
+use crate::docks::{INSIDE, STATION, frame_of, level_at};
+use crate::forced::{MATE, OWNER, Raid};
+use crate::guns::{Fight, put_as};
+use crate::{
+    CELL as SPACE, COURIER, Drive, TICK_MS, TICKS_A_SECOND, ahead, holding, length, soles, vehicles,
+};
+
+const POD: &str = "kjk.vehicles:vehicle/escape_pod";
+
+/// A mod with a small ship without pods that breaks up, and with a courier that does.
+const WRECKS: &str = r#"
+schema = 1
+
+[[records]]
+record = "probe.wreck:vehicle/skiff"
+[records.fields]
+name = "Skiff"
+mass_kg = 5000
+hull = [{ at = [0.0, 0.0, 0.0], half = [2.0, 1.0, 1.0] }]
+hull_points = 200
+tuning = { vacuum = "kjk.vehicles:handling/courier_space" }
+breaks_up_ms = 3000
+[records.fields.seats.pilot]
+kind = "pilot"
+at = [1.0, 0.0, 0.0]
+channels = ["flight"]
+
+[[records]]
+record = "kjk.vehicles:vehicle/courier"
+[records.fields]
+breaks_up_ms = 3000
+"#;
+
+const SKIFF: &str = "probe.wreck:vehicle/skiff";
+
+fn ejecting() -> Command {
+    holding(Command::default(), vehicle_buttons::EJECT)
+}
+
+/// The craft that the player sits in.
+fn ship_of(drive: &mut Drive) -> Option<SimId> {
+    let player = drive.player();
+    Some(drive.universe.craft(player)?.attached?.parent)
+}
+
+fn is_a(state: &CraftState, vehicle: &str) -> bool {
+    (state.body).is_some_and(|body| body.class == InternId::of(vehicle))
+}
+
+/// How many pods the craft still has.
+fn pods_of(drive: &mut Drive, craft: SimId) -> Result<usize, String> {
+    let systems = drive.universe.craft(craft).and_then(|craft| craft.systems);
+    let systems = systems.ok_or("the ship is gone")?;
+    let whole = systems.parts.iter().filter(|part| part.integrity > 0);
+    let catalog = drive.catalog();
+    Ok(whole
+        .filter(|part| {
+            catalog
+                .part(part.part)
+                .is_some_and(|part| part.pod.is_some())
+        })
+        .count())
+}
+
+/// A pilot leaves a ship that an enemy attacks.
+fn from_the_seat() -> Result<String, String> {
+    let mut fight = Fight::new()?;
+    let middle = fight.middle()?;
+    let there = [middle[0] + 900.0, middle[1], middle[2]];
+    let enemy = put_as(
+        &mut fight.drive,
+        COURIER,
+        there,
+        (180.0, [0.0; 3]),
+        |craft| {
+            let regular = InternId::of("kjk.vehicles:pilot/regular");
+            craft.pilot = Some(CraftPilot::new(regular, factions::HOSTILE_1));
+        },
+    )?;
+    let ship = fight.drive.craft;
+    let whole = fight.hull(ship)?;
+    fight.drive.run(ahead(1.0), 0.5);
+    let mut waited = 0;
+    while fight.hull(ship)? == whole && waited < 60 * TICKS_A_SECOND {
+        fight.drive.step(ahead(0.3), None);
+        waited += 1;
+    }
+    let lost = whole - fight.hull(ship)?;
+    let before = fight.drive.body()?.body;
+    let had = pods_of(&mut fight.drive, ship)?;
+    fight.drive.step(ejecting(), None);
+    let pod = ship_of(&mut fight.drive).ok_or("the player sits nowhere")?;
+    let new = fight.drive.universe.craft(pod).ok_or("the pod is gone")?;
+    let body = new.body.ok_or("the pod has no body")?.body;
+    let speed = length(sub(body.vel, before.vel));
+    let left = pods_of(&mut fight.drive, ship)?;
+    // Holding the key does not ask again, and a pod has no pod of its own.
+    fight.drive.run(ejecting(), 0.5);
+    let quiet = fight.drive.notices().is_empty();
+    fight.drive.step(Command::default(), None);
+    fight.drive.step(ejecting(), None);
+    let told = fight.drive.notices();
+    let mut chased = false;
+    let mut nearest = f32::MAX;
+    let mut fastest = 0.0f32;
+    for _ in 0..20 * TICKS_A_SECOND {
+        fight.drive.step(ahead(1.0), None);
+        let own = fight.drive.universe.craft(pod).ok_or("the pod is gone")?;
+        let own = own.body.ok_or("the pod has no body")?.body;
+        let foe = fight
+            .drive
+            .universe
+            .craft(enemy)
+            .ok_or("the enemy is gone")?;
+        chased |= foe.pilot.is_some_and(|pilot| pilot.target == Some(pod));
+        let foe = foe.body.ok_or("the enemy has no body")?.body;
+        nearest = nearest.min(length(sub(foe.pos.metres_f32(), own.pos.metres_f32())));
+        fastest = fastest.max(length(own.vel));
+    }
+    let hull = fight.hull(pod)?;
+    check(
+        is_a(&new, POD)
+            && (had, left) == (2, 1)
+            && (speed - 20.0).abs() < 1.0
+            && quiet
+            && told == [Notice::CannotUse]
+            && !chased
+            && hull == 150
+            && lost > 0,
+        format!(
+            "the enemy had taken {lost} hull points when the pilot left. The pod flew off with {speed:.1} m/s on top of the speed of the ship, which had {had} pods before and {left} after. A second press said {told:?}. In 20 s the enemy came as close as {nearest:.0} m and did not attack the pod, which still has {hull} points: {}",
+            !chased
+        ),
+    )
+}
+
+/// A crew leaves from the inside of a ship and from the pilot's seat.
+fn from_inside() -> Result<String, String> {
+    // Too far from any pod.
+    let mut far = Raid::with_mate([-4.0, 0.0])?;
+    far.press(&[(MATE, ejecting())]);
+    let refused = far.told();
+    let mut raid = Raid::with_mate([6.4, -1.7])?;
+    raid.press(&[(MATE, ejecting())]);
+    let on = |raid: &mut Raid, seat: sim::Seat| -> Result<Option<SimId>, String> {
+        let who = raid.who[usize::from(seat.0)];
+        Ok(raid
+            .craft(who)
+            .ok()
+            .and_then(|state| Some(state.attached?.parent)))
+    };
+    let mate = on(&mut raid, MATE)?.ok_or("the player inside did not get away")?;
+    let home = raid.drive.universe.seat_cell(MATE);
+    raid.press(&[(OWNER, ejecting())]);
+    let owner = on(&mut raid, OWNER)?.ok_or("the pilot is gone")?;
+    let are_pods = is_a(&raid.craft(mate)?, POD) && is_a(&raid.craft(owner)?, POD);
+    raid.run(TickInput::default(), 2.0);
+    let ship = raid
+        .craft(raid.ship)?
+        .body
+        .ok_or("no ship")?
+        .body
+        .pos
+        .metres_f32();
+    let mut far_from = Vec::new();
+    for pod in [mate, owner] {
+        let pod = raid.craft(pod)?.body.ok_or("no pod")?.body.pos.metres_f32();
+        far_from.push(sub(pod, ship)[1]);
+    }
+    let left = pods_of(&mut raid.drive, raid.ship)?;
+    check(
+        refused == [(MATE, Notice::OutOfReach)]
+            && home == Some(SPACE)
+            && are_pods
+            && mate != owner
+            && left == 0
+            && far_from[0] < -20.0
+            && far_from[1] > 20.0,
+        format!(
+            "10 m from the pods the key said {refused:?}. The player inside and the pilot left in two pods, which were {:.0} m to the right and {:.0} m to the left of the ship after 2 s. The ship has {left} pods left",
+            -far_from[0], far_from[1]
+        ),
+    )
+}
+
+/// A pod docks at a station, and its passenger gets out there.
+fn at_a_station() -> Result<String, String> {
+    let mut drive = Drive::on_foot(BoxWorld::new(), vehicles()?, true)?;
+    let [x, y, z] = soles(&drive.character()?);
+    // The collar is 1.5 m away from the front port of the station.
+    let place = [x + 0.2, y, z + 1.0];
+    let hub = [place[0] - 38.0 - 1.4 - 1.5, y, z + 0.75];
+    let station = put_as(&mut drive, STATION, hub, (0.0, [0.0; 3]), |_| {})?;
+    let pod = put_as(&mut drive, POD, place, (180.0, [0.0; 3]), |_| {})?;
+    drive.craft = pod;
+    drive.enter(0);
+    drive.seated(0)?;
+    let catalog = Arc::clone(drive.level.vehicles());
+    let inside = level_at(INSIDE, &drive.level, &catalog);
+    let (frame, config) = (frame_of(INSIDE, station), WorldConfig::one_seat());
+    (drive.universe).activate_cell(INSIDE, frame, inside, config)?;
+    drive.step(holding(Command::default(), vehicle_buttons::DOCK), None);
+    drive.run(Command::default(), 6.0);
+    let docked = drive.body()?.contact;
+    let leave = Command {
+        buttons: buttons::USE,
+        ..Command::default()
+    };
+    drive.step(leave, None);
+    drive.step(Command::default(), None);
+    let home = drive.universe.seat_cell(crate::PLAYER);
+    let mut stayed = None;
+    for tick in 0..15 * TICKS_A_SECOND {
+        drive.step(Command::default(), None);
+        if drive.universe.craft(pod).is_none() {
+            stayed = Some(tick as f32 / TICKS_A_SECOND as f32);
+            break;
+        }
+    }
+    drive.run(Command::default(), 0.1);
+    let still = drive.universe.seat_cell(crate::PLAYER);
+    check(
+        matches!(docked, Contact::Docked(by, 0) if by == station)
+            && home == Some(INSIDE)
+            && still == home
+            && stayed.is_some_and(|seconds| (9.5..10.5).contains(&seconds)),
+        format!(
+            "the pod is {docked:?}, the passenger got out into {home:?}, and the empty pod broke up after {stayed:?} s"
+        ),
+    )
+}
+
+fn wreck(craft: &mut CraftState) {
+    if let Some(systems) = &mut craft.systems {
+        systems.hull = 0;
+    }
+}
+
+/// Wrecks break up, but not with somebody aboard.
+fn breaks_up() -> Result<String, String> {
+    let made = || -> Result<Drive, String> {
+        let own = record::parse_record_toml(WRECKS, "wrecks.rec.toml")
+            .map_err(|error| format!("{error:?}"))?;
+        let records = vehicle_builtin::records()?.with(&[("probe.wreck".to_string(), own)])?;
+        Drive::on_foot(BoxWorld::new(), crate::checked(&records)?, true)
+    };
+    let gone_after = |drive: &mut Drive, craft: SimId, most: u64| {
+        (0..most * TICKS_A_SECOND).find(|_| {
+            drive.step(Command::default(), None);
+            drive.universe.craft(craft).is_none()
+        })
+    };
+    let seconds = |ticks: Option<u64>| ticks.map(|t| (t + 1) as f32 * TICK_MS as f32 / 1_000.0);
+    let mut drive = made()?;
+    let [x, y, z] = soles(&drive.character()?);
+    let beside = [x, y + 60.0, z];
+    let still = (0.0, [0.0; 3]);
+    let empty = put_as(&mut drive, SKIFF, beside, still, wreck)?;
+    let whole = put_as(&mut drive, SKIFF, [x, y - 60.0, z], still, |_| {})?;
+    let empty = seconds(gone_after(&mut drive, empty, 6));
+    let whole = seconds(gone_after(&mut drive, whole, 6));
+    // Somebody sits in a wreck without a pod.
+    let mut alone = made()?;
+    alone.craft = put_as(&mut alone, SKIFF, [x - 1.0, y, z + 1.0], still, |_| {})?;
+    alone.enter(0);
+    alone.seated(0)?;
+    let own = alone.craft;
+    let cell = alone.universe.cell_mut(SPACE).ok_or("no cell")?;
+    cell.sim_mut().change_craft(own, wreck);
+    let held = seconds(gone_after(&mut alone, own, 8));
+    alone.seated(0)?;
+    // The courier has two pods.
+    let mut saved = made()?;
+    saved.craft = put_as(
+        &mut saved,
+        COURIER,
+        [x - 6.5, y - 0.6, z + 1.0],
+        still,
+        |_| {},
+    )?;
+    saved.enter(0);
+    saved.seated(0)?;
+    let own = saved.craft;
+    let cell = saved.universe.cell_mut(SPACE).ok_or("no cell")?;
+    cell.sim_mut().change_craft(own, wreck);
+    let left = seconds(gone_after(&mut saved, own, 6));
+    let pod = ship_of(&mut saved).and_then(|pod| saved.universe.craft(pod));
+    let is_saved = pod.is_some_and(|pod| is_a(&pod, POD));
+    let is_three = |after: Option<f32>| after.is_some_and(|after| (after - 3.0).abs() < 0.02);
+    check(
+        is_three(empty) && whole.is_none() && held.is_none() && is_three(left) && is_saved,
+        format!(
+            "an empty wreck broke up after {empty:?} s and a whole empty ship after {whole:?}. A wreck with somebody aboard and no pod broke up after {held:?}. A wreck with pods broke up after {left:?} s, and its pilot was in a pod: {is_saved}"
+        ),
+    )
+}
+
+/// Pods work only in space.
+fn on_the_ground() -> Result<String, String> {
+    let mut drive = Drive::new(COURIER, [-6.5, -0.6, 2.2], false)?;
+    drive.enter(0);
+    drive.seated(0)?;
+    drive.run(Command::default(), 1.0);
+    drive.notices();
+    drive.step(ejecting(), None);
+    let told = drive.notices();
+    drive.seated(0)?;
+    check(
+        told == [Notice::CannotUse],
+        format!("the pilot stays in the seat and is told {told:?}"),
+    )
+}
+
+/// The crew of a ship leaves it. `between` runs in the middle of each part.
+fn whole(raid: &mut Raid, between: fn(&mut Raid) -> Result<(), String>) -> Result<(), String> {
+    raid.press(&[(MATE, ejecting())]);
+    between(raid)?;
+    raid.run(TickInput::default(), 0.5);
+    raid.press(&[(OWNER, ejecting())]);
+    between(raid)?;
+    raid.run(TickInput::default(), 1.0);
+    between(raid)?;
+    raid.run(TickInput::default(), 1.0);
+    Ok(())
+}
+
+fn repeats() -> Result<String, String> {
+    let place = [6.4, -1.7];
+    let mut plain = Raid::with_mate(place)?;
+    plain.recording = Some(UniverseRecording::start(&mut plain.drive.universe));
+    whole(&mut plain, |_| Ok(()))?;
+    let mut saved = Raid::with_mate(place)?;
+    whole(&mut saved, Raid::reload)?;
+    let mut turned = Raid::with_mate(place)?;
+    turned.backwards = true;
+    whole(&mut turned, |_| Ok(()))?;
+    let left = pods_of(&mut plain.drive, plain.ship)?;
+    let (is_same, says) = plain.is_like([&saved, &turned])?;
+    check(is_same && left == 0, says)
+}
+
+pub fn probes() -> Checks {
+    vec![
+        ("a pilot leaves a ship in a pod", from_the_seat()),
+        ("a crew leaves from the inside of a ship", from_inside()),
+        ("a pod docks at a station", at_a_station()),
+        ("wrecks break up", breaks_up()),
+        ("no pod leaves a ship on the ground", on_the_ground()),
+        (
+            "an escape that is saved, turned round and replayed",
+            repeats(),
+        ),
+    ]
+}

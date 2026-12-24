@@ -19,6 +19,10 @@
 //! | Stealth | | Switch the flight assist off while it is held |
 //! | Holster | | Dock, and leave the dock port again |
 //!
+//! In every seat of a ship in space, [`EJECT_KEY`] gets the character into an escape pod
+//! once it was held for [`EJECT_HELD_S`]. It takes that long because nobody should lose the
+//! ship by a slip of the finger.
+//!
 //! A joystick (`joystick`) turns the vehicle itself, and the view goes along with
 //! a ship, also when it rolls. The mouse takes over again when the player moves
 //! it. A lever for the throttle works beside both.
@@ -162,6 +166,12 @@ pub const WING_KEYS: [(Key, WingOrder); 4] = [
 /// to the target, and with each further press the next side.
 pub const HELM_KEYS: [Key; 2] = [Key::Wheel, Key::SaberStyle];
 
+/// The key for the escape pod.
+pub const EJECT_KEY: Key = Key::Security;
+
+/// How long this key has to be held, in seconds.
+const EJECT_HELD_S: f32 = 1.0;
+
 /// The sides of a ship in the order in which the key goes through them.
 const HELM_SIDES: [HelmSide; 4] = [
     HelmSide::Left,
@@ -263,6 +273,8 @@ pub struct VehicleUse {
     docks: bool,
     /// Whether the key that picks another target for the missiles is held.
     picks: bool,
+    /// How long [`EJECT_KEY`] is held already, in seconds.
+    eject_held_s: f32,
     /// The buttons of [`PART_KEYS`] and [`POWER_KEYS`] that are held, as bits of
     /// [`vehicle_buttons`].
     parts: u16,
@@ -366,6 +378,7 @@ fn fact(
             "fires": used.fires,
             "docks": used.docks,
             "picks": used.picks,
+            "ejects": used.eject_held_s >= EJECT_HELD_S,
             "parts": used.parts,
             "helm": seated.helm.map(|helm| format!("{helm:?}")),
             "travel": seated.travel.map(|travel| format!("{travel:?}")),
@@ -479,6 +492,10 @@ fn repair(
             continue;
         };
         for part in (systems.parts.iter()).filter(|part| part.integrity < rules.field_most) {
+            // An escape pod that left the ship does not come back.
+            if (catalog.part(part.part)).is_some_and(|part| part.pod.is_some()) {
+                continue;
+            }
             let place = (vehicle.hardpoints.iter())
                 .find(|hardpoint| hardpoint.id == part.hardpoint)
                 .and_then(|hardpoint| hardpoint.record.repair_at);
@@ -538,6 +555,7 @@ fn take_keys(
     used.seated = now;
     (used.fires, used.docks, used.picks) = ([false; 2], false, false);
     used.parts = 0;
+    let ejected_s = std::mem::take(&mut used.eject_held_s);
     used.flight = Flight::default();
     used.repair = None;
     let Some(now) = now else {
@@ -557,6 +575,7 @@ fn take_keys(
     };
     let guns = [Key::Attack, Key::AltAttack].map(|key| actions.held(key) || by_script(key));
     let (docks, picks) = (actions.held(Key::Holster), actions.held(Key::LockOn));
+    let ejects = actions.held(EJECT_KEY) || by_script(EJECT_KEY);
     let picked = (SEATS.iter()).position(|key| actions.pressed(*key));
     let told = (WING_KEYS.into_iter()).find(|(key, _)| now.steers && actions.pressed(*key));
     let ordered = (HELM_KEYS.iter())
@@ -577,6 +596,9 @@ fn take_keys(
         return;
     }
     (used.fires, used.docks, used.picks) = (guns, docks, picks);
+    if ejects {
+        used.eject_held_s = ejected_s + time.delta_secs();
+    }
     used.parts = parts;
     if !actions.held(Key::Use) {
         used.use_was_up = true;
@@ -690,6 +712,9 @@ pub(crate) fn steer(
     // Whoever is at a launcher picks its target, also when somebody else steers.
     if used.picks {
         command.extra |= u64::from(vehicle_buttons::NEXT_TARGET);
+    }
+    if used.eject_held_s >= EJECT_HELD_S {
+        command.extra |= u64::from(vehicle_buttons::EJECT);
     }
     command.extra |= u64::from(used.parts);
     if !seated.steers {

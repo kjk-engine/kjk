@@ -185,6 +185,8 @@ pub struct UniverseHost {
     living: BTreeMap<CellId, CellId>,
     /// Those of them that are like an area but are open space.
     over_areas: BTreeSet<CellId>,
+    /// The cells with the character of a player, who can have lost the connection.
+    held: BTreeSet<CellId>,
     refused: Vec<Leaving>,
     events: VecDeque<HostEvent>,
 }
@@ -240,6 +242,7 @@ impl UniverseHost {
             active: BTreeSet::new(),
             living: BTreeMap::new(),
             over_areas: BTreeSet::new(),
+            held: BTreeSet::new(),
             refused: Vec::new(),
             events: VecDeque::new(),
         };
@@ -486,6 +489,7 @@ impl UniverseHost {
         self.active = moment.snapshots.keys().copied().collect();
         self.living = view.living;
         self.over_areas = view.over_areas;
+        self.held = view.held;
         if let Some(interest) = &view.interest {
             self.need(server, interest);
         }
@@ -606,7 +610,9 @@ impl UniverseHost {
     /// Lets the game say which cells change before the next tick.
     fn change_cells(&mut self, server: &Server, tick: u64) {
         let mut used = self.needed.clone();
-        for cell in server.cells_in_use() {
+        // Somebody who lost the connection finds the character where it was, so its cell
+        // goes on running.
+        for cell in server.cells_in_use().into_iter().chain(self.held.clone()) {
             used.entry(cell).or_default();
         }
         // The universe itself runs the others.

@@ -192,7 +192,7 @@ pub(crate) fn point(world: &mut World, id: SimId, way: Option<Vec3>) {
 }
 
 /// The turn that points the nose along `way`, with the top of the ship up.
-fn along(way: Vec3) -> DetQuat {
+pub(crate) fn along(way: Vec3) -> DetQuat {
     let [x, y, z] = way.map(f64::from);
     let level = (x * x + y * y).sqrt();
     let yaw = half_turn(x, y);

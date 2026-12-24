@@ -128,7 +128,8 @@ pub fn fire(
                     in_party(avatar, &fighting.0),
                 )
             }),
-    );
+    )
+    .with_boardings(&reputation.0.boardings);
     let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
     let bashable = object_bodies(
         placed
@@ -511,7 +512,10 @@ pub fn fire(
                 }
                 _ => None,
             };
-            let rewound = view.map(|tick| history.targets_at(tick, level.friendly_fire));
+            let rewound = view.map(|tick| {
+                let then = history.targets_at(tick, level.friendly_fire);
+                then.with_boardings(&reputation.0.boardings)
+            });
             let active_targets = rewound.as_ref().unwrap_or(&targets);
             let bodies = shots.met(id.0, active_targets.met_by(id.0));
             let lag_ms = view.map_or(0, |tick| (clock.tick - tick) * u64::from(clock.msec));

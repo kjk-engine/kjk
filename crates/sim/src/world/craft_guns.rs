@@ -19,8 +19,8 @@ use bevy_ecs::system::{ParamSet, SystemParam};
 use sim_core::math::{Vec3, mad, scale, sub};
 use sim_core::{CraftPos, SimId};
 use sim_world::craft::{
-    Attached, CraftBody, CraftHit, CraftHits, CraftMissile, CraftShot, CraftShots, CraftSystems,
-    MAX_MISSILES, MAX_SHOTS, Seats, triggers,
+    Attached, CraftBody, CraftHit, CraftHitLog, CraftHits, CraftMissile, CraftShot, CraftShots,
+    CraftSystems, MAX_MISSILES, MAX_SHOTS, Seats, triggers,
 };
 use sim_world::craft_history::CraftHistory;
 use sim_world::{Clock, History, Hit, Hits, Id, NextId};
@@ -453,9 +453,13 @@ fn part_of(points: u16, thousandths: u16) -> u16 {
 pub(super) fn vehicle_hits(
     (clock, level, rulebook): (Res<Clock>, Res<Static>, Res<RuleBookRes>),
     mut hits: ResMut<CraftHits>,
+    log: Option<ResMut<CraftHitLog>>,
     mut crafts: Query<(&Id, &CraftBody, &mut CraftSystems)>,
 ) {
     let hits = std::mem::take(&mut hits.0);
+    if let Some(mut log) = log {
+        log.0.clone_from(&hits);
+    }
     if hits.is_empty() || clock.reason == StepReason::Predict {
         return;
     }

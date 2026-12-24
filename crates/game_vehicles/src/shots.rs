@@ -5,6 +5,9 @@
 //! before its time has hit something, and the place comes from the hulls as they
 //! are drawn. The colour, the size and the sounds are in the record of the shot. A
 //! hit on a shield has the colour of the shield instead.
+//!
+//! A craft that breaks up is gone in the same way. When a craft that was out of action is
+//! gone, there is a large flash at the place where it was drawn last.
 
 use std::collections::BTreeMap;
 
@@ -39,6 +42,16 @@ const FLASH_WIDE: f32 = 0.35;
 /// a streak of this length, in metres.
 const SHIELD_FLASH_M: f32 = 8.0;
 
+/// How long the flash of a craft that breaks up is seen, in seconds.
+const BREAK_UP_S: f32 = 0.9;
+
+/// How large this flash is, in lengths of the way from the middle of the craft to the
+/// corner of its hull.
+const BREAK_UP_WIDE: f32 = 1.6;
+
+/// The colour of this flash.
+const FIRE: [f32; 3] = [1.0, 0.55, 0.2];
+
 /// How wide the glow around the streak is, in widths of the shot. The texture
 /// fades out long before its edge.
 const GLOW_WIDE: f32 = 5.0;
@@ -71,7 +84,15 @@ pub struct Shots {
     /// The shots of the last frame.
     flying: BTreeMap<ShotKey, DrawnShot>,
     flashes: Vec<Flash>,
+    /// The crafts of the last frame that are out of action and can break up.
+    wrecks: BTreeMap<SimId, Wreck>,
     seed: u32,
+}
+
+/// A craft that can break up soon.
+struct Wreck {
+    class: InternId,
+    at: Vec3,
 }
 
 /// How the shots of one record look.
@@ -89,12 +110,16 @@ struct Copies {
 
 /// A hit.
 struct Flash {
-    /// The record of the shot, or of the generator whose shield stopped it.
+    /// The record of the shot, or of the generator whose shield stopped it. A craft that
+    /// breaks up has none.
     kind: InternId,
     /// The craft that was hit. The flash stays at this place of it.
     on: Option<SimId>,
     at: Vec3,
     age_s: f32,
+    lasts_s: f32,
+    /// How many times as large as the model it is.
+    wide: f32,
 }
 
 /// The picture of a streak or of a spot. `from_middle` says how far a texel is
@@ -148,6 +173,11 @@ impl Look {
     /// The light of a shield that is hit. Nothing of it flies.
     fn of_shield(shield: &ShieldRecord) -> Self {
         Self::new(shield.color, [SHIELD_FLASH_M, 0.1])
+    }
+
+    /// The light of a craft that breaks up, with a size of 1 m.
+    fn of_break_up() -> Self {
+        Self::new(FIRE, [1.0 / FLASH_WIDE, 0.1])
     }
 
     fn new(color: [f32; 3], [length_m, width_m]: [f32; 2]) -> Self {
@@ -249,6 +279,48 @@ fn hit(
         on: struck.map(|(_, id, _)| id),
         at: struck.map_or(shot.at, |(.., at)| at),
         age_s: 0.0,
+        lasts_s: FLASH_S,
+        wide: 1.0,
+    }
+}
+
+/// The crafts that are drawn, out of action and can break up. `old` are those of the last
+/// frame. A craft that has just gone from the newest snapshot is still drawn for a moment.
+fn wrecks(
+    old: &BTreeMap<SimId, Wreck>,
+    crafts: &DrawnCrafts,
+    snapshot: &Snapshot,
+    catalog: &VehicleCatalog,
+) -> BTreeMap<SimId, Wreck> {
+    (crafts.0.iter())
+        .filter_map(|(id, craft)| {
+            let vehicle = catalog.vehicle(craft.class)?;
+            vehicle.record.breaks_up_ms?;
+            let found = snapshot.crafts.binary_search_by_key(id, |(id, _)| *id);
+            let is_out = match found {
+                Ok(nth) => vehicle.is_disabled(snapshot.crafts[nth].1.systems.as_ref()),
+                Err(_) => old.contains_key(id),
+            };
+            let (class, at) = (craft.class, craft.at);
+            is_out.then_some((*id, Wreck { class, at }))
+        })
+        .collect()
+}
+
+impl Wreck {
+    /// The flash where it breaks up.
+    fn flash(&self, catalog: &VehicleCatalog) -> Flash {
+        let hull = catalog.vehicle(self.class).map(|vehicle| vehicle.bounds);
+        let (low, high) = hull.unwrap_or_default();
+        let half = (Vec3::from_array(high) - Vec3::from_array(low)) / 2.0;
+        Flash {
+            kind: InternId::NONE,
+            on: None,
+            at: self.at,
+            age_s: 0.0,
+            lasts_s: BREAK_UP_S,
+            wide: half.length().max(1.0) * BREAK_UP_WIDE,
+        }
     }
 }
 
@@ -261,18 +333,18 @@ impl Flash {
 
     /// Whether the craft it is on is still there.
     fn stays(&self, crafts: &DrawnCrafts) -> bool {
-        self.age_s < FLASH_S && self.on.is_none_or(|id| crafts.0.contains_key(&id))
+        self.age_s < self.lasts_s && self.on.is_none_or(|id| crafts.0.contains_key(&id))
     }
 
     /// It grows quickly and then gets smaller.
     fn size(&self) -> f32 {
-        let share = self.age_s / FLASH_S;
+        let share = self.age_s / self.lasts_s;
         let size = if share < 0.25 {
             0.5 + share * 2.0
         } else {
             (1.0 - share) / 0.75
         };
-        size.max(0.01)
+        size.max(0.01) * self.wide
     }
 }
 
@@ -295,14 +367,20 @@ pub fn draw<H: RenderHub>(
     mut commands: Commands,
 ) {
     let shots = &mut *shots;
-    if shots.looks.is_empty() && drawn.0.is_empty() {
+    let catalog = swap.level.vehicles();
+    let mut gone = std::mem::take(&mut shots.wrecks);
+    if swap.generation != shots.generation {
+        gone.clear();
+    }
+    let wrecks = wrecks(&gone, &crafts, presented.0.current(), catalog);
+    gone.retain(|id, _| !crafts.0.contains_key(id));
+    if shots.looks.is_empty() && drawn.0.is_empty() && gone.is_empty() && wrecks.is_empty() {
         return;
     }
-    let catalog = swap.level.vehicles();
     if swap.generation != shots.generation {
-        let gone = std::mem::take(shots);
+        let last = std::mem::take(shots);
         shots.generation = swap.generation;
-        for look in gone.looks.into_values() {
+        for look in last.looks.into_values() {
             for copy in look.streak.made.iter().chain(&look.flash.made) {
                 // A scene that went took its models with it.
                 commands.entity(copy.root).try_despawn();
@@ -315,6 +393,7 @@ pub fn draw<H: RenderHub>(
         }
     };
 
+    shots.wrecks = wrecks;
     let old = std::mem::take(&mut shots.flying);
     for flash in &mut shots.flashes {
         flash.age_s += time.delta_secs();
@@ -335,6 +414,15 @@ pub fn draw<H: RenderHub>(
             (shots.looks.entry(flash.kind)).or_insert_with(|| Look::of_shield(shield));
         }
         shots.flashes.push(flash);
+    }
+    for wreck in gone.values() {
+        let vehicle = catalog.vehicle(wreck.class).map(|vehicle| &vehicle.record);
+        hear(
+            vehicle.and_then(|vehicle| vehicle.breaks_up_sound.as_ref()),
+            wreck.at,
+        );
+        (shots.looks.entry(InternId::NONE)).or_insert_with(Look::of_break_up);
+        shots.flashes.push(wreck.flash(catalog));
     }
     let mut last = None;
     for (key, shot) in &drawn.0 {

@@ -177,6 +177,9 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 accel: [0.5, -9.0, 4.0],
                 away: place([-60.0, 10.0, 7.0]),
                 error: [12, -30],
+                choice: sim_world::craft::Choice::Flee,
+                cargo: sim_world::craft::Cargo::Loot,
+                has_called: true,
                 party: true,
                 stands_in: true,
                 wing: Some(sim_world::craft::Wing {
@@ -204,6 +207,7 @@ fn crafts() -> (CraftState, impl Fn(crate::SimId) -> CraftState) {
                 hull: 300,
                 shields: [50, 40, 0, 0],
                 shield_wait_ms: [900, 0, 0, 0],
+                spent_ms: 1_250,
             }),
             stats: Some(CraftStats {
                 mass_kg: 9_000.0,

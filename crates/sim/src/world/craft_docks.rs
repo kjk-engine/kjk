@@ -5,22 +5,32 @@
 //! slow enough, the other craft catches it. From then on it is attached to the
 //! other craft ([`Attached`]) and its own handling rests. The port draws it in
 //! until the two ports are at the same place. When the pilot asks again, the port
-//! lets go and pushes the craft away.
+//! lets go and pushes the craft away. A port does not take a craft of the enemy
+//! unless that port belongs to a craft that is out of action.
+//!
+//! A craft with a tractor beam docks another one by force. While the beam is on it
+//! takes hold of an enemy or of a craft that is out of action, pulls it to a free
+//! port and keeps it there ([`AttachSlot::Held`]). Only the pilot of the craft with
+//! the beam can let it go again, which ends the beam. A boarding pod does the reverse.
+//! Its port breaks
+//! through the hull at a hardpoint of the kind `breach`, and it docks there like at
+//! any other port.
 //!
 //! A client that runs ahead of the host docks the craft that its own player
-//! steers in the same way.
+//! steers in the same way. Only the host takes hold of a craft with a beam.
 
-use bevy_ecs::prelude::{Entity, Has, World};
+use bevy_ecs::prelude::{Entity, Has, With, World};
 use sim_core::math::{self, fmax_f64};
 use sim_core::quat::{DVec3, dot};
 use sim_core::{CraftPos, DetQuat, SimId};
 use sim_world::craft::{
-    AttachSlot, Attached, Contact, CraftBody, RigidState, Seats, vehicle_buttons,
+    AttachSlot, Attached, Contact, CraftBody, CraftSystems, RigidState, Seats, vehicle_buttons,
 };
 use sim_world::travel::Travel;
 use sim_world::{Clock, Id};
-use vehicle_api::{DockPort, Ramp, VehicleCatalog, VehicleDef};
+use vehicle_api::{Beam, DockPort, Ramp, VehicleCatalog, VehicleDef};
 
+use super::craft_sky::{Flight, flight_now};
 use super::craft_stages::MAX_DEPTH;
 use super::scripts::Scripts;
 use super::{Avatar, Inputs, RuleBookRes, Static, StepReason};
@@ -36,6 +46,20 @@ struct Craft {
     on: Option<Attached>,
     /// The character that steers it.
     pilot: Option<SimId>,
+    is_disabled: bool,
+    /// The tractor beam that is on now.
+    beam: Option<Beam>,
+}
+
+/// How a craft is held by another one.
+#[derive(Clone, Copy)]
+struct Hold {
+    parent: SimId,
+    /// The port of the other craft.
+    theirs: u8,
+    /// The port of the craft itself.
+    own: u8,
+    by_force: bool,
 }
 
 impl Craft {
@@ -43,13 +67,24 @@ impl Craft {
         self.craft.control.buttons & vehicle_buttons::DOCK != 0
     }
 
-    /// The craft that holds this one, the port of that craft, and the port of
-    /// this one.
-    fn held(&self) -> Option<(SimId, u8, u8)> {
-        match (self.craft.contact, self.on?.slot) {
-            (Contact::Docked(parent, theirs), AttachSlot::Dock(own)) => Some((parent, theirs, own)),
-            _ => None,
-        }
+    fn held(&self) -> Option<Hold> {
+        let slot = self.on?.slot;
+        let (Contact::Docked(parent, theirs), Some(own)) = (self.craft.contact, slot.port()) else {
+            return None;
+        };
+        Some(Hold {
+            parent,
+            theirs,
+            own,
+            by_force: matches!(slot, AttachSlot::Held(_)),
+        })
+    }
+
+    /// The craft that holds this one by force.
+    fn captor(&self) -> Option<SimId> {
+        self.held()
+            .filter(|hold| hold.by_force)
+            .map(|hold| hold.parent)
     }
 
     fn vehicle<'c>(&self, catalog: &'c VehicleCatalog) -> Option<&'c VehicleDef> {
@@ -66,7 +101,8 @@ pub(super) fn docks(world: &mut World) {
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
     let mut crafts = crafts(world, catalog);
-    if !(crafts.iter()).any(|craft| craft.asks() || craft.held().is_some()) {
+    let is_busy = |craft: &Craft| craft.asks() || craft.held().is_some() || craft.beam.is_some();
+    if !crafts.iter().any(is_busy) {
         return;
     }
     let players = players(world);
@@ -78,78 +114,161 @@ pub(super) fn docks(world: &mut World) {
     let predicting = clock.reason == StepReason::Predict;
     let rules = world.resource::<RuleBookRes>().0.vehicles.dock.clone();
     let seconds = f64::from(clock.msec) / 1_000.0;
+    // The crafts that hold another one by force. Their dock key only lets that one go.
+    let captors: Vec<SimId> = crafts.iter().filter_map(Craft::captor).collect();
+    let is_captor = |craft: &Craft| captors.contains(&craft.id);
+    let asks = |craft: &Craft| craft.asks() && craft.on.is_none() && !is_captor(craft);
+    let beams = |craft: &Craft| craft.beam.is_some() && craft.on.is_none() && !is_captor(craft);
+    // A client does not know what every other crew stands for.
+    let looks = !predicting && crafts.iter().any(|craft| asks(craft) || beams(craft));
+    let flight = looks.then(|| flight_now(world, catalog));
     for at in 0..crafts.len() {
         let craft = crafts[at];
         let seat = seat_of(&craft);
         if predicting && seat.is_none() {
             continue;
         }
+        let mut refused = None;
         let changed = match craft.held() {
-            Some((parent, theirs, own)) => {
-                let parent = crafts.iter().find(|other| other.id == parent);
-                match parent {
-                    // The other craft is gone.
-                    None => Some(let_go(craft, [0.0; 3])),
-                    Some(parent) if craft.asks() => {
-                        let port = parent.vehicle(catalog).and_then(|v| v.dock(theirs));
-                        let out = port.map_or([0.0; 3], |port| port.out());
-                        let push = parent.craft.body.rot.turn(out);
-                        let speed = f64::from(rules.push_m_s);
-                        Some(let_go(craft, push.map(|part| part * speed)))
-                    }
-                    Some(parent) => {
-                        let held = held_at(catalog, &craft, parent, (theirs, own));
-                        held.filter(|held| craft.on.is_some_and(|on| on.local != *held))
-                            .map(|held| {
-                                let step = [
-                                    f64::from(rules.draw_m_s) * seconds,
-                                    f64::from(rules.turn_deg_s).to_radians() * seconds,
-                                ];
-                                drawn(craft, &held, step)
-                            })
-                    }
+            Some(hold) => {
+                let parent = crafts.iter().find(|other| other.id == hold.parent);
+                if hold.by_force && craft.asks() {
+                    refused = Some(Notice::CannotUse);
                 }
+                stays(catalog, &craft, (parent, hold), &rules, seconds)
             }
-            None if craft.asks() && craft.on.is_none() => {
+            None if asks(&craft) => {
                 let limits = Limits {
                     reach_m: f64::from(rules.reach_m),
                     least_cos: f64::from(collision::trig::sin_cos_deg(rules.angle_deg).1),
                     speed_m_s: f64::from(rules.speed_m_s),
                 };
-                match caught(catalog, &crafts, at, &limits) {
-                    Ok(craft) => Some(craft),
-                    Err(notice) => {
-                        if let (false, Some(seat)) = (predicting, seat) {
-                            world.resource_mut::<Notices>().0.push((seat, notice));
-                        }
-                        None
-                    }
-                }
+                let caught = caught(catalog, &crafts, (at, flight.as_ref()), &limits);
+                caught.map_err(|notice| refused = Some(notice)).ok()
             }
             None => None,
         };
+        if let (false, Some((seat, notice))) = (predicting, seat.zip(refused)) {
+            world.resource_mut::<Notices>().0.push((seat, notice));
+        }
         if let Some(now) = changed {
             crafts[at] = now;
-            let mut em = world.entity_mut(now.entity);
-            em.insert(now.craft);
-            match now.on {
-                Some(on) => em.insert(on),
-                None => em.remove::<Attached>(),
-            };
+            put(world, &now);
+        }
+    }
+    // A beam that stays on would take hold of the same craft again.
+    for craft in crafts
+        .iter()
+        .filter(|craft| craft.asks() && is_captor(craft))
+    {
+        let is_own = !predicting || seat_of(craft).is_some();
+        if let (true, Some(_)) = (is_own, craft.beam)
+            && let Some(mut systems) = world.get_mut::<CraftSystems>(craft.entity)
+        {
+            catalog.end_beam(&mut systems);
+        }
+    }
+    let Some(flight) = flight else {
+        return;
+    };
+    for at in 0..crafts.len() {
+        let Some(beam) = crafts[at].beam.filter(|_| beams(&crafts[at])) else {
+            continue;
+        };
+        let limits = (f64::from(beam.reach_m), f64::from(rules.beam_speed_m_s));
+        if let Some((taken, now)) = pulled(catalog, &crafts, (at, &flight), limits) {
+            crafts[taken] = now;
+            put(world, &now);
         }
     }
 }
 
+fn put(world: &mut World, craft: &Craft) {
+    let mut em = world.entity_mut(craft.entity);
+    em.insert(craft.craft);
+    match craft.on {
+        Some(on) => em.insert(on),
+        None => em.remove::<Attached>(),
+    };
+}
+
+/// The craft `craft` one tick later, which `parent` holds as `hold` says. It is drawn to its
+/// place or gets free again. The answer is none when nothing changes.
+fn stays(
+    catalog: &VehicleCatalog,
+    craft: &Craft,
+    (parent, hold): (Option<&Craft>, Hold),
+    rules: &rules::VehiclesDockRules,
+    seconds: f64,
+) -> Option<Craft> {
+    // The other craft is gone.
+    let Some(parent) = parent else {
+        return Some(let_go(*craft, [0.0; 3]));
+    };
+    let asked = match hold.by_force {
+        true => parent.asks(),
+        false => craft.asks(),
+    };
+    if asked {
+        let port = parent
+            .vehicle(catalog)
+            .and_then(|vehicle| vehicle.dock(hold.theirs));
+        let out = port.map_or([0.0; 3], |port| port.out());
+        let push = parent.craft.body.rot.turn(out);
+        let speed = f64::from(rules.push_m_s);
+        return Some(let_go(*craft, push.map(|part| part * speed)));
+    }
+    let place = held_at(catalog, craft, parent, (hold.theirs, hold.own));
+    let is_there = craft.on.map(|on| on.local) == place;
+    let (mut way, mut turn) = (f64::from(rules.draw_m_s), rules.turn_deg_s);
+    if hold.by_force {
+        match parent.beam {
+            _ if parent.is_disabled => return Some(let_go(*craft, [0.0; 3])),
+            // The beam has ended on the way to the port.
+            None if !is_there => return Some(let_go(*craft, [0.0; 3])),
+            Some(beam) if far(craft, place) > f64::from(rules.reach_m) => {
+                (way, turn) = (f64::from(beam.pull_m_s), rules.beam_turn_deg_s);
+            }
+            _ => {}
+        }
+    }
+    let place = place.filter(|_| !is_there)?;
+    let turn = f64::from(turn).to_radians();
+    Some(drawn(*craft, &place, [way * seconds, turn * seconds]))
+}
+
+/// How far `craft` is from `place`, in metres.
+fn far(craft: &Craft, place: Option<RigidState>) -> f64 {
+    let Some((on, place)) = craft.on.zip(place) else {
+        return 0.0;
+    };
+    let way = place.pos.minus(on.local.pos).map(f64::from);
+    dot(way, way).sqrt()
+}
+
 fn crafts(world: &mut World, catalog: &VehicleCatalog) -> Vec<Craft> {
-    let mut rows = world.query::<(Entity, &Id, &CraftBody, Option<&Attached>, Option<&Seats>)>();
+    let mut rows = world.query::<(
+        Entity,
+        &Id,
+        &CraftBody,
+        Option<&Attached>,
+        Option<&Seats>,
+        Option<&CraftSystems>,
+    )>();
     let mut crafts: Vec<Craft> = (rows.iter(world))
-        .map(|(entity, id, craft, on, seats)| Craft {
-            entity,
-            id: id.0,
-            craft: *craft,
-            on: on.copied(),
-            pilot: (catalog.vehicle(craft.class).zip(seats))
-                .and_then(|(vehicle, seats)| seats.0[vehicle.steering(seats)?].occupant),
+        .map(|(entity, id, craft, on, seats, systems)| {
+            let vehicle = catalog.vehicle(craft.class);
+            let is_disabled = vehicle.is_some_and(|vehicle| vehicle.is_disabled(systems));
+            Craft {
+                entity,
+                id: id.0,
+                craft: *craft,
+                on: on.copied(),
+                pilot: (vehicle.zip(seats))
+                    .and_then(|(vehicle, seats)| seats.0[vehicle.steering(seats)?].occupant),
+                is_disabled,
+                beam: (systems.filter(|_| !is_disabled)).and_then(|systems| catalog.beam(systems)),
+            }
         })
         .collect();
     crafts.sort_unstable_by_key(|craft| craft.id);
@@ -218,25 +337,36 @@ struct Limits {
     speed_m_s: f64,
 }
 
+/// Whether another craft is at the port `port` of the craft `id`.
+fn is_taken(crafts: &[Craft], id: SimId, port: u8) -> bool {
+    (crafts.iter()).any(|other| {
+        other.held().is_some_and(|hold| {
+            (hold.parent, hold.theirs) == (id, port) || (other.id, hold.own) == (id, port)
+        })
+    })
+}
+
+/// Whether the crews of the crafts `a` and `b` are enemies.
+fn are_enemies(flight: &Flight<'_>, a: SimId, b: SimId) -> bool {
+    let both = flight.find(a).zip(flight.find(b));
+    both.is_some_and(|(a, b)| flight.is_against(a, b) || flight.is_against(b, a))
+}
+
 /// The craft at `at` in the port that catches it. Of several ports the nearest
-/// one does.
+/// one does. `flight` is none on a client, which does not know who is an enemy.
 fn caught(
     catalog: &VehicleCatalog,
     crafts: &[Craft],
-    at: usize,
+    (at, flight): (usize, Option<&Flight<'_>>),
     limits: &Limits,
 ) -> Result<Craft, Notice> {
     let craft = crafts[at];
     let own = craft.vehicle(catalog).ok_or(Notice::CannotUse)?;
-    let taken = |id: SimId, port: u8| {
-        (crafts.iter()).any(|other| {
-            other.held().is_some_and(|(parent, theirs, own)| {
-                (parent, theirs) == (id, port) || (other.id, own) == (id, port)
-            })
-        })
-    };
     let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
-    for mine in own.docks().filter(|port| !taken(craft.id, port.number)) {
+    for mine in own
+        .docks()
+        .filter(|port| !is_taken(crafts, craft.id, port.number))
+    {
         let here = craft.craft.body.point(mine.at.pos.metres_f32());
         for (nth, other) in crafts.iter().enumerate() {
             let Some(vehicle) = other.vehicle(catalog).filter(|_| nth != at) else {
@@ -247,11 +377,17 @@ fn caught(
                 let way: DVec3 = std::array::from_fn(|axis| there[axis] - here[axis]);
                 let far = dot(way, way);
                 let closer = nearest.as_ref().is_none_or(|(least, ..)| far < *least);
-                let fits = mine.size <= theirs.size;
-                if closer && fits && far <= limits.reach_m * limits.reach_m {
-                    if !taken(other.id, theirs.number) && may_hold(crafts, nth, craft.id) {
-                        nearest = Some((far, nth, mine, theirs));
-                    }
+                let is_in_reach = far <= limits.reach_m * limits.reach_m;
+                if !closer || !is_in_reach || !theirs.takes(&mine) {
+                    continue;
+                }
+                // The crew of the other craft opens its ports only to friends.
+                let is_shut = !theirs.is_breach
+                    && !other.is_disabled
+                    && flight.is_some_and(|flight| are_enemies(flight, craft.id, other.id));
+                let is_free = !is_taken(crafts, other.id, theirs.number);
+                if !is_shut && is_free && may_hold(crafts, nth, craft.id) {
+                    nearest = Some((far, nth, mine, theirs));
                 }
             }
         }
@@ -278,6 +414,69 @@ fn caught(
         local,
     });
     Ok(now)
+}
+
+/// The craft that the tractor beam of the craft at `at` takes hold of, with its place in
+/// `crafts`. It is the one that the missiles of the pilot are being locked on, or else the
+/// nearest enemy or craft out of action. It flies in front of a port that takes one of its
+/// own ports, not farther than `reach_m` away and not faster than `most_m_s` seen from the
+/// craft with the beam.
+fn pulled(
+    catalog: &VehicleCatalog,
+    crafts: &[Craft],
+    (at, flight): (usize, &Flight<'_>),
+    (reach_m, most_m_s): (f64, f64),
+) -> Option<(usize, Craft)> {
+    let captor = &crafts[at];
+    let own = &captor.craft.body;
+    let lock = flight.find(captor.id)?.lock;
+    let vehicle = captor.vehicle(catalog)?;
+    let ports: Vec<DockPort> = (vehicle.docks())
+        .filter(|port| !port.is_breach && !is_taken(crafts, captor.id, port.number))
+        .collect();
+    let mut nearest: Option<(f64, usize, DockPort, DockPort)> = None;
+    for (nth, other) in crafts.iter().enumerate() {
+        let is_wanted = match lock {
+            Some(lock) => lock == other.id,
+            None => other.is_disabled || are_enemies(flight, captor.id, other.id),
+        };
+        let is_free = other.on.is_none() && other.craft.contact == Contact::Free;
+        if nth == at || !is_wanted || !is_free || !may_hold(crafts, at, other.id) {
+            continue;
+        }
+        let Some(kind) = other.vehicle(catalog) else {
+            continue;
+        };
+        let speed: DVec3 = std::array::from_fn(|axis| {
+            f64::from(other.craft.body.vel[axis]) - f64::from(own.vel[axis])
+        });
+        if dot(speed, speed) > most_m_s * most_m_s {
+            continue;
+        }
+        for port in &ports {
+            let here = own.point(port.at.pos.metres_f32());
+            let out = own.rot.turn(port.out());
+            for theirs in kind.docks().filter(|theirs| port.takes(theirs)) {
+                let there = other.craft.body.point(theirs.at.pos.metres_f32());
+                let way: DVec3 = std::array::from_fn(|axis| there[axis] - here[axis]);
+                let far = dot(way, way);
+                let closer = nearest.as_ref().is_none_or(|(least, ..)| far < *least);
+                let is_in_reach = far <= reach_m * reach_m && dot(way, out) > 0.0;
+                if closer && is_in_reach && !is_taken(crafts, other.id, theirs.number) {
+                    nearest = Some((far, nth, *port, theirs));
+                }
+            }
+        }
+    }
+    let (_, nth, port, theirs) = nearest?;
+    let mut now = crafts[nth];
+    now.craft.contact = Contact::Docked(captor.id, port.number);
+    now.on = Some(Attached {
+        parent: captor.id,
+        slot: AttachSlot::Held(theirs.number),
+        local: seen_from(own, &now.craft.body)?,
+    });
+    Some((nth, now))
 }
 
 /// Whether the craft at `at` can hold `craft`: it is not held by `craft` itself,
@@ -340,25 +539,33 @@ pub(crate) struct Joined {
     pub port: DockPort,
     pub parent: SimId,
     pub parent_port: DockPort,
+    /// One of the two was joined to the other one by force: with a tractor beam, or by
+    /// boarders who broke through its hull.
+    pub by_force: bool,
 }
 
 /// Every craft of the cell that is in its place at a port, by rising number.
 pub(crate) fn joined(world: &mut World) -> Vec<Joined> {
+    let mut held = world.query_filtered::<&Attached, With<CraftBody>>();
+    if !held.iter(world).any(|on| on.slot.port().is_some()) {
+        return Vec::new();
+    }
     let level = world.resource::<Static>().0.clone();
     let catalog = &**level.vehicles();
     let crafts = crafts(world, catalog);
     (crafts.iter())
         .filter_map(|craft| {
-            let (parent, theirs, own) = craft.held()?;
-            let parent = crafts.iter().find(|other| other.id == parent)?;
-            let port = craft.vehicle(catalog)?.dock(own)?;
-            let parent_port = parent.vehicle(catalog)?.dock(theirs)?;
+            let hold = craft.held()?;
+            let parent = crafts.iter().find(|other| other.id == hold.parent)?;
+            let port = craft.vehicle(catalog)?.dock(hold.own)?;
+            let parent_port = parent.vehicle(catalog)?.dock(hold.theirs)?;
             let there = port.held_by(&parent_port)?;
             (craft.on?.local == there).then_some(Joined {
                 craft: craft.id,
                 port,
                 parent: parent.id,
                 parent_port,
+                by_force: hold.by_force || parent_port.is_breach,
             })
         })
         .collect()

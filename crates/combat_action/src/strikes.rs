@@ -168,7 +168,12 @@ pub fn strikes(
                 Some(_) => target.filter(|body| beast_in_arc_with_rules(ps, body.round.0, book)),
                 None => {
                     let party = in_party(avatar, fighter) || lent == Some(id.0);
-                    let apart = level.friendly_fire == FriendlyFire::Off && party;
+                    // Two of the party spare each other unless their crews fight for a ship.
+                    let spares = |body: &Standing| {
+                        let boardings = &reputation.0.boardings;
+                        let is_foe = || boardings.iter().any(|own| own.parts(id.0.0, body.id.0));
+                        level.friendly_fire == FriendlyFire::Off && party && body.party && !is_foe()
+                    };
                     let near: Vec<Standing> = match party {
                         true => (bodies.iter().copied())
                             .chain(bashable.iter().map(|body| nearest(body, ps.origin)))
@@ -180,7 +185,7 @@ pub fn strikes(
                         &near,
                         id.0,
                         target.map(|body| body.id),
-                        |body| within(body) && !(apart && body.party),
+                        |body| within(body) && !spares(body),
                         book,
                     )
                 }

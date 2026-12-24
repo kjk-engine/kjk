@@ -1,0 +1,71 @@
+schema = 1
+record = "kjk.vehicles:vehicle/boarding_pod"
+
+# A small armoured craft for a pilot and five boarders. The collar on its nose cuts through
+# the hull of a ship at a hardpoint of the kind `breach`, also while that ship fights. It has
+# no guns. Who stands up in it comes out inside of the other ship. Neither game has a model
+# of such a craft, so it is drawn as the box of its hull.
+[fields]
+name = "Boarding pod"
+mass_kg = 9000
+hull = [{ at = [0.0, 0.0, 0.0], half = [3.0, 1.3, 1.3] }]
+tuning = { vacuum = "kjk.vehicles:handling/boarding_pod_space" }
+hull_points = 900
+armour = "heavy"
+sensors_m = 4000.0
+signature = 0.6
+
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [1.6, 0.0, 0.0]
+channels = ["flight"]
+camera = "chase"
+
+[fields.seats.left_front]
+order = 1
+kind = "passenger"
+at = [0.4, 0.6, 0.0]
+camera = "chase"
+
+[fields.seats.right_front]
+order = 2
+kind = "passenger"
+at = [0.4, -0.6, 0.0]
+camera = "chase"
+
+[fields.seats.left_rear]
+order = 3
+kind = "passenger"
+at = [-0.8, 0.6, 0.0]
+camera = "chase"
+
+[fields.seats.right_rear]
+order = 4
+kind = "passenger"
+at = [-0.8, -0.6, 0.0]
+camera = "chase"
+
+[fields.seats.rear]
+order = 5
+kind = "passenger"
+at = [-2.0, 0.0, 0.0]
+camera = "chase"
+
+[fields.hardpoints.collar]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [3.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+breaches = true
+
+[fields.hardpoints.shield]
+order = 1
+kinds = ["shield"]
+size = 1
+at = [-2.4, 0.0, 0.8]
+half = [0.4, 0.4, 0.3]
+
+[fields.loadout]
+shield = "kjk.vehicles:part/light_shield"

@@ -25,8 +25,8 @@ pub use craft_pos::{CRAFT_STEPS_PER_M, CraftPos};
 pub use hash::SnapshotHash;
 pub use id::{CellId, LocalOwnerKey, SimId, id_space};
 pub use id_counter::{
-    CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdSpan,
-    IdsExhausted, IdsShared, ItemIds, UniverseId,
+    CampaignIdAllocator, CellIds, EffectIds, EntityIds, ID_BLOCK, IdCounter, IdKind, IdMarks,
+    IdShare, IdSpan, IdsExhausted, IdsShared, ItemIds, MAX_SHARES, UniverseId,
 };
 pub use intern::{InternId, PartInstanceId};
 pub use limits::{OutOfLimits, within};

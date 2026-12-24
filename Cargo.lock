@@ -8924,6 +8924,7 @@ dependencies = [
  "blake3",
  "collision",
  "collision_odyssey",
+ "combat_builtin",
  "fmt_odyssey",
  "net",
  "record",

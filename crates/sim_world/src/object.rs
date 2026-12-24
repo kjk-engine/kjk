@@ -3,6 +3,7 @@
 
 use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::Component;
@@ -665,11 +666,72 @@ pub struct Repute {
     pub rows: Vec<Vec<u8>>,
 }
 
-/// What scripts changed of how factions stand (`AdjustReputation`).
-pub type Adjustments = BTreeMap<(u8, u8), i16>;
+/// What scripts changed of how factions stand (`AdjustReputation`), by the cell of the
+/// table, and which crews are enemies because one of them boards the ship of the other one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Adjustments {
+    changes: BTreeMap<(u8, u8), i16>,
+    pub boardings: Vec<Boarding>,
+}
+
+/// One crew boards the ship of another one. Everybody who was aboard one of the ships when
+/// they were joined is an enemy of everybody who was aboard the other one then. It ends when
+/// the ships part.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Boarding {
+    /// The numbers of the two ships.
+    pub ships: [u32; 2],
+    /// The characters of each crew, by rising number.
+    pub crews: [Vec<u32>; 2],
+}
+
+impl Boarding {
+    /// Whether the characters `a` and `b` are in different crews.
+    pub fn parts(&self, a: u32, b: u32) -> bool {
+        let has = |nth: usize, who: u32| self.crews[nth].binary_search(&who).is_ok();
+        has(0, a) && has(1, b) || has(1, a) && has(0, b)
+    }
+}
+
+impl Adjustments {
+    pub const fn new() -> Self {
+        Self {
+            changes: BTreeMap::new(),
+            boardings: Vec::new(),
+        }
+    }
+
+    /// Whether everybody stands as the table says.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.boardings.is_empty()
+    }
+}
+
+impl Deref for Adjustments {
+    type Target = BTreeMap<(u8, u8), i16>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.changes
+    }
+}
+
+impl DerefMut for Adjustments {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.changes
+    }
+}
+
+impl FromIterator<((u8, u8), i16)> for Adjustments {
+    fn from_iter<T: IntoIterator<Item = ((u8, u8), i16)>>(changes: T) -> Self {
+        Self {
+            changes: changes.into_iter().collect(),
+            boardings: Vec::new(),
+        }
+    }
+}
 
 /// No adjustments: the table as it is.
-pub static UNADJUSTED: Adjustments = BTreeMap::new();
+pub static UNADJUSTED: Adjustments = Adjustments::new();
 
 /// The cell how `a` stands to `b` is kept in.
 #[inline]
@@ -770,6 +832,13 @@ pub struct Standing<'a> {
     adjusted: &'a Adjustments,
 }
 
+impl<'a> Standing<'a> {
+    /// The crews that fight for each other's ships.
+    pub const fn boardings(self) -> &'a [Boarding] {
+        self.adjusted.boardings.as_slice()
+    }
+}
+
 impl Standing<'_> {
     #[inline]
     pub fn of(&self, a: u8, b: u8) -> u8 {
@@ -786,6 +855,13 @@ impl Standing<'_> {
     #[inline]
     pub fn friendly(&self, a: u8, b: u8) -> bool {
         self.of(a, b) >= rules::world::factions::FRIENDLY_AT_LEAST
+    }
+
+    /// Whether the characters `a` and `b` are in the crews of two ships of which one is
+    /// boarded by the other.
+    #[inline]
+    pub fn parts(&self, a: u32, b: u32) -> bool {
+        (self.adjusted.boardings.iter()).any(|boarding| boarding.parts(a, b))
     }
 }
 
@@ -804,6 +880,8 @@ pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
     let (from, to) = (party_faction(a), party_faction(b));
     if a.id == b.id {
         Relation::Itself
+    } else if standing.is_some_and(|standing| standing.parts(a.id, b.id)) {
+        Relation::Hostile
     } else if a.party && b.party {
         Relation::Party
     } else if standing.is_some_and(|standing| standing.hostile(from, to)) {

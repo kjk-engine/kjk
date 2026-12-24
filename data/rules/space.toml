@@ -17,6 +17,9 @@ of the other. A cell becomes two when two groups of its ships have been more tha
 a shot or a pilot's target connects the groups. A cell that no player needs is
 stored after {space.cells.empty_after_ms:s}, and it comes back when a ship comes
 close to where its ships are.
+
+A ship or a station that reaches at least {space.cells.big_m} from its middle is seen from
+far away. The distances for it are {space.cells.big_merge_m} and {space.cells.big_split_m}.
 """
 
 [cells.merge_m]
@@ -53,6 +56,33 @@ value = 20_000.0
 unit = "m"
 range = [200.0, 100000.0]
 summary = "Two groups of ships get cells of their own when they are more than {space.cells.split_m} apart."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_m]
+name = "Size of a Big Ship"
+value = 30.0
+unit = "m"
+range = [1.0, 10000.0]
+summary = "A ship or a station counts as big when a part of it is at least {space.cells.big_m} away from its middle."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_merge_m]
+name = "Distance to Meet a Big Ship"
+value = 40_000.0
+unit = "m"
+range = [100.0, 90000.0]
+summary = "Two groups of ships come into one cell when they are within {space.cells.big_merge_m} of each other and one of the two ships is big."
+source = "ours"
+see = "sim::universe_space"
+
+[cells.big_split_m]
+name = "Distance to Part from a Big Ship"
+value = 50_000.0
+unit = "m"
+range = [200.0, 100000.0]
+summary = "A group of ships gets a cell of its own when it is more than {space.cells.big_split_m} away from a big ship."
 source = "ours"
 see = "sim::universe_space"
 
@@ -93,3 +123,41 @@ range = [0, 600000]
 summary = "A cell that no player needs is stored after {space.cells.empty_after_ms:s}."
 source = "ours"
 see = "sim::universe_space"
+
+[traffic]
+title = "Ships on Their Own"
+summary = """
+Traders and other ships fly through a galaxy on their own, whether a player is near or not.
+They appear when they come within {space.traffic.near_m} of the ship of a player, at most
+{space.traffic.most} of them in one cell. They go on without being seen when they are more
+than {space.traffic.far_m} away from every player, and when their way close to a place ends.
+A ship that is out of action does not come back. A new group takes the place of a lost one
+after the time that its record names.
+"""
+
+[traffic.near_m]
+name = "Distance to Appear"
+value = 9_000.0
+unit = "m"
+range = [100.0, 40000.0]
+summary = "A ship that flies on its own appears within {space.traffic.near_m} of the ship of a player."
+source = "ours"
+see = "sim::universe_traffic"
+
+[traffic.far_m]
+name = "Distance to Disappear"
+value = 12_000.0
+unit = "m"
+range = [100.0, 90000.0]
+summary = "A ship that flies on its own disappears when it is more than {space.traffic.far_m} away from the ships of all players."
+source = "ours"
+see = "sim::universe_traffic"
+
+[traffic.most]
+name = "Most Ships"
+type = "u32"
+value = 24
+range = [0, 300]
+summary = "At most {space.traffic.most} ships that fly on their own are in one cell."
+source = "ours"
+see = "sim::universe_traffic"

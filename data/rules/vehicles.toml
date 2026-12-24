@@ -38,7 +38,19 @@ close to a free dock port of another craft. The two ports have to be within
 {vehicles.dock.angle_deg}, and the ship has to be slower than
 {vehicles.dock.speed_m_s} relative to the other craft. The other craft then
 draws the ship to its port. The ship leaves the port when its pilot asks again.
-A port that is larger than the port of the other craft does not fit.
+A port that is larger than the port of the other craft does not fit. The crew of an
+enemy ship keeps its ports shut until the ship is out of action.
+
+A tractor beam docks another ship by force. It takes hold of the ship that the
+missiles of the pilot are being locked on, or else of the nearest enemy or ship out
+of action. The ship has to be in front of a dock port that it fits, and it must not
+be faster than {vehicles.dock.beam_speed_m_s} relative to the ship with the beam.
+The beam has to stay on until the ship is at the port. The pilot of the ship with
+the beam lets it go with the key that docks. A boarding pod docks by force too. It
+docks where the other ship has a place for boarders to break in.
+
+When two ships are joined by force, everybody aboard one of them is an enemy of
+everybody aboard the other one until the ships part.
 
 A ship with an inside can have a ramp. People walk over it between the inside and
 the ground. The ramp is down while the ship stands on the ground and is not faster
@@ -99,6 +111,24 @@ summary = "A ship that leaves a dock port is pushed away with {vehicles.dock.pus
 source = "ours"
 see = "sim::world::craft_docks::docks"
 
+[dock.beam_speed_m_s]
+name = "Tractor Beam Speed"
+value = 60.0
+unit = "m/s"
+range = [1.0, 500.0]
+summary = "A tractor beam takes hold only of a ship that is not faster than {vehicles.dock.beam_speed_m_s} relative to the ship with the beam."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
+[dock.beam_turn_deg_s]
+name = "Tractor Beam Turn Rate"
+value = 30.0
+unit = "deg/s"
+range = [0.5, 180.0]
+summary = "A tractor beam turns a ship towards the port with {vehicles.dock.beam_turn_deg_s}."
+source = "ours"
+see = "sim::world::craft_docks::docks"
+
 [dock.ramp_m_s]
 name = "Ramp Speed"
 value = 0.5
@@ -107,6 +137,29 @@ range = [0.05, 5.0]
 summary = "A ship lets down its ramp when it stands on the ground and is not faster than {vehicles.dock.ramp_m_s}."
 source = "ours"
 see = "sim::world::craft_docks::ramps_down"
+
+[pods]
+title = "Escape Pods"
+summary = """
+A character leaves a ship in space with one of its escape pods. Somebody in a seat
+needs only the key. Somebody inside of the ship has to stand within
+{vehicles.seats.reach_m} of a pod. The pod flies away from the hull and has room for
+one character. It can dock at a station or at another ship, where the character gets
+out. Only a station with a workshop gives the ship a new pod.
+
+Some ships break up a while after they were put out of action in space. Everybody in
+their seats leaves in a pod before that. A wreck with somebody aboard and without a
+pod for them stays as it is.
+"""
+
+[pods.speed_m_s]
+name = "Launch Speed"
+value = 20.0
+unit = "m/s"
+range = [1.0, 200.0]
+summary = "An escape pod leaves its ship with {vehicles.pods.speed_m_s} on top of the speed of the ship."
+source = "ours"
+see = "sim::world::craft_pods::launch"
 
 [guns]
 title = "Guns and Damage"
@@ -349,6 +402,34 @@ range = [0.0, 1.0]
 summary = "Sensors find a cloaked vehicle only within {vehicles.effects.cloaked} of the distance from which they usually find it."
 source = "ours"
 see = "vehicle_api::power::VehicleCatalog::senses"
+
+[choices]
+title = "Pilots Who Give Up"
+summary = """
+An AI pilot can do more in a fight than attack. Its record says when it flees, throws
+its cargo away, surrenders or calls for help. The pilot compares how strong both sides
+are. The ships of its own side count when they are within {vehicles.choices.friends_m}.
+A call for help reaches ships of its side within {vehicles.choices.call_m} that attack
+nobody at that time. A ship that has surrendered stops, and nobody attacks it.
+"""
+
+[choices.friends_m]
+name = "Friends in a Fight"
+value = 6000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "An AI pilot counts on the ships of its side within {vehicles.choices.friends_m} when it decides whether to fight on."
+source = "ours"
+see = "sim::world::craft_choices::choose"
+
+[choices.call_m]
+name = "Call for Help"
+value = 15000.0
+unit = "m"
+range = [0.0, 100000.0]
+summary = "The call for help of an AI pilot reaches the ships of its side within {vehicles.choices.call_m}."
+source = "ours"
+see = "sim::world::craft_choices::choose"
 
 [crew]
 title = "Crews"

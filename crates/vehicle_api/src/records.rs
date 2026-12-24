@@ -124,6 +124,18 @@ record! {
         helmsman: Option<String> = None,
         /// How long the vehicle stays after that with the policy `despawn`.
         despawn_after_s: u32 = 0,
+        /// How long the vehicle stays in space after it was put out of action. Then it
+        /// breaks up. Characters in its seats leave in its escape pods before that, and
+        /// the vehicle stays as long as somebody is still aboard. Without this number it
+        /// never breaks up. A ship with an inside does not break up either.
+        breaks_up_ms: Option<u32> = None,
+        /// The sound of a vehicle out of action that breaks up.
+        breaks_up_sound: Option<String> = None,
+        /// Whether the vehicle also breaks up when it still works and nobody is in it, as
+        /// an escape pod does that nobody needs any more. It needs `breaks_up_ms`.
+        breaks_up_empty: bool = false,
+        /// Whether AI pilots and AI gunners leave the vehicle alone.
+        spared: bool = false,
         /// The script that runs for each event of the vehicle.
         scripts: BTreeMap<String, String> = BTreeMap::new(),
     }
@@ -425,11 +437,18 @@ record! {
         /// the vehicle. Without it the ramp is a part of the inside, and people walk
         /// down on it.
         door_at: Option<[f32; 3]> = None,
+        /// Only for a dock port. Whether it also docks at a hardpoint of the kind
+        /// `breach` on another vehicle, where its crew breaks through the hull.
+        breaches: bool = false,
         /// Where a character stands to repair the part, in metres from the middle of
         /// the vehicle. In a ship with an inside the place is inside. Without this
         /// field only a crew member in a seat with the channel `repair` and a station
         /// can repair the part.
         repair_at: Option<[f32; 3]> = None,
+        /// Only for a hardpoint of the kind `pod`. Where a character inside of the ship
+        /// stands to get into the escape pod, in metres from the middle of the vehicle.
+        /// Without this field only somebody in a seat can use the pod.
+        enter_at: Option<[f32; 3]> = None,
         /// Which guns fire together. A seat with the channel `weapon.1` fires
         /// the guns of group 1.
         group: u8 = 0,
@@ -619,6 +638,10 @@ record! {
         /// times as long as usual. A ship without a drive that works cannot jump, and
         /// the fastest drive counts when it has several.
         jump_drive: Option<f32> = None,
+        /// Makes the part an escape pod, which has the kind `pod`. This is the vehicle
+        /// that somebody leaves the ship in: a record of the kind `vehicle`. After that
+        /// the part has no points left, and only a station with a workshop can replace it.
+        pod: Option<String> = None,
         /// The model that is drawn at the hardpoint.
         model: Option<String> = None,
         /// The model that is drawn when the first one is not installed.
@@ -643,7 +666,8 @@ record! {
     pub struct ActiveRecord {
         /// The effect: `afterburner_burst` makes the vehicle faster,
         /// `shield_overcharge` charges its shields faster, `chaff` makes missiles
-        /// lose it, and `sensor_cloak` hides it from sensors.
+        /// lose it, `sensor_cloak` hides it from sensors, and `tractor_beam` pulls
+        /// another vehicle to a dock port of this one.
         effect: String,
         /// The key: `boost`, `special`, `countermeasures` or `jump`.
         slot: String,
@@ -657,6 +681,12 @@ record! {
         heat_cost: i32 = 0,
         /// How much power the part uses while the effect lasts.
         power_draw: i32 = 0,
+        /// Only for `tractor_beam`, which needs it. How far from the dock port the
+        /// beam takes hold of a vehicle, in metres.
+        reach_m: Option<u16> = None,
+        /// Only for `tractor_beam`, which needs it. How fast the beam pulls, in
+        /// metres per second.
+        pull_m_s: Option<u16> = None,
     }
 }
 
