@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use collision::{BoxWorld, Solid, UNIT};
+use sim::combat::fighter::{Fighter, Life};
 use sim::combat::sheet::{Sheet, factions};
 use sim::determinism::ground_point;
 use sim::interest::{Doors, goes_through};
@@ -299,6 +300,58 @@ fn is_kept(universe: &mut Universe, case: &str) -> bool {
     kept
 }
 
+/// The proving ground with a creature of the faction `own`, where the faction
+/// `hostile` fights the players.
+fn with_foe(hostile: u8, own: u8) -> Level {
+    crate::with_module(&at_war(hostile), |module| {
+        module.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            sheet: Some(Sheet {
+                faction: own,
+                max_hp: 70,
+                ..Sheet::commoner()
+            }),
+            ..ObjectData::unknown("foe", ground_point(-6.0, 0.0, 0.0), 0.0)
+        }));
+    })
+}
+
+/// Changes the creature of `with_foe` in A, and returns its id and its place.
+fn edit_foe(universe: &mut Universe, change: impl FnOnce(&mut Fighter)) -> (SimId, [f32; 3]) {
+    let mut found = None;
+    edit(universe, A, |cell| {
+        let creature =
+            |one: &&mut EntityState| matches!(one.kind, Kind::Object(ObjectKind::Creature, _));
+        let foe = cell.entities.iter_mut().find(creature);
+        let foe = foe.expect("the creature");
+        change(foe.fighter.as_mut().expect("it can fight"));
+        found = Some((foe.id, foe.player.expect("it has a body").origin));
+    });
+    found.expect("the cell was changed")
+}
+
+/// The mods of a cell read a character of the next cell as it is there.
+#[test]
+fn mods_read_who_is_next_door() {
+    for life in [Life::Alive, Life::Downed, Life::Dead] {
+        let mut universe = jedi_in(with_foe(factions::HOSTILE_2, factions::HOSTILE_2));
+        universe.add_portal(portal()).unwrap();
+        let (foe, _) = edit_foe(&mut universe, |fighter| {
+            (fighter.hp, fighter.life) = (1_200, life);
+        });
+        crate::step(&mut universe, 1);
+        let (_, read) = universe.next_door(B, foe).expect("B sees the creature");
+        let is = (
+            read.life,
+            read.hp,
+            read.max_hp,
+            read.side.faction,
+            read.side.party,
+        );
+        assert_eq!(is, (life, 1_200, 7_000, factions::HOSTILE_2, false));
+    }
+}
+
 /// The module and the scripts decide who is an enemy at a doorway, as they do in
 /// every other fight.
 #[test]
@@ -314,26 +367,8 @@ fn the_module_decides_who_is_an_enemy_at_a_doorway() {
         (HOSTILE_1, FRIENDLY_1, Some(HOSTILE_1), true),
         (HOSTILE_1, HOSTILE_1, Some(FRIENDLY_1), false),
     ] {
-        let level = crate::with_module(&at_war(hostile), |module| {
-            module.placements.push(Placement::Own(ObjectData {
-                kind: ObjectKind::Creature,
-                sheet: Some(Sheet {
-                    faction: own,
-                    ..Sheet::commoner()
-                }),
-                ..ObjectData::unknown("foe", ground_point(-6.0, 0.0, 0.0), 0.0)
-            }));
-        });
-        let mut universe = jedi_in(level);
-        let mut foe = [0.0; 3];
-        edit(&mut universe, A, |cell| {
-            let creature =
-                |one: &&mut EntityState| matches!(one.kind, Kind::Object(ObjectKind::Creature, _));
-            let creature = cell.entities.iter_mut().find(creature);
-            let creature = creature.expect("the creature");
-            creature.fighter.as_mut().expect("it can fight").faction = given;
-            foe = creature.player.expect("it has a body").origin;
-        });
+        let mut universe = jedi_in(with_foe(hostile, own));
+        let (_, foe) = edit_foe(&mut universe, |fighter| fighter.faction = given);
         doorway_around(&mut universe, [foe[0] + 60.0, foe[1], foe[2]]);
         let case = format!("war with {hostile}, a creature of {own}, then of {given:?}");
         assert_eq!(is_kept(&mut universe, &case), kept, "{case}");

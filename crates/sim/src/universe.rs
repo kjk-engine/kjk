@@ -33,7 +33,7 @@ use sim_world::universe_views::{
 use sim_world::world::{sheet_of, side_of};
 use sim_world::{
     Avatar, Away, Benched, Bolt, Clock, CombatLevel, Fighting, Id, NextId, Object, Placed, Player,
-    PlayerSheet, SharedSections, Streams,
+    PlayerSheet, RuleBookRes, SharedSections, Streams,
 };
 
 use crate::action::{Action, ActionRoute};
@@ -44,6 +44,7 @@ use crate::cell_index::{self, CellIndex};
 use crate::cell_pool::CellPool;
 use crate::cell_world::CellWorld;
 use crate::combat::damage::{Assessed, Blow, Member, PreResolved, Relation, Source, apply};
+use crate::combat::effects::sheet_now_with_rules;
 use crate::combat::fighter::Outcome;
 use crate::combat::sheet::flags;
 use crate::components::ModComponentTables;
@@ -53,7 +54,7 @@ use crate::kv::DeferredModEvents;
 use crate::math;
 use crate::script::{self, CampaignScriptState, CellScriptState, Pending};
 use crate::snapshot::{ModPause, Snapshot, Spawned, Stash};
-use crate::universe_band::{Band, Body, Candidate, Combatant, Libraries};
+use crate::universe_band::{Band, Body, Candidate, Combatant};
 use crate::universe_io::{UniverseHead, encode_portal, encode_transitions};
 use crate::universe_stash::encode_cell_frame;
 use crate::universe_traveller::Traveller;
@@ -718,6 +719,13 @@ impl Universe {
         self.transitions.len() < waiting
     }
 
+    /// The character `id` in a cell next to `cell`, as the mods of `cell` read it,
+    /// and the way to that cell.
+    pub fn next_door(&self, cell: CellId, id: SimId) -> Option<(&PortalNeighbor, &SeamEntityPose)> {
+        let world = &self.cells.get(&cell)?.sim().world;
+        world.resource::<PortalNeighborView>().find_entity(id)
+    }
+
     /// Checks line-of-sight across an open portal seam using BOTH cells' static
     /// collision geometry and Step 1 door states (`H9` / `M4-7`).
     pub fn check_cross_seam_los(
@@ -729,8 +737,7 @@ impl Universe {
         let Some(src) = self.cells.get(&src_cell) else {
             return false;
         };
-        let pn = src.sim().world.resource::<PortalNeighborView>();
-        let Some((nbr, pose)) = pn.find_entity(target_id) else {
+        let Some((nbr, pose)) = self.next_door(src_cell, target_id) else {
             return false;
         };
         let src_level = src.sim().world.resource::<CombatLevel>();
@@ -1461,10 +1468,9 @@ impl Universe {
         struct CachedSeamEntity {
             id: SimId,
             pos_dst: [f32; 3],
-            alive: bool,
             hp: i32,
             max_hp: i32,
-            life: u8,
+            life: sim_world::combat::Life,
             side: sim_world::object::Side,
         }
         struct CellCache {
@@ -1485,26 +1491,21 @@ impl Universe {
                     .states(dq.iter(world).map(|o| (o.index, &o.state)))
                     .unwrap_or_else(Vec::new)
             };
+            let now_ms = world.resource::<Clock>().time_ms;
+            let book = Arc::clone(&world.resource::<RuleBookRes>().0);
             let mut entities = Vec::new();
             let mut q = world.query::<Body<'static>>();
             for (id, avatar, player, fighting, sheet, object) in q.iter(world) {
                 let sheet = sheet_of(sheet, object);
                 let side = side_of(id.0, avatar, &fighting.0, &sheet);
-                // M10 (Opus review): carry real hp / max_hp / life so cross-seam AI
-                // never sees synthetic 100/100 values!
-                let life = match fighting.0.life {
-                    sim_world::combat::Life::Alive => 0,
-                    sim_world::combat::Life::Downed => 1,
-                    sim_world::combat::Life::Dead => 2,
-                };
-                let max_hp = i32::from(sheet.max_hp) * 100;
+                // The same health that a mod reads in the character's own cell.
+                let sheet = sheet_now_with_rules(sheet, &fighting.0, now_ms, &book);
                 entities.push(CachedSeamEntity {
                     id: id.0,
                     pos_dst: player.0.origin,
-                    alive: fighting.0.alive(),
                     hp: fighting.0.hp,
-                    max_hp,
-                    life,
+                    max_hp: i32::from(sheet.max_hp) * 100,
+                    life: fighting.0.life,
                     side,
                 });
             }
@@ -1536,7 +1537,6 @@ impl Universe {
                         id: e.id,
                         cell: dst,
                         pos_in_observer_units: from_neighbor.apply_units(e.pos_dst),
-                        alive: e.alive,
                         hp: e.hp,
                         max_hp: e.max_hp,
                         life: e.life,
@@ -1903,7 +1903,6 @@ impl Universe {
             let mut lock_pairs: Vec<(SimId, SimId)> = Vec::new();
             let mut staying: BTreeSet<SimId> = BTreeSet::new();
             let waiting_now = waiting.get_or_insert_with(|| Waiting::of(&waits, &mut self.cells));
-            let libraries = Libraries::of(&self.cells);
             {
                 let world = self.cells.get_mut(&other).unwrap().peek();
                 let active_leaps: BTreeSet<u32> = world
@@ -1921,7 +1920,7 @@ impl Universe {
                 let mut q = world.query::<Body<'static>>();
                 let scripts = &world.resource::<Scripts>().state;
                 for body in q.iter(world) {
-                    let (id, avatar, _, f, _, object) = body;
+                    let (id, _, _, f, _, object) = body;
                     let facts = object.and_then(|object| object.facts.as_deref());
                     let waits = |all: &Waiting| all.stays(id.0, f.0.mind.leader, other, owner);
                     if scripts.spawn_script_waits(id.0.0, facts)
@@ -1933,9 +1932,6 @@ impl Universe {
                         continue;
                     }
                     if band.takes(Combatant::of_body(body)) {
-                        if !libraries.go_along([other, owner], avatar, Some(f), object) {
-                            staying.insert(id.0);
-                        }
                         candidates.push(id.0);
                         // H2: keep saber-lock and grapple pairs together!
                         lock_pairs.extend(locked_with(&f.0).map(|partner| (id.0, partner)));
@@ -2028,7 +2024,6 @@ impl Universe {
         let mut candidates: Vec<Candidate> = Vec::new();
         let active_set: BTreeSet<CellId> = self.cells.keys().copied().collect();
         let waiting = Waiting::of(&self.waits, &mut self.cells);
-        let libraries = Libraries::of(&self.cells);
 
         for (&src_cell, cell) in &mut self.cells {
             let world = cell.peek();
@@ -2048,14 +2043,13 @@ impl Universe {
 
             let mut q = world.query::<(
                 &Id,
-                Option<&Avatar>,
                 Option<&Object>,
                 Option<&Player>,
                 Option<&Fighting>,
                 Option<&Bolt>,
             )>();
             let scripts = &world.resource::<Scripts>().state;
-            for (id, avatar, object, player, fighting, bolt) in q.iter(world) {
+            for (id, object, player, fighting, bolt) in q.iter(world) {
                 let pos_units = if let Some(p) = player {
                     if active_leaps.contains(&id.0.0) || active_links.contains(&id.0.0) {
                         continue;
@@ -2080,7 +2074,6 @@ impl Universe {
                         let leader = fighting.and_then(|f| f.0.mind.leader);
                         let mut partners = fighting.into_iter().flat_map(|f| locked_with(&f.0));
                         let facts = object.and_then(|object| object.facts.as_deref());
-                        let way = [src_cell, dst_cell];
                         candidates.push(Candidate {
                             entry: CrossingEntry {
                                 target_cell: dst_cell,
@@ -2092,7 +2085,6 @@ impl Universe {
                             is_past,
                             stays: band_pinned.contains(&id.0)
                                 || scripts.spawn_script_waits(id.0.0, facts)
-                                || !libraries.go_along(way, avatar, fighting, object)
                                 || waits(id.0, leader)
                                 || partners.any(|partner| waits(partner, None)),
                             flies: bolt.map(|bolt| bolt.0.velocity_at(now_ms)),

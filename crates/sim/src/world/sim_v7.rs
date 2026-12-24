@@ -99,6 +99,15 @@ struct ActorSnap {
     manual_move: bool,
 }
 
+/// `SimActorSummary::life` and the flag for it.
+fn life_for_mods(life: Life) -> (u8, u32) {
+    match life {
+        Life::Alive => (0, actor_flags::ALIVE),
+        Life::Dead => (1, actor_flags::DEAD),
+        Life::Downed => (2, actor_flags::DOWNED),
+    }
+}
+
 impl ActorSnap {
     fn from_world(world: &mut World, now: u64) -> BTreeMap<u32, ActorSnap> {
         let book = Arc::clone(&world.resource::<RuleBookRes>().0);
@@ -632,12 +641,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             }
             // Cross-seam target lookup via frozen Step 1 `PortalNeighborView` (`H4`).
             let (_, pose) = self.portal_neighbors?.find_entity(SimId(entity_id))?;
-            let mut af = 0u32;
-            if pose.alive {
-                af |= actor_flags::ALIVE;
-            } else {
-                af |= actor_flags::DEAD;
-            }
+            let (life, mut af) = life_for_mods(pose.life);
             if pose.side.party {
                 af |= actor_flags::IN_PARTY;
             } else if let Some(anchor) = self.party_anchor()
@@ -655,19 +659,14 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 max_hp: pose.max_hp,
                 actor_flags: af,
                 faction: pose.side.faction,
-                life: pose.life,
+                life,
                 driver_seat: u8::MAX,
                 ..SimActorSummary::default()
             });
         };
         let f = &snap.fighter;
         let sheet = &snap.effective;
-        let mut af = 0u32;
-        match f.life {
-            Life::Alive => af |= actor_flags::ALIVE,
-            Life::Downed => af |= actor_flags::DOWNED,
-            Life::Dead => af |= actor_flags::DEAD,
-        }
+        let (life, mut af) = life_for_mods(f.life);
         if snap.in_party {
             af |= actor_flags::IN_PARTY;
             if self.scripts_state.party.restrict {
@@ -766,11 +765,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             off_range_m: off.map_or(0.0, |w| weapon_reach_m(&w)),
             npc_ai_style,
             faction: snap.side.faction,
-            life: match f.life {
-                Life::Alive => 0,
-                Life::Dead => 1,
-                Life::Downed => 2,
-            },
+            life,
             driver_seat,
             weapon_set_active,
             main_delivery: delivery_to_u8(main.delivery),
@@ -1873,7 +1868,7 @@ fn exec_deal_combat_blow(
         let cross_cell = world
             .get_resource::<sim_world::PortalNeighborView>()
             .and_then(|pn| pn.find_entity(SimId(c.target)))
-            .filter(|(_, pose)| pose.alive)
+            .filter(|(_, pose)| pose.life == Life::Alive)
             .map(|(nbr, _)| nbr.neighbor_cell);
         if let Some(target_cell) = cross_cell {
             let landed = matches!(c.outcome, 1..=3);

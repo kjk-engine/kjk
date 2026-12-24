@@ -2183,7 +2183,7 @@ impl Snapshot {
             let sheet = instances.sheet_of(entity)?;
             Some(crate::module::Side {
                 id: entity.id.0,
-                faction: fighter.faction.unwrap_or(sheet.faction),
+                faction: crate::world::faction_of(fighter, &sheet),
                 party,
             })
         };

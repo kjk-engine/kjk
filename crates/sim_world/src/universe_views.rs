@@ -12,6 +12,7 @@ use bevy_ecs::prelude::Resource;
 use sim_core::cold_cx::{DeferredModEvent, KvSync, KvValue};
 use sim_core::{CellId, RigidXform, SimId};
 
+use crate::combat::Life;
 use crate::input::Seat;
 use crate::level::CombatLevel;
 use crate::object::Side;
@@ -322,10 +323,9 @@ pub struct SeamEntityPose {
     pub cell: CellId,
     /// Position already transformed into the *observing* cell's local sim units!
     pub pos_in_observer_units: [f32; 3],
-    pub alive: bool,
     pub hp: i32,
     pub max_hp: i32,
-    pub life: u8,
+    pub life: Life,
     pub side: Side,
 }
 

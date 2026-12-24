@@ -17,10 +17,6 @@
 //! side. It goes to the other cell when nothing keeps it any more
 //! (`Portal::passed`). So does one whose player's client loaded the cell late.
 //!
-//! A creature stays in its cell when the other cell's module lacks one of its
-//! scripts or its conversation (`Libraries`). Its death script would never run
-//! there.
-//!
 //! A bolt goes through when it flies towards the other cell. While somebody who
 //! stays in the doorway is in front of it, it stays too, or it could never hit
 //! that character.
@@ -33,14 +29,13 @@ use sim_core::math::{dot, sub};
 use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
 use sim_core::{CellId, CrossingEntry, SimId};
 use sim_world::object::{Adjustments, Side, party_faction, relation};
-use sim_world::world::{in_party, sheet_of, side_of};
+use sim_world::world::{faction_of, sheet_of, side_of};
 use sim_world::{Avatar, Fighter, Fighting, Id, Object, Player, PlayerSheet};
 
 use crate::cell_world::CellWorld;
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Sheet, factions};
 use crate::motion::EYE_HEIGHT;
-use crate::script::Library;
 use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::{Universe, seam_engagement};
 use crate::world::scripts::Scripts;
@@ -94,41 +89,10 @@ impl<'a> Combatant<'a> {
             fighter,
             side: Side {
                 id: entity.id.0,
-                faction: fighter.faction.unwrap_or(sheet.faction),
+                faction: faction_of(fighter, &sheet),
                 party: snapshot.in_party(entity),
             },
         })
-    }
-}
-
-/// The scripts and conversations of each cell. A cell without a module runs none.
-pub(crate) struct Libraries(BTreeMap<CellId, Arc<Library>>);
-
-impl Libraries {
-    pub fn of(cells: &BTreeMap<CellId, CellWorld>) -> Self {
-        let of_one = |cell: &CellWorld| {
-            let level = cell.sim().level();
-            level.module().and_then(|_| level.scripts().cloned())
-        };
-        let all = cells.iter().map(|(id, cell)| Some((*id, of_one(cell)?)));
-        Self(all.flatten().collect())
-    }
-
-    /// Whether a character can go from one cell to another with all that its
-    /// scripts and its conversation do. A member of the party always can.
-    pub fn go_along(
-        &self,
-        [from, to]: [CellId; 2],
-        avatar: Option<&Avatar>,
-        fighter: Option<&Fighting>,
-        object: Option<&Object>,
-    ) -> bool {
-        let facts = object.and_then(|object| object.facts.as_deref());
-        let (Some(facts), Some(here)) = (facts, self.0.get(&from)) else {
-            return true;
-        };
-        fighter.is_some_and(|fighter| in_party(avatar, &fighter.0))
-            || here.shares(facts, self.0.get(&to).map(Arc::as_ref))
     }
 }
 

@@ -2303,18 +2303,6 @@ impl Library {
         self.digests.get(&key(name)).copied()
     }
 
-    /// Whether `there` has the scripts and the conversation of `facts` as this
-    /// module has them. What this module lacks too does not count.
-    pub(crate) fn shares(&self, facts: &ObjectData, there: Option<&Library>) -> bool {
-        let is_shared = |script: &str| {
-            let digest = self.script_digest(script);
-            digest.is_none() || digest == there.and_then(|library| library.script_digest(script))
-        };
-        let talks = |library: &Library| library.dialogue(&facts.conversation).is_some();
-        (facts.scripts.iter()).all(|(_, script)| is_shared(script))
-            && (!talks(self) || there.is_some_and(talks))
-    }
-
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.programs.keys().map(String::as_str)
     }

@@ -1,20 +1,17 @@
 //! Scripts in the cells of a universe.
 
 use collision::UNIT;
-use fmt_odyssey::dlg::Dlg;
-use fmt_odyssey::gff::GffStruct;
 use script_ncs::vm::ObjectId;
-use sim::combat::fighter::Fighter;
-use sim::combat::sheet::{Sheet, factions};
+use sim::combat::sheet::Sheet;
 use sim::inventory::{Held, ItemFacts};
 use sim::module::{ModuleData, ObjectData, ObjectKind, Placement, Senses};
+use sim::script::FIRST_SCRIPTS_PER_STEP;
 use sim::script::presentation::SUMMARY_CLOSED;
-use sim::script::{FIRST_SCRIPTS_PER_STEP, Library};
 use sim::{CellId, Kind, Level, Seat, Universe, WorldConfig, id_space};
 
 use crate::{
-    A, B, C, at_war, avatar, edit, library, move_over, origin, portal, run_script, scripted,
-    snapshot, step, universe, with_module,
+    A, B, C, avatar, edit, library, move_over, origin, portal, run_script, scripted, snapshot,
+    step, universe, with_module,
 };
 
 /// The number of the event that `signals` sends.
@@ -194,124 +191,44 @@ fn creatures_of_a_new_cell_look_around_one_after_the_other() {
     assert!(most <= alone / 3, "{most} of {alone} in one tick");
 }
 
-/// A module with `library` in A and the level `there` in B, with an open doorway,
-/// near which the player stands in A. `change` gets the last creature of B, which
-/// stands at `x`.
-fn at_a_doorway(
-    library: &Library,
-    there: &Level,
-    x: f32,
-    change: impl FnOnce(&mut Fighter),
-) -> Universe {
-    let ground = at_war(factions::HOSTILE_1);
-    let module = ModuleData::clone(ground.module().expect("a module"));
-    let here = (Level::arena().with_module(module)).with_scripts(library.clone());
-    let mut universe = universe(&[(A, here), (B, there.clone())], 1);
-    universe.add_portal(portal()).expect("the cells are there");
-    let player = avatar(&mut universe, Seat(0));
-    edit(&mut universe, A, |cell| {
-        *origin(cell, player) = [60.0, 0.0, 40.0]
-    });
-    edit(&mut universe, B, |cell| {
-        let last = (cell.entities.iter_mut().rev())
-            .find_map(|entity| Some((entity.player.as_mut()?, entity.fighter.as_mut()?)));
-        let (body, fighter) = last.expect("a creature");
-        body.origin = [x, 0.0, 40.0];
-        change(fighter);
-    });
-    universe
-}
-
-/// How many creatures are in A and in B.
-fn creatures(universe: &mut Universe) -> [usize; 2] {
-    [A, B].map(|cell| {
-        (snapshot(universe, cell).entities.iter())
-            .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Creature, _)))
-            .count()
-    })
-}
-
 /// A creature goes to the cell on the other side of an open doorway after its
 /// spawn script has run, and not before. That is so for one that stands in the
 /// doorway, and for one near it whose enemy stands on the other side.
 #[test]
 fn a_creature_goes_through_a_doorway_after_its_first_script() {
     let arrives = r#"IncrementGlobalNumber("ARRIVED", 1);"#;
-    let scripts = scripted([("arrives", arrives), ("opens", "")]);
-    let arena = Level::arena().with_scripts(scripts.clone());
+    let arena = Level::arena().with_scripts(scripted([("arrives", arrives), ("opens", "")]));
     const FEW: usize = FIRST_SCRIPTS_PER_STEP;
     let places: [[f32; 3]; CROWD] = std::array::from_fn(|n| [3.0 + n as f32 / 4.0, 5.0, 1.0]);
     let full = crowded(&arena, &places, ("ScriptSpawn", "arrives"));
     // Its place along x, its faction, and the tick in which it goes. A fight is
     // looked for at the beginning of a tick, and a body in a doorway at the end.
     for (x, faction, goes) in [(-120.0, 0, 3), (-60.0, 1, 4)] {
-        let mut universe = at_a_doorway(&scripts, &full, x, |fighter| {
+        let mut universe = universe(&[(A, arena.clone()), (B, full.clone())], 1);
+        universe.add_portal(portal()).expect("the cells are there");
+        let player = avatar(&mut universe, Seat(0));
+        edit(&mut universe, A, |cell| {
+            *origin(cell, player) = [60.0, 0.0, 40.0]
+        });
+        edit(&mut universe, B, |cell| {
+            let last = (cell.entities.iter_mut().rev())
+                .find_map(|entity| Some((entity.player.as_mut()?, entity.fighter.as_mut()?)));
+            let (body, fighter) = last.expect("a creature");
+            body.origin = [x, 0.0, 40.0];
             fighter.faction = Some(faction);
         });
         for (tick, arrived) in (1..).zip([FEW, 2 * FEW, CROWD, CROWD]) {
             step(&mut universe, tick);
+            let creatures = [A, B].map(|cell| {
+                (snapshot(&mut universe, cell).entities.iter())
+                    .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Creature, _)))
+                    .count()
+            });
             let gone = usize::from(tick >= goes);
             assert_eq!(
-                (global(&universe, "ARRIVED"), creatures(&mut universe)),
+                (global(&universe, "ARRIVED"), creatures),
                 (arrived, [gone, CROWD - gone]),
                 "tick {tick}, faction {faction}"
-            );
-        }
-    }
-}
-
-/// A creature goes to another cell only when the module there has its scripts and
-/// its conversation. Otherwise it stays, and its own scripts go on. A companion
-/// goes with its leader in any case.
-#[test]
-fn a_creature_stays_where_its_scripts_are() {
-    let [own, other] = [1, 100].map(|by| format!(r#"IncrementGlobalNumber("BEATS", {by});"#));
-    let talk = Dlg::read(&GffStruct {
-        id: 0,
-        fields: Vec::new(),
-    });
-    let home = scripted([("beats", &own), ("opens", "")]).with_dialogue("talk", talk.clone());
-    let another = scripted([("beats", &other)]).with_dialogue("talk", talk.clone());
-    let silent = scripted([("beats", &own)]);
-    let empty = library().with_dialogue("talk", talk);
-    let level = Level::arena().with_scripts(home.clone());
-    let level = crowded(&level, &[[3.0, 5.0, 1.0]], ("ScriptHeartbeat", "beats"));
-    let level = with_module(&level, |module| {
-        let Some(Placement::Own(creature)) = module.placements.last_mut() else {
-            panic!("the creature is the last");
-        };
-        creature.conversation = "talk".into();
-    });
-    // In the doorway, and near it with an enemy on the other side.
-    let [inside, near] = [(-120.0, 0), (-60.0, 1)];
-    for (name, there, leader, goes) in [
-        ("the same", &home, None, true),
-        ("no script", &empty, None, false),
-        ("another version", &another, None, false),
-        ("no conversation", &silent, None, false),
-        ("no script", &empty, Some(Seat(0)), true),
-    ] {
-        for (x, faction) in [Some(inside), leader.is_none().then_some(near)]
-            .into_iter()
-            .flatten()
-        {
-            let case = format!("{name}, at {x}, leader {leader:?}");
-            let mut universe = at_a_doorway(there, &level, x, |fighter| {
-                fighter.faction = Some(faction);
-                fighter.mind.leader = leader;
-            });
-            for tick in 1..=1_000 {
-                step(&mut universe, tick);
-                if tick == 4 {
-                    let gone = usize::from(goes);
-                    assert_eq!(creatures(&mut universe), [gone, 1 - gone], "{case}");
-                }
-            }
-            let beats = global(&universe, "BEATS");
-            assert_eq!(
-                (1..100).contains(&beats),
-                leader.is_none(),
-                "{case}: {beats}"
             );
         }
     }
