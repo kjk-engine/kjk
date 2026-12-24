@@ -10,7 +10,7 @@
                                          takes over a new body first, and then builds everything that it changes
 
 Use it after a change of the body, of a tool or of an outfit file. All steps of one garment take one place in the job queue of the
-computer. While a step runs, the list of all files that it reads is written down with their contents as numbers.
+computer. The test alone takes no place, because it needs no graphics card. While a step runs, the list of all files that it reads is written down with their contents as numbers.
 A step runs again when one of these files has changed, and all later steps of the same garment follow by themselves, because
 they read what it wrote. A change of a comment does not count. A change of the looks in an outfit file only starts the painting and
 the export. A change in the man's file starts the woman's garment only when her garment takes over what has changed.
@@ -98,7 +98,7 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     moving = skirt or gown or any("guide" in x for x in layers.values())
     if moving:
         out.append(("guides", ["scales.py", "guide", name] if skirt else ["gown.py", "guide", name] if gown else ["coat.py", "guide", name] if coat else ["guides.py", name], 0))
-    out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))
+    out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 0))
     if more_looks(name):
         out.append(("looks", ["looks.py", name], 3))
     if paintings(name):
@@ -386,6 +386,9 @@ def queued(name: str, show: bool, always: bool) -> int:
     todo = steps(name)
     if show or "GPUQ_HELD" in os.environ or not (always or any(due(name, step) for step, _, _ in todo)):
         return bool(one(name, show, always))
+    if UNTIL == "check" and not always and name not in weapons() and all(step == "check" or not due(name, step) for step, _, _ in todo):
+        # The test alone needs 1 GB of memory and no graphics card, so it takes no place in the queue. `check.py` lets two run at once.
+        return subprocess.run([sys.executable, str(HERE / "rebuild.py"), name, "--inside", "--until", UNTIL], env=os.environ | {"PYTHONUTF8": "1", "CUDA_VISIBLE_DEVICES": "-1"}).returncode
     hung = STAMPS / name / "opening"
     for _ in range(3):
         hung.unlink(missing_ok=True)

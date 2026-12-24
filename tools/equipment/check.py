@@ -31,7 +31,9 @@ from scipy.spatial import cKDTree
 import bind
 import bound
 from common import BUILD, core, read_json, say, write_json
-from render import Tally, camera, renderer, sheet
+from only_one import one_of
+from render import camera, sheet
+from render_cpu import Numbers, Tally, above, below, nb
 
 LIMIT = 0.001
 VIEWS = [(yaw, 0) for yaw in (0, 90, 180, 270)] + [(0, 89.9), (0, -89.9)] + [(yaw, p) for yaw in (45, 135, 225, 315) for p in (35.3, -35.3)]
@@ -55,22 +57,6 @@ def seen(tri, first, last):
     return np.bincount(t, minlength=last - first)
 
 
-def below(p, way, v, f, under=0.015, room=0.03):
-    """Which points `p` have a surface over them, at most `room` metres above or `under` metres below them along `way`."""
-    from contact import tensor, torch
-
-    a, b, c = (tensor(v[f[:, k]]) for k in range(3))
-    ab, ac, out = b - a, c - a, []
-    for q, w in zip(tensor(p - under * way).split(512), tensor(way).split(512)):
-        w, to = w[:, None], q[:, None] - a
-        side, turned = torch.linalg.cross(w, ac[None]), torch.linalg.cross(to, ab[None])
-        flat = (ab * side).sum(2)
-        flat = torch.where(flat.abs() < 1e-12, torch.nan, flat)
-        s, t, far = (to * side).sum(2) / flat, (w * turned).sum(2) / flat, (ac * turned).sum(2) / flat
-        out.append(((s >= 0) & (t >= 0) & (s + t <= 1) & (far >= 0) & (far <= under + room)).any(1))
-    return torch.cat(out).cpu().numpy()
-
-
 def moving(name: str, level: int):
     """How far each point of a light mesh follows the moving cloth, from 0 to 1. The files of the guides tell it."""
     with np.load(BUILD / name / "light.npz") as z:
@@ -84,7 +70,7 @@ def moving(name: str, level: int):
 
 class Check:
     def __init__(self, name: str, level: int = 0, first: Check | None = None) -> None:
-        self.name, self.level, self.b, self.r = name, level, bound.Bound(name, level), renderer()
+        self.name, self.level, self.b, self.r = name, level, bound.Bound(name, level), Numbers()
         b = self.b
         self.f, self.skin_f, self.shape = b.f, b.skin.f, b.shape
         self.under = ((b.point < 0) & (b.deep_by > 0.002))[self.f].all(1)
@@ -99,13 +85,11 @@ class Check:
         self.depth = TUCK[level] * below(self.body, core.normals(self.body, self.skin_f), self.v, self.f) if TUCK[level] else None
         # The plates of the smallest model have no inner side, and the game draws it from both sides.
         self.layers = self.find_layers()
-        self.tally = Tally(self.r, self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2, self.layers)
+        self.tally = Tally(self.f, self.skin_f, self.cover, self.hidden, self.under, len(VIEWS), SIZE, level == 2, self.layers)
 
     def find_layers(self):
         """Which triangles lie below another part of the garment, which ones may lie above, the part of each triangle, and the table that
         tells for each triangle which parts lie above its own part at most `REACH` away."""
-        from contact import tensor, torch
-
         v, f = self.v, self.f
         part = self.b.point[f[:, 0]] + 1              # the tight suit is part 0
         count, corners = int(part.max()) + 1, v[f]
@@ -116,25 +100,14 @@ class Check:
         shown = np.zeros(len(f))
         for i in range(0, len(cams), 8):
             shown += seen(self.r.numbers([(v, f)], cams[i : i + 8], 1024)[0], 0, len(f))
-        a, b, c, n, own = tensor(corners[:, 0]), tensor(corners[:, 1]), tensor(corners[:, 2]), tensor(way), tensor(part, torch.long)
-        ab, ac, table = b - a, c - a, torch.nn.functional.one_hot(own, count).float()
-        above, seen_ = [], tensor(shown > 0, torch.bool)
-        for q, w, k in zip(tensor(corners.mean(1)).split(512), n.split(512), own.split(512)):
-            to = q[:, None] - a
-            side, turned = torch.linalg.cross(w[:, None], ac[None]), torch.linalg.cross(to, ab[None])
-            flat = (ab * side).sum(2)
-            flat = torch.where(flat.abs() < 1e-12, torch.nan, flat)
-            s, t, far = (to * side).sum(2) / flat, (w[:, None] * turned).sum(2) / flat, (ac * turned).sum(2) / flat
-            hit = (s >= 0) & (t >= 0) & (s + t <= 1) & (far > 0) & (far <= ROOM) & (w @ n.T > 0.3) & (own[None] != k[:, None]) & seen_
-            above.append((hit.float() @ table > 0).cpu().numpy())
-        above = np.concatenate(above)
-        inner = above.any(1) & (shown == 0)
+        over = above(corners, way, part, shown > 0, count, ROOM)
+        inner = over.any(1) & (shown == 0)
         near, middle = np.zeros((len(f), count), bool), corners.mean(1)
         for p_ in range(count):
             mine = np.nonzero(part == p_)[0]
-            for k in np.nonzero(above[mine[inner[mine]]].any(0))[0] if len(mine) else ():
-                below = mine[inner[mine] & above[mine, k]]
-                near[mine, k] = np.isfinite(cKDTree(middle[below]).query(middle[mine], distance_upper_bound=REACH)[0])
+            for k in np.nonzero(over[mine[inner[mine]]].any(0))[0] if len(mine) else ():
+                lower = mine[inner[mine] & over[mine, k]]
+                near[mine, k] = np.isfinite(cKDTree(middle[lower]).query(middle[mine], distance_upper_bound=REACH)[0])
         # A small place that can be seen in the middle of an inner layer has already come through on the base body. It counts as inner too.
         # The top of a rivet or of a buckle is no such place, because it is a large share of its part.
         point = np.unique(np.round(v, 5), axis=0, return_inverse=True)[1].ravel()
@@ -359,6 +332,13 @@ def tell(what: str, rows) -> dict:
 
 
 def main() -> None:
+    # Two tests run at once on a computer, and each one takes half of its processor cores.
+    nb.set_num_threads(max(1, nb.get_num_threads() // 2))
+    with one_of(2, "test"):
+        run()
+
+
+def run() -> None:
     name, what = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "all"
     if what == "show":
         # python check.py h_m show out.png "run 0.3000" "walk 0.1000"

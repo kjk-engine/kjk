@@ -189,14 +189,13 @@ WINE = "/usr/lib/wine/wine64"
 CARD = Path("/usr/lib64-nvidia/libEGL_nvidia.so.0").exists()          # a machine without a graphics card does the same work on its processor
 # The same versions as in the environment on the PC.
 PACKAGES = ["numpy==2.5.5", "scipy==1.18.1", "pillow==13.0.0", "opencv-python-headless==5.1.0.95", "scikit-image==0.26.0", "trimesh==5.2.6", "shapely==2.2.0", "rtree==1.4.1", "xatlas==0.0.11",
-            "meshoptimizer==0.2.30a0", "moderngl==5.13.0", "mapbox_earcut==2.1.0", "networkx==3.7", "cupy-cuda12x==14.3.0"]
+            "meshoptimizer==0.2.30a0", "moderngl==5.13.0", "mapbox_earcut==2.1.0", "networkx==3.7", "cupy-cuda12x==14.3.0", "numba==0.68.1"]
 TORCH = "torch==2.14.1"
 REMESHER = "gpytoolbox==0.3.8"           # sheets.py finds it in a folder of its own
 # The test of moving cloth plays clips out of the installed games. The games are not sent, so this step runs on the PC.
 AT_HOME = "cloth",
-# These steps take very long without a graphics card. A test of four garments takes 50 minutes there, and here it takes 1 to 3 minutes for each.
-# A machine that has no graphics card leaves them out.
-DRAWING = "check", "looks", "paint", "maps", "game"
+# These steps take very long without a graphics card. A machine that has none leaves them out. The test draws on processor cores, so it runs everywhere.
+DRAWING = "looks", "paint", "maps", "game"
 # These steps need up to 7 GB of video memory. Two of them fit on a card with 15 GB, three on one with 22 GB, and the others wait for their turn.
 HUNGRY = "overpaint.py", "maps.py"
 # Starts rebuild.py on Linux without a change in the garment tools: file locks, OpenGL without a screen, and Windows programs through wine.
@@ -333,8 +332,13 @@ def there_rebuild(spec: dict) -> dict:
     lost = [rel for rel, n in spec["want"].items() if not (HOME / rel).is_file() or numbers.of(HOME / rel) != n]
     if lost:
         return {"lost": lost}
-    before, told, lock = tree(numbers), set(), threading.Lock()
     garments = [p.stem for p in (HOME / "tools/equipment/outfits").glob("*_[mf].json")]
+    before, told, lock = tree(numbers), set(), threading.Lock()
+    # A run that was stopped may have left files here that never reached the other computer. A new run would take them for known ones and
+    # leave them out of its results.
+    for rel in [rel for rel in before if rel not in spec["want"] and owner(rel, garments) in spec["names"]]:
+        (HOME / rel).unlink()
+        del before[rel]
     print(f"  files ready after {time.time() - began:.0f} s", flush=True)
     env = os.environ | {"GPUQ_HELD": "1", "PYTHONUTF8": "1", "WINEDEBUG": "-all", "WINEPREFIX": str(ROOT / "wine"), "LD_LIBRARY_PATH": "/usr/lib64-nvidia", "PYTHONPATH": str(HOME / "tools/equipment")}
     env.pop("MPLBACKEND", None)

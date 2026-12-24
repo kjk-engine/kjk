@@ -46,8 +46,9 @@ designs, and `python item_list.py open` lists the ones that are not finished.
    The logs are in `equipment/stamps/<name>`. `rebuild.py` takes one place in the queue for each garment by itself, so it is started
    without `$Q`. All steps run in one process, because loading the libraries takes longer than most steps.
    A change of the looks in an outfit file only starts the painting and the export.
-   While the form is still changing, `$Q --gb 3 -- $PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the
-   worst in the last full test.
+   While the form is still changing, `$PY check.py <name> quick 0,1,2` tests only the bodies and frames that were the worst in the last full test.
+   `check.py` draws on processor cores (`render_cpu.py`) and needs 1 GB of memory, so it runs without `$Q`. A full test takes two to four minutes.
+   Two tests run at once on a computer, and further ones wait. Set `CUDA_VISIBLE_DEVICES=-1` for it, so that it leaves the graphics card alone.
 4. Look at it. `$Q --gb 3 -- $PY closeup.py h_m out.png -1 0 1.3 0 0.9` draws the fine form without the game. `$PY overpaint.py views h_m k1_01`
    draws the finished garment and the original from the same six places.
 5. Compare every part with the original from all four sides, and correct the outlines until number, form, place and colour match.
@@ -272,8 +273,8 @@ finished. After that `rebuild.py --show` finds nothing to do on this PC. A garme
 The owner's account allows one machine with a graphics card at a time, and another computer of the owner may take that place as soon as it is
 free. So never stop the machine to get a larger one, unless you can do without any machine for some hours.
 `$PY far.py up mac-gear-cpu --gpu none` starts a machine that has only processor cores. It can run beside the one with a graphics card, and it
-costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `guides`. `far.py` leaves out the later steps there, and
-`rebuild.py` does them on this PC. Never run `check.py` on such a machine. It takes 12 to 50 minutes there and 1 to 3 minutes on this PC.
+costs about an eighth. It suits small jobs with `far.py try`, and the steps from `build` to `check`. `far.py` leaves out the painting steps there, and
+`rebuild.py` does them on this PC.
 The account allows three machines of all kinds at the same time.
 
 The test of moving cloth needs the installed games, so it only runs on this PC. `rebuild` names the garments that still need it at the end, and
