@@ -945,6 +945,7 @@ crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/sim/src/replay.rs CLASSIC_FORCE_PUSH  # the recording version of one bump, a format version
+crates/sim/src/replay.rs SANDBOX_PROGRESSION  # first recording format with the Sandbox script block, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit
