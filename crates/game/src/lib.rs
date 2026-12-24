@@ -357,6 +357,7 @@ pub mod weather_data;
 pub mod wind;
 mod window_icon;
 pub mod workbench_view;
+pub mod worker;
 
 use std::path::Path;
 

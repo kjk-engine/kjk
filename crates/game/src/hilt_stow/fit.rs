@@ -196,8 +196,8 @@ pub fn fit(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
 /// the hilt's kind, length, radius and loop.
 type Key = (usize, u32, usize, usize, u8, [u32; 3]);
 
-/// The fits worked out so far, and `None` for each one that a thread of its
-/// own is working out (`ready`).
+/// The fits worked out so far, and `None` for each one that `FITTER` is to
+/// work out.
 static FITTED: Mutex<Vec<(Key, Option<Fit>)>> = Mutex::new(Vec::new());
 
 fn key(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Key {
@@ -211,22 +211,22 @@ fn key(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Key {
     )
 }
 
-fn known(key: &Key) -> Option<Option<Fit>> {
+fn known(key: &Key) -> Option<Fit> {
     FITTED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
         .find(|(known, _)| known == key)
-        .map(|&(_, fit)| fit)
+        .and_then(|&(_, fit)| fit)
 }
 
-fn keep(key: Key, fit: Option<Fit>) {
+fn keep(key: Key, fit: Fit) {
     let mut fitted = FITTED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match fitted.iter_mut().find(|(known, _)| *known == key) {
-        Some((_, kept)) => *kept = fit.or(*kept),
-        None => fitted.push((key, fit)),
+        Some((_, kept)) => *kept = Some(fit),
+        None => fitted.push((key, Some(fit))),
     }
 }
 
@@ -235,30 +235,29 @@ fn keep(key: Key, fit: Option<Fit>) {
 /// `ready` first.
 pub fn of(rig: &HipRig, shape: &HiltStowShape, side: usize) -> Fit {
     let key = key(rig, shape, side);
-    known(&key).flatten().unwrap_or_else(|| {
+    known(&key).unwrap_or_else(|| {
         let fit = fit(rig, shape, side);
-        keep(key, Some(fit));
+        keep(key, fit);
         fit
     })
 }
 
+static FITTER: crate::worker::Worker = crate::worker::Worker::new("hilt fit");
+
 /// Whether the fit of `shape` on `side` of `rig` is known, so that `of`
-/// takes no time. The first call has a thread of its own work it out. The
-/// async compute threads are not used, because on a first start they
-/// compile shaders for many seconds.
+/// takes no time. The first call has a thread work it out (`FITTER`).
 pub fn ready(rig: &'static HipRig, shape: &HiltStowShape, side: usize) -> bool {
     let key = key(rig, shape, side);
-    if let Some(fit) = known(&key) {
-        return fit.is_some();
+    {
+        let mut fitted = FITTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, fit)) = fitted.iter().find(|(known, _)| *known == key) {
+            return fit.is_some();
+        }
+        fitted.push((key, None));
     }
-    keep(key, None);
     let shape = *shape;
-    let worker = std::thread::Builder::new()
-        .name("hilt fit".into())
-        .spawn(move || keep(key, Some(fit(rig, &shape, side))));
-    if worker.is_err() {
-        of(rig, &shape, side);
-        return true;
-    }
+    FITTER.run(move || keep(key, fit(rig, &shape, side)));
     false
 }
