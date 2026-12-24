@@ -271,7 +271,6 @@ pub const SCREENS: &[Registered] = &[
     page("options_camera_default"),
     page("options_camera_melee"),
     page("options_camera_guns"),
-    page("options_camera_glide"),
     page("options_reticle"),
     page("options_health_fx"),
     page(crate::feedback::PAGE),
@@ -469,6 +468,23 @@ pub(crate) fn as_tall(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str
     for control in &mut gui.controls {
         if tags.contains(&control.tag.as_str()) {
             control.extent.height = height;
+        }
+    }
+}
+
+/// `gui`'s controls `tags` made as wide as the control `like`, and moved
+/// to start where it does across. Nothing without `like`.
+pub(crate) fn as_wide(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str) {
+    let Some((left, width)) = gui
+        .find(like)
+        .map(|like| (like.extent.left, like.extent.width))
+    else {
+        return;
+    };
+    for control in &mut gui.controls {
+        if tags.contains(&control.tag.as_str()) {
+            control.extent.left = left;
+            control.extent.width = width;
         }
     }
 }

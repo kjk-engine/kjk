@@ -1695,13 +1695,15 @@ fn next_feat_style() -> Result<String, String> {
 /// Each camera's Always Face Forward and First/Third Person
 /// (`CameraTune::stands_free`, `Enter::first_person`,
 /// `Settings::keep_view`):
-/// - By default every camera faces forward and remembers its view.
+/// - By default every camera faces forward and keeps the current view, and
+///   the view does not glide.
 /// - The melee camera's Always Face Forward off lets the character stand
 ///   free with a melee weapon only; locked on, or with a grenade readied,
 ///   it still faces forward. "Use Default Camera Settings" on the melee
 ///   camera, with the default camera's option off, changes neither.
-/// - First Person and Third Person always start there; Remember starts in
-///   the view the camera was last in, else the view now.
+/// - First Person and Third Person always start there; Keep Current View
+///   stays in the view now, whatever the camera was last in; Remember
+///   starts in the view the camera was last in, else the view now.
 /// - Each camera keeps its own last view: keeping the melee camera's
 ///   leaves the default camera's and the guns' as they were.
 fn camera_modes() -> Result<String, String> {
@@ -1711,6 +1713,7 @@ fn camera_modes() -> Result<String, String> {
     let at_rest = (
         kinds.map(|kind| defaults.faces_forward(kind)),
         kinds.map(|kind| defaults.enters(kind)),
+        defaults.view_glide,
     );
 
     let mut settings = Settings::defaults();
@@ -1732,6 +1735,7 @@ fn camera_modes() -> Result<String, String> {
         tune.faces_forward(Kind::Guns),
     );
 
+    settings.apply("camera.enter", "remember");
     settings.apply("camera.gun.enter", "first");
     settings.apply("camera.melee.enter", "third");
     let tune = settings.camera();
@@ -1741,6 +1745,8 @@ fn camera_modes() -> Result<String, String> {
         Enter::Third.first_person(Some(true), true),
         Enter::Remember.first_person(Some(true), false),
         Enter::Remember.first_person(None, true),
+        Enter::Keep.first_person(Some(true), false),
+        Enter::Keep.first_person(Some(false), true),
     ];
 
     let mut kept = Settings::defaults();
@@ -1749,7 +1755,7 @@ fn camera_modes() -> Result<String, String> {
     let after = kinds.map(|kind| kept.kept_view(kind));
 
     check(
-        at_rest == ([true; 3], [Enter::Remember; 3])
+        at_rest == ([true; 3], [Enter::Keep; 3], false)
             && free
                 == [
                     (false, false, false),
@@ -1758,7 +1764,7 @@ fn camera_modes() -> Result<String, String> {
                 ]
             && shared == (true, true)
             && enters == [Enter::Remember, Enter::Third, Enter::First]
-            && starts == [true, false, true, true]
+            && starts == [true, false, true, true, false, true]
             && after == [before[0], Some(true), before[2]],
         format!(
             "defaults {at_rest:?}; (free, locked, grenade) with melee off {free:?}; \

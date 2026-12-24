@@ -1505,8 +1505,6 @@ pub(crate) const DEFAULT_CAMERA_PAGE: &str = "options_camera_default";
 pub(crate) const MELEE_CAMERA_PAGE: &str = "options_camera_melee";
 /// The guns' camera page: its Default puts their camera back.
 pub(crate) const GUN_CAMERA_PAGE: &str = "options_camera_guns";
-/// The camera glide page: its Default puts back both glides.
-pub(crate) const GLIDE_PAGE: &str = "options_camera_glide";
 
 /// The key of Effects Quality (`effects_quality`).
 const EFFECTS: &str = "display.effects";
@@ -2456,14 +2454,12 @@ impl Settings {
             }
             (
                 "reset",
-                page @ (CAMERA_PAGE | DEFAULT_CAMERA_PAGE | MELEE_CAMERA_PAGE | GUN_CAMERA_PAGE
-                | GLIDE_PAGE),
+                page @ (CAMERA_PAGE | DEFAULT_CAMERA_PAGE | MELEE_CAMERA_PAGE | GUN_CAMERA_PAGE),
             ) => {
                 let reset: Vec<_> = match page {
                     DEFAULT_CAMERA_PAGE => camera_tune::DEFAULT.defaults().collect(),
                     MELEE_CAMERA_PAGE => camera_tune::MELEE.defaults().collect(),
                     GUN_CAMERA_PAGE => camera_tune::GUNS.defaults().collect(),
-                    GLIDE_PAGE => camera_tune::GLIDES.to_vec(),
                     _ => camera_tune::defaults().collect(),
                 };
                 for (name, default) in reset {

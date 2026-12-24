@@ -16,7 +16,8 @@
 //! Each camera's page also has Always Face Forward (`camera.face_forward`,
 //! `camera.melee.face_forward`, `camera.gun.face_forward`, each on by
 //! default) and First/Third Person (`camera.enter`, `camera.melee.enter`,
-//! `camera.gun.enter`: `remember`, the default, `first` or `third`).
+//! `camera.gun.enter`: `keep`, the default, `remember`, `first` or
+//! `third`).
 //! "Use Default Camera Settings" leaves both the weapon camera's own.
 //! With the option off for the camera in use, the character stands still
 //! while the mouse turns the camera around it, and faces the way it moves
@@ -24,14 +25,15 @@
 //! block, a gun aimed, a Force power or a grenade readied turns it to face where
 //! the camera looks (`CameraTune::stands_free`, `ATTACK_FACING`); moving
 //! and jumping alone never do. A camera
-//! coming into use starts in its First/Third Person: Remember is the view
+//! coming into use starts in its First/Third Person: Keep Current View
+//! stays in the view of the moment, as v0.25.0 did, and Remember is the view
 //! that camera was last in (`camera.view`, `camera.melee.view`,
 //! `camera.gun.view`), kept for each camera apart (`Enter`).
 //!
 //! The defaults are the camera overhaul's (#942): Camera Glide Steady,
 //! Camera Sway off, Camera Follow Tight and Interaction Stepping on. Always
 //! Face Forward is the exception: it is on, as in v0.25.0. v0.25.0's camera
-//! is a choice the player turns on: Camera Glide On, Camera Sway on and
+//! is a choice the player turns on: Camera Glide Quick, Camera Sway on and
 //! Camera Follow Loose. A file saved under older defaults moves to these
 //! once (`retire_old_defaults`).
 
@@ -107,8 +109,8 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// How the camera moves between the default, melee and guns cameras
 /// (`Glide`): `true`, `steady` or `false`.
 pub(crate) const GLIDE: &str = "camera.glide";
-/// Whether a change between first and third person glides (on unless set
-/// to `false`): into the eyes and out of them, whether the game or the
+/// Whether a change between first and third person glides (`true`; off,
+/// the default, also while unset, as v0.25.0 cut): into the eyes and out of them, whether the game or the
 /// player changes the view (`play_view::ViewGlide`). Off, it cuts.
 pub(crate) const VIEW_GLIDE: &str = "camera.view_glide";
 /// Whether the camera sways after a turn, as v0.25.0's camera did (`true`):
@@ -198,7 +200,7 @@ pub(crate) struct Profile {
 pub(crate) const DEFAULT: Profile = Profile {
     preset: PRESET,
     same: None,
-    own: [(FACE_FORWARD, "true"), (ENTER, "remember")],
+    own: [(FACE_FORWARD, "true"), (ENTER, "keep")],
     view: VIEW,
     keys: [RANGE.key, HEIGHT.key, SHOULDER.key, FOV.key],
     defaults: PRESETS[0].1,
@@ -209,7 +211,7 @@ pub(crate) const DEFAULT: Profile = Profile {
 pub(crate) const MELEE: Profile = Profile {
     preset: MELEE_PRESET,
     same: Some((MELEE_SAME, "true")),
-    own: [(MELEE_FACE_FORWARD, "true"), (MELEE_ENTER, "remember")],
+    own: [(MELEE_FACE_FORWARD, "true"), (MELEE_ENTER, "keep")],
     view: MELEE_VIEW,
     keys: [
         MELEE_RANGE_KEY,
@@ -225,7 +227,7 @@ pub(crate) const MELEE: Profile = Profile {
 pub(crate) const GUNS: Profile = Profile {
     preset: GUN,
     same: Some((GUN_SAME, "false")),
-    own: [(GUN_FACE_FORWARD, "true"), (GUN_ENTER, "remember")],
+    own: [(GUN_FACE_FORWARD, "true"), (GUN_ENTER, "keep")],
     view: GUN_VIEW,
     keys: [
         GUN_RANGE_KEY,
@@ -263,25 +265,27 @@ impl Kind {
 }
 
 /// Which view a camera starts in as it comes into use (`ENTER`): the view
-/// it was last in (`Remember`, the default, kept at the profile's `view`),
-/// or always the own eyes (`First`), or always the third-person camera
-/// (`Third`).
+/// of the moment (`Keep`, the default, as v0.25.0 did), or the view it was
+/// last in (`Remember`, kept at the profile's `view`), or always the own
+/// eyes (`First`), or always the third-person camera (`Third`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Enter {
     #[default]
+    Keep,
     Remember,
     First,
     Third,
 }
 
 impl Enter {
-    /// The choice a setting names (`first`, `third`; anything else is
-    /// `Remember`).
+    /// The choice a setting names (`remember`, `first`, `third`; anything
+    /// else is `Keep`).
     fn named(name: Option<&str>) -> Enter {
         match name {
+            Some("remember") => Enter::Remember,
             Some("first") => Enter::First,
             Some("third") => Enter::Third,
-            _ => Enter::Remember,
+            _ => Enter::Keep,
         }
     }
 }
@@ -355,10 +359,10 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
         .find(|profile| profile.keys.contains(&key))
 }
 
-/// The camera glide page's settings and their defaults: how the camera
-/// glides between the default, melee and guns cameras, and between first
-/// and third person.
-pub(crate) const GLIDES: [(&str, &str); 2] = [(GLIDE, "steady"), (VIEW_GLIDE, "true")];
+/// The camera page's glides and their defaults: how the camera glides
+/// between the default, melee and guns cameras, and between first and
+/// third person.
+pub(crate) const GLIDES: [(&str, &str); 2] = [(GLIDE, "steady"), (VIEW_GLIDE, "false")];
 
 /// Every camera setting and its default: how the camera glides between
 /// cameras, how it follows, whether the body fades, and all three cameras.
@@ -474,9 +478,11 @@ impl Tracking {
 /// the watched character readies, swaps and puts away weapons (`GLIDE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Glide {
-    /// v0.25.0's glide (`true`): into a weapon's camera briskly and back
-    /// out at leisure, only while the weapon is readied
-    /// (`play_view::glide_in_out`).
+    /// Quick, at v0.25.0's speeds (`true`): into a weapon's camera briskly
+    /// and back out at leisure as the weapon is put away. It moves the camera
+    /// exactly when `Steady` does: straight from one weapon's camera to the
+    /// other on a swap, and never out for a grenade, an item in use or a lock
+    /// picked (`play_view::glide_in_out`).
     On,
     /// The camera overhaul's glide (`steady`, also while unset): into a
     /// weapon's camera and back out in step with the weapon's put-away
@@ -628,7 +634,7 @@ impl CameraTune {
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
             glide: Glide::named(value(GLIDE).unwrap_or("steady")),
-            view_glide: value(VIEW_GLIDE).is_none_or(|on| on != "false"),
+            view_glide: value(VIEW_GLIDE) == Some("true"),
             tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
             face_forward: value(FACE_FORWARD).is_none_or(|on| on != "false"),
@@ -667,10 +673,12 @@ impl CameraTune {
 
 impl Enter {
     /// Whether a camera coming into use starts in the own eyes: always for
-    /// `First`, never for `Third`, and for `Remember` the view the camera
-    /// was last in (`kept`), else the view now (`now`).
+    /// `First`, never for `Third`, for `Keep` the view now (`now`), and for
+    /// `Remember` the view the camera was last in (`kept`), else the view
+    /// now.
     pub fn first_person(self, kept: Option<bool>, now: bool) -> bool {
         match self {
+            Enter::Keep => now,
             Enter::First => true,
             Enter::Third => false,
             Enter::Remember => kept.unwrap_or(now),

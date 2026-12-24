@@ -880,10 +880,10 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
-/// First/Third Person Glide's values.
+/// First/Third Person Glide's values, Off while unset.
 const VIEW_GLIDE_CHOICES: &[(&str, &str)] = &[
-    ("true", strings::VIEW_GLIDE_ON),
     ("false", strings::VIEW_GLIDE_OFF),
+    ("true", strings::VIEW_GLIDE_ON),
 ];
 
 /// How the camera moves between the default, melee and guns cameras
@@ -918,6 +918,7 @@ const ENTER: &str = "camera.enter";
 const MELEE_ENTER: &str = "camera.melee.enter";
 const GUN_ENTER: &str = "camera.gun.enter";
 const ENTER_CHOICES: &[(&str, &str)] = &[
+    ("keep", strings::ENTER_KEEP),
     ("remember", strings::ENTER_REMEMBER),
     ("first", strings::ENTER_FIRST),
     ("third", strings::ENTER_THIRD),
@@ -993,17 +994,15 @@ const WEAPON_CAMERA_FRAMED: &[&str] = &[
     "BTN_ADVANCED",
 ];
 
-/// The camera glide page's buttons, stacked where its layout's sliders
-/// were.
-const GLIDE_BUTTONS: &[&str] = &["BTN_GLIDE", "BTN_VIEWGLIDE"];
-
-/// The camera page's buttons, stacked where its layout's sliders were.
+/// The camera page's buttons, stacked where its layout's sliders were, as
+/// wide as their box, whose frame is hidden.
 const CAMERA_BUTTONS: &[&str] = &[
     "BTN_DEFAULTCAM",
     "BTN_MELEE",
     "BTN_GUN",
     "BTN_RETICLE",
     "BTN_GLIDE",
+    "BTN_VIEWGLIDE",
     "BTN_FOLLOW",
     "BTN_SWAY",
     "BTN_FADE",
@@ -1072,6 +1071,8 @@ enum Reshape {
     Lower(&'static [&'static str], &'static str),
     /// Controls made as tall as another (`like`).
     Tall(&'static [&'static str], &'static str),
+    /// Controls made as wide as another (`like`), and lined up with it.
+    Wide(&'static [&'static str], &'static str),
     /// A control made shorter by another's height (`like`) and the gap.
     Shorter(&'static str, &'static str),
     /// Every focus link cleared: the focus moves to the nearest control in
@@ -1100,7 +1101,7 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 53] = [
+const RESHAPED: [(&str, Reshape); 51] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1110,16 +1111,10 @@ const RESHAPED: [(&str, Reshape); 53] = [
         "options_camera",
         Reshape::Raise(CAMERA_BUTTONS, "LBL_MUSIC"),
     ),
+    // The buttons take the whole width of the box the sliders stood in,
+    // whose frame is hidden: a list of buttons needs no frame round it.
+    ("options_camera", Reshape::Wide(CAMERA_BUTTONS, "LBL_BAR4")),
     ("options_camera", Reshape::Unlinked),
-    (
-        "options_camera_glide",
-        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), GLIDE_BUTTONS),
-    ),
-    (
-        "options_camera_glide",
-        Reshape::Raise(GLIDE_BUTTONS, "LBL_MUSIC"),
-    ),
-    ("options_camera_glide", Reshape::Unlinked),
     (
         "options_camera_default",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), DEFAULT_CAMERA_TOP),
@@ -1323,7 +1318,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 18] = [
+const PAGES: [Spec; 17] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1585,6 +1580,7 @@ const PAGES: [Spec; 18] = [
             ("LBL_MOVIE", Hidden),
             ("SLI_MOVIE", Hidden),
             ("BTN_ADVANCED", Hidden),
+            ("LBL_BAR4", Hidden),
             (
                 "BTN_DEFAULTCAM",
                 OpenAs("options_camera_default", strings::DEFAULT_CAMERA),
@@ -1597,9 +1593,10 @@ const PAGES: [Spec; 18] = [
                 "BTN_GUN",
                 OpenAs("options_camera_guns", strings::GUN_CAMERA),
             ),
+            ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
             (
-                "BTN_GLIDE",
-                OpenAs("options_camera_glide", strings::CAMERA_GLIDE),
+                "BTN_VIEWGLIDE",
+                Cycle("camera.view_glide", VIEW_GLIDE_CHOICES),
             ),
             ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
             ("BTN_SWAY", Cycle("camera.sway", CAMERA_SWAY)),
@@ -1617,43 +1614,13 @@ const PAGES: [Spec; 18] = [
             ("BTN_DEFAULTCAM", Ours(strings::DEFAULT_CAMERA_HELP)),
             ("BTN_MELEE", Ours(strings::MELEE_CAMERA_HELP)),
             ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
-            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_PAGE_HELP)),
+            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
+            ("BTN_VIEWGLIDE", Ours(strings::VIEW_GLIDE_HELP)),
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
             ("BTN_SWAY", Ours(strings::CAMERA_SWAY_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
             ("BTN_VIGNETTE", Ours(strings::HEALTH_EFFECTS_HELP)),
-        ],
-    },
-    // Ours, the same layout: how the camera glides between the default,
-    // melee and guns cameras, and between first and third person. The
-    // layout's sliders are hidden here.
-    Spec {
-        name: "options_camera_glide",
-        layout: "optsound",
-        roles: &[
-            ("LBL_TITLE", Text(strings::CAMERA_GLIDE_OPTIONS)),
-            ("LBL_MUSIC", Hidden),
-            ("SLI_MUSIC", Hidden),
-            ("LBL_VO", Hidden),
-            ("SLI_VO", Hidden),
-            ("LBL_FX", Hidden),
-            ("SLI_FX", Hidden),
-            ("LBL_MOVIE", Hidden),
-            ("SLI_MOVIE", Hidden),
-            ("BTN_ADVANCED", Hidden),
-            ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
-            (
-                "BTN_VIEWGLIDE",
-                Cycle("camera.view_glide", VIEW_GLIDE_CHOICES),
-            ),
-            ("BTN_DEFAULT", Defaults),
-            ("BTN_BACK", Back),
-        ],
-        first: "BTN_GLIDE",
-        help: &[
-            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
-            ("BTN_VIEWGLIDE", Ours(strings::VIEW_GLIDE_HELP)),
         ],
     },
     // Ours, the same layout: the default camera, while the weapons are
@@ -1664,7 +1631,7 @@ const PAGES: [Spec; 18] = [
         roles: &[
             ("LBL_TITLE", Text(strings::DEFAULT_CAMERA_OPTIONS)),
             ("BTN_SAME", Cycle(FACE_FORWARD, FACE_FORWARD_CHOICES)),
-            ("BTN_VIEW", Dial(ENTER, ENTER_CHOICES, "remember")),
+            ("BTN_VIEW", Dial(ENTER, ENTER_CHOICES, "keep")),
             ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
             ("SLI_MUSIC", Slider("camera.range")),
             ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
@@ -1697,7 +1664,7 @@ const PAGES: [Spec; 18] = [
         roles: &[
             ("LBL_TITLE", Text(strings::MELEE_CAMERA_OPTIONS)),
             ("BTN_FACE", Cycle(MELEE_FACE_FORWARD, FACE_FORWARD_CHOICES)),
-            ("BTN_VIEW", Dial(MELEE_ENTER, ENTER_CHOICES, "remember")),
+            ("BTN_VIEW", Dial(MELEE_ENTER, ENTER_CHOICES, "keep")),
             ("BTN_SAME", Cycle(MELEE_SAME, USE_DEFAULT)),
             (
                 "LBL_MUSIC",
@@ -1759,7 +1726,7 @@ const PAGES: [Spec; 18] = [
         roles: &[
             ("LBL_TITLE", Text(strings::GUN_CAMERA_OPTIONS)),
             ("BTN_FACE", Cycle(GUN_FACE_FORWARD, FACE_FORWARD_CHOICES)),
-            ("BTN_VIEW", Dial(GUN_ENTER, ENTER_CHOICES, "remember")),
+            ("BTN_VIEW", Dial(GUN_ENTER, ENTER_CHOICES, "keep")),
             ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT_OFF)),
             (
                 "LBL_MUSIC",
@@ -3059,6 +3026,7 @@ impl Screen for Page {
                     crate::screens::lower_by(gui, tags, like, RESHAPE_GAP)
                 }
                 Reshape::Tall(tags, like) => crate::screens::as_tall(gui, tags, like),
+                Reshape::Wide(tags, like) => crate::screens::as_wide(gui, tags, like),
                 Reshape::Shorter(tag, like) => {
                     crate::screens::shorter_by(gui, tag, like, RESHAPE_GAP)
                 }

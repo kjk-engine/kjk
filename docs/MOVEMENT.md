@@ -252,13 +252,14 @@ walker going round a body it overlapped stopped and started step by step). `moti
   crosshair follows the Reticle page (UI.md) in either setting.
 - Each camera's page has a "First/Third Person" box with arrows
   (`camera.enter`, `camera.melee.enter`, `camera.gun.enter`): the view the
-  camera starts in as it comes into use. Remember (the default) starts in
-  the view that camera was last in, kept for each camera apart
+  camera starts in as it comes into use. Keep Current View (`keep`, the
+  default) stays in the view of the moment, as v0.25.0 did. Remember
+  starts in the view that camera was last in, kept for each camera apart
   (`camera.view`, `camera.melee.view`, `camera.gun.view`); First Person
   and Third Person always start there. The view key and the zoom still
   switch views at any time. "Use Default Camera Settings" leaves the
-  weapon cameras' own. First/Third Person Glide on the Camera Glide page
-  (`camera.view_glide`, on by default) glides every change of view, the
+  weapon cameras' own. First/Third Person Glide on the camera page
+  (`camera.view_glide`, off by default, as v0.25.0 cut) glides every change of view, the
   key's, the zoom's and a camera's start alike, over 0.3 seconds
   (`play_view::ViewGlide`); off, the view cuts. The view turns where the
   camera passes the back of the head (0.3 m from the eyes), so the camera
@@ -272,16 +273,17 @@ walker going round a body it overlapped stopped and started step by step). `moti
   last set for, `entered`, `stands_free`, `locked` and `first_person`), whether the crosshair looks and shows in `crosshair`,
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
-- Third Person Glide on the Camera Glide page, which the camera page's
-  Camera Glide button opens (`camera.glide`, `camera_tune::Glide`), has three choices: Steady (`steady`, the
-  default), On (`true`) and Off (`false`).
-- With Camera Glide On, the camera glides as v0.25.0's did. When the
+- The Camera Glide button on the camera page (`camera.glide`,
+  `camera_tune::Glide`) has three choices: Steady (`steady`, the
+  default), Quick (`true`) and Off (`false`).
+- With Camera Glide Quick, the camera glides at v0.25.0's speeds. When the
   watched character readies a weapon whose camera has its own settings,
-  the camera glides to that camera's framing over 0.3 seconds. As soon as
-  the weapon no longer counts as readied, the camera glides back to the
-  default camera over 1.2 seconds. That happens when the weapon is put
-  away, and also while the weapon is hidden for a grenade or for a clip
-  that hides the weapons, such as Security on a lock (`acting::hides_weapons`). A swap between a melee weapon
+  the camera glides to that camera's framing over 0.3 seconds. When the
+  weapon is put away, the camera glides back to the default camera over
+  1.2 seconds. Whenever Steady counts a weapon as still out, it keeps
+  the camera where it is: during a swap between two weapons, and while a
+  weapon is only tucked away for a grenade, an item in use, Security on a
+  lock or a mine. v0.25.0 glided back for those and out again after them. A swap between a melee weapon
   and a blaster, both with cameras of their own, glides the framing over
   0.3 seconds toward the guns' camera and over 1.2 seconds toward the
   melee camera. The steady glide below still decides the crosshair and

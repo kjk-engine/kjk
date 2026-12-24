@@ -918,10 +918,13 @@ Running and checking:
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
   reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
-  with its sliders hidden and nine copies of its Advanced button in their
-  place, `screens::stack_under` and `screens::raise_to`). The nine buttons
-  open the Default Camera, Melee Camera, Guns Camera and Camera Glide
-  pages and the Reticle Settings page (below), set how closely the camera follows, whether
+  with its sliders hidden and ten copies of its Advanced button in their
+  place, as wide as the sliders' box, whose frame is hidden,
+  `screens::stack_under`, `screens::raise_to` and `screens::as_wide`). The ten buttons
+  open the Default Camera, Melee Camera and Guns Camera pages and the
+  Reticle Settings page (below), set how the camera glides between
+  the cameras (Steady, Quick or Off) and whether a change between first and
+  third person glides (Off or On, `MOVEMENT.md`), how closely the camera follows, whether
   it sways after a turn and the body's fade (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on, no menu,
   conversation or photo mode is open, and the HUD shows the player alive with
@@ -934,10 +937,6 @@ Running and checking:
   a quarter of the way in, with a clear oval middle as wide as the
   screen is, wider on an ultrawide screen. A photo mode shot leaves it
   out.
-  The Camera Glide page is the same layout with its sliders hidden and two
-  copies of its Advanced button in their place: Third Person Glide, how the
-  camera glides between the cameras (Steady, On or Off), and First/Third
-  Person Glide (On or Off, `MOVEMENT.md`). Its Default puts both back.
   Each of the three cameras' pages is the same layout again: distance, height,
   shoulder and field of view on its sliders and the preset on its
   Advanced button, moved into the sliders' box. The melee and guns'
