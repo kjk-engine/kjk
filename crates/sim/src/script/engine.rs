@@ -1058,8 +1058,19 @@ impl Engine<'_> {
     }
 
     pub(super) fn trace(&mut self, text: &str) {
-        let line = format!("{:>8.2}s {}", self.view.now_ms as f64 / 1000.0, text);
+        let line = format!("{}s {text}", super::at(self.view.now_ms));
         self.report.line(line);
+    }
+
+    /// Traces that `script` starts for `caller`, as `deferred` code or not.
+    pub(super) fn trace_run(&mut self, script: &str, caller: ObjectId, deferred: bool) {
+        let run = super::RunLine {
+            ms: self.view.now_ms,
+            deferred,
+            script: script.to_string(),
+            caller,
+        };
+        self.report.keep(super::Traced::Run(Box::new(run)));
     }
 
     /// The `nth` (from 0) object tagged `tag` (`script::tagged`), of
@@ -6200,8 +6211,8 @@ impl Engine<'_> {
                 .push(format!("{script}: nested too deep"));
             return;
         }
-        *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
-        self.trace(&format!("run {script} for {}", name(caller)));
+        counted(&mut self.report.runs, script);
+        self.trace_run(script, caller, false);
         let mut nested = Engine {
             library,
             view: self.view,
@@ -7672,9 +7683,9 @@ impl Engine<'_> {
     }
 }
 
-/// Counts one more call of the routine `name` in `counts`. The name is
-/// copied only the first time the routine is counted.
-fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
+/// Counts one more call of the routine or run of the script `name` in
+/// `counts`. The name is copied only the first time it is counted.
+pub(super) fn counted(counts: &mut std::collections::BTreeMap<String, usize>, name: &str) {
     match counts.get_mut(name) {
         Some(count) => *count += 1,
         None => {

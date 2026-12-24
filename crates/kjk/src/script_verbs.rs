@@ -853,17 +853,18 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
             state.pending.len(),
             state.delayed.len()
         );
-        let shown = if trace { report.trace.len() } else { 60 };
+        let lines = report.first_lines(usize::MAX);
+        let shown = if trace { lines.len() } else { 60 };
         outln!(
             "  trace ({} lines{}):",
-            report.trace.len(),
+            lines.len(),
             if report.trace_dropped > 0 {
                 format!(", {} more dropped", report.trace_dropped)
             } else {
                 String::new()
             }
         );
-        for line in report.trace.iter().take(shown) {
+        for line in lines.iter().take(shown) {
             outln!("  {line}");
         }
         Ok(json!({
@@ -883,7 +884,7 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
             "missing": report.missing,
             "instructions": report.instructions,
             "globals": { "numbers": state.numbers, "booleans": state.booleans, "strings": state.strings },
-            "trace": report.trace,
+            "trace": lines,
         }))
     };
     match run() {

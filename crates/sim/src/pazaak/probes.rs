@@ -740,7 +740,7 @@ fn two_matches() -> Result<String, String> {
         .script_report()
         .trace
         .iter()
-        .any(|line| line.contains("no pazaak"));
+        .any(|line| line.text().contains("no pazaak"));
     let (mut won, mut together, mut both_held) = ([None; 2], false, false);
     for _ in 0..PLAYED_OUT {
         ground.advised();

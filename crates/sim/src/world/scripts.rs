@@ -2872,7 +2872,9 @@ impl SimWorld {
             carried
                 .report
                 .trace
-                .push(format!("left behind: {left} scripts and queues waiting"));
+                .push(crate::script::Traced::Line(format!(
+                    "left behind: {left} scripts and queues waiting"
+                )));
         }
         campaign.party.selection = None;
         campaign.party.restrict = false;

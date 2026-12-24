@@ -3460,8 +3460,9 @@ pub struct Report {
     /// updates, in order (I18, I19).
     pub talk: Vec<dialogue::Line>,
     /// One line a run and a call: the first `TRACE_LINES`, then the last
-    /// `TRACE_TAIL` (`tail`), those between dropped.
-    pub trace: Vec<String>,
+    /// `TRACE_TAIL` (`tail`), those between dropped. A call is written out
+    /// only when the trace is read (`first_lines`, `trace_lines`).
+    pub trace: Vec<Traced>,
     pub tail: std::collections::VecDeque<Traced>,
     pub trace_dropped: usize,
     /// Every script jump, where it was asked and where it landed
@@ -3598,11 +3599,10 @@ impl Report {
         self.keep(Traced::Line(text));
     }
 
-    /// A line kept: among the first written out, else into the tail as it
-    /// is (a call written out only when the trace is read).
+    /// A line kept as it is: among the first, else in the tail.
     fn keep(&mut self, traced: Traced) {
         if self.trace.len() < TRACE_LINES {
-            self.trace.push(traced.text());
+            self.trace.push(traced);
         } else {
             self.tail.push_back(traced);
             if self.tail.len() > TRACE_TAIL {
@@ -3612,9 +3612,14 @@ impl Report {
         }
     }
 
+    /// The trace's first lines, as many as `most`.
+    pub fn first_lines(&self, most: usize) -> Vec<String> {
+        self.trace.iter().take(most).map(Traced::text).collect()
+    }
+
     /// The trace kept: its first lines, how many were dropped, its last.
     pub fn trace_lines(&self) -> Vec<String> {
-        let mut lines = self.trace.clone();
+        let mut lines = self.first_lines(usize::MAX);
         if self.trace_dropped > 0 {
             lines.push(format!("… {} lines dropped …", self.trace_dropped));
         }
@@ -3623,14 +3628,25 @@ impl Report {
     }
 }
 
-/// A line of the trace's tail (`Report::tail`): written, or a routine's
-/// call kept as its parts, written out only when the trace is read
-/// (`Report::trace_lines`). Most calls fall out of the tail unread, and
-/// writing each out as it was made was much of a long run's trace.
+/// A line of the trace (`Report::trace`, `Report::tail`): written, or a
+/// routine's call kept as its parts, written out only when the trace is
+/// read (`Report::trace_lines`). Most calls are never read, and writing
+/// each out as it was made was a fifth of a new area's first step.
 #[derive(Debug, Clone)]
 pub enum Traced {
     Line(String),
+    Run(Box<RunLine>),
     Call(Box<CallLine>),
+}
+
+/// A script's start for the trace (`Traced::Run`): when (sim ms), whether
+/// it is deferred code, the script and its caller.
+#[derive(Debug, Clone)]
+pub struct RunLine {
+    pub ms: u64,
+    pub deferred: bool,
+    pub script: String,
+    pub caller: ObjectId,
 }
 
 /// A routine's call for the trace (`Traced::Call`): when (sim ms), the
@@ -3645,11 +3661,25 @@ pub struct CallLine {
     pub value: Option<vm::Value>,
 }
 
+/// The sim time `ms` as the trace shows it, in seconds.
+fn at(ms: u64) -> String {
+    format!("{:>8.2}", ms as f64 / 1000.0)
+}
+
 impl Traced {
     /// The line as the trace shows it.
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Traced::Line(text) => text.clone(),
+            Traced::Run(run) => {
+                let what = if run.deferred { "deferred" } else { "run" };
+                format!(
+                    "{}s {what} {} for {}",
+                    at(run.ms),
+                    run.script,
+                    name(run.caller)
+                )
+            }
             Traced::Call(call) => call.text(),
         }
     }
@@ -3661,7 +3691,7 @@ impl CallLine {
     fn text(&self) -> String {
         use std::fmt::Write as _;
         let call = self;
-        let mut line = format!("{:>8.2}s   {}(", call.ms as f64 / 1000.0, call.routine);
+        let mut line = format!("{}s   {}(", at(call.ms), call.routine);
         for (n, arg) in call.args.iter().enumerate() {
             let comma = if n > 0 { ", " } else { "" };
             let _ = match arg {
@@ -4019,8 +4049,7 @@ impl Step<'_> {
         } else {
             &mut self.report.runs
         };
-        *counts.entry(script.to_string()).or_insert(0) += 1;
-        let what = if code.is_some() { "deferred" } else { "run" };
+        engine::counted(counts, script);
         let ai_script =
             (event.ai).map(|_| (event.ai_script.clone()).unwrap_or_else(|| script.to_string()));
         let event = Event { ai_script, ..event };
@@ -4040,7 +4069,7 @@ impl Step<'_> {
             benched: false,
             failed: Vec::new(),
         };
-        engine.trace(&format!("{what} {script} for {}", name(caller)));
+        engine.trace_run(script, caller, code.is_some());
         let outcome = match code {
             Some(deferred) => vm::resume(program, routines, caller, deferred, &mut engine),
             None => vm::run(program, routines, caller, &mut engine),
