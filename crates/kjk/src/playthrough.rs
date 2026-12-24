@@ -1292,8 +1292,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 // The map's return: opened (its screen script asked), then
                 // pressed.
                 let mut returning = 0u8;
-                // An `exit` taken out by another way than its own (`takes`):
-                // that way and where it led.
+                // An `exit`, or a `to` in a fight (`strays`), taken out by
+                // another way than its own (`takes`): that way and where it
+                // led.
                 let mut astray: Option<String> = None;
                 // Since when the player has stood for code of its own due.
                 let mut cued_since: Option<u64> = None;
@@ -4346,7 +4347,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             .get(transition.via)
                             .and_then(|entity| Here::new(&level, &last, &refused).facts_of(entity));
                         left_by_exit = via.as_ref().is_some_and(|data| data.exit().is_some());
-                        if matches!(goal, Goal::Exit(_))
+                        let first_fight = in_fight && !options.coop && !strayed.contains_key(&at_goal);
+                        if strays(goal, first_fight)
                             && let (Some(own), Some(via)) = (way_out_facts.as_deref(), via.as_deref())
                             && via.exit().is_some()
                             && !takes(Some(own), via)
