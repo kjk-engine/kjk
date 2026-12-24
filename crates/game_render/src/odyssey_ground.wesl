@@ -138,7 +138,14 @@ fn ground_surface_at(
     slope_fade: f32,
     debris: f32,
 ) -> GroundPixel {
-    let w = ground_weights(world, lit);
+    var w = ground_weights(world, lit);
+@if(SAND_RELIEF) {
+    // The mask knows only KOTOR's own floors. Sand that a mod lays where none
+    // is, such as on a rock's ledge, would have no layer and draw black.
+    if max(max(w.x, w.y), max(w.z, w.w)) <= GROUND_LAYER_COUNTS {
+        w.x = 1.0;
+    }
+}
     let sand = ground_windy();
     let reach = select(vec2<f32>(8.0, 16.0), vec2<f32>(11.0, 26.0), sand);
     let fade = (1.0 - smoothstep(reach.x, reach.y, distance(world, view.world_position))) * slope_fade;
