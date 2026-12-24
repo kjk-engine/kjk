@@ -2121,9 +2121,9 @@ impl Universe {
                                 || waits(id.0, leader)
                                 || partners.any(|partner| waits(partner, None)),
                             flies: bolt.map(|bolt| {
-                                let moves = speeds.get(&[src_cell, dst_cell]);
-                                let door = moves.copied().unwrap_or_default();
-                                math::sub(bolt.0.velocity_at(now_ms), door)
+                                let velocity = bolt.0.velocity_at(now_ms);
+                                let door = speeds.get(&[src_cell, dst_cell]);
+                                door.map_or(velocity, |door| math::sub(velocity, *door))
                             }),
                         });
                     }
