@@ -519,6 +519,7 @@ crates/sim_world/src/motion.rs LAND_HOLD  # bit flag: motion_flags
 crates/sim_world/src/motion.rs NO_POWER  # bit flag: a step's events
 crates/sim/src/motion/mod.rs NUDGES  # a search grid: the 27 one-unit nudges' offsets
 crates/sim_world/src/motion.rs PACED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs PUSHED  # bit flag: motion_flags
 crates/sim_world/src/motion.rs ROLL  # bit flag: a step's events
 crates/sim_world/src/motion.rs ROLLING  # bit flag: motion_flags
 crates/sim_world/src/motion.rs RUNNING_BACK  # bit flag: motion_flags
@@ -830,6 +831,9 @@ crates/sim/src/world/locks.rs SUCCESS  # a talk table strref
 crates/sim/src/world/locks.rs TAKE_20  # a talk table strref
 crates/sim/src/world/movement.rs SUITED  # a talk table strref
 crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over: a move's stopping gap, no rule
+crates/sim/src/world/slide.rs PIECE  # the length of one piece of a slide, which only decides how closely it follows the floor
+crates/sim/src/world/slide.rs UNDER_FLOOR  # how far under the floor both games look for a blocked face
+crates/sim/src/world/slide.rs ON_CENTRE  # how near the start of a push counts as on it, a tolerance of a grenade's flight
 crates/sim_world/src/world.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
@@ -936,6 +940,7 @@ crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept 
 crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
+crates/sim/src/replay.rs CLASSIC_FORCE_PUSH  # the recording version of one bump, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit

@@ -183,6 +183,7 @@ fn a_scripted_attack_on_a_door_ends_when_the_door_opens() {
         trap: 0,
         character: None,
         persona: None,
+        away: false,
     };
     assert!(door(0).breakable(), "a shut locked door can be broken");
     assert!(
