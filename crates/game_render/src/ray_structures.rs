@@ -193,6 +193,14 @@ impl RangeAllocator {
         self.free(old, new_capacity - old);
     }
 
+    /// How much of the end is free, which a growth adds to.
+    pub fn free_tail(&self) -> u32 {
+        self.free
+            .last()
+            .filter(|&&(start, len)| start.saturating_add(len) == self.capacity)
+            .map_or(0, |&(_, len)| len)
+    }
+
     pub fn free_total(&self) -> u32 {
         self.free.iter().map(|&(_, l)| l).sum()
     }
@@ -2252,7 +2260,13 @@ fn settle_rooms(
                     .map_or(frame, |&(_, since)| since);
             }
             entry.unfit = rooms.len() - fit.len();
+            // A traced mesh that is still listed is only gone from the
+            // graphics card for now.
+            let traced_lost = rooms.iter().any(|room| {
+                entry.meshes.contains(&room.mesh) && !fit.iter().any(|fit| fit.mesh == room.mesh)
+            });
             if fit.is_empty()
+                || traced_lost
                 || entry.built == Some(wanted)
                 || frame.wrapping_sub(entry.since) < STABLE_FRAMES
             {
@@ -2293,8 +2307,8 @@ fn settle_rooms(
             }
             to_build.push((slot, next.parts.len() - 1, inputs));
         }
-        // The structures traced until now are whole, so they stay when one
-        // of the new ones is missing. A slot without any takes what there is.
+        // The structures traced until now stay when one of the new ones is
+        // missing. A slot without any takes what there is.
         let keep_old = next.refused && !entry.parts.is_empty();
         if !next.pieces.is_empty() && !keep_old {
             continue;

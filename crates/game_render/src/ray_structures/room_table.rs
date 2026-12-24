@@ -28,7 +28,7 @@ pub(super) struct RowsId(u64);
 struct Kept {
     triangles: u32,
     /// The first triangle's place in the table. Rows have none while the
-    /// table is full and the graphics card has no memory for a larger one.
+    /// table is full and the graphics card refuses a larger one.
     at: Option<u32>,
     written: u32,
     /// Empty once all are written.
@@ -49,7 +49,8 @@ pub(super) struct RoomTable {
     used: RangeAllocator,
     rows: BTreeMap<RowsId, Kept>,
     next: u64,
-    /// The frame on which the graphics card had no memory for a larger table.
+    /// The frame on which the graphics card last refused a larger table, for
+    /// want of memory or because a shader could not read all of it.
     refused: Option<u32>,
     /// Has every larger table refused, for the probe.
     #[cfg(feature = "probes")]
@@ -117,7 +118,7 @@ impl RoomTable {
     }
 
     /// Whether nothing is gained by waiting for `id`'s rows. They are
-    /// written, or the graphics card has no memory for them now. Those get
+    /// written, or the graphics card has no room for them now. Those get
     /// their place later, once there is some (`advance`).
     pub(super) fn settled(&self, id: RowsId) -> bool {
         self.rows
@@ -148,7 +149,7 @@ impl RoomTable {
                 if self.refused.is_none() {
                     bevy::log::warn!(
                         target: "video_memory",
-                        "the graphics card had no memory for the surfaces of {short} room triangles, so the traced light takes them as grey until it has"
+                        "the graphics card had no room for the surfaces of {short} room triangles, so the traced light takes them as grey until it has"
                     );
                 }
                 self.refused = Some(frame);
@@ -203,15 +204,26 @@ impl RoomTable {
         short
     }
 
-    /// Makes room for `more` triangles past the table's end. The graphics
-    /// card copies what the table holds, so nothing is written again.
+    /// Makes room for `more` triangles at the table's end. The graphics card
+    /// copies what the table holds, so nothing is written again.
     fn grow(&mut self, more: u32, (device, queue): (&RenderDevice, &RenderQueue)) -> bool {
         #[cfg(feature = "probes")]
         if self.refuse {
             return false;
         }
+        // A shader reads the whole table through one binding.
+        let limits = device.limits();
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size)
+            / ROW_BYTES;
+        let most = u32::try_from(most).unwrap_or(u32::MAX);
         let held = self.used.capacity();
-        let triangles = held.saturating_add(more).next_power_of_two();
+        let used = held - self.used.free_tail();
+        let Some(needed) = used.checked_add(more).filter(|&needed| needed <= most) else {
+            return false;
+        };
+        let triangles = needed.checked_next_power_of_two().unwrap_or(most).min(most);
         let Some(larger) = make(device, triangles) else {
             return false;
         };

@@ -38,6 +38,7 @@ pub fn room_probes() -> sim::probe::Checks {
             "rooms whose new structure is refused keep the old one",
             refused_structure(),
         ),
+        ("a table stays as small as a shader can read", bound_table()),
     ]);
     checks
 }
@@ -67,6 +68,16 @@ struct Area {
 impl Area {
     /// An area whose slots have rooms of so many triangles each.
     fn new(slots: &[(StreamSlot, &[u32])], per: usize) -> Result<Area, String> {
+        Area::with_binding(slots, per, None)
+    }
+
+    /// `new`, on a graphics card whose shaders read at most `binding` bytes of
+    /// one buffer.
+    fn with_binding(
+        slots: &[(StreamSlot, &[u32])],
+        per: usize,
+        binding: Option<u64>,
+    ) -> Result<Area, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::NOOP,
             backend_options: wgpu::BackendOptions {
@@ -82,11 +93,15 @@ impl Area {
             instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
         )
         .map_err(|error| format!("no empty backend: {error}"))?;
+        let mut limits = adapter.limits();
+        if let Some(binding) = binding {
+            limits.max_storage_buffer_binding_size = binding;
+        }
         let (device, queue) =
             bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("ray_structures probe"),
                 required_features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
-                required_limits: adapter.limits(),
+                required_limits: limits,
                 // SAFETY: the empty backend runs nothing on a graphics card.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..default()
@@ -517,6 +532,28 @@ fn refused_table() -> Result<String, String> {
     )
 }
 
+/// A shader can read 262,144 triangles. An area of 200,000 fits, but not
+/// beside its old rows after a room moved. It gets their place then.
+fn bound_table() -> Result<String, String> {
+    let binding = 262_144 * room_table::ROW_BYTES;
+    let mut area = Area::with_binding(&[(SLOT, &[100_000, 100_000])], GEOMETRIES, Some(binding))?;
+    area.built().map_err(at("the first build"))?;
+    area.turn(SLOT, 30.0);
+    let wanted = area.wanted(SLOT);
+    area.until(
+        "the surfaces after the move",
+        |area| Ok(area.traced(SLOT)? == wanted),
+        |area| {
+            let size = area.structures.room_tris.buffer().size();
+            (size <= binding)
+                .then_some(())
+                .ok_or(format!("the table has {size} bytes, more than {binding}"))
+        },
+    )?;
+    area.no_errors()?;
+    Ok("the table kept to the limit, and the moved rooms got the old rows' place".into())
+}
+
 /// A mesh leaves the graphics card while its area's new structure is being
 /// built, so that the structure cannot be made. The old one is traced until
 /// the mesh is back.
@@ -534,7 +571,11 @@ fn refused_structure() -> Result<String, String> {
         |area| Ok(area.slot(SLOT)?.next.is_none()),
         |_| Ok(()),
     )?;
-    area.traces(SLOT, &old).map_err(at("after the refusal"))?;
+    // Long enough for another try without the mesh.
+    for _ in 0..3 * STABLE_FRAMES {
+        area.frame();
+        area.traces(SLOT, &old).map_err(at("after the refusal"))?;
+    }
     area.table_holds(old.len())?;
     area.world
         .resource_mut::<RenderAssets<RenderMesh>>()
