@@ -462,6 +462,17 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
     let like = like?.clone();
     let material = like.faces.first().map_or(0, |face| face.material);
     let skin = mesh.skin.as_ref()?;
+    // The parts of one skin have the bones of their neighbours too
+    // (`ModelIr::lend_joints`). A file has only the bones that a point uses,
+    // because it holds at most 16 for each mesh.
+    let mut used = vec![false; skin.joints.len()];
+    for (joints, weights) in skin.vertex_joints.iter().zip(&skin.vertex_weights) {
+        for (&slot, _) in joints.iter().zip(weights).filter(|(_, w)| **w > 0.0) {
+            *used.get_mut(usize::from(slot))? = true;
+        }
+    }
+    let place = |slot: usize| used[..slot].iter().filter(|on| **on).count() as f32;
+    let places: Vec<f32> = (0..used.len()).map(place).collect();
     let mut bones = Skin {
         bone_map: vec![-1.0; nodes],
         q_bones: vec![[1.0, 0.0, 0.0, 0.0]; nodes],
@@ -471,7 +482,7 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
             .map(|(joints, weights)| {
                 let slot = |k: usize| {
                     if weights[k] > 0.0 {
-                        f32::from(joints[k])
+                        places[usize::from(joints[k])]
                     } else {
                         -1.0
                     }
@@ -481,8 +492,11 @@ fn file_mesh(mesh: &MeshIr, nodes: usize, like: Option<&Mesh>) -> Option<Mesh> {
             .collect(),
     };
     for (slot, (&joint, bind)) in skin.joints.iter().zip(&skin.inverse_binds).enumerate() {
+        if !used[slot] {
+            continue;
+        }
         let (turn, place) = parts(bind);
-        *bones.bone_map.get_mut(joint)? = slot as f32;
+        *bones.bone_map.get_mut(joint)? = places[slot];
         bones.q_bones[joint] = [turn.w, turn.x, turn.y, turn.z];
         bones.t_bones[joint] = place;
     }

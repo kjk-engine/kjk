@@ -240,9 +240,10 @@ fn binds_of(ir: &ModelIr) -> BTreeMap<usize, Affine3A> {
     binds
 }
 
-/// Hangs the plates on the largest bones of their joints. A model file has no
-/// place for a helper joint, so a model that is written for other programs
-/// needs this.
+/// Hangs the plates on the largest bones of their joints and takes the nodes
+/// of the joints out of the model. A model file has no place for a helper
+/// joint, so a model that is written as a file needs this. The nodes of the
+/// body lie before the joints and keep their numbers.
 pub fn fold(ir: &mut ModelIr, joints: &[HelperJoint]) {
     let main: BTreeMap<usize, usize> = (joints.iter())
         .map(|joint| (joint.node, joint.main()))
@@ -251,17 +252,15 @@ pub fn fold(ir: &mut ModelIr, joints: &[HelperJoint]) {
         return;
     }
     let binds = binds_of(ir);
+    let kept = |node: usize| node - main.range(..node).count();
     for mesh in &mut ir.meshes {
         let host = to_mat4(&ir.nodes[mesh.node].world);
+        mesh.node = kept(mesh.node);
         let Some(skin) = &mut mesh.skin else { continue };
         for slot in 0..skin.joints.len() {
             let Some(&bone) = main.get(&skin.joints[slot]) else {
                 continue;
             };
-            if let Some(known) = skin.joints.iter().position(|joint| *joint == bone) {
-                merge(skin, slot, known);
-                continue;
-            }
             let bind = match binds.get(&bone) {
                 Some(bind) => Mat4::from(*bind) * host,
                 None => to_mat4(&ir.nodes[bone].world).inverse() * host,
@@ -272,20 +271,48 @@ pub fn fold(ir: &mut ModelIr, joints: &[HelperJoint]) {
                 *rest = bind.transpose().to_cols_array_2d();
             }
         }
+        once(skin);
+        for joint in &mut skin.joints {
+            *joint = kept(*joint);
+        }
+    }
+    let mut at = 0;
+    ir.nodes.retain(|_| {
+        at += 1;
+        !main.contains_key(&(at - 1))
+    });
+    for node in &mut ir.nodes {
+        node.parent = node.parent.map(kept);
     }
 }
 
-/// Moves all weight of the slot `from` of a skin to the slot `to`.
-fn merge(skin: &mut SkinIr, from: usize, to: usize) {
-    let (from, to) = (from as u16, to as u16);
+/// Gives each bone one place in the list of a skin. The first place of a bone
+/// stays, and the weights of its other places go there.
+fn once(skin: &mut SkinIr) {
+    let mut first: Vec<usize> = Vec::with_capacity(skin.joints.len());
+    let places: Vec<u16> = (skin.joints.iter().enumerate())
+        .map(|(slot, joint)| {
+            let known = (first.iter()).position(|&other| skin.joints[other] == *joint);
+            known.unwrap_or_else(|| {
+                first.push(slot);
+                first.len() - 1
+            }) as u16
+        })
+        .collect();
+    if first.len() == skin.joints.len() {
+        return;
+    }
+    skin.joints = first.iter().map(|&slot| skin.joints[slot]).collect();
+    for binds in [&mut skin.inverse_binds, &mut skin.rest_inverse_binds] {
+        *binds = (first.iter())
+            .filter_map(|&slot| binds.get(slot).copied())
+            .collect();
+    }
     for (joints, weights) in (skin.vertex_joints.iter_mut()).zip(&mut skin.vertex_weights) {
-        for slot in 0..4 {
-            if joints[slot] != from || weights[slot] <= 0.0 {
-                continue;
-            }
-            match (0..4).find(|&other| joints[other] == to && weights[other] > 0.0) {
-                Some(other) => weights[other] += std::mem::take(&mut weights[slot]),
-                None => joints[slot] = to,
+        *joints = joints.map(|slot| places.get(usize::from(slot)).copied().unwrap_or(0));
+        for later in 1..4 {
+            if let Some(before) = (0..later).find(|&before| joints[before] == joints[later]) {
+                weights[before] += std::mem::take(&mut weights[later]);
             }
         }
     }

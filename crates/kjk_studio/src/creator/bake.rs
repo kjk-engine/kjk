@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use asset_odyssey::model::file_name;
 use vfs::resolver::Resolver;
 
 use super::bank::{Bank, BankSum, Side};
@@ -210,7 +211,11 @@ pub(super) fn start(
         .body
         .as_ref()
         .ok_or("The slider bank does not fit the body.")?;
-    let (body, head) = (&body.bound.base.name, &rig.head.bound.base.name);
+    // A body that was put together has a key behind the name of its file.
+    let (body, head) = (
+        file_name(&body.bound.base.name),
+        file_name(&rig.head.bound.base.name),
+    );
     if [body, head]
         .iter()
         .any(|old| old.eq_ignore_ascii_case(&names.body) || old.eq_ignore_ascii_case(&names.head))
