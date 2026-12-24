@@ -1,4 +1,4 @@
-{"gloves": {"start": 0.8, "material": "glove"}, "wrist": 97, "sleeve": 85,
+{"gloves": {"start": 0.8, "material": "glove"}, "wrist": 97, "sleeve": 85, "patch_folds": true, "suit_folds": {"seconds": 0.4, "loose": 1.4},
  "parts": [
   {"name": "leg_piping", "on": "thigh", "kind": "zone", "stripe": true, "material": "red_stripe", "line": [[80, 14], [84, 30], [87, 50], [88, 70], [90, 90]], "width": 27, "also": [{"on": "trunk", "line": [[80, 33], [80, 27], [82, 21]], "width": 27}, {"on": "shin", "line": [[82, 8], [87, 20], [87, 50], [88, 84]], "width": 27}]},
   {"name": "leg_stripe", "on": "thigh", "kind": "zone", "stripe": true, "material": "yellow_stripe", "line": [[80, 14], [84, 30], [87, 50], [88, 70], [90, 90]], "width": 20, "also": [{"on": "trunk", "line": [[80, 33], [80, 27], [82, 21]], "width": 20}, {"on": "shin", "line": [[82, 8], [87, 20], [87, 50], [88, 84]], "width": 20}]},
@@ -19,7 +19,7 @@
  ],
  "shared": {
   "materials": {
-   "suit": {"colour": [0.2, 0.18, 0.2], "rough": 0.72},
+   "suit": {"colour": [0.18, 0.165, 0.185], "rough": 0.76},
    "red_stripe": {"like": "cloth", "colour": [0.45, 0.07, 0.05]},
    "yellow_stripe": {"like": "cloth", "colour": [0.72, 0.56, 0.17]},
    "glove": {"colour": [0.42, 0.13, 0.18]},
@@ -43,11 +43,11 @@
    {"in": "flap_bar", "do": "bolt", "at": [31, 95.8], "size": 6, "height": 1.2, "material": "iron"},
    {"in": "sole", "do": "groove", "line": [[-179, 1.4], [179, 1.4]], "width": 2.6, "depth": 1.3},
    {"in": "belt", "do": "stitch", "inset": 3.4, "pitch": 4},
-   {"in": "belt", "do": "step", "outline": [[18, 32.6], [23, 32.6], [23, 39.4], [18, 39.4]], "height": 1.5, "corner": 1, "material": "keeper"},
-   {"in": "belt", "do": "step", "outline": [[58, 33.2], [63, 33.4], [63, 40.4], [58, 40.2]], "height": 1.5, "corner": 1, "material": "keeper"},
-   {"in": "belt", "do": "step", "outline": [[140, 37], [145, 36.8], [145, 44], [140, 44.2]], "height": 1.5, "corner": 1, "material": "keeper"},
-   {"in": "belt_buckle", "do": "slot", "outline": [[-6, 34.3], [8, 34.3], [8, 37.3], [-6, 37.3]], "depth": 1.6, "corner": 1.5, "material": "inlay"},
-   {"in": "belt_buckle", "do": "paint", "outline": [[-6, 35.4], [2.6, 35.4], [2.6, 36.2], [-6, 36.2]], "corner": 0.5, "material": "dark"},
+   {"in": "belt", "do": "step", "outline": [[18, 28], [23, 28], [23, 50], [18, 50]], "height": 1.5, "corner": 1, "material": "keeper"},
+   {"in": "belt", "do": "step", "outline": [[58, 28], [63, 28], [63, 50], [58, 50]], "height": 1.5, "corner": 1, "material": "keeper"},
+   {"in": "belt", "do": "step", "outline": [[140, 28], [145, 28], [145, 50], [140, 50]], "height": 1.5, "corner": 1, "material": "keeper"},
+   {"in": "belt_buckle", "do": "slot", "inset": 7, "depth": 1.6, "material": "inlay"},
+   {"in": "belt_buckle", "do": "slot", "inset": 14, "depth": 2.4},
    {"in": "hip_strap", "do": "step", "outline": [[40, 18.6], [50, 18.6], [50, 23], [40, 23]], "height": 1.6, "corner": 1.5, "material": "steel"},
    {"in": "holster", "do": "stitch", "inset": 9, "pitch": 5},
    {"in": "holster_flap", "do": "stitch", "inset": 4, "pitch": 4.5},

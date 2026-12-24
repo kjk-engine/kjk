@@ -214,6 +214,45 @@ def unfold(v, f, skin, want: float, rounds: int = 8, ends=None):
     return x
 
 
+def patch_folds(v, f, skin=None, want: float = 0.0, reach: float = 0.03):
+    """Puts new cloth where a soft surface folds over itself. An outfit file asks for it with "patch_folds": true.
+
+    `unfold` smooths the old cloth, and in a narrow place such as the crotch the two sides can then pass through each other. Here the
+    cloth up to `reach` metres around a fold is forgotten. A patch is stretched from the ring around it, and it leaves the skin on
+    the shortest way in small steps.
+    """
+    n = core.unit(even(v, f, core.normals(v, f), 0.02))
+    flat = core.unit(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]))
+    bad = (flat * n[f].mean(1)).sum(1) < 0.35
+    if not bad.any():
+        return v
+    near = core.B.cKDTree(v[np.unique(f[bad])]).query(v)[0]
+    ids, h = np.unique(f[(near < reach + 0.05)[f].all(1)], return_inverse=True)
+    h = h.reshape(-1, 3)
+    free = near[ids] < reach
+    free[np.isin(ids, layout.rim_of(f))] = False
+    hold = np.where(free, 1e-6, 1e4)
+    hold[np.unique(layout.rim_of(h))] = 1e6
+    old = v[ids]
+    y = np.where(free[:, None], fine.fair(old, h, 0.05, hold), old)
+    if skin is not None:
+        surf = core.B.Surface(skin.v, skin.f, 16)
+        long = float(np.median(np.linalg.norm(y[h[:, 0]] - y[h[:, 1]], axis=1)))
+        soft = solver(sp.eye(len(y)) + (0.008 / long) ** 2 / 6 * core.edge_laplacian(y, h)).solve
+        for _ in range(40):
+            _, tri, _, d = surf.closest(y, core.normals(y, h), 0.0)
+            need = np.clip(want - d, 0, 0.0015) * free
+            if need.max() < 3e-4:
+                break
+            push = need[:, None] * surf.fn[tri]
+            y = y + np.where((need > 0)[:, None], push, soft(push)) * free[:, None]
+            y = np.where(free[:, None], fine.fair(y, h, 0.012, np.where(free, 1.0, 1e4)), y)
+    out = v.copy()
+    out[ids] = y
+    say(f"  {int(bad.sum())} folded triangles got new cloth around them, which lies up to {1000 * np.linalg.norm(out - v, axis=1).max():.0f} mm from the old one")
+    return out
+
+
 def calm(v, f, high, reach: float, hold, most: float = 0.006):
     """Takes the bumps out of a zone. `hold` is large where the old values stay.
 
@@ -456,6 +495,20 @@ def sheet_form(part: pt.Part, ch, s, high, way, d) -> np.ndarray:
     return out
 
 
+def outer_sheet(ch, v, f, n) -> np.ndarray:
+    """Which triangles belong to the outermost sheet. The original can have two sheets above each other, such as a loose shoulder shell
+    over the sleeve, and an outline on a chart then cuts a piece out of both."""
+    who = core.pieces(f, len(v))[f[:, 0]]
+    at, keep = ch.metres(*ch.place(v)), np.ones(len(f), bool)
+    for a in np.unique(who):
+        i, others = np.unique(f[who == a]), np.unique(f[who != a])
+        if len(others):
+            far, k = core.B.cKDTree(at[others]).query(at[i])
+            above = (far < 0.006) & (((v[others[k]] - v[i]) * n[i]).sum(1) > 0.001)
+            keep[who == a] = above.mean() < 0.5
+    return keep
+
+
 def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     """One part as a mesh: its rounded outside and the wall at its edge.
 
@@ -511,6 +564,8 @@ def plate(part: pt.Part, ch, s, high, way, height, hidden=None, moved=None):
     who = core.pieces(f, len(v))
     size = np.bincount(who[f[:, 0]], minlength=who.max() + 1)
     f = f[size[who[f[:, 0]]] > 0.6 * size.max()]
+    if p.get("outer"):
+        f = f[outer_sheet(ch, v, f, n)]
     v, f, (x, n, d), _ = tidy(v, f, [x, n, d])
     rim = layout.rim_of(f)
     # The cut has small steps from triangle to triangle. This makes the edge a clean line.
@@ -695,7 +750,8 @@ def build(name: str) -> dict:
             cover, bare = (np.where(inside[k] > 0, np.minimum(c, 0.0), c) for c in (cover, bare))
     suit = s.v + fine.fair((high - SINK * STEP(-0.022, -0.004, cover))[:, None], s.f, 0.02, hold, s.v) * n
     suit = lay_on_skin(suit, s.f, skin, close, far, ends)
-    suit = unfold(out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends), s.f, skin, 0.0025, ends=ends)
+    suit = out_of_skin(suit, s.f, skin, np.full(len(suit), 0.0025), 0.015, 3, ends)
+    suit = patch_folds(suit, s.f, skin, 0.0025) if o.get("patch_folds") else unfold(suit, s.f, skin, 0.0025, ends=ends)
     bones = main_bones(ps, s, inside)
     for k, (p, q) in enumerate(made):
         if p.p.get("layer"):
@@ -938,8 +994,11 @@ def unglue(v, f, every: bool = False):
     return f, old
 
 
-def close_holes(s, most: float = 0.55):
-    """Closes the holes that the original has where nobody looked, such as in the armpits. The neck, the hands and the legs stay open."""
+def close_holes(s, most: float = 0.55, armpit: float = 0.9):
+    """Closes the holes that the original has where nobody looked, such as in the armpits. The neck, the hands and the legs stay open.
+
+    `most` is the longest edge of a hole in meters. A hole in the armpit may have an edge of up to `armpit` meters, because some
+    suits are open from the chest to the shoulder blade there. The opening of a sleeve lies farther out and stays open."""
     whole, old = unglue(s.v, s.f)
     v, v0, f, w = s.v[old], s.v0[old], whole, s.w[old]
     for l in layout.loops(whole):
@@ -947,7 +1006,8 @@ def close_holes(s, most: float = 0.55):
         rim = rim[np.isin(rim[:, 0], l)]
         long = np.linalg.norm(v[rim[:, 0]] - v[rim[:, 1]], axis=1).sum()
         m = v[l].mean(0)
-        if long > most or abs(m[0]) > 0.45 or m[1] < 0.5 or m[1] > 1.48:
+        limit = armpit if abs(m[0]) < 0.35 and m[1] > 1.2 else most
+        if long > limit or abs(m[0]) > 0.45 or m[1] < 0.5 or m[1] > 1.48:
             continue
         same = lips(v, rim)
         if same is not None:
@@ -1078,7 +1138,8 @@ def plain(o: dict, name: str = ""):
         with np.load(path) as z:
             return fine.Surface(**{k: [str(b) for b in z[k]] if k == "bones" else z[k] for k in z.files})
     s = surface(o)
-    return fine.Surface(s.v, fine.fair(s.v, s.f, PLAIN), s.f, s.uv, s.old, s.piece, s.w, s.bones)
+    v = fine.fair(s.v, s.f, PLAIN)
+    return fine.Surface(s.v, patch_folds(v, s.f) if o.get("patch_folds") else v, s.f, s.uv, s.old, s.piece, s.w, s.bones)
 
 
 def same_halves(s, sign: int):

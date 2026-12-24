@@ -12,7 +12,7 @@
   {"name": "back", "on": "trunk", "lift": 3, "over": ["side_band"], "outline": [[186, 110.4], [146, 110.4], [140.6, 107.6], [138, 104], [131, 101.6], [122.4, 100.6], [120.8, 97.6], [126.2, 90.7], [129, 84.4], [131.4, 75.4], [134.6, 61.6], [186, 61.2]]},
   {"name": "back_panel", "on": "trunk", "kind": "box", "on_top_of": "back", "thick": 3.4, "round": 2.2, "corner": 5, "outline": [[186, 107.4], [152, 107.4], [142.4, 102.6], [136.4, 96.4], [131.8, 89.6], [134.4, 82], [137.8, 77.4], [186, 77]]},
   {"name": "back_low", "on": "trunk", "lift": 2, "thick": 5, "round": 2, "material": "dirty", "over": ["side_band"], "outline": [[186, 60.6], [136.6, 60.8], [134, 53.2], [132.6, 46.6], [133.6, 40.5], [135, 35.2], [186, 34.8]]},
-  {"name": "back_clip", "on": "trunk", "kind": "box", "on_top_of": "back", "material": "iron", "thick": 7, "outline": [[124.6, 99], [132, 99.2], [135.6, 96.2], [131.4, 93.4], [127.4, 93.8]]},
+  {"name": "back_clip", "on": "trunk", "kind": "box", "on_top_of": "back", "material": "latch", "thick": 7, "outline": [[124.6, 99], [132, 99.2], [135.6, 96.2], [131.4, 93.4], [127.4, 93.8]]},
   {"name": "strap_plate", "on": "top", "outline": [[11.6, 3.2], [13, 4], [16.6, 3.8], [17.8, 2.4], [19, -1.6], [19.4, -5], [18.8, -8.6], [17.6, -10.8], [13, -10.8], [12, -8.6], [11.6, -4]], "lift": 3, "thick": 5, "round": 2.2, "over": ["chest", "back"]},
   {"name": "shoulder", "on": "shoulder", "material": "paint", "outline": [[-8.4, -4], [-6.8, 0], [-4.6, 2.4], [0, 3.3], [3.4, 4], [6, 4.2], [7.8, 3.4], [8.7, 1], [8.9, -1.6], [8.3, -3.2], [7.3, -4.7], [5.8, -6.4], [3, -8], [0, -8.5], [-3.6, -8.6], [-7, -7.4], [-8.2, -5.6]], "lift": 4, "thick": 6, "round": 2.5, "inside": 200, "open": true}
  ],
@@ -20,11 +20,12 @@
   {"name": "k1_01", "label": "White", "items": [["k1", 1]], "texture": "pmbe01",
    "materials": {
     "plate": {"colour": [0.75, 0.745, 0.72], "rough": 0.42, "wear": 0.45, "stained": 1.0},
-    "dirty": {"like": "plate", "colour": [0.55, 0.54, 0.52], "rough": 0.5, "wear": 0.5, "stained": 1.0},
-    "paint": {"colour": [0.56, 0.66, 0.65], "rough": 0.4, "wear": 0.6, "stained": 0.8},
+    "dirty": {"like": "plate", "colour": [0.6, 0.595, 0.575], "rough": 0.5, "wear": 0.5, "stained": 1.0},
+    "paint": {"colour": [0.48, 0.545, 0.51], "rough": 0.4, "wear": 0.6, "stained": 1.0},
     "teal": {"like": "plate", "colour": [0.53, 0.64, 0.645], "rough": 0.5, "wear": 0.25, "stained": 0.3},
     "collar": {"like": "scarf", "colour": [0.55, 0.06, 0.04]},
-    "yoke": {"like": "cloth", "colour": [0.31, 0.1, 0.13]}},
+    "yoke": {"like": "cloth", "colour": [0.26, 0.085, 0.11]},
+    "latch": {"like": "steel", "metal": "iron", "tone": 0.28}},
    "details": [
     {"in": "chest", "do": "groove", "inset": 6, "width": 2.2, "depth": 0.8},
     {"in": "chest", "do": "slot", "at": [59.4, 91], "size": 20, "depth": 1.8},

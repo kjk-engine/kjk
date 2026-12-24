@@ -1,0 +1,703 @@
+"""Builds a long coat that hangs open over the other layers of a garment, with wide sleeves, turned cuffs, a collar band and a hood.
+
+    python coat.py build i2_m                 makes all parts of the garment, as `build.py` does
+    python coat.py bind i2_m                  ties them to the body, as `bind.py` does
+    python coat.py guide i2_m                 writes the guides of the skirt and of the coat, as `guides.py` does for a robe
+    python coat.py game <mod> i2_m            writes the files of the game, as `to_game.py` does
+
+`rebuild.py` starts this program for an outfit file that has the layer `coat`. Several designs share it.
+"""
+from __future__ import annotations
+
+import copy
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from scipy import ndimage
+
+import build
+import charts
+import cloth_layers as cl
+import drape
+import fine
+import guides
+import layout
+import parts as pt
+import sheets as sh
+from common import BUILD, GENDER, core, save, say
+
+HERE = Path(__file__).resolve().parent
+STEP = core.smoothstep
+
+
+class Coat:
+    """The coat as one piece of cloth: a closed form around the body whose front is cut open.
+
+    Heights are in centimetres above the floor, and angles in degrees around the body, 0 in front and 180 behind.
+    edge      the front edge: the angle over the height, the same on both sides
+    hem       the height of the hem over the angle
+    neck      the height of the neckline over the angle
+    sleeve    the end of the sleeves, as the place along the arm that `cloth_layers.limb` gives
+    room      millimetres between the coat and the skin of the trunk
+    arm_room  the same for the sleeves
+    below     points of the clothes below the coat. The coat hangs around them with `clear` millimetres of room
+    join      two heights. Below the first one the coat hangs free, and above the second one it lies on the shoulders
+    """
+
+    def __init__(self, w, p: dict, below=None, size: float = 0.0075) -> None:
+        self.w, self.p, self.size, self.below = w, p, size, below
+        self.axis = np.array([0.0, 0.0, p.get("middle", -15) / 1000])
+        self.measure()
+        x, f = self.closed()
+        x, f = sh.evenly(x, f, size, 4)
+        # The trunk is drawn smoother than the sleeves.
+        y, z = (fine.fair(x, f, r / 1000) for r in p.get("fair", (35, 75)))
+        x = y + STEP(0.0, 0.06, 0.20 - np.abs(x[:, 0]))[:, None] * (z - y)
+        self.whole = x, f
+        self.v, self.f = self.open(x, f)
+
+    def polar(self, x):
+        q = x - self.axis
+        return np.degrees(np.arctan2(q[..., 0], q[..., 2])), np.hypot(q[..., 0], q[..., 2])
+
+    def edge(self, y):
+        return np.interp(y, *(np.array(sorted(self.p["edge"]), float) * [0.01, 1]).T)
+
+    def measure(self):
+        """The radius of the original coat over the angle and the height. Across the open front it goes on as a smooth curve."""
+        p, s = self.p, self.w.s
+        n = core.normals(s.v, s.f)
+        u, r = self.polar(s.v)
+        out = ((s.v - self.axis) * n)[:, [0, 2]].sum(1) / np.maximum(r, 1e-6) > 0.3
+        a = np.abs(u)
+        # The sleeves do not count. They stand off from the body beside the chest.
+
+        arm = (cl.arm_place(self.w.side, s.v) > 0.10) & (np.abs(s.v[:, 0]) > 0.17)
+        on = out & ~arm & (a > self.edge(s.v[:, 1]) + 4) & (s.v[:, 1] < p["join"][1] / 100) & (np.abs(s.v[:, 0]) < 0.36)
+        self.grid_u, self.grid_y = np.arange(0, 181, 3.0), np.arange(0.0, 1.5, 0.01)
+        flat = lambda u, y: np.c_[np.radians(np.ravel(u)) * 0.2, np.ravel(y)]  # noqa: E731
+        gu, gy = np.meshgrid(self.grid_u, self.grid_y, indexing="ij")
+        # The places right at the front edge give the front.
+        d, i = core.B.cKDTree(flat(a[on], s.v[on, 1])).query(flat(np.maximum(gu, self.edge(gy) + 5), gy), k=16)
+        w = 1 / (d + 0.004) ** 2
+        got = ((r[on][i] * w).sum(1) / w.sum(1)).reshape(gu.shape)
+        got = ndimage.gaussian_filter(got, (3, 4), mode="nearest")
+        # The cloth also hangs outside of the body, whose largest radius counts here.
+        k = self.w.skin.v
+        for x, room, low in [(k, p["room"], p["join"][0] / 100 - 0.32)] + ([(self.below, p.get("clear", 7), 0.0)] if self.below is not None else []):
+            u, r = self.polar(x)
+            body, a = np.zeros_like(got), np.abs(u)
+            on = (np.abs(x[:, 0]) < 0.30) & (cl.arm_place(self.w.side, x) < 0.10) & (a > self.edge(x[:, 1]) - 12)
+            np.maximum.at(body, (np.clip(np.round(a[on] / 3).astype(int), 0, 60), np.clip(np.round(x[on, 1] / 0.01).astype(int), 0, len(self.grid_y) - 1)), r[on])
+            got = np.maximum(got, np.where((self.grid_y > low) & (body > 0), ndimage.maximum_filter(body, (5, 5)) + room / 1000, 0))
+        # Cloth hangs, so the radius does not shrink on the way down.
+        for k in range(len(self.grid_y) - 2, -1, -1):
+            if self.grid_y[k] < p.get("waist", 115) / 100:
+                got[:, k] = np.maximum(got[:, k], got[:, k + 1])
+        self.radius = ndimage.gaussian_filter(got, (3, 5), mode="nearest")
+
+    def reach(self, u, y):
+        at = [np.abs(u) / 3, np.clip((y - self.grid_y[0]) / 0.01, 0, len(self.grid_y) - 1.001)]
+        return ndimage.map_coordinates(self.radius, at, order=1, mode="nearest")
+
+    def closed(self):
+        """The closed form: the original with room to the skin above, and the hanging body of the coat below."""
+        from skimage.measure import marching_cubes
+
+        w, p = self.w, self.p
+        grid = p.get("grid", 6) / 1000
+
+        box = np.array([[-0.62, p["low"] / 100 - 0.05, -0.42], [0.62, 1.60, 0.34]])
+        near = drape.Solid(w.skin.v, w.skin.f, grid=grid, box=box, whole_box=True).field
+        old = drape.Solid(w.s.v, w.s.f, grid=grid, box=box, whole_box=True).field
+        at = np.stack(np.meshgrid(*[box[0][k] + grid * np.arange(near.shape[k]) for k in range(3)], indexing="ij"), -1)
+        y = at[..., 1]
+        some = np.abs(near) < 0.10
+        give = np.zeros(near.shape, np.float32)
+        arm = STEP(0.05, 0.35, cl.arm_place(w.side, at[some]))
+        give[some] = (p["room"] + (p["arm_room"] - p["room"]) * arm) / 1000
+        near = near - give
+        # The cloth spans the hollows between the shoulder blades, below the chest and beside the neck.
+        span = p.get("span", 110) / 1000
+        far = span - (ndimage.distance_transform_edt(near < span) - 0.5) * grid
+        near += (1 - STEP(0.15, 0.21, np.abs(at[..., 0]))) * np.minimum(far - near, 0)
+        u, r = self.polar(at)
+        hang = (r - self.reach(u.ravel(), y.ravel()).reshape(u.shape)).astype(np.float32)
+        low, high = np.array(p["join"]) / 100
+        hang += 0.5 * STEP(low, high, y) ** 2
+        # The original only gives the shape of the sleeves. Its hood stands up behind the neck, and ours lies on the back.
+        trunk = (1 - STEP(0.0, 0.05, np.abs(at[..., 0]) - np.interp(y, [0.8, low, high], [0.30, 0.27, 0.20])))
+        legs = 1 - STEP(low - 0.32, low - 0.27, y)
+        field = np.minimum(np.minimum(near + 0.5 * legs, old + 0.5 * np.maximum(trunk, legs)), hang)
+        x, f, _, _ = marching_cubes(ndimage.gaussian_filter(field, 0.007 / grid), 0.0)
+        x = x * grid + box[0]
+        n = np.cross(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]])
+        f = f[:, :: 1 if ((x[f].mean(1) - x.mean(0)) * n).sum() > 0 else -1].astype(int)
+        x, f, _ = sh.biggest(x, f, [], 0.5)
+        return x, f
+
+    def inside(self, x):
+        """How far inside the cloth a place of the closed form lies, in metres. Below 0 it is cut away."""
+        p = self.p
+        a, y = np.abs(self.polar(x)[0]), x[:, 1]
+        arm, end = self.end(x)
+        trunk = np.minimum.reduce([np.where(arm, 1, self.front(x)), y - np.interp(a, *np.array(p["hem"], float).T) / 100, np.interp(a, *np.array(p["neck"], float).T) / 100 - y])
+        return np.where(arm, end, trunk)
+
+    def front(self, x):
+        """The distance to the front edge, in metres around the body."""
+        u, r = self.polar(x)
+        return np.radians(np.abs(u) - self.edge(x[:, 1])) * np.minimum(r, 0.30)
+
+    def end(self, x):
+        """Which points belong to a sleeve, and how far they lie from its end, in metres along the arm."""
+
+        at, j = cl.arm_place(self.w.side, x), cl.joints(self.w.side)
+        return (at > 0.12) & (np.abs(x[:, 0]) > 0.19), (self.p["sleeve"] - at) * np.linalg.norm(j["hand_l"] - j["forearm_l"])
+
+    def open(self, x, f):
+        d = np.clip(self.inside(x), -0.05, 0.05)
+        x, f, _, _ = sh.cut(x, f, [], d, self.size, 1)
+        x, f, _ = sh.biggest(x, f, [], 0.5)
+        x = build.along(layout.rim_of(f), x, x, 0.02)
+        return sh.evenly(x, f, self.size, 3)
+
+    # ---- folds
+
+    def hang(self, x):
+        """Long folds that start below the shoulder blades and get deeper down to the hem."""
+        from types import SimpleNamespace
+
+        p, mean = self.p, 0.24
+        q = p.get("hang", {})
+        u, _ = self.polar(x)
+        top = q.get("top", 128) / 100
+        like = SimpleNamespace(p={"seed": q.get("seed", 5), "space": q.get("space", 88), "fold": 1000}, mean=mean, hoop=SimpleNamespace(low=top))
+        wave = cl.Skirt.hang(like, np.c_[np.radians(u) * mean, x[:, 1]])
+        deep = q.get("deep", 20) / 1000 * (0.12 + 0.88 * STEP(0.05, 0.85, top - x[:, 1])) * STEP(0.0, 0.10, top - x[:, 1])
+        # The front edge carries a second layer of cloth, which is stiffer.
+        return (wave - 0.45) * deep * (0.35 + 0.65 * STEP(0.03, 0.12, self.front(x))) * ~self.end(x)[0]
+
+    def sleeves(self, x, seed: int = 7):
+        """Folds of the wide sleeves: soft ones around the elbow, and long slanting ones down from the shoulder."""
+        import folds as fo
+
+        w, lift = self.w, np.zeros(len(x))
+        side, j = w.side, cl.joints(w.side)
+        long = np.linalg.norm(j["forearm_l"] - j["upperarm_l"])
+        high = self.p.get("arm_fold", 8) / 1000
+        arm, end = self.end(x)
+        for sign in (1, -1):
+            rng = np.random.default_rng(seed + (sign > 0))
+            on = np.nonzero(arm & (x[:, 0] * sign > 0))[0]
+            m, at = cl.limb_map(side, "arm", x[on], sign)
+            out = []
+            for c in np.linspace(-0.10, 0.10, 6) + rng.normal(0, 0.008, 6):
+                turn, a = rng.choice([-1, 1]), rng.uniform(0.09, 0.14)
+                out.append(fo.Fold(fo.bent([-turn * rng.uniform(0.02, 0.06), long + 0.5 * c], [turn * a, long + 1.4 * c + rng.normal(0, 0.012)], turn * rng.normal(0.09, 0.04)), rng.uniform(0.013, 0.018), rng.uniform(0.7, 1.1) * high, start=0.03, end=0.08, grow=0.5))
+            c, turn = 0.24 * long, rng.choice([-1, 1])
+            while c < 0.85 * long:
+                a, wide, slant = rng.uniform(-0.2, 0.2), rng.uniform(0.10, 0.17), rng.uniform(0.03, 0.07) * turn
+                out.append(fo.Fold(fo.bent([a - wide, c - slant], [a + wide, c + slant], rng.normal(0, 0.07)), rng.uniform(0.013, 0.019), rng.uniform(0.55, 0.9) * high, start=0.05, end=0.09, grow=0.3))
+                c += rng.uniform(0.03, 0.05)
+                turn = turn if rng.uniform() < 0.35 else -turn
+            # Between the elbow and the cuff the cloth sinks down along the arm.
+            for c in np.arange(long + 0.10, long + 0.18, 0.030):
+                a = rng.uniform(-0.2, 0.2)
+                out.append(fo.Fold(fo.bent([a - 0.09, c + 0.012 * turn], [a + 0.09, c - 0.012 * turn], rng.normal(0.05, 0.05)), 0.016, rng.uniform(0.5, 0.8) * high, start=0.05, end=0.08, grow=0.4))
+                turn = -turn
+            lift[on] = cl.around(m, out, "arm") * STEP(0.15, 0.35, at) * STEP(0.055, 0.095, end[on]) * (1 - STEP(-0.03, 0.0, self.shawl_inside(x[on])[0]))
+        return lift
+
+    # ---- the parts
+
+    def hood(self, x):
+        """The place on the hood as it looks from behind: 0 at its upper middle, and 1 at its rounded lower edge."""
+        wide, deep, middle = (k / 1000 for k in self.p["shawl"]["hood"])
+        a = np.abs(x[:, 0]) / wide
+        b = np.maximum(middle - x[:, 1], 0) / deep
+        k = self.p["shawl"].get("round", 2.4)
+        return (a**k + b**k) ** (1 / k)
+
+    def shawl_inside(self, x):
+        """How far inside the outline of the collar with the hood a place lies, in metres, and how much it belongs to the back."""
+
+        q, neck = self.p["shawl"], cl.joints(self.w.side)["neck"]
+        y = x[:, 1]
+        front = np.interp(y, *(np.array(q["wide"], float) * [0.01, 0.001]).T) - self.front(x)
+        ring = q["ring"] / 1000 - np.linalg.norm((x - neck)[:, [0, 2]], axis=1)
+        back = (1 - self.hood(x)) * 0.5 * (q["hood"][0] + q["hood"][1]) / 1000
+        behind = STEP(0.02, -0.02, x[:, 2] - neck[2])
+        ring, back = ring - 0.3 * (1 - STEP(neck[1] - 0.16, neck[1] - 0.10, y)), back - 0.3 * (1 - behind)
+        # A soft union, so that the outline has no corners where the three shapes meet.
+        k = 0.012
+        got = k * np.log(sum(np.exp(np.clip(a, -0.3, 0.3) / k) for a in (front, ring, back)))
+        return got, behind * STEP(neck[1] - 0.45, neck[1] - 0.30, y)
+
+    def shawl(self, size: float = 0.004):
+        """The collar: one sheet along both front edges and around the neck, which widens to the hood on the back."""
+        q, (x, f) = self.p["shawl"], self.whole
+        high = np.array([[0, q["neck"][0]], [180, q["neck"][1]]], float)
+        def edge(x):
+            a = np.abs(self.polar(x)[0])
+            arm = self.end(x)[0] & (self.shawl_inside(x)[0] < 0)
+            low = x[:, 1] - np.interp(a, *np.array(self.p["hem"], float).T) / 100 - 0.002
+            return np.minimum.reduce([self.shawl_inside(x)[0], self.front(x) + 0.002, low, np.interp(a, *high.T) / 100 - x[:, 1], np.where(arm, -0.05, 1)])
+        near = (edge(x) > -0.04)[f].any(1)
+        x, f, _, _ = build.tidy(x, f[near], [])
+        x, f, _ = sh.finer(x, f, [])
+        x, f, _, _ = sh.cut(x, f, [], np.clip(edge(x), -0.05, 0.05), size, 1)
+        x, f, _ = sh.biggest(x, f, [], 0.4)
+        x = build.along(layout.rim_of(f), x, x, 0.012)
+        return sh.evenly(x, f, size, 3)
+
+    def shawl_lift(self, x):
+        """How far the collar and the hood stand off from the coat. The hood lies in folds that sag from both shoulders."""
+        q = self.p["shawl"]
+        back = self.shawl_inside(x)[1]
+        # The folds wander a little, because no hood lies exactly even.
+        rho = self.hood(x) + 0.018 * np.sin(x[:, 0] * 23 + 1.1) + 0.012 * np.sin(x[:, 0] * 41 + x[:, 1] * 17)
+        out = np.zeros(len(x))
+        for at, wide, high in q["folds"]:
+            t = (rho - at) / wide
+            # Each fold is steep on its lower side and flat on its upper side.
+            out += high / 1000 * np.where(t > 0, np.exp(-((t / 0.5) ** 2)), np.exp(-((t / 1.3) ** 2)))
+        # The collar is folded over and lies on the top of the hood.
+        low, high = q["fold_over"]
+        # Its edge hangs lowest in the middle. It is a soft roll and not a cut edge.
+        up = x[:, 1] - low / 100 + 0.022 * np.cos(x[:, 0] * 13) + 0.004 * np.sin(x[:, 0] * 37 + 0.6)
+        return (out * (1 - 0.85 * STEP(-0.03, 0.012, up)) + high / 1000 * STEP(-0.010, 0.009, up)) * back
+
+    def cuffs(self, size: float = 0.004):
+        """The ends of both sleeves, turned up: sheets that lie on the coat."""
+        x, f = self.whole
+        wide = self.p.get("cuff", 85) / 1000
+        out = []
+        for sign in (1, -1):
+            def inside(x):
+                arm, end = self.end(x)
+                return np.where(arm & (x[:, 0] * sign > 0), np.minimum(end + 0.0015, wide - end), -0.05)
+            near = (inside(x) > -0.03)[f].any(1)
+            v, g, _, _ = build.tidy(x, f[near], [])
+            v, g, _ = sh.finer(v, g, [])
+            v, g, _, _ = sh.cut(v, g, [], np.clip(inside(v), -0.05, 0.05), size, 1)
+            v, g, _ = sh.biggest(v, g, [], 0.4)
+            out.append(sh.evenly(build.along(layout.rim_of(g), v, v, 0.012), g, size, 3))
+        return out
+
+
+# ------------------------------------------------ the layers below the coat
+
+
+def inner(w):
+    """The figure that the layers below the coat are built on. The original shows them only through the open front, so the skin gives the
+    form of the trunk and the arms, and the original only the lower legs with the boots."""
+
+    s, side = w.s, w.side
+    robe = np.array(["robe" in b.lower() and not b.lower().startswith("f") for b in s.bones])
+    left = s.v[:, 0] > 0
+    far = np.where(left, cl.limb(side, "leg", s.v, 1)[1], cl.limb(side, "leg", s.v, -1)[1])
+    knee = cl.joints(side)["shin_l"][1]
+    keep = (s.w[:, robe].sum(1) < 0.05) & (s.v[:, 1] < knee + 0.03) & (far < 0.13)
+    v, f, _, _ = build.tidy(s.v, s.f[keep[s.f].all(1)], [])
+    out = copy.copy(w)
+    for k in ("part", "tree"):
+        out.__dict__.pop(k, None)
+    none = np.zeros((len(f), 3, 2), np.float32)
+    out.s = fine.Surface(v, v, f, none, np.zeros(len(f), int), core.pieces(f, len(v)), np.zeros((len(v), len(s.bones))), s.bones)
+    k = w.skin.v
+    neck = cl.joints(side)["neck"]
+    lo, hi = k.min(0) - 0.03, np.r_[k[:, 0].max() + 0.03, neck[1] + 0.12, k[:, 2].max() + 0.03]
+    x, f = out.form([lo, hi], 0.004, grid=0.006, soft=0.005)
+    x, f = sh.evenly(x, f, 0.0075, 3)
+    x, f, _ = sh.biggest(x, f, [], 0.5)
+    # The bones of the nearest place of the original, without the hanging parts.
+    some = np.nonzero(s.w[:, robe].sum(1) < 0.05)[0]
+    share = s.w[some[core.B.cKDTree(s.v[some]).query(x)[1]]]
+    out.s = fine.Surface(x, x, f, np.zeros((len(f), 3, 2), np.float32), np.zeros(len(f), int), core.pieces(f, len(x)), share, s.bones)
+    out.ch = charts.every(out.s, side)
+    return out
+
+
+def quilted(t, x, p: dict):
+    """The bands across the knees of trousers. `places` are their ends along the leg, `space` is the way between two seams."""
+
+    at, m = t.place(x)
+    side, r = t.w.side, np.pi * cl.ROUND["leg"]
+    j = cl.joints(side)
+    long = np.linalg.norm(j["shin_l"] - j["thigh_l"])
+    a, b = (k * long for k in p["places"])
+    along = m[:, 1]
+    # 0 around is the back of the knee, so the front lies half a turn away.
+    around = r - np.abs(m[:, 0])
+    inside = np.minimum(np.minimum(along - a, b - along), p["wide"] / 1000 - around)
+    count = max(int(round((b - a) / (p["space"] / 1000))), 1)
+    wave = np.abs(np.sin(np.pi * np.clip((along - a) / (b - a), 0, 1) * count)) ** 0.6
+    return p["high"] / 1000 * wave * STEP(0.0, 0.006, inside), STEP(-0.012, 0.004, inside)
+
+
+class Under(cl.Skirt):
+    """The skirt of the tunic. It never hangs closer to the legs than `least` metres of width for each metre downward."""
+
+    def measure(self, below):
+        got = super().measure(below)
+        down = np.maximum(self.hoop.low - self.grid_y, 0)
+        gu, gy = np.meshgrid(self.grid_u, self.grid_y, indexing="ij")
+        start = self.wall(gu.ravel(), gy.ravel()).reshape(gu.shape)
+        got = np.maximum(got, start + self.p.get("least", 0) * down)
+        return ndimage.gaussian_filter(got, (1.5, 0), mode=("wrap", "nearest"))
+
+
+def make(name: str, o: dict, keep: dict | None = None) -> dict:
+    """The whole garment: the layers of `cloth_layers.py` without its sleeves, and the coat over them."""
+
+    t0, keep, side, layers = time.time(), {} if keep is None else keep, o["side"], o["layers"]
+
+    def once(key, settings, go):
+        code = repr(settings)
+        if keep.get(key, (None,))[0] != code:
+            keep[key] = (code, go())
+            say(f"  {key}: {time.time() - t0:.0f} s")
+        return keep[key][1]
+
+    whole = once("original", (o["model"],), lambda: cl.Work(o))
+    w = once("the figure below the coat", (o["model"],), lambda: inner(whole))
+    (BUILD / name).mkdir(parents=True, exist_ok=True)
+    w.s.write(BUILD / name / "plain.npz")
+    body = once("body", (o["model"],), lambda: drape.Solid(w.skin.v, w.skin.f, 0.006, 0.005))
+    pile = cl.Pile()
+    # ---- trousers, with quilted bands at the knees
+    p, knee = layers["trousers"], layers.get("knee")
+    tro = once("trousers", p, lambda: cl.Trousers(w, p))
+
+    def folds(x):
+        lift = tro.folds(x)
+        if knee:
+            band, on = quilted(tro, x, knee)
+            lift = lift * (1 - 0.85 * on) + band
+        return lift
+
+    leg = once("folds of the trousers", (p, knee), lambda: cl.lay(tro.v, tro.f, tro.cloth, [body], (), folds=folds, **p["sim"]))
+    # ---- tunic and skirt
+    p = layers["tunic"]
+    tun = once("tunic", p, lambda: cl.Tunic(w, p))
+    top = once("folds of the tunic", p, lambda: cl.lay(tun.v, tun.f, tun.cloth, [body], [(tun.upper, tun.lower, 0.005)], folds=lambda x: cl.tunic_folds(tun, x), **p["sim"]))
+    p = layers["skirt"]
+    rings = [b for b in o["parts"] if b.get("ring")]
+    hoop = once("sash", (p, rings, layers["trousers"], layers["tunic"]), lambda: cl.Hoop(w, o, leg[1], top[1]))
+    top = (top[0], hoop.meet(top[1], layers["tunic"]["thick"] / 1000), top[2])
+    ski = once("skirt", (p, layers["trousers"], rings), lambda: Under(w, p, leg[1], hoop))
+    boot = once("boots", layers["boots"], lambda: cl.Boots(w, layers["boots"]))
+    vest = once("undershirt", layers["shirt"], lambda: cl.shirt(w, layers["shirt"]))
+    # ---- the coat
+    p = layers["coat"]
+    beside = [ski.v, top[1][cl.arm_place(side, top[1]) < 0.02], *[hoop.axis + np.c_[np.sin(np.radians(hoop.u)) * (r + 0.007), 0 * r + y, np.cos(np.radians(hoop.u)) * (r + 0.007)]
+              for r, y in ((hoop.r_low, hoop.low), (0.5 * (hoop.r_low + hoop.r_high), 0.5 * (hoop.low + hoop.high)), (hoop.r_high, hoop.top))]]
+    c = once("coat", ({k: v for k, v in p.items() if k not in ("hang", "guide", "legs", "cuff_thick", "arm_fold")}, layers["skirt"], layers["tunic"], rings), lambda: Coat(whole, p, np.concatenate(beside)))
+    c.p = p
+
+    # ---- thickness
+    none = lambda x: np.zeros(len(x), bool)  # noqa: E731
+    x, f = vest
+    pile.add("shirt", "shirt", sh.thicken(x, f, layers["shirt"]["thick"] / 1000, 0.0014, inside=none(x), body=0.3, n=core.unit(build.even(x, f, core.normals(x, f), 0.012))))
+    plain, x, f = leg
+    pile.add("trousers", "trousers", sh.thicken(x, f, layers["trousers"]["thick"] / 1000, 0.001, inside=none(x), source=plain))
+    for q in pt.make(o, w.ch):
+        if q.p.get("form") == "neck":
+            m = pile.rows[0]
+            d = next(d for d in o["parts"] if d["name"] == q.name)
+            pile.add(q.name, q.p["material"], cl.neck_cloth(w, {**q.p, **d}, layers["tunic"], build.tidy(m["v"], m["f"][m["face"] == 0], [])[:2]))
+    cl.tunic_parts(w, tun, top, layers["tunic"], pile)
+    # The sleeves of the coat hide the arms, so the tunic ends at the shoulders. Below the upper part of the coat, which never lifts off
+    # the body, the layers are left out as well.
+    held = p["guide"]["top"] / 100 + 0.05
+    for k, m in enumerate(pile.rows):
+        if m["name"] in ("tunic", "shirt"):
+            q = m["v"]
+            under = (q[:, 1] > held) & (np.minimum(c.front(q), 0.4) > 0.09)
+            pile.rows[k] = {**m, **cl.without({a: b for a, b in m.items() if isinstance(b, np.ndarray)}, under | (cl.arm_place(side, q) > 0.01) | (np.abs(q[:, 0]) > 0.19) & (q[:, 1] > 1.2))}
+    for m in pile.rows:
+        # The tunic and its lapels are of the same cloth.
+        m["material"] = {"robe": "tunic", "lapel": "tunic"}.get(m["material"], m["material"])
+    q = layers["skirt"]
+    for k, tag in enumerate(("r", "l")):
+        x, f, _, _ = build.tidy(ski.v, ski.f[(ski.side[ski.f] == k).all(1)], [])
+        m = sh.thicken(x, f, q["thick"] / 1000, q["thick"] / 2200)
+        m["pair"] = m["sheet"].copy()
+        m["thighs"] = cl.thigh_share(side, m["v"], q.get("legs", 0.7), q["top"] / 100, 0.75 * q["top"] / 100)
+        pile.add(f"skirt_{tag}", "tunic", m)
+    q = layers["boots"]
+    shoe = boot.v + core.normals(boot.v, boot.f) * boot.creases(boot.v)[:, None]
+    m, sole = sh.thicken(shoe, boot.f, q["thick"] / 1000, 0.0012, inside=cl.limb(side, "leg", shoe, 1)[0] < q["top"] + 0.12, source=boot.v), boot.sole()
+    for tag, go in (("l", dict), ("r", cl.mirrored)):
+        pile.add(f"boot_{tag}", "boot", go(m))
+        pile.add(f"sole_{tag}", "sole", go(sole))
+    # ---- the sash and the other parts that lie on the layers below the coat
+    plain, x, f = top
+    b, g, _, _ = build.tidy(x, f[(cl.arm_place(side, x)[f] < 0.5).all(1)], [])
+    lower = [build.tidy(ski.v, ski.f[(ski.v[ski.f][:, :, 1] > layers["skirt"]["top"] / 100 - 0.08).all(1) & (ski.side[ski.f] == k).all(1)], [])[:2] for k in (0, 1)]
+    both = (np.r_[shoe, shoe * [-1, 1, 1]], np.r_[boot.f, boot.f[:, ::-1] + len(boot.v)])
+    lapels = [(*build.tidy(m["v"], m["f"][m["face"] == 0], [])[:2], 0.0004) for m in pile.rows if m["name"].startswith("lapel")]
+    s = once("the surface below the parts", (layers,), lambda: cl.base(w, [(b, g, 0.0016), *[(*q, 0.0034) for q in lower], (*both, 0.0014), *lapels]))
+    count = len(pile.rows)
+    cl.hard_ware(o, s, side, pile, hoop)
+    # ---- the coat lies over everything else
+    over = []
+    for m in pile.rows:
+        if m["name"].startswith(("tunic", "lapel", "belt", "sash", "skirt")):
+            f = m["f"][m["face"] == 0]
+            f = f[(cl.arm_place(side, m["v"])[f] < 0.02).all(1)]
+            over.append((*build.tidy(m["v"], f, [])[:2], 0.003 + p["thick"] / 2000))
+    coat_parts(c, p, over, pile)
+    for k, m in enumerate(pile.rows):
+        m.pop("face_points", None)
+        m.pop("sheet", None)
+        if k < count or m["name"].startswith(("coat", "shawl", "cuff")):
+            m["cloth"] = True
+            kind = m["name"].rsplit("_", 1)[0]
+            own = next((q["worth"] for q in o["parts"] if q["name"] == m["name"] and "worth" in q), None)
+            m["worth"], m["sink"] = own or {**cl.SOFT, "coat": 0.7, "shawl": 0.5, "cuff": 0.5, "collar": 0.4}.get(kind, 1.0), {**cl.SINK, "collar": 0.003}.get(kind, 0.0)
+    if o.get("gloves"):
+        import gloves
+
+        g = gloves.make(side, o["gloves"].get("start", 0.88))
+        g = {"v": g["v"], "f": g["f"], "source": g["v"], "deep": g["deep"], "face": np.zeros(len(g["f"]), int)}
+        for tag, go in (("l", dict), ("r", cl.mirrored)):
+            pile.add(f"glove_{tag}", o["gloves"].get("material", "glove"), go(g), worth=0.3)
+    cl.hide(pile, o)
+    m = pile.out()
+    say(f"{name}: {len(pile.rows)} parts, {len(m['f'])} triangles, {time.time() - t0:.0f} s")
+    return m
+
+
+def coat_parts(c: Coat, p: dict, over: list, pile) -> None:
+    """The coat with thickness, its turned cuffs, and the collar with the hood on top of it."""
+
+    plain, f, _ = sh.finer(c.v, c.f, [])
+    x = plain + core.normals(plain, f) * (c.hang(plain) + c.sleeves(plain))[:, None]
+    for g, h, room in over:
+        x = cl.above(x, f, g, h, room)
+    thick = p["thick"] / 1000
+    m = sh.thicken(x, f, thick, thick / 2.2, source=plain)
+    m["pair"] = m["sheet"].copy()
+    pile.add("coat", "coat", m)
+    outer = x + core.normals(x, f) * thick / 2
+    q = p["shawl"]
+    for name, (v, g), lift, own in [("shawl", c.shawl(), c.shawl_lift, q["thick"] / 1000)] + [(f"cuff_{t}", a, None, p.get("cuff_thick", 4) / 1000) for t, a in zip("lr", c.cuffs())]:
+        # They follow the folds of the coat, and stay a little above its outer side.
+        n = core.unit(build.even(v, g, core.normals(v, g), 0.012))
+        y = cl.above(v + n * (thick / 2 + own / 2 + 0.0012), g, outer, f, 0.0004 + own / 2, 0.02)
+        n = core.unit(build.even(y, g, core.normals(y, g), 0.012))
+        y = y + n * (lift(v) if lift else np.zeros(len(v)))[:, None]
+        m = sh.thicken(y, g, own, own / 2.2, source=v)
+        m["pair"] = m["sheet"].copy()
+        pile.add(name, "coat", m)
+
+
+# ------------------------------------------------ the bones
+
+
+def bind_all(name: str) -> None:
+    """`bind.py`, with other weights for the part of the coat that hangs. It follows the pelvis and a little of both thighs. The nearest
+    skin would tear it between the legs."""
+    import bind
+    import motion as mo
+
+    o = pt.load(name)
+    side, p = o["side"], o["layers"]["coat"]
+    with np.load(BUILD / name / "parts.npz") as z:
+        names, part, v = [str(n) for n in z["names"]], z["point_part"], z["v"]
+    mine = np.isin(part, [k for k, n in enumerate(names) if n in ("coat", "shawl")])
+    tree = core.B.cKDTree(v[mine])
+    bones, plain = mo.motion(GENDER[side]).names, bind.body_weights
+    top = p["guide"]["top"] / 100
+
+    def weights(side, x, n):
+        w, sure = plain(side, x, n)
+        # The sleeves stay with the arms.
+        on = (tree.query(x, distance_upper_bound=1e-6)[0] < 1e-6) & (cl.arm_place(side, x) < 0.12)
+        t = STEP(top + 0.02, top - 0.16, x[on, 1])[:, None]
+        legs = cl.thigh_share(side, x[on], p.get("legs", 0.35), 0.95, 0.35)
+        hang = np.zeros((on.sum(), w.shape[1]))
+        for k, b in enumerate(("lthigh_g", "rthigh_g")):
+            hang[:, bones.index(b)] = legs[:, k]
+        hang[:, bones.index("pelvis_g")] = 1 - legs.sum(1)
+        w[on], sure[on] = w[on] * (1 - t) + hang * t, np.maximum(sure[on], t[:, 0])
+        return w, sure
+
+    bind.body_weights = weights
+    try:
+        bind.make(name)
+    finally:
+        bind.body_weights = plain
+
+
+# ------------------------------------------------ the guides
+
+
+class Loop(guides.Ring):
+    """The guide of a skirt that is closed all around: columns of points from the belt to the hem. The first column stands behind."""
+
+    def __init__(self, p: dict, top: float) -> None:
+        g = p.get("guide", {})
+        n, rows = g.get("columns", 13), g.get("rows", 4)
+        self.p, self.top, self.axis, self.mean = p, top, np.array([0, 0, p.get("middle", -8) / 1000]), p.get("radius", 170) / 1000
+        u = np.linspace(-180, 180, 4001)
+        h = np.minimum(guides.lower_edge(p, u), guides.lower_edge(p, -u))
+        # The hem jumps at the sides of the front flap. The guide goes over from one height to the other within a few centimetres.
+        h = ndimage.gaussian_filter1d(ndimage.minimum_filter1d(h, 41), 60, mode="wrap")
+        self.slit = -9.0
+        self.u = np.linspace(-180, 180, n + 1)
+        self.h = np.interp(self.u, u, h)
+        gap = np.r_[g.get("first", 1), np.ones(rows - 2)]
+        self.s = np.r_[0, np.cumsum(gap) / gap.sum()]
+        y = top - self.s[None] * (top - self.h[:-1, None])
+        self.id = np.arange(n * rows).reshape(n, rows)
+        self.flat = np.stack([np.repeat(self.u[:-1, None], rows, 1).ravel(), y.ravel()], 1)
+        self.held = np.zeros(n * rows, np.float32)
+        self.held[self.id[:, 0]] = 1
+        if "slip" in g:
+            near, far, much = g["slip"]
+            self.held[self.id[(np.abs(self.u[:-1]) >= near) & (np.abs(self.u[:-1]) <= far), 0]] = much
+        self.id = np.r_[self.id, self.id[:1]]
+        self.f = faces(self.id, self.u[:-1] + self.u[1:] > 0)
+
+
+class Open(guides.Ring):
+    """The guide of the hanging part of the coat: columns from one front edge around the back to the other one."""
+
+    def __init__(self, c: Coat, g: dict, axis) -> None:
+        n, rows = g.get("columns", 13), g.get("rows", 11)
+        self.c, self.top, self.axis = c, g["top"] / 100, axis
+        self.a, self.s = np.linspace(-1, 1, n), np.linspace(0, 1, rows)
+        a, s = np.meshgrid(self.a, self.s, indexing="ij")
+        self.id = np.arange(n * rows).reshape(n, rows)
+        y = self.height(a, s)
+        self.flat = np.stack([self.angle(a, y).ravel(), y.ravel()], 1)
+        self.held = np.zeros(n * rows, np.float32)
+        self.held[self.id[:, 0]] = 1
+        self.f = faces(self.id, self.a[:-1] + self.a[1:] > 0)
+
+    def angle(self, a, y):
+        """The angle of a column: -1 is the front edge on the character's right side, 0 the middle of the back."""
+        return np.where(a < 0, -1, 1) * (180 - np.abs(a) * (180 - self.c.edge(y)))
+
+    def low(self, a):
+        """The hem in the column `a`. Its angle and its height depend on each other a little."""
+        y = np.full(np.shape(a), 0.12)
+        for _ in range(3):
+            y = np.interp(np.abs(self.angle(a, y)), *np.array(self.c.p["hem"], float).T) / 100
+        return y
+
+    def height(self, a, s):
+        return self.top - s * (self.top - self.low(a))
+
+    def links(self, x, side):
+        u, _, y = self.polar(x)
+        a = np.clip(np.where(u < 0, -1, 1) * (180 - np.abs(u)) / (180 - self.c.edge(y)), -1, 1)
+        s = np.clip((self.top - y) / (self.top - self.low(a)), 0, 1)
+        k, r = (np.clip(np.searchsorted(q, w, side="right") - 1, 0, len(q) - 2) for q, w in ((self.a, a), (self.s, s)))
+        t, q = (a - self.a[k]) / (self.a[k + 1] - self.a[k]), (s - self.s[r]) / (self.s[r + 1] - self.s[r])
+        return np.stack([self.id[k, r], self.id[k + 1, r], self.id[k, r + 1], self.id[k + 1, r + 1]], 1), np.stack([(1 - t) * (1 - q), t * (1 - q), (1 - t) * q, t * q], 1)
+
+
+def faces(ids, left):
+    """The triangles of a grid of points. The two halves have mirrored diagonals, so that the cloth moves in the same way on both sides."""
+    a, b, c, d = ids[:-1, :-1], ids[1:, :-1], ids[:-1, 1:], ids[1:, 1:]
+    left = np.broadcast_to(left[:, None], a.shape)[..., None, None]
+    one = np.where(left, np.stack([np.stack([a, c, d], -1), np.stack([a, d, b], -1)], 2), np.stack([np.stack([a, c, b], -1), np.stack([b, c, d], -1)], 2))
+    return one.reshape(-1, 3)
+
+
+def guide(name: str) -> list:
+    """Writes cloth.npz and cloth_coat.npz, one simple sheet for the skirt and one for the coat over it."""
+    o = pt.load(name)
+    layers = o["layers"]
+    p, q = layers["skirt"], layers["coat"]
+    with np.load(BUILD / name / "parts.npz") as z:
+        m = {k: z[k] for k in ("source", "point_part", "names")}
+    with np.load(BUILD / name / "bind.npz") as z:
+        b = {k: z[k] for k in z.files}
+    with np.load(BUILD / name / "light.npz") as z:
+        x, part = z["source"].astype(float), z["point_part"]
+    names = [str(n) for n in m["names"]]
+    kind = lambda *some: np.array([n.startswith(some) for n in names] + [False])  # noqa: E731
+    top = guides.belt_low({**o, "game": o["game"]}) + 0.004
+    form = object.__new__(Coat)
+    form.p, form.axis = q, np.array([0.0, 0.0, q.get("middle", -15) / 1000])
+    made = [("skirt", "skirt", Loop(p, top), kind("skirt"), p.get("guide", {}), p["thick"]), ("coat", "cape", Open(form, q["guide"], form.axis), kind("coat", "shawl"), q["guide"], q["thick"])]
+    say(f"{name}: {sum(len(r.flat) for _, _, r, *_ in made)} points in the guides, and the game allows {guides.MOST}")
+    if sum(len(r.flat) for _, _, r, *_ in made) > guides.MOST:
+        raise SystemExit("The guides have too many points.")
+    arm = cl.arm_place(o["side"], x) > 0.12
+    out = []
+    for file, sort, ring, mine, g, thick in made:
+        ids = np.nonzero(mine[m["point_part"]] & (cl.arm_place(o["side"], m["source"]) < 0.12))[0]
+        u, r, y = ring.polar(m["source"][ids])
+        flat = lambda u, y: np.c_[np.sin(np.radians(u)) * 0.2, np.cos(np.radians(u)) * 0.2, y]  # noqa: E731
+        d, i = core.B.cKDTree(flat(u, y)).query(flat(*ring.flat.T), k=24)
+        w = 1 / (d + 0.003) ** 2
+        w /= w.sum(1, keepdims=True)
+        down = STEP(0, 0.1, ring.top - ring.flat[:, 1])
+        behind = STEP(90, 140, np.abs(ring.flat[:, 0]))
+        rr, a = (r[i] * w).sum(1), np.radians(ring.flat[:, 0])
+        rr = rr + (g.get("ease", 0) * (1 - behind) + g.get("seat", g.get("ease", 0)) * behind) / 1000 * down
+        v = ring.axis * [1, 0, 1] + np.c_[np.sin(a) * rr, ring.flat[:, 1], np.cos(a) * rr]
+        f = ring.f
+        if ((v - ring.axis) * core.normals(v, f))[:, [0, 2]].sum() < 0:
+            f = f[:, ::-1]
+        # ---- the points of the light meshes that follow the guide
+        on = mine[part] & ~arm
+        links, much = ring.links(x, np.zeros(len(x)))
+        share = np.where(on, STEP(0.0, g.get("soft", 40) / 1000, ring.top - x[:, 1]), 0)
+        # The coat above its held row, its sleeves and the sash lie on top of the cloth, and not below it (see `guides.make`).
+        above = kind("coat", "shawl", "cuff", "skirt", "belt", "sash", "clip")[part]
+        if sort == "skirt":
+            above |= (x[:, 1] > top) & (x[:, 1] < top + 0.15) & (np.hypot(x[:, 0], x[:, 2]) < 0.25)
+        share[above & (share <= 0) & ~((sort == "cape") & kind("skirt")[part])] = guides.ABOVE
+        got = {"name": np.array(file), "kind": np.array(sort), "points": v.astype("f4"), "triangles": f.astype("u4"), "held": ring.held, "bones": b["bones"], "weight": np.einsum("pk,pkb->pb", w, b["weight"][ids[i]]).astype("f4"),
+               "channels": b["channels"], "moves": np.einsum("pk,cpki->cpi", w, b["move"][:, ids[i]]).astype("f4"), "thickness": np.array(thick / 2000), "links": links.astype("u4"), "link_weights": much.astype("f4"), "share": share.astype("f4")}
+        save(BUILD / name / ("cloth.npz" if sort == "skirt" else f"cloth_{file}.npz"), **got)
+        e = np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), 1), axis=0)
+        long = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1) * 100
+        say(f"  {file}: {len(v)} points, {long.min():.1f} to {long.max():.1f} cm between them, and {int((share > 0).sum())} points of the light meshes follow it")
+        out.append(got)
+    return out
+
+
+# ------------------------------------------------ the steps of `rebuild.py`
+
+
+def build_all(name: str) -> dict:
+    out = make(name, pt.load(name))
+    save(BUILD / name / "parts.npz", **out)
+    build.look(out, pt.load(name)["side"], BUILD / name / "parts.png")
+    return out
+
+
+def game(mod: str, name: str) -> None:
+    """`to_game.py`, which asks `guides.py` for one guide. Here it gets both, one after the other."""
+    import runpy
+
+    plain, entries = guides.make, guides.entries
+
+    def both(name, rows, joints, gear):
+        out = []
+        for c in guide(name):
+            guides.make = lambda n, c=c: c
+            out += entries(name, rows, joints, gear)
+        return out
+
+    guides.entries = both
+    sys.argv = ["to_game.py", mod, name]
+    try:
+        runpy.run_path(str(HERE / "to_game.py"), run_name="__main__")
+    finally:
+        guides.make, guides.entries = plain, entries
+
+
+if __name__ == "__main__":
+    what, *more = sys.argv[1:]
+    {"build": build_all, "bind": bind_all, "guide": guide, "game": game}[what](*more)

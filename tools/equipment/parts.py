@@ -33,6 +33,8 @@ An outfit file lists parts from the inside to the outside. Each part has these f
     halves     true splits a closed ring into a front and a back half
     open       true for a plate that lifts off when the body moves, such as a shoulder plate. A camera can look under it then, so the suit
                is not left out below it
+    outer      true for a part that the original has as a loose sheet over other clothes, such as a shoulder shell over a sleeve. The part then
+               takes its form from the outermost sheet alone
     also       more outlines on other charts, [{"on": "trunk", "outline": [...]}]. Trousers reach from the leg over the hip that way.
                The outlines of one part should overlap by 4 cm or more
 
@@ -40,6 +42,8 @@ The file itself can say `"loose": false`. Then pieces of the original that do no
 a strap around a sleeve. That helps when the outfit makes them as parts of their own.
 The file itself can say `"mirror": "right"`. Then the right half of the original is used for both sides of the body, which helps when the
 original is torn on the other side. The parts are not mirrored by this.
+The file itself can say `"patch_folds": true`. Then the suit gets new cloth where the original folds over itself, such as at a hem, in the
+crotch or below a shoulder pad (`build.patch_folds`). New garments should say it. Garments without it keep their form.
 
 A part of the trunk whose outline crosses the middle line is mirrored into one single part. An outline that goes around a limb by
 360 degrees or more is a closed ring.

@@ -91,17 +91,31 @@ def groups(c: Canvas) -> dict:
     return {k: torch.cat(v).cpu().numpy() for k, v in out.items()}
 
 
-def middle(a: np.ndarray) -> np.ndarray:
-    """The usual colour, without the dark painted lines."""
-    grey = a.mean(1)
-    return np.median(a[grey >= np.quantile(grey, 0.25)], 0)
-
-
 def apart(a: np.ndarray, b) -> np.ndarray:
     """How different two colours are. The hue counts fully and the brightness at a third, because the games paint light and shade."""
     d = np.log(a + 0.012) - np.log(np.asarray(b) + 0.012)
     grey = d.mean(-1, keepdims=True)
     return np.sqrt(((d - grey) ** 2).sum(-1) + (grey[..., 0] / 3) ** 2)
+
+
+def middle(a: np.ndarray, cloth: bool = False) -> np.ndarray:
+    """The usual colour, without the dark painted lines.
+
+    Cloth and leather can be black in one place of a look and brown in another. The middle of all places would then be a colour that nobody
+    painted. So `cloth` takes the place that has the most places of nearly its own colour, and only counts those. Plates have too many
+    painted black lines for that."""
+    if cloth:
+        a, few = a[:: max(1, len(a) // 3000)], a[:: max(1, len(a) // 300)]
+        a = a[apart(a, few[np.argmax([(apart(a, x) < 0.2).sum() for x in few])]) < 0.3]
+    grey = a.mean(1)
+    return np.median(a[grey >= np.quantile(grey, 0.25)], 0)
+
+
+def hard(materials: dict, kind: str) -> bool:
+    """Whether a material is a painted plate, or one that was made from it."""
+    while kind not in ("plate", "paint") and materials.get(kind, {}).get("like", kind) != kind:
+        kind = materials[kind]["like"]
+    return kind in ("plate", "paint")
 
 
 def sources(c: Canvas, to: Original, i: np.ndarray, written: np.ndarray, old: np.ndarray, old_all: np.ndarray) -> tuple[np.ndarray, bool]:
@@ -170,8 +184,9 @@ def make(name: str) -> list:
             if len(i) < 60:
                 continue
             was, now = (old_all[i], new_all[i]) if everywhere else (old[i], new[i])
-            light = np.clip(lin(p["colour"]).mean() / max(middle(was).mean(), 0.004), 0.8, 1.6)
-            colours[key] = [round(float(x), 3) for x in np.clip(middle(now) * light, 0.004, 0.72) ** (1 / 2.2)]
+            cloth = not hard(first["materials"], kind)
+            light = np.clip(lin(p["colour"]).mean() / max(middle(was, cloth).mean(), 0.004), 0.8, 1.6)
+            colours[key] = [round(float(x), 3) for x in np.clip(middle(now, cloth) * light, 0.004, 0.72) ** (1 / 2.2)]
             average[key] = [round(float(x), 4) for x in now.mean(0)]
             if key in his.get("average", {}) and np.abs(np.log((np.array(average[key]) + 0.004) / (np.array(his["average"][key]) + 0.004))).max() < NEAR:
                 colours[key] = his["colours"][key]

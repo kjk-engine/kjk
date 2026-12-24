@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import faulthandler
 import gc
 import hashlib
 import json
@@ -79,19 +80,21 @@ def steps(name: str) -> list[tuple[str, list, int]]:
     if name in weapons():
         make, check = weapons()[name]
         return [("make", [str(WEAPONS / make), name, *(["--maps"] if make == "make.py" else [])], 0), ("check", [str(WEAPONS / check), name], 0)]
-    layers = outfit_file.form(name).get("layers", {})
-    out = [("build", ["build.py", name], 3), ("bind", ["bind.py", name], 3), ("light", ["light.py", name], 3)]
+    form = outfit_file.form(name)
+    layers, skirt = form.get("layers", {}), "scales" in form          # `scales.py` adds a skirt of scales to what these programs do
+    coat = "coat" in layers                                          # `coat.py` does the same for a coat over a robe
+    out = [("build", ["scales.py", "build", name] if skirt else ["coat.py", "build", name] if coat else ["build.py", name], 3), ("bind", ["coat.py", "bind", name] if coat else ["bind.py", name], 3), ("light", ["light.py", name], 3)]
     if not layers:
         out.append(("folds", ["suit_folds.py", name], 2))
-    moving = any("guide" in x for x in layers.values())
+    moving = skirt or any("guide" in x for x in layers.values())
     if moving:
-        out.append(("guides", ["guides.py", name], 0))
+        out.append(("guides", ["scales.py", "guide", name] if skirt else ["coat.py", "guide", name] if coat else ["guides.py", name], 0))
     out.append(("check", ["check.py", name, "all", ",".join(map(str, LEVELS))], 3))
     if more_looks(name):
         out.append(("looks", ["looks.py", name], 3))
     if paintings(name):
         out.append(("paint", ["overpaint.py", "back", name], 3))
-    out += [("maps", ["maps.py", name], 3), ("game", ["to_game.py", str(MOD), name], 0)]
+    out += [("maps", ["maps.py", name], 3), ("game", [*(["scales.py", "game"] if skirt else ["coat.py", "game"] if coat else ["to_game.py"]), str(MOD), name], 0)]
     return out + ([("cloth", ["cloth_check.py", name, "--mod", str(MOD)], 0)] if moving else [])
 
 
@@ -118,7 +121,25 @@ def garments() -> list[str]:
 
 KINDS = {"outfit": lambda x: outfit_file.load(x, more=True), "form": outfit_file.form, "written": outfit_file.load,
          "found": lambda x: json.loads((HERE / "outfits/looks" / f"{x}.json").read_text(encoding="utf-8"))}
+# The names of files in a stamp begin with one of these places. So a stamp also holds on another computer, such as those of far.py.
+PLACES = {"build": BUILD, "mod": MOD, "repo": REPO, "work": WORK}
 _known: dict = {}
+
+
+def place(p) -> str:
+    """The name of a file in a stamp, such as `build:h_m/parts.npz` or `repo:tools/equipment/build.py`."""
+    p = os.path.abspath(p)
+    for kind, folder in PLACES.items():
+        for top in {str(folder), str(folder.resolve())}:
+            if os.path.normcase(p).startswith(os.path.normcase(top) + os.sep):
+                return f"{kind}:{p[len(top) + 1:].replace(os.sep, '/')}"
+    return p
+
+
+def where(name: str) -> Path:
+    """The file that a name in a stamp stands for. Older stamps hold whole paths."""
+    kind, _, rest = name.partition(":")
+    return PLACES[kind] / rest if kind in PLACES else Path(name)
 
 
 def known() -> dict:
@@ -152,14 +173,14 @@ def number(path: str) -> str:
         try:
             text = json.dumps(KINDS[kind](name), sort_keys=True)
         except (SystemExit, OSError) as e:            # the looks do not fit to the details any more, so they have to be found again
-            text = str(e)
+            text = str(e) if isinstance(e, SystemExit) else "gone"
         return hashlib.blake2b(text.encode(), digest_size=10).hexdigest()
-    p, _known = Path(path), known()
+    p, _known = where(path), known()
     try:
         s = p.stat()
     except OSError:
         return "gone"
-    key = path, s.st_mtime_ns, s.st_size
+    key = str(p), s.st_mtime_ns, s.st_size
     if key not in _known:
         data = p.read_bytes()
         if p.suffix == ".py":
@@ -224,7 +245,7 @@ class Watch:
             low = os.path.normcase(p)
             if low.startswith(roots) and not low.startswith(skip) and low not in made and ".new" not in os.path.basename(p) and os.path.isfile(p):
                 # A program that somebody changed after it was loaded did not run in its new form.
-                files[p] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
+                files[place(p)] = "changed while it ran" if p.endswith(".py") and os.path.getmtime(p) > self.start else number(p)
         if (HERE / "outfits" / f"{stamp.parent.name}.json").is_file():
             name = stamp.parent.name
             for p in [f"written:{name}", *([f"found:{name[:-1]}m"] if name[-1] == "f" else [])] if stamp.stem == "looks" else [f"{'outfit' if stamp.stem in PAINT else 'form'}:{name}"]:
@@ -241,12 +262,13 @@ def changed(stamp: Path, maybe: list) -> str:
     if not stamp.is_file():
         return "it never ran"
     files = json.loads(stamp.read_text(encoding="utf-8"))["files"]
+    read = {os.path.normcase(where(p)) for p in files}
     for p in maybe:
-        if p.is_file() and os.path.normcase(p) not in map(os.path.normcase, files):
+        if p.is_file() and os.path.normcase(p) not in read:
             return f"{p.name} is new"
     for p, n in files.items():
         if number(p) != n:
-            return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{Path(p).name} changed"
+            return f"the {p.partition(':')[0]} in {p.partition(':')[2]}.json changed" if p.partition(":")[0] in KINDS else f"{where(p).name} changed"
     return ""
 
 
@@ -307,8 +329,35 @@ def queued(name: str, show: bool, always: bool) -> int:
     todo = steps(name)
     if show or "GPUQ_HELD" in os.environ or not (always or any(due(name, step) for step, _, _ in todo)):
         return bool(one(name, show, always))
-    return subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else [])],
-                          env=os.environ | {"PYTHONUTF8": "1"}).returncode
+    hung = STAMPS / name / "opening"
+    for _ in range(3):
+        hung.unlink(missing_ok=True)
+        code = subprocess.run([str(QUEUE), "--gb", str(max(v for *_, v in todo)), "--", sys.executable, str(HERE / "rebuild.py"), name, "--inside", *(["--all"] if always else [])],
+                              env=os.environ | {"PYTHONUTF8": "1"}).returncode
+        if not (code and hung.is_file()):
+            break
+        tell(f"{name}: the graphics driver hung, so the run starts again")
+    return code
+
+
+def no_hang(name: str) -> None:
+    """Ends this program when the graphics driver hangs for two minutes while it opens a drawing surface. That happens when the card is full of other jobs.
+
+    `queued` finds the file that stays behind, and starts the garment again. The steps that were finished do not run a second time."""
+    import moderngl
+
+    made, sign = moderngl.create_standalone_context, STAMPS / name / "opening"
+
+    def quick(*a, **k):
+        sign.touch()
+        faulthandler.dump_traceback_later(120, exit=True)
+        try:
+            return made(*a, **k)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+            sign.unlink(missing_ok=True)
+
+    moderngl.create_standalone_context = quick
 
 
 def due(name: str, step: str) -> str:
@@ -410,6 +459,8 @@ def main() -> int:
     p.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.inside:
+        if a.names[0] not in weapons():
+            no_hang(a.names[0])
         return bool(one(a.names[0], False, a.all))
     names = a.names or [*garments(), *weapons()]
     if a.body and not a.show:

@@ -64,6 +64,8 @@ designs, and `python item_list.py open` lists the ones that are not finished.
   so that the cloth below them is smooth. The outfit then makes them as parts.
 - Some originals are torn on one side, or their two halves differ by up to 3 cm. `"mirror": "right"` at the top of the file uses the
   right half for both sides of the body, and `"mirror": "left"` uses the left half.
+- Many originals fold over themselves at a hem, in the crotch or below a shoulder pad. Black patches or a torn scrap of cloth are seen
+  there. `"patch_folds": true` at the top of the file puts new cloth over these places. New garments should say it.
 - A detail with `inset` follows the edge of its part, which suits stitches along a seam and a groove along a rim.
 
 ## The edge of a hard part
