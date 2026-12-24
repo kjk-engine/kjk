@@ -2334,7 +2334,9 @@ fn settle_rooms(
         // A build with a structure missing does not count, so the slot is
         // built again `STABLE_FRAMES` frames later, once memory may be free.
         entry.built = (!next.refused).then_some((next.generation, meshes));
-        ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+        if !entry.parts.is_empty() {
+            ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
+        }
         changed = true;
     }
     if changed {
