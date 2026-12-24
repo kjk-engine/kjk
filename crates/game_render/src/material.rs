@@ -5245,6 +5245,9 @@ impl Material for OdysseyMaterial {
             // do not compile dead baked/trial `fitted_lights` or `rt_direct` loops.
             if key.fitted && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
+                if kjk_game::light_probes::terms_in_shaders() {
+                    fragment.shader_defs.push("LIGHT_TERMS".into());
+                }
             }
             if use_rays && key.rt_direct && !key.non_room && !key.particles {
                 fragment.shader_defs.push("RT_DIRECT_SHADING".into());
@@ -5281,6 +5284,13 @@ impl Material for OdysseyMaterial {
             }
             #[cfg(feature = "disk-shaders")]
             fragment.shader_defs.push("LOOKDEV".into());
+            // Apple's shader compiler crashes on the wide variants that trace
+            // no rays, and not once they leave out the tile lookups. The
+            // lookups only save work (docs/MAIN-SHADER.md).
+            #[cfg(feature = "disk-shaders")]
+            if crate::lookdev::wide() && cfg!(target_os = "macos") && !use_rays && !one_combination {
+                fragment.shader_defs.push("NO_TILE_LOOKUP".into());
+            }
             #[cfg(feature = "disk-shaders")]
             if one_combination {
                 fragment

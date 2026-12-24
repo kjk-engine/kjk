@@ -59,6 +59,11 @@ The main shader has one variant for each combination of feature switches that th
 
 One kind of surface keeps the players' variants on macOS: a see-through surface with ground layers, while MSAA is on. Apple's shader compiler crashes on its wide variant (seen on macOS 26.6 with an M4 Max), and kjk then quits with `XPC_ERROR_CONNECTION_INTERRUPTED`. The same variant compiles without MSAA, and without blending. `OdysseyKey::blended_ground` names these surfaces, and `main_shader::ONE_COMBINATION` marks their variants. Once Apple has repaired the compiler, both can go.
 
+The compiler crashes on more variants of this shader on the same system, with one sample and without blending. They hold the fitted lights and trace no rays, as with Shadows at Low. The compiler then stops with "Failed to encode.", when enough of the shader's code comes together. No single line is at fault, so a change that adds code can bring the crash back. Two switches keep the shader below that point:
+
+- `LIGHT_TERMS` compiles the debug views of `KJK_MODEL_LIGHT`. It is on only when that variable is set. With it, the game can crash on a Mac.
+- `NO_TILE_LOOKUP` is on in a look-dev build on macOS, for the wide variants that trace no rays. Each pixel then goes through every character, placeable and fight light instead of those of its screen tile. The picture is the same. Players' variants keep the lookup.
+
 To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add its name to `main_shader::SOFT_SWITCHES`, add it with the condition that turns it on to the game's `SOFT_SWITCHES` at the same place, and give it its wide value in `OdysseyKey::widened`.
 
 ### Numbers read from a table

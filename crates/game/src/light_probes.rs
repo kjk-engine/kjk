@@ -202,6 +202,13 @@ pub(crate) fn term_mode() -> u32 {
     })
 }
 
+/// Whether the shaders hold the views of `KJK_MODEL_LIGHT` (`LIGHT_TERMS`).
+/// They keep each part of the light to the shader's end. With them, Apple's
+/// shader compiler can crash on the largest variants (docs/MAIN-SHADER.md).
+pub fn terms_in_shaders() -> bool {
+    term_mode() != 0
+}
+
 /// Whether, under the baked trial, a model that the bake lights takes none
 /// of the game's own lamps (`KJK_MODEL_LAMPS=off`). Such a model is one the
 /// probes light, a character among them, or a placeable's mesh with baked

@@ -233,6 +233,9 @@ fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
     let nb_hi = select(0u, nb - 32u, nb > 32u);
     let full_lo = select((1u << nb_lo) - 1u, 0xffffffffu, nb_lo >= 32u);
     let full_hi = select((1u << nb_hi) - 1u, 0xffffffffu, nb_hi >= 32u);
+@if(NO_TILE_LOOKUP) {
+    return vec3<u32>(full_c, full_lo, full_hi);
+} @else {
     if shadows.tile_viewport.z <= 0.0 || shadows.tile_viewport.w <= 0.0
         || abs(view.viewport.z - shadows.tile_viewport.z) > 1.5
         || abs(view.viewport.w - shadows.tile_viewport.w) > 1.5
@@ -251,6 +254,7 @@ fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
         tile_lane(shadows.tile_boxes_lo[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_lo,
         tile_lane(shadows.tile_boxes_hi[min(word_idx, TILE_MASK_WORDS - 1u)], lane) & full_hi,
     );
+}
 }
 
 // The characters whose shadows may fall on `position`, the nearest
